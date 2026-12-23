@@ -166,6 +166,7 @@ const stateQuery = (target: RunTarget, path: string): StateQuery => ({
   path: target.path,
   file: fileRootedResults(path) ? path : undefined,
   jvm: targetLanguage(path) === "jvm",
+  spec: target.rubySpec ? { names: new RegExp(target.rubySpec), file: path } : undefined,
 });
 
 export function gutterTestState(target: RunTarget, path: string): TestState | null {

@@ -27,7 +27,7 @@ import {
 } from "./completion";
 import { SMART_TYPE_LANGUAGES } from "./smartCompletion";
 import { triggerSignatureHelp } from "./signature";
-import { quickDefinition, quickDocumentation } from "./hover";
+import { externalDocumentation, quickDefinition, quickDocumentation } from "./hover";
 import { expressionTypeInfo } from "./typeInfo";
 import { showMacroExpansion } from "./macroExpansion";
 import { gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
@@ -93,7 +93,11 @@ const GENERATE_LANGUAGES = [
   "php",
   "python",
 ];
-export const GENERATE_KEY_WHEN = GENERATE_LANGUAGES.map((id) => `editorLangId == ${id}`).join(" || ");
+/** Markdown has a table of contents to generate, but only in the source: a preview has no caret to put it at. */
+export const GENERATE_KEY_WHEN = [
+  ...GENERATE_LANGUAGES.map((id) => `editorLangId == ${id}`),
+  "editorLangId == markdown && editorTextFocus",
+].join(" || ");
 
 function withEditor(run: (view: EditorView) => unknown): Action["run"] {
   return () => {
@@ -452,6 +456,9 @@ export function registerLspActions(): () => void {
     ),
     editorAction("code.quickDocumentation", "Quick Documentation", "Code", quickDocumentation, {
       keywords: ["javadoc", "docs", "hover"],
+    }),
+    editorAction("code.externalDocumentation", "External Documentation", "Code", externalDocumentation, {
+      keywords: ["external docs", "manual", "browser", "shift+f1", "stdlib", "python"],
     }),
     editorAction("code.quickDefinition", "Quick Definition", "Code", quickDefinition),
     editorAction(

@@ -210,6 +210,10 @@ fn read_index(url: &str) -> IdeResult<Index> {
             None => {
                 for e in &mut index.plugins {
                     e.download = resolve(&url, &e.download);
+                    e.screenshots = e.screenshots.take().and_then(|mut s| {
+                        s.download = resolve(&url, &s.download);
+                        reachable_from(&url, &s.download).then_some(s)
+                    });
                 }
                 // Judged here, against where this index was read: the address in use may be
                 // an index on this machine that moved to it.
@@ -721,7 +725,7 @@ pub(super) fn read_signature(dir: &Path) -> Option<PackageSignature> {
 /// A mirror is a third party: when one fails, that failure is its own and the official host
 /// below still gets its turn. The official host is the last candidate, so its failure is the
 /// download's: returned as it is when nothing came before it, else with the mirrors' reasons.
-fn try_sources<T>(
+pub(super) fn try_sources<T>(
     candidates: &[mirror::Candidate],
     mut attempt: impl FnMut(usize, &mirror::Candidate) -> IdeResult<T>,
 ) -> IdeResult<(T, usize)> {

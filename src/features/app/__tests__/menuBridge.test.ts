@@ -5,6 +5,7 @@ import { useKeymap } from "@/platform/keymap";
 import * as ipc from "@/platform/ipc";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { resetDistractionFree, setDistractionFree } from "@/workbench/distractionFree";
+import { usePresentationMode } from "@/workbench/presentationMode";
 import { useFullscreen } from "@/workbench/zenMode";
 import { registerMenuSlotItem, registerStatusItem, registerToolWindow } from "@/workbench/contributions";
 import { setOtherVcsRoots } from "@/platform/gitEnabled";
@@ -413,6 +414,14 @@ describe("window-scoped menu labels", () => {
     setDistractionFree(true);
     expect(buildMenuConfig("macos").labels["menu.editor.toggleZen"]).toBe("Exit Distraction Free Mode");
     resetDistractionFree();
+  });
+
+  it("flips Enter / Exit Presentation Mode with the window's mode", () => {
+    const label = () => buildMenuConfig("macos").labels["menu.view.togglePresentationMode"];
+    expect(label()).toBe("Enter Presentation Mode");
+    usePresentationMode.setState({ active: true });
+    expect(label()).toBe("Exit Presentation Mode");
+    usePresentationMode.setState({ active: false });
   });
 
   it("flips Enter / Exit Zen Mode only while Distraction Free Mode and full screen are both on", () => {

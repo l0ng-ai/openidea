@@ -8,7 +8,8 @@
 import { ensureSyntaxTree, language, syntaxTree } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
 import { EditorSelection, type EditorState } from "@codemirror/state";
-import type { Command } from "@codemirror/view";
+import { EditorView, type Command } from "@codemirror/view";
+import { DOC_PAIRED_ELEMENTS } from "./docCommentTags";
 
 /** `@param` / `@return` lines for the PHP function declared in `text` (the code below the `/**`). */
 export function phpDocTags(text: string): string[] {
@@ -231,8 +232,41 @@ function defaultType(value: string): string | undefined {
   return /^new\s+([\w$.]+)/.exec(value)?.[1];
 }
 
-/** Code with string literals and comments emptied, so their text is not read as code. */
-const STRINGS_AND_COMMENTS = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/g;
+const STRINGS_AND_COMMENTS = new RegExp(
+  [
+    /\b\d\w*(?:'\w+)+/, // a C++ number with digit separators (`1'000`), kept
+    /(?:[=(,:[!&|?{;]|=>|\breturn)\s*\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\//, // a JavaScript regex where a value starts
+    /\/\/[^\n]*/,
+    /\/\*[\s\S]*?\*\//,
+    /"""(?:\\.|[^\\])*?"""/, // a Java text block
+    /R"([^\s()\\]*)\([\s\S]*?\)\1"/, // a C++ raw string
+    /"(?:\\.|[^"\\\n])*"/,
+    /'(?:\\.|[^'\\\n])*'/,
+    /`(?:\\.|[^`\\])*`/,
+  ]
+    .map((r) => r.source)
+    .join("|"),
+  "g",
+);
+
+/**
+ * Code with string literals emptied and comments blanked, so their text is not read as code. A
+ * block comment where a parameter's name could end stays as an empty one: in C++ `f(Event /*e*\/)`
+ * it stands for the name. A comment that `code` starts with stays whole, as what follows it already
+ * has its comment.
+ */
+// A text scan, not a parse: a PHP string over several lines or a template nested in a `${}` can mislead it.
+function withoutLiterals(code: string): string {
+  const start = code.length - code.trimStart().length;
+  return code.replace(STRINGS_AND_COMMENTS, (m, _delimiter, at: number) => {
+    if (/^\d/.test(m)) return m;
+    if (/^R?["'`]/.test(m)) return '""';
+    if (!m.startsWith("/")) return `${m.slice(0, m.indexOf("/"))}/ /`;
+    if (at === start) return m;
+    return m.startsWith("/*") && /^\s*[,)=[]/.test(code.slice(at + m.length)) ? "/**/" : " ";
+  });
+}
+
 /** What ends right before the `{` of a nested function body: `=>`, `function f(…)` or a method `f(…)`. */
 const NESTED_BODY =
   /(?:=>|\bfunction\b[^{};]*|(?:^|[^\w$.])(?!(?:if|for|await|while|switch|catch|with)\b)[\w$]+\s*\([^(){};]*\))\s*$/;
@@ -243,7 +277,7 @@ const NESTED_BODY =
  */
 // A text scan, not a parse: a regex literal or a `${}` with braces in a template can mislead it.
 function returnsValue(code: string): boolean {
-  const s = code.replace(STRINGS_AND_COMMENTS, '""');
+  const s = withoutLiterals(code);
   let depth = 0;
   let nested = Infinity;
   for (const m of s.matchAll(/[{}]|\breturn\b[ \t]*([^\s;}])?/g)) {
@@ -527,7 +561,7 @@ export function enterInDocComment(language: string | undefined): Command {
     const indent = /^[ \t]*/.exec(before)![0];
     const br = state.lineBreak;
     const below = line.number < state.doc.lines ? state.sliceDoc(state.doc.line(line.number + 1).from) : "";
-    const code = below.slice(0, 4000);
+    const code = withoutLiterals(below.slice(0, 4000));
     const tags =
       language === "php"
         ? phpDocTags(code)
@@ -566,6 +600,78 @@ function inBlockComment(state: EditorState, pos: number): number | null {
   if (node.parent && !(/comment/i.test(node.name) && node.from === from + open)) return null;
   return from + open;
 }
+
+/** An opening HTML tag still missing its `>`, at the end of the text; its name is the second group. */
+const OPEN_TAG = new RegExp(
+  `(^|[^])<(${DOC_PAIRED_ELEMENTS})(?:\\s+[a-z][\\w-]*(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s"'<>]+))?)*\\s*$`,
+  "i",
+);
+
+/** Elements whose closing tag HTML lets you leave out: an earlier open one says nothing. */
+const OPTIONAL_END = /^(?:p|li|d[dt]|t[dhr])$/i;
+
+/** `text` without its inline tags (`{@code List<b>}`), whose text is not HTML; `open` when it ends inside one. */
+function withoutInlineTags(text: string): { html: string; open: boolean } {
+  let html = "";
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (depth ? text[i] === "{" : text.startsWith("{@", i)) depth++;
+    else if (depth && text[i] === "}") depth--;
+    else if (!depth) html += text[i];
+  }
+  return { html, open: depth > 0 };
+}
+
+/** The `name` tags of `text` without a partner in it: opening ones, and closing ones before them. */
+function unpairedTags(text: string, name: string): { open: number; close: number } {
+  let open = 0;
+  let close = 0;
+  for (const m of text.matchAll(new RegExp(`<(/?)${name}\\b[^<>]*>`, "gi"))) {
+    if (!m[1]) open++;
+    else if (open) open--;
+    else close++;
+  }
+  return { open, close };
+}
+
+/** The closing tag a `>` typed at `pos` in a Javadoc comment calls for, or "". */
+function javadocClosingTag(state: EditorState, pos: number): string {
+  const line = state.doc.lineAt(pos);
+  const before = line.text.slice(0, pos - line.from);
+  const m = OPEN_TAG.exec(before);
+  if (!m) return "";
+  const name = m[2]!;
+  // Type variables: `<S>`, `Map<TR>`, `@param <A>`. A tag right after a word (`H<sub>`) is lower case.
+  if (/^[A-Z]$/.test(name) || (/[\w.]/.test(m[1]!) && /^[A-Z]/.test(name))) return "";
+  if (/^[\s/*]*@param\s+<\w+$/.test(before)) return "";
+  const node = syntaxTree(state).resolveInner(pos, -1);
+  if (node.name !== "BlockComment" || state.sliceDoc(node.from, node.from + 3) !== "/**") return "";
+  const above = withoutInlineTags(state.sliceDoc(node.from, pos));
+  if (above.open) return "";
+  // The `>` of an element that has its closing tag was deleted and is typed again.
+  const below = withoutInlineTags(state.sliceDoc(pos, node.to));
+  const open = OPTIONAL_END.test(name) ? 0 : unpairedTags(above.html, name).open;
+  return unpairedTags(below.html, name).close > open ? "" : `</${name}>`;
+}
+
+/**
+ * Smart Keys › JavaDoc › Automatically insert closing tag: typing the `>` of an HTML tag in a
+ * Javadoc comment adds its closing tag after the caret, as IDEA does.
+ */
+export const closeJavadocTag = EditorView.inputHandler.of((view, from, to, text) => {
+  const { state } = view;
+  const { main, ranges } = state.selection;
+  if (text !== ">" || state.readOnly || view.composing || from !== main.from || to !== main.to) return false;
+  if (ranges.some((r) => !r.empty) || !ranges.some((r) => javadocClosingTag(state, r.head))) return false;
+  view.dispatch(
+    state.changeByRange((r) => ({
+      changes: { from: r.head, insert: ">" + javadocClosingTag(state, r.head) },
+      range: EditorSelection.cursor(r.head + 1),
+    })),
+    { scrollIntoView: true, userEvent: "input.type" },
+  );
+  return true;
+});
 
 /**
  * Enter inside a `/* *\/` comment, on its first line or on a line that starts with `*`: the new

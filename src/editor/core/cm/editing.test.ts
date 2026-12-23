@@ -355,6 +355,7 @@ describe("cycle case", () => {
     expect(cycleCaseText("exampleUserName")).toBe("ExampleUserName");
     expect(cycleCaseText("  example_user_name ")).toBe("  EXAMPLE_USER_NAME ");
     expect(cycleCaseText("  ")).toBeNull();
+    expect(cycleCaseText("cafe\u0301Name")).toBe("Cafe\u0301Name");
   });
 
   it("cycles the identifier at the caret and keeps it selected", () => {
@@ -369,6 +370,12 @@ describe("cycle case", () => {
     const v = make("𠮷my|Var = 1;");
     cycleCase(v);
     expect(show(v)).toBe("[𠮷my_var] = 1;");
+  });
+
+  it("cycles an identifier with a combining mark as a whole", () => {
+    const v = make("cafe\u0301My|Var = 1;");
+    cycleCase(v);
+    expect(show(v)).toBe("[Cafe\u0301MyVar] = 1;");
   });
 
   it("cycles the identifier the caret just left", () => {
@@ -1113,6 +1120,19 @@ describe("complete current statement", () => {
     const v = make('class A {\n  void f() {\n    String a = "1"|\n    g();\n  }\n}\n', java());
     completeStatement("java")(v);
     expect(show(v)).toBe('class A {\n  void f() {\n    String a = "1";\n    |\n    g();\n  }\n}\n');
+  });
+
+  it("completes a Python method header and a collection entry in one undo step", () => {
+    const v = make("class A:\n  def paint|", history());
+    completeStatement("python")(v);
+    expect(show(v)).toBe("class A:\n  def paint(self):\n    |");
+    undo(v);
+    expect(show(v)).toBe("class A:\n  def paint|");
+    const w = make("d = {\n  key|\n}", history());
+    completeStatement("python")(w);
+    expect(show(w)).toBe("d = {\n  key: |\n}");
+    undo(w);
+    expect(show(w)).toBe("d = {\n  key|\n}");
   });
 });
 

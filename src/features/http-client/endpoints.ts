@@ -8,7 +8,7 @@ import { useProject } from "@/platform/project";
 import { gutterIconMarkup, showContextMenu } from "@/ui";
 import { notifications, onEndpointsChanged, searchEndpoints, type EndpointEntry } from "@/workbench/contributions";
 import { appendGeneratedRequests } from "./generatedRequests";
-import { headerCompletion } from "./headers";
+import { headerCompletion, methodCompletion } from "./headers";
 import { scriptCompletion } from "./scriptCompletion";
 import { applyHostVariable } from "./hostVariable";
 import { sourceReader } from "./spring/editor";
@@ -164,6 +164,7 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
   if (ctx.language === "http")
     return EditorState.languageData.of(() => [
       { openideaCompletion: endpointCompletion },
+      { openideaCompletion: methodCompletion },
       { openideaCompletion: headerCompletion },
       { openideaCompletion: scriptCompletion },
     ]);

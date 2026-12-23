@@ -27,9 +27,13 @@ The **Problems** tool window has two tabs: **File** (the current editor) and **P
 
 A light bulb appears on the caret line when something can be done there. **Show Context Actions** lists the quick fixes for problems at the caret first (the preferred one in bold), then intentions and refactorings the language server offers, and those contributed by plugins. Most entries show a preview of the change.
 
+`⌥⏎` / `Alt+Enter` on a color in CSS, Sass or Less code, including the styles of HTML, Vue and Svelte files, offers **Convert color to hex**, **Convert color to rgb()** and **Convert color to hsl()** (those it isn't already written in). The alpha is kept, and an `rgb()` or `hsl()` keeps its commas or spaces.
+
 **Apply Quick Fix** applies the preferred (or first) fix of the most severe problem at the caret or on the caret line, without opening the list.
 
 From the submenu of a problem's entry (`→`) you can also open the inspection's settings, disable the inspection, or change its severity. These changes are written to the inspection profile in effect.
+
+In CSS, Sass and Less code, including `<style>` blocks and `style` attributes, **Replace with shorthand** on one of `padding-top`, `padding-right`, `padding-bottom` and `padding-left` combines the four into `padding`. It works the same for the other properties whose shorthand takes one value for each, when the full set is written together.
 
 The submenu's **Suppressed rules** lists the codes the profile in effect turns off for the inspection: uncheck an entry to remove that rule, and **Add rule…** suppresses a code before it has ever reported (for example Ruff's `UP045`). Rules are written to the inspection profile in effect too; the editor, the Problems tool window and Inspect Code no longer show problems of those codes.
 

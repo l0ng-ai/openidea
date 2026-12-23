@@ -203,23 +203,52 @@ export function inferJvmPackage(
   return toPackage(pkg);
 }
 
+const GO_KEYWORDS = new Set(
+  `break case chan const continue default defer else fallthrough for func go goto if import interface map package
+   range return select struct switch type var`.split(/\s+/),
+);
+
+/** `name` as a package name, "" when it can't be one. */
+function asGoPackage(name: string): string {
+  const base = name.toLowerCase().replace(/[^a-z0-9_]/g, "");
+  return /^\d/.test(base) || GO_KEYWORDS.has(base) ? "" : base;
+}
+
 /**
  * Go package for a directory: the package of an existing sibling file when
- * known, `main` under `cmd/`, otherwise the sanitized directory name.
+ * known, `main` under `cmd/`, otherwise the sanitized directory name. A major
+ * version folder of a module (`foo/v3`, `goMod` is its go.mod) is named after the module.
  */
-export function inferGoPackage(directory: string, projectRoot: string | null, siblingPackage?: string | null): string {
+export function inferGoPackage(
+  directory: string,
+  projectRoot: string | null,
+  siblingPackage?: string | null,
+  goMod = "",
+): string {
   if (siblingPackage) return siblingPackage;
   const dir = directory.replace(/\/+$/, "");
   const segs = dir.split("/").filter(Boolean);
   const rootSegs = (projectRoot ?? "").split("/").filter(Boolean).length;
   const below = segs.slice(rootSegs);
   if (below.length >= 1 && below.slice(0, -1).includes("cmd")) return "main";
-  const base = (segs[segs.length - 1] ?? "main").toLowerCase().replace(/[^a-z0-9_]/g, "");
-  if (!base || /^\d/.test(base)) return "main";
-  return base;
+  const folder = segs[segs.length - 1] ?? "main";
+  const versioned = /^[ \t]*module[ \t]+["`]?[^\s"`]*\/([^\s"`/]+)\/(v\d+)["`]?(?:\s|$)/m.exec(goMod);
+  return (versioned?.[2] === folder && asGoPackage(versioned[1]!)) || asGoPackage(folder) || "main";
 }
 
-export const GO_PACKAGE_RE = /^\s*package\s+([A-Za-z_]\w*)/m;
+/**
+ * The package a Go file declares (without a test file's `_test`), and how likely the build leaves the file out:
+ * 0 without a build constraint, 1 with one, 2 for an `ignore` or `tools` one, which no build satisfies.
+ */
+export function goPackageClause(text: string): { name: string; excluded: 0 | 1 | 2 } | null {
+  const match = /^\s*package\s+([A-Za-z_]\w*)/m.exec(text);
+  if (!match) return null;
+  const constraint = /^\/\/(?:go:build|[ \t]*\+build)[ \t](.*)/m.exec(text.slice(0, match.index))?.[1];
+  return {
+    name: match[1]!.replace(/_test$/, ""),
+    excluded: constraint === undefined ? 0 : /^\s*(ignore|tools)\s*$/.test(constraint) ? 2 : 1,
+  };
+}
 
 /** `autoload.psr-4` and `autoload-dev.psr-4` of a composer.json: `[namespace prefix, folder]` (folder relative to it). */
 export function composerPsr4(json: string): Array<[string, string]> {
@@ -262,16 +291,64 @@ export function inferPhpNamespace(directory: string, psr4: ReadonlyArray<readonl
   return parts.every((p) => /^[A-Za-z_\x80-\uffff][\w\x80-\uffff]*$/.test(p)) ? parts.join("\\") : "";
 }
 
-/** A folder or project name as a C# identifier: other characters become `_`, as Rider does. */
+const CSHARP_KEYWORDS = new Set(
+  `abstract as base bool break byte case catch char checked class const continue decimal default delegate do double
+   else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is
+   lock long namespace new null object operator out override params private protected public readonly ref return sbyte
+   sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe
+   ushort using virtual void volatile while`.split(/\s+/),
+);
+
+/** A folder or project name as a C# identifier: other characters become `_`, as Rider does; keywords get an `@`. */
 function csharpIdentifier(s: string): string {
   const id = s.replace(/[^\p{L}\p{N}_]/gu, "_");
+  if (CSHARP_KEYWORDS.has(id)) return `@${id}`;
   return /^\p{N}/u.test(id) ? `_${id}` : id;
 }
 
-/** A .csproj's `<RootNamespace>`, else its file name (`My.App.csproj` → `My.App`). */
+/** `$(Name)`, with any `.Replace("a", "b")` calls on it. */
+const MSBUILD_PROPERTY = /\$\((\w+)((?:\.Replace\((["'])[^"'$]+\3,\s*(["'])[^"'$]*\4\))*)\)/gi;
+
+/** `value` with its MSBuild properties replaced; null when one isn't in `properties` or uses another function. */
+function expandProperties(value: string, properties: ReadonlyMap<string, string>): string | null {
+  const expanded = value.replace(MSBUILD_PROPERTY, (reference, name: string, calls: string) => {
+    let result = properties.get(name.toLowerCase());
+    if (result === undefined) return reference;
+    for (const [, , from, , to] of calls.matchAll(/(["'])([^"']+)\1,\s*(["'])([^"']*)\3/g))
+      result = result.replaceAll(from!, () => to!);
+    return result;
+  });
+  return expanded.includes("$(") ? null : expanded;
+}
+
+/**
+ * A .csproj's `<RootNamespace>`, else its file name (`My.App.csproj` → `My.App`), also when the
+ * namespace uses a property set outside the file (`Directory.Build.props`).
+ */
 export function csprojRootNamespace(text: string, fileName: string): string {
-  const explicit = /<RootNamespace>\s*([^<]*?)\s*<\/RootNamespace>/i.exec(text)?.[1];
-  const base = explicit || fileName.replace(/\.csproj$/i, "");
+  const project = fileName.replace(/\.csproj$/i, "");
+  const properties = new Map([
+    ["msbuildprojectname", project],
+    ["assemblyname", project],
+    ["rootnamespace", project],
+  ]);
+  const assigned = new Set<string>();
+  const root = new DOMParser().parseFromString(text.trim(), "application/xml").documentElement;
+  // MSBuild evaluates properties in file order: a later value may use, or replace, an earlier one.
+  for (const group of root.querySelectorAll("PropertyGroup")) {
+    if (group.closest("Target")) continue;
+    const conditional = group.parentElement !== root || group.hasAttribute("Condition");
+    for (const property of group.children) {
+      const name = property.localName.toLowerCase();
+      // Conditions aren't evaluated: a value under one only counts when the file has set no other.
+      if (assigned.has(name) && (conditional || property.hasAttribute("Condition"))) continue;
+      assigned.add(name);
+      const value = expandProperties(property.textContent.trim(), properties);
+      if (value === null) properties.delete(name);
+      else properties.set(name, value);
+    }
+  }
+  const base = properties.get("rootnamespace") || project;
   return base.split(".").filter(Boolean).map(csharpIdentifier).join(".");
 }
 
@@ -280,7 +357,8 @@ export function csprojRootNamespace(text: string, fileName: string): string {
  * else every target framework is .NET 6 or later. .NET Framework (Unity), .NET Standard and
  * .NET Core projects stay on C# 9 or earlier.
  */
-export function csprojFileScoped(text: string): boolean {
+export function csprojFileScoped(csproj: string): boolean {
+  const text = csproj.replace(/<!--[\s\S]*?-->/g, "");
   const lang = /<LangVersion>\s*([^<]*?)\s*<\/LangVersion>/i.exec(text)?.[1]?.toLowerCase();
   if (lang && /^(latest|latestmajor|preview)$/.test(lang)) return true;
   if (lang && /^\d+(\.\d+)?$/.test(lang)) return Number(lang) >= 10;

@@ -72,8 +72,9 @@ const BLOCK_TAG = /^@[A-Za-z][\w\\-]*/;
 const INLINE_TAG = /\{@[A-Za-z][\w-]*/g;
 const LINK = /\[[^[\]\n]+\](?![([])/g;
 // Known HTML elements only, so generics such as `List<String>` stay text.
-const MARKUP =
-  /<\/?(?:a|abbr|b|big|blockquote|br|caption|cite|code|dd|del|details|div|dl|dt|em|h[1-6]|hr|i|img|ins|kbd|li|ol|p|pre|q|s|samp|section|small|span|strong|sub|summary|sup|table|tbody|td|th|thead|tr|tt|u|ul|var)\b[^<>]*>/gi;
+export const DOC_PAIRED_ELEMENTS =
+  "a|abbr|b|big|blockquote|caption|cite|code|dd|del|details|div|dl|dt|em|h[1-6]|i|ins|kbd|li|ol|p|pre|q|s|samp|section|small|span|strong|sub|summary|sup|table|tbody|td|th|thead|tr|tt|u|ul|var";
+const MARKUP = new RegExp(`</?(?:${DOC_PAIRED_ELEMENTS}|br|hr|img)\\b[^<>]*>`, "gi");
 /** `/**` opens a doc comment; `/**\/` is an empty block comment. */
 const opensDoc = (head: string) => head.startsWith("/**") && !head.startsWith("/**/");
 

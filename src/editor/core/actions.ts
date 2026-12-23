@@ -9,7 +9,6 @@ import {
   cursorDocEnd,
   cursorDocStart,
   cursorLineBoundaryBackward,
-  cursorLineBoundaryForward,
   cursorLineStart,
   indentSelection,
   moveLineDown,
@@ -97,6 +96,7 @@ import {
   unfoldAtCaret,
 } from "./cm/folding";
 import { fillParagraph } from "./cm/fillParagraph";
+import { cursorLineEnd } from "./cm/smartKeys";
 import { convertIndentsToSpaces, convertIndentsToTabs, reverseLines, sortLines, uniqueLines } from "./cm/lines";
 import { canEscapeEntities, escapeEntities } from "./cm/escapeEntities";
 import { hardWrapAt } from "./cm/setup";
@@ -150,6 +150,11 @@ import { pasteAsPlainText, pasteFromHistory, unwrapAtCaret } from "./extras";
 import { cyclicExpandWord } from "./wordCompletion";
 import {
   copyReferenceToClipboard,
+  isJsonLanguage,
+  JSON_WHEN,
+  jsonPathAt,
+  jsonPointer,
+  jsonReference,
   declaredName,
   propertiesKeyAt,
   qualifiedReference,
@@ -168,7 +173,7 @@ import {
 } from "./cm/prefs";
 import { useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
-import { editorPrefs } from "@/platform/editorSettings";
+import { editorPrefs, wordMoveMode } from "@/platform/editorSettings";
 import { notifications } from "@/workbench/contributions";
 import {
   canSelectAdjacentContent,
@@ -718,6 +723,7 @@ async function resolveReference(view: EditorView, slot: EditorSlot): Promise<str
     chain: [],
     line: line.number - 1,
   });
+  if (isJsonLanguage(meta.language)) return jsonReference(jsonPathAt(state.doc.toString(), selection.from)) || fallback;
   let reference = fallback;
   const offset = referenceOffset(state.doc.toString(), selection.from, selection.to);
   if (offset !== null) {
@@ -769,6 +775,12 @@ async function resolveReference(view: EditorView, slot: EditorSlot): Promise<str
   return reference;
 }
 
+/** The RFC 6901 pointer to the JSON value at the caret; null outside JSON and at the root of the document. */
+function jsonPointerAtCaret(state: EditorState, slot: EditorSlot): string | null {
+  if (!isJsonLanguage(slot.model.getMeta().language)) return null;
+  return jsonPointer(jsonPathAt(state.doc.toString(), state.selection.main.from)) || null;
+}
+
 function copyReference(reference: Promise<string>) {
   const failed = (error: unknown) => {
     notifications().notify({
@@ -809,6 +821,7 @@ function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
   // A cell's lines and symbols do not describe locations in the notebook file.
   const absoluteLine = slot ? pathWithLines(view.state, path, "absolute") : null;
   const relativeLine = slot ? pathWithLines(view.state, path) : null;
+  const pointer = slot ? jsonPointerAtCaret(view.state, slot) : null;
   const popup = copyPathPopup(
     caretAnchor(view, view.state.selection.main.head),
     [
@@ -818,6 +831,7 @@ function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
       row("project.copyRelativePath", "Path From Content Root", pathToCopy("relative", path)),
       row("project.copySourceRootPath", "Path From Source Root", pathToCopy("source", path)),
       row("editor.copyPathWithLineNumber", "Path with line number", relativeLine, relativeLine),
+      row("editor.copyJsonPointer", "JSON Pointer", pointer, pointer),
     ],
     {
       paths: [path],
@@ -1215,13 +1229,13 @@ export function registerEditorActions(): () => void {
     edit(
       "code.deleteToWordStartInDifferentHumpsMode",
       'Delete to Word Start in Different "CamelHumps" Mode',
-      (v) => inDifferentHumpsMode("deleteToStart", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode("deleteToStart", wordMoveMode())(v),
       { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus" },
     ),
     edit(
       "code.deleteToWordEndInDifferentHumpsMode",
       'Delete to Word End in Different "CamelHumps" Mode',
-      (v) => inDifferentHumpsMode("deleteToEnd", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode("deleteToEnd", wordMoveMode())(v),
       { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus" },
     ),
     edit("code.moveLineUp", "Move Line Up", (v) => moveLineUp(v)),
@@ -1278,6 +1292,21 @@ export function registerEditorActions(): () => void {
       },
       category: "Edit",
       keywords: ["fully qualified name", "fqn", "copy path"],
+    },
+    {
+      id: "editor.copyJsonPointer",
+      title: "Copy JSON Pointer",
+      category: "Edit",
+      when: `(${TEXT_WHEN}) && (${JSON_WHEN})`,
+      run: ({ arg }) => {
+        if (typeof arg === "string") copyEditorPath(arg);
+        else
+          withView((view, slot) => {
+            const pointer = slot && jsonPointerAtCaret(view.state, slot);
+            if (pointer) copyEditorPath(pointer);
+            else void executeAction("editor.showHint", { text: tx("Cannot copy reference") });
+          })();
+      },
     },
     edit("code.pasteAsPlainText", "Paste as Plain Text", (v) => pasteAsPlainText(v), {
       category: "Edit",
@@ -1429,10 +1458,12 @@ export function registerEditorActions(): () => void {
     caret(
       "editor.lineEnd",
       "Move Caret to Line End",
-      (v) => (isStickySelection(v.state) ? selectLineBoundaryForward : cursorLineBoundaryForward)(v),
+      (v) => (isStickySelection(v.state) ? selectLineBoundaryForward : cursorLineEnd)(v),
       {
         category: "Editor Actions",
         keywords: ["line end", "end", "cursorEnd"],
+        // It edits a blank line (Smart Keys).
+        enabled: (c) => !otherEditorFocused(c.ctx),
       },
     ),
     caret("editor.upWithSelection", "Move Caret Up with Selection", (v) => selectLineUp(v), {
@@ -1558,30 +1589,25 @@ export function registerEditorActions(): () => void {
     caret(
       "editor.nextWordInDifferentHumpsMode",
       'Move Caret to Next Word in Different "CamelHumps" Mode',
-      (v) =>
-        inDifferentHumpsMode(
-          isStickySelection(v.state) ? "selectRight" : "right",
-          editorPrefs().smartKeys.camelHumps,
-        )(v),
+      (v) => inDifferentHumpsMode(isStickySelection(v.state) ? "selectRight" : "right", wordMoveMode())(v),
       { category: "Editor Actions" },
     ),
     caret(
       "editor.previousWordInDifferentHumpsMode",
       'Move Caret to Previous Word in Different "CamelHumps" Mode',
-      (v) =>
-        inDifferentHumpsMode(isStickySelection(v.state) ? "selectLeft" : "left", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode(isStickySelection(v.state) ? "selectLeft" : "left", wordMoveMode())(v),
       { category: "Editor Actions" },
     ),
     caret(
       "editor.nextWordInDifferentHumpsModeWithSelection",
       'Move Caret to Next Word in Different "CamelHumps" Mode with Selection',
-      (v) => inDifferentHumpsMode("selectRight", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode("selectRight", wordMoveMode())(v),
       { category: "Editor Actions" },
     ),
     caret(
       "editor.previousWordInDifferentHumpsModeWithSelection",
       'Move Caret to Previous Word in Different "CamelHumps" Mode with Selection',
-      (v) => inDifferentHumpsMode("selectLeft", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode("selectLeft", wordMoveMode())(v),
       { category: "Editor Actions" },
     ),
     text("editor.contextInfo", "Context Info", (v) => showContextInfo(v), {

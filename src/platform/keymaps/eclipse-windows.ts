@@ -9,6 +9,7 @@ const jumpToSource = ["F12", "Shift+Ctrl+E"];
 
 export const eclipseWindows: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijWindows,
   "agents.focusInput": ["Ctrl+L"],
@@ -130,6 +131,7 @@ export const eclipseWindows: Record<string, string[]> = {
   "editor.moveToPageTop": [],
   "editor.moveToPageBottom": [],
   "code.quickDocumentation": ["Shift+Ctrl+Space", "F2"],
+  "code.externalDocumentation": ["Shift+F2"],
   "db.quickDoc": ["Shift+Ctrl+Space", "F2"],
   "localHistory.recentChanges": [],
   "localHistory.showSelectionHistory": [],

@@ -4,6 +4,7 @@ import {
   canAlterForeignKey,
   canAlterIndex,
   canChangePrimaryKey,
+  checkDraftOf,
   createIndexSql,
   createTableKeySql,
   dropIndexSql,
@@ -13,6 +14,7 @@ import {
   keySupport,
   referenceableColumns,
   referentialActions,
+  type CheckDraft,
   type ForeignKeyDraft,
   type IndexDraft,
   grantMatrix,
@@ -280,14 +282,14 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
   it("offers per engine only what its ALTER TABLE can do", () => {
     const offered = Object.fromEntries(drivers.map((d) => [d, keySupport(d)]));
     expect(offered).toEqual({
-      sqlite: { primaryKey: false, uniqueKey: false, index: true, foreignKey: false },
-      postgres: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true },
-      mysql: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true },
-      sqlServer: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true },
-      clickhouse: { primaryKey: false, uniqueKey: false, index: false, foreignKey: false },
-      oracle: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true },
-      snowflake: { primaryKey: true, uniqueKey: false, index: false, foreignKey: false },
-      jdbc: { primaryKey: false, uniqueKey: false, index: false, foreignKey: false },
+      sqlite: { primaryKey: false, uniqueKey: false, index: true, foreignKey: false, check: false },
+      postgres: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
+      mysql: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
+      sqlServer: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
+      clickhouse: { primaryKey: false, uniqueKey: false, index: false, foreignKey: false, check: false },
+      oracle: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
+      snowflake: { primaryKey: true, uniqueKey: false, index: false, foreignKey: false, check: false },
+      jdbc: { primaryKey: false, uniqueKey: false, index: false, foreignKey: false, check: false },
     });
   });
 
@@ -470,6 +472,69 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
     ).toEqual([
       "alter table public.orders add constraint orders_uk unique (code);",
       "create index orders_index on public.orders (id);",
+    ]);
+  });
+});
+
+describe("check constraints in Modify Table (DataGrip)", () => {
+  const drivers: DbDriver[] = ["sqlite", "postgres", "mysql", "sqlServer", "clickhouse", "oracle", "snowflake", "jdbc"];
+  const lines = () => [col("id", "int", { nullable: false, primaryKey: true }), col("qty", "int")].map(draftOf);
+  const fresh = (extra: Partial<CheckDraft> = {}): CheckDraft => ({
+    key: 100,
+    original: null,
+    name: "lines_check",
+    expression: "qty > 0",
+    dropped: false,
+    ...extra,
+  });
+  const existing = checkDraftOf({ name: "lines_qty_check", expression: "(qty > 0)" }, 1);
+  const alter = (driver: DbDriver, checks: CheckDraft[], columns = lines()) =>
+    alterTableSql(driver, "app", "lines", "lines", columns, undefined, { indexes: [], checks });
+
+  it("adds and drops a check where the engine can, the drop first", () => {
+    const sql = Object.fromEntries(drivers.map((d) => [d, alter(d, [fresh(), { ...existing, dropped: true }])]));
+    const statements = [
+      "alter table app.lines drop constraint lines_qty_check;",
+      "alter table app.lines add constraint lines_check check (qty > 0);",
+    ];
+    expect(sql).toEqual({
+      sqlite: [],
+      postgres: statements,
+      mysql: statements,
+      sqlServer: statements,
+      clickhouse: [],
+      oracle: [
+        'alter table "app"."lines" drop constraint "lines_qty_check";',
+        'alter table "app"."lines" add constraint "lines_check" check (qty > 0);',
+      ],
+      snowflake: [],
+      jdbc: [],
+    });
+  });
+
+  it("keeps an existing check, and leaves out one without a name or an expression", () => {
+    expect(alter("postgres", [existing, fresh({ name: " " }), fresh({ expression: " " })])).toEqual([]);
+  });
+
+  it("drops a check before the column it tests, and adds one after the column it tests", () => {
+    const [id, qty] = lines();
+    const amount = { ...draftOf(col("amount", "int"), 9), original: null };
+    const sql = alter(
+      "postgres",
+      [{ ...existing, dropped: true }, fresh({ expression: "amount > 0" })],
+      [id!, { ...qty!, dropped: true }, amount],
+    );
+    expect(sql).toEqual([
+      "alter table app.lines drop constraint lines_qty_check;",
+      "alter table app.lines drop column qty;",
+      "alter table app.lines add column amount int;",
+      "alter table app.lines add constraint lines_check check (amount > 0);",
+    ]);
+  });
+
+  it("adds the checks of a new table after its create table", () => {
+    expect(createTableKeySql("postgres", "app", "lines", [], [], [fresh()])).toEqual([
+      "alter table app.lines add constraint lines_check check (qty > 0);",
     ]);
   });
 });

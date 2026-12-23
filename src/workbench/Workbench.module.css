@@ -1,11 +1,18 @@
 .workbench {
   position: relative;
   height: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   min-width: 0;
   background: var(--bg-app);
   color: var(--fg);
+}
+
+/* The Android app draws under the transparent status bar (Samsung DeX, tablets); the phone shell
+   keeps its own inset. Elsewhere the inset is 0. */
+:global(:root:not([data-form-factor="phone"])) .workbench {
+  padding-top: var(--safe-area-top);
 }
 
 .content {

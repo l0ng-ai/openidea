@@ -29,6 +29,8 @@ export const intellijWindows: Record<string, string[]> = {
   "navigate.fileStructure": ["Ctrl+F12"],
   "navigate.nextError": ["F2"],
   "navigate.prevError": ["Shift+F2"],
+  "emmet.nextEditPoint": ["Alt+Shift+]"],
+  "emmet.previousEditPoint": ["Alt+Shift+["],
   "navigate.callHierarchy": ["Ctrl+Alt+H"],
   "navigate.typeHierarchy": ["Ctrl+H"],
   // Shared with Shelve Silently, which only takes it in the Commit and Git tool windows.
@@ -96,6 +98,7 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.inlineCompletion.previous": ["Alt+["],
   "code.parameterInfo": ["Ctrl+P"],
   "code.quickDocumentation": ["Ctrl+Q"],
+  "code.externalDocumentation": ["Shift+F1"],
   "code.quickDefinition": ["Ctrl+Shift+I"],
   "code.showIntentions": ["Alt+Enter"],
   "code.applyQuickFix": ["Alt+Shift+Enter"],
@@ -290,6 +293,7 @@ export const intellijWindows: Record<string, string[]> = {
   "file.reloadFromDisk": ["Ctrl+Alt+Y"],
   // Before the project view's Ctrl+Shift+C (Copy Absolute Path), which wins there.
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": [],
   "editor.copyPathReference": ["Ctrl+Shift+C"],
@@ -344,6 +348,8 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.toggleZen": [],
   // ToggleZenMode has no default.
   "view.toggleZenMode": [],
+  // TogglePresentationMode has no default.
+  "view.togglePresentationMode": [],
   "editor.toggleLineNumbers": [],
   "editor.toggleRenderedDocsForAll": [],
   "editor.toggleIndentGuides": [],
@@ -492,6 +498,7 @@ export const intellijWindows: Record<string, string[]> = {
   "code.pasteAsPlainText": ["Ctrl+Alt+Shift+V"],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "file.exportToHtml": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
   "code.implementMethods": ["Ctrl+I"],
   "code.overrideMethods": ["Ctrl+O"],

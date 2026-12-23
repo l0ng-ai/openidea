@@ -175,6 +175,102 @@ describe("C++ test output", () => {
     expect(statuses(results)).toEqual({ "A > Crash": "failed" });
   });
 
+  it("reads GoogleTest's verdicts after output without a newline", () => {
+    // From GoogleTest 1.15.2, shortened.
+    const { events, results } = run(
+      "gtest",
+      `[----------] 2 tests from Suite
+[ RUN      ] Suite.First
+hello[       OK ] Suite.First (0 ms)
+[ RUN      ] Suite.Second
+a
+b[       OK ] Suite.Second (3 ms)
+[----------] 2 tests from Suite (0 ms total)
+
+[----------] 3 tests from Out
+[ RUN      ] Out.Fails
+t.cpp:7: Failure
+Expected equality of these values:
+  1
+  2
+
+[OK] step[  FAILED  ] Out.Fails (0 ms)
+[ RUN      ] Out.Skips
+[  SKIPPED ] Out.Skips (0 ms)
+[----------] 1 test from Nums/P
+[ RUN      ] Nums/P.Named/0
+bye[  FAILED  ] Nums/P.Named/0, where GetParam() = "[       OK ] x" (0 ms)
+[ RUN      ] Out.Last
+done[       OK ] Out.Last (0 ms)
+[==========] 6 tests from 3 test suites ran. (0 ms total)
+[  FAILED  ] Out.Fails`,
+    );
+    expect(statuses(results)).toEqual({
+      "Suite > First": "passed",
+      "Suite > Second": "passed",
+      "Out > Fails": "failed",
+      "Out > Skips": "skipped",
+      "Nums/P > Named/0": "failed",
+      "Out > Last": "passed",
+    });
+    expect(events).toContainEqual({ type: "result", path: ["Suite", "Second"], status: "passed", durationMs: 3 });
+    expect(results.node(["Suite", "First"]).output).toEqual(["hello"]);
+    expect(results.node(["Suite", "Second"]).output).toEqual(["a", "b"]);
+    expect(results.node(["Out", "Fails"]).output.at(-1)).toBe("[OK] step");
+    expect(results.node(["Nums/P", "Named/0"]).output).toEqual(["bye"]);
+  });
+
+  it("keeps markers of other tests in a GoogleTest test's output", () => {
+    const { events, results } = run(
+      "gtest",
+      [
+        "[ RUN      ] A.Outer",
+        "child: [ RUN      ] B.Inner",
+        "child: [  FAILED  ] B.Inner (1 ms)",
+        "child: [       OK ] A.OuterToo (1 ms)",
+        "[       OK ] A.Outer (2 ms)",
+      ].join("\n"),
+    );
+    expect(statuses(results)).toEqual({ "A > Outer": "passed" });
+    expect(events.filter((e) => e.type === "output")).toHaveLength(3);
+  });
+
+  it("takes a GoogleTest test's own verdict over one it printed", () => {
+    const text = [
+      "[ RUN      ] A.Outer",
+      "child: [ RUN      ] A.Outer",
+      "child: [       OK ] A.Outer (1 ms)",
+      "child: [----------] 1 test from A (1 ms total)",
+      "t.cpp:9: Failure",
+      "[  FAILED  ] A.Outer (5 ms)",
+      "[ RUN      ] A.Next",
+      "[       OK ] A.Next (0 ms)",
+    ];
+    const { events, results } = run("gtest", text.join("\n"));
+    expect(statuses(results)).toEqual({ "A > Outer": "failed", "A > Next": "passed" });
+    expect(locations(events)).toEqual(["A > Outer @ t.cpp:9"]);
+    expect(events.filter((e) => e.type === "result")).toHaveLength(2);
+    // Crashed after printing it.
+    expect(statuses(run("gtest", text.slice(0, 3).join("\n")).results)).toEqual({ "A > Outer": "failed" });
+  });
+
+  it("fails a GoogleTest test whose failure comes after a printed verdict and suite end", () => {
+    const text = [
+      "[ RUN      ] A.Outer",
+      "[ RUN      ] A.Outer",
+      "hi[       OK ] A.Outer (0 ms)",
+      "[----------] 1 test from A (0 ms total)",
+      "[  FAILED  ] A.Outer, where GetParam() = 3 (5 ms)",
+    ];
+    expect(statuses(run("gtest", text.join("\n")).results)).toEqual({ "A > Outer": "failed" });
+    // Only the summary names it.
+    const summary = [...text.slice(0, 4), "[ RUN      ] A.Next", "[       OK ] A.Next (0 ms)", "[==========] 2 tests"];
+    expect(statuses(run("gtest", [...summary, "[  FAILED  ] A.Outer"].join("\n")).results)).toEqual({
+      "A > Outer": "failed",
+      "A > Next": "passed",
+    });
+  });
+
   it("reads Catch2's TeamCity reporter, at the failed assertion", () => {
     const { events, results } = run("catch2", CATCH2);
     expect(statuses(results)).toEqual({
@@ -286,5 +382,107 @@ describe("C++ test launches", () => {
     // Instances: `My/Stack/0.Push`, `vec - int`.
     expect(cppTestFilter("gtest", more[0]!)).toEqual(["--gtest_filter=*/Stack/*.Push"]);
     expect(cppTestFilter("catch2", more[1]!)).toEqual(["vec - *"]);
+  });
+
+  const found = (src: string) => cppTestDeclarations(src).map((d) => `${d.line}:${d.path.join(".")}`);
+
+  it("finds declarations whose arguments are wrapped", () => {
+    const src = [
+      "TEST_F(ConnectionPoolFixture,",
+      "       ReusesConnections) {",
+      "}",
+      "",
+      "TEST(",
+      "    Math, Adds) {}",
+      "TEST_CASE(",
+      '    "first line", "[tag]") {}',
+      "TEST_CASE_METHOD(Fixture,",
+      '                 "uses fixture") {}',
+      'TEST_CASE("a long name that is "',
+      '          "wrapped") {}',
+      "TEST(After, Wrapped) {}",
+    ];
+    const lines = [
+      "0:ConnectionPoolFixture.ReusesConnections",
+      "4:Math.Adds",
+      "6:first line",
+      "8:uses fixture",
+      "10:a long name that is wrapped",
+      "12:After.Wrapped",
+    ];
+    expect(found(src.join("\n"))).toEqual(lines);
+    expect(found(src.join("\r\n"))).toEqual(lines);
+  });
+
+  it("finds the fixture and template macros and runs every instance of a template", () => {
+    const filters = (framework: CppFramework, src: string) =>
+      cppTestDeclarations(src).flatMap((d) => cppTestFilter(framework, d));
+    // Names as doctest 2.4.12 and Catch2 3.8.1 list them: `typed<int>`, `typed - int`, `list - Types - 0`.
+    expect(
+      filters(
+        "doctest",
+        [
+          'TEST_CASE_FIXTURE(Fix, "fixture") {}',
+          'TEST_CASE_FIXTURE(ns::Fix<int>, "generic") {}',
+          'DOCTEST_TEST_CASE_FIXTURE(Fix, "prefixed") {}',
+          'TEST_CASE_TEMPLATE("typed", T, int, float) {}',
+          'TEST_CASE_TEMPLATE_DEFINE("defined", T, id) {}',
+          "TEST_CASE_TEMPLATE_INVOKE(id, int, char);",
+        ].join("\n"),
+      ),
+    ).toEqual([
+      "--test-case=fixture",
+      "--test-case=generic",
+      "--test-case=prefixed",
+      "--test-case=typed<*",
+      "--test-case=defined<*",
+    ]);
+    expect(
+      filters(
+        "catch2",
+        [
+          'TEST_CASE_METHOD(Fix<int>, "generic") {}',
+          'TEST_CASE_METHOD((Fix<int, char>), "parenthesized") {}',
+          'TEST_CASE_PERSISTENT_FIXTURE(Fix, "persistent") {}',
+          'SCENARIO_METHOD(Fix, "grows") {}',
+          'TEMPLATE_TEST_CASE_SIG("sig", "[t]", ((int V), V), 1, 2) {}',
+          'TEMPLATE_PRODUCT_TEST_CASE("product", "[t]", (std::vector), (int)) {}',
+          'TEMPLATE_LIST_TEST_CASE("list", "[t]", Types) {}',
+          'TEMPLATE_TEST_CASE_METHOD(Fix, "typed", "[t]", int) {}',
+        ].join("\n"),
+      ),
+    ).toEqual([
+      "generic",
+      "parenthesized",
+      "persistent",
+      "Scenario: grows",
+      "sig - *",
+      "product - *",
+      "list - *",
+      "typed - *",
+    ]);
+  });
+
+  it("scans an unfinished macro before a long blank run in linear time", () => {
+    for (const blank of ["\n".repeat(20_000), " ".repeat(20_000)])
+      for (const end of ["", "(", '"']) expect(found(`TEST_CASE_METHOD(${blank}${end}`)).toEqual([]);
+  });
+
+  it("does not take other macros or arguments for a test", () => {
+    expect(
+      found(
+        [
+          "FRIEND_TEST(Math, Adds);",
+          "  // TEST(Not, Code)",
+          "TESTING(Math, Adds) {}",
+          "TEST(Math, Adds, Extra) {}",
+          'TEST_CASE(kName, "[tag]") {}',
+          'TEST_CASE_METHOD("no fixture") {}',
+          "TEST_CASE_METHOD(Fix,",
+          "                 kName) {}",
+          'const char* s = "text";',
+        ].join("\n"),
+      ),
+    ).toEqual([]);
   });
 });

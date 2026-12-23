@@ -29,7 +29,10 @@ const location = (path: string[], at: { path: string; line: number }): TestEvent
 // ----------------------------------------------------------------- GoogleTest
 
 const GTEST_RUN = /^\[ RUN {6}\] (.+)$/;
-const GTEST_DONE = /^\[\s*(OK|FAILED|SKIPPED)\s*\] (.+?)(?:, where .*?)?(?: \((\d+) ms\))?$/;
+/** Around a suite's tests, and at the end of the run. */
+const GTEST_RULE = /^\[(?:-{10}|={10})\] /;
+const GTEST_VERDICT = /\[(?: {7}OK| {2}FAILED | {2}SKIPPED) \] /g;
+const GTEST_DONE = /^\[ +(OK|FAILED|SKIPPED) +\] (.+?)(?:, where .*?)?(?: \((\d+) ms\))?$/;
 
 /** `Suite.Name` (`Prefix/Suite.Name/0` for value-parameterized tests) → `[Suite, Name]`. */
 function gtestPath(full: string): string[] {
@@ -37,32 +40,60 @@ function gtestPath(full: string): string[] {
   return dot > 0 ? [full.slice(0, dot), full.slice(dot + 1)] : [full];
 }
 
+/** The verdict on the test `name` in `line`, and where it starts: after what the test printed without a newline. */
+function gtestVerdict(line: string, name: string): { at: number; done: RegExpExecArray } | null {
+  for (const { index } of line.matchAll(GTEST_VERDICT)) {
+    const done = GTEST_DONE.exec(line.slice(index));
+    if (done?.[2] === name) return { at: index, done };
+  }
+  return null;
+}
+
 /**
  * GoogleTest's console output: `[ RUN      ] Suite.Name`, its output, then `[       OK ]`,
- * `[  FAILED  ]` or `[  SKIPPED ]`. The summary that lists the failed tests again is left out.
+ * `[  FAILED  ]` or `[  SKIPPED ]`. The summary that lists the failed tests again adds no output.
  */
 export function gtestParser(): TestOutputParser {
   let current: { name: string; path: string[]; located: boolean } | null = null;
+  // A verdict after other text on its line may be printed by the test itself, so a later one replaces it.
+  let pending: TestEvent | null = null;
+  // Tests with such a verdict: `[  FAILED  ]` after it, at the latest in the summary, still fails them.
+  const unsure = new Map<string, string[]>();
+  const settle = (): TestEvent[] => {
+    if (!pending) return [];
+    const result = pending;
+    current = pending = null;
+    return [result];
+  };
   return {
     feed(line) {
       const run = GTEST_RUN.exec(line);
       if (run) {
+        const settled = settle();
         current = { name: run[1]!, path: gtestPath(run[1]!), located: false };
-        return [{ type: "start", path: current.path }];
+        return [...settled, { type: "start", path: current.path }];
       }
-      if (!current) return [];
-      const done = GTEST_DONE.exec(line);
-      if (done && done[2] === current.name) {
+      if (pending && GTEST_RULE.test(line)) return settle();
+      if (!current) {
+        const late = GTEST_DONE.exec(line);
+        const failed = late?.[1] === "FAILED" ? unsure.get(late[2]!) : undefined;
+        return failed ? [{ type: "result", path: failed, status: "failed" }] : [];
+      }
+      const { name, path } = current;
+      const verdict = gtestVerdict(line, name);
+      if (verdict) {
+        const { at, done } = verdict;
         const status = done[1] === "FAILED" ? "failed" : done[1] === "SKIPPED" ? "skipped" : "passed";
-        const path = current.path;
-        current = null;
-        return [{ type: "result", path, status, ...(done[3] ? { durationMs: Number(done[3]) } : {}) }];
+        pending = { type: "result", path, status, ...(done[3] ? { durationMs: Number(done[3]) } : {}) };
+        if (at === 0) return settle();
+        if (status !== "failed") unsure.set(name, path);
+        return [{ type: "output", path, line: line.slice(0, at) }];
       }
-      const events: TestEvent[] = [{ type: "output", path: current.path, line }];
+      const events: TestEvent[] = [{ type: "output", path, line }];
       const at = sourceAt(line);
       if (at && !current.located && /^:\s*(error: )?(Failure|Skipped|error)\b/.test(at.rest)) {
         current.located = true;
-        events.push(location(current.path, at));
+        events.push(location(path, at));
       }
       return events;
     },
@@ -70,7 +101,7 @@ export function gtestParser(): TestOutputParser {
       // A crash ends the test without a verdict.
       if (!current) return [];
       const path = current.path;
-      current = null;
+      current = pending = null;
       return [{ type: "result", path, status: "failed" }];
     },
   };
@@ -245,25 +276,42 @@ export interface CppTestDeclaration {
   macro: string;
 }
 
-const GTEST_DECL = /^\s*(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P|FRIEND_TEST)\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)/;
-const CASE_DECL =
-  /^\s*(TEST_CASE|SCENARIO|TEST_CASE_METHOD|TEMPLATE_TEST_CASE|DOCTEST_TEST_CASE)\s*\(\s*(?:[\w:]+\s*,\s*)?"((?:[^"\\]|\\.)*)"/;
+/** The string literals of a test name: a long one is wrapped into several that the compiler joins. */
+const NAME = String.raw`((?:"(?:[^"\\\n]|\\.)*"\s*)+)`;
+/** A fixture class: `Fix`, `Fix<int>` or, with a comma, `(Fix<int, char>)`. */
+const FIXTURE = String.raw`(?:[^"(),]+|\s*\([^"()]*\)\s*)`;
+/** GoogleTest's macros, those that take a name first, and those that take a fixture before it. */
+const TEST_DECL = new RegExp(
+  String.raw`^[ \t]*(?:` +
+    [
+      String.raw`(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P)\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)`,
+      String.raw`((?:DOCTEST_)?TEST_CASE(?:_TEMPLATE(?:_DEFINE)?)?|SCENARIO|TEMPLATE_(?:PRODUCT_|LIST_)?TEST_CASE(?:_SIG)?)\s*\(\s*${NAME}`,
+      String.raw`((?:DOCTEST_)?TEST_CASE_FIXTURE|TEST_CASE_METHOD|TEST_CASE_PERSISTENT_FIXTURE|SCENARIO_METHOD|TEMPLATE_(?:PRODUCT_|LIST_)?TEST_CASE_METHOD(?:_SIG)?)\s*\(${FIXTURE},\s*${NAME}`,
+    ].join("|") +
+    ")",
+  "gm",
+);
 
-/** `TEST(Suite, Name)` and the like, and `TEST_CASE("name")`, in `content`. */
+/** The text of adjacent string literals. */
+const joinLiterals = (source: string) =>
+  [...source.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]!.replace(/\\(.)/g, "$1")).join("");
+
+/** `TEST(Suite, Name)` and the like, and `TEST_CASE("name")`, in `content`; their arguments may be wrapped. */
 export function cppTestDeclarations(content: string): CppTestDeclaration[] {
   const out: CppTestDeclaration[] = [];
-  content.split("\n").forEach((text, line) => {
-    const g = GTEST_DECL.exec(text);
-    if (g && g[1] !== "FRIEND_TEST") {
-      out.push({ line, path: [g[2]!, g[3]!], macro: g[1]! });
-      return;
+  let line = 0;
+  let from = 0;
+  for (const m of content.matchAll(TEST_DECL)) {
+    line += content.slice(from, m.index).split("\n").length - 1;
+    from = m.index;
+    if (m[1]) {
+      out.push({ line, path: [m[2]!, m[3]!], macro: m[1] });
+      continue;
     }
-    const c = CASE_DECL.exec(text);
-    if (c) {
-      const name = c[2]!.replace(/\\(.)/g, "$1");
-      out.push({ line, path: [c[1] === "SCENARIO" ? `Scenario: ${name}` : name], macro: c[1]! });
-    }
-  });
+    const macro = (m[4] ?? m[6])!;
+    const name = joinLiterals((m[5] ?? m[7])!);
+    out.push({ line, path: [macro.startsWith("SCENARIO") ? `Scenario: ${name}` : name], macro });
+  }
   return out;
 }
 
@@ -291,10 +339,13 @@ export function cppTestFilter(framework: CppFramework, test: CppTestDeclaration)
     case "catch2": {
       const spec = escapeSpec(first!, /[\\,[\]*"~]/g);
       // TEMPLATE_TEST_CASE("name", …, int, float) registers `name - int`, `name - float`.
-      return [test.macro === "TEMPLATE_TEST_CASE" ? `${spec} - *` : spec];
+      return [test.macro.startsWith("TEMPLATE_") ? `${spec} - *` : spec];
     }
-    case "doctest":
-      return [`--test-case=${escapeSpec(first!, /[\\,*?]/g)}`];
+    case "doctest": {
+      const spec = escapeSpec(first!, /[\\,*?]/g);
+      // TEST_CASE_TEMPLATE("name", T, int, float) registers `name<int>`, `name<float>`.
+      return [`--test-case=${test.macro.includes("TEST_CASE_TEMPLATE") ? `${spec}<*` : spec}`];
+    }
     case "ctest":
       return [];
   }

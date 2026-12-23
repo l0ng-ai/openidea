@@ -56,6 +56,8 @@ export const CLIENT_SETTINGS_KEYS = [
   "editor.general.wheelZoomScope",
   "editor.general.dragAndDrop",
   "editor.general.caretScroll",
+  "editor.general.verticalScrollOffset",
+  "editor.general.wordMoveStops",
   "editor.general.softWrapFiles",
   "editor.general.softWrapIndent",
   "editor.general.scrollPastEnd",

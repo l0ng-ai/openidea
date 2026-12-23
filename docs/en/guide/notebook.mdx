@@ -119,7 +119,7 @@ Right-click a `.ipynb` file in the Project tool window and choose **Convert to P
 
 The script uses `# %%` cell markers, the format VS Code and Jupytext read:
 
-- Code cells are copied as they are. IPython magics and shell lines (`%matplotlib inline`, `!pip list`) are commented out, and so is a whole cell that starts with a cell magic such as `%%bash`, so the script runs with plain `python`.
+- Code cells are copied as they are. IPython magics, shell lines and help requests (`%matplotlib inline`, `!pip list`, `files = !ls`, `df?`) are commented out, and so is a whole cell that starts with a cell magic such as `%%bash`, so the script runs with plain `python`.
 - Markdown cells become `# %% [markdown]` followed by commented lines; raw cells become `# %% [raw]`.
 - Outputs are not written to the script.
 

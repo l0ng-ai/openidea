@@ -68,6 +68,7 @@ import {
 } from "./completionItems";
 import { applySnippet } from "@/editor/core/cm/linkedSnippet";
 import { lspSnippetToCm, lspSnippetToPlainWithCaret, snippetVariables } from "./snippet";
+import { buildFStringVirtualRequest, pythonFStringOccurrence, type FStringVirtualRequest } from "./fstringCompletion";
 import { docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
 import { offsetToPos, posToOffset, textEditsToChanges } from "./positions";
 import { isEmptyMarkup, renderCode, renderMarkup } from "./markdown";
@@ -78,6 +79,7 @@ import { parameterInfoOrLeave, triggerSignatureHelp } from "./signature";
 import { featureBackoff } from "./availability";
 import { pathCompletionSource, pathContext, pathLike } from "./fileReferences";
 import { cssVariablePrefixAt, cssVariableSource, type VariableOption } from "./cssVariables";
+import { sassMemberSource } from "./sassMembers";
 import { javaDeclarationAt, variableNameSource } from "./variableNames";
 import { editorPrefs } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
@@ -101,6 +103,8 @@ interface RequestContext {
   /** Caret offset and document at request time; item ranges refer to these. */
   pos: number;
   text: Text;
+  /** Completion inside a plain Python string, which becomes an f-string when accepted. */
+  fstring?: FStringVirtualRequest["info"];
 }
 
 /** A completion option with the backend's declaration distance, for the relevance order. */
@@ -372,6 +376,11 @@ export function changesSince(state: EditorState, doc: Text): ChangeSet | null {
   return history.slice(from + 1).reduce((all, h) => all.compose(h.changes), history[from]!.changes);
 }
 
+/** Changes are applied in one transaction; keep them in document order for `state.changes`. */
+function sortChanges<T extends { from: number; to: number }>(changes: T[]): T[] {
+  return changes.sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
 /** ↵ (`insert`) or ⇥ (`replace`: also overwrites the rest of the identifier). */
 export function applyLspCompletion(
   view: EditorView,
@@ -415,9 +424,19 @@ export function applyLspCompletion(
     .map((c) => ({ from: mapOld(c.from), to: mapOld(c.to), insert: c.insert }))
     .filter((c) => c.to <= start || c.from >= end);
 
+  const fstringChanges: { from: number; to: number; insert: string }[] = [];
+  let fstringCloseAt: number | null = null;
+  if (req.fstring) {
+    const prefixFrom = mapOld(req.fstring.prefixFrom, -1);
+    const prefixTo = mapOld(req.fstring.prefixTo, 1);
+    if (state.sliceDoc(prefixFrom, prefixTo) !== req.fstring.insertPrefix)
+      fstringChanges.push({ from: prefixFrom, to: prefixTo, insert: req.fstring.insertPrefix });
+    if (req.fstring.closeAt !== null) fstringCloseAt = mapOld(req.fstring.closeAt, 1);
+  }
+
   const reference = javaReferenceName(item, req.languageId, state, start);
   const hintsCommand = item.command?.command === "editor.action.triggerParameterHints";
-  const atCarets = applyAtCarets(view, completion, item, start, end, extra);
+  const atCarets = req.fstring ? false : applyAtCarets(view, completion, item, start, end, extra);
   if (atCarets) {
     if (item === completion.lsp && !item.additionalEdits.length && item.data != null)
       void applyLateEdits(view, completion, start);
@@ -429,26 +448,52 @@ export function applyLspCompletion(
   let insertedParens: ReturnType<typeof callParens> = null;
   let bareCall: number | null = null;
   if (item.isSnippet && reference === undefined) {
-    if (extra.length) {
-      const tr = state.update({ changes: extra, userEvent: "input.complete" });
-      view.dispatch(tr);
-      start = tr.changes.mapPos(start, 1);
-      end = tr.changes.mapPos(end, 1);
-    }
-    const source = lspSnippetToCm(insertText, snippetVariables(req.path));
-    applySnippet(view, [{ from: start, to: end, snippet: source }], completion);
-    // A call snippet without a stop (`ArrayList<>()`): the caret goes inside until
-    // signature help says there is nothing to pass.
-    const head = view.state.selection.main.head;
-    if (
-      editorPrefs().completion.insertParentheses &&
-      CALLABLE.has(item.kind ?? "") &&
-      /\(\)$/.test(item.insertText) &&
-      !/\$/.test(item.insertText) &&
-      view.state.sliceDoc(head - 2, head) === "()"
-    ) {
-      view.dispatch({ selection: EditorSelection.cursor(head - 1) });
-      bareCall = head - 1;
+    if (req.fstring) {
+      // The conversion edits and the snippet must be one transaction (one undo step); like snippets
+      // at several carets, insert its plain text at the first stop.
+      const plain = lspSnippetToPlainWithCaret(insertText, snippetVariables(req.path));
+      let text = plain.text;
+      let caretOffset = plain.caret;
+      const closeChanges = [...fstringChanges];
+      if (fstringCloseAt !== null) {
+        if (fstringCloseAt <= end) {
+          text += "}";
+          if (caretOffset === plain.text.length) caretOffset++;
+        } else closeChanges.push({ from: fstringCloseAt, to: fstringCloseAt, insert: "}" });
+      }
+      const changes = state.changes([
+        ...sortChanges([...extra, ...closeChanges, { from: start, to: end, insert: text }]),
+      ]);
+      const caret = changes.mapPos(start, -1) + caretOffset;
+      view.dispatch({
+        changes,
+        selection: EditorSelection.cursor(caret),
+        userEvent: "input.complete",
+        annotations: pickedCompletion.of(completion),
+        scrollIntoView: true,
+      });
+    } else {
+      if (extra.length) {
+        const tr = state.update({ changes: extra, userEvent: "input.complete" });
+        view.dispatch(tr);
+        start = tr.changes.mapPos(start, 1);
+        end = tr.changes.mapPos(end, 1);
+      }
+      const source = lspSnippetToCm(insertText, snippetVariables(req.path));
+      applySnippet(view, [{ from: start, to: end, snippet: source }], completion);
+      // A call snippet without a stop (`ArrayList<>()`): the caret goes inside until
+      // signature help says there is nothing to pass.
+      const head = view.state.selection.main.head;
+      if (
+        editorPrefs().completion.insertParentheses &&
+        CALLABLE.has(item.kind ?? "") &&
+        /\(\)$/.test(item.insertText) &&
+        !/\$/.test(item.insertText) &&
+        view.state.sliceDoc(head - 2, head) === "()"
+      ) {
+        view.dispatch({ selection: EditorSelection.cursor(head - 1) });
+        bareCall = head - 1;
+      }
     }
   } else {
     const parens =
@@ -456,8 +501,17 @@ export function applyLspCompletion(
         ? callParens(item, state.doc.lineAt(start), start, end)
         : null;
     insertedParens = parens;
-    const changes = state.changes([...extra, { from: start, to: end, insert: insertText + (parens ? "()" : "") }]);
-    const caret = changes.mapPos(end, 1) - (parens === "inside" ? 1 : 0);
+    let insert = insertText + (parens ? "()" : "");
+    let mergedClose = false;
+    const closeChanges = [...fstringChanges];
+    if (fstringCloseAt !== null) {
+      if (fstringCloseAt <= end) {
+        insert += "}";
+        mergedClose = true;
+      } else closeChanges.push({ from: fstringCloseAt, to: fstringCloseAt, insert: "}" });
+    }
+    const changes = state.changes([...sortChanges([...extra, ...closeChanges, { from: start, to: end, insert }])]);
+    const caret = changes.mapPos(end, 1) - (parens === "inside" ? 1 : 0) - (mergedClose && parens === "inside" ? 1 : 0);
     view.dispatch({
       changes,
       selection: EditorSelection.cursor(caret),
@@ -975,10 +1029,20 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   if (!doc || doc.readOnly) return null;
   const word = ctx.matchBefore(WORD_BEFORE);
   const trigger = triggerCharacter(ctx.state.sliceDoc(Math.max(0, ctx.pos - 128), ctx.pos), doc.language);
-  if (!ctx.explicit && !word && !trigger) return null;
-  if (!ctx.explicit && word && !trigger && /^\d/.test(word.text)) return null;
+  // Python completes a name typed after `{` in an ordinary string as if the literal were an f-string;
+  // accepting converts it. A bare `{` doesn't open the list: most braces in strings are JSON or text.
+  const line = ctx.state.doc.lineAt(ctx.pos);
+  const before = line.text.slice(0, ctx.pos - line.from);
+  const fstringEligible =
+    doc.language?.toLowerCase() === "python" &&
+    before.includes("{") &&
+    (ctx.explicit || (!!word && !/^\d/.test(word.text)) || trigger === ".");
+  const docText = fstringEligible ? ctx.state.doc.toString() : "";
+  const occurrence = fstringEligible ? pythonFStringOccurrence(docText, ctx.pos) : null;
+  if (!occurrence && !ctx.explicit && !word && !trigger) return null;
+  if (!occurrence && !ctx.explicit && word && !trigger && /^\d/.test(word.text)) return null;
   const smart = ctx.state.field(smartLookup, false) ?? false;
-  if (!ctx.explicit && completionBackoff.active(doc.doc)) return smart ? null : fallback(ctx);
+  if (!occurrence && !ctx.explicit && completionBackoff.active(doc.doc)) return smart ? null : fallback(ctx);
   cancelInflight();
   const id = nextRequestId();
   inflight = id;
@@ -988,28 +1052,49 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   // The server answers from the document as synced when the request goes out, which may
   // already hold edits made since this source was asked (an import added above the caret).
   let sent = { text: ctx.state.doc, pos: ctx.pos };
-  let list;
+  let fstringRequest: FStringVirtualRequest | null = null;
+  let list: { isIncomplete: boolean; items: CompletionItem[] };
+  let superseded = false;
   try {
-    list = await lspRequest(
-      () => {
-        const now = ctx.view?.state;
-        const since = now ? changesSince(now, ctx.state.doc) : null;
-        if (now && since) sent = { text: now.doc, pos: since.mapPos(ctx.pos, 1) };
-        return commands.lspCompletion(id, doc.doc, offsetToPos(sent.text, sent.pos), trigger);
-      },
-      () => inflight === id,
-    );
+    if (occurrence) {
+      // The virtual document carries the `f` prefix and closing `}` the real one lacks; the
+      // snapshot request sends it to the server without touching the open document.
+      fstringRequest = buildFStringVirtualRequest(docText, occurrence);
+      const request = fstringRequest;
+      const items = await lspRequest(
+        () => commands.lspSnapshotCompletion(doc.path, request.text, request.pos, id),
+        () => inflight === id,
+      );
+      list = { isIncomplete: false, items };
+    } else {
+      list = await lspRequest(
+        () => {
+          const now = ctx.view?.state;
+          const since = now ? changesSince(now, ctx.state.doc) : null;
+          if (now && since) sent = { text: now.doc, pos: since.mapPos(ctx.pos, 1) };
+          return commands.lspCompletion(id, doc.doc, offsetToPos(sent.text, sent.pos), trigger);
+        },
+        () => inflight === id,
+      );
+    }
     completionBackoff.clear(doc.doc);
   } catch (e) {
     if (isUnavailable(e)) {
       completionBackoff.mark(doc.doc);
-      return smart ? null : fallback(ctx);
+      return occurrence || smart ? null : fallback(ctx);
     }
     return null;
   } finally {
+    superseded = inflight !== id;
     if (inflight === id) inflight = null;
   }
-  if (ctx.aborted || !list.items.length) return list.items.length || smart ? null : fallback(ctx);
+  // Guard against a newer completion request (re-entrancy) superseding this f-string one.
+  if (ctx.aborted || (occurrence && superseded)) return occurrence || list.items.length || smart ? null : fallback(ctx);
+  if (!list.items.length) return occurrence || smart ? null : fallback(ctx);
+  if (fstringRequest) {
+    const request = fstringRequest;
+    list = { ...list, items: list.items.map((item) => request.mapItem(item)) };
+  }
   const wordFrom = word?.from ?? ctx.pos;
   // Tailwind's replace range covers the whole class (`items-c`) while our word is
   // only the `c` after the hyphen; CodeMirror matches a one-character pattern only
@@ -1051,6 +1136,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     languageId: doc.language,
     pos: sent.pos,
     text: sent.text,
+    ...(fstringRequest ? { fstring: fstringRequest.info } : {}),
   };
   const prefs = editorPrefs().completion;
   let items = withoutDuplicates(
@@ -1786,6 +1872,7 @@ export function completionExtension() {
         gated(contributedSource),
         gated(pathFallbackSource),
         gated(cssVariableSource),
+        gated(sassMemberSource),
         gated(variableNameSource),
       ],
       icons: false,

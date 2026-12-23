@@ -4,7 +4,11 @@ import {
   newTestName,
   rankCandidates,
   rustTestModuleOffset,
+  subjectClassNamesFor,
+  subjectMethodNamesFor,
   subjectNamesFor,
+  testClassNamesFor,
+  testMethodNamesFor,
   testNamesFor,
 } from "./testNaming";
 
@@ -17,6 +21,9 @@ describe("test naming conventions (Go to Test)", () => {
     ["Button.tsx", ["Button.test.tsx", "Button.spec.tsx"]],
     ["lexer.rs", ["lexer.rs", "lexer_test.rs", "lexer_tests.rs"]],
     ["user.rb", ["user_spec.rb", "user_test.rb"]],
+    ["counter.dart", ["counter_test.dart"]],
+    ["math.ex", ["math_test.exs"]],
+    ["math.exs", ["math_test.exs"]],
   ])("%s → tests", (name, tests) => {
     expect(testNamesFor(name)).toEqual(tests);
   });
@@ -29,6 +36,10 @@ describe("test naming conventions (Go to Test)", () => {
     ["test_foo.py", ["foo.py"]],
     ["foo_test.py", ["foo.py"]],
     ["lexer.rs", ["lexer.rs"]],
+    ["counter_test.dart", ["counter.dart"]],
+    ["math_test.exs", ["math.ex", "math.exs"]],
+    ["_test.exs", []],
+    ["test_helper.exs", []],
   ])("%s → subjects", (name, subjects) => {
     expect(subjectNamesFor(name)).toEqual(subjects);
   });
@@ -48,9 +59,23 @@ describe("test naming conventions (Go to Test)", () => {
       "foo.spec.js",
       "foo_spec.rb",
       "bar_test.cc",
+      "counter_test.dart",
+      "math_test.exs",
     ])
       expect(isTestName(n), n).toBe(true);
-    for (const n of ["Foo.java", "Test.java", "Testing.java", "foo.go", "foo.py", "foo.ts", "contest.py", "latest.ts"])
+    for (const n of [
+      "Foo.java",
+      "Test.java",
+      "Testing.java",
+      "foo.go",
+      "foo.py",
+      "foo.ts",
+      "contest.py",
+      "latest.ts",
+      "contest.dart",
+      "math_test.ex",
+      "test_helper.exs",
+    ])
       expect(isTestName(n), n).toBe(false);
     expect(newTestName("Foo.java")).toBe("FooTest.java");
   });
@@ -77,5 +102,29 @@ describe("test naming conventions (Go to Test)", () => {
     const text = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n}\n";
     expect(rustTestModuleOffset(text)).toBe(text.indexOf("#[cfg"));
     expect(rustTestModuleOffset("fn a() {}")).toBeNull();
+  });
+
+  it.each([
+    ["foo", ["test_foo"]],
+    ["__init__", ["test_init"]],
+    ["test_helpers", ["test_helpers"]],
+  ])("Python method %s → test methods", (name, tests) => {
+    expect(testMethodNamesFor(name)).toEqual(tests);
+  });
+
+  it.each([
+    ["test_foo", ["foo"]],
+    ["test_init", ["init", "__init__"]],
+    ["helper", []],
+    ["test_", []],
+  ])("Python test method %s → subject methods", (name, subjects) => {
+    expect(subjectMethodNamesFor(name)).toEqual(subjects);
+  });
+
+  it("pairs Python test classes with their subject classes", () => {
+    expect(testClassNamesFor("TaskList")).toEqual(["TestTaskList", "TaskListTest"]);
+    expect(subjectClassNamesFor("TestTaskList")).toEqual(["TaskList"]);
+    expect(subjectClassNamesFor("TaskListTest")).toEqual(["TaskList"]);
+    expect(subjectClassNamesFor("TaskList")).toEqual([]);
   });
 });

@@ -22,7 +22,7 @@ import { activeEditor } from "@/editor/api";
 import { notifications } from "@/workbench/contributions";
 import { executeAction } from "@/platform/actions";
 import { addFieldWatchpoint } from "../breakpoints/special";
-import { methodAt } from "../breakpoints/symbols";
+import { startsMethod } from "../breakpoints/symbols";
 import {
   activeSession,
   addWatch,
@@ -1032,7 +1032,7 @@ async function jumpToDeclaration(node: VarNode) {
   for (let n = Math.min(frame.line, lines.length - 1); n >= 0; n--) {
     const m = re.exec(lines[n]!);
     if (m) found = { line: n, col: m.index + m[1]!.length };
-    if (methodAt(ed.ctx.language, lines, n)) break;
+    if (startsMethod(ed.ctx.language, lines, n)) break;
   }
   if (!found) return;
   const pos = doc.line(found.line + 1).from + found.col;

@@ -9,6 +9,7 @@ const jumpToSource = ["F3"];
 
 export const eclipseMacos: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "agents.focusInput": ["Meta+L"],
@@ -122,6 +123,7 @@ export const eclipseMacos: Record<string, string[]> = {
   "editor.moveToPageTop": [],
   "editor.moveToPageBottom": [],
   "code.quickDocumentation": ["F2"],
+  "code.externalDocumentation": ["Shift+F2"],
   "db.quickDoc": ["F2"],
   "localHistory.recentChanges": [],
   "localHistory.showSelectionHistory": [],

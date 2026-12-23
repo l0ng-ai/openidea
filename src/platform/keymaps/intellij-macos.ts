@@ -28,6 +28,8 @@ export const intellijMacos: Record<string, string[]> = {
   "navigate.fileStructure": ["Meta+F12"],
   "navigate.nextError": ["F2"],
   "navigate.prevError": ["Shift+F2"],
+  "emmet.nextEditPoint": ["Ctrl+Alt+Right"],
+  "emmet.previousEditPoint": ["Ctrl+Alt+Left"],
   "navigate.callHierarchy": ["Ctrl+Alt+H"],
   "navigate.typeHierarchy": ["Ctrl+H"],
   // Shared with Shelve Silently, which only takes it in the Commit and Git tool windows.
@@ -95,6 +97,7 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.inlineCompletion.previous": ["Alt+["],
   "code.parameterInfo": ["Meta+P"],
   "code.quickDocumentation": ["F1", "Ctrl+J"],
+  "code.externalDocumentation": ["Shift+F1"],
   "code.quickDefinition": ["Alt+Space", "Meta+Y"],
   "code.showIntentions": ["Alt+Enter"],
   "code.applyQuickFix": ["Alt+Shift+Enter"],
@@ -289,6 +292,7 @@ export const intellijMacos: Record<string, string[]> = {
   "file.reloadFromDisk": ["Meta+Alt+Y"],
   // Before the project view's ⇧⌘C (Copy Absolute Path), which wins there.
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": [],
   "editor.copyPathReference": ["Meta+Shift+C"],
@@ -350,6 +354,8 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.toggleZen": [],
   // ToggleZenMode has no default.
   "view.toggleZenMode": [],
+  // TogglePresentationMode has no default.
+  "view.togglePresentationMode": [],
   "editor.toggleLineNumbers": [],
   "editor.toggleRenderedDocsForAll": [],
   "editor.toggleIndentGuides": [],
@@ -494,6 +500,7 @@ export const intellijMacos: Record<string, string[]> = {
   "code.pasteAsPlainText": ["Meta+Alt+Shift+V"],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "file.exportToHtml": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
   "code.implementMethods": ["Ctrl+I"],
   "code.overrideMethods": ["Ctrl+O"],

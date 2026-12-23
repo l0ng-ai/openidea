@@ -459,6 +459,14 @@ describe("markdown preview rendering", () => {
     expect(slugify("Hello, World! v2")).toBe("hello-world-v2");
   });
 
+  it("makes heading anchors from the visible text, as GitHub does", () => {
+    const text = "## [1.2.0](https://example.com/v1.2.0) `<T>` _x_\n\n## हिन्दी\n";
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(text);
+    expect([...root.querySelectorAll("h2")].map((h) => h.id)).toEqual(["user-content-120-t-x", "user-content-हिन्दी"]);
+    expect(headingLine(text, "120-t-x")).toBe(0);
+  });
+
   it("reserves literal and generated heading anchors in document order", () => {
     const titles = ["Setup", "Setup-1", "Setup", "Setup-2", "Setup"];
     const text = titles.map((title) => "## " + title).join("\n\n");

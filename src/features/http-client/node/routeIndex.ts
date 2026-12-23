@@ -8,6 +8,7 @@ import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
+import { deletedDrafts, fileChanges, type FileChange } from "../fileChanges";
 import {
   isRelativeImportTarget,
   mentionsNodeRoutes,
@@ -32,8 +33,8 @@ interface Index {
   files: Promise<Map<string, NodeFile>>;
   routes: EndpointEntry[] | null;
   routesVersion: number;
-  /** Files awaiting a read, and the latest read in flight for each file. */
-  pending: Set<string>;
+  /** Changed files not looked at again yet, and the latest read in flight for each file. */
+  pending: Map<string, FileChange>;
   reading: Map<string, Promise<void>>;
   /** Candidate relative-import paths already tried (found or not). */
   tried: Set<string>;
@@ -58,11 +59,10 @@ export function registerNodeEndpointProvider(): () => void {
   const unsubscribe = onIdeEvent("fsChanged", (e) => {
     const index = cached;
     if (!index) return;
-    const changed = [...e.created, ...e.modified, ...e.removed].map((p) => ipcPath(String(p)));
-    const sources = changed.filter((path) => sourcePath(index.root, path) !== null);
-    if (!sources.length) return;
-    for (const path of sources) {
-      index.pending.add(path);
+    const changes = fileChanges(e, (path) => sourcePath(index.root, path) !== null);
+    if (!changes.size) return;
+    for (const [path, change] of changes) {
+      index.pending.set(path, change);
       index.tried.delete(path);
       index.pathGen.set(path, (index.pathGen.get(path) ?? 0) + 1);
     }
@@ -131,7 +131,7 @@ async function settled(index: Index): Promise<Map<string, NodeFile>> {
   const files = await index.files;
   for (let pass = 0; cached === index && pass < 3; pass++) {
     while (cached === index && (index.pending.size || index.reading.size)) {
-      for (const path of index.pending) readChangedSource(index, files, path);
+      for (const [path, change] of index.pending) readChangedSource(index, files, path, change);
       index.pending.clear();
       // oxlint-disable-next-line no-await-in-loop -- drains concurrent reads before checking for newly arrived edits.
       await Promise.all(index.reading.values());
@@ -159,7 +159,7 @@ function current(root: string): Index {
       files,
       routes: null,
       routesVersion: -1,
-      pending: new Set(),
+      pending: new Map(),
       reading: new Map(),
       tried: new Set(),
       auxiliary: new Set(),
@@ -176,9 +176,9 @@ const projectOf = (root: string): ProjectInfo | null => {
 };
 
 /** Reads the current version of one changed file; an earlier read must not overwrite a newer one. */
-function readChangedSource(index: Index, files: Map<string, NodeFile>, path: string) {
+function readChangedSource(index: Index, files: Map<string, NodeFile>, path: string, change: FileChange) {
   const gen = index.pathGen.get(path) ?? 0;
-  const read = call(commands.fsReadText(path))
+  const read = (change === "gone" ? Promise.resolve(null) : call(commands.fsReadText(path)))
     .catch(() => null)
     .then((text) => {
       if (index.reading.get(path) !== read) return;
@@ -232,9 +232,9 @@ function queueMissingModules(index: Index, files: Map<string, NodeFile>): boolea
   if (!wanted.length) return false;
   const genAtStart = new Map(wanted.map((p) => [p, index.pathGen.get(p) ?? 0]));
   const batchKey = `$batch:${wanted[0]}:${wanted.length}`;
-  const read = call(commands.fsReadTexts(wanted))
-    .catch(() => [] as (string | null)[])
-    .then((texts) => {
+  const read = Promise.all([call(commands.fsReadTexts(wanted)), deletedDrafts(wanted)])
+    .catch((): [(string | null)[], Set<string>] => [[], new Set()])
+    .then(([texts, deleted]) => {
       if (index.reading.get(batchKey) !== read) return;
       index.reading.delete(batchKey);
       let added = false;
@@ -243,7 +243,7 @@ function queueMissingModules(index: Index, files: Map<string, NodeFile>): boolea
         // Discard stale batch results when `fsChanged` invalidated `path` while the batch was in flight.
         if ((index.pathGen.get(path) ?? 0) !== genAtStart.get(path) || !index.tried.has(path)) continue;
         const text = texts[i];
-        if (text === null || text === undefined) continue;
+        if (text === null || text === undefined || deleted.has(path)) continue;
         if (files.has(path)) continue;
         const rel = sourcePath(index.root, path);
         if (rel === null) continue;

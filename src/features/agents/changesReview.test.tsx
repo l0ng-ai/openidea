@@ -1,0 +1,452 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentChange, AgentCommit, AgentRecordedChange, AgentTask } from "@/bindings";
+import { usePlatform } from "@/platform/platformInfo";
+import { useProject } from "@/platform/project";
+import { ContextMenuHost } from "@/ui";
+import { provideEditorService } from "@/workbench/contributions";
+
+const mocks = vi.hoisted(() => ({
+  writeText: vi.fn(async () => undefined),
+  openFile: vi.fn(async () => undefined),
+  openInput: vi.fn(async () => undefined),
+  closeInput: vi.fn(),
+  reveal: vi.fn(),
+  confirmAnswer: true,
+  confirmed: [] as string[],
+  rolledBack: [] as Array<[string, string[] | null, string | null]>,
+  accepted: [] as Array<[string, string[] | null]>,
+  changes: [] as AgentChange[],
+  changesByTask: new Map<string, AgentChange[]>(),
+  grouped: { uncommitted: [] as AgentChange[], commits: [] as AgentCommit[] },
+  recorded: [] as AgentRecordedChange[],
+}));
+
+vi.mock("@/features/vcs/CombinedDiff", async () => {
+  const React = await import("react");
+  return {
+    CombinedDiffView: ({
+      files,
+      handle,
+      tabKey,
+    }: {
+      files?: { content: React.ReactNode };
+      handle?: React.Ref<{ reveal(key: string): void }>;
+      tabKey: string;
+    }) => {
+      React.useImperativeHandle(handle, () => ({ reveal: mocks.reveal }));
+      return (
+        <div data-testid="combined-diff-mock" data-tab-key={tabKey}>
+          {files?.content}
+        </div>
+      );
+    },
+  };
+});
+
+vi.mock("@/platform/clipboard", () => ({
+  writeClipboardText: mocks.writeText,
+}));
+
+vi.mock("@/workbench/messages", () => ({
+  confirm: vi.fn(async (opts: { title: string }) => {
+    mocks.confirmed.push(opts.title);
+    return mocks.confirmAnswer;
+  }),
+}));
+
+vi.mock("@/platform/ipc", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/platform/ipc")>();
+  return {
+    ...real,
+    call: vi.fn(async (promise: unknown) => {
+      const res = await (promise as Promise<{ status: "ok"; data: unknown }>);
+      return res.data;
+    }),
+    onIdeEvent: vi.fn(() => () => {}),
+    commands: {
+      ...real.commands,
+      agentChanges: vi.fn(async (taskId: string) => ({
+        status: "ok",
+        data: mocks.changesByTask.get(taskId) ?? mocks.changes,
+      })),
+      agentGroupedChanges: vi.fn(async () => ({ status: "ok", data: mocks.grouped })),
+      agentRecordedChanges: vi.fn(async () => ({ status: "ok", data: mocks.recorded })),
+      agentRollbackChanges: vi.fn(async (task: string, paths: string[] | null, view: string | null) => {
+        mocks.rolledBack.push([task, paths, view]);
+        return { status: "ok", data: null };
+      }),
+      agentAcceptChanges: vi.fn(async (task: string, paths: string[] | null) => {
+        mocks.accepted.push([task, paths]);
+        return { status: "ok", data: { applied: [], skipped: [] } };
+      }),
+      agentBaseText: vi.fn(async () => ({ status: "ok", data: "" })),
+      vcsBranchInfo: vi.fn(async () => ({ status: "ok", data: { head: "main" } })),
+      vcsOpenExternalLog: vi.fn(async () => ({ status: "ok", data: null })),
+    },
+  };
+});
+
+import { setChangesOptions } from "./changesOptions";
+import { focusedDiffSource } from "@/features/vcs/diffSource";
+import { CHANGES_KIND, changesKey } from "./model";
+import { ChangesTab, ComparisonChangesView } from "./session/ChangesTab";
+import { useAgents } from "./store";
+
+const makeTask = (overrides: Partial<AgentTask> = {}): AgentTask => ({
+  id: "task-1",
+  projectRoot: "/repo",
+  title: "Review task",
+  provider: "claude",
+  model: "claude-sonnet-4",
+  status: "ready",
+  isolation: "local",
+  cwd: "/repo",
+  branch: null,
+  base: "main",
+  baseCommit: "1111111",
+  error: null,
+  createdMs: 1,
+  updatedMs: 2,
+  expiredCheckpoints: null,
+  config: [],
+  commands: [],
+  usage: null,
+  queue: [],
+  capabilities: {},
+  resetsMs: null,
+  retry: null,
+  background: [],
+  mcpOverrides: {},
+  skillOverrides: {},
+  stats: { compressions: 0 },
+  interrupted: null,
+  unread: false,
+  recoveryWindowMins: null,
+  applied: false,
+  remote: null,
+  ...overrides,
+});
+
+const makeChange = (relPath: string, kind: AgentChange["kind"] = "modified"): AgentChange => ({
+  path: `/repo/${relPath}`,
+  relPath,
+  kind,
+  added: 3,
+  removed: 1,
+  oldPath: null,
+  repo: null,
+});
+
+beforeEach(() => {
+  provideEditorService({
+    openFile: mocks.openFile,
+    openInput: mocks.openInput,
+    closeInput: mocks.closeInput,
+  } as never);
+  useProject.setState({ project: { name: "repo", root: "/repo", trusted: true, isGit: true, settings: {} } as never });
+  usePlatform.setState({ os: "linux" });
+  setChangesOptions({ scope: "task", groupByCommit: false });
+  mocks.writeText.mockClear();
+  mocks.openFile.mockClear();
+  mocks.openInput.mockClear();
+  mocks.reveal.mockClear();
+  mocks.confirmed = [];
+  mocks.confirmAnswer = true;
+  mocks.rolledBack = [];
+  mocks.accepted = [];
+  mocks.changes = [makeChange("src/service.ts", "modified"), makeChange("src/legacy.ts", "deleted")];
+  mocks.changesByTask.clear();
+  mocks.grouped = { uncommitted: [], commits: [] };
+  mocks.recorded = [];
+  useAgents.setState({
+    loaded: true,
+    tasks: new Map([["task-1", makeTask()]]),
+    changes: new Map([["task-1", mocks.changes]]),
+    groupedChanges: new Map(),
+    recordedChanges: new Map(),
+    turnChanges: new Map(),
+    entries: new Map(),
+  });
+});
+
+describe("ChangesTab file tree context menu and copy/jump shortcuts (#10708)", () => {
+  const renderTab = () =>
+    render(
+      <>
+        <ChangesTab input={{ kind: CHANGES_KIND, key: changesKey("task-1"), data: { task: "task-1" } }} />
+        <ContextMenuHost />
+      </>,
+    );
+
+  it("opens a context menu on changed files with Show Diff, Jump to Source, Copy Path, Copy File Name, and Rollback", async () => {
+    renderTab();
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const row = within(tree).getByText("service.ts").closest('[role="treeitem"]')!;
+
+    fireEvent.contextMenu(row);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: /Show Diff/ })).toBeEnabled();
+    expect(within(menu).getByRole("menuitem", { name: /Jump to Source/ })).toBeEnabled();
+    expect(within(menu).getByRole("menuitem", { name: "Copy Path" })).toBeEnabled();
+    expect(within(menu).getByRole("menuitem", { name: "Copy File Name" })).toBeEnabled();
+    expect(within(menu).getByRole("menuitem", { name: "Rollback…" })).toBeEnabled();
+    expect(within(menu).queryByRole("menuitem", { name: "Accept Changes…" })).toBeNull();
+
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Copy File Name" }));
+    expect(mocks.writeText).toHaveBeenCalledWith("service.ts");
+
+    fireEvent.contextMenu(row);
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Copy Path" }));
+    expect(mocks.writeText).toHaveBeenCalledWith("/repo/src/service.ts");
+
+    fireEvent.contextMenu(row);
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: /Jump to Source/ }));
+    expect(mocks.openFile).toHaveBeenCalledWith("/repo/src/service.ts", { focus: true });
+
+    fireEvent.contextMenu(row);
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rollback…" }));
+    await waitFor(() => expect(mocks.rolledBack).toEqual([["task-1", ["src/service.ts"], "sinceStart"]]));
+  });
+
+  it("disables Jump to Source for deleted files and offers Accept Changes for worktree tasks", async () => {
+    useAgents.setState({
+      tasks: new Map([["task-1", makeTask({ isolation: "worktree", branch: "agent/task-1" })]]),
+    });
+    renderTab();
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const deletedRow = within(tree).getByText("legacy.ts").closest('[role="treeitem"]')!;
+
+    fireEvent.contextMenu(deletedRow);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: /Jump to Source/ })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByRole("menuitem", { name: "Accept Changes…" })).toBeEnabled();
+
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Accept Changes…" }));
+    await waitFor(() => expect(mocks.accepted).toEqual([["task-1", ["src/legacy.ts"]]]));
+  });
+
+  it.each(["linux", "windows", "macos"] as const)(
+    "copies file name on Ctrl/Cmd+C and absolute path on Ctrl/Cmd+Shift+C on %s",
+    async (os) => {
+      usePlatform.setState({ os });
+      const modifier = os === "macos" ? { metaKey: true } : { ctrlKey: true };
+      renderTab();
+      const tree = await screen.findByRole("tree", { name: "Changed files" });
+      const row = within(tree).getByText("service.ts").closest('[role="treeitem"]')!;
+
+      act(() => fireEvent.mouseDown(row));
+      act(() => fireEvent.keyDown(row, { key: "c", code: "KeyC", ...modifier }));
+      expect(mocks.writeText).toHaveBeenCalledWith("service.ts");
+
+      act(() => fireEvent.keyDown(row, { key: "C", code: "KeyC", ...modifier, shiftKey: true }));
+      expect(mocks.writeText).toHaveBeenCalledWith("/repo/src/service.ts");
+    },
+  );
+
+  it("opens source on F4 for non-deleted files and ignores F4 on deleted files", async () => {
+    renderTab();
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const modRow = within(tree).getByText("service.ts").closest('[role="treeitem"]')!;
+    const delRow = within(tree).getByText("legacy.ts").closest('[role="treeitem"]')!;
+
+    act(() => fireEvent.mouseDown(modRow));
+    act(() => fireEvent.keyDown(modRow, { key: "F4", code: "F4" }));
+    expect(mocks.openFile).toHaveBeenCalledWith("/repo/src/service.ts", { focus: true });
+
+    mocks.openFile.mockClear();
+    act(() => fireEvent.mouseDown(delRow));
+    act(() => fireEvent.keyDown(delRow, { key: "F4", code: "F4" }));
+    expect(mocks.openFile).not.toHaveBeenCalled();
+  });
+
+  it("supports Copy Path/Name and Ctrl+C on committed files without offering Rollback", async () => {
+    setChangesOptions({ scope: "task", groupByCommit: true });
+    const commit: AgentCommit = {
+      id: "a".repeat(40),
+      shortId: "aaaaaaa",
+      summary: "feat: commit change",
+      message: "feat: commit change",
+      timeMs: 1,
+      parent: "b".repeat(40),
+      files: [makeChange("src/committed.ts")],
+    };
+    mocks.grouped = { uncommitted: [makeChange("src/service.ts")], commits: [commit] };
+    useAgents.setState({
+      tasks: new Map([["task-1", makeTask({ isolation: "worktree", branch: "agent/task-1" })]]),
+      groupedChanges: new Map([["task-1", mocks.grouped]]),
+    });
+    renderTab();
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const commitRow = (await within(tree).findByText("feat: commit change")).closest("[data-row]")!;
+    fireEvent.mouseDown(commitRow.querySelector("[data-tree-toggle]")!);
+    const fileRow = (await within(tree).findByText("committed.ts")).closest('[role="treeitem"]')!;
+
+    act(() => fireEvent.mouseDown(fileRow));
+    act(() => fireEvent.keyDown(fileRow, { key: "c", code: "KeyC", ctrlKey: true }));
+    expect(mocks.writeText).toHaveBeenCalledWith("committed.ts");
+
+    fireEvent.contextMenu(fileRow);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: /Show Diff/ })).toBeEnabled();
+    expect(within(menu).getByRole("menuitem", { name: "Copy File Name" })).toBeEnabled();
+    expect(within(menu).queryByRole("menuitem", { name: "Rollback…" })).toBeNull();
+    expect(within(menu).queryByRole("menuitem", { name: "Accept Changes…" })).toBeNull();
+  });
+
+  it("keeps View Before Task and Open File while adding Copy Path/Name on recorded edits", async () => {
+    mocks.changes = [];
+    mocks.recorded = [{ path: "/repo/src/auth.py", relPath: "src/auth.py", added: 5, removed: 1, hasBefore: true }];
+    useAgents.setState({
+      changes: new Map([["task-1", []]]),
+      recordedChanges: new Map([["task-1", mocks.recorded]]),
+    });
+    renderTab();
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const row = (await within(tree).findByText("auth.py")).closest('[role="treeitem"]')!;
+
+    fireEvent.contextMenu(row);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: "View Before Task" })).toBeEnabled();
+    expect(within(menu).getByRole("menuitem", { name: "Open File" })).toBeEnabled();
+    expect(within(menu).getByRole("menuitem", { name: "Copy Path" })).toBeEnabled();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Copy File Name" }));
+    expect(mocks.writeText).toHaveBeenCalledWith("auth.py");
+  });
+
+  it("supports context menu and Ctrl+C in ComparisonChangesView matrix rows", async () => {
+    const attempt = makeTask({ id: "att-1", isolation: "worktree", branch: "agent/att-1" });
+    mocks.changes = [makeChange("src/compare.ts")];
+    useAgents.setState({
+      tasks: new Map([[attempt.id, attempt]]),
+      changes: new Map([[attempt.id, mocks.changes]]),
+    });
+    render(
+      <>
+        <ComparisonChangesView batchId="b1" attempts={[attempt]} onAcceptOrSwap={vi.fn()} onUnaccept={vi.fn()} />
+        <ContextMenuHost />
+      </>,
+    );
+    const rowBtn = await screen.findByRole("button", { name: /compare\.ts/ });
+    fireEvent.click(rowBtn);
+    fireEvent.keyDown(rowBtn, { key: "c", code: "KeyC", ctrlKey: true });
+    expect(mocks.writeText).toHaveBeenCalledWith("compare.ts");
+
+    fireEvent.contextMenu(rowBtn);
+    const menu = await screen.findByRole("menu");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Copy Path" }));
+    expect(mocks.writeText).toHaveBeenCalledWith("/repo/src/compare.ts");
+
+    // F4 opens the selected matrix row's file
+    fireEvent.keyDown(rowBtn, { key: "F4", code: "F4" });
+    expect(mocks.openFile).toHaveBeenCalledWith("/repo/src/compare.ts", { focus: true });
+  });
+
+  it("does not jump the diff pane when right-clicking an unselected row in the tree", async () => {
+    renderTab();
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const row = within(tree).getByText("legacy.ts").closest('[role="treeitem"]')!;
+    fireEvent.contextMenu(row);
+    await screen.findByRole("menu");
+    expect(mocks.reveal).not.toHaveBeenCalled();
+  });
+
+  it("copies all files in a multi-selection and on a group row, and honors expired/busy/turn rollback states", async () => {
+    setChangesOptions({ scope: "turn", groupByCommit: false });
+    const turnFiles = [makeChange("src/a.ts"), makeChange("src/b.ts")];
+    mocks.changes = turnFiles;
+    useAgents.setState({
+      tasks: new Map([["task-1", makeTask()]]),
+      changes: new Map([["task-1", turnFiles]]),
+      turnChanges: new Map([["task-1", turnFiles]]),
+    });
+    renderTab();
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const rowA = within(tree).getByText("a.ts").closest('[role="treeitem"]')!;
+    const rowB = within(tree).getByText("b.ts").closest('[role="treeitem"]')!;
+
+    act(() => fireEvent.mouseDown(rowA));
+    act(() => fireEvent.mouseDown(rowB, { shiftKey: true }));
+    act(() => fireEvent.keyDown(rowB, { key: "c", code: "KeyC", ctrlKey: true }));
+    expect(mocks.writeText).toHaveBeenCalledWith("a.ts\nb.ts");
+
+    act(() => fireEvent.keyDown(rowB, { key: "C", code: "KeyC", ctrlKey: true, shiftKey: true }));
+    expect(mocks.writeText).toHaveBeenCalledWith("/repo/src/a.ts\n/repo/src/b.ts");
+
+    fireEvent.contextMenu(rowB);
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rollback…" }));
+    await waitFor(() => expect(mocks.rolledBack).toEqual([["task-1", ["src/a.ts", "src/b.ts"], "lastTurn"]]));
+
+    // When task is running, Rollback in context menu is disabled
+    act(() =>
+      useAgents.setState({
+        tasks: new Map([["task-1", makeTask({ status: "running" })]]),
+      }),
+    );
+    fireEvent.contextMenu(rowA);
+    expect(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rollback…" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+  });
+
+  it("disables Jump to Source and ignores F4 in ComparisonChangesView when the resolved fallback attempt deleted the file", async () => {
+    const att1 = makeTask({ id: "att-1", isolation: "worktree", branch: "agent/att-1", cwd: "/wt/1" });
+    const att2 = makeTask({ id: "att-2", isolation: "worktree", branch: "agent/att-2", cwd: "/wt/2" });
+    const deletedInAtt1: AgentChange = {
+      path: "/wt/1/src/gone.ts",
+      relPath: "src/gone.ts",
+      kind: "deleted",
+      added: 0,
+      removed: 5,
+      oldPath: null,
+      repo: null,
+    };
+    mocks.changesByTask.set(att1.id, [deletedInAtt1]);
+    mocks.changesByTask.set(att2.id, []);
+    useAgents.setState({
+      tasks: new Map([
+        [att1.id, att1],
+        [att2.id, att2],
+      ]),
+      changes: new Map([
+        [att1.id, [deletedInAtt1]],
+        [att2.id, []],
+      ]),
+    });
+    render(
+      <>
+        <ComparisonChangesView
+          batchId="b2"
+          attempts={[att1, att2]}
+          focusTaskId="att-2"
+          onAcceptOrSwap={vi.fn()}
+          onUnaccept={vi.fn()}
+        />
+        <ContextMenuHost />
+      </>,
+    );
+    const rowBtn = await screen.findByRole("button", { name: /gone\.ts/ });
+    fireEvent.click(rowBtn);
+    fireEvent.keyDown(rowBtn, { key: "F4", code: "F4" });
+    expect(mocks.openFile).not.toHaveBeenCalled();
+
+    fireEvent.contextMenu(rowBtn);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: /Jump to Source/ })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("registers a DiffSource on the Changed files tree for vcs.showDiff / Show Diff in New Window", async () => {
+    renderTab();
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const row = within(tree).getByText("service.ts").closest<HTMLElement>('[role="treeitem"]')!;
+    act(() => {
+      fireEvent.mouseDown(row);
+      row.focus();
+    });
+    const source = focusedDiffSource(row);
+    expect(source).not.toBeNull();
+    const diffData = await source!.diff?.();
+    expect(diffData?.path).toBe("/repo/src/service.ts");
+  });
+});

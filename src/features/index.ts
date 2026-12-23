@@ -49,6 +49,10 @@ const settingsPages: Feature[] = [
     name: "github.settings",
     load: () => import("./github/settingsPages").then((m) => ({ activate: m.activateSettingsPages })),
   },
+  {
+    name: "account.settings",
+    load: () => import("./account/settingsPages").then((m) => ({ activate: m.activateSettingsPages })),
+  },
 ];
 
 const deferred: Feature[] = [
@@ -71,7 +75,10 @@ const deferred: Feature[] = [
   { name: "macros", load: () => import("./macros") },
   { name: "debugger", load: () => import("./debugger") },
   { name: "coverage", load: () => import("./coverage") },
+  { name: "cron", load: () => import("./cron") },
+  { name: "check-regexp", load: () => import("./check-regexp") },
   { name: "color-preview", load: () => import("./color-preview") },
+  { name: "css-shorthand", load: () => import("./css-shorthand") },
   { name: "profiler", load: () => import("./profiler") },
   { name: "logcat", load: () => import("./logcat") },
   { name: "android-preview", load: () => import("./android-preview") },
@@ -91,9 +98,11 @@ const deferred: Feature[] = [
   { name: "python-console", load: () => import("./python-console") },
   { name: "django", load: () => import("./django") },
   { name: "jinja", load: () => import("./jinja") },
+  { name: "editorconfig", load: () => import("./editorconfig") },
   { name: "python-packages", load: () => import("./python-packages") },
   { name: "viewers", load: () => import("./viewers") },
   { name: "web", load: () => import("./web") },
+  { name: "export-html", load: () => import("./export-html") },
   { name: "analysis", load: () => import("./analysis") },
   { name: "services", load: () => import("./services") },
   { name: "github", load: () => import("./github") },

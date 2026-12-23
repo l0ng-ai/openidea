@@ -406,6 +406,9 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 
 const isProcessOrHidden = (entry: AgentEntry) => isProcessEntry(entry) || isHiddenPermission(entry);
 
+/** Tail slice painted when a scrolled-up stream unmounted, keyed by the store's `scrollPositions` map. */
+const savedWindow = new WeakMap<object, Map<string, { from: number; tail: number }>>();
+
 /** First entry index painted for a `shown` tail cap, keeping a leading process run intact. */
 function historyStart(entries: readonly AgentEntry[], shown: number): number {
   let start = Math.max(0, entries.length - shown);
@@ -469,8 +472,15 @@ export function Stream({
   }, []);
   const [activeTurnRow, setActiveTurnRow] = useState<number | null>(null);
   // Opened at the end, the last entries come first and the earlier ones follow in batches:
-  // reopening a long conversation paints at once. A kept offset needs them all.
-  const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
+  // reopening a long conversation paints at once. A kept offset restores only the tail slice
+  // that was painted before unmount (bounded by the background cap when no slice was recorded),
+  // avoiding a full-history mount and keeping `scrollTop` relative to the same starting row.
+  const [shown, setShown] = useState(() => {
+    if (positions.get(key)?.stick !== false) return ENTRY_BATCH;
+    const saved = savedWindow.get(positions)?.get(key);
+    if (!saved) return BACKGROUND_LOAD_MAX_ENTRIES;
+    return entries ? Math.max(ENTRY_BATCH, offset + entries.length - saved.from) : saved.tail;
+  });
   const start = finding || !entries ? 0 : historyStart(entries, shown);
   const latest = useRef({ entries, start, visible, finding });
   const paintedRowCount = useRef(0);
@@ -627,11 +637,12 @@ export function Stream({
   useEffect(() => {
     // A conversation read to its end gives back the history painted above its recent entries
     // once it stays behind other tabs: a few kept-alive tabs would otherwise hold every turn
-    // as DOM. One scrolled away keeps them, its offset needs the rows above.
+    // as DOM. One scrolled away keeps its reading window, trimming only unviewed history
+    // expanded far above the viewport (e.g. after jumping earlier and scrolling back down).
     if (visible) return;
     const timer = window.setTimeout(() => {
       const stream = ref.current;
-      if (!stream || !follow.position.stick) return;
+      if (!stream) return;
       // A row can still hold an unsent edit or a selection after scrolling to the end.
       if (
         stream.querySelector(`.${styles.editCard}`) ||
@@ -639,7 +650,20 @@ export function Stream({
         selectionIn(stream)
       )
         return;
-      setShown(ENTRY_BATCH);
+      if (follow.position.stick) {
+        setShown(ENTRY_BATCH);
+        return;
+      }
+      const list = latest.current.entries;
+      if (!list) return;
+      const painted = list.length - latest.current.start;
+      if (painted <= BACKGROUND_LOAD_MAX_ENTRIES) return;
+      const entryAttr = shownRow.current?.row.getAttribute("data-entry-index");
+      if (!entryAttr) return;
+      const visibleLocal = Number(entryAttr) - firstEntry(list);
+      if (!Number.isFinite(visibleLocal) || visibleLocal < 0) return;
+      const needed = Math.max(BACKGROUND_LOAD_MAX_ENTRIES, list.length - visibleLocal + ENTRY_BATCH);
+      if (needed < painted) setShown(needed);
     }, HIDDEN_TRIM_MS);
     return () => window.clearTimeout(timer);
   }, [visible, follow]);
@@ -926,9 +950,22 @@ export function Stream({
           latest.current.visible && el.ownerDocument.visibilityState !== "hidden" ? el.scrollTop : follow.position.top;
         // Restore the same suffix after a phone workspace switch, not this offset in a newer tail.
         follow.save(top, follow.position.stick, phone ? firstEntry(latest.current.entries) : undefined);
+        if (follow.position.stick) {
+          savedWindow.get(positions)?.delete(key);
+        } else if (latest.current.entries) {
+          let byKey = savedWindow.get(positions);
+          if (!byKey) {
+            byKey = new Map();
+            savedWindow.set(positions, byKey);
+          }
+          byKey.set(key, {
+            from: firstEntry(latest.current.entries) + latest.current.start,
+            tail: Math.max(ENTRY_BATCH, latest.current.entries.length - latest.current.start),
+          });
+        }
       }
     };
-  }, [follow, loadWhenStill, pinEnd, trimSlack, updateJumpVisibility, phone]);
+  }, [follow, key, loadWhenStill, pinEnd, positions, trimSlack, updateJumpVisibility, phone]);
   /**
    * The wheel scrolls the innermost container under the pointer, and only that one: a run of
    * calls from its headers, a tool output from its text, the conversation elsewhere. A container
@@ -1317,7 +1354,7 @@ export function Stream({
           <div
             ref={ref}
             // The conversation is read and copied like a document; focusable so ⌘F reaches it.
-            className={clsx(styles.stream, !visible && styles.streamHidden, selectableText)}
+            className={clsx(styles.stream, selectableText)}
             tabIndex={-1}
             onFocusCapture={() => {
               follow.resetInput();

@@ -16,9 +16,19 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
-import { EditorSelection, EditorState, Facet, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import {
+  EditorSelection,
+  EditorState,
+  Facet,
+  Prec,
+  StateEffect,
+  StateField,
+  type Extension,
+  type Line,
+  type Text,
+} from "@codemirror/state";
 import { EditorView, keymap, type Command } from "@codemirror/view";
-import { executeAction, getAction } from "@/platform/actions";
+import { executeAction, executeActionQuietly, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import {
   activeEditor,
@@ -37,6 +47,7 @@ import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor
 import {
   bodyFromText,
   calledFunctions,
+  dedentSelection,
   expandTemplate,
   applicableTemplates,
   usesSelection,
@@ -55,11 +66,13 @@ import {
 } from "./postfix/model";
 import { usePostfixSettings } from "./postfix/store";
 import { showChooser, type ChooserItem } from "./popup/store";
-import { expandEmmetAtCaret } from "./emmet/editor";
-import { hasEmmet, loadEmmet } from "./emmet/model";
+import { promptAbbreviation } from "./emmet/AbbreviationDialog";
+import { expandEmmetAtCaret, surroundSyntax } from "./emmet/editor";
+import { hasEmmet, loadEmmet, wrapWithAbbreviation, type EmmetSyntax } from "./emmet/model";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import { applySnippet, escapeSnippet, nextLiveSnippetField, snippetFieldMoved } from "@/editor/core/cm/linkedSnippet";
 import { charAround } from "@/platform/codePoints";
+import { tx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { knownUser, loadUserName } from "./userName";
 
@@ -456,12 +469,51 @@ export async function surroundTarget(
   }
 }
 
+/** The end of the Ruby heredocs opened on `line` (their text follows the statement), or the line's end. */
+function heredocsEnd(doc: Text, line: Line): number {
+  let end = line;
+  // Strings and comments are matched first, so that a `<<` in them doesn't count.
+  const tokens =
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:^|\s)#.*|<<([~-]?)(?:(["'`])(.+?)\2|([\p{L}_][\p{L}\p{N}_]*))/gu;
+  for (const [, dash, , quoted, bare] of line.text.matchAll(tokens)) {
+    const id = quoted ?? bare;
+    if (!id) continue;
+    for (let n = end.number + 1; n <= doc.lines; n++) {
+      const next = doc.line(n);
+      if ((dash ? next.text.trimStart() : next.text) !== id) continue;
+      end = next;
+      break;
+    }
+  }
+  return end.to;
+}
+
 export const CONFIGURE_TEMPLATES_KEY = "\u0000configure";
+const EMMET_KEY = "\u0000emmet";
+
+/** Wraps `from..to` with the abbreviation the user enters. */
+async function surroundWithEmmet(view: EditorView, from: number, to: number, indent: string, syntax: EmmetSyntax) {
+  const { doc } = view.state;
+  const text = dedentSelection(view.state.sliceDoc(from, to), indent).join("\n");
+  // The prompt checks what is typed with the engine.
+  await loadEmmet();
+  const abbreviation = await promptAbbreviation({
+    title: "Surround with Emmet",
+    label: tx("Abbreviation, e.g."),
+    example: "ul>li*",
+    valid: (value) => wrapWithAbbreviation(value, text, syntax) !== null,
+  });
+  view.focus();
+  const wrapped = abbreviation && wrapWithAbbreviation(abbreviation, text, syntax);
+  if (!wrapped || view.state.doc !== doc || view.state.readOnly) return;
+  view.dispatch({ selection: EditorSelection.range(from, to) });
+  applySnippet(view, [{ from, to, snippet: `${wrapped}\${0}` }]);
+}
 
 /**
  * ⌥⌘T: wraps the selection (or, without one, `target` — the statement at the
  * caret — or the current line). As in IDEA the popup lists the language's
- * surrounders (mnemonics 1–9, 0, A–Z), then the `$SELECTION$` live templates
+ * surrounders (mnemonics 1–9, 0, A–Z), then the `$SELECTION$` live templates, Emmet in markup
  * and "Configure Live Templates…".
  */
 export function surroundWith(
@@ -487,13 +539,32 @@ export function surroundWith(
   const indent = /^[ \t]*/.exec(first.text)![0];
   if (from - first.from <= indent.length) from = first.from + indent.length;
   while (to > from && /\s/.test(state.sliceDoc(to - 1, to))) to--;
-  const selection = state.sliceDoc(from, to);
-  const last = state.doc.lineAt(to);
+  let last = state.doc.lineAt(to);
   const lines = !selected || (from === first.from + indent.length && !state.sliceDoc(to, last.to).trim());
+  if (lines && language === "ruby") {
+    const end = heredocsEnd(state.doc, last);
+    if (end > last.to) to = end;
+    last = state.doc.lineAt(to);
+  }
+  const selection = state.sliceDoc(from, to);
   const inline = selected && first.number === last.number && !!selection.trim();
-  const surrounders = templatesOnly ? [] : surroundersFor(language, { lines, inline });
-  const entries = surroundEntries(surrounders, templates);
-  const byId = new Map<string, Surrounder | LiveTemplate>([...surrounders, ...templates].map((x) => [x.id, x]));
+  const surrounders = templatesOnly ? [] : surroundersFor(language, { lines, inline, indented: !!indent });
+  const emmet = selection.trim() ? surroundSyntax(state, language, from, to) : null;
+  const wrappers: LiveTemplate[] = emmet
+    ? [
+        ...templates,
+        {
+          id: EMMET_KEY,
+          group: "",
+          abbrev: "Emmet",
+          description: tx("Surround with an Emmet abbreviation"),
+          body: "",
+          contexts: [],
+        },
+      ]
+    : templates;
+  const entries = surroundEntries(surrounders, wrappers);
+  const byId = new Map<string, Surrounder | LiveTemplate>([...surrounders, ...wrappers].map((x) => [x.id, x]));
   const items: ChooserItem[] = [];
   for (const e of entries) {
     if (e.kind === "template" && !templatesOnly && !items.some((i) => i.section))
@@ -529,6 +600,10 @@ export function surroundWith(
       }
       const t = byId.get(item.key);
       if (!t || view.state.sliceDoc(from, to) !== selection) return;
+      if (emmet && item.key === EMMET_KEY) {
+        void surroundWithEmmet(view, from, to, indent, emmet);
+        return;
+      }
       view.dispatch({ selection: EditorSelection.range(from, to) });
       void expandInto(view, t, from, to, { selection, selectionIndent: indent });
     },
@@ -570,7 +645,10 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
   const withAction = !!t.action && !!getAction(t.action) && !diffPane;
   const candidates = candidatesFor(t, target, withAction);
   const run = (c: PostfixTarget["candidates"][number]) => {
-    const expr = t.wrapCompound && isCompound(c.text) ? `(${c.text})` : c.text;
+    // The snippet indents every line after the first, but not to the level `$EXPR$` has in the body.
+    const indent = /^[ \t]*/.exec(view.state.doc.lineAt(c.from).text)![0];
+    const text = c.text.replaceAll(`\n${indent}`, `\n${/^(\t*).*\$EXPR\$/m.exec(t.body)?.[1] ?? ""}`);
+    const expr = t.wrapCompound && isCompound(c.text) ? `(${text})` : text;
     // The key may have grown since the target was computed (completion).
     const end = Math.max(target.end, view.state.selection.main.head);
     if (withAction) {
@@ -593,7 +671,8 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
       })();
       return;
     }
-    void expandInto(view, t, c.from, end, { predefined: { EXPR: expr }, expression: c.text });
+    const values = t.values?.(text, { state: view.state, pos: c.from });
+    void expandInto(view, t, c.from, end, { predefined: { EXPR: expr, ...values }, expression: c.text });
   };
   if (candidates.length <= 1) {
     if (candidates[0]) run(candidates[0]);
@@ -628,7 +707,8 @@ async function runPostfixAction(
   const insert = statement && !/^[ \t]*;/.test(after) ? ";" : "";
   view.dispatch({ changes: { from: dot, to: end, insert }, selection: EditorSelection.range(from, dot) });
   markPostfixIntroduce(view);
-  if (await executeAction(action)) return true;
+  // Part of the expansion: a recorded macro has the key that expanded it and must not run this again.
+  if (await executeActionQuietly(action)) return true;
   // The action didn't run (unavailable / cancelled): don't leak the marker into a later introduce.
   consumePostfixIntroduce(view);
   if (insert)

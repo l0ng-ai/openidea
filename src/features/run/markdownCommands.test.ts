@@ -49,6 +49,59 @@ describe("Markdown commands", () => {
     expect(trimPrompt(['echo "a # b" # note', "$ git log #x", "#!/bin/sh"])).toEqual(['echo "a # b"', "git log"]);
     expect(markdownCommands("```powershell\n$env:X = 1 # keep\n```", accepts)[0]?.lines).toEqual(["$env:X = 1 # keep"]);
   });
+
+  it("takes only a lone $ for the prompt, not a variable's or a substitution's", () => {
+    const written = ["$JAVA_HOME/bin/java -version", "${CC:-cc} main.c", "$(npm bin)/eslint .", "$'./a b'"];
+    expect(trimPrompt(written)).toEqual(written);
+    expect(trimPrompt(["$ $EDITOR notes.txt", "$\tls", "  $ pwd", "$", "$ # note"])).toEqual([
+      "$EDITOR notes.txt",
+      "ls",
+      "pwd",
+    ]);
+  });
+
+  it("keeps the text of a here-document as written", () => {
+    const manifest = ["apiVersion: v1", "metadata:", "  name: demo # the name", "", "# labels", "  labels: {}", "EOF"];
+    const block = ["$ cat <<EOF | kubectl apply -f - # apply it", ...manifest, "  kubectl get pods # check"];
+    const commands = ["cat <<EOF | kubectl apply -f -", ...manifest, "kubectl get pods"];
+    expect(trimPrompt(block)).toEqual(commands);
+    const fenced = ["  ```sh", ...block.map((l) => l && `  ${l}`), "  ```"].join("\n");
+    expect(markdownCommands(fenced, accepts)[0]?.lines).toEqual(commands);
+
+    expect(trimPrompt(["cat <<-'END' > a.py", "\tif x:", "\t  # y", "\tEND", " ls"])).toEqual([
+      "cat <<-'END' > a.py",
+      "if x:",
+      "  # y",
+      "END",
+      "ls",
+    ]);
+  });
+
+  it("doesn't take other << for a here-document", () => {
+    expect(trimPrompt(["cat <<<EOF", "  ls # a", "EOF"])).toEqual(["cat <<<EOF", "ls", "EOF"]);
+    expect(trimPrompt(["echo $((x << n))", "  ls # a"])).toEqual(["echo $((x << n))", "ls"]);
+  });
+
+  it("runs only the commands of a console block, not what they printed", () => {
+    const run = (...body: string[]) => markdownCommands(["```console", ...body, "```"].join("\n"), accepts)[0]?.lines;
+    expect(run("$ git status", "On branch main", "", "$ npm run build", "> app@1.0.0 build", "> vite build")).toEqual([
+      "git status",
+      "npm run build",
+    ]);
+    expect(run("$ docker run \\", ">   --rm \\", "  alpine true", "Pulling alpine")).toEqual([
+      "docker run \\",
+      "--rm \\",
+      "alpine true",
+    ]);
+    expect(run("$ cat <<EOF", "  a: 1", "EOF", "  a: 1")).toEqual(["cat <<EOF", "  a: 1", "EOF"]);
+    // Without prompts every line is a command.
+    expect(run("mise install", "mvn test")).toEqual(["mise install", "mvn test"]);
+  });
+
+  it("doesn't take a variable named like a tool for its command", () => {
+    expect(markdownCommands("```php\n$mvn = new Maven();\n```", accepts)).toEqual([]);
+    expect(markdownCommands("```text\n$ mvn test\n```", accepts).map((e) => e.lines)).toEqual([["mvn test"]]);
+  });
 });
 
 describe("Markdown command menu", () => {

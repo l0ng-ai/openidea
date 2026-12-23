@@ -847,7 +847,7 @@ const rubyLoadPath = (
 
 const hasGoMain = (content?: string) => content === undefined || /^\s*package\s+main\b/m.test(content);
 const hasRustMain = (content?: string) =>
-  content === undefined || /^(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(/m.test(content);
+  content === undefined || /^(?:#\[.*\]\s*)?(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(/m.test(content);
 const hasCMain = (content?: string) => content === undefined || /^\s*(?:int|void)\s+main\s*\(/m.test(content);
 /** A top-level `fun main` (with or without `args`, `suspend` allowed). */
 const hasKotlinMain = (content?: string) => content === undefined || /^(?:suspend\s+)?fun\s+main\s*\(/m.test(content);
@@ -1204,6 +1204,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
 
 /** Last line (0-based, inclusive) of the declaration starting at `target.line`. */
 export function targetEnd(lines: readonly string[], target: RunTarget, python: boolean): number {
+  if (target.endLine !== undefined) return target.endLine;
   const start = target.line;
   if (python) {
     const indent = /^\s*/.exec(lines[start] ?? "")![0].length;
@@ -1315,6 +1316,9 @@ export function fileTargets(
     cargoRoots(input.configs),
     metadata === undefined ? undefined : metadata.length > 0,
   );
+  // One ScalaTest spec runs only through sbt; Gradle and Maven run its class.
+  if (targets.some((t) => t.scalaTests) && testConfigFor(s.rel, [...input.configs], undefined, content)?.kind !== "sbt")
+    return targets.filter((t) => !t.scalaTests);
   // `src/bin/<name>/main.rs` runs only through its binary's configuration.
   if (
     rust &&
@@ -1380,7 +1384,7 @@ export function produceContext(input: ContextInput, env: ToolEnv): Produced | nu
     if (inner) {
       const p = elementProduction(input, env, inner);
       if (p) return p;
-      if (inner.kind === "test" && input.path.endsWith(".scala")) return null;
+      if ((inner.kind === "test" || inner.scalaTests) && input.path.endsWith(".scala")) return null;
     }
   }
   return produceFile(input, env);

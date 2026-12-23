@@ -95,6 +95,7 @@ import {
   usageRole,
   type DeclarationTarget,
 } from "./syntaxFallback";
+import { workflowUsesAt } from "./githubWorkflows";
 import { showHint, showPendingHint } from "./hint";
 import { outsideProjectReason } from "./outsideProject";
 import { caretAnchor, openPopup, updatePopup, type ListPopupItem } from "./popupStore";
@@ -129,6 +130,7 @@ import {
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 import { cssVariableAt, STYLESHEETS } from "./cssVariables";
+import { sassDeclaration } from "./sassMembers";
 import {
   CONFIGURATION_NAVIGATION_MAX_AGE,
   configurationNavigationRevision,
@@ -1003,6 +1005,13 @@ async function gotoResolved(
     if (cssVariableAt(line.text, offset - line.from) && (await gotoWebReference(view, doc, pos, offset, superseded)))
       return;
   }
+  // A Sass function, mixin or variable of another file: the server knows this file's only.
+  const sass = declaration ? await sassDeclaration(view, offset) : null;
+  if (superseded()) return;
+  if (sass) {
+    await navigateTo(sass.location);
+    return;
+  }
   // Python: its servers have no type hierarchy and see one root, so the IDE's inheritance
   // graph answers implementations too (merged with the server's, not replacing them).
   const graphTargets = kind === "implementation" ? pythonImplementations(doc, pos) : null;
@@ -1317,7 +1326,9 @@ async function followReferenceAt(
   if (!ref) return false;
   try {
     if (ref.kind === "file" && ref.path === doc.path && ref.fragment) {
-      const target = fragmentOffset(view.state.doc.toString(), doc.path, ref.fragment);
+      const text = view.state.doc;
+      const target = await fragmentOffset(text.toString(), doc.path, ref.fragment);
+      if (view.state.doc !== text || superseded()) return true;
       if (target !== null) {
         view.dispatch({ selection: EditorSelection.cursor(target), effects: EditorView.scrollIntoView(target) });
         view.focus();
@@ -1474,7 +1485,9 @@ function linkAt(view: EditorView, x: number, y: number): { from: number; to: num
     const own = definition.referenceAt?.(view.state, pos);
     if (own) return { from: own.from, to: own.to, link: false };
   }
-  const text = textReference(view.state.doc, pos);
+  const doc = docOf(view);
+  const text =
+    (doc && !doc.virtual && workflowUsesAt(view.state.doc, pos, doc.path)) || textReference(view.state.doc, pos);
   if (text) return { from: text.from, to: text.to, link: true };
   const word = navigationWord(view, pos);
   return word && word.from < word.to ? { from: word.from, to: word.to, link: false } : null;
