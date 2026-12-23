@@ -397,12 +397,22 @@ export async function loadConfigs(): Promise<void> {
       loadError: null,
       selectedId,
     });
-    if (isRemoteWindow()) void reattachRemoteRuns(root, configs);
+    if (isRemoteWindow() && !reattached) {
+      reattached = true;
+      void reattachRemoteRuns(root, configs);
+    }
   } catch (e) {
     if (seq !== loadConfigsSeq) return;
     useRun.setState({ loaded: true, loadError: e instanceof Error ? e.message : String(e) });
   }
 }
+
+/**
+ * Whether the runs that were there when this project opened have been picked up. Only then: a run
+ * this window is starting is on the backend's list before its tab knows its id, and a later reload
+ * of the configurations would show it in a second tab.
+ */
+let reattached = false;
 
 /** Reattaches running `ProcessManager` sessions (including `docker compose up`, `docker run` and apps) on a persistent remote daemon. */
 async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig[]): Promise<void> {
@@ -410,12 +420,15 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
   try {
     live = await commands.runList();
   } catch {
+    if (useProject.getState().project?.root === root) reattached = false;
     return;
   }
   if (useProject.getState().project?.root !== root) return;
   for (const info of live) {
     if (!info.running) continue;
-    if (useRun.getState().sessions.some((s) => s.runId === info.id)) continue;
+    const { sessions } = useRun.getState();
+    if (sessions.some((s) => s.runId === info.id || (s.status === "starting" && s.config.id === info.configId)))
+      continue;
     const sessionId = `run${++sessionSeq}`;
     const channel = new Channel<OutputChunk>();
     let generation = 0;
@@ -2538,6 +2551,7 @@ export function resetRuns(stopBackend = true) {
   runtimes.clear();
   activeUnityRun = null;
   pendingExits.clear();
+  reattached = false;
   resetTomcatSessions();
   useRun.setState({
     configs: [],

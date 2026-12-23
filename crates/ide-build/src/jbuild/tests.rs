@@ -296,7 +296,7 @@ impl Fixture {
             ("settings.gradle", "rootProject.name = 'root'\ninclude 'lib', 'app'\n"),
             (
                 "build.gradle",
-                "subprojects {\n  apply plugin: 'java'\n  group = 't'\n  tasks.withType(JavaCompile).configureEach { options.release = 11; options.encoding = 'UTF-8' }\n}\n",
+                "subprojects {\n  apply plugin: 'java'\n  group = 't'\n  tasks.withType(JavaCompile).configureEach { if (options.hasProperty('release')) options.release = 11; options.encoding = 'UTF-8' }\n}\n",
             ),
             ("lib/build.gradle", ""),
             (

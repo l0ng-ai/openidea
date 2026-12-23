@@ -734,7 +734,7 @@ pub fn gradle_compile_file_plan(
         if per_project {
             args.push(crate::gradle::ISOLATED_PROJECTS_ARG.into());
         } else {
-            args.push("-Dorg.gradle.configuration-cache=false".into());
+            args.extend(crate::gradle::NO_CONFIGURATION_CACHE.map(String::from));
             args.extend(crate::gradle::no_isolated_projects(&gradle_dir, &gradle.env));
         }
         args.extend([
@@ -1537,6 +1537,7 @@ done
             "--console=plain",
             "-q",
             "-Dorg.gradle.configuration-cache=false",
+            "-Dorg.gradle.unsafe.configuration-cache=off",
             "--init-script",
             script.as_str(),
             "-Popenidea.target=:app",

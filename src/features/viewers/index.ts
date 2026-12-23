@@ -229,18 +229,21 @@ export function activate(): () => void {
     }),
     registerEditorKind({
       kind: IMAGE_KIND,
+      restorable: true,
       component: ImageViewer,
       title: titleOf,
       icon: iconOf,
     }),
     registerEditorKind({
       kind: BINARY_KIND,
+      restorable: true,
       component: HexViewer,
       title: titleOf,
       icon: iconOf,
     }),
     registerEditorKind({
       kind: MEDIA_KIND,
+      restorable: true,
       component: MediaViewer,
       title: titleOf,
       icon: iconOf,

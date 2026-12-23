@@ -608,9 +608,20 @@ function finishCommitDraft(
   keepMessageAfterCommit(message, clear, draft);
   if (useVcs.getState().root !== draft.root) return;
   // What the user left out of this commit stays left out; only the committed changes start over.
-  const { checks: userChecks, excludedHunks, excludedHunkLines } = useCommit.getState();
+  const { dialogList, checks: userChecks, excludedHunks, excludedHunkLines } = useCommit.getState();
+  const checks = remainingOverrides(userChecks, included);
+  if (dialogList)
+    for (const { path } of included) {
+      const check = userChecks.get(path);
+      const newBlocks =
+        excludedHunks.get(path) !== draft.excludedHunks.get(path) ||
+        excludedHunkLines.get(path) !== draft.excludedHunkLines.get(path);
+      // Left out since the commit started, by a dialog reopened meanwhile. Blocks left out of a file
+      // may not match its new HEAD, so all of the file stays out.
+      if (check === "none" || (check === "hunks" && newBlocks)) checks.set(path, "none");
+    }
   useCommit.setState({
-    checks: remainingOverrides(userChecks, included),
+    checks,
     excludedHunks: remainingOverrides(excludedHunks, included),
     excludedHunkLines: remainingOverrides(excludedHunkLines, included),
     checkResult: null,
