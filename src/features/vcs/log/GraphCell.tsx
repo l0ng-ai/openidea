@@ -42,7 +42,11 @@ export function GraphCell({
   const height = useRowHeight(ROW);
   const cy = height / 2;
   const width = row.width * LANE;
-  // Hovered and highlighted edges are drawn last so crossings never hide them.
+  const nodeHighlighted = !!row.id && !!highlightedNodes?.has(row.id);
+  const nodeDimmed = activeColor != null && !nodeHighlighted;
+  // Hovered and highlighted edges are drawn last so crossings never hide them;
+  // unrelated edges fade into the background while a hover is active.
+  const hovering = activeColor != null;
   const rank = (s: GraphSegment) =>
     s.edge != null && activeColor === s.edge
       ? 2
@@ -61,6 +65,7 @@ export function GraphCell({
         d={path}
         stroke={laneColor(s.color)}
         strokeWidth={rank(s) > 0 ? 2.8 : 1.4}
+        opacity={hovering && rank(s) === 0 ? 0.18 : undefined}
         pointerEvents="none"
         strokeLinecap={s.dashed ? "butt" : "square"}
         strokeDasharray={s.dashed ? "2 2" : undefined}
@@ -156,13 +161,23 @@ export function GraphCell({
         <circle
           cx={x(row.lane)}
           cy={cy}
-          r={row.id && highlightedNodes?.has(row.id) ? 6 : head ? 5 : 3.8}
+          r={nodeHighlighted ? 6 : head ? 5 : 3.8}
           fill={head ? "var(--log-row-bg, var(--bg-app))" : laneColor(row.color)}
           stroke={laneColor(row.color)}
           strokeWidth={head ? 1.5 : 0}
+          opacity={nodeDimmed ? 0.25 : undefined}
           pointerEvents="none"
         />
-        {head && <circle cx={x(row.lane)} cy={cy} r={2.5} fill={laneColor(row.color)} pointerEvents="none" />}
+        {head && (
+          <circle
+            cx={x(row.lane)}
+            cy={cy}
+            r={2.5}
+            fill={laneColor(row.color)}
+            opacity={nodeDimmed ? 0.25 : undefined}
+            pointerEvents="none"
+          />
+        )}
       </g>
     </svg>
   );
