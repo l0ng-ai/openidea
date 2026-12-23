@@ -33,9 +33,9 @@ test("contexts complete in a GitHub workflow's expressions", async ({ workbench:
   await expect(options.filter({ hasText: "strategy" })).toBeVisible();
   await page.keyboard.type("eps.");
   await expect(options).toHaveText(["meta"]);
-  await page.keyboard.press("Enter");
+  await options.click();
   await page.keyboard.type(".outputs.");
   await expect(options).toHaveText(["version"]);
-  await page.keyboard.press("Enter");
+  await options.click();
   await expect(editor.locator(".cm-line").nth(6)).toHaveText("      - run: echo ${{ steps.meta.outputs.version}}");
 });
