@@ -4866,6 +4866,8 @@
   "Pushed {count} tags to {remote}": "Pushed {count} tags to {remote}",
   "Pushed {n} commit to {remote}": "Pushed {n} commit to {remote}",
   "Pushed {n} commits to {remote}": "Pushed {n} commits to {remote}",
+  "Put attributes on one line": "Put attributes on one line",
+  "Put attributes on separate lines": "Put attributes on separate lines",
   "PyPI": "PyPI",
   "Python": "Python",
   "Python Console": "Python Console",
