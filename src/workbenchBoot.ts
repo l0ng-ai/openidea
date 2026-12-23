@@ -1,4 +1,5 @@
 import { activateFeatures, featuresReady } from "./features";
+import { dispatchAfterFeatureStages } from "./platform/dispatcherStages";
 import { queueEarlyKeys } from "./platform/earlyKeys";
 import { setLocale } from "./platform/i18n";
 import { isTauri } from "./platform/ipc";
@@ -53,20 +54,12 @@ export async function initializeWorkbenchWindow(options: { phone?: boolean } = {
     // If launch handling never installed (e.g. a feature failed to load), don't strand the splash.
     if (!startupLaunchHandlingWasInstalled()) releaseStartupSplash();
   });
-  const installDispatcher = () => {
-    // Features (terminal, Vim) registered their key handlers during activation; install
-    // the global dispatcher after them so their capture-phase handlers run first.
-    installKeyboardDispatcher();
-    earlyKeys?.release();
-  };
-  if (import.meta.env.DEV) {
-    await featuresReady();
-    installDispatcher();
-    markStartup("features");
-  } else {
-    markStartup("features");
-    void featuresReady().then(installDispatcher);
-  }
+  // The dispatcher follows feature activation: it is installed once the first-interaction
+  // features registered their key handlers and claims, and again behind those of every
+  // feature that loads later.
+  dispatchAfterFeatureStages(() => earlyKeys?.release());
+  if (import.meta.env.DEV) await featuresReady();
+  markStartup("features");
   return Workbench;
 }
 
