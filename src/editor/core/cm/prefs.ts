@@ -890,6 +890,7 @@ const MARKUP_LANGUAGES = new Set([
   "vue",
   "svelte",
   "jsp",
+  "gsp",
   "django-html",
   "jinja-html",
   "gohtml",
@@ -1201,7 +1202,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (json && k.jsonQuoteNames) out.push(jsonNameQuotes);
   // Simultaneous `<tag></tag>` editing, from the syntax tree: every mode backed by
   // `@lezer/html` or `@lezer/xml` (HTML, XML, Avalonia XAML, UXML, Vue, Svelte, Angular,
-  // Thymeleaf, JSP, Django, Jinja, Twig, FreeMarker, PHP, Razor, Astro), and JSX / TSX.
+  // Thymeleaf, JSP, GSP, Django, Jinja, Twig, FreeMarker, PHP, Razor, Astro), and JSX / TSX.
   // Token-based modes (ERB, Blade) have no syntax tree, so they stay out.
   if (!o.readOnly && k.simultaneousTagEditing && MARKUP_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
   if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language)) out.push(tagAttributes, emptyTag(o.language));

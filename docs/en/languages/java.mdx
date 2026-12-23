@@ -13,6 +13,7 @@ OpenIDEA uses `java-analyzer` by default for Java code insight. Kotlin uses JetB
 | Kotlin                 | Kotlin LSP (JetBrains, `kotlin-lsp`)      | Kotlin Language Server (fwcd, `kotlin-language-server`), `kmp-lsp` | Kotlin Debug Adapter (fwcd)                                             |
 | Groovy, Gradle scripts | `groovy-language-server` (you provide it) |                                                                    |                                                                         |
 | JSP                    | none (highlighting only)                  |                                                                    |                                                                         |
+| GSP                    | none (highlighting only)                  |                                                                    |                                                                         |
 
 A fallback starts only while the server listed before it is not installed. To pick one explicitly, open **Settings › Languages & Frameworks › Language Servers**, select either server and use **Language server for Java** (or Kotlin): **Automatic** uses the first one available, **None** turns code insight off. The choice can be global or for the current project.
 
@@ -176,4 +177,4 @@ To add locales to a bundle, enter its base name and the new locales. Files that 
 - Java tests run through Maven or Gradle. A project without either build tool has no test runner.
 - The jdtls compiler (ECJ) is stricter than javac in some places. Known case: a generic method call used directly as an `if`, `while`, `for` or `do` condition or a ternary condition — for example `if (getCacheObject(key))` with a `<T> T getCacheObject(String key)` method — compiles with javac but ECJ reports `Type mismatch: cannot convert from Object to boolean`. Assigning the call to a `boolean` variable first compiles on both (see [#2624](https://github.com/l0ng-ai/openidea/issues/2624)).
 - The Kotlin bridge is Maven only and exposes compiled Kotlin classes to Java. It does not give Java-to-Kotlin source navigation or refactoring.
-- Groovy needs a `groovy-language-server` you build yourself, and JSP has syntax highlighting only.
+- Groovy needs a `groovy-language-server` you build yourself, and JSP and GSP have syntax highlighting only.
