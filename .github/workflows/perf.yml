@@ -65,6 +65,8 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         with:
           node-version: 22
+          # The checkout lives in head/, not the workspace root.
+          cache-dependency-path: head/pnpm-lock.yaml
           cache: ${{ runner.environment != 'self-hosted' && 'pnpm' || '' }}
           package-manager-cache: ${{ runner.environment != 'self-hosted' }}
       - name: Install head dependencies
