@@ -625,9 +625,7 @@ export function registerLspActions(): () => void {
       runRefactoring(v, "changeSignature"),
     ),
     editorAction("refactor.safeDelete", "Safe Delete…", "Refactor", safeDelete),
-    editorAction("refactor.invertBoolean", "Invert Boolean…", "Refactor", (v) =>
-      runRefactoring(v, "invertBoolean"),
-    ),
+    editorAction("refactor.invertBoolean", "Invert Boolean…", "Refactor", (v) => runRefactoring(v, "invertBoolean")),
     editorAction(
       "code.generate",
       "Generate…",
