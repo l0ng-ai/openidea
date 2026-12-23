@@ -22,6 +22,12 @@ pub(crate) const ISOLATED_PROJECTS_ARG: &str = "-Popenidea.isolated=true";
 /// Appended to those scripts for such a build.
 pub(crate) const CANONICAL_PATHS_SCRIPT: &str = include_str!("gradle-canonical-paths.gradle");
 
+/// Arguments turning the configuration cache off for a step whose init script reads the evaluated
+/// projects. Not `--no-configuration-cache`: Gradle before 6.6 doesn't know the option and stops.
+/// The property had the second name until 8.1; Gradle 6.5 takes `off` for it but not `false`.
+pub(crate) const NO_CONFIGURATION_CACHE: [&str; 2] =
+    ["-Dorg.gradle.configuration-cache=false", "-Dorg.gradle.unsafe.configuration-cache=off"];
+
 /// Arguments turning Isolated Projects off for the IDE build step of the build at `dir`, when the
 /// build enables it: Gradle refuses the step without the configuration cache, and its init script
 /// reads projects across the build. Other builds keep their command line.
