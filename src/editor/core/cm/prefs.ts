@@ -81,6 +81,7 @@ import { linkedTags } from "./linkedTags";
 import { emptyTag } from "./emptyTag";
 import { splitTag } from "./splitTag";
 import { cdata } from "./cdata";
+import { pythonSelf } from "./pythonSelf";
 import { tagAttributes } from "./tagAttributes";
 import { textDrag } from "./textDrag";
 import { splitStringPaste, stringClipboard } from "./stringClipboard";
@@ -1122,6 +1123,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (k.pairQuotes && !o.readOnly && o.language)
     out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
   if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
+  if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
   if (k.tabOutOfPair) out.push(tabOut);
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));

@@ -266,6 +266,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     smartIndent: true,
     insertDocStub: true,
     closeJavadocTags: true,
+    insertPythonSelf: true,
     backspaceUnindent: "autoindent",
     /** The styles Cycle Identifier Case goes through. */
     cycleCase: { snake: true, screaming: true, kebab: true, camel: true, pascal: true },

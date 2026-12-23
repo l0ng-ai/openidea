@@ -981,6 +981,10 @@ const SMART_KEYS = editorPage({
       items: [{ t: "check", key: `${P}.smartKeys.closeJavadocTags`, label: "Automatically insert closing tag" }],
     },
     {
+      title: "Python",
+      items: [{ t: "check", key: `${P}.smartKeys.insertPythonSelf`, label: "Insert 'self' when defining a method" }],
+    },
+    {
       title: "Cycle Identifier Case",
       items: [
         { t: "check", key: `${P}.smartKeys.cycleCase.snake`, label: "snake_case" },

@@ -330,6 +330,8 @@ pub struct SmartKeysSettings {
     pub insert_doc_stub: bool,
     /// JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`.
     pub close_javadoc_tags: bool,
+    /// Python › Insert 'self' when defining a method: `(` after a method's name adds `self` or `cls`.
+    pub insert_python_self: bool,
     /// Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`.
     pub backspace_unindent: String,
     /// The styles Cycle Identifier Case goes through.
@@ -378,6 +380,7 @@ impl Default for SmartKeysSettings {
             smart_indent: true,
             insert_doc_stub: true,
             close_javadoc_tags: true,
+            insert_python_self: true,
             backspace_unindent: "autoindent".into(),
             cycle_case: CycleCaseSettings::default(),
         }
