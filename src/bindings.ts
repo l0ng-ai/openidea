@@ -1134,6 +1134,8 @@ export const commands = {
 	docSyncFromDisk: () => typedError<null, IdeError>(__TAURI_INVOKE("doc_sync_from_disk")),
 	/**  `docker compose` start / stop / restart / down of a project found through labels. */
 	dockerComposeOp: (request: RequestId, endpoint: DockerEndpoint, project: string, files: string[], workingDir: string | null, op: ComposeOp, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_compose_op", { request, endpoint, project, files, workingDir, op, onOutput })),
+	/**  Runs a Compose service in `replicas` containers. */
+	dockerComposeScale: (request: RequestId, endpoint: DockerEndpoint, service: ComposeService, replicas: number, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_compose_scale", { request, endpoint, service, replicas, onOutput })),
 	dockerContainerOp: (endpoint: DockerEndpoint, ids: string[], op: ContainerOp) => typedError<null, IdeError>(__TAURI_INVOKE("docker_container_op", { endpoint, ids, op })),
 	/**  One-shot resource usage snapshot of a running container (`docker stats --no-stream`). */
 	dockerContainerStats: (endpoint: DockerEndpoint, id: string) => typedError<DockerContainerStats, IdeError>(__TAURI_INVOKE("docker_container_stats", { endpoint, id })),
@@ -9341,6 +9343,16 @@ export type ComposePreviewItem = {
 	parameterCount?: number,
 	sourceFile?: string | null,
 	lineNumber?: number,
+};
+
+/**  A service of a Compose project, as the labels of one of its containers describe it. */
+export type ComposeService = {
+	project: string,
+	service: string,
+	files: string[],
+	/**  The `--env-file`s the project was started with; none = its `.env`. */
+	envFiles: string[],
+	workingDir: string | null,
 };
 
 /**  Why `composer install` is due in a Composer project. */
