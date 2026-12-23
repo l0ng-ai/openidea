@@ -3305,6 +3305,7 @@
   "Invalid svn revision: {revisionText}": "Invalid svn revision: {revisionText}",
   "Invert": "Invert",
   "Invert if statement": "Invert if statement",
+  "Transform conditional expression into if/else statement": "Transform conditional expression into if/else statement",
   "Invocations": "Invocations",
   "Is Android Studio installed? It could not open {dir}/android.": "Is Android Studio installed? It could not open {dir}/android.",
   "Is Xcode installed? It could not open {project}.": "Is Xcode installed? It could not open {project}.",
