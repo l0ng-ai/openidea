@@ -9,6 +9,7 @@ import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
 import { conditionalIntentions } from "./conditional";
 import { deMorganIntentions } from "./deMorgan";
+import { flipComparisonIntentions } from "./flipComparison";
 import { flipIfIntentions } from "./flipIf";
 import { numberLiteralIntentions } from "../numberLiterals";
 
@@ -204,6 +205,7 @@ const javascriptSemantics: LanguageSemantics = {
   intentions: (view) => [
     ...flipIfIntentions(view),
     ...deMorganIntentions(view),
+    ...flipComparisonIntentions(view),
     ...conditionalIntentions(view),
     ...numberLiteralIntentions(view, "javascript"),
   ],
