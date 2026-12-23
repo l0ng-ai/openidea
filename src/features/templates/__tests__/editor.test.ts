@@ -59,6 +59,8 @@ const MODES: Record<string, string> = {
   java: "Java",
   go: "Go",
   csharp: "C#",
+  c: "C",
+  cpp: "C++",
   php: "PHP",
   ruby: "Ruby",
 };
@@ -515,6 +517,84 @@ describe("C# postfix templates", () => {
     expect(await expand("return ok.if")).toBeNull();
     expect(await expand('Log("ok.par', '");')).toBeNull();
     expect(await expand("// ok.par")).toBeNull();
+  });
+});
+
+describe("C and C++ postfix templates", () => {
+  const expand = async (language: string, code: string, rest = "") => {
+    const before = `void f() {\n    ${code}`;
+    const v = await editor(language, `${before}${rest}\n}\n`, before.length, [indentUnit.of("    ")]);
+    if (!expandPostfixAtCaret(v)) return null;
+    await tick();
+    const { items, onPick } = useChooser.getState().request ?? {};
+    if (items) {
+      onPick!(items.at(-1)!, "");
+      await tick();
+    }
+    const doc = v.state.doc.toString();
+    return doc.slice(before.length - code.length, doc.length - "\n}\n".length);
+  };
+  const block = (head: string, tail = "") => `${head} {\n        \n    }${tail}`;
+
+  it.each([
+    ["ok.if", block("if (ok)")],
+    ["a == b.if", block("if (a == b)")],
+    ["i < n.while", block("while (i < n)")],
+    ["!done.while", block("while (!done)")],
+    ["a && b.else", block("if (!(a && b))")],
+    ["a < b.else", block("if (!(a < b))")],
+    ["next(p).do", block("do", " while (next(p));")],
+    ["p->kind.switch", block("switch (p->kind)")],
+    ["n.fori", block("for (int i = 0; i < n; ++i)")],
+    ["*p.return", "return *p;"],
+  ])("expands %s in both", async (code, expected) => {
+    expect(await expand("c", code)).toBe(expected);
+    expect(await expand("cpp", code)).toBe(expected);
+  });
+
+  it.each([
+    ["c", "p->next.null", block("if (p->next == NULL)")],
+    ["c", "p.nn", block("if (p != NULL)")],
+    ["c", "load_user(id).var", "int load_user_value = load_user(id);"],
+    ["c", "auto x = p.cast", "auto x = (() p)"],
+    ["cpp", "p->next.null", block("if (p->next == nullptr)")],
+    ["cpp", "p.nn", block("if (p != nullptr)")],
+    ["cpp", "user.get_name().var", "auto name = user.get_name();"],
+    ["cpp", "std::vector<int>{1, 2}.foreach", block("for (auto &&item : std::vector<int>{1, 2})")],
+    ["cpp", "std::sort(items.beg", "std::sort(items.begin(), items.end()"],
+    ["cpp", "std::sort(items.cbeg", "std::sort(items.cbegin(), items.cend()"],
+    ["cpp", "auto x = p.static_cast", "auto x = static_cast<>(p)"],
+    ["cpp", "auto x = p.dynamic_cast", "auto x = dynamic_cast<>(p)"],
+    ["cpp", "auto x = p.const_cast", "auto x = const_cast<>(p)"],
+    ["cpp", "auto x = p.reinterpret_cast", "auto x = reinterpret_cast<>(p)"],
+    ["cpp", "g(arg.forward", "g(std::forward<decltype(arg)>(arg)"],
+    ["cpp", "auto x = Foo.new", "auto x = new Foo()"],
+    ["cpp", "auto x = std::vector<int>.make_unique", "auto x = std::make_unique<std::vector<int>>()"],
+    ["cpp", "auto x = Foo.make_shared", "auto x = std::make_shared<Foo>()"],
+    ["cpp", "auto x = load().co_await", "auto x = co_await load()"],
+    ["cpp", "x.co_yield", "co_yield x"],
+    ["cpp", "x.co_return", "co_return x;"],
+  ])("expands in %s: %s", async (language, code, expected) => {
+    expect(await expand(language, code)).toBe(expected);
+  });
+
+  it("works inside a C++ template", async () => {
+    const before = "template <class T>\nvoid f(T a) {\n    a.par";
+    const v = await editor("cpp", `${before}\n}\n`, before.length);
+    expect(templatesAt(v.state, before.length).map((t) => t.abbrev)).toContain("fori");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("template <class T>\nvoid f(T a) {\n    (a)\n}\n");
+  });
+
+  it("offers C++ templates only in C++, statements only where one can start, and nothing in strings", async () => {
+    expect(await expand("c", "items.foreach")).toBeNull();
+    expect(await expand("c", "p.static_cast")).toBeNull();
+    expect(await expand("cpp", "auto a = items.foreach")).toBeNull();
+    expect(await expand("cpp", "return ok.if")).toBeNull();
+    expect(await expand("cpp", 'log("ok.par', '");')).toBeNull();
+    expect(await expand("cpp", "// ok.par")).toBeNull();
+    expect(await expand("cpp", 'x = R"(ok.par', ')";')).toBeNull();
   });
 });
 

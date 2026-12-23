@@ -776,6 +776,16 @@ describe("editor context", () => {
     expect(suggestVariableName("42", "typescript")).toBe("value");
     expect(suggestVariableName("args.Object", "csharp")).toBe("objectValue");
     expect(suggestVariableName("args.object", "java")).toBe("object");
+    expect(suggestVariableName("user->get_name()", "cpp")).toBe("name");
+    expect(suggestVariableName("getUser(my_id)", "cpp")).toBe("user");
+    expect(suggestVariableName("Point{first_x, y}", "cpp")).toBe("point");
+    expect(suggestVariableName("load_user(id)", "c")).toBe("load_user_value");
+    expect(suggestVariableName("std::placeholders::_1", "cpp")).toBe("value");
+    expect(suggestVariableName("*it", "cpp")).toBe("itValue");
+    expect(suggestVariableName("node->next", "c")).toBe("next");
+    expect(suggestVariableName("static_cast<int>(x)", "cpp")).toBe("value");
+    expect(suggestVariableName("std::map<int, std::vector<int>>()", "cpp")).toBe("map");
+    expect(suggestVariableName("Foo::Register()", "cpp")).toBe("registerValue");
   });
 });
 
