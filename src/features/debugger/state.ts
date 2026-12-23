@@ -39,7 +39,7 @@ import {
   toolWindowService,
   useDebugRunSessions,
 } from "@/workbench/contributions";
-import { startedServer, type StartedServer } from "@/platform/serverPort";
+import { nextHttpEndpoints, type HttpEndpoints } from "@/platform/serverPort";
 import { expireAspireDashboard, watchAspireDashboard } from "@/workbench/aspireDashboard";
 import { breakpointsOf, consumeTemporary, flushBreakpoints, refreshStates, resetStatuses } from "./breakpoints/store";
 import { interpolateLog, logParts, suspends } from "./breakpoints/model";
@@ -356,6 +356,7 @@ export function adoptSession(
   if (existing) return existing;
   clearObjectMarks(id);
   owned.add(id);
+  announcedServers.delete(id);
   const s = blank(id, { status: "running", ...p });
   void loadCapabilities(id);
   if (replaces != null) {
@@ -574,8 +575,7 @@ export function publishContext() {
           startedAt: session.startedAt ?? 0,
           status: paused ? ("paused" as const) : session.status,
           processId: session.process,
-          httpPort: sessionHttpPort(session.id),
-          httpPath: sessionHttpPath(session.id),
+          ...announcedServers.get(session.id),
           rerun: session.runConfig || session.launch ? () => void rerunSession(session.id) : null,
           rerunInPlace:
             session.runConfig || session.launch ? () => void rerunSession(session.id, { show: false }) : null,
@@ -640,38 +640,18 @@ export function publishContext() {
 
 // --- console -----------------------------------------------------------------
 
-/**
- * The HTTP port the session's application announced on its console ("Tomcat started on
- * port 8080 with context path '/api'"), the same embedded web server line the Run console
- * is parsed for. Kept per session, so the Services node keeps it after the line scrolls out
- * of the buffer.
- */
-const announcedServers = new Map<DebugSessionId, StartedServer>();
+// Consume each completed line once, before the console can drop it. Clearing the view
+// must not promote a later management server to the application's address.
+const announcedServers = new Map<DebugSessionId, HttpEndpoints>();
 
-function sessionServer(id: DebugSessionId): StartedServer | undefined {
-  let found: StartedServer | undefined;
-  for (const line of useDebug.getState().console[id] ?? []) {
-    const started = startedServer(line.text);
-    if (started !== null) found = started;
-  }
-  if (found) announcedServers.set(id, found);
-  else found = announcedServers.get(id);
-  return found;
-}
-
-export function sessionHttpPort(id: DebugSessionId): number | undefined {
-  return sessionServer(id)?.port;
-}
-
-/** The servlet context path the same line reported, "" when it reported none. */
-export function sessionHttpPath(id: DebugSessionId): string {
-  return sessionServer(id)?.path ?? "";
-}
-
-/** Republishes Services metadata only when a console announced an address it had not shown yet. */
 function republishForPorts() {
   const published = useDebugRunSessions.getState().serviceSessions;
-  if (published.some((d) => d.httpPort !== sessionHttpPort(d.id) || (d.httpPath ?? "") !== sessionHttpPath(d.id)))
+  if (
+    published.some((d) => {
+      const web = announcedServers.get(d.id);
+      return d.httpPort !== web?.httpPort || d.httpPath !== web?.httpPath || d.otherHttpPorts !== web?.otherHttpPorts;
+    })
+  )
     publishContext();
 }
 
@@ -699,7 +679,7 @@ export function appendConsole(session: DebugSessionId, category: string, raw: st
   useDebug.setState((s) => {
     const prev = s.console[session] ?? [];
     const next = [...prev];
-    appendConsoleLines(next, category, spans);
+    appendConsoleLines(session, next, category, spans);
     const trimmed = trimConsole(next);
     return {
       console: { ...s.console, [session]: next },
@@ -781,7 +761,7 @@ function flushConsoleOutput() {
       printed.push([session, text]);
       const prev = consoleBySession[session] ?? [];
       const next = [...prev];
-      appendConsoleLines(next, category, spans);
+      appendConsoleLines(session, next, category, spans);
       const trimmed = trimConsole(next);
       if (trimmed) droppedBySession[session] = (droppedBySession[session] ?? 0) + trimmed;
       consoleBySession[session] = next;
@@ -917,7 +897,7 @@ async function openServerPage(server: DebugSession, known: ServerPage, url: stri
  * Split styled output at real line breaks, retaining partial lines across events. As in the
  * Run console, a carriage return makes the next text replace the line (progress bars).
  */
-function appendConsoleLines(lines: ConsoleLine[], category: string, spans: Span[]) {
+function appendConsoleLines(session: DebugSessionId, lines: ConsoleLine[], category: string, spans: Span[]) {
   const last = lines.at(-1);
   let line =
     last && last.category === category && !last.text.endsWith("\n") ? { ...last, spans: [...last.spans] } : undefined;
@@ -952,6 +932,10 @@ function appendConsoleLines(lines: ConsoleLine[], category: string, spans: Span[
         if (part) {
           line.text += part;
           line.spans = appendSpans(line.spans, [{ ...span, text: part }]);
+        }
+        if (piece === "\n") {
+          const web = nextHttpEndpoints(announcedServers.get(session), line.text);
+          if (web) announcedServers.set(session, web);
         }
         // A full line continues on the next one.
         if (rest || piece === "\n") line = undefined;
@@ -1330,6 +1314,7 @@ export function removeSession(id: DebugSessionId) {
     console,
   });
   for (const goneId of gone) {
+    announcedServers.delete(goneId);
     owned.delete(goneId);
     ansiStreams.delete(goneId);
     unfollowProcessOutput(goneId);
