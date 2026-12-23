@@ -10,6 +10,7 @@ import { CodeMirror, Vim, getCM, vim } from "@replit/codemirror-vim";
 import { adjacentEditor, externalHistory, transientChange, reportInputMode, type EditorDocContext } from "@/editor/api";
 import { moveLookup } from "@/editor/lsp/completion";
 import { setContext } from "@/platform/context";
+import { isImeKey } from "@/platform/ime";
 import { strokeOf } from "@/platform/keymap";
 import { executeAction, getAction } from "@/platform/actions";
 import { showStatusInfo } from "@/workbench/contributions";
@@ -283,12 +284,39 @@ const imeCleanup = ViewPlugin.define((view) => ({
 }));
 
 /**
+ * Insert mode's IME keys belong to the input method alone: Vim mappings (including insert-mode
+ * mappings such as `inoremap jk <Esc>`), the editor keymaps, popups and completion must not act
+ * on them, and the key must keep its native default action. Intercept in the capture phase on the
+ * editor root, before CodeMirror dispatches the event to its DOM handlers, without preventing
+ * the default.
+ */
+const imeInsertKeys = ViewPlugin.define((view) => {
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!isImeKey(e) || !(e.target instanceof Node) || !view.contentDOM.contains(e.target)) return;
+    if (!getCM(view)?.state.vim?.insertMode) return;
+    const control =
+      e.target instanceof Element
+        ? e.target.closest("input, textarea, select, button, [contenteditable='true']")
+        : null;
+    if (control && control !== view.contentDOM) return;
+    e.stopPropagation();
+  };
+  view.dom.addEventListener("keydown", onKeyDown, true);
+  return {
+    destroy() {
+      view.dom.removeEventListener("keydown", onKeyDown, true);
+    },
+  };
+});
+
+/**
  * IdeaVim's Escape: an open popup, lookup, find bar or template closes first
  * (the editor's Escape key bindings). In Insert mode one Escape also leaves
  * Insert mode. In Visual mode Escape always leaves Visual mode.
  */
 const escapeClosesPopupsFirst = EditorView.domEventHandlers({
   keydown(e, view) {
+    if (isImeKey(e)) return false;
     if (e.key !== "Escape" || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
     const vim = getCM(view)?.state.vim;
     if (vim?.visualMode) return false;
@@ -306,6 +334,7 @@ const escapeClosesPopupsFirst = EditorView.domEventHandlers({
  */
 const ideHandledKeys = EditorView.domEventHandlers({
   keydown(e, view) {
+    if (isImeKey(e)) return false;
     const stroke = strokeOf(e);
     if (!stroke) return false;
     const settings = useVimSettings.getState();
@@ -350,6 +379,7 @@ const LINE_MOTIONS: Record<string, 1 | -1> = { j: 1, ArrowDown: 1, k: -1, ArrowU
  */
 const lookupKeysInInsert = EditorView.domEventHandlers({
   keydown(e, view) {
+    if (isImeKey(e)) return false;
     if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || (e.code !== "KeyN" && e.code !== "KeyP")) return false;
     if (!getCM(view)?.state.vim?.insertMode || !moveLookup(view, e.code === "KeyN")) return false;
     e.preventDefault();
@@ -493,6 +523,7 @@ export function vimExtension(ctx?: EditorDocContext): Extension {
   return [
     Prec.highest([
       vimInsert,
+      imeInsertKeys,
       imeHandlers,
       imeKeydown,
       imeInput,
