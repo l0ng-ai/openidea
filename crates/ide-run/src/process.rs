@@ -2,7 +2,7 @@
 //! for "Emulate terminal in output console"), stream output, stdin, stop.
 
 use crate::junit::{ReportSnapshot, TestCaseReport};
-use crate::launchers::{Launch, pick_launch};
+use crate::launchers::{RunLaunch, pick_launch};
 use crate::ruby_reporter::RecordFilter;
 use crate::utf8::OutputDecoder;
 use crate::{OutputChunk, RunAttach, RunConfig, RunInfo};
@@ -162,11 +162,11 @@ struct StopCommand {
 
 struct RunningProcess {
     pid: Option<u32>,
-    launch: Arc<Launch>,
+    launch: Arc<RunLaunch>,
 }
 
 impl RunningProcess {
-    fn new(pid: Option<u32>, launch: Launch) -> Self {
+    fn new(pid: Option<u32>, launch: RunLaunch) -> Self {
         Self { pid, launch: Arc::new(launch) }
     }
 }
@@ -879,7 +879,7 @@ impl ProcessManager {
         root: &Path,
         config: &RunConfig,
         inv: &Invocation,
-        launch: Launch,
+        launch: RunLaunch,
         cwd: &Path,
         env: &LaunchEnv,
         stop: Option<StopCommand>,
@@ -1157,7 +1157,7 @@ impl ProcessManager {
     }
 
     /// Read the PID and launch together, including after a build hands off to its program.
-    pub fn measured(&self, id: RunId) -> Option<(u32, Arc<Launch>)> {
+    pub fn measured(&self, id: RunId) -> Option<(u32, Arc<RunLaunch>)> {
         let entry = self.entry(id).ok()?;
         let process = entry.process.lock();
         if entry.exited.load(Ordering::Acquire) {
@@ -1991,7 +1991,7 @@ mod tests {
         pm.register(entry.clone());
         let launch = |command: &str| {
             let config = crate::import::config("test", "go", command.into(), vec![], None);
-            Launch::for_config(&config, Path::new("."))
+            RunLaunch::for_config(&config, Path::new("."))
         };
         *entry.process.lock() = RunningProcess::new(Some(7), launch("go"));
         let (pid, build) = pm.measured(entry.id).unwrap();
@@ -2023,7 +2023,7 @@ mod tests {
         let launch = pick_launch(&invocation(&config, root), &config, root, root);
         let table = ProcessTable::from_entries([ProcEntry { pid: 7, ppid: 1, name: "sh".into() }]);
         let view = ProcessView::new(&table, &|_| Some("/bin/sh".into()));
-        assert_eq!(launched_target(&view, 7, &launch), LaunchedTarget::Pending);
+        assert_eq!(launched_target(&view, 7, &launch, &mut Default::default()), LaunchedTarget::Pending);
     }
 
     fn test_entry(pid: Option<u32>) -> Arc<Entry> {
@@ -2036,7 +2036,7 @@ mod tests {
             name: "t".into(),
             process: Mutex::new(RunningProcess::new(
                 pid,
-                Launch::for_config(&bare_config(BTreeMap::new()), Path::new(".")),
+                RunLaunch::for_config(&bare_config(BTreeMap::new()), Path::new(".")),
             )),
             stdin: Mutex::new(None),
             pty: None,
@@ -2440,7 +2440,7 @@ mod tests {
             name: "t".into(),
             process: Mutex::new(RunningProcess::new(
                 None,
-                Launch::for_config(&bare_config(BTreeMap::new()), dir.path()),
+                RunLaunch::for_config(&bare_config(BTreeMap::new()), dir.path()),
             )),
             stdin: Mutex::new(None),
             pty: None,

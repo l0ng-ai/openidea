@@ -7,7 +7,7 @@
 use super::{EventKind, EventQueue, PluginHost, WorkbenchEvent};
 use ide_core::{DebugSessionId, IdeResult, RunId};
 use ide_plugin::RunMetricsEvent;
-use ide_run::launchers::{Launch, LaunchedTarget, ProcessView, launched_target};
+use ide_run::launchers::{LaunchedTarget, ProcessView, RunLaunch, WalkState, launched_target};
 use ide_workspace::memory::{self, CpuSampler, ProcessCounters, ProcessTable};
 use parking_lot::Mutex;
 use std::cell::OnceCell;
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MAX_SERIES: usize = 32;
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
-type RunSource = Arc<dyn Fn() -> Option<(u32, Arc<Launch>)> + Send + Sync>;
+type RunSource = Arc<dyn Fn() -> Option<(u32, Arc<RunLaunch>)> + Send + Sync>;
 type DebugSource = Arc<dyn Fn() -> IdeResult<Option<u32>> + Send + Sync>;
 
 #[derive(Clone)]
@@ -30,7 +30,7 @@ enum Source {
 }
 
 enum Program {
-    Launch(u32, Arc<Launch>),
+    Launch(u32, Arc<RunLaunch>),
     Debuggee(Option<u32>),
 }
 
@@ -94,6 +94,7 @@ struct Series {
 struct State {
     started: BTreeSet<String>,
     target: Option<(u32, u32)>,
+    walk: WalkState,
     cpu: CpuSampler,
 }
 
@@ -201,7 +202,7 @@ impl RunMetricsHub {
                         Some((previous, pid)) if previous == root && view.contains(root, pid) => {
                             LaunchedTarget::Process(pid)
                         }
-                        _ => launched_target(view, root, &launch),
+                        _ => launched_target(view, root, &launch, &mut state.walk),
                     };
                     (root, target)
                 }
@@ -366,7 +367,7 @@ mod tests {
         }
     }
 
-    fn launch(command: &str) -> Arc<Launch> {
+    fn launch(command: &str) -> Arc<RunLaunch> {
         let config = RunConfig {
             id: "test".into(),
             name: "test".into(),
@@ -381,7 +382,7 @@ mod tests {
             allow_parallel: false,
             extras: Default::default(),
         };
-        Arc::new(Launch::for_config(&config, Path::new("/work")))
+        Arc::new(RunLaunch::for_config(&config, Path::new("/work")))
     }
 
     struct Harness {
@@ -457,6 +458,18 @@ mod tests {
         assert!(matches!(&events[0].1, RunMetricsEvent::Started { id, kind, .. } if id == "run-1" && kind == "run"));
         assert_eq!(h.phases(&["a"]), [("a".into(), "sample")]);
         assert!(h.probe.measured.borrow().iter().all(|&pid| pid == 2));
+    }
+
+    #[test]
+    fn npm_needs_two_subscribed_ticks_for_a_direct_child() {
+        let mut h = Harness::new();
+        h.track(1, "npm");
+        h.probe.rows = vec![(1, 0, "node"), (2, 1, "node")];
+        assert!(h.tick(&["a"]).is_empty());
+        assert!(h.tick(&[]).is_empty());
+        assert!(h.tick(&["a"]).is_empty());
+        assert_eq!(h.phases(&["a"]), [("a".into(), "started"), ("a".into(), "sample")]);
+        assert_eq!(*h.probe.measured.borrow(), [2]);
     }
 
     #[test]

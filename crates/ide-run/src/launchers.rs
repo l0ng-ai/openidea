@@ -7,7 +7,6 @@ use ide_workspace::memory::ProcessTable;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use LaunchedTarget::*;
 
@@ -80,21 +79,26 @@ trait Launcher: Sync {
     fn output_dirs(&self, _config: &RunConfig, _cwd: &Path, _project: &Path) -> Vec<PathBuf> {
         Vec::new()
     }
-    fn program(&self, view: &ProcessView<'_>, root: u32, launch: &Launch) -> LaunchedTarget;
+    fn program(&self, view: &ProcessView<'_>, root: u32, launch: &RunLaunch, state: &mut WalkState) -> LaunchedTarget;
 }
 
 static LAUNCHERS: &[&dyn Launcher] = &[&Cargo, &Npm, &GoRun, &Dotnet, &Gradle, &Maven];
 
-/// The launcher and its output paths are fixed when the process starts.
-pub struct Launch {
+/// The run's launcher, output paths and wrappers, fixed at spawn time.
+pub struct RunLaunch {
     tool: Option<&'static dyn Launcher>,
     outputs: Vec<PathBuf>,
     shell: bool,
     shim: Option<String>,
-    script_shell: AtomicU32,
 }
 
-impl Launch {
+/// Observations from the previous tick of a single run.
+#[derive(Debug, Default)]
+pub struct WalkState {
+    npm_child: Option<(u32, u32)>,
+}
+
+impl RunLaunch {
     #[cfg(any(windows, test))]
     pub(crate) fn bypassed(mut self) -> Self {
         self.shim = None;
@@ -109,7 +113,7 @@ impl Launch {
     }
 }
 
-pub(crate) fn pick_launch(inv: &Invocation, config: &RunConfig, cwd: &Path, project: &Path) -> Launch {
+pub(crate) fn pick_launch(inv: &Invocation, config: &RunConfig, cwd: &Path, project: &Path) -> RunLaunch {
     let command = if inv.shell {
         inv.display.split_whitespace().next().unwrap_or_default()
     } else if inv.program == Path::new("/bin/sh") && inv.args.first().is_some_and(|s| !s.starts_with('-')) {
@@ -130,15 +134,16 @@ pub(crate) fn pick_launch(inv: &Invocation, config: &RunConfig, cwd: &Path, proj
         && (cfg!(windows) || command.as_bytes().get(1) == Some(&b':'))
         && command.rsplit(['/', '\\']).nth(1).is_some_and(|dir| dir.eq_ignore_ascii_case("shims")))
     .then_some(name);
-    Launch { tool, outputs, shell: inv.shell, shim, script_shell: AtomicU32::new(0) }
+    RunLaunch { tool, outputs, shell: inv.shell, shim }
 }
 
-pub fn launched_target(view: &ProcessView<'_>, root: u32, launch: &Launch) -> LaunchedTarget {
+pub fn launched_target(view: &ProcessView<'_>, root: u32, launch: &RunLaunch, state: &mut WalkState) -> LaunchedTarget {
     if view.table.get(root).is_none() {
+        *state = WalkState::default();
         return Gone;
     }
     match launch.tool {
-        Some(tool) => tool.program(view, root, launch),
+        Some(tool) => tool.program(view, root, launch, state),
         None if launch.shell => Unsupported,
         None => match &launch.shim {
             Some(tool) => only(view.children(root).filter(|&pid| view.named(pid, &[tool]))).map_or(Pending, Process),
@@ -214,7 +219,7 @@ impl Launcher for Cargo {
         cwd.ancestors().take_while(|dir| dir.starts_with(project)).map(|dir| dir.join("target")).collect()
     }
 
-    fn program(&self, view: &ProcessView<'_>, root: u32, launch: &Launch) -> LaunchedTarget {
+    fn program(&self, view: &ProcessView<'_>, root: u32, launch: &RunLaunch, _: &mut WalkState) -> LaunchedTarget {
         one_in_outputs(view, root, &launch.outputs, |parts| match parts {
             [_, _] | [_, "examples", _] => true,
             [triple, profile, _] | [triple, profile, "examples", _] => {
@@ -231,7 +236,8 @@ impl Launcher for Npm {
         &["npm", "pnpm", "yarn"]
     }
 
-    fn program(&self, view: &ProcessView<'_>, root: u32, launch: &Launch) -> LaunchedTarget {
+    fn program(&self, view: &ProcessView<'_>, root: u32, _: &RunLaunch, state: &mut WalkState) -> LaunchedTarget {
+        let previous = state.npm_child.take();
         let shell = |pid| view.named(pid, &["sh", "dash", "bash", "cmd"]);
         let npm = if shell(root) {
             let Some(node) = only(view.children(root).filter(|&pid| view.named(pid, &["node"]))) else {
@@ -243,14 +249,14 @@ impl Launcher for Npm {
         } else {
             return Pending;
         };
-        // npm can also spawn an update notifier. Only follow a replaced shell we saw before exec.
-        let previous = launch.script_shell.load(Ordering::Relaxed);
-        let script = only(view.children(npm).filter(|&pid| shell(pid) || pid == previous));
-        launch.script_shell.store(script.unwrap_or(0), Ordering::Relaxed);
-        let Some(script) = script else { return Pending };
-        if shell(script) {
+        let child = only(view.children(npm));
+        state.npm_child = child.map(|pid| (npm, pid));
+        if let Some(script) = only(view.children(npm).filter(|&pid| shell(pid))) {
             only(view.children(script)).map_or(Pending, Process)
-        } else if view.matches(script, |_| true) {
+        } else if let Some(script) = child
+            && previous == state.npm_child
+            && view.matches(script, |_| true)
+        {
             Process(script)
         } else {
             Pending
@@ -273,7 +279,7 @@ impl Launcher for GoRun {
         }
     }
 
-    fn program(&self, view: &ProcessView<'_>, root: u32, launch: &Launch) -> LaunchedTarget {
+    fn program(&self, view: &ProcessView<'_>, root: u32, launch: &RunLaunch, _: &mut WalkState) -> LaunchedTarget {
         let numbered = |part: &str, prefix: &str| {
             part.strip_prefix(prefix).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         };
@@ -301,7 +307,7 @@ impl Launcher for Dotnet {
         vec![dir.join("bin")]
     }
 
-    fn program(&self, view: &ProcessView<'_>, root: u32, launch: &Launch) -> LaunchedTarget {
+    fn program(&self, view: &ProcessView<'_>, root: u32, launch: &RunLaunch, _: &mut WalkState) -> LaunchedTarget {
         one_in_outputs(view, root, &launch.outputs, |parts| matches!(parts, [_, _, _]))
     }
 }
@@ -313,7 +319,7 @@ impl Launcher for Gradle {
         &["gradle", "gradlew"]
     }
 
-    fn program(&self, _: &ProcessView<'_>, _: u32, _: &Launch) -> LaunchedTarget {
+    fn program(&self, _: &ProcessView<'_>, _: u32, _: &RunLaunch, _: &mut WalkState) -> LaunchedTarget {
         // The daemon launches the application outside the client's process tree.
         Unsupported
     }
@@ -326,7 +332,7 @@ impl Launcher for Maven {
         &["mvn", "mvnw"]
     }
 
-    fn program(&self, view: &ProcessView<'_>, root: u32, _launch: &Launch) -> LaunchedTarget {
+    fn program(&self, view: &ProcessView<'_>, root: u32, _launch: &RunLaunch, _: &mut WalkState) -> LaunchedTarget {
         let java_child = |pid| only(view.children(pid).filter(|&child| view.named(child, &["java"])));
         let maven = if view.named(root, &["java"]) {
             Some(root)
@@ -348,7 +354,7 @@ mod tests {
         crate::import::config("test", "shell", command.into(), Vec::new(), None)
     }
 
-    fn pick(config: &RunConfig, shell: bool, cwd: &str, project: &str) -> Launch {
+    fn pick(config: &RunConfig, shell: bool, cwd: &str, project: &str) -> RunLaunch {
         let inv = Invocation {
             program: if shell { "/bin/sh".into() } else { config.command.clone().into() },
             args: config.args.clone(),
@@ -359,18 +365,22 @@ mod tests {
         pick_launch(&inv, config, Path::new(cwd), Path::new(project))
     }
 
-    fn launch(command: &str) -> Launch {
+    fn launch(command: &str) -> RunLaunch {
         pick(&config(command), command.contains(' '), "/work", "/work")
     }
 
-    fn target(launch: &Launch, rows: &[(u32, u32, &str)]) -> LaunchedTarget {
+    fn target(launch: &RunLaunch, rows: &[(u32, u32, &str)]) -> LaunchedTarget {
+        tick(launch, &mut WalkState::default(), rows)
+    }
+
+    fn tick(launch: &RunLaunch, state: &mut WalkState, rows: &[(u32, u32, &str)]) -> LaunchedTarget {
         let table = ProcessTable::from_entries(rows.iter().map(|&(pid, ppid, _)| ProcEntry {
             pid,
             ppid,
             name: "ignored".into(),
         }));
         let exe = |pid| rows.iter().find(|r| r.0 == pid).map(|r| PathBuf::from(r.2));
-        launched_target(&ProcessView::new(&table, &exe), 1, launch)
+        launched_target(&ProcessView::new(&table, &exe), 1, launch, state)
     }
 
     #[test]
@@ -492,7 +502,7 @@ mod tests {
         };
         let view = ProcessView::new(&table, &exe);
         for _ in 0..2 {
-            assert_eq!(launched_target(&view, 1, &launch("cargo")), Pending);
+            assert_eq!(launched_target(&view, 1, &launch("cargo"), &mut WalkState::default()), Pending);
         }
         assert_eq!(calls.get(), 5);
     }
@@ -520,9 +530,10 @@ mod tests {
     #[test]
     fn npm_update_notifier_is_never_measured() {
         let npm = launch("npm");
+        let mut state = WalkState::default();
         let tree = [(1, 0, "node"), (2, 1, "node"), (3, 1, "sh"), (4, 3, "app")];
-        assert_eq!(target(&npm, &tree[..2]), Pending);
-        assert_eq!(target(&npm, &tree), Process(4));
+        assert_eq!(tick(&npm, &mut state, &tree[..2]), Pending);
+        assert_eq!(tick(&npm, &mut state, &tree), Process(4));
     }
 
     #[test]
@@ -531,12 +542,41 @@ mod tests {
     }
 
     #[test]
-    fn npm_accepts_an_exec_replacement_only_after_observing_the_shell() {
+    fn npm_finds_an_exec_replacement_without_observing_the_shell() {
         let npm = launch("npm");
-        let replaced = [(1, 0, "node"), (2, 1, "node")];
-        assert_eq!(target(&npm, &replaced), Pending);
-        assert_eq!(target(&npm, &[(1, 0, "node"), (2, 1, "sh")]), Pending);
-        assert_eq!(target(&npm, &replaced), Process(2));
+        let mut state = WalkState::default();
+        let tree = [(1, 0, "node"), (2, 1, "node")];
+        assert_eq!(tick(&npm, &mut state, &tree), Pending);
+        assert_eq!(tick(&npm, &mut state, &tree), Process(2));
+    }
+
+    #[test]
+    fn npm_waits_when_the_only_child_changes() {
+        let npm = launch("npm");
+        let mut state = WalkState::default();
+        assert_eq!(tick(&npm, &mut state, &[(1, 0, "node"), (2, 1, "node")]), Pending);
+        assert_eq!(tick(&npm, &mut state, &[(1, 0, "node"), (3, 1, "node")]), Pending);
+    }
+
+    #[test]
+    fn npm_needs_two_consecutive_ticks_with_just_one_child() {
+        let npm = launch("npm");
+        let mut state = WalkState::default();
+        let tree = [(1, 0, "node"), (2, 1, "app"), (3, 1, "node")];
+        assert_eq!(tick(&npm, &mut state, &tree[..2]), Pending);
+        assert_eq!(tick(&npm, &mut state, &tree), Pending);
+        assert_eq!(tick(&npm, &mut state, &tree), Pending);
+        assert_eq!(tick(&npm, &mut state, &tree[..2]), Pending);
+        assert_eq!(tick(&npm, &mut state, &tree[..2]), Process(2));
+    }
+
+    #[test]
+    fn yarn_finds_a_direct_child_on_the_second_tick() {
+        let yarn = launch("yarn");
+        let mut state = WalkState::default();
+        let tree = [(1, 0, "yarn"), (2, 1, "/work/app")];
+        assert_eq!(tick(&yarn, &mut state, &tree), Pending);
+        assert_eq!(tick(&yarn, &mut state, &tree), Process(2));
     }
 
     #[test]
