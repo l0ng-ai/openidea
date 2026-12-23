@@ -105,6 +105,8 @@ export const caretStyles = {
   "@media (prefers-reduced-motion: reduce)": {
     ".cm-cursorLayer.cm-openidea-caretGlide > .cm-cursor": { transition: "none" },
   },
+  // No blink while the editor scrolls (cm/prefs.ts `caretBlinkPause`); the caret shows solid then.
+  "&.cm-openidea-scrolling > .cm-scroller > .cm-cursorLayer": { animation: "none !important" },
 };
 
 export const EDITOR_BRACE = "var(--bg-matched-brace, color-mix(in srgb, var(--accent) 22%, transparent))";
