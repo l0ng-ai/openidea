@@ -16,7 +16,17 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
-import { EditorSelection, EditorState, Facet, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import {
+  EditorSelection,
+  EditorState,
+  Facet,
+  Prec,
+  StateEffect,
+  StateField,
+  type Extension,
+  type Line,
+  type Text,
+} from "@codemirror/state";
 import { EditorView, keymap, type Command } from "@codemirror/view";
 import { executeAction, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
@@ -456,6 +466,25 @@ export async function surroundTarget(
   }
 }
 
+/** The end of the Ruby heredocs opened on `line` (their text follows the statement), or the line's end. */
+function heredocsEnd(doc: Text, line: Line): number {
+  let end = line;
+  // Strings and comments are matched first, so that a `<<` in them doesn't count.
+  const tokens =
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:^|\s)#.*|<<([~-]?)(?:(["'`])(.+?)\2|([\p{L}_][\p{L}\p{N}_]*))/gu;
+  for (const [, dash, , quoted, bare] of line.text.matchAll(tokens)) {
+    const id = quoted ?? bare;
+    if (!id) continue;
+    for (let n = end.number + 1; n <= doc.lines; n++) {
+      const next = doc.line(n);
+      if ((dash ? next.text.trimStart() : next.text) !== id) continue;
+      end = next;
+      break;
+    }
+  }
+  return end.to;
+}
+
 export const CONFIGURE_TEMPLATES_KEY = "\u0000configure";
 
 /**
@@ -487,11 +516,16 @@ export function surroundWith(
   const indent = /^[ \t]*/.exec(first.text)![0];
   if (from - first.from <= indent.length) from = first.from + indent.length;
   while (to > from && /\s/.test(state.sliceDoc(to - 1, to))) to--;
-  const selection = state.sliceDoc(from, to);
-  const last = state.doc.lineAt(to);
+  let last = state.doc.lineAt(to);
   const lines = !selected || (from === first.from + indent.length && !state.sliceDoc(to, last.to).trim());
+  if (lines && language === "ruby") {
+    const end = heredocsEnd(state.doc, last);
+    if (end > last.to) to = end;
+    last = state.doc.lineAt(to);
+  }
+  const selection = state.sliceDoc(from, to);
   const inline = selected && first.number === last.number && !!selection.trim();
-  const surrounders = templatesOnly ? [] : surroundersFor(language, { lines, inline });
+  const surrounders = templatesOnly ? [] : surroundersFor(language, { lines, inline, indented: !!indent });
   const entries = surroundEntries(surrounders, templates);
   const byId = new Map<string, Surrounder | LiveTemplate>([...surrounders, ...templates].map((x) => [x.id, x]));
   const items: ChooserItem[] = [];
