@@ -672,10 +672,10 @@ async fn start_inner(
     // Maven home) keeps the launcher that was current then; re-resolving at launch is
     // what makes the setting take effect without reopening the project.
     if config.kind == "maven" {
-        let fallback_settings = fallback
-            .as_deref()
-            .map(|fallback_root| (fallback_root, ide_workspace::SettingsStore::load(&host.config_dir, Some(fallback_root)).effective()));
-        ide_sdk::apply::prepare_maven_run(&mut config, root, fallback_settings.as_ref().map(|(root, settings)| (root.as_path(), settings)), &settings);
+        let primary =
+            fallback.as_deref().map(|p| (p, ide_workspace::SettingsStore::load(&host.config_dir, Some(p)).effective()));
+        let primary = primary.as_ref().map(|(p, settings)| (*p, settings));
+        ide_sdk::apply::prepare_maven_run_in(&mut config, root, primary, &settings);
     } else if matches!(config.kind.as_str(), "gradle" | "tomcat" | "junit") {
         ide_sdk::apply::apply_to_run_configs_in(
             std::slice::from_mut(&mut config),

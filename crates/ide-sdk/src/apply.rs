@@ -769,12 +769,13 @@ fn maven_goal_prefix(config: &RunConfig) -> Option<usize> {
 
 /// Applies the current Maven settings at launch, including temporary configurations
 /// made before build-tool defaults stopped being stored in their command and arguments.
-pub fn prepare_maven_run(
-    config: &mut RunConfig,
-    root: &Path,
-    fallback: Option<(&Path, &Settings)>,
-    s: &Settings,
-) {
+pub fn prepare_maven_run(config: &mut RunConfig, root: &Path, s: &Settings) {
+    prepare_maven_run_in(config, root, None, s)
+}
+
+/// [`prepare_maven_run`] with the primary project and its settings: a workspace member that
+/// chooses no Maven runner JRE and no JDK of its own runs on the primary project's.
+pub fn prepare_maven_run_in(config: &mut RunConfig, root: &Path, fallback: Option<(&Path, &Settings)>, s: &Settings) {
     let mut detected = config.detected;
     if generated_maven_goal(config) {
         // The id records the user's original goals; only the settings prefix before them is derived.
