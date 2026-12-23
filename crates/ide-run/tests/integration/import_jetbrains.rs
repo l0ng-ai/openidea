@@ -878,7 +878,7 @@ fn javascript_tests_node_shell_and_compounds() {
     assert_eq!((vitest.kind.as_str(), vitest.command.as_str()), ("node", "npx"));
     assert_eq!(
         vitest.args,
-        s(&["vitest", "run", "--reporter", "verbose", "src/cart.test.ts", "-t", r"^cart total \(with tax\)$"])
+        s(&["vitest", "run", "--reporter", "verbose", "src/cart.test.ts", "-t", r"^cart (?:> )?total \(with tax\)$"])
     );
     assert_eq!(cwd(vitest), Some(PathBuf::from("web")));
     assert!(vitest.is_test);

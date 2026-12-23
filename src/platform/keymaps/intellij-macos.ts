@@ -81,6 +81,7 @@ export const intellijMacos: Record<string, string[]> = {
   "find.inPath": ["Meta+Shift+F"],
   "find.replaceInPath": ["Meta+Shift+R"],
   "find.usages": ["Alt+F7"],
+  "find.usagesInFile": ["Meta+F7"],
   "find.showUsages": ["Meta+Alt+F7"],
   "find.recentUsages": [],
   "find.highlightUsages": ["Meta+Shift+F7"],
@@ -415,6 +416,7 @@ export const intellijMacos: Record<string, string[]> = {
   "debug.setValue": ["F2"],
   "debug.markObject": ["F3"],
   "debug.pinToTop": [],
+  "debug.addInlineWatch": [],
   "debug.moveWatchUp": ["Alt+Shift+Up"],
   "debug.moveWatchDown": ["Alt+Shift+Down"],
   "debug.jumpToTypeSource": ["Shift+F4"],
@@ -619,6 +621,11 @@ export const intellijMacos: Record<string, string[]> = {
   "find.popup.previousResult": ["Meta+Shift+G"],
   "find.popup.openResult": jumpToSource,
   "find.popup.recentSearches": ["Alt+Down"],
+  // After Go to Declaration, Save As and Copy Path, whose keys these take in a Markdown file.
+  "markdown.toggleBold": ["Meta+B"],
+  "markdown.toggleItalic": ["Meta+I"],
+  "markdown.toggleStrikethrough": ["Meta+Shift+S"],
+  "markdown.toggleCodeSpan": ["Meta+Shift+C"],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Meta+Shift+Enter"],

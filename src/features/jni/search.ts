@@ -4,6 +4,7 @@
 import type { FileMatches } from "@/bindings";
 import { call, commands, nextRequestId, type Location } from "@/platform/ipc";
 import { streamSearch } from "@/platform/textSearch";
+import { jniImplementations } from "./names";
 
 const CPP_FILE = /\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx)$/i;
 const JAVA_FILE = /\.java$/i;
@@ -39,7 +40,6 @@ async function fromSymbols(query: string, files: RegExp, exact: string | null, l
 
 async function fromText(
   pattern: string,
-  isRegex: boolean,
   include: string[],
   limit: number,
   accept?: (path: string) => boolean,
@@ -49,7 +49,7 @@ async function fromText(
     nextRequestId(),
     {
       pattern,
-      isRegex,
+      isRegex: true,
       caseSensitive: true,
       wholeWord: false,
       include,
@@ -78,12 +78,12 @@ async function fromText(
   return out;
 }
 
-/** Java `native` method → its `Java_...` implementation in C/C++. */
+/** Java `native` method → its `Java_...` implementation in C/C++, or those of all its overloads. */
 export function findCppTargets(symbol: string): Promise<JniTarget[]> {
   return cached(`cpp:${symbol}`, async () => {
     const fromIndex = await fromSymbols(symbol, CPP_FILE, symbol, 100);
     if (fromIndex.length) return fromIndex;
-    return fromText(symbol, false, CPP_INCLUDE, 50);
+    return fromText(jniImplementations(symbol), CPP_INCLUDE, 50);
   });
 }
 
@@ -97,6 +97,6 @@ export function findJavaTargets(fqn: string, method: string): Promise<JniTarget[
     const fromIndex = (await fromSymbols(method, JAVA_FILE, method, 300)).filter((target) => inClass(target.path));
     if (fromIndex.length) return fromIndex;
     const name = method.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return fromText(`\\bnative\\b[^\\n;{}]*\\b${name}\\s*\\(`, true, ["*.java"], 100, inClass);
+    return fromText(`\\bnative\\b[^\\n;{}]*\\b${name}\\s*\\(`, ["*.java"], 100, inClass);
   });
 }

@@ -718,6 +718,7 @@ describe("linked html tags", () => {
         "jsp",
         "django-html",
         "jinja-html",
+        "gohtml",
         "twig",
         "freemarker",
         "php",

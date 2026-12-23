@@ -1,0 +1,93 @@
+// Go html/template files: the template layer. Actions (`{{ … }}`) and comments
+// are parsed here; the text between them is HTML, mounted by `./index.ts`.
+// `if`, `range`, `with`, `define` and `block` nest up to their `{{ end }}`.
+// Regenerate with `pnpm gen:gohtml-grammar`.
+
+@context blocks from "./tokens"
+
+@top Template { node* }
+
+node {
+  Text |
+  Comment |
+  Interpolation |
+  Statement |
+  Block
+}
+
+// A block action, its `else` / `else if` / `else with` actions and its `end`.
+Block { BlockStart node* (BlockElse node*)* BlockEnd }
+
+@skip { space } {
+  BlockStart { BlockStartBrace Keyword argument* CloseBrace }
+  BlockElse { BlockElseBrace Keyword argument* CloseBrace }
+  BlockEnd { BlockEndBrace Keyword argument* CloseBrace }
+  // `template`, `break`, `continue`, and an `else` or `end` outside a block.
+  Statement { StatementBrace Keyword argument* CloseBrace }
+
+  Interpolation { InterpolationBrace argument* CloseBrace }
+
+  argument {
+    VariableName |
+    PropertyName |
+    FunctionName |
+    Dot { "." } |
+    String |
+    RawString |
+    Character |
+    Number |
+    @specialize[@name=BooleanLiteral]<identifier, "true" | "false"> |
+    @specialize[@name=Nil]<identifier, "nil"> |
+    kw<"if"> | kw<"with"> |
+    PipeOp { "|" } |
+    AssignOp { ":=" | "=" } |
+    "," |
+    ParenthesizedExpression { "(" argument* ")" }
+  }
+}
+
+FunctionName { identifier }
+
+// `if` and `with` are keywords after `else`, and block actions' names.
+Keyword { identifier | kw<"if"> | kw<"with"> }
+
+kw<term> { @specialize[@name={term}]<identifier, term> }
+
+@external tokens comment from "./tokens" { Comment }
+@external tokens text from "./tokens" { Text }
+@external tokens openBrace from "./tokens" {
+  BlockStartBrace, BlockElseBrace, BlockEndBrace, StatementBrace, InterpolationBrace
+}
+
+@tokens {
+  space { $[ \t\n\r]+ }
+
+  identifierStart { $[a-zA-Z_\u{a1}-\u{10ffff}] }
+
+  identifierChar { identifierStart | @digit }
+
+  identifier { identifierStart identifierChar* }
+
+  VariableName { "$" identifierChar* }
+
+  // `.Name`, of the dot, of a variable (`$x.Name`) or of a parenthesized pipeline.
+  PropertyName { "." identifierStart identifierChar* }
+
+  Number {
+    $[+\-]? ("0" $[xXoObB] $[0-9a-fA-F_]+ | (@digit $[0-9_]* ("." $[0-9_]*)? | "." @digit+) ($[eE] $[+\-]? @digit+)?) "i"?
+  }
+
+  String { '"' (!["\\\n] | "\\" _)* '"'? }
+
+  RawString { "`" ![`]* "`"? }
+
+  Character { "'" (!['\\\n] | "\\" _)* "'"? }
+
+  CloseBrace { "}}" | "-}}" }
+
+  @precedence { PropertyName, Number, "." }
+
+  "(" ")" "," "." "|" ":=" "="
+}
+
+@detectDelim

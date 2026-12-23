@@ -979,6 +979,9 @@ pub enum AgentEntry {
     },
     Agent {
         text: String,
+        /// When the agent started this message (ms since the epoch); `None` in tasks saved before or replayed history.
+        #[serde(default)]
+        sent_ms: Option<f64>,
     },
     /// A question that can be answered while the agent keeps working, or after the turn ends.
     Question {
@@ -1060,10 +1063,7 @@ pub enum AgentEntry {
         cancellable: bool,
     },
     /// A message between sessions in a subagent's conversation: its task (`incoming`) or its report.
-    Message {
-        incoming: bool,
-        text: String,
-    },
+    Message { incoming: bool, text: String },
     Permission {
         id: u32,
         title: String,

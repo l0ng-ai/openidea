@@ -113,7 +113,7 @@ pub(super) fn context(entries: &[AgentEntry], previous: &[AgentSegment], current
         entries.iter().position(|e| matches!(e, AgentEntry::User { text, .. } if !text.is_empty())).unwrap_or(0);
     let mut messages = entries.iter().enumerate().skip(first_user).filter_map(|(index, entry)| match entry {
         AgentEntry::User { text, .. } if !text.is_empty() => Some(line("User", text)),
-        AgentEntry::Agent { text } => {
+        AgentEntry::Agent { text, .. } => {
             let provider = previous
                 .iter()
                 .find(|segment| index < segment.end_entry as usize)
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn context_keeps_the_first_request_and_recent_reply_within_the_byte_limit() {
         let mut entries = vec![
-            AgentEntry::Agent { text: "Startup notice".into() },
+            AgentEntry::Agent { text: "Startup notice".into(), sent_ms: None },
             AgentEntry::User {
                 text: "Original request".into(),
                 attachments: Vec::new(),
@@ -164,10 +164,10 @@ mod tests {
                 turn_diffs: Vec::new(),
                 turn_summary: None,
             },
-            AgentEntry::Agent { text: "Old answer".into() },
+            AgentEntry::Agent { text: "Old answer".into(), sent_ms: None },
         ];
-        entries.extend((0..16).map(|_| AgentEntry::Agent { text: "列😀".repeat(2000) }));
-        entries.push(AgentEntry::Agent { text: "Recent result".into() });
+        entries.extend((0..16).map(|_| AgentEntry::Agent { text: "列😀".repeat(2000), sent_ms: None }));
+        entries.push(AgentEntry::Agent { text: "Recent result".into(), sent_ms: None });
         entries.push(AgentEntry::Thought { text: "Internal reasoning".into(), started_ms: None });
         let history = context(&entries, &[], "test");
         assert!(history.len() <= 48 * 1024);

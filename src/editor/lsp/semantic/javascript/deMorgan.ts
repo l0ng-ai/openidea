@@ -29,7 +29,7 @@ const LOOSE = new Set([
 ]);
 
 /** `&&` or `||` when `node` is such an expression. */
-function logicalOperator(node: SyntaxNode | null, source: Source): string | null {
+export function logicalOperator(node: SyntaxNode | null, source: Source): string | null {
   const operator = node?.name === "BinaryExpression" ? node.getChild("LogicOp") : null;
   const symbol = operator && source(operator.from, operator.to);
   return symbol === "&&" || symbol === "||" ? symbol : null;
@@ -54,7 +54,7 @@ function expressionAt(state: EditorState, pos: number, source: Source): SyntaxNo
 }
 
 /** Whether the value of `node` is always `true` or `false`; with `opposite`, whether that of its `negated` source is. */
-function isBoolean(node: SyntaxNode, source: Source, opposite = false): boolean {
+export function isBoolean(node: SyntaxNode, source: Source, opposite = false): boolean {
   if (node.name === "ParenthesizedExpression") return isBoolean(content(node), source, opposite);
   if (logicalOperator(node, source))
     return isBoolean(node.firstChild!, source, opposite) && isBoolean(node.lastChild!, source, opposite);

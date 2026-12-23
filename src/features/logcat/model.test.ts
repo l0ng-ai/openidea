@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LogcatLine } from "@/platform/ipc";
 import { LEVEL_CLASS, LEVELS, filterLines, shortTime } from "./model";
 import { compileQuery, mineUse, withMine } from "./query";
@@ -312,5 +312,76 @@ describe("iOS Simulator filters", () => {
     expect(tags("subsystem:com.apple.mobilesafari")).toEqual(["WebContent (com.apple.mobilesafari:net)"]);
     expect(tags("process:chatty")).toEqual(["chatty"]);
     expect(tags("-subsystem:com.apple")).toEqual(["chatty"]);
+  });
+});
+
+describe("age:", () => {
+  const now = new Date(2026, 10, 4, 12, 0, 0).getTime();
+  beforeEach(() => void vi.useFakeTimers({ toFake: ["Date"], now }));
+  afterEach(() => void vi.useRealTimers());
+  const at = (time: string) => ({ ...line("info", "app", time), time });
+  const matching = (query: string, times: string[], from = now) =>
+    filterLines(times.map(at), "verbose", query, [], from).map((l) => l.time);
+
+  const log = [
+    "11-03 11:59:59.999",
+    "11-03 12:00:00.000",
+    "11-04 09:00:00.000",
+    "11-04 11:54:59.999",
+    "11-04 11:55:00.000",
+    "11-04 11:59:30.000",
+  ];
+
+  it("keeps the lines logged within the age, its limit included", () => {
+    expect(matching("age:30s", log)).toEqual(log.slice(5));
+    expect(matching("age:5m", log)).toEqual(log.slice(4));
+    expect(matching("age:3h", log)).toEqual(log.slice(2));
+    expect(matching("AGE:1D", log)).toEqual(log.slice(1));
+  });
+
+  it("keeps lines logged after the filter was applied", () => {
+    vi.setSystemTime(new Date(2026, 10, 9));
+    expect(matching("age:5m", ["11-04 12:00:00.001", "11-08 18:00:00.000"])).toHaveLength(2);
+  });
+
+  it("combines with other terms, and a repeated age is the longer one", () => {
+    expect(matching("-age:5m", log)).toEqual(log.slice(0, 4));
+    expect(matching("age:5m tag:other", log)).toEqual([]);
+    expect(matching("age:5m | message:09:00", log)).toEqual([log[2], ...log.slice(4)]);
+    expect(matching("age:30s age:5m", log)).toEqual(log.slice(4));
+  });
+
+  it("counts across New Year, whose lines carry no year", () => {
+    const times = ["12-31 23:50:00.000", "12-31 23:58:00.000", "01-01 00:01:00.000"];
+    vi.setSystemTime(new Date(2027, 0, 1, 0, 2));
+    expect(matching("age:5m", times, Date.now())).toEqual(times.slice(1));
+    // Applied before midnight, still on days later.
+    vi.setSystemTime(new Date(2027, 0, 5));
+    expect(matching("age:5m", times, new Date(2026, 11, 31, 23, 59).getTime())).toEqual(times.slice(1));
+  });
+
+  it("takes a line a device logged at boot, before its clock was set, as old", () => {
+    expect(matching("age:5m", ["01-01 00:00:05.000"])).toEqual([]);
+  });
+
+  it("allows for a device whose clock is ahead", () => {
+    expect(matching("age:5m", ["11-04 12:00:40.000"])).toHaveLength(1);
+  });
+
+  it("leaves out a line without a time", () => {
+    expect(matching("age:1d", [""])).toEqual([]);
+  });
+
+  it.each(["age:", "age:5", "age:m", "age:5w", "age:-5m", "age:1.5h", "age:5m3s", "age~:5"])(
+    "reports %s as invalid and shows every line",
+    (query) => {
+      expect(compileQuery(query).error).toMatch(/^age: takes a number/);
+      expect(matching(query, log)).toEqual(log);
+    },
+  );
+
+  it("searches a quoted age as text", () => {
+    const lines = [line("info", "app", "cache age:5m"), line("info", "app", "other")];
+    expect(filterLines(lines, "verbose", '"age:5m"').map((l) => l.message)).toEqual(["cache age:5m"]);
   });
 });

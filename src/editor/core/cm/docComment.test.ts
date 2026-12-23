@@ -156,6 +156,50 @@ describe("Enter after /**", () => {
   });
 });
 
+describe("Enter after /// in Java", () => {
+  const enterJava = (text: string) => enter(text, "java", java().extension);
+  const METHOD = "    int f(String a, int b) throws IOException;\n}";
+
+  it("lists the declaration's tags on /// lines, caret on the summary line", () => {
+    const expected = `interface A {\n    /// |\n    /// @param a\n    /// @param b\n    /// @return\n    /// @throws IOException\n${METHOD}`;
+    for (const typed of ["///|", "/// |", "///|  "]) {
+      const r = enterJava(`interface A {\n    ${typed}\n${METHOD}`);
+      expect(r.text, typed).toBe(expected);
+      undo(r.view);
+      expect(r.view.state.doc.toString()).toBe(`interface A {\n    ${typed.replace("|", "")}\n${METHOD}`);
+    }
+    expect(enterJava("///|\nrecord P<T>(int x) {}").text).toBe(
+      "/// |\n/// @param x\n/// @param <T>\nrecord P<T>(int x) {}",
+    );
+  });
+
+  it("adds nothing without tags, with text, inside a comment or in other languages", () => {
+    const f = "class A {\n@X public A(int a) {}\n}";
+    expect(enterJava(f.replace("@X", "///|\n@X")).handled).toBe(true);
+    for (const text of [
+      "///|\nclass A {}",
+      "///|",
+      f.replace("@X", "/// Summary|\n@X"),
+      f.replace("@X", "//|/\n@X"),
+      f.replace("@X", "////|\n@X"),
+      f.replace("@X", "/// Summary\n///|\n@X"),
+      f.replace("@X", "///|\n/// @param a the a\n@X"),
+    ])
+      expect(enterJava(text).handled, text).toBe(false);
+    expect(enter("///|\nint f(int a);", "cpp").handled).toBe(false);
+  });
+
+  it("adds nothing above code that only looks like a declaration, or in a text block", () => {
+    for (const text of [
+      "enum Color {\n    ///|\n    RED(255, 0, 0);\n}",
+      "class A { void f() {\n    ///|\n    if (ready) {}\n} }",
+      "class A { void f() {\n    ///|\n    work(a, b);\n} }",
+      'class A { String s = """\n    ///|\n    int f(int a);\n    """; }',
+    ])
+      expect(enterJava(text).handled, text).toBe(false);
+  });
+});
+
 /** Enter through `enterInBlockComment`, in a parsed Java document. */
 function enterBlock(text: string) {
   const at = text.indexOf("|");

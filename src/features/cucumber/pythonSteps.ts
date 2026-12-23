@@ -14,8 +14,9 @@ export function pythonFramework(text: string): PythonFramework {
   return /^[ \t]*(?:from|import)[ \t]+pytest_bdd\b/m.test(text) ? "pytest-bdd" : "behave";
 }
 
-const DECORATOR = /@(?:given|when|then|step|Given|When|Then|Step)\s*\(\s*/g;
-const STEP_MATCHER = /\b(?:use_step_matcher|step_matcher)\s*\(\s*["'](\w+)["']\s*\)/g;
+// A decorator starts its line, so a commented one is not read.
+const DECORATOR = /^[ \t]*@(?:given|when|then|step|Given|When|Then|Step)\s*\(\s*/gm;
+const STEP_MATCHER = /^[^#\n]*\b(?:use_step_matcher|step_matcher)\s*\(\s*["'](\w+)["']\s*\)/gm;
 const PARSER = /^(?:parsers\.)?(parse|cfparse|re|string)\s*\(\s*/;
 
 /** The step definitions of a Python file. */
