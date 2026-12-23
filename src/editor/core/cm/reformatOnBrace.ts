@@ -160,6 +160,9 @@ export function findClosingBlock(state: EditorState, head: number, language?: st
   if (!match?.matched || !match.end) return null;
   if (match.end.from >= bracePos || state.sliceDoc(match.end.from, match.end.to) !== "{") return null;
   if (isInsideLiteral(state, tree, match.end.from)) return null;
+  // `<% if (a) { %> … <% } %>`: what is between the scriptlets is markup, not a block of code.
+  const element = (pos: number) => tree.topNode.childAfter(pos)?.from;
+  if (language === "gsp" && element(match.end.from) !== element(bracePos)) return null;
 
   const openLine = state.doc.lineAt(match.end.from);
   const closeLine = state.doc.lineAt(bracePos);

@@ -13,13 +13,13 @@ export interface SpecName {
 /**
  * Text as a regexp source of word characters and escapes, which neither Minitest (`/…/`) nor a shell reads
  * differently, and which Ruby matches in any locale (outside UTF-8 it reads the argument as bytes).
+ * JavaScript needs the `u` flag for it.
  */
 export const rubyRegexpSource = (text: string) =>
   text.replace(/[^\w:#]/gu, (c) => {
     const code = c.codePointAt(0)!;
-    // Ruby and JavaScript share no escape past U+FFFF: one character there, two units here.
-    if (code > 0xffff) return ".{1,2}";
     const hex = code.toString(16);
+    if (code > 0xffff) return `\\u{${hex}}`;
     return code > 0x7f ? `\\u${hex.padStart(4, "0")}` : `\\x${hex.padStart(2, "0")}`;
   });
 
@@ -123,6 +123,14 @@ export const specGroupPattern = (...groups: string[]) =>
 
 /** Regexp source over `Class#method` for one example of a group. */
 export const specExamplePattern = (group: string, example: SpecExample) => `^${group}#${example.method}$`;
+
+/**
+ * Regexp source over `Class#method` for a Rails `test "adds an item"` of a test class: `test_adds_an_item`, or
+ * `test_0001_adds an item` with the minitest-spec-rails gem. The number has a leading zero, so that `test "page"`
+ * isn't taken for `test "2024 page"`.
+ */
+export const railsTestPattern = (className: string, description: string) =>
+  `^${className}#test_(?:${rubyRegexpSource(description.replace(/\s+/g, "_"))}|0\\d{3}_${rubyRegexpSource(description)})$`;
 
 /** Strings and comments come first: a heredoc named in them is none. */
 const HEREDOC =

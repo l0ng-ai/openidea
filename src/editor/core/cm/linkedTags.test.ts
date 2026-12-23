@@ -13,6 +13,7 @@ import { astro } from "./astro";
 import { django } from "./django";
 import { freemarker } from "./freemarker";
 import { jinjaHtml } from "./jinja";
+import { gsp } from "./gsp";
 import { jsp } from "./jsp";
 import { razor } from "./razor";
 import { svelte } from "./svelte";
@@ -363,6 +364,7 @@ describe("linked html tags", () => {
       ["Svelte", () => svelte()],
       ["Angular Template", () => angular()],
       ["JSP", () => jsp()],
+      ["GSP", () => gsp()],
       ["Django Template", () => django()],
       ["Twig", () => twig()],
       ["FreeMarker", () => freemarker()],
@@ -437,6 +439,7 @@ describe("linked html tags", () => {
           `<main|>\n${"<section><#if ok>${item.name}</#if></section>\n".repeat(500)}</main>`,
         ],
         ["JSP", jsp(), `<main|>\n${"<section><% out.print(x); %></section>\n".repeat(500)}</main>`],
+        ["GSP", gsp(), `<main|>\n${"<section>${item.name}</section>\n".repeat(700)}</main>`],
         ["Razor", razor(), `<main|>\n${"<section>@if (ok) { <span>x</span> }</section>\n".repeat(500)}</main>`],
         ["Astro", astro(), `<main|>\n${"<section>{item.name}</section>\n".repeat(700)}</main>`],
       ];
@@ -716,6 +719,7 @@ describe("linked html tags", () => {
         "vue",
         "svelte",
         "jsp",
+        "gsp",
         "django-html",
         "jinja-html",
         "gohtml",

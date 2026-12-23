@@ -23,6 +23,7 @@ export function EditableCombo({
   invalid = false,
   disabled = false,
   liveEdit = false,
+  autoFocus = false,
   className,
   ...aria
 }: {
@@ -34,6 +35,8 @@ export function EditableCombo({
   invalid?: boolean;
   disabled?: boolean;
   liveEdit?: boolean;
+  /** Focused when its dialog opens. */
+  autoFocus?: boolean;
   className?: string;
   "aria-label"?: string;
 }) {
@@ -71,6 +74,7 @@ export function EditableCombo({
         className={styles.input}
         invalid={invalid}
         disabled={disabled}
+        data-autofocus={autoFocus ? "" : undefined}
         value={draft ?? value}
         placeholder={placeholder}
         role="combobox"
