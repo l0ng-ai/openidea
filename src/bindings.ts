@@ -960,6 +960,8 @@ export const commands = {
 	debugSetExceptionClassBreakpoints: (breakpoints: ExceptionClassBreakpoint[]) => typedError<null, IdeError>(__TAURI_INVOKE("debug_set_exception_class_breakpoints", { breakpoints })),
 	/**  Method breakpoints (all files); states aligned with `breakpoints`. */
 	debugSetFunctionBreakpoints: (breakpoints: FunctionBreakpoint[]) => typedError<BreakpointState[], IdeError>(__TAURI_INVOKE("debug_set_function_breakpoints", { breakpoints })),
+	/**  Set Next Statement: `thread_id` continues from `line` (0-based) of `path`. */
+	debugSetNextStatement: (session: DebugSessionId, threadId: number, path: string, line: number) => typedError<null, IdeError>(__TAURI_INVOKE("debug_set_next_statement", { session, threadId, path, line })),
 	debugSetVariable: (session: DebugSessionId, container: number, name: string, evaluateName: string | null, frameId: number | null, value: string) => typedError<Variable_Serialize, IdeError>(__TAURI_INVOKE("debug_set_variable", { session, container, name, evaluateName, frameId, value })),
 	debugStackTrace: (session: DebugSessionId, threadId: number) => typedError<StackFrame_Serialize[], IdeError>(__TAURI_INVOKE("debug_stack_trace", { session, threadId })),
 	/**  Starts a session owned by this window: its events (and those of child sessions) go here only. */
@@ -3802,6 +3804,8 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("web_goto", { doc, pos })),
 	/**  Opens `url` in `browser` (an id from `web_browsers`), or the default browser. */
 	webOpen: (url: string, browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_open", { url, browser })),
+	/**  Opens `html`, a page that is no file (an HTTP response), in the default browser. */
+	webOpenHtml: (html: string) => typedError<null, IdeError>(__TAURI_INVOKE("web_open_html", { html })),
 	/**  Opens the running web IDE server in a browser, signed in with this run's access token. */
 	webServerOpen: (browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_server_open", { browser })),
 	/**
@@ -10483,6 +10487,8 @@ export type DebugCapabilities = {
 	instructionStepping: boolean,
 	/**  `evaluate` takes the `clipboard` context: the whole value as Copy Value should put it. */
 	clipboardContext?: boolean,
+	/**  The execution point can be moved ([`DebugManager::set_next_statement`]). */
+	gotoTargets?: boolean,
 };
 
 /**  A completion the adapter offers for an expression (DAP `completions`). */

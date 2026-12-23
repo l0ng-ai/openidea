@@ -126,6 +126,8 @@ Inline hints for parameter names, inferred types and other details (such as chai
 
 These list what the language server can generate at the caret (constructors, getters and setters, missing members and so on), so the choices depend on the language. Quick fixes and intentions are covered in [Inspections](/en/guide/inspections), refactorings in [Refactoring](/en/guide/refactoring).
 
+In a Markdown file, **Generate…** offers **Table of Contents**: a list of links to the file's headings between two `<!-- TOC -->` comments, inserted at the caret. When the file already has one, **Update Table of Contents** rewrites it from the current headings.
+
 ## Semantic highlighting
 
 Besides syntax highlighting, colours from the language server's semantic tokens are applied. **Semantic Highlighting** (each local variable and parameter name gets its own colour throughout the file) and **Rainbow Brackets** are toggle actions you can run from Find Action; both are also in **Settings › Editor › Color Scheme**.

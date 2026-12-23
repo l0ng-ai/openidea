@@ -1401,6 +1401,42 @@ export function registerDebugActions(): () => void {
       },
     },
     {
+      // Rider's and Visual Studio's; IDEA itself has no counterpart.
+      id: "debug.setNextStatement",
+      title: "Set Next Statement",
+      category: "Debug",
+      keywords: ["jump to cursor", "move execution point", "skip"],
+      description: "Continue from the caret's line without running the code in between",
+      when: paused,
+      run: () => {
+        const t = pausedTarget();
+        const c = cursor();
+        if (!t || !c) return;
+        if (!sessionSupports("gotoTargets", t.s)) {
+          notSupported("Set Next Statement", t.s);
+          return;
+        }
+        // The adapter moves the thread's top frame and doesn't compare its file with the caret's. A thread
+        // that didn't report the stop may be blocked in native code: it would take the jump later.
+        const top = t.s.frames[0];
+        const stopped = t.thread === t.s.stoppedThread || t.s.suspendedThreads?.some((x) => x.id === t.thread);
+        if (!stopped || !top || selectedFrame(t.s) !== top || c.path !== top.path) {
+          notifications().notify({
+            group: "run",
+            level: "info",
+            key: "debug.setNextStatement",
+            title: "Can't set the next statement here",
+            body: "Select the thread that stopped and its top frame, and put the caret in the function shown there.",
+          });
+          return;
+        }
+        void report(
+          tx("Set Next Statement failed"),
+          resumeExecution(t.s.id, () => call(commands.debugSetNextStatement(t.s.id, t.thread, c.path, c.line))),
+        );
+      },
+    },
+    {
       id: "debug.toggleBreakpoint",
       title: "Toggle Line Breakpoint",
       category: "Debug",
