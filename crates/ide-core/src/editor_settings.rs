@@ -22,6 +22,9 @@ pub struct EditorGeneralSettings {
     pub caret_scroll: String,
     /// Lines kept visible above and below the caret when it is scrolled into view.
     pub vertical_scroll_offset: u32,
+    /// Word boundaries the caret stops at when moving by words: `current` | `neighbor` (next/previous) |
+    /// `start` | `end` | `both`.
+    pub word_move_stops: String,
     /// Glob patterns (`;`-separated) of files soft-wrapped when `editor.softWrap` is on.
     pub soft_wrap_files: String,
     /// Wrapped parts keep the original line's indent.
@@ -51,6 +54,7 @@ impl Default for EditorGeneralSettings {
             drag_and_drop: true,
             caret_scroll: "minimize".into(),
             vertical_scroll_offset: 0,
+            word_move_stops: "current".into(),
             soft_wrap_files: "*.md; *.txt; *.rst; *.adoc".into(),
             soft_wrap_indent: true,
             scroll_past_end: false,

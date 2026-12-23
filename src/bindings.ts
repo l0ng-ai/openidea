@@ -11890,6 +11890,11 @@ export type EditorGeneralSettings = {
 	caretScroll?: string,
 	/**  Lines kept visible above and below the caret when it is scrolled into view. */
 	verticalScrollOffset?: number,
+	/**
+	 *  Word boundaries the caret stops at when moving by words: `current` | `neighbor` (next/previous) |
+	 *  `start` | `end` | `both`.
+	 */
+	wordMoveStops?: string,
 	/**  Glob patterns (`;`-separated) of files soft-wrapped when `editor.softWrap` is on. */
 	softWrapFiles?: string,
 	/**  Wrapped parts keep the original line's indent. */
