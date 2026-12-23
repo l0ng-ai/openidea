@@ -825,10 +825,12 @@ export function createTableKeySql(
 // ---- Table properties ----------------------------------------------------------
 
 /**
- * The table properties Modify Table changes, per engine. Access method and partitioning are
- * shown read-only where the catalog reports them: changing either rewrites the table.
+ * The table properties Modify Table changes, per engine. Partitioning, and an access method that
+ * isn't supported here, are shown read-only where the catalog reports them.
  */
 export interface PropertySupport {
+  /** MySQL's storage engine. */
+  accessMethod: boolean;
   owner: boolean;
   tablespace: boolean;
   storageOptions: boolean;
@@ -837,16 +839,20 @@ export interface PropertySupport {
 }
 
 export function propertySupport(driver: DbDriver): PropertySupport {
-  // Only PostgreSQL's are read (`sql::table_properties`).
-  const on = driver === "postgres";
-  return { owner: on, tablespace: on, storageOptions: on, persistence: on };
+  // Only PostgreSQL's and MySQL's are read (`sql::table_properties`).
+  const pg = driver === "postgres";
+  const mysql = driver === "mysql";
+  return { accessMethod: mysql, owner: pg, tablespace: pg || mysql, storageOptions: pg || mysql, persistence: pg };
 }
 
 /** The table properties Modify Table edits, as its fields show them. */
 export interface TableProperties {
+  accessMethod: string;
   owner: string;
   tablespace: string;
-  /** `name=value, …`. */
+  /** MySQL's row format; empty on the other engines. */
+  rowFormat: string;
+  /** `name=value, …`, without the row format. */
   storageOptions: string;
   persistence: DbPersistence | null;
 }
@@ -861,9 +867,14 @@ export function hasTableProperties(d: DbTableDetails | undefined): boolean {
 
 export function tablePropertiesOf(d: DbTableDetails | undefined): TableProperties {
   return {
+    accessMethod: d?.accessMethod ?? "",
     owner: d?.owner ?? "",
     tablespace: d?.tablespace ?? "",
-    storageOptions: (d?.storageOptions ?? []).map(([k, v]) => `${k}=${v}`).join(", "),
+    rowFormat: d?.storageOptions?.find(([k]) => k === "row_format")?.[1] ?? "",
+    storageOptions: (d?.storageOptions ?? [])
+      .filter(([k]) => k !== "row_format")
+      .map(([k, v]) => `${k}=${v}`)
+      .join(", "),
     persistence: d?.persistence ?? null,
   };
 }
@@ -883,6 +894,49 @@ function parseStorageOptions(text: string): Map<string, string> {
 /** A storage parameter's value: a word or number as is, anything else as a string literal. */
 const optionValue = (v: string) => (/^[\w.+-]+$/.test(v) ? v : `'${v.replace(/'/g, "''")}'`);
 
+const MYSQL_ROW_FORMATS: Record<string, string[]> = {
+  innodb: ["dynamic", "compact", "redundant", "compressed"],
+  myisam: ["dynamic", "fixed", "compressed"],
+  aria: ["page", "dynamic", "fixed"],
+};
+
+/** The row formats MySQL's `engine` takes, with `current` among them. */
+export function mysqlRowFormats(engine: string, current: string): string[] {
+  return [...new Set([current, "default", ...(MYSQL_ROW_FORMATS[engine.toLowerCase()] ?? [])])].filter(Boolean);
+}
+
+/** What clears a MySQL table option: it has no `reset`, and most numeric options refuse `default`. */
+const MYSQL_OPTION_CLEARED: Record<string, string> = {
+  autoextend_size: "0",
+  avg_row_length: "0",
+  checksum: "0",
+  compression: "''",
+  delay_key_write: "0",
+  encryption: "'N'",
+  key_block_size: "0",
+  max_rows: "0",
+  min_rows: "0",
+};
+
+/** MySQL's property changes as one statement: each `alter table` may rebuild the table. */
+function mysqlPropertySql(q: string, { original: o, value: v }: PropertyEdits): string[] {
+  const options = (text: string) => new Map([...parseStorageOptions(text)].map(([k, x]) => [k.toLowerCase(), x]));
+  const before = options(o.storageOptions);
+  const after = options(v.storageOptions);
+  const engine = v.accessMethod.trim();
+  const tablespace = v.tablespace.trim();
+  const changes = [
+    ...(engine && engine !== o.accessMethod ? [`engine = ${ident("mysql", engine)}`] : []),
+    ...(v.rowFormat && v.rowFormat !== o.rowFormat ? [`row_format = ${v.rowFormat}`] : []),
+    ...[...before.keys()].filter((k) => !after.has(k)).map((k) => `${k} = ${MYSQL_OPTION_CLEARED[k] ?? "default"}`),
+    ...[...after]
+      .filter(([k, x]) => before.get(k) !== x)
+      .map(([k, x]) => `${k} = ${k === "compression" || k === "encryption" ? literal(x) : optionValue(x)}`),
+    ...(tablespace && tablespace !== o.tablespace ? [`tablespace ${ident("mysql", tablespace)}`] : []),
+  ];
+  return changes.length ? [`alter table ${q} ${changes.join(", ")};`] : [];
+}
+
 /** The table's properties as the dialog started (`original`) and as edited. */
 export interface PropertyEdits {
   original: TableProperties;
@@ -901,6 +955,7 @@ function propertySql(
 ): { storage: string[]; owner: (name: string) => string[] } {
   const s = propertySupport(driver);
   const q = qualifiedName(driver, schema, table);
+  if (driver === "mysql") return { storage: mysqlPropertySql(q, { original: o, value: v }), owner: () => [] };
   const storage: string[] = [];
   if (s.persistence && v.persistence !== o.persistence && o.persistence !== "temporary") {
     if (v.persistence === "unlogged") storage.push(`alter table ${q} set unlogged;`);
@@ -933,7 +988,7 @@ function propertySql(
  * (Modify Table): renames, added / dropped columns, and — PostgreSQL / MySQL /
  * Oracle / Snowflake — type, nullability, default and comment changes, and the table's comment;
  * with `keys`, the primary key, unique keys, indexes, checks and foreign keys (see `keySupport`); with `properties`,
- * the owner, tablespace, storage options and persistence (see `propertySupport`).
+ * the engine, owner, tablespace, storage options and persistence (see `propertySupport`).
  */
 export function alterTableSql(
   driver: DbDriver,
@@ -1020,10 +1075,12 @@ export function alterTableSql(
         `alter table ${q()} alter column ${col} ${c.default.trim() ? `set default ${c.default.trim()}` : "drop default"};`,
       );
   }
+  const props = properties && propertySql(driver, schema, table, properties);
+  // MySQL's engine goes before the added keys: MyISAM drops a foreign key without an error.
+  if (props && driver === "mysql") out.push(...props.storage);
   out.push(...adds);
   out.push(...commentSql(driver, schema, table, columns, comment));
-  const props = properties && propertySql(driver, schema, table, properties);
-  if (props) out.push(...props.storage);
+  if (props && driver !== "mysql") out.push(...props.storage);
   // Renamed last: the column statements above name the table as it was.
   const renamed = name.trim() && name.trim() !== table;
   if (renamed) out.push(renameSql(driver, { kind: "table", schema, name: table }, name.trim()));

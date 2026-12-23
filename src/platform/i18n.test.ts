@@ -330,8 +330,9 @@ describe("catalogs", () => {
     "camelCase",
     // Microsoft's product name, the .NET project menu's EF Core submenu.
     "Entity Framework Core",
-    // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
+    // PostgreSQL storage parameters and MySQL table options, the placeholders of Modify Table's Storage options field.
     "fillfactor=70, autovacuum_enabled=false",
+    "key_block_size=8, stats_persistent=1",
     // The placeholder of an Xcode run configuration's project or workspace field.
     "App.xcodeproj",
     // An AVD's Android API level in the run device chooser, as Android Studio shows it in every locale.
