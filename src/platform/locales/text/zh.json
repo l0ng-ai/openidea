@@ -15346,7 +15346,6 @@
   "Update Table of Contents": "更新目录",
   "No headings in this file": "此文件中没有标题",
   "Django": "Django",
-  "Flask": "Flask",
   "Django autoescape block": "Django autoescape 块",
   "Django block tag": "Django block 标签",
   "Django comment block": "Django comment 块",
@@ -15366,10 +15365,5 @@
   "Django templatetag tag": "Django templatetag 标签",
   "Django url tag": "Django url 标签",
   "Django verbatim block": "Django verbatim 块",
-  "Django with block": "Django with 块",
-  "Flask application": "Flask 应用",
-  "Flask blueprint": "Flask 蓝图",
-  "Flask error handler": "Flask 错误处理器",
-  "Flask render_template call": "Flask render_template 调用",
-  "Flask route decorator and view": "Flask 路由装饰器和视图"
+  "Django with block": "Django with 块"
 }

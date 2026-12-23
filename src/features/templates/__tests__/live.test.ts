@@ -487,56 +487,7 @@ describe("expansion", () => {
     expect(result.sel.length).toBeGreaterThan(0);
   });
 
-  it("ships the Flask group for Python files without competing abbreviations", () => {
-    const templates = BUILTIN_TEMPLATES.filter((t) => t.group === "Flask");
-    expect(templates.map((t) => t.abbrev)).toEqual(["app", "blueprint", "errorhandler", "render", "route"]);
-    expect(new Set(templates.map((t) => t.id)).size).toBe(templates.length);
-    expect(templates.every((t) => t.id.startsWith("flask."))).toBe(true);
-    expect(templates.every((t) => t.contexts.length === 1 && t.contexts[0] === "python")).toBe(true);
-    expect(
-      applicableTemplates(BUILTIN_TEMPLATES, "python")
-        .filter((t) => t.group === "Flask")
-        .map((t) => t.id),
-    ).toEqual(templates.map((t) => t.id));
-    const pythonAbbrevs = applicableTemplates(BUILTIN_TEMPLATES, "python").map((t) => t.abbrev);
-    expect(new Set(pythonAbbrevs).size).toBe(pythonAbbrevs.length);
-    for (const lang of ["django-html", "jinja-html", "html", "java", "typescript"])
-      expect(applicableTemplates(BUILTIN_TEMPLATES, lang).some((t) => t.group === "Flask")).toBe(false);
-    for (const t of templates) {
-      expect(t.description).toBeTruthy();
-      expect(t.body).toContain("$END$");
-      for (const name of bodyVariables(t.body)) expect(t.variables?.some((v) => v.name === name)).toBe(true);
-    }
-  });
-
-  it.each([
-    [
-      "app",
-      'from flask import Flask\n\napp = Flask(__name__)\n\n\nif __name__ == "__main__":\n\tapp.run(debug=True)',
-      ["APP"],
-    ],
-    ["blueprint", 'from flask import Blueprint\n\nblueprint = Blueprint("blueprint", __name__)', ["NAME"]],
-    ["errorhandler", "@app.errorhandler(404)\ndef not_found(error):\n\t", ["APP", "CODE", "NAME"]],
-    ["render", 'render_template("index.html")', ["TEMPLATE"]],
-    ["route", '@app.route("/")\ndef index():\n\t', ["APP", "ROUTE", "NAME", "PARAMS"]],
-  ] as const)("expands Flask %s with its defaults and tab stops", (abbrev, preview, fields) => {
-    const template = applicableTemplates(BUILTIN_TEMPLATES, "python").find(
-      (t) => t.group === "Flask" && t.abbrev === abbrev,
-    )!;
-    expect(template).toBeDefined();
-    const expanded = expandTemplate(template);
-    expect(expanded.preview).toBe(preview);
-    expect(expanded.fields).toEqual(fields);
-    const result = apply(abbrev, expanded.snippet, 0, abbrev.length);
-    expect(result.text).toBe(preview.replaceAll("\t", "  "));
-    expect(result.sel.length).toBeGreaterThan(0);
-  });
-
-  it("links repeated fields in the Django and Flask templates", () => {
-    const blueprint = expandTemplate(BUILTIN_TEMPLATES.find((t) => t.id === "flask.blueprint")!);
-    const flask = apply("blueprint", blueprint.snippet, 0, "blueprint".length);
-    expect(flask.text).toBe('from flask import Blueprint\n\nblueprint = Blueprint("blueprint", __name__)');
-    expect(flask.sel).toHaveLength(2);
+  it("selects the first field of a Django template", () => {
     const block = expandTemplate(BUILTIN_TEMPLATES.find((t) => t.id === "django.block")!);
     const django = apply("block", block.snippet, 0, "block".length);
     expect(django.text).toBe("{% block content %}\n  \n{% endblock %}");

@@ -14,10 +14,10 @@ describe("built-in template names", () => {
     expect(names.filter((name) => !AS_WRITTEN.has(name) && !texts[name])).toEqual([]);
   });
 
-  it("are translated for the Django and Flask live template groups", () => {
+  it("are translated for the Django live template group", () => {
     const texts = zh as Record<string, string>;
     const sources = en as Record<string, string>;
-    const live = BUILTIN_TEMPLATES.filter((t) => t.group === "Django" || t.group === "Flask");
+    const live = BUILTIN_TEMPLATES.filter((t) => t.group === "Django");
     expect(live.length).toBeGreaterThan(0);
     const strings = [...new Set(live.flatMap((t) => [t.group, t.description]))];
     expect(strings.filter((text) => !texts[text])).toEqual([]);
