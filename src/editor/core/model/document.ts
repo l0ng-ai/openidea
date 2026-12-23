@@ -12,14 +12,12 @@ import {
 } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { LanguageDescription, LanguageSupport } from "@codemirror/language";
-import { create } from "zustand";
 import type { EditorConfigProps } from "@/bindings";
 import type {
   DocId,
   DocumentInfo,
   EditorSettings,
   FileSettings,
-  LineEnding,
   OutlineItem,
   Settings,
   SyntaxHighlights,
@@ -78,6 +76,10 @@ import type { EditorSlot } from "./slot";
 import { tx } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
 import { WorkspaceHistory } from "./workspaceHistory";
+import { useDocMeta, useOutline, type Banner, type DocMeta } from "./docMeta";
+
+export type { Banner, DocMeta } from "./docMeta";
+export { useDocMeta, useOutline } from "./docMeta";
 
 /**
  * Whether a comment fold is the file header (as opposed to a documentation
@@ -127,8 +129,6 @@ export function docCommentFolds(state: EditorState, info: LanguageInfo | undefin
   );
 }
 
-export type Banner = "binary" | "tooLarge" | "codeInsightDisabled" | "readOnly" | null;
-
 /** A view attached to a document outside the tab system (see `attachment.ts`). */
 export interface DocAttachmentTarget {
   /** Applies changes that are already in the model (another view / the backend). */
@@ -137,27 +137,6 @@ export interface DocAttachmentTarget {
   historyState?(): EditorState | null;
   adoptHistory?(state: EditorState): void;
 }
-
-export interface DocMeta {
-  doc: DocId;
-  path: string;
-  language: string;
-  uiMode: string | null;
-  encoding: string;
-  hasBom: boolean;
-  lineEnding: LineEnding;
-  readOnly: boolean;
-  dirty: boolean;
-  /** "Reload with Encoding" can re-decode this document's source bytes. */
-  canReloadEncoding: boolean;
-  banner: Banner;
-  indent: { tabSize: number; insertSpaces: boolean };
-}
-
-/** Reactive per-path document metadata (tabs, status bar, banners). */
-export const useDocMeta = create<Record<string, DocMeta>>(() => ({}));
-/** Outline per path for breadcrumbs (refreshed after edits settle). */
-export const useOutline = create<Record<string, OutlineItem[]>>(() => ({}));
 
 const REFRESH_DELAY = 450;
 /** Pacing of the re-asks when a plugin syntax provider missed the ask (#11157: empty answer kept forever). */
