@@ -4,6 +4,7 @@
 import {
   CharCategory,
   EditorSelection,
+  Facet,
   StateEffect,
   StateField,
   countColumn,
@@ -1438,6 +1439,9 @@ export { commentBlock, commentLine } from "./comments";
 
 // --- smart keys ------------------------------------------------------------------
 
+/** What Start New Line inserts instead of an empty line at a single caret, null for the usual line. */
+export const newLineOverride = Facet.define<(state: EditorState) => TransactionSpec | null>();
+
 function newLineCommand(before: boolean): Command {
   return (view) => {
     const { state } = view;
@@ -1459,6 +1463,14 @@ function newLineCommand(before: boolean): Command {
       });
       view.dispatch(state.update(tr, { scrollIntoView: true, userEvent: "input" }));
       return true;
+    }
+    if (state.selection.ranges.length === 1) {
+      for (const override of state.facet(newLineOverride)) {
+        const spec = override(state);
+        if (!spec) continue;
+        view.dispatch({ ...spec, scrollIntoView: true, userEvent: "input" });
+        return true;
+      }
     }
     // Put each caret at the end of its line, then break and indent there.
     const atEnd = state.update({

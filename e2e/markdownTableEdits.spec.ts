@@ -68,3 +68,26 @@ test("Tab and Shift+Tab move between the cells of a Markdown table", async ({ wo
   await page.keyboard.type("c");
   await expect(lines).toHaveText(["| a   | bc   |", "| --- | --- |", "| 1   | 2    |", ""]);
 });
+
+test("Start New Line adds a row to a Markdown table", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(contributionsPath);
+    const source = "/dev/acme-api/table.md";
+    docBackend().files.set(source, "| a   | b   |\n| --- | --- |\n| 1   | 2   |\n");
+    await editorService().openFile(source, { selection: { line: 2, col: 3 }, focus: true });
+  });
+  const editor = page.locator(".cm-content").first();
+  await expect(editor).toBeFocused();
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("3");
+  await expect(editor.locator(".cm-line")).toHaveText([
+    "| a   | b   |",
+    "| --- | --- |",
+    "| 1   | 2   |",
+    "| 3    |     |",
+    "",
+  ]);
+});
