@@ -203,6 +203,21 @@ export async function resolvePath(ref: Reference, from: string): Promise<Referen
 
 // --- following ----------------------------------------------------------------
 
+/**
+ * The attribute of the element a browser scrolls to for `#fragment`: the first one with that `id`, else the
+ * first `<a name>`. Any other `id` or `name`, then a commented-out one, counts only when there is none.
+ */
+function elementOffset(text: string, fragment: string): number | null {
+  const value = `\\s*=\\s*["']?${fragment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=["'\\s>])`;
+  // Not `data-id`, `:id`, `[id]` or a URL's `?id=`.
+  const id = new RegExp(`(^|[^\\w:.?&;-])(?:xml:)?[iI][dD]${value}`);
+  const named = new RegExp(`(<[aA](?=\\s)(?:"[^"<]*"|'[^'<]*'|[^"'<>])*?\\s)[nN][aA][mM][eE]${value}`);
+  const visible = text.replace(/<!--(?:-?>|[\s\S]*?(?:-->|$))/g, (comment) => " ".repeat(comment.length));
+  const any = new RegExp(`(\\b)(?:id|name)${value}`);
+  const m = id.exec(visible) ?? named.exec(visible) ?? any.exec(visible) ?? any.exec(text);
+  return m && m.index + m[1]!.length;
+}
+
 /** The offset a `#fragment` names in `text` of `path`: `L12[,5]`, a Markdown heading, an element id or the start of `L12-L20`. */
 export async function fragmentOffset(text: string, path: string, fragment: string): Promise<number | null> {
   const lines = text.split("\n");
@@ -217,9 +232,8 @@ export async function fragmentOffset(text: string, path: string, fragment: strin
   if (line) return position(line);
   const anchor = await anchorLine(path, text, fragment);
   if (anchor !== null) return lineStart(anchor);
-  const esc = fragment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const m = new RegExp(`\\b(?:id|name)\\s*=\\s*["']?${esc}(?=["'\\s>])`).exec(text);
-  if (m) return m.index;
+  const element = elementOffset(text, fragment);
+  if (element !== null) return element;
   // Last: `L1-L2` can also be a heading.
   const range = /^L(\d+)(?:C(\d+))?-L?\d+(?:C\d+)?$/i.exec(fragment);
   return range && position(range);
