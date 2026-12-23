@@ -1001,7 +1001,7 @@ fn sync_gradle_model_locked(
             args.push(gradle::ISOLATED_PROJECTS_ARG.into());
         } else {
             // The init script reports the evaluated projects, even when a build enables the configuration cache.
-            args.push("-Dorg.gradle.configuration-cache=false".into());
+            args.extend(gradle::NO_CONFIGURATION_CACHE.map(String::from));
             args.extend(gradle::no_isolated_projects(&build_dir, &options.env));
         }
         args.extend([
@@ -1613,6 +1613,7 @@ printf '@openidea-model\t%s\n' '{app}'
         let expected = [
             "--console=plain",
             "-Dorg.gradle.configuration-cache=false",
+            "-Dorg.gradle.unsafe.configuration-cache=off",
             "--init-script",
             script.as_str(),
             "tasks",
