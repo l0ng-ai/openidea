@@ -277,6 +277,8 @@ fn rustup_proxy_without_component_is_missing() {
 #[cfg(unix)]
 #[test]
 fn managed_tools_win_over_path_and_report_manifest_versions() {
+    #[cfg(unix)]
+    let _serial = MARKSMAN_INSTALL.lock();
     let env = Env::new();
     env.script(&env.sys, "marksman", "echo 1.0.0");
     env.script(&env.root.join("marksman/bin"), "marksman", "echo 2.0.0");
@@ -1959,7 +1961,7 @@ fn serve_marksman_release(env: &Env, version: &str, online: bool) {
 while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -A|-H|--retry|--connect-timeout|--speed-limit|--speed-time) shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
 case "$url" in
   https://api.github.com/*) /bin/cat '{json}';;
-  *) /bin/cp '{binary}' "$out";;
+  *) [ -z "$out" ] || /bin/cp '{binary}' "$out";;
 esac"#,
             json = json.display(),
             binary = binary.display()
