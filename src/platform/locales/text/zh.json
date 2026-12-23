@@ -11572,6 +11572,7 @@
   "Split Right": "向右拆分",
   "Split and Move Down": "向下拆分并移动",
   "Split and Move Right": "向右拆分并移动",
+  "Split current tag": "拆分当前标签",
   "Spring Boot {version}": "Spring Boot 版本 {version}",
   "Spring dependencies in pom.xml": "pom.xml 中的 Spring 依赖",
   "Spring request mappings": "Spring 请求映射",
