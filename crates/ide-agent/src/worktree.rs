@@ -1504,6 +1504,16 @@ pub(crate) fn snapshot_with_untracked(cwd: &Path) -> IdeResult<CheckoutSnapshot>
 /// workspaces responsive without saturating the macOS VFS lock or allocator.
 const MAX_STATUS_WORKERS: usize = 4;
 
+// Nested repositories do not inherit the outer repository's .gitignore. Keep common
+// dependency/build trees out of agent checkpoints when they are untracked, while
+// preserving the existing behavior for tracked files and all other paths.
+const CHECKPOINT_IGNORED_DIRS: &[&str] =
+    &["node_modules", "target", "build", "dist", ".gradle", ".next", "coverage", "out", "bin", "obj"];
+
+fn checkpoint_ignored_untracked(rel: &str) -> bool {
+    rel.split('/').any(|part| CHECKPOINT_IGNORED_DIRS.contains(&part))
+}
+
 struct RepoSnapshotRow {
     rel: Option<(String, Stamp, bool)>,
     renamed_from: Option<String>,
@@ -1519,9 +1529,12 @@ fn snapshot_repo_rows(
     let mut rows = Vec::with_capacity(entries.len());
     for status in entries {
         let rel = if nested { nested_rel(base, repo, roots, &status.path) } else { Some(status.rel_path) };
-        let rel_entry = rel.map(|rel| {
+        let rel_entry = rel.and_then(|rel| {
             let is_untracked = status.staged.is_none() && status.unstaged == Some(ChangeKind::Untracked);
-            (rel, stamp(&status.path), is_untracked)
+            if is_untracked && checkpoint_ignored_untracked(&rel) {
+                return None;
+            }
+            Some((rel, stamp(&status.path), is_untracked))
         });
         let renamed_from = status
             .renamed_from
@@ -5128,11 +5141,19 @@ mod tests {
             git(repo, &["commit", "-q", "-m", "init"]);
         }
         std::fs::write(repo_a.join("file.txt"), "edited-a\n").unwrap();
-        std::fs::write(repo_b.join("file.txt"), "edited-b\n").unwrap();
+        std::fs::write(repo_b.join("edited.txt"), "edited-b\n").unwrap();
+        std::fs::create_dir_all(repo_b.join("node_modules/pkg")).unwrap();
+        std::fs::write(repo_b.join("node_modules/pkg/index.js"), "dependency\n").unwrap();
+        std::fs::create_dir_all(repo_b.join("target/debug")).unwrap();
+        std::fs::write(repo_b.join("target/debug/app"), "build\n").unwrap();
 
         // Without host-supplied repos, both nested repositories are discovered.
         let full = snapshot_with_untracked(&workspace).unwrap();
-        assert_eq!(full.before.keys().collect::<Vec<_>>(), ["repo-a/file.txt", "repo-b/file.txt"]);
+        assert_eq!(
+            full.before.keys().collect::<Vec<_>>(),
+            ["repo-a/file.txt", "repo-b/edited.txt"],
+            "nested dependency/build trees must not enter checkpoint snapshots",
+        );
 
         // With host-supplied repos excluding `repo-b` (e.g. Directory Mappings / Excluded folder),
         // `worktree` reuses the host set and skips `repo-b`.
