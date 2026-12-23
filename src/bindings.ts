@@ -1519,6 +1519,15 @@ export const commands = {
 	/**  Port of java-debug's DAP server inside the jdtls serving `module` (started on demand). */
 	javaDebugServer: (module: string) => typedError<number, IdeError>(__TAURI_INVOKE("java_debug_server", { module })),
 	/**
+	 *  The `jshell` of the JDK whose launcher is `java` and its `--class-path` for the resolved
+	 *  `class_paths`, or `None` when that JDK has none (JDK 8, a JRE).
+	 */
+	javaJshell: (java: string, classPaths: string[]) => typedError<{
+	program: string,
+	/**  The `--class-path` value; empty when no entry exists. */
+	classPath: string,
+} | null, IdeError>(__TAURI_INVOKE("java_jshell", { java, classPaths })),
+	/**
 	 *  The JVM of OpenIDEA's JUnit runner for the module at `module`, given its resolved test classpath:
 	 *  the classpath with the runner and `junit-platform-launcher` of the engine's version (unless the
 	 *  classpath has one, or has JUnit 4 alone; from the engine's repository, else downloaded once from
@@ -15346,6 +15355,13 @@ export type JsResponseRule = {
 	status: number,
 	contentType: string,
 	body: string,
+};
+
+/**  How to start a JShell console: see [`java_jshell`]. */
+export type JshellLaunch = {
+	program: string,
+	/**  The `--class-path` value; empty when no entry exists. */
+	classPath: string,
 };
 
 /**  A schema for the JSON and YAML files matching `files`; wins over a built-in SchemaStore mapping. */
