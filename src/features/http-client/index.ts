@@ -21,6 +21,7 @@ import {
   toolWindowService,
 } from "@/workbench/contributions";
 import { registerFileNavigation } from "./fileNavigation";
+import { urlIntentionExtension } from "./urlIntention";
 import { registerUrlNavigation } from "./urlNavigation";
 import { registerVariableNavigation } from "./variableNavigation";
 import {
@@ -193,6 +194,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "http.requests", order: 56, extensions: httpEditorExtension }),
     registerEditorContribution({ id: "http.endpoints", order: 58, extensions: endpointEditorExtension }),
     registerEditorContribution({ id: "http.spring", order: 57, extensions: springEditorExtension }),
+    registerEditorContribution({ id: "http.urlRequest", order: 58, extensions: urlIntentionExtension }),
     registerEditorContribution({ id: "http.feign", order: 59, extensions: feignEditorExtension }),
     registerMenuGroup({
       id: "http.spring",
