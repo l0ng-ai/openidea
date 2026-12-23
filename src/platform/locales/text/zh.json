@@ -9239,6 +9239,7 @@
   "Reformat code": "重新格式化代码",
   "Reformat code on save": "保存时重新格式化代码",
   "Reformat on paste": "粘贴时重新格式化",
+  "Reformat table": "重新格式化表格",
   "Reformat with": "重新格式化工具",
   "Reformat with Biome": "使用 Biome 重新格式化",
   "Reformat with Black": "使用 Black 重新格式化",
