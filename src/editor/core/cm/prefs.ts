@@ -1174,7 +1174,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
         preventDefault: true,
       });
     }
-  if (k.camelHumps) keys.push({ key: "Alt-Delete", run: deleteHumpForward });
+  if (k.camelHumps) keys.push({ key: "Mod-Delete", mac: "Alt-Delete", run: deleteHumpForward });
   // Delete to Word Start: the whitespace before the caret and the word before it.
   keys.push({
     key: "Mod-Backspace",
