@@ -215,6 +215,9 @@ export interface CommitService {
   setMessage(revision: number, message: string): boolean;
 }
 
+/** An independent commit message field can supply its own diff and draft revision. */
+export type CommitMessageTarget = Pick<CommitService, "changes" | "revision" | "setMessage">;
+
 export interface CommitChanges {
   /** The draft's revision the diff was read at, for `CommitService.setMessage`. */
   revision: number;

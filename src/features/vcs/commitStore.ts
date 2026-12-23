@@ -94,6 +94,8 @@ export interface CommitState extends CommitAuthorDetails {
   historyTick: number;
   checkResult: (CommitCheckRun & { stale?: boolean }) | null;
   operation: "commit" | "check" | null;
+  /** Updating inclusion after a gutter commit must not switch the Commit window's draft. */
+  committingHunk: boolean;
   tab: CommitTab;
   /** Change list of the selected tree node (list actions without an argument). */
   selectedList: string | null;
@@ -144,6 +146,7 @@ export const useCommit = create<CommitState>(() => ({
   historyTick: 0,
   checkResult: null,
   operation: null,
+  committingHunk: false,
   tab: "changes",
   selectedList: null,
   selectedShelf: null,
@@ -730,6 +733,7 @@ export function installCommitMessages(): () => void {
     };
   };
   const syncChangelist = () => {
+    if (useCommit.getState().committingHunk) return;
     const root = useVcs.getState().root;
     const list = includedChangelist();
     if (!root || list === useCommit.getState().messageChangelist) return;
