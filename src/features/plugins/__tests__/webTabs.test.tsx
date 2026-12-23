@@ -208,12 +208,13 @@ describe("plugin webTabs (API 1.23)", () => {
       key: webTabInputKey(plugin.id, "conversation", "ch:A"),
       data: { pluginId: plugin.id, tabId: "conversation", key: "ch:A", title: "Review" },
     };
-    const { unmount } = render(<PluginWebTabEditor input={input} />);
-    const frame = await screen.findByTitle("Review");
+    // Wait in `act` until the view listens to the new frame; a message sent before that can be dropped.
+    const { unmount } = await act(async () => render(<PluginWebTabEditor input={input} />));
+    const frame = screen.getByTitle("Review");
     const source = { postMessage: vi.fn() };
     Object.defineProperty(frame, "contentWindow", { value: source, configurable: true });
     const send = (revision: number | null, width = 640, initialComparisonKey?: string) =>
-      act(() => {
+      act(async () => {
         window.dispatchEvent(
           new MessageEvent("message", {
             source: source as unknown as Window,
@@ -226,21 +227,21 @@ describe("plugin webTabs (API 1.23)", () => {
           }),
         );
       });
-    send(1, -20);
-    send(1, 640, "bad\nkey");
+    await send(1, -20);
+    await send(1, 640, "bad\nkey");
     expect(review).not.toHaveBeenCalled();
-    send(1);
+    await send(1);
     expect(await screen.findByText("preview for tab:conversation:1:ch:A/a")).toBeVisible();
-    send(1, 500);
+    await send(1, 500);
     expect(review.mock.calls.filter((c) => c[3].kind === "open")).toHaveLength(1);
-    send(1, 0);
+    await send(1, 0);
     expect(screen.getByText("preview for tab:conversation:1:ch:A/a")).not.toBeVisible();
-    send(1);
+    await send(1);
     expect(screen.getByText("preview for tab:conversation:1:ch:A/a")).toBeVisible();
     expect(review.mock.calls.filter((c) => c[3].kind === "open")).toHaveLength(1);
-    send(1, 640, "b");
+    await send(1, 640, "b");
     await waitFor(() => expect(review.mock.calls.filter((c) => c[3].kind === "preview")).toHaveLength(2));
-    send(2, 640, "b");
+    await send(2, 640, "b");
     expect(await screen.findByText("preview for tab:conversation:2:ch:A/b")).toBeVisible();
     await act(async () => {
       finishPreview();
@@ -248,7 +249,7 @@ describe("plugin webTabs (API 1.23)", () => {
     });
     expect(screen.queryByText("preview for tab:conversation:1:ch:A/b")).toBeNull();
     expect(screen.getByText("preview for tab:conversation:2:ch:A/b")).toBeVisible();
-    send(2, 400);
+    await send(2, 400);
     expect(review.mock.calls.filter((c) => c[1].includes(":2:") && c[3].kind === "locate").map((c) => c[3])).toEqual([
       { kind: "locate", value: "b" },
     ]);
@@ -256,12 +257,12 @@ describe("plugin webTabs (API 1.23)", () => {
       { kind: "preview", value: { rowKey: "test", comparisonKey: "b" } },
     ]);
     expect(screen.queryByText("preview for tab:conversation:1:ch:A/a")).toBeNull();
-    send(2, 400, "a");
+    await send(2, 400, "a");
     expect(await screen.findByText("preview for tab:conversation:2:ch:A/a")).toBeVisible();
     expect(review.mock.calls.filter((c) => c[3].kind === "open")).toHaveLength(2);
-    send(null);
+    await send(null);
     expect(screen.getByTitle("Review")).toBe(frame);
-    send(3);
+    await send(3);
     expect(await screen.findByText("preview for tab:conversation:3:ch:A/a")).toBeVisible();
     unmount();
     expect(review.mock.calls.filter((c) => c[3].kind === "close").map((c) => c[2])).toEqual([
