@@ -5,6 +5,9 @@ import { findLanguageDescription, loadSupport } from "../../core/cm/languages";
 import type { SemanticTokens } from "@/platform/ipc";
 import type { EditorDocContext } from "@/editor/api";
 import { lspDoc } from "../lsp";
+import "./java";
+import "./javascript";
+import "./python";
 import { semanticExtension } from "./index";
 
 const requests = vi.hoisted(() => [] as Array<(tokens: SemanticTokens) => void>);
