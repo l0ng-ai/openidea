@@ -200,6 +200,8 @@ The HTML and text files in a `templates` folder of a Django project (one with a 
 
 With **Django Template LSP** (`djlsp`, installed from **Settings › Languages & Frameworks › Language Servers**), the template tags, filters, template names (`{% extends %}`, `{% include %}`), static files and URL names of the project complete, show their documentation on hover, and **Go to Declaration** opens the template or the tag's Python source. It reads them by running Django with the project interpreter, so Django has to be installed there.
 
+Template navigation in the gutter and **Go to Declaration** work without `djlsp`: a gutter icon on a Python `render(request, …)`, `render_to_string`, `TemplateResponse` or `template_name = …` line opens the template it names, and one on `{% extends %}` or `{% include %}` opens the referenced template. A template's first line has an icon that opens the views rendering it (a chooser when several do), and a `{% block name %}` block's icon jumps to the matching block in the nearest base template, while a base template's block icon jumps to the blocks overriding it. Template names resolve in the project's `templates` folder first, then in the apps' `templates` folders inside the project; names held in variables are not followed.
+
 An HTML file elsewhere with Django tags shows a banner that switches it to Django Template or keeps it as HTML; either choice is the file's **Override File Type**.
 
 ### Jinja2 templates
@@ -208,7 +210,7 @@ An HTML file elsewhere with Django tags shows a banner that switches it to Djang
 
 `.html` files under a `templates` folder open as Jinja2 HTML too when the project declares `flask`, `quart`, `fastapi`, `starlette` or `jinja2` in `pyproject.toml`, `requirements*.txt`, `Pipfile`, `setup.cfg` or `setup.py` in the nearest folder above it that says (a folder declaring `django`, or a `package.json` or `.git`, ends the search). A Django project (`manage.py`) keeps them as Django templates, and **Override File Type** wins over both.
 
-In Jinja2 templates, the template names of `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}` complete and ⌘-click / **Go to Declaration** opens the file. So do the names in Python's `render_template`, `stream_template`, `get_template`, `select_template` and `TemplateResponse` calls, and in Django's `render(request, …)`, `render_to_string` and `template_name`. A name resolves against the file's own `templates` folder, then the closest ones; a custom `template_folder` is not read.
+In Jinja2 templates, the template names of `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}` complete and ⌘-click / **Go to Declaration** opens the file. So do the names in Python's `render_template`, `stream_template`, `get_template`, `select_template` and `TemplateResponse` calls, and in Django's `render(request, …)`, `render_to_string` and `template_name`. Jinja2 tag names resolve against the file's own `templates` folder, then the closest ones; names in Python calls resolve in the project's `templates` folder first, then the closest `templates` folders. A custom `template_folder` is not read.
 
 ### Celery
 

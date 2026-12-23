@@ -8739,5 +8739,13 @@
   "Django verbatim block": "Django verbatim block",
   "Django with block": "Django with block",
   "Show full method signatures": "Show full method signatures",
-  "Show the method name and return type in the parameter info popup.": "Show the method name and return type in the parameter info popup."
+  "Show the method name and return type in the parameter info popup.": "Show the method name and return type in the parameter info popup.",
+  "Open Template {name}": "Open Template {name}",
+  "Choose Template {name}": "Choose Template {name}",
+  "Go to View": "Go to View",
+  "Choose View for {name}": "Choose View for {name}",
+  "Go to base block {name}": "Go to base block {name}",
+  "Choose Base Block for {name}": "Choose Base Block for {name}",
+  "Go to block override of {name}": "Go to block override of {name}",
+  "Choose Block Override for {name}": "Choose Block Override for {name}"
 }

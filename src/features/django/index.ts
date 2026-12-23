@@ -1,6 +1,7 @@
-/** Django: Run manage.py Task, URL names in reverse() calls, field lookups and type stubs. */
+/** Django: Run manage.py Task, URL names in reverse() calls, field lookups, templates and type stubs. */
 import { registerEditorContribution, registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
+import { forgetTemplates } from "@/editor/templateResolution";
 import { executeAction, registerActions } from "@/platform/actions";
 import { onIndexListChanged } from "@/platform/indexState";
 import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
@@ -9,9 +10,13 @@ import { notifications, registerEditorBanner, registerRunAnythingProvider } from
 import { loadCommands, locateManage, manageRunAnything, resetManage } from "./manage";
 import { forgetModels, isModels, lookupCompletionExtension } from "./models";
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
+import { djangoTemplateGutter } from "./templateGutter";
+import { djangoTemplateNavigation, forgetTemplateData } from "./templates";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
 
 const isUrls = (path: string) => path.endsWith("/urls.py");
+const isPythonFile = (path: string) => path.endsWith(".py");
+const isTemplateFile = (path: string) => /[\\/]templates[\\/]/.test(path);
 
 /** A Django project's interpreter without type stubs gets the banner. */
 async function checkProject(attempt = 0) {
@@ -60,18 +65,28 @@ export function activate(): () => void {
       const base = Math.max(0, line.from - 200);
       return urlNavigation(view.state.doc.sliceString(base, line.to), base, offset);
     }),
+    registerNavigationProvider(async (view, offset) => {
+      const doc = docOf(view);
+      if (!doc || doc.virtual || doc.language !== "django-html") return null;
+      return djangoTemplateNavigation(doc.path, view.state.doc.toString(), offset);
+    }),
     registerEditorContribution({ id: "django.urlNames", extensions: urlCompletionExtension }),
     registerEditorContribution({ id: "django.lookups", extensions: lookupCompletionExtension }),
+    registerEditorContribution({ id: "django.templates", extensions: djangoTemplateGutter }),
     registerEditorBanner({ id: "django.stubs", order: 12, useBanner: useStubsBanner }),
     onIdeEvent("fsChanged", (e) => {
       const changed = [...e.created, ...e.modified, ...e.removed];
       if (changed.some(isUrls)) forgetUrlNames();
       if (changed.some(isModels)) forgetModels();
+      if (changed.some((path) => isPythonFile(path) || isTemplateFile(path))) forgetTemplateData();
+      if ([...e.created, ...e.removed].some(isTemplateFile)) forgetTemplates();
     }),
-    // A fresh open races the index: manage.py, urls.py and models.py may be there once indexing ends.
+    // A fresh open races the index: manage.py, urls.py, models.py and templates may be there once indexing ends.
     onIndexListChanged(() => {
       forgetUrlNames();
       forgetModels();
+      forgetTemplates();
+      forgetTemplateData();
       if (!useStubs.getState().python) void checkProject();
     }),
     // Another interpreter for the project.
@@ -81,6 +96,8 @@ export function activate(): () => void {
       resetManage();
       forgetUrlNames();
       forgetModels();
+      forgetTemplates();
+      forgetTemplateData();
       resetStubs();
       if (s.project) void checkProject();
     }),
