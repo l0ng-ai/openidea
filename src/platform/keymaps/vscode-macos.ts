@@ -47,6 +47,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "navigate.headerSource": ["Alt+O"],
   "navigate.nextError": ["F8"],
   "navigate.prevError": ["Shift+F8"],
+  "emmet.nextEditPoint": [],
+  "emmet.previousEditPoint": [],
   "navigate.callHierarchy": ["Alt+Shift+H"],
   "navigate.showFilePath": [],
   "navigate.customRegion": [],
