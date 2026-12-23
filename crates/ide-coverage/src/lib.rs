@@ -9,6 +9,7 @@
 //! | Rust (`cargo test` / `run` / `nextest`) | `cargo llvm-cov` | lcov |
 //! | JS / TS (vitest, jest scripts) | the runner's `--coverage` | lcov |
 //! | Node.js scripts | `c8` | lcov |
+//! | Deno (`deno test` / `run` / `task`) | `DENO_COVERAGE_DIR`, then `deno coverage --lcov` | lcov |
 //! | PHP (PHPUnit, Pest) | Xdebug or PCOV | Cobertura XML |
 //! | Python (pytest, scripts) | coverage.py (`coverage run`, then `coverage lcov`) | lcov |
 //! | Ruby (rspec, minitest, rake, scripts) | SimpleCov (`coverage/.resultset.json`) | SimpleCov resultset |
@@ -21,6 +22,7 @@
 
 mod cobertura;
 mod coveragepy;
+mod deno;
 mod dotnet;
 mod goprofile;
 mod import;
@@ -239,7 +241,7 @@ impl Accumulator {
     }
 }
 
-/// Reads the report described by `spec` (running coverage.py's lcov export first).
+/// Reads the report described by `spec` (running the lcov export of coverage.py or Deno first).
 /// Blocking: call from a blocking thread.
 pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
     match spec {
@@ -291,14 +293,21 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
                 .args(args)
                 .output()
                 .map_err(|e| IdeError::unavailable(format!("cannot run {program}: {e}")))?;
-            if !out.status.success() {
+            // Deno also fails after writing the report when the project's thresholds are missed;
+            // it leaves an empty file when it could not write one.
+            if !out.status.success() && !std::fs::metadata(lcov).is_ok_and(|m| m.len() > 0) {
                 let text = ide_core::output_encoding::decode_tool_output(&out.stderr).trim().to_owned();
                 let text = if text.is_empty() {
                     ide_core::output_encoding::decode_tool_output(&out.stdout).trim().to_owned()
                 } else {
                     text
                 };
-                return Err(IdeError::not_found(format!("exporting the coverage data failed: {text}")));
+                let hint = if text.ends_with("No coverage files found") {
+                    format!(". {}", deno::NO_DATA)
+                } else {
+                    String::new()
+                };
+                return Err(IdeError::not_found(format!("exporting the coverage data failed: {text}{hint}")));
             }
             let text = read_report(lcov)?;
             Ok(lcov::parse(&text, cwd).finish(runner))

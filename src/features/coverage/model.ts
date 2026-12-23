@@ -16,7 +16,7 @@ const runsJvmTests = (args: readonly string[]) =>
 /**
  * Whether a coverage runner is known for `config` (cheap; the backend decides for real):
  * cargo test / run / nextest, go test, Maven / Gradle tests, package.json test scripts,
- * Node.js programs, PHPUnit and Pest, Python and Ruby (scripts, rspec, test rake tasks).
+ * Node.js programs, Deno tests, programs and tasks, PHPUnit and Pest, Python and Ruby (scripts, rspec, test rake tasks).
  */
 export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "kind" | "isTest">): boolean {
   if (config.kind === "xcode-test") return true;
@@ -50,6 +50,8 @@ export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "k
     case "tsx":
     case "ts-node":
       return true;
+    case "deno":
+      return ["test", "run", "task"].includes(args[0] ?? "");
     case "ruby":
     case "rspec":
       return true;
