@@ -71,6 +71,7 @@ const deferred: Feature[] = [
   { name: "macros", load: () => import("./macros") },
   { name: "debugger", load: () => import("./debugger") },
   { name: "coverage", load: () => import("./coverage") },
+  { name: "cron", load: () => import("./cron") },
   { name: "check-regexp", load: () => import("./check-regexp") },
   { name: "color-preview", load: () => import("./color-preview") },
   { name: "profiler", load: () => import("./profiler") },
