@@ -38,6 +38,12 @@ function hexJsonOf(uri: string, scheme: string): Record<string, unknown> | null 
   }
 }
 
+export function gitRevisionUri(repo: string, revision: string, path: string): string {
+  const bytes = new TextEncoder().encode(JSON.stringify({ repo, revision, path }));
+  const encoded = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `git-revision:${encoded}/${encodeURIComponent(path.split("/").at(-1)!)}`;
+}
+
 /** A file at a Git revision, as the VCS views open it: `git-revision:<hex of its JSON>/<name>`. */
 export function gitRevisionOf(uri: string): { repo: string; revision: string; path: string } | null {
   const v = hexJsonOf(uri, "git-revision:");

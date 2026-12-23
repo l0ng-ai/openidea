@@ -4,7 +4,7 @@
  * in `editor/lsp`; the two talk only through actions.
  */
 import { alsoInDiff } from "@/editor/lsp/lsp";
-import { registerActions } from "@/platform/actions";
+import { registerAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import {
@@ -56,6 +56,26 @@ function showRecentUsages() {
 
 function useErrorBadge(): number | null {
   return useProblems((s) => s.counts.error || null);
+}
+
+export function activateShowUsages() {
+  const overlay = registerOverlay({ id: "code-insight.usagesPopup", component: UsagesPopup });
+  const action = registerAction(
+    alsoInDiff(
+      {
+        id: "find.showUsages",
+        title: "Show Usages",
+        category: "Find",
+        when: `${EDITOR_WHEN} || usagesWidenable`,
+        run: ({ arg }) => showUsagesPopup(arg as CaretContext | undefined),
+      },
+      (view) => showUsagesPopup(viewContext(view)),
+    ),
+  );
+  return () => {
+    action();
+    overlay();
+  };
 }
 
 export function activate(): () => void {
@@ -152,7 +172,7 @@ export function activate(): () => void {
       component: ServerStatus,
       title: "Language Services",
     }),
-    registerOverlay({ id: "code-insight.usagesPopup", component: UsagesPopup }),
+    activateShowUsages(),
     registerActions([
       alsoInDiff(
         {
@@ -163,16 +183,6 @@ export function activate(): () => void {
           run: ({ arg }: { arg?: unknown }) => findUsages(arg as CaretContext | undefined),
         },
         (view) => findUsages(viewContext(view)),
-      ),
-      alsoInDiff(
-        {
-          id: "find.showUsages",
-          title: "Show Usages",
-          category: "Find",
-          when: `${EDITOR_WHEN} || usagesWidenable`,
-          run: () => showUsagesPopup(),
-        },
-        (view) => showUsagesPopup(viewContext(view)),
       ),
       {
         id: "find.recentUsages",

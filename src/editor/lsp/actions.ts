@@ -33,7 +33,7 @@ import { showMacroExpansion } from "./macroExpansion";
 import { gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
 import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
-import { alsoInDiff, docOf, lspRequest, reportLspError } from "./lsp";
+import { alsoInDiff, docOf, workingCopyTarget, lspRequest, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
 import type { GenerateEntry } from "./semantic/languages";
 import { caretAnchor, openPopup } from "./popupStore";
@@ -324,8 +324,16 @@ function editorAction(
 
 const gotoAction = (id: string, title: string, kind: GotoKind, extra?: Partial<Action>) => {
   const run = (v: EditorView) => gotoTargets(v, kind);
-  return alsoInDiff(editorAction(id, title, "Navigate", run, extra), run);
+  // A revision can resolve a contributed target before falling back to the working copy.
+  return alsoInDiff(
+    editorAction(id, title, "Navigate", run, extra),
+    run,
+    (v) => !!docOf(v) || !!v.state.facet(workingCopyTarget),
+  );
 };
+
+export const implementationAction = () =>
+  gotoAction("navigate.implementation", "Go to Implementation(s)", "implementation");
 
 /**
  * Whether saving a `language` file formats it: Format on save, or Run on save of an external
@@ -543,7 +551,7 @@ export function registerLspActions(): () => void {
       run: inFile(optimizeImports),
     },
     gotoAction("navigate.declaration", "Go to Declaration or Usages", "definition", { keywords: ["definition"] }),
-    gotoAction("navigate.implementation", "Go to Implementation(s)", "implementation"),
+    implementationAction(),
     gotoAction("navigate.typeDeclaration", "Go to Type Declaration", "typeDefinition"),
     editorAction("navigate.sourceDefinition", "Go to Source Definition", "Navigate", gotoSourceDefinition, {
       when: `${EDITOR_WHEN} && (${TYPESCRIPT_WHEN})`,

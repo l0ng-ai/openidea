@@ -1,4 +1,6 @@
 {
+  "MyBatis mapping not found": "MyBatis mapping not found",
+  "Cannot open MyBatis mapping": "Cannot open MyBatis mapping",
   "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}": "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}",
   "Commit: {name}": "Commit: {name}",
   "Align Changes In Side-by-Side Diff": "Align Changes In Side-by-Side Diff",

@@ -22,6 +22,7 @@ vi.mock("@tauri-apps/api/window", () => ({
       return () => {};
     },
     setTitle: async () => {},
+    setFocus: async () => {},
     close: async () => {},
   }),
 }));
@@ -46,7 +47,12 @@ vi.mock("@/workbench/contributions", async (original) => ({
   notifications: () => ({ notify: mocks.notify }),
 }));
 
-import { activateDiffWindow } from "./DiffWindow";
+import { activateDiffWindow, installDiffEditorHost, openSource } from "./DiffWindow";
+import { gitRevisionUri } from "@/platform/virtualDocs";
+import { provideEditorService, type EditorService } from "@/workbench/contributions";
+import { useProject } from "@/platform/project";
+import type { ProjectInfo } from "@/platform/ipc";
+import { useVcs } from "./store";
 
 const backend = ipcBackend as MemoryBackend;
 
@@ -139,5 +145,31 @@ it("keeps a file changed on disk since it was edited in the diff, with autosave 
     delete backend.autosave;
     stop();
     await Promise.all([...project.byId.values()].map((model) => backend.close(model.doc)));
+  }
+});
+
+it("opens a diff window's historical target with its selection only inside the project repository", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  const openFile = vi.fn(async () => {});
+  provideEditorService({ openFile } as unknown as EditorService);
+  const { project } = useProject.getState();
+  const { roots } = useVcs.getState();
+  useProject.setState({ project: { root: "/p" } as ProjectInfo });
+  useVcs.setState({ roots: ["/p"] });
+  const stop = installDiffEditorHost();
+  try {
+    const uri = gitRevisionUri("/p", "HEAD", "/p/StaffMapper.xml");
+    const options = { selection: { line: 1, col: 11, endLine: 1, endCol: 19 } };
+    await openSource("project-2", uri, options);
+    await openSource("project-2", gitRevisionUri("/p", "HEAD", "/p/../other/File.xml"));
+    await openSource("project-2", gitRevisionUri("/outside", "HEAD", "/p/File.xml"));
+    expect(openFile).toHaveBeenCalledTimes(1);
+    expect(openFile).toHaveBeenCalledWith(uri, options);
+  } finally {
+    stop();
+    provideEditorService(undefined);
+    useProject.setState({ project });
+    useVcs.setState({ roots });
+    vi.unstubAllGlobals();
   }
 });

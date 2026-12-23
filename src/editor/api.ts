@@ -32,7 +32,7 @@ import {
 } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { LanguageDescription } from "@codemirror/language";
-import type { HunkKind } from "@/bindings";
+import type { HunkKind, Location } from "@/bindings";
 import type { CodeAction, LineEnding } from "@/platform/ipc";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
@@ -116,7 +116,7 @@ export interface EditorContribution {
    */
   diffEditExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
   /** Extensions for a diff pane that shows a past revision: it navigates through the working copy. */
-  revisionExtensions?: (target: WorkingCopyResolver) => Extension | Extension[];
+  revisionExtensions?: (target: WorkingCopyResolver, path: string) => Extension | Extension[];
 }
 
 /** Where a revision pane's `offset` continues in the working copy: its file and position, or why not. */
@@ -272,8 +272,8 @@ export function diffEditSideExtensions(ctx: EditorDocContext): Extension[] {
 }
 
 /** The `revisionExtensions` of every contribution, for a diff pane showing a past revision of a file. */
-export function revisionSideExtensions(target: WorkingCopyResolver): Extension[] {
-  return editorContributions().flatMap((c) => c.revisionExtensions?.(target) ?? []);
+export function revisionSideExtensions(target: WorkingCopyResolver, path: string): Extension[] {
+  return editorContributions().flatMap((c) => c.revisionExtensions?.(target, path) ?? []);
 }
 
 /** The `cellExtensions` of every contribution, for the editor of a notebook code cell. */
@@ -652,6 +652,7 @@ export function editorCorner(view: EditorView): HTMLElement {
  */
 export const CONTRIBUTED_FORMAT = "openideaFormat";
 export const CONTRIBUTED_DEFINITION = "openideaDefinition";
+export const CONTRIBUTED_IMPLEMENTATION = "openideaImplementation";
 export const CONTRIBUTED_HOVER = "openideaHover";
 
 /** Reformat Code: replacements for `range` (the selection) or the whole document. */
@@ -664,6 +665,8 @@ export type ContributedFormatter = (
 export interface ContributedDefinition {
   /** `superseded`: true once a later gesture or an edit outdated this one (check it after a lookup). */
   (view: EditorView, pos: number, superseded?: () => boolean): boolean | Promise<boolean>;
+  /** A single server target can identify a reference the source alone could not resolve. */
+  onTarget?(view: EditorView, pos: number, target: Location, superseded: () => boolean): Promise<boolean>;
   /** Cheap, side-effect-free eligibility for hover underline and navigation probing. */
   canHandle?(state: EditorState, pos: number): boolean;
   /** The reference at `pos` it reads, which ⌘-hover underlines instead of guessing a link there. */

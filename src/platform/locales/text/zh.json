@@ -1,4 +1,6 @@
 {
+  "MyBatis mapping not found": "未找到匹配的 MyBatis 映射",
+  "Cannot open MyBatis mapping": "无法打开 MyBatis 映射",
   "Commit: {name}": "提交：{name}",
   "Align Changes In Side-by-Side Diff": "在并排差异中对齐更改",
   "Diff Options": "差异选项",
