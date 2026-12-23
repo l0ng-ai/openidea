@@ -38,7 +38,9 @@ user.name.nn      →  if (user.name != null) { … }
 items.for         →  for (var item : items) { … }
 ```
 
-Postfix templates are available for JavaScript / TypeScript, Rust, Python, Go, Java and Kotlin. Common keys are `if`, `else`, `not`, `var`, `return`, `for`, `fori`, `nn` (not null), `null`, `par` (wrap in parentheses) and `try`; each language adds its own, such as `match`, `ok` and `some` in Rust, `sout` in Java and Kotlin, `when` in Kotlin, `await` in JavaScript / TypeScript and Python.
+Postfix templates are available for JavaScript / TypeScript, Rust, Python, Go, Java and Kotlin. Common keys are `if`, `else`, `not`, `var`, `return`, `for`, `fori`, `nn` (not null), `null`, `par` (wrap in parentheses) and `try`; each language adds its own, such as `match`, `ok` and `some` in Rust, `sout` in Java and Kotlin, `opt`, `reqnonnull`, `twr` (try-with-resources) and `soutv` in Java, `when` in Kotlin, `await` in JavaScript / TypeScript and Python.
+
+In Go, `err.rr` (or `.reterr`) checks the error and returns it from the enclosing function, with zero values for its other results: `if err != nil { return 0, err }`. On a call it declares `err` first. `os.Open(name).varCheckError` also declares a variable for the call's value.
 
 Enable or disable postfix completion, individual templates, `Tab` expansion and whether postfix templates appear in the completion list in **Settings › Editor › General › Postfix Completion**.
 
@@ -47,6 +49,8 @@ To add your own, select a language there and click **+**: give the key, a descri
 ## Emmet
 
 In HTML, Vue, Svelte, JSX and TSX files, and in CSS, SCSS, Less and Sass, `⇥` / `Tab` expands Emmet abbreviations, for example `ul>li*3` or `m10`. In markup files, the editor context menu also has **Update Tag with Emmet**, which rewrites the tag at the caret from an abbreviation.
+
+**Next Emmet Edit Point** (`⌃⌥→` / `Alt+Shift+]`) and **Previous Emmet Edit Point** (`⌃⌥←` / `Alt+Shift+[`) move the caret between the places in HTML, XML and JSX markup still to be filled in: empty attribute values, adjacent tags such as `<li></li>`, and blank lines in the content.
 
 ## Write your own templates
 

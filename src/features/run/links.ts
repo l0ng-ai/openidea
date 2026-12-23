@@ -3,7 +3,7 @@
  * common toolchains, plus URLs. Positions are 1-based as printed; consumers
  * convert to the IDE's 0-based lines.
  */
-import { CJK_PUNCTUATION } from "@/platform/urlText";
+import { CJK_PUNCTUATION, fileUrlTarget } from "@/platform/urlText";
 
 export interface FileTarget {
   /** As printed (relative, absolute or a bare file name). */
@@ -54,6 +54,12 @@ const num = (s: string | undefined) => (s ? Number(s) : undefined);
 // All link matchers anchor on a fixed delimiter or bounded suffix so scanning
 // stays strictly linear even on multi-kilobyte lines with no matches.
 const URL_RE = new RegExp(`\\bhttps?:\\/\\/[^\\s<>"'\`${CJK_PUNCTUATION}]+`, "g");
+// Node prints ES modules this way, with spaces and other characters percent-encoded.
+// A name's own `?` and `#` are encoded too: a bare one starts a query or a hash, not part of the file.
+const FILE_URL_RE = new RegExp(
+  `\\bfile:\\/\\/\\/(?:[A-Za-z]:\\/)?[^\\s:?#<>"'\`${CJK_PUNCTUATION}]+:\\d+(?::\\d+)?(?![\\w/])`,
+  "g",
+);
 const PYTHON_RE = /File "([^"]+)", line (\d+)/g;
 const JVM_FRAME_RE = /\(([\p{L}\p{M}\w$.-]+\.(?:java|kt|kts|scala|groovy|clj)):(\d+)\)/gu;
 const NODE_SUFFIX_RE = /(\.[A-Za-z]\w{0,9}):(\d+):(\d+)/g;
@@ -96,6 +102,11 @@ function isPathSegChar(c: number): boolean {
   return isWord(c) || c === 46 || c === 64 || c === 43 || c === 45;
 }
 
+/** Allowed inside a folder's brackets only: `[id=integer]` (SvelteKit), `(home,search)` (Expo Router). */
+function isRouteParamChar(c: number): boolean {
+  return c === 61 || c === 44;
+}
+
 function isGenericBoundaryBlock(c: number): boolean {
   return isWord(c) || c === 47 || c === 46 || c === 126 || c === 45;
 }
@@ -126,18 +137,32 @@ function jvmClassBefore(text: string, parenIdx: number): string | undefined {
 
 /**
  * Start of the path name that ends at `end`. A name after a separator may hold any letters
- * (`src/组件/App.tsx`, `C:\Users\José\a.js`); other names stay ASCII, as CJK text runs into a
- * path without a space (`在src/a.ts:3行`).
+ * (`src/组件/App.tsx`, `C:\Users\José\a.js`) and balanced brackets (`app/(shop)/[...slug]/page.tsx`);
+ * other names stay plain ASCII, as CJK text and `[tag]` prefixes run into a path without a space
+ * (`在src/a.ts:3行`).
  */
 function nameStart(text: string, end: number, minStart: number): number {
   // File names are at most 255 bytes long; the cap keeps a long line of CJK text cheap to scan.
   const min = Math.max(minStart, end - 255);
-  let i = end;
-  while (i > min && (isPathSegChar(text.charCodeAt(i - 1)) || isNonAsciiLetterAt(text, i - 1))) i--;
-  if (i < end && i > minStart && isSlash(text.charCodeAt(i - 1))) return i;
-  i = end;
-  while (i > minStart && isPathSegChar(text.charCodeAt(i - 1))) i--;
-  return i;
+  const openers: number[] = [];
+  let start = end;
+  for (let i = end; i > min; i--) {
+    const c = text.charCodeAt(i - 1);
+    if (c === 93 || c === 41) openers.push(c === 93 ? 91 : 40);
+    else if (c === 91 || c === 40) {
+      if (openers.pop() !== c) break;
+    } else if (!isPathSegChar(c) && !isNonAsciiLetterAt(text, i - 1) && !(openers.length > 0 && isRouteParamChar(c))) {
+      break;
+    }
+    if (openers.length === 0) start = i - 1;
+  }
+  // `turbopack:///[project]/src/a.ts`, `webpack-internal:///(rsc)/./src/a.ts`: a bundler's label, not a folder.
+  const label =
+    (text[start] === "[" || text[start] === "(") && (text.endsWith(":///", start) || text.endsWith("://", start));
+  if (start < end && start > minStart && isSlash(text.charCodeAt(start - 1)) && !label) return start;
+  start = end;
+  while (start > minStart && isPathSegChar(text.charCodeAt(start - 1))) start--;
+  return start;
 }
 
 /**
@@ -289,6 +314,19 @@ export function findOutputLinks(text: string): OutputLink[] {
       const url = trimUrl(m[0]);
       links.push({ kind: "url", start: m.index, end: m.index + url.length, url });
     }
+  }
+
+  if (hasColon && text.includes("file:///")) {
+    const free = makeOverlapFilter(links);
+    const added: OutputLink[] = [];
+    FILE_URL_RE.lastIndex = 0;
+    for (let m = FILE_URL_RE.exec(text); m; m = FILE_URL_RE.exec(text)) {
+      const start = m.index;
+      const end = start + m[0].length;
+      const target = fileUrlTarget(m[0]);
+      if (target && free(start, end)) added.push({ kind: "file", start, end, target: { ...target, resolve: "path" } });
+    }
+    links = mergeLinks(links, added);
   }
 
   if (hasPython) {

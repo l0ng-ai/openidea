@@ -136,14 +136,32 @@ function purify(): ReturnType<typeof DOMPurify> {
 }
 
 /** GitHub-style heading anchor: lower case, punctuation dropped, spaces → dashes. */
-export function slugify(text: string): string {
+export const slugify = (text: string): string => slugOf(text.trim());
+
+function slugOf(text: string): string {
   return text
-    .trim()
     .toLowerCase()
-    .replace(/<[^>]*>/g, "")
-    .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+    .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, "")
     .replace(/\s/g, "-");
 }
+
+/** The text of `tokens` as rendered: no markup, link destinations or images. */
+function visibleText(tokens: readonly Token[]): string {
+  return tokens
+    .map((token) => {
+      if (token.type === "html" || token.type === "image" || token.type === "footnoteReference") return "";
+      if ("tokens" in token && token.tokens) return visibleText(token.tokens);
+      return "text" in token && typeof token.text === "string" ? token.text : token.raw;
+    })
+    .join("");
+}
+
+/**
+ * The anchor of the next heading in document order; `slugs` holds those of the headings before it.
+ * As on GitHub, the space beside an image or a tag at either end becomes a dash.
+ */
+export const headingAnchor = (slugs: Map<string, number>, heading: Token): string =>
+  uniqueHeadingSlug(slugs, slugOf(visibleText((heading as Tokens.Heading).tokens)));
 
 /** Reserve an unused heading slug, including suffixes claimed by earlier headings. */
 export function uniqueHeadingSlug(slugs: Map<string, number>, base: string): string {
@@ -297,7 +315,7 @@ export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker, 
       body = body.replace(/^<table>/, '<table data-markdown-table="">');
     }
     if (token.type === "heading") {
-      const id = uniqueHeadingSlug(slugs, slugify((token as Token & { text: string }).text));
+      const id = headingAnchor(slugs, token);
       body = body.replace(/^<h(\d)>/, `<h$1 id="${ANCHOR_PREFIX}${id}">`);
     }
     group ??= { line: start, endLine: start, html: "" };
@@ -373,6 +391,17 @@ const sanitizeWhole = (all: readonly MarkdownBlock[]) =>
 export const sanitizePreviewHtml = (html: string) =>
   sanitizeHtml(html, { ...SANITIZE, USE_PROFILES: { html: true, mathMl: true }, SANITIZE_NAMED_PROPS: true });
 
+/** The top-level tokens of `text` after its front matter, with their 0-based source lines. */
+export function* markdownTokens(text: string): Generator<{ token: Token; line: number }> {
+  const front = frontMatter(text);
+  const body = front ? text.split("\n").slice(front.lines).join("\n") : text;
+  let line = front?.lines ?? 0;
+  for (const token of parserFor(body).lexer(body)) {
+    yield { token, line };
+    line += countLines(token.raw);
+  }
+}
+
 /**
  * 0-based source line of the heading the preview gives the anchor `anchor` (with or without
  * {@link ANCHOR_PREFIX}), or null when no heading has it. Lets a link to another file open at
@@ -381,18 +410,9 @@ export const sanitizePreviewHtml = (html: string) =>
 export function headingLine(text: string, anchor: string): number | null {
   const want = slugify(anchor.startsWith(ANCHOR_PREFIX) ? anchor.slice(ANCHOR_PREFIX.length) : anchor);
   if (!want) return null;
-  const front = frontMatter(text);
-  const body = front ? text.split("\n").slice(front.lines).join("\n") : text;
   const slugs = new Map<string, number>();
-  let line = front?.lines ?? 0;
-  for (const token of parserFor(body).lexer(body)) {
-    if (
-      token.type === "heading" &&
-      uniqueHeadingSlug(slugs, slugify((token as Token & { text: string }).text)) === want
-    )
-      return line;
-    line += countLines(token.raw);
-  }
+  for (const { token, line } of markdownTokens(text))
+    if (token.type === "heading" && headingAnchor(slugs, token) === want) return line;
   return null;
 }
 

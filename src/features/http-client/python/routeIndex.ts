@@ -6,6 +6,7 @@ import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
+import { deletedDrafts, fileChanges, type FileChange } from "../fileChanges";
 import { missingModules, parsePython, routesOf, type PythonFile, type PythonRoute } from "./routes";
 
 export const PYTHON_ENDPOINTS = "http.python";
@@ -24,8 +25,8 @@ interface Index {
 }
 
 let cached: Index | null = null;
-/** Changed `.py` files not read again yet. */
-let pending = new Set<string>();
+/** Changed `.py` files not looked at again yet. */
+let pending = new Map<string, FileChange>();
 
 export function registerPythonEndpointProvider(): () => void {
   reset();
@@ -34,9 +35,9 @@ export function registerPythonEndpointProvider(): () => void {
     if (state.project?.root !== previous.project?.root || state.project?.trusted !== previous.project?.trusted) reset();
   });
   const unsubscribe = onIdeEvent("fsChanged", (e) => {
-    const changed = [...e.created, ...e.modified, ...e.removed].map(String).filter((p) => p.endsWith(".py"));
-    if (!changed.length) return;
-    for (const path of changed) pending.add(ipcPath(path));
+    const changes = fileChanges(e, (p) => p.endsWith(".py"));
+    if (!changes.size) return;
+    for (const [path, change] of changes) pending.set(path, change);
     if (pending.size > MAX_FILE_UPDATES) reset();
     else if (cached) cached.routes = null;
     endpointsChanged();
@@ -51,7 +52,7 @@ export function registerPythonEndpointProvider(): () => void {
 
 function reset() {
   cached = null;
-  pending = new Set();
+  pending = new Map();
 }
 
 export async function pythonRouteIndex(root: string): Promise<EndpointEntry[]> {
@@ -82,7 +83,7 @@ function current(root: string): Index {
   const project = projectOf(root);
   const key = JSON.stringify([root, project?.workspace?.projects ?? null]);
   if (cached?.key !== key) {
-    pending = new Set();
+    pending = new Map();
     const files = scan(root).catch((error: unknown) => {
       if (cached?.files === files) cached = null;
       throw error;
@@ -100,18 +101,18 @@ const projectOf = (root: string): ProjectInfo | null => {
 /** The index's files, with the changed ones read again and the modules their prefixes name added. */
 function updated(index: Index, root: string): Promise<Map<string, PythonFile>> {
   if (index.updated && !pending.size) return index.updated;
-  const paths = [...pending];
-  pending = new Set();
-  return (index.updated = update(index, root, paths));
+  const changes = pending;
+  pending = new Map();
+  return (index.updated = update(index, root, changes));
 }
 
-async function update(index: Index, root: string, paths: string[]): Promise<Map<string, PythonFile>> {
+async function update(index: Index, root: string, changes: Map<string, FileChange>): Promise<Map<string, PythonFile>> {
   const files = await (index.updated ?? index.files);
   if (cached !== index) return files;
-  if (paths.length) {
-    for (const path of paths) index.tried.delete(path);
-    const texts = await Promise.all(paths.map(readText));
-    paths.forEach((path, i) => {
+  if (changes.size) {
+    for (const path of changes.keys()) index.tried.delete(path);
+    const texts = await Promise.all([...changes].map(([path, change]) => (change === "gone" ? null : readText(path))));
+    [...changes.keys()].forEach((path, i) => {
       const text = texts[i];
       const source = text !== null && text !== undefined && mentionsFramework(text) ? sourceAt(root, path, text) : null;
       if (source) files.set(path, parsePython(source));
@@ -140,9 +141,9 @@ async function addNamedModules(index: Index, files: Map<string, PythonFile>, roo
   const paths = [...new Set(wanted)].filter((path) => !index.tried.has(path) && !files.has(path));
   if (!paths.length) return;
   for (const path of paths) index.tried.add(path);
-  const texts = await Promise.all(paths.map(readText));
+  const [texts, deleted] = await Promise.all([Promise.all(paths.map(readText)), deletedDrafts(paths)]);
   paths.forEach((path, i) => {
-    const source = texts[i] ? sourceAt(root, path, texts[i]!) : null;
+    const source = texts[i] && !deleted.has(path) ? sourceAt(root, path, texts[i]!) : null;
     if (source) files.set(path, parsePython(source));
   });
   // A module read now may name a value from one more (a settings module importing its defaults).

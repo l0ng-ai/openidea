@@ -309,6 +309,31 @@ describe("column details", () => {
   });
 });
 
+describe("check constraints", () => {
+  it("lists a table's checks with their expressions in a folder of their own", () => {
+    const orders = "pg/public/tables/orders";
+    useDatabase.setState({
+      tables: { [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "orders", kind: "table" }] } },
+      details: {
+        [detailsKey("pg", "public", "orders")]: {
+          status: "ok",
+          value: {
+            columns: [],
+            indexes: [],
+            foreignKeys: [],
+            triggers: [],
+            checks: [{ name: "orders_total_check", expression: "(total > 0)" }],
+          },
+        },
+      },
+      treeExpanded: new Set(["pg", "pg/public", "pg/public/tables", orders, `${orders}/checks`]),
+    });
+    render(<DatabaseView />);
+    expect(screen.getByText("checks").closest('[role="treeitem"]')).toHaveTextContent("checks1");
+    expect(screen.getByText("orders_total_check").closest('[role="treeitem"]')).toHaveTextContent("(total > 0)");
+  });
+});
+
 describe("table sizes", () => {
   it.each([
     [null, "Data 4 KiB"],

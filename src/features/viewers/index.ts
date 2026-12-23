@@ -7,7 +7,8 @@
 import { registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { call, commands, isErrorKind } from "@/platform/ipc";
-import { activeEditor, useEditorRegistry } from "@/editor/api";
+import { activeEditor, intentionProviders, registerEditorContribution, useEditorRegistry } from "@/editor/api";
+import { registerLanguageSemantics } from "@/editor/lsp/semantic/languages";
 import { openWithSystemApp } from "@/platform/fileManager";
 import { onFileTypesChange } from "@/platform/fileTypes";
 import { basename, useProject } from "@/platform/project";
@@ -45,8 +46,10 @@ import { ImageViewer, toggleChessboard, toggleGrid, useImageViewers } from "./Im
 import { HexViewer } from "./HexViewer";
 import { MediaViewer } from "./MediaViewer";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
+import { markdownGenerateEntries } from "./markdown/generate";
 import { registerMarkdownLiveSource } from "./markdown/live";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
+import { reformatTableIntentions } from "./markdown/reformatTable";
 import type { LayoutMode } from "@/workbench/layoutModes";
 import { registerSvgLiveSource } from "./svg/live";
 import { registerRstLiveSource } from "./rst/live";
@@ -211,6 +214,7 @@ function markdownActions(): Action[] {
 }
 
 export function activate(): () => void {
+  registerLanguageSemantics("markdown", { generate: markdownGenerateEntries });
   const disposers = [
     // Open tabs gain or lose the Markdown preview when File Types change.
     onFileTypesChange(() =>
@@ -292,6 +296,11 @@ export function activate(): () => void {
       findBarInSource: true,
     }),
     registerMarkdownLiveSource(),
+    registerEditorContribution({
+      id: "markdown.reformatTable",
+      extensions: ({ language }) =>
+        language === "markdown" || language === "mdx" ? intentionProviders.of(reformatTableIntentions) : [],
+    }),
     provideMarkdownDraftEditor(
       lazyComponent(() => import("./markdown/MarkdownDraftEditor").then((m) => m.MarkdownDraftEditor)),
     ),

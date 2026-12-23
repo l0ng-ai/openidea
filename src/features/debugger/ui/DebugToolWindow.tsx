@@ -98,6 +98,7 @@ const MORE_ITEMS: MenuItem[] = [
   { kind: "separator" },
   { kind: "action", action: "debug.runToCursor", icon: "run-to-cursor" },
   { kind: "action", action: "debug.forceRunToCursor", icon: "force-run-to-cursor" },
+  { kind: "action", action: "debug.setNextStatement" },
   { kind: "separator" },
   { kind: "action", action: "debug.showExecutionPoint", icon: "show-execution-point" },
   { kind: "separator" },
