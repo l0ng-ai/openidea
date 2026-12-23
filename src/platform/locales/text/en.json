@@ -8507,5 +8507,22 @@
   "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.": "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.",
   "Conversation exported": "Conversation exported",
   "Cannot export conversation": "Cannot export conversation",
-  "This task has no messages to export": "This task has no messages to export"
+  "This task has no messages to export": "This task has no messages to export",
+  "Sign Out": "Sign Out",
+  "Sign out {deviceName}": "Sign out {deviceName}",
+  "GitHub: {login}": "GitHub: {login}",
+  "This account can't write reviews or replies.": "This account can't write reviews or replies.",
+  "Sign in to rate and review plugins. Everything else in OpenIDEA works without an account.": "Sign in to rate and review plugins. Everything else in OpenIDEA works without an account.",
+  "Sign In with GitHub…": "Sign In with GitHub…",
+  "Finish signing in in your web browser.": "Finish signing in in your web browser.",
+  "OpenIDEA receives your public GitHub name and picture, and stores this computer's name with the sign-in. It gets no access to your repositories.": "OpenIDEA receives your public GitHub name and picture, and stores this computer's name with the sign-in. It gets no access to your repositories.",
+  "Signed-in computers": "Signed-in computers",
+  "This computer": "This computer",
+  "Last used: {arg0}": "Last used: {arg0}",
+  "Your data": "Your data",
+  "Export Account Data": "Export Account Data",
+  "Export Account Data…": "Export Account Data…",
+  "Delete Account": "Delete Account",
+  "Delete Account…": "Delete Account…",
+  "Your account, reviews and replies are deleted for good. This cannot be undone.": "Your account, reviews and replies are deleted for good. This cannot be undone."
 }

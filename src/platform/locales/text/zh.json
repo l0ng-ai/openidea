@@ -15286,5 +15286,22 @@
   "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.": "将对话中的提示词、回复和工具调用保存到本机的 Markdown 文件。",
   "Conversation exported": "对话已导出",
   "Cannot export conversation": "无法导出对话",
-  "This task has no messages to export": "此任务没有可导出的消息"
+  "This task has no messages to export": "此任务没有可导出的消息",
+  "Sign Out": "退出登录",
+  "Sign out {deviceName}": "让 {deviceName} 退出登录",
+  "GitHub: {login}": "GitHub：{login}",
+  "This account can't write reviews or replies.": "此账户不能发表评价或回复。",
+  "Sign in to rate and review plugins. Everything else in OpenIDEA works without an account.": "登录后可以为插件评分和写评价。OpenIDEA 的其他功能都不需要账户。",
+  "Sign In with GitHub…": "使用 GitHub 登录…",
+  "Finish signing in in your web browser.": "请在浏览器中完成登录。",
+  "OpenIDEA receives your public GitHub name and picture, and stores this computer's name with the sign-in. It gets no access to your repositories.": "OpenIDEA 会获取你在 GitHub 上公开的名称和头像，并随登录记录保存这台电脑的名称。它无权访问你的仓库。",
+  "Signed-in computers": "已登录的电脑",
+  "This computer": "这台电脑",
+  "Last used: {arg0}": "上次使用：{arg0}",
+  "Your data": "你的数据",
+  "Export Account Data": "导出账户数据",
+  "Export Account Data…": "导出账户数据…",
+  "Delete Account": "删除账户",
+  "Delete Account…": "删除账户…",
+  "Your account, reviews and replies are deleted for good. This cannot be undone.": "你的账户、评价和回复将被永久删除，且无法撤销。"
 }

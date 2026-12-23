@@ -49,6 +49,10 @@ const settingsPages: Feature[] = [
     name: "github.settings",
     load: () => import("./github/settingsPages").then((m) => ({ activate: m.activateSettingsPages })),
   },
+  {
+    name: "account.settings",
+    load: () => import("./account/settingsPages").then((m) => ({ activate: m.activateSettingsPages })),
+  },
 ];
 
 const deferred: Feature[] = [
