@@ -15270,5 +15270,7 @@
   "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.": "将对话中的提示词、回复和工具调用保存到本机的 Markdown 文件。",
   "Conversation exported": "对话已导出",
   "Cannot export conversation": "无法导出对话",
-  "This task has no messages to export": "此任务没有可导出的消息"
+  "This task has no messages to export": "此任务没有可导出的消息",
+  "Group tabs by module": "按模块对标签页分组",
+  "Applies to tabs placed left or right.": "适用于放在左侧或右侧的标签页。"
 }

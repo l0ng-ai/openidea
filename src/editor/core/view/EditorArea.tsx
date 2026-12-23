@@ -108,6 +108,7 @@ import { FindBar } from "./FindBar";
 import { EditorBanners, VirtualBanner } from "./Banner";
 import { CodeBreadcrumbs } from "./StatusItems";
 import { SideTabsResizer, useSideTabsStyle } from "./SideTabsResizer";
+import { groupsTabs, tabGroupColor, useTabGroups } from "../tabGroups";
 import styles from "./EditorArea.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -503,6 +504,7 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
     [paneId],
   );
   const tabPrefs = useEditorPrefs().tabs;
+  const groups = useTabGroups(tabs, groupsTabs(tabPrefs));
   const distractionFree = useDistractionFree((s) => s.active);
   const { showExtension, markModified, showCloseButton, showFileIcon, showDirectoryForNonUnique, showFullPathOnHover } =
     tabPrefs;
@@ -538,6 +540,7 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
           : names.filter((n) => n === name).length > 1 && t.input.path
             ? (gitRevisionOf(t.input.path)?.revision.slice(0, 8) ?? basename(dirname(t.input.path)))
             : null;
+      const group = groups?.[i];
       const kindMark = tabTrailing(t.input, kinds);
       const libraryReadOnly = readOnlyTabs[i] && isLibrary;
       const file = t.input.kind === "file" && t.input.path ? files.get(t.input.path) : undefined;
@@ -584,6 +587,9 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
         // A decoration-tinted tab keeps the full `--tint-strength`; only the softer file
         // colour drops to `--file-tint-strength`, so a table matches its console.
         tintStrength: tints[i] || kindTint ? undefined : "var(--file-tint-strength)",
+        // Pinned tabs stay at the top, outside the groups.
+        group: group && !t.pinned ? { key: group.key, label: group.name ?? tx("Other") } : undefined,
+        stripe: group && tabGroupColor(group),
         tooltip: originTooltip ?? virtualTooltip(t.input) ?? (showFullPathOnHover ? (t.input.path ?? name) : undefined),
         trailing: (
           <>
@@ -617,6 +623,7 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
     origins,
     readOnlyTabs,
     fileColors,
+    groups,
     hints,
     showExtension,
     markModified,

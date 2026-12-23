@@ -245,6 +245,8 @@ pub enum FoldingOutlineVisibility {
 pub struct EditorTabsSettings {
     /// `top` | `bottom` | `none`.
     pub placement: String,
+    /// With `placement` left or right: each module's tabs together, under the module's name.
+    pub group_by_module: bool,
     pub multiple_rows: bool,
     /// One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs.
     pub one_row_overflow: String,
@@ -274,6 +276,7 @@ impl Default for EditorTabsSettings {
     fn default() -> Self {
         Self {
             placement: "top".into(),
+            group_by_module: false,
             multiple_rows: false,
             one_row_overflow: "scroll".into(),
             pinned_separate_row: false,

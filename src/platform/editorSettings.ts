@@ -222,6 +222,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
   },
   tabs: {
     placement: "top",
+    groupByModule: false,
     multipleRows: false,
     oneRowOverflow: "scroll",
     pinnedSeparateRow: false,

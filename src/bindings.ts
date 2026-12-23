@@ -11992,6 +11992,8 @@ export type EditorSettings_Serialize = {
 export type EditorTabsSettings = {
 	/**  `top` | `bottom` | `none`. */
 	placement?: string,
+	/**  With `placement` left or right: each module's tabs together, under the module's name. */
+	groupByModule?: boolean,
 	multipleRows?: boolean,
 	/**  One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs. */
 	oneRowOverflow?: string,
