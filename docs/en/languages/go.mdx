@@ -84,6 +84,12 @@ The **Go Build** and **Go Test** configuration types in **Run › Edit Configura
 
 Select code in a `.go` file, right-click and choose **Open In › Go Playground** to share it on [go.dev/play](https://go.dev/play/); with nothing selected, or from an editor tab or the Project view, the whole file is shared. OpenIDEA asks before uploading: anyone with the link can read the code. The snippet then opens in the browser, and the notification copies its URL. The Playground runs a complete `package main` program, so select one, and it refuses code over 64 KB.
 
+## Struct layout
+
+Go pads struct fields to their alignment, so the order of the fields can make a struct larger than it has to be. With the caret on the first line of such a struct, **Show Context Actions** (`⌥↵` / `Alt+Enter`) offers **Update struct 'Name' layout** with the size before and after. It orders the fields from the largest alignment to the smallest, along with their comments and tags.
+
+Sizes are those of 64-bit platforms. The action is offered when all field types are built in, declared in the same file or common standard library types such as `time.Time` and `sync.Mutex`. If the struct is created somewhere without field names (`Point{1, 2}`), nothing changes and those places are listed. Leave structs alone whose field order is a data format, such as those read with `encoding/binary` or shared with C.
+
 ## Debugging
 
 Go debugging uses Delve (`dlv dap`). If it is missing when you start a debug session, OpenIDEA offers to install it with `go install github.com/go-delve/delve/cmd/dlv@latest` into its tools folder. The detected `go run` and `go test` configurations and the gutter icons can all be debugged.
