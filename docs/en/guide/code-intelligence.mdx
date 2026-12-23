@@ -73,7 +73,7 @@ Language servers that support LSP inline completion show a grey suggestion at th
 - In Terraform, **Go to Declaration** on a path that starts with `${path.module}` (`templatefile("${path.module}/user.tftpl", …)`, `file(…)`, `source_dir = …`) opens the file or selects the folder, and completion offers the module's files after `${path.module}/`.
 - In `.gitlab-ci.yml` and files named like it (`build.gitlab-ci.yml`), job names in `needs:`, `dependencies:`, `extends:`, `environment:on_stop` and `!reference`, and stage names in `stage:` complete, and **Go to Declaration** on one goes to the job, or to the stage in `stages:`. Jobs and stages of included files are not listed.
 
-- In the expressions of GitHub workflows and `action.yml` files (`${{ }}` and `if:`), the contexts allowed at that place and their properties complete: `github.*` and `runner.*`, and from the file itself `env.*`, `inputs.*`, `matrix.*`, `secrets.*`, the jobs in `needs.*` with their outputs, and the earlier steps in `steps.*` with the outputs their scripts write to `$GITHUB_OUTPUT`.
+- In the expressions of GitHub workflows and `action.yml` files (`${{ }}` and `if:`), the contexts allowed at that place and their properties complete: `github.*` and `runner.*`, and from the file itself `env.*`, `inputs.*`, `matrix.*`, `secrets.*`, the jobs in `needs.*` with their outputs, and the earlier steps in `steps.*` with the outputs their scripts write to `$GITHUB_OUTPUT`. Functions such as `contains()` and `fromJSON()` complete too: `hashFiles()` where GitHub allows it, and `success()`, `failure()`, `always()` and `cancelled()` only in `if:`.
 
 Going to files, classes and symbols by name is covered in [Search and navigation](/en/guide/search).
 
