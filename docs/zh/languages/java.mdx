@@ -106,6 +106,10 @@ IDE 自己的 Java 构建（不委托 Maven 时）在带注解处理器的模块
 
 在含 Kotlin 源码的 Maven 项目里，每次保存后 OpenIDEA 会在后台用项目自己的 Maven 配置构建 Kotlin 代码，输出到一个私有目录，再把编译好的 Kotlin 类作为库交给 jdtls。这样同一模块或其他模块的 Java 代码就能调用 Kotlin 代码。这次构建的错误会以 `kotlin-bridge` 的名义出现在 **问题** 中；在下一次构建成功之前，继续使用上一次成功的结果。这个桥接只覆盖编译后的 Kotlin API，从 Java 跳转到 Kotlin 源码、分析未保存的 Kotlin 修改以及跨语言重构都不在其中。
 
+## Markdown 文档注释
+
+在方法、构造函数、record 或泛型类型上方输入 `///` 后按回车，会生成 Markdown 文档注释（Java 23）：光标停在摘要行，下面按声明列出 `@param`、`@return` 和 `@throws`。可用 **Settings › Editor › General › Smart Keys** 中的 **Insert documentation comment stub** 关闭。在注释中按回车会以 `///` 续行。标签、`[链接]` 和 HTML 的高亮与 Javadoc 相同。
+
 ## 运行与测试
 
 | 对象                          | 运行方式                                                                                                             |

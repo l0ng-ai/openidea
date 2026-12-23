@@ -1263,7 +1263,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly)
     keys.push(
       { key: "Enter", run: enterInBlockComment },
-      // Before the plain line comment, which would continue a split C# `///` line as `//`.
+      // Before the plain line comment, which would continue a split C# or Java `///` line as `//`.
       { key: "Enter", run: enterAfterDocLineComment(o.language ?? "") },
       { key: "Enter", run: enterInLineComment },
       { key: "Enter", run: enterInStringLiteral(o.language ?? "") },
