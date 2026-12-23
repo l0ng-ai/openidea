@@ -392,6 +392,16 @@ describe("bookmarks of files that are not on disk", () => {
     expect(openFile).toHaveBeenCalledExactlyOnceWith(there.path, expect.anything());
   });
 
+  it("Next Bookmark skips one whose line is gone; its shortcut opens the file", async () => {
+    updateBookmarkData((d) => ({ ...d, items: d.items.map((b) => (b.mnemonic === "7" ? { ...b, lost: true } : b)) }));
+    await settle();
+    await executeAction("navigate.nextBookmark");
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(here.path, expect.anything());
+    openFile.mockClear();
+    await executeAction("navigate.gotoBookmark7");
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(file.path, expect.anything());
+  });
+
   it("opens nothing when every bookmark is missing", async () => {
     removePaths(file.path, here.path);
     await settle();
