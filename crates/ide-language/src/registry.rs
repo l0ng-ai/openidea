@@ -43,6 +43,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("gleam", include_str!("../../../languages/gleam.toml")),
     ("go", include_str!("../../../languages/go.toml")),
     ("gotmpl", include_str!("../../../languages/gotmpl.toml")),
+    ("gohtml", include_str!("../../../languages/gohtml.toml")),
     ("gherkin", include_str!("../../../languages/gherkin.toml")),
     ("gomod", include_str!("../../../languages/gomod.toml")),
     ("gowork", include_str!("../../../languages/gowork.toml")),
@@ -637,6 +638,7 @@ mod tests {
         "CQL",
         "CSS",
         "Go",
+        "Go HTML Template",
         "Go Template",
         "HTML",
         "Java",
@@ -1570,10 +1572,19 @@ mod tests {
             ("config.go.tmpl", "gotmpl"),
             ("config.GO.TMPL", "gotmpl"),
             ("docker-stack.yaml.tmpl", "gotmpl"),
+            ("templates/base.gohtml", "gohtml"),
+            ("templates/BASE.GOHTML", "gohtml"),
+            ("page.html.gotmpl", "gohtml"),
+            ("page.htm.gotmpl", "gohtml"),
+            ("page.html.tmpl", "html"),
             ("docker-stack.yaml", "yaml"),
             ("main.go", "go"),
         ] {
             assert_eq!(reg.detect(Path::new(path), None).as_str(), language, "{path}");
+        }
+        // gopls takes both for Go templates, by the id it knows.
+        for language in ["gotmpl", "gohtml"] {
+            assert_eq!(reg.server_language_id(&LanguageId::new(language), "gopls"), "gotmpl");
         }
     }
 

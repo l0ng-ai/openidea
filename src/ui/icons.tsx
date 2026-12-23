@@ -1565,7 +1565,7 @@ const EXT_ICONS = table({
   "file-csharp": "cs csx",
   "file-fsharp": "fs fsi fsx",
   "file-swift": "swift swiftinterface",
-  "file-go": "go gotmpl tmpl",
+  "file-go": "go gotmpl tmpl gohtml",
   "file-rust": "rs",
   "file-ruby": "rb rake gemspec ru rbi jbuilder podspec erb rhtml",
   "file-lua": "lua luau rockspec",
