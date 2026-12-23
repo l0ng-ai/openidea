@@ -1,8 +1,8 @@
 /** Import Sessions view options, persisted across sessions. */
 import { create } from "zustand";
 
-/** Which sessions the list shows: the open project's, or every project on the machine. */
-export type SessionScope = "project" | "all";
+/** Which sessions the list shows: the open project's, its repository's, or every project on the machine. */
+export type SessionScope = "project" | "repository" | "all";
 /** How the list is ordered. */
 export type SessionSort = "newest" | "oldest" | "inUse";
 
@@ -18,7 +18,7 @@ function load(): SessionListOptions {
     const raw = localStorage.getItem(KEY);
     const o = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
     return {
-      scope: o.scope === "all" ? "all" : "project",
+      scope: o.scope === "all" || o.scope === "repository" ? o.scope : "project",
       sort: o.sort === "oldest" || o.sort === "inUse" ? o.sort : "newest",
     };
   } catch {

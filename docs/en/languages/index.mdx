@@ -18,6 +18,8 @@ Each open file gets its language from the definitions, checked in this order:
 
 You can add or remove file name patterns per language in **Settings › Editor › File Types** (**Recognized File Types**).
 
+For a format the IDE does not know, add your own file type there, in the Global scope, with **Add File Type…**: its file name patterns, line and block comment delimiters, and up to four groups of keywords, each with its own color. Double-click a type you added, or use **Edit File Type…**, to change it. Quoted strings and numbers are highlighted too, and the comment actions use its delimiters. Such a type has no outline or code intelligence.
+
 For a recognized file, support comes in layers:
 
 - **Highlighting** is instant: it comes from a CodeMirror mode in the editor, or from the bundled tree-sitter grammar when the language has no mode.

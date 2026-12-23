@@ -138,6 +138,8 @@ Pinned tasks sit above every group. **Move to Group** puts a task in a group of 
 
 Tasks are saved per project and survive restarts. When the agent supports resuming sessions, the conversation continues where it left off on the next message; such an agent is also stopped after five idle minutes by default and started again when you send the next message. Adjust **Settings › Agents › General › Stop idle resumable agents after** (`agents.idleReleaseMinutes` in global `settings.toml`, 0 to 1440; `0` disables idle release) to keep idle agents running longer.
 
+To continue a session you started outside OpenIDEA, for example in a terminal, choose **Import Sessions…** in the menu of the Agents tool window. **This project** lists sessions that ran in the project's folder, **This repository** those of every Git worktree of its repository, with the branch checked out there, and **All projects** every session on the machine. An imported session continues in the folder it ran in. If that folder is missing, a session listed under **This repository** can be neither imported nor forked.
+
 ## Manage agents
 
 **Settings › Agents › Coding Agents** (also **More Agents…** in the agent picker) lists built-in agents and agents from the ACP Registry.
