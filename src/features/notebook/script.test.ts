@@ -159,6 +159,58 @@ describe("scriptToCells", () => {
     }
   });
 
+  it("reads a Markdown or raw cell written as a triple-quoted string", () => {
+    const cases: [string, string][] = [
+      ['"""\n# Title\n\n    # indented\n- item\n"""', "# Title\n\n    # indented\n- item"],
+      ["'''# Title\ntext'''", "# Title\ntext"],
+      ['\n"""One line"""\n\n', "One line"],
+      ['r"""\n$\\alpha$\n"""', "$\\alpha$"],
+      ['R"""\n$\\alpha$\n"""', "$\\alpha$"],
+      [`"""\n'''x''' and "q" and \\"""\n"""`, `'''x''' and "q" and \\"""`],
+      ['"""\nends with a backslash \\\n"""', "ends with a backslash \\"],
+      ['"""\n"""', ""],
+      ['""""""', ""],
+    ];
+    for (const kind of ["markdown", "raw"])
+      for (const [text, source] of cases)
+        expect(scriptToCells(`# %% [${kind}]\n${text}\n# %%\nx = 1\n`), text).toEqual([
+          { cellType: kind, source },
+          { cellType: "code", source: "x = 1" },
+        ]);
+    expect(scriptToCells('# %% [markdown]\r\n"""\r\n# Hi\r\n"""')).toEqual([{ cellType: "markdown", source: "# Hi" }]);
+  });
+
+  it("keeps a cell marker inside a quoted Markdown cell as its text", () => {
+    expect(
+      scriptToCells('# %% [markdown]\n"""\nStart a cell with\n# %%\n"""\n\n# %% [md]\n"""b"""\n# %%\nf()'),
+    ).toEqual([
+      { cellType: "markdown", source: "Start a cell with\n# %%" },
+      { cellType: "markdown", source: "b" },
+      { cellType: "code", source: "f()" },
+    ]);
+  });
+
+  it("leaves quotes that are not the whole Markdown cell", () => {
+    for (const source of [
+      '"""\na\n"""\nx = 1',
+      '"""\na\n""" + b',
+      '"""\na\n"""\n"""\nb\n"""',
+      'intro\n"""\na\n"""',
+      '"""\nnever closed',
+      '"text"',
+      'f"""\na\n"""',
+    ])
+      expect(scriptToCells(`# %% [markdown]\n${source}\n\n# %%\ny = 2`), source).toEqual([
+        { cellType: "markdown", source },
+        { cellType: "code", source: "y = 2" },
+      ]);
+    // The same quotes written as comments are the text of the cell.
+    expect(scriptToCells('# %% [markdown]\n# """\n# a\n# """')).toEqual([
+      { cellType: "markdown", source: '"""\na\n"""' },
+    ]);
+    expect(scriptToCells('# %%\n"""\n# doc\n"""')).toEqual([{ cellType: "code", source: '"""\n# doc\n"""' }]);
+  });
+
   it("makes a script without markers one code cell", () => {
     expect(scriptToCells("print(1)\n\nprint(2)\n")).toEqual([{ cellType: "code", source: "print(1)\n\nprint(2)" }]);
     expect(scriptToCells("")).toEqual([]);

@@ -200,7 +200,7 @@ describe("Minitest descriptions with spaces and punctuation", () => {
       ["A", "test_a", "passed", ["calling Bar#test_0001_x = 5"]],
     ]);
     expect(statuses("A#test_0001_ = a = b\n0.00 s = .")).toEqual([["A", "test_0001_", "passed", ["a = b"]]]);
-    expect(statuses("A#test_a = x = 0.00 s = .")[0]!.slice(0, 2)).toEqual(["A", "test_a"]);
+    expect(statuses("A#test_a = x = 0.00 s = .")).toEqual([["A", "test_a", "passed", ["x = "]]]);
   });
 
   it("tells brackets in a name or a path from the place of a failure", () => {
@@ -241,6 +241,82 @@ describe("Minitest descriptions with spaces and punctuation", () => {
   it("does not take other lines with a time for a test", () => {
     for (const line of ["total = 0.10 s = .", "a # b = 0.10 s = .", "#test_x = 0.10 s = ."])
       expect(parseAll(rubyParser(), line)).toEqual([]);
+  });
+});
+
+// Captured from `ruby print_test.rb -v --seed 1` (Minitest 5.11.3 and 5.25.4 print the same).
+const PRINTS = `Spec#test_0001_prints a = b = abc0.00 s = .
+Spec#test_0002_prints a word = abc0.00 s = .
+PrintTest#test_a_plain = 0.00 s = .
+PrintTest#test_b_print = abc0.00 s = .
+PrintTest#test_d_lines = one
+two0.00 s = .
+PrintTest#test_e_fail = bad 0.00 s = F
+PrintTest#test_f_error = x = 0.00 s = E
+PrintTest#test_g_skip = s0.00 s = S
+PrintTest#test_i_version = v1.0.00 s = .
+PrintTest#test_k_puts_nl = a
+
+0.00 s = .
+
+Finished in 0.000677s, 20679.4672 runs/s, 17725.2576 assertions/s.
+
+  1) Failure:
+PrintTest#test_e_fail [print_test.rb:8]:
+Expected: 1
+  Actual: 2`;
+
+describe("Minitest tests that print without a newline", () => {
+  const run = (text: string) => {
+    const tree = new TestResults();
+    tree.apply(parseAll(rubyParser(), text));
+    return tree.roots.flatMap((r) => r.children.map((c) => [c.name, nodeStatus(c), c.output]));
+  };
+
+  it("reads the result after the output, and keeps the output", () => {
+    expect(run(PRINTS)).toEqual([
+      ["test_0001_prints a", "passed", ["b = abc"]],
+      ["test_0002_prints a word", "passed", ["abc"]],
+      ["test_a_plain", "passed", []],
+      ["test_b_print", "passed", ["abc"]],
+      ["test_d_lines", "passed", ["one", "two"]],
+      ["test_e_fail", "failed", ["bad ", "PrintTest#test_e_fail [print_test.rb:8]:", "Expected: 1", "  Actual: 2"]],
+      ["test_f_error", "failed", ["x = "]],
+      ["test_g_skip", "skipped", ["s"]],
+      ["test_i_version", "passed", ["v1."]],
+      ["test_k_puts_nl", "passed", ["a", ""]],
+    ]);
+  });
+
+  it("reads the time without the text before it", () => {
+    const durations = (text: string) =>
+      parseAll(rubyParser(), text).flatMap((e) => (e.type === "result" ? [e.durationMs] : []));
+    expect(durations("A#test_a = v1.0.25 s = .")).toEqual([250]);
+    expect(durations("A#test_a = ...12.34 s = .")).toEqual([12340]);
+  });
+
+  it("does not end a test at a line that only resembles a result", () => {
+    for (const line of ["took 0.10 s", "0.10 s = ok", "0.10 s = . done"])
+      expect(run(`A#test_a = ${line}\n${line}`)).toEqual([["test_a", "running", [line, line]]]);
+  });
+
+  it("takes the last result when the test prints a line that ends like one", () => {
+    expect(run("A#test_a = took 0.10 s = .\nmore\n0.00 s = F\nA#test_b = 0.00 s = .")).toEqual([
+      ["test_a", "failed", ["took ", "more"]],
+      ["test_b", "passed", []],
+    ]);
+  });
+
+  it("reads a long line of digits", () => {
+    const digits = "7".repeat(200_000);
+    expect(run(`A#test_a = ${digits}\n0.00 s = .`)).toEqual([["test_a", "passed", [digits]]]);
+  });
+
+  it("gives a result to the test its line starts with", () => {
+    expect(run("A#test_a = \nA#test_b = abc0.00 s = F")).toEqual([
+      ["test_a", "running", []],
+      ["test_b", "failed", ["abc"]],
+    ]);
   });
 });
 

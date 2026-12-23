@@ -3,6 +3,9 @@ import type { Channel } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AndroidDevice, IdeError, BootedSimulator, LogcatLine, RequestId } from "@/platform/ipc";
+import { ContextMenuHost } from "@/ui";
+import { provideToolWindowService } from "@/workbench/contributions";
+import { showAppLog } from "./index";
 import { LogcatView } from "./LogcatView";
 import { resetLogcat, useLogcat } from "./store";
 import { initAndroidModules, useAndroidModules } from "@/platform/android";
@@ -141,6 +144,96 @@ describe("Logcat streams", () => {
     simulators = [];
     await act(async () => sim.finish());
     expect(useLogcat.getState().serial).toBe("A");
+  });
+});
+
+describe("age:", () => {
+  const start = new Date(2026, 10, 4, 12, 0, 0).getTime();
+  let stream: Channel<LogcatLine[]>;
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: start });
+    resetLogcat();
+    useLogcat.setState({ query: "", history: [] });
+    mockIPC((cmd, args) => {
+      if (cmd === "android_devices") return devices;
+      if (cmd === "ios_booted_simulators") return [];
+      if (cmd !== "android_logcat") return;
+      stream = (args as Pick<Stream, "onLines">).onLines;
+      return new Promise(() => {});
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    clearMocks();
+    resetLogcat();
+    useLogcat.setState({ query: "", history: [], level: "verbose" });
+    useAndroidModules.setState({ modules: [] });
+    vi.useRealTimers();
+  });
+  const log = (time: string, processName: string | null = null) =>
+    act(() => stream.onmessage([{ time, pid: 1, tid: 1, level: "info", tag: "test", message: time, processName }]));
+  const input = () => screen.getByRole("textbox", { name: "Filter log lines" });
+
+  it("counts from when the filter is applied, and again on Enter, from the history or on another device", async () => {
+    await act(
+      async () =>
+        void render(
+          <>
+            <LogcatView />
+            <ContextMenuHost />
+          </>,
+        ),
+    );
+    log("11-04 11:50:00.000");
+    log("11-04 11:58:00.000");
+    fireEvent.change(input(), { target: { value: "age:5m" } });
+    expect(screen.getByText("1 / 2")).toBeVisible();
+
+    // The line that was shown stays while more arrive, and when another filter or the modules change.
+    vi.setSystemTime(start + 10 * 60_000);
+    log("11-04 12:10:00.000");
+    act(() => {
+      useLogcat.setState({ level: "info" });
+      useAndroidModules.setState({ modules: [] });
+    });
+    expect(screen.getByText("2 / 3")).toBeVisible();
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(screen.getByText("1 / 3")).toBeVisible();
+
+    vi.setSystemTime(start + 20 * 60_000);
+    fireEvent.click(screen.getByRole("button", { name: "Filter history" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "age:5m" }));
+    expect(screen.getByText("0 / 3")).toBeVisible();
+
+    vi.setSystemTime(start + 60 * 60_000);
+    fireEvent.click(screen.getByRole("button", { name: "Device" }));
+    await act(async () => void fireEvent.click(screen.getByRole("option", { name: "B" })));
+    log("11-04 12:30:00.000");
+    expect(screen.getByText("0 / 1")).toBeVisible();
+  });
+
+  it("keeps counting from the same time when the device drops off and comes back", async () => {
+    await act(async () => void render(<LogcatView />));
+    fireEvent.change(input(), { target: { value: "age:5m" } });
+    log("11-04 11:58:00.000");
+    log("11-04 11:50:00.000");
+    vi.setSystemTime(start + 10 * 60_000);
+    await act(async () => useLogcat.setState({ serial: null }));
+    await act(async () => useLogcat.setState({ serial: "A" }));
+    expect(screen.getByText("1 / 2")).toBeVisible();
+  });
+
+  it("counts anew for Show Logcat after another run", async () => {
+    provideToolWindowService({ show: vi.fn() } as never);
+    useAndroidModules.setState({ modules: [{ applicationId: "com.example.app" } as AndroidModule] });
+    useLogcat.setState({ query: "package:mine age:5m" });
+    await act(async () => void render(<LogcatView />));
+    log("11-04 11:58:00.000", "com.example.app");
+    expect(screen.queryByText("0 / 1")).toBeNull();
+    vi.setSystemTime(start + 60 * 60_000);
+    act(() => showAppLog({ serial: "A" }));
+    expect(useLogcat.getState().query).toBe("package:mine age:5m");
+    expect(screen.getByText("0 / 1")).toBeVisible();
   });
 });
 
