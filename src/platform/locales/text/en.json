@@ -5307,6 +5307,8 @@
   "Replace every occurrence in the scope?": "Replace every occurrence in the scope?",
   "Replace existing {name} folder in the selected location": "Replace existing {name} folder in the selected location",
   "Replace quotes": "Replace quotes",
+  "Replace attribute with tag": "Replace attribute with tag",
+  "Replace tag with attribute": "Replace tag with attribute",
   "Replace the existing plugin directory": "Replace the existing plugin directory",
   "Replace with": "Replace with",
   "Replace with str.format() call": "Replace with str.format() call",
