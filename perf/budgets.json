@@ -188,7 +188,7 @@
     "plugins/load_50": 20000,
     "plugins/cold_activation": 30000,
     "plugins/syntax_highlights_2k_lines": 50000,
-    "plugins/run_metrics_tick_8_resolved": 255,
+    "plugins/run_metrics_tick_8_resolved": 162,
 
     "heap/index_1m_objects": 400000,
     "heap/dominators_1m_random": 1000000
