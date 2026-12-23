@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
+import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { nodeEndpointsOf, nodeRouteIndex, registerNodeEndpointProvider } from "./routeIndex";
 
 const scanSources = vi.spyOn(commands, "nodeRouteSources");
 const readText = vi.spyOn(commands, "fsReadText");
+const entryKind = vi.spyOn(commands, "fsEntryKind");
 const readTexts = vi.spyOn(commands, "fsReadTexts");
 
 const APP = `import express from "express";
@@ -25,6 +27,8 @@ afterEach(() => {
   dispose = undefined;
   scanSources.mockReset();
   readText.mockReset();
+  entryKind.mockReset();
+  provideEditorService({} as EditorService);
   readTexts.mockReset();
   useProject.setState({ project: null });
 });
@@ -68,6 +72,45 @@ describe("the Node.js endpoint provider", () => {
     changed("removed", "/p/src/routes/users.ts");
     expect(await urls()).toEqual([]);
     expect(scanSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a deleted file without reading the text an editor may still hold, also for a file importing it", async () => {
+    provideEditorService({ openPaths: () => [path] } as unknown as EditorService);
+    entryKind.mockResolvedValue({ status: "error", error: { kind: "notFound", message: "no such file" } as never });
+    dispose = registerNodeEndpointProvider();
+    const path = "/p/src/routes/users.ts";
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: ipcPath("/p/src/app.ts"), text: APP },
+        { path: ipcPath(path), text: users("/users") },
+      ],
+    });
+    expect(await urls()).toEqual(["GET /api/users"]);
+    readText.mockResolvedValue(ok(users("/draft")));
+    readTexts.mockImplementation(async (paths) => ({
+      status: "ok",
+      data: paths.map((p) => (p === ipcPath(path) ? users("/draft") : null)),
+    }));
+    emitLocalIdeEvent({
+      type: "fsChanged",
+      created: [],
+      modified: [],
+      removed: ["/p/src/routes", "/p/src/routes/users.ts"].map(ipcPath),
+    });
+    expect(await urls()).toEqual([]);
+    // So many changes at once that the project is scanned again.
+    scanSources.mockResolvedValue({ status: "ok", data: [{ path: ipcPath("/p/src/app.ts"), text: APP }] });
+    const others = Array.from({ length: 51 }, (_, i) => ipcPath(`/p/other/f${i}.ts`));
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: others, removed: [] });
+    expect(await urls()).toEqual([]);
+    expect(scanSources).toHaveBeenCalledTimes(2);
+    expect(readText).not.toHaveBeenCalled();
+
+    // The file is back and no event said so (its folder was detached meanwhile): the next scan finds it.
+    entryKind.mockResolvedValue({ status: "ok", data: "file" });
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: others, removed: [] });
+    expect(await urls()).toEqual(["GET /api/draft"]);
   });
 
   it("loads referenced relative imports in batches for constants and plain-JS Fastify plugins while skipping unrelated imports", async () => {

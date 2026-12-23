@@ -365,6 +365,10 @@ export class TerminalSession {
   get desktopPty() {
     return this.opts.command?.desktopPty === true || this.opts.attachDesktopPty === true;
   }
+  /** The tab stays when the program ends (`command.keepOpen`). */
+  get keepOpen() {
+    return this.opts.command?.keepOpen === true;
+  }
   private snapshot: SessionSnapshot;
   private ptyId: TerminalId | null = null;
   private opened = false;

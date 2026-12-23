@@ -23,6 +23,7 @@ import { useDocMeta } from "./model/document";
 import type { EditorSlot } from "./model/slot";
 import { paneIds, reopenClosed, type SplitEdge, type Tab, type TabsState } from "./model/tabs";
 import { openCopyPathChooser } from "./copyPathChooser";
+import { isJsonLanguage } from "./copyReference";
 import { selectedLineContext, selectedLines } from "./selectedLines";
 import { isMaximizedInSplit } from "./splitSizes";
 
@@ -133,6 +134,9 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
         { kind: "action", action: "editor.copyPathWithLineNumber" },
         { kind: "action", action: "editor.copyAbsolutePathWithLineNumber" },
         { kind: "action", action: "editor.copyReference" },
+        ...(isJsonLanguage(slot.model.getMeta().language)
+          ? ([{ kind: "action", action: "editor.copyJsonPointer" }] as MenuItem[])
+          : []),
         // A virtual document's `path` is not a file to point an agent at.
         ...(slot.model.virtual || isVirtualUri(slot.model.path)
           ? []

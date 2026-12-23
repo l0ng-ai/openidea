@@ -18,12 +18,12 @@ import {
 import { chooseItem } from "@/workbench/inputDialogs";
 import { editorService, maybeEditorService, notifications, resolveFileEditor } from "@/workbench/contributions";
 import {
-  GO_PACKAGE_RE,
   blockScopedNamespace,
   caretAfterReformat,
   composerPsr4,
   csprojFileScoped,
   csprojRootNamespace,
+  goPackageClause,
   inferCsharpNamespace,
   inferGoPackage,
   inferJvmPackage,
@@ -103,17 +103,26 @@ async function createRustModule(parent: string, plan: PlannedFile, text: string,
   }
 }
 
+/**
+ * The package the Go files of `directory` declare. A file with a build constraint may be a script
+ * (`//go:build ignore`, `package main`) or a tools list, so the file least likely left out of the build decides.
+ */
 async function siblingGoPackage(directory: string): Promise<string | null> {
   if (!isTauri()) return null;
   try {
     const entries = await call(commands.fsReadDir(directory));
-    const file =
-      entries.find((e) => e.kind === "file" && e.name.endsWith(".go") && !e.name.endsWith("_test.go")) ??
-      entries.find((e) => e.kind === "file" && e.name.endsWith(".go"));
-    if (!file) return null;
-    const text = await call(commands.fsReadText(file.path));
-    const pkg = GO_PACKAGE_RE.exec(text)?.[1] ?? null;
-    return pkg?.endsWith("_test") ? pkg.slice(0, -5) : pkg;
+    const isTest = (name: string) => name.endsWith("_test.go");
+    const files = entries
+      .filter((e) => e.kind === "file" && e.name.endsWith(".go"))
+      .sort((a, b) => Number(isTest(a.name)) - Number(isTest(b.name)));
+    let best: ReturnType<typeof goPackageClause> = null;
+    for (const file of files) {
+      // oxlint-disable-next-line no-await-in-loop -- the first file without a constraint wins; usually the first one read
+      const clause = goPackageClause(await call(commands.fsReadText(file.path)).catch(() => ""));
+      if (clause && (!best || clause.excluded < best.excluded)) best = clause;
+      if (best?.excluded === 0) break;
+    }
+    return best?.name ?? null;
   } catch {
     return null;
   }

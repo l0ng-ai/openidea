@@ -11,6 +11,7 @@ import clsx from "clsx";
 import { quotePath } from "@/platform/commandLine";
 import { choosePath } from "@/platform/choosePath";
 import { commands, isTauri } from "@/platform/ipc";
+import { useRemote } from "@/platform/remote";
 import {
   DEFAULT_EXTERNAL_TOOL,
   EXTERNAL_TOOL_MACROS,
@@ -123,6 +124,12 @@ function StartDirectoryRow() {
       hint="Relative paths resolve against the project root. “Open in Terminal” still opens the chosen folder."
     />
   );
+}
+
+/** The placeholder is the name an empty field gives new tabs (`defaultTabBase` of the terminal). */
+function TabNameRow() {
+  const host = useRemote((s) => s.session?.host);
+  return <TerminalTextSetting k="terminal.tabName" label="Default Tab name" placeholder={host || "Local"} />;
 }
 
 const ENV_COLUMNS = [
@@ -955,11 +962,7 @@ export const TOOLS_PAGES: PageSpec[] = [
         title: "Application Settings",
         options: [
           { kind: "custom", label: "Shell path", component: ShellPathRow },
-          {
-            kind: "custom",
-            label: "Default Tab name",
-            component: () => <TerminalTextSetting k="terminal.tabName" label="Default Tab name" placeholder="Local" />,
-          },
+          { kind: "custom", label: "Default Tab name", component: TabNameRow },
           {
             kind: "select",
             key: "terminal.appTitleAsTabName",

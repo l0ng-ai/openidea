@@ -6,8 +6,6 @@ import { useRemote } from "@/platform/remote";
 import { ExportTestResultsDialog, defaultExportName, loadExportOptions } from "./ExportTestResultsDialog";
 import { TestResults } from "./testing";
 
-const actions = vi.hoisted(() => ({ executeAction: vi.fn(async () => {}) }));
-vi.mock("@/platform/actions", async (orig) => ({ ...(await orig<object>()), executeAction: actions.executeAction }));
 const notify = vi.hoisted(() => vi.fn());
 vi.mock("@/workbench/contributions", async (orig) => ({
   ...(await orig<typeof import("@/workbench/contributions")>()),
@@ -37,6 +35,8 @@ beforeEach(() => {
     return ok;
   });
   vi.spyOn(commands, "fsOpenWithSystem").mockResolvedValue(ok);
+  vi.spyOn(commands, "webUrl").mockResolvedValue({ status: "ok", data: "http://localhost:63342/out.html" });
+  vi.spyOn(commands, "webOpen").mockResolvedValue(ok);
   vi.spyOn(commands, "fsCreateFileBytes").mockImplementation(async (path, data) => {
     written.push({ path, text: new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0))) });
     return ok;
@@ -80,7 +80,7 @@ describe("ExportTestResultsDialog", () => {
     expect(commands.fsDelete).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "info", body: written[0]!.path }));
     expect(commands.fsOpenWithSystem).toHaveBeenCalledWith(written[0]!.path);
-    expect(actions.executeAction).not.toHaveBeenCalled();
+    expect(commands.webOpen).not.toHaveBeenCalled();
   });
 
   it("opens a report outside the project through the built-in server", async () => {
@@ -91,9 +91,8 @@ describe("ExportTestResultsDialog", () => {
     const onClose = open();
     fireEvent.change(file(), { target: { value: "/tmp/out.html" } });
     press("OK");
-    await waitFor(() =>
-      expect(actions.executeAction).toHaveBeenCalledWith("web.openInBrowser", { path: "/tmp/out.html" }),
-    );
+    await waitFor(() => expect(commands.webOpen).toHaveBeenCalledWith("http://localhost:63342/out.html", null));
+    expect(commands.webUrl).toHaveBeenCalledWith("/tmp/out.html");
     expect(onClose).toHaveBeenCalled();
   });
 
@@ -256,7 +255,7 @@ describe("ExportTestResultsDialog", () => {
     press("OK");
     await waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
     expect(onClose).not.toHaveBeenCalled();
-    expect(actions.executeAction).not.toHaveBeenCalled();
+    expect(commands.webOpen).not.toHaveBeenCalled();
   });
 
   it("can't export to an empty path", () => {

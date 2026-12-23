@@ -49,6 +49,21 @@ describe("Markdown commands", () => {
     expect(trimPrompt(['echo "a # b" # note', "$ git log #x", "#!/bin/sh"])).toEqual(['echo "a # b"', "git log"]);
     expect(markdownCommands("```powershell\n$env:X = 1 # keep\n```", accepts)[0]?.lines).toEqual(["$env:X = 1 # keep"]);
   });
+
+  it("takes only a lone $ for the prompt, not a variable's or a substitution's", () => {
+    const written = ["$JAVA_HOME/bin/java -version", "${CC:-cc} main.c", "$(npm bin)/eslint .", "$'./a b'"];
+    expect(trimPrompt(written)).toEqual(written);
+    expect(trimPrompt(["$ $EDITOR notes.txt", "$\tls", "  $ pwd", "$", "$ # note"])).toEqual([
+      "$EDITOR notes.txt",
+      "ls",
+      "pwd",
+    ]);
+  });
+
+  it("doesn't take a variable named like a tool for its command", () => {
+    expect(markdownCommands("```php\n$mvn = new Maven();\n```", accepts)).toEqual([]);
+    expect(markdownCommands("```text\n$ mvn test\n```", accepts).map((e) => e.lines)).toEqual([["mvn test"]]);
+  });
 });
 
 describe("Markdown command menu", () => {

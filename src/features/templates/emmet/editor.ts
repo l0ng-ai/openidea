@@ -48,13 +48,13 @@ export function expandEmmetAtCaret(view: EditorView, language: string): boolean 
 }
 
 /** The enclosing tag's name at the caret (for the prompt). */
-export function tagAtCaret(view: EditorView): string | null {
-  return enclosingTag(view.state.doc.toString(), view.state.selection.main.head)?.name ?? null;
+export function tagAtCaret(view: EditorView, language: string): string | null {
+  return enclosingTag(view.state.doc.toString(), view.state.selection.main.head, language)?.name ?? null;
 }
 
 /** Applies `abbreviation` to the tag enclosing the caret; false when nothing changed. */
-export function updateTag(view: EditorView, abbreviation: string): boolean {
-  const tag = enclosingTag(view.state.doc.toString(), view.state.selection.main.head);
+export function updateTag(view: EditorView, language: string, abbreviation: string): boolean {
+  const tag = enclosingTag(view.state.doc.toString(), view.state.selection.main.head, language);
   const edits = tag && updateTagEdits(tag, abbreviation);
   if (!edits) return false;
   view.dispatch({ changes: edits, userEvent: "input.emmet", scrollIntoView: true });

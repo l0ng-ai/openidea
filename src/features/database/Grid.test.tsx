@@ -369,6 +369,51 @@ describe("database grid", () => {
       [0, 1, "Open"],
     ]);
   });
+  it.each([
+    [
+      "a contiguous multi-row selection",
+      (number: (r: number) => Element) => {
+        fireEvent.mouseDown(number(0), { button: 0 });
+        fireEvent.mouseUp(window);
+        fireEvent.mouseDown(number(1), { button: 0, shiftKey: true });
+        fireEvent.mouseUp(window);
+      },
+      0,
+    ],
+    [
+      "a non-adjacent row added with Ctrl/Cmd-click",
+      (number: (r: number) => Element) => {
+        fireEvent.mouseDown(number(0), { button: 0 });
+        fireEvent.mouseUp(window);
+        fireEvent.mouseDown(number(1), { button: 0, metaKey: true });
+        fireEvent.mouseUp(window);
+      },
+      1,
+    ],
+  ])("falls back to the normal grid paste for %s", (_label, select, leadRow) => {
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "id", type: "INTEGER" },
+          { name: "name", type: "TEXT" },
+        ]}
+        rowCount={2}
+        value={(row, col) => (row === 0 ? ["1", "Ann"][col]! : null)}
+        rowState={(row) => (row === 1 ? "inserted" : null)}
+        driver="postgres"
+        pasteInsertTarget="public.users"
+        pasteInsertColumns={["id", "name"]}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const number = (row: number) => screen.getAllByRole("row")[row + 1]!.firstElementChild!;
+    select(number);
+    const text = "INSERT INTO public.users (id, name) VALUES (9, 'Bad');";
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => text } });
+    expect(onEdit.mock.calls).toEqual([[leadRow, 0, text]]);
+  });
   it("pastes a rectangle as pending edits and skips deleted rows", () => {
     const onEdit = vi.fn();
     render(

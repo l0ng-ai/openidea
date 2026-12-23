@@ -9,6 +9,7 @@ const jumpToSource = ["F12", "Shift+Ctrl+E"];
 
 export const eclipseWindows: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijWindows,
   "agents.focusInput": ["Ctrl+L"],

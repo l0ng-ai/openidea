@@ -13,6 +13,7 @@ import { intellijWindows } from "./intellij-windows";
 
 export const netbeansWindows: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijWindows,
   "code.commentLine": ["Ctrl+/", "Ctrl+Shift+C"],

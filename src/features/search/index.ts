@@ -143,7 +143,9 @@ async function jumpBookmark(dir: 1 | -1) {
   const { items, scope } = useBookmarks.getState();
   const path = handle?.ctx.path;
   const line = handle ? handle.view.state.doc.lineAt(handle.view.state.selection.main.head).number - 1 : -1;
-  const order = items.map((b) => ({ b, k: `${b.path}\u0000${String(b.line).padStart(9, "0")}` }));
+  const order = items
+    .filter((b) => !b.lost)
+    .map((b) => ({ b, k: `${b.path}\u0000${String(b.line).padStart(9, "0")}` }));
   const cur = `${path ?? ""}\u0000${String(line).padStart(9, "0")}`;
   const sorted = order.sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0));
   if (dir === -1) sorted.reverse();

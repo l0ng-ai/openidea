@@ -18,6 +18,8 @@ const modes = [
   ["Kotlin", "kotlin"],
   ["JavaScript", "javascript"],
   ["TypeScript", "typescript"],
+  ["JSX", "javascriptreact"],
+  ["TSX", "typescriptreact"],
   ["Python", "python"],
   ["Rust", "rust"],
   ["Go", "go"],
@@ -68,7 +70,7 @@ describe("string clipboard", () => {
     expect(view.state.doc.toString()).toBe('value = "say \\"hi\\"\\\\path\\tnext"');
   });
 
-  it.each(modes.filter(([, language]) => !/script$/.test(language)))(
+  it.each(modes.filter(([, language]) => !/script(react)?$/.test(language)))(
     "%s keeps a multi-line paste in one string",
     async (mode, language) => {
       const view = await make(mode, language, 'value = "|"');
@@ -80,6 +82,8 @@ describe("string clipboard", () => {
   describe.each([
     ["JavaScript", "javascript"],
     ["TypeScript", "typescript"],
+    ["JSX", "javascriptreact"],
+    ["TSX", "typescriptreact"],
   ])("multi-line paste into a %s string", (mode, language) => {
     const paste = async (source: string, text: string, settings?: unknown) => {
       const view = await make(mode, language, source, settings);
@@ -209,6 +213,40 @@ describe("string clipboard", () => {
     },
   );
 
+  it.each([
+    ["JSX", "javascriptreact"],
+    ["TSX", "typescriptreact"],
+  ])("escapes a paste into an expression in %s markup, not into an attribute or text", async (mode, language) => {
+    const settings = { smartKeys: { reformatOnPaste: "none" } };
+    const paste = async (source: string) => {
+      const view = await make(mode, language, source, settings);
+      dispatchPaste(view, "C:\\a\nb");
+      return view.state.doc.toString();
+    };
+    expect(await paste('x = <a title={"|"} />;')).toBe('x = <a title={"C:\\\\a\\n" +\n  "b"} />;');
+    expect(await paste('x = <a>{"|"}</a>;')).toBe('x = <a>{"C:\\\\a\\n" +\n  "b"}</a>;');
+    // An attribute's value and text have no backslash escapes.
+    expect(await paste('x = <a title="|" />;')).toBe('x = <a title="C:\\a\nb" />;');
+    expect(await paste('x = <a>"|"</a>;')).toBe('x = <a>"C:\\a\nb"</a>;');
+    const copied = await make(mode, language, 'x = <a title="«C:\\new»" />;');
+    expect(copiedText(copied.state)).toBe("C:\\new");
+  });
+
+  it.each([
+    ["JSX", "javascriptreact", 'x = <a title="|">'],
+    ["JSX", "javascriptreact", 'function A() {\n  return <a href={b} data-id="|">\n}'],
+    ["JSX", "javascriptreact", "x = <a\n  onClick={() => f(1)}\n  title='|'\n"],
+    ["TSX", "typescriptreact", 'x = <Foo<T> title="|">y</Foo>;'],
+    ["TSX", "typescriptreact", 'x = <Foo<string> a={1} title="|" />;'],
+  ])("leaves an attribute alone where %s markup isn't parsed as such: %s %s", async (mode, language, source) => {
+    const view = await make(mode, language, source, { smartKeys: { reformatOnPaste: "none" } });
+    dispatchPaste(view, "C:\\a\nb");
+    expect(view.state.doc.toString()).toBe(source.replace("|", () => "C:\\a\nb"));
+    const at = source.indexOf("|");
+    view.dispatch({ selection: { anchor: at, head: at + 4 } });
+    expect(copiedText(view.state)).toBe("C:\\a");
+  });
+
   it("keeps one string in a language embedded in JavaScript", async () => {
     await loadSupport(findLanguageDescription("SQL", "")!);
     const view = await make("JavaScript", "javascript", "const q = sql`SELECT '|'`;");
@@ -233,6 +271,8 @@ describe("string clipboard", () => {
   it.each([
     ["JavaScript", "javascript"],
     ["TypeScript", "typescript"],
+    ["JSX", "javascriptreact"],
+    ["TSX", "typescriptreact"],
     ["Python", "python"],
   ])("%s escapes only the single-quoted string's delimiter", async (mode, language) => {
     const view = await make(mode, language, "value = '|'");
@@ -249,6 +289,8 @@ describe("string clipboard", () => {
   it.each([
     ["JavaScript", "javascript", "https://example.test"],
     ["TypeScript", "typescript", "https://example.test"],
+    ["JSX", "javascriptreact", "https://example.test"],
+    ["TSX", "typescriptreact", "https://example.test"],
     ["Python", "python", "https:\\/\\/example.test"],
   ])("%s unescapes an escaped slash only where the language does", async (mode, language, expected) => {
     const view = await make(mode, language, 'value = "«https:\\/\\/example.test»"');
@@ -291,6 +333,7 @@ describe("string clipboard", () => {
     ["Kotlin", "kotlin", 'val s = "before ${name} |after"'],
     ["JavaScript", "javascript", "value = `|`"],
     ["TypeScript", "typescript", "value = `hello |${name}`"],
+    ["TSX", "typescriptreact", "value = `hello |${name}`"],
     ["Python", "python", 'value = r"|"'],
     ["Python", "python", 'value = f"|{name}"'],
     ["Python", "python", 'value = b"|"'],
@@ -390,6 +433,7 @@ describe("string clipboard", () => {
     ["Java", "java", "\\u4f60\\u597d\\141", "你好a"],
     ["Kotlin", "kotlin", "\\u4f60\\u597d", "你好"],
     ["JavaScript", "javascript", "\\u{1f600}\\x21", "😀!"],
+    ["TSX", "typescriptreact", "\\u{1f600}\\x21", "😀!"],
     ["Python", "python", "\\U0001f600\\x21\\141", "😀!a"],
     ["Rust", "rust", "\\u{1f600}\\x21", "😀!"],
     ["Go", "go", "\\U0001f600\\x21\\141", "😀!a"],

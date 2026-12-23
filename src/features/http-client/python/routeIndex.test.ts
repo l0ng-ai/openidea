@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
+import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { pythonEndpointsOf, pythonRouteIndex, registerPythonEndpointProvider } from "./routeIndex";
 
 const scanSources = vi.spyOn(commands, "pythonRouteSources");
 const readText = vi.spyOn(commands, "fsReadText");
+const entryKind = vi.spyOn(commands, "fsEntryKind");
 
 const MAIN = `from fastapi import FastAPI
 from app.items import router
@@ -25,6 +27,8 @@ afterEach(() => {
   dispose = undefined;
   scanSources.mockReset();
   readText.mockReset();
+  entryKind.mockReset();
+  provideEditorService({} as EditorService);
   useProject.setState({ project: null });
 });
 
@@ -82,6 +86,51 @@ describe("the Flask / FastAPI endpoint provider", () => {
     const reads = readText.mock.calls.length;
     await urls();
     expect(readText).toHaveBeenCalledTimes(reads);
+  });
+
+  it("drops a deleted file without reading the text an editor may still hold, also for a file importing it", async () => {
+    provideEditorService({ openPaths: () => [path] } as unknown as EditorService);
+    entryKind.mockResolvedValue({ status: "error", error: { kind: "notFound", message: "no such file" } as never });
+    dispose = registerPythonEndpointProvider();
+    const path = "/p/app/routes/items.py";
+    // The prefix comes from the deleted file too, so resolving it would look for that file again.
+    const main = MAIN.replace("app.items import router", "app.routes.items import router, PREFIX").replace(
+      '"/api"',
+      "PREFIX",
+    );
+    const source = (url: string) => `${items(url)}PREFIX = "/api"\n`;
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: ipcPath("/p/app/main.py"), text: main },
+        { path: ipcPath(path), text: source("/items") },
+      ],
+    });
+    expect(await urls()).toEqual(["GET /api/items"]);
+    readText.mockImplementation(async (p) =>
+      p === ipcPath(path)
+        ? { status: "ok", data: source("/draft") }
+        : { status: "error", error: { kind: "notFound", message: "no such file" } as never },
+    );
+    emitLocalIdeEvent({
+      type: "fsChanged",
+      created: [],
+      modified: [],
+      removed: ["/p/app/routes", "/p/app/routes/items.py"].map(ipcPath),
+    });
+    expect(await urls()).toEqual([]);
+
+    // So many changes at once that the project is scanned again.
+    scanSources.mockResolvedValue({ status: "ok", data: [{ path: ipcPath("/p/app/main.py"), text: main }] });
+    const others = Array.from({ length: 51 }, (_, i) => ipcPath(`/p/other/f${i}.py`));
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: others, removed: [] });
+    expect(await urls()).toEqual([]);
+    expect(scanSources).toHaveBeenCalledTimes(2);
+
+    // The file is back and no event said so (its folder was detached meanwhile): the next scan finds it.
+    entryKind.mockResolvedValue({ status: "ok", data: "file" });
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: others, removed: [] });
+    expect(await urls()).toEqual(["GET /api/draft"]);
   });
 
   it("shares a preload that is still resolving the router prefix when the window opens", async () => {
