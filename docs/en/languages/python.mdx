@@ -122,6 +122,10 @@ Black formats instead of Ruff below a `pyproject.toml` with a `[tool.black]` tab
 
 **Rearrange Code** (Find Action, or the Code menu) orders the methods of every class in the file: `__new__`, `__init__` and `__post_init__`, other dunder methods, public methods, `_protected`, then `__private` ones, each group in its original order. The docstring and class attributes before the first method stay put; a method moves with its decorators and the comment lines directly above it, and definitions sharing a name (a property and its setter, `@overload` stubs) move together. A class is left as it is when moving could change it: other statements, standalone comments or `# region` / `# fmt: off` markers among its methods, or a decorator, default value or annotation that names another of its methods. Files with syntax errors are not rearranged.
 
+### Dictionaries
+
+With the caret in a dictionary, `⌥⏎` / `Alt+Enter` offers **Convert dict literal to dict constructor**, which turns `{'a': 1}` into `dict(a=1)`, and **Convert dict constructor to dict literal** for the way back. A literal can be converted when each key is a plain string that is valid as an argument name, and `dict(...)` when it has only `name=value` arguments. Neither is offered when the file defines its own `dict`.
+
 ### Conditional expressions
 
 With the caret on `a if c else b` in an assignment or a `return`, `⌥⏎` / `Alt+Enter` offers **Transform conditional expression into if/else statement**: `x = a if c else b` becomes an `if c:` with `x = a` and an `else:` with `x = b`. The type of `x: int = …` is declared once, above the `if`. The action is offered when the conditional is the whole value and the statement shares its line with nothing but a comment. It is not offered when there is a comment between the parts of the conditional.
