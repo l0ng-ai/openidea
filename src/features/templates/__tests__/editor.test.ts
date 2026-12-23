@@ -714,6 +714,59 @@ describe("Java .var", () => {
 });
 
 describe("surround with", () => {
+  it.each([
+    ["for", "for ($i = 0; $i < ; $i++) {", "}"],
+    ["foreach", "foreach ( as $value) {", "}"],
+    ["try / catch", "try {", "} catch (\\Exception $e) {\n    \n  }"],
+    ["function", "function () {", "}"],
+    ["//region...//endregion Comments", "//region Description", "//endregion"],
+  ])("wraps PHP lines in %s", async (label, open, close) => {
+    const doc = "<?php\nif ($a) {\n  $b = $a['x'];\n  echo \"$b {$a['y']}\";\n}\n";
+    const v = await editor("php", doc);
+    v.dispatch({ selection: EditorSelection.range(doc.indexOf("  $b"), doc.indexOf('";') + 2) });
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === label)!,
+      "",
+    );
+    await tick();
+    const pad = label.startsWith("//") ? "  " : "    ";
+    expect(v.state.doc.toString()).toBe(
+      `<?php\nif ($a) {\n  ${open}\n${pad}$b = $a['x'];\n${pad}echo "$b {$a['y']}";\n  ${close}\n}\n`,
+    );
+  });
+
+  it("types the PHP loop variable in every place it is used", async () => {
+    const doc = "<?php\nwork();\n";
+    const v = await editor("php", doc, doc.indexOf("work"));
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === "for")!,
+      "",
+    );
+    await tick();
+    v.dispatch(v.state.replaceSelection("n"));
+    expect(v.state.doc.toString()).toBe("<?php\nfor ($n = 0; $n < ; $n++) {\n  work();\n}\n");
+  });
+
+  it("starts the PHP foreach on the iterable, then goes to the value", async () => {
+    const doc = "<?php\nwork();\n";
+    const v = await editor("php", doc, doc.indexOf("work"));
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === "foreach")!,
+      "",
+    );
+    await tick();
+    v.dispatch(v.state.replaceSelection("$items"));
+    expect(tab(v)).toBe(true);
+    v.dispatch(v.state.replaceSelection("item"));
+    expect(v.state.doc.toString()).toBe("<?php\nforeach ($items as $item) {\n  work();\n}\n");
+  });
+
   it("wraps the selected lines", async () => {
     const doc = "def f():\n    a()\n    b()\n";
     const v = await editor("python", doc);
