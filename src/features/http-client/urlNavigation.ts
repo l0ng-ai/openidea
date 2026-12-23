@@ -62,6 +62,15 @@ export function requestPathAt(
 
 const segments = (p: string) => p.split("/").filter(Boolean);
 
+/** `decodeURIComponent`, or `s` as written when it isn't valid percent-encoding (`/discounts/50%`). */
+function decodeLenient(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 /** How `request` segments match mapping `pattern` segments: `{var}`, `*` and `**` in the mapping, `{{var}}` in the request. */
 function matches(request: string[], pattern: string[]): boolean {
   if (!pattern.length) return !request.length;
@@ -70,7 +79,7 @@ function matches(request: string[], pattern: string[]): boolean {
   if (!request.length) return false;
   const [r, ...more] = request;
   const variable = /^\{[^}]*\}$/.test(p!) || p === "*" || /^\{\{[^}]+\}\}$/.test(r!);
-  return (variable || decodeURIComponent(r!) === p) && matches(more, rest);
+  return (variable || decodeLenient(r!) === p) && matches(more, rest);
 }
 
 /** Endpoints `method` `path` reaches: the exact path, else after a context path (`/app` + mapping). */

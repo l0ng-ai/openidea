@@ -571,6 +571,8 @@ mod tests {
             ["next", "dev", "--port", "3 000", "a b", "c d"]
         );
         assert_eq!(split_args(r#"x "" y"#), ["x", "", "y"]);
+        assert_eq!(split_args("--a 1 \\\n  --na\\\nme \"b \\\nc\" \\\n"), ["--a", "1", "--name", "b c"]);
+        assert_eq!(split_args("'a\\\nb' c\\\\\nd"), ["a\\\nb", "c\\", "d"]);
     }
 
     fn cx_expand(env: &[(&str, &str)], text: &str) -> String {

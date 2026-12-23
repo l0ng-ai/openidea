@@ -95,6 +95,7 @@ import {
   usageRole,
   type DeclarationTarget,
 } from "./syntaxFallback";
+import { workflowUsesAt } from "./githubWorkflows";
 import { showHint, showPendingHint } from "./hint";
 import { outsideProjectReason } from "./outsideProject";
 import { caretAnchor, openPopup, updatePopup, type ListPopupItem } from "./popupStore";
@@ -1474,7 +1475,9 @@ function linkAt(view: EditorView, x: number, y: number): { from: number; to: num
     const own = definition.referenceAt?.(view.state, pos);
     if (own) return { from: own.from, to: own.to, link: false };
   }
-  const text = textReference(view.state.doc, pos);
+  const doc = docOf(view);
+  const text =
+    (doc && !doc.virtual && workflowUsesAt(view.state.doc, pos, doc.path)) || textReference(view.state.doc, pos);
   if (text) return { from: text.from, to: text.to, link: true };
   const word = navigationWord(view, pos);
   return word && word.from < word.to ? { from: word.from, to: word.to, link: false } : null;

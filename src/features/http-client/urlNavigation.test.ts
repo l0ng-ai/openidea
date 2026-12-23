@@ -57,4 +57,26 @@ describe("request URL navigation", () => {
     expect(names("PUT", "/api/cockpit/config")).toEqual([]);
     expect(names("GET", "/api/cockpit")).toEqual([]);
   });
+
+  it("matches a path whose % isn't valid percent-encoding", () => {
+    const endpoints = [
+      entry("GET", "/api/discounts/active", "active"),
+      entry("GET", "/api/discounts/{name}", "discount"),
+      entry("GET", "/api/discounts/{name}/items", "items"),
+      entry("GET", "/reports/100%/summary", "summary"),
+      entry("GET", "/a b", "space"),
+    ];
+    const names = (path: string) => endpointsFor(endpoints, "GET", path).map((e) => e.methodName);
+    expect(names("/api/discounts/50%")).toEqual(["discount"]);
+    expect(names("/api/discounts/50%/items")).toEqual(["items"]);
+    expect(names("/shop/api/discounts/50%/items")).toEqual(["items"]);
+    // `%D6%D0` is GBK, not UTF-8.
+    expect(names("/api/discounts/%D6%D0")).toEqual(["discount"]);
+    expect(names("/reports/100%/summary")).toEqual(["summary"]);
+    expect(names("/reports/99%/summary")).toEqual([]);
+    expect(names("/50%/unknown")).toEqual([]);
+    // Valid escapes are still decoded.
+    expect(names("/a%20b")).toEqual(["space"]);
+    expect(names("/%61pi/discounts/active")).toEqual(["active", "discount"]);
+  });
 });
