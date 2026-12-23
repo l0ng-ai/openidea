@@ -1,5 +1,6 @@
 import { registerLanguageSemantics, type LanguageSemantics } from "../languages";
 import { goGenerateEntries } from "./generateFromJson";
+import { goTagStyleIntentions } from "./tagStyle";
 
 const goSemantics: LanguageSemantics = {
   tokenClasses({ type, modifiers, classes }) {
@@ -18,6 +19,7 @@ const goSemantics: LanguageSemantics = {
   isLocal: ({ type, modifiers }) => type === "parameter" || (type === "variable" && !modifiers.includes("readonly")),
   generate: goGenerateEntries,
   generateWithServer: true,
+  intentions: goTagStyleIntentions,
 };
 
 registerLanguageSemantics("go", goSemantics);
