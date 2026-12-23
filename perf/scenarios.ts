@@ -1400,6 +1400,7 @@ const MEMORY_TABS = Number(process.env.OPENIDEA_PERF_TABS ?? 10);
 const tabsMemory: Scenario = {
   id: "tabsMemory",
   title: `Open ${MEMORY_TABS} editor tabs, then close them`,
+  activity: true,
   async run(h) {
     await h.gc();
     const base = await h.resources();
@@ -1434,6 +1435,7 @@ const tabsMemory: Scenario = {
 const projectClose: Scenario = {
   id: "projectClose",
   title: "Close the project and release its resources",
+  activity: true,
   async run(h) {
     await h.openFile(SAMPLE);
     await h.gc();
