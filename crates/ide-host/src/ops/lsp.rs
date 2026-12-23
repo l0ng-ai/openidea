@@ -3400,21 +3400,37 @@ pub async fn lsp_type_hierarchy(
     pos: Pos,
     direction: HierarchyDirection,
 ) -> IdeResult<Vec<HierarchyItem>> {
-    let lsp = host.project(window)?.lsp.clone();
-    let cancel = host.begin_request(request);
-    let result = lsp.type_hierarchy(doc, pos, direction, cancel).await;
-    host.end_request(request);
-    result
+    type_hierarchy_at(host, window, request, doc, pos, direction, false).await.map(|h| h.items)
 }
 
+/// [`lsp_type_hierarchy`] with the type it is for. A command of its own: clients and servers of
+/// other builds expect the list from that one.
 #[command(trust = trusted_file)]
-pub async fn lsp_prepare_type_hierarchy(
+pub async fn lsp_rooted_type_hierarchy(
     host: &Host,
     window: &str,
+    request: RequestId,
     doc: DocId,
     pos: Pos,
-) -> IdeResult<Option<HierarchyItem>> {
-    host.project(window)?.lsp.prepare_type_hierarchy(doc, pos).await
+    direction: HierarchyDirection,
+) -> IdeResult<TypeHierarchy> {
+    type_hierarchy_at(host, window, request, doc, pos, direction, true).await
+}
+
+async fn type_hierarchy_at(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+    direction: HierarchyDirection,
+    rooted: bool,
+) -> IdeResult<TypeHierarchy> {
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = lsp.type_hierarchy(doc, pos, direction, rooted, cancel).await;
+    host.end_request(request);
+    result
 }
 
 #[command(trust = always)]
@@ -5013,7 +5029,6 @@ ide_command::domain!(
     lsp_library_sources,
     lsp_message_request_answer,
     lsp_prepare_rename,
-    lsp_prepare_type_hierarchy,
     lsp_references,
     lsp_rename,
     lsp_resend_diagnostics,
@@ -5026,6 +5041,7 @@ ide_command::domain!(
     lsp_restart,
     lsp_restart_named,
     lsp_restore_revision,
+    lsp_rooted_type_hierarchy,
     lsp_stop,
     lsp_semantic_tokens,
     lsp_semantic_tokens_range,
