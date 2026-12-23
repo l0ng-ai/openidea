@@ -182,6 +182,25 @@ describe("fill paragraph", () => {
     expect(show(v)).toBe("Title\n\nalpha beta gamma| delta epsilon\n\nnext");
   });
 
+  it.each([
+    ["// size| is 10\u00a0km now", 13, "// size| is\n// 10\u00a0km now"],
+    ["// size| is\n// 10\u00a0km now", 80, "// size| is 10\u00a0km now"],
+    ["// oui\u202f!| non\u00a0: a", 9, "// oui\u202f!|\n// non\u00a0:\n// a"],
+    ["// 1\u2007000|  2\t3", 80, "// 1\u2007000| 2 3"],
+    // Next to an ordinary space or at the end of a line it holds nothing together.
+    ["// a| \u00a0 b\u00a0\n// c", 80, "// a| b c"],
+  ])("keeps a no-break space and the words it joins: %j", (text, width, expected) => {
+    const v = make(text, java());
+    expect(fillParagraph(v, width)).toBe(true);
+    expect(show(v)).toBe(expected);
+  });
+
+  it("keeps a no-break space in a plain text file", () => {
+    const v = make("Prix\u00a0: 10\u00a0000\u00a0€|\nenviron");
+    fillParagraph(v, 80);
+    expect(show(v)).toBe("Prix\u00a0: 10\u00a0000\u00a0€| environ");
+  });
+
   it("does nothing in code, in a string or on a blank line", () => {
     for (const text of ["int| a = 1;\nint b = 2;", 'String s = "// not| a comment";\nint b;', "// a\n|\n// b"]) {
       const v = make(text, java());
