@@ -121,6 +121,12 @@ impl Activation {
         self.file.is_some()
     }
 
+    /// The file whose presence or absence is a condition, as written.
+    pub(crate) fn file(&self) -> Option<&str> {
+        let file = self.file.as_ref()?;
+        file.exists.as_deref().or(file.missing.as_deref())
+    }
+
     fn is_empty(&self) -> bool {
         self.jdk.is_none() && self.os.is_none() && self.property.is_none() && self.file.is_none()
     }

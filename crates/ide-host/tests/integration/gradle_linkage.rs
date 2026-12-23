@@ -81,10 +81,11 @@ async fn a_sync_reports_each_linked_build_by_the_dir_the_model_gives_it() {
     let sink = progress.clone();
     let channel = ops::Channel::new(move |p| sink.lock().unwrap().push(p));
     let request = ide_core::RequestId(7);
-    let model = ops::build::build_sync(&host, "main", BuildTool::Gradle, request, false, vec![], None, channel, false)
-        .await
-        .unwrap()
-        .unwrap();
+    let model =
+        ops::build::build_sync(&host, "main", BuildTool::Gradle, request, false, vec![], None, channel, false, false)
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(model.gradle.iter().map(|g| g.dir.clone()).collect::<Vec<_>>(), dirs);
     let progress = std::mem::take(&mut *progress.lock().unwrap());
     // Every line and step of a build's sync names that build.
