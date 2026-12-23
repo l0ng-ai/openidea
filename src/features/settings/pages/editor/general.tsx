@@ -1035,6 +1035,16 @@ const SMART_KEYS = editorPage({
       items: [{ t: "check", key: `${P}.smartKeys.insertPythonSelf`, label: "Insert 'self' when defining a method" }],
     },
     {
+      title: "Markdown",
+      items: [
+        {
+          t: "check",
+          key: `${P}.smartKeys.markdownTableNavigation`,
+          label: "Use Tab/Shift+Tab to navigate table cells",
+        },
+      ],
+    },
+    {
       title: "Cycle Identifier Case",
       items: [
         { t: "check", key: `${P}.smartKeys.cycleCase.snake`, label: "snake_case" },

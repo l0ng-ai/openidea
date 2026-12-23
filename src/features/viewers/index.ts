@@ -58,6 +58,7 @@ import { registerMarkdownLiveSource } from "./markdown/live";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
 import { reformatTableIntentions } from "./markdown/reformatTable";
 import { tableEditIntentions } from "./markdown/tableEdits";
+import { tableNavigationKeys } from "./markdown/tableNavigation";
 import type { LayoutMode } from "@/workbench/layoutModes";
 import { registerSvgLiveSource } from "./svg/live";
 import { registerRstLiveSource } from "./rst/live";
@@ -314,6 +315,12 @@ export function activate(): () => void {
       id: "markdown.tableEdits",
       extensions: ({ language }) =>
         language === "markdown" || language === "mdx" ? intentionProviders.of(tableEditIntentions) : [],
+    }),
+    registerEditorContribution({
+      id: "markdown.tableNavigation",
+      // After live templates, which Tab expands in a cell too.
+      order: 110,
+      extensions: ({ language }) => (language === "markdown" || language === "mdx" ? tableNavigationKeys : []),
     }),
     provideMarkdownDraftEditor(
       lazyComponent(() => import("./markdown/MarkdownDraftEditor").then((m) => m.MarkdownDraftEditor)),
