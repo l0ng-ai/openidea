@@ -105,6 +105,7 @@ const deferred: Feature[] = [
   { name: "export-html", load: () => import("./export-html") },
   { name: "analysis", load: () => import("./analysis") },
   { name: "services", load: () => import("./services") },
+  { name: "gitlab-ci", load: () => import("./gitlab-ci") },
   { name: "github", load: () => import("./github") },
   { name: "github-workflows", load: () => import("./github-workflows") },
   { name: "go-playground", load: () => import("./go-playground") },
