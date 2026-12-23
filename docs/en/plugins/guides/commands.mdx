@@ -382,7 +382,8 @@ arguments 64 KiB; an undeclared command rejects the whole notification.
 IDE action id or `plugin.<plugin-id>.<command-id>` in the invoking window. A plugin's own
 commands need no capability; IDE actions and other plugins' commands need the high-risk
 `ide.commands` capability. IDE actions return `None`; plugin commands return their result.
-Calls nest at most 8 deep and only from a command or event of a window.
+Calls nest at most 8 deep and only from a command or event of a window; a confirmed
+[MCP tool](/en/plugins/guides/mcp#how-calls-run) call may run the plugin's own executor actions.
 
 ## Events
 

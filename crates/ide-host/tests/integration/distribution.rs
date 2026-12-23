@@ -66,6 +66,7 @@ fn inv() -> Invocation {
         selected_paths: Vec::new(),
         global_settings: false,
         git_action: None,
+        confirmed_tool_call: false,
     }
 }
 
