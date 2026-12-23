@@ -8774,6 +8774,7 @@
   "Check RegExp": "Check RegExp",
   "Simplify dependency specification": "Simplify dependency specification",
   "Replace with shorthand '{0}'": "Replace with shorthand '{0}'",
+  "Introduce ruleset": "Introduce ruleset",
   "Replace '{0}' with '{1}'": "Replace '{0}' with '{1}'",
   "RegExp:": "RegExp:",
   "Regular expression": "Regular expression",
