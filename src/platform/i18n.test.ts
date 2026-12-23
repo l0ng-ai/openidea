@@ -425,8 +425,9 @@ describe("catalogs", () => {
     "cProfile",
     "py-spy",
     "yappi",
-    // Python unittest: the runner's name and a dotted module placeholder.
+    // Python test frameworks: the runners' names and a dotted module placeholder.
     "unittest",
+    "pytest",
     "tests.test_models",
     "calc.py",
     "Pinia",

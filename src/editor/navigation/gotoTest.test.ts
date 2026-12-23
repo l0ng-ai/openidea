@@ -133,6 +133,16 @@ describe("Go to Test / Test Subject", () => {
     expect(d.hint).toHaveBeenCalledWith("This is a test file");
   });
 
+  it("Python: Create Test… passes an alternately named existing test and the conventional new path", async () => {
+    const py = [root("src", "source"), root("tests", "test")];
+    const d = deps(["/p/src/tasks/models.py", "/p/tests/models_test.py"], py);
+    await createTestFor("/p/src/tasks/models.py", d);
+    expect(d.createPythonTest).toHaveBeenCalledWith({
+      existing: "/p/tests/models_test.py",
+      path: "/p/tests/tasks/test_models.py",
+    });
+  });
+
   it("does not take a non-test file of a test-like name as a test", async () => {
     const d = deps(
       ["/p/src/main/java/a/Foo.java", "/p/src/main/java/a/FooTests.java"],

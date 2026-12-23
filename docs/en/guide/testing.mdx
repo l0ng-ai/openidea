@@ -84,7 +84,7 @@ For every other test runner, turn on **Rerun Automatically** in the test tree to
 
 ## Navigate between code and tests
 
-**Navigate › Test** (`⌘⇧T` / `Ctrl+Shift+T`) jumps from a class to its tests and back, using common naming conventions (`FooTest`, `test_foo.py`, `foo.test.ts`…) and the project's source and test roots. In Python, with the caret on a function or method it jumps to the matching test method (`foo` → `test_foo`, `test_foo` → `foo`) and opens the test file when that method has no test yet. With several matches it shows a chooser. With none, **Create New Test…** creates one from the file templates.
+**Navigate › Test** (`⌘⇧T` / `Ctrl+Shift+T`) jumps from a class to its tests and back, using common naming conventions (`FooTest`, `test_foo.py`, `foo.test.ts`…) and the project's source and test roots. In Python, with the caret on a function or method it jumps to the matching test method (`foo` → `test_foo`, `test_foo` → `foo`) and opens the test file when that method has no test yet. With several matches it shows a chooser. With none, **Create New Test…** creates one from the file templates. In Python, **Create Test…** opens a dialog that chooses the absolute target directory, test file name, test class name, test framework (`pytest` or `unittest`) and the functions and methods to test, then writes the matching pytest functions or a `unittest.TestCase` class with test stubs. An existing `unittest.TestCase` class of the chosen name gets the new methods; a class with that name that is not a `unittest.TestCase` is reported without being changed.
 
 ## Coverage
 

@@ -8739,5 +8739,20 @@
   "Django verbatim block": "Django verbatim block",
   "Django with block": "Django with block",
   "Show full method signatures": "Show full method signatures",
-  "Show the method name and return type in the parameter info popup.": "Show the method name and return type in the parameter info popup."
+  "Show the method name and return type in the parameter info popup.": "Show the method name and return type in the parameter info popup.",
+  "Enter a target directory": "Enter a target directory",
+  "Enter an absolute target directory": "Enter an absolute target directory",
+  "Enter a test class name": "Enter a test class name",
+  "Enter a test file name": "Enter a test file name",
+  "Methods to test": "Methods to test",
+  "OK": "OK",
+  "Select the methods to test": "Select the methods to test",
+  "Target directory": "Target directory",
+  "Test class name": "Test class name",
+  "Test class name is not a valid identifier": "Test class name is not a valid identifier",
+  "Test file name": "Test file name",
+  "The test file name must end with .py": "The test file name must end with .py",
+  "The test file name must not contain a path": "The test file name must not contain a path",
+  "A class named {name} already exists and is not a unittest.TestCase": "A class named {name} already exists and is not a unittest.TestCase",
+  "pytest": "pytest"
 }

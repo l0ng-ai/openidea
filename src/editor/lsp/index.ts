@@ -66,6 +66,8 @@ import {
   recursionGutter,
   lambdaGutter,
   springBeanGutter,
+  PythonCreateTestDialog,
+  PYTHON_CREATE_TEST_DIALOG_ID,
 } from "@/editor/navigation";
 import {
   ChangeSignatureDialog,
@@ -231,6 +233,7 @@ export function activate(): () => void {
     registerOverlay({ id: "editor-lsp.extractInterfaceDialog", component: ExtractInterfaceDialog }),
     registerOverlay({ id: "editor-lsp.pythonMoveDialog", component: PythonMoveDialog }),
     registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
+    registerOverlay({ id: PYTHON_CREATE_TEST_DIALOG_ID, component: PythonCreateTestDialog }),
     registerClientCommand(JAVA_REFACTORING_COMMAND, runJavaRefactoringCommand),
     registerClientCommand(MOVE_TO_FILE_COMMAND, moveToFile),
     registerClientCommand(ROSLYN_NESTED_COMMAND, chooseRoslynAction),

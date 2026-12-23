@@ -1,10 +1,13 @@
 /**
- * Create Test for a Python module (PyCharm's Create Test dialog): pytest stubs for the
- * chosen functions and methods, added to the module's test file without touching what
- * is already there.
+ * Create Test for a Python module (PyCharm's Create Test dialog): pytest stubs or a
+ * `unittest.TestCase` class for the chosen functions and methods, added to the module's
+ * test file without touching what is already there.
  */
 import type { OutlineItem } from "@/platform/ipc";
+import { ipcPath, isAbsolutePath } from "@/platform/paths";
+import { basename, dirname } from "@/platform/project";
 import { declaredName } from "@/editor/core/copyReference";
+import { newTestName, splitName } from "./testNaming";
 
 export interface PythonTestSubject {
   /** `name` for a function, `Class.name` for a method. */
@@ -57,6 +60,47 @@ export function subjectsAtLine(subjects: readonly PythonTestSubject[], line: num
   return subjects.filter((s) => s.lines.clsFrom !== undefined && s.lines.clsFrom <= line && line <= s.lines.clsTo!);
 }
 
+export type PythonTestFramework = "pytest" | "unittest";
+
+/** What the Create Test dialog collects besides the chosen members. */
+export interface PythonTestSettings {
+  directory: string;
+  fileName: string;
+  className: string;
+  framework: PythonTestFramework;
+}
+
+/** `TestTaskList` for `task_list.py`, `TestModels` for `models.py`: the default unittest class. */
+export function pythonTestClassName(subjectPath: string): string {
+  const { stem } = splitName(newTestName(basename(subjectPath)));
+  const words = stem.replace(/^test_?/, "").split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const camel = words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("");
+  if (!camel) return "TestModule";
+  return /^Test[A-Z0-9_]/.test(camel) ? camel : `Test${camel}`;
+}
+
+/**
+ * Defaults for the dialog: the existing test file Go to Test found, else the path its
+ * `testDirectoryFor` / `newTestName` lookup chose; pytest by default.
+ */
+export function pythonTestDefaults(subjectPath: string, existing: string | null, path: string): PythonTestSettings {
+  const target = existing ?? path;
+  const dir = dirname(target);
+  return {
+    // dirname("C:/test.py") is a bare drive, which validation rejects: keep its root slash.
+    directory: /^[A-Za-z]:$/.test(dir) ? `${dir}/` : dir,
+    fileName: basename(target),
+    className: pythonTestClassName(subjectPath),
+    framework: "pytest",
+  };
+}
+
+/** Absolute path of a test file from the dialog's (validated absolute) directory and bare file name. */
+export function pythonTestFilePath(directory: string, fileName: string): string {
+  const dir = ipcPath(directory.trim()).replace(/[\\/]+$/, "");
+  return `${dir}/${fileName.trim()}`;
+}
+
 const testName = (s: PythonTestSubject) => `test_${s.name === "__init__" ? "init" : s.name}`;
 
 interface Change {
@@ -82,6 +126,33 @@ function lineStarts(lines: readonly string[]): number[] {
 }
 
 const IDENT = /^[A-Za-z_]\w*$/;
+
+const PYTHON_KEYWORDS = new Set(
+  (
+    "False None True and as assert async await break class continue def del elif else except finally " +
+    "for from global if import in is lambda nonlocal not or pass raise return try while with yield"
+  ).split(" "),
+);
+
+/** Why the dialog can't create the test yet, or null. */
+export function pythonTestProblem(
+  { directory, fileName, className, framework }: PythonTestSettings,
+  memberCount: number,
+): string | null {
+  if (!directory.trim()) return "Enter a target directory";
+  if (!isAbsolutePath(ipcPath(directory.trim()))) return "Enter an absolute target directory";
+  const file = fileName.trim();
+  if (!file) return "Enter a test file name";
+  if (/[\\/]/.test(file)) return "The test file name must not contain a path";
+  if (!file.endsWith(".py")) return "The test file name must end with .py";
+  if (!memberCount) return "Select the methods to test";
+  if (framework === "unittest") {
+    const name = className.trim();
+    if (!name) return "Enter a test class name";
+    if (!IDENT.test(name) || PYTHON_KEYWORDS.has(name)) return "Test class name is not a valid identifier";
+  }
+  return null;
+}
 
 /**
  * The dotted module a test imports `path` from: relative to the innermost source root that
@@ -112,6 +183,10 @@ interface ImportStatement {
   to: number;
   module: string | null;
   names: string[];
+  /** Each `from m import a as b` item: the original name and the local name. */
+  fromItems: Array<{ name: string; local: string }>;
+  /** Modules of a plain `import a, b` statement, leaving out any imported with `as`. */
+  modules: string[];
   /** `from m import a, b` on one line, which can be extended in place. */
   simple: boolean;
 }
@@ -129,17 +204,27 @@ function importStatements(lines: readonly string[]): ImportStatement[] {
       body += `\n${lines[end]!.replace(/#.*/, "")}`;
     }
     const m = /^from\s+(\S+)\s+import\s+([\s\S]*)$/.exec(body);
-    const names = (m?.[2] ?? "")
+    const fromItems = (m?.[2] ?? "")
       .replace(/[()\\]/g, " ")
       .split(",")
-      .map((n) =>
-        n
-          .trim()
-          .split(/\s+as\s+/)
-          .pop()!,
-      )
-      .filter(Boolean);
-    out.push({ from: i, to: end, module: m?.[1] ?? null, names, simple: end === i && !!m && !/[()\\]/.test(body) });
+      .map((n) => n.trim().split(/\s+as\s+/))
+      .filter((parts) => (parts[0] ?? "").trim() !== "")
+      .map(([name, alias]) => ({ name: name!.trim(), local: (alias ?? name!).trim() }));
+    const names = fromItems.map((item) => item.local);
+    const modules = (/^import\s+([\s\S]*)$/.exec(body)?.[1] ?? "")
+      .replace(/[()\\]/g, " ")
+      .split(",")
+      .map((n) => n.trim())
+      .filter((n) => n && !/\s+as\s+/.test(n));
+    out.push({
+      from: i,
+      to: end,
+      module: m?.[1] ?? null,
+      names,
+      fromItems,
+      modules,
+      simple: end === i && !!m && !/[()\\]/.test(body),
+    });
     i = end;
   }
   return out;
@@ -158,6 +243,8 @@ function headerEnd(lines: readonly string[]): number {
   return lines.length;
 }
 
+type StubTarget = { framework: "pytest" } | { framework: "unittest"; className: string };
+
 /**
  * The edit that adds pytest stubs for `chosen` to the test file `text` (empty for a new
  * file): `from module import …` gains the names it lacks, methods of an existing `Test<Class>`
@@ -169,24 +256,102 @@ export function pytestStubEdit(
   chosen: readonly PythonTestSubject[],
   unit = "    ",
 ): TestFileEdit | null {
-  const lines = text.split("\n");
-  const starts = lineStarts(lines);
-  const at = (line: number) => Math.min(starts[line]!, text.length);
+  return stubEdit(text, module, chosen, { framework: "pytest" }, unit);
+}
 
-  // Top-level tests and `class Test…:` blocks already in the file.
+/**
+ * The edit that adds unittest stubs for `chosen` to `text`: one `unittest.TestCase` class
+ * named `className`, its methods appended to the class when it exists already, plus the
+ * imports both need. Null when every test exists, or when a class named `className` exists
+ * but is not a `unittest.TestCase`.
+ */
+export function unittestStubEdit(
+  text: string,
+  module: string | null,
+  chosen: readonly PythonTestSubject[],
+  className: string,
+  unit = "    ",
+): TestFileEdit | null {
+  return stubEdit(text, module, chosen, { framework: "unittest", className }, unit);
+}
+
+interface TestClass {
+  /** Last non-blank line of the class (0-based). */
+  end: number;
+  tests: Set<string>;
+  indent: string | null;
+  /** Whether the class inherits `unittest.TestCase` (directly, via an alias, or from a class in this file). */
+  unittest: boolean;
+}
+
+interface ClassHeader {
+  name: string;
+  /** Parenthesized base classes, across lines. */
+  bases: string[];
+  /** Last line of the header (its `:`). */
+  end: number;
+}
+
+/** A top-level `class Name(bases):` header at `start`, with its complete base list. */
+function classHeader(lines: readonly string[], start: number): ClassHeader | null {
+  const m = /^class\s+(\w+)/.exec(lines[start] ?? "");
+  if (!m) return null;
+  let base = "";
+  let depth = 0;
+  let end = start;
+  for (let i = start; i < lines.length; i++) {
+    let line = lines[i]!.replace(/#.*$/, "");
+    const continued = /\\\s*$/.test(line);
+    if (continued) line = line.replace(/\\\s*$/, "");
+    let closed = false;
+    for (let j = i === start ? m[0].length : 0; j < line.length; j++) {
+      const ch = line[j]!;
+      if (ch === "(") {
+        if (depth > 0) base += ch;
+        depth++;
+      } else if (ch === ")") {
+        depth = Math.max(0, depth - 1);
+        if (depth > 0) base += ch;
+      } else if (ch === ":" && depth === 0) {
+        closed = true;
+        break;
+      } else if (depth > 0) {
+        base += ch;
+      }
+    }
+    end = i;
+    if (closed || (!continued && depth === 0)) break;
+    base += " ";
+  }
+  const bases = base.split(",").map((b) => b.trim()).filter(Boolean);
+  return { name: m[1]!, bases, end };
+}
+
+const baseName = (base: string) => base.trim().replace(/\[.*$/, "").trim();
+
+/** Top-level tests and `class …:` blocks already in the file. */
+function scanTestFile(lines: readonly string[]): { topTests: Set<string>; classes: Map<string, TestClass> } {
   const topTests = new Set<string>();
-  const classes = new Map<string, { end: number; tests: Set<string>; indent: string | null }>();
-  let current: { end: number; tests: Set<string>; indent: string | null } | null = null;
-  lines.forEach((line, i) => {
-    if (blank(line)) return;
+  const classes = new Map<string, TestClass>();
+  const bases = new Map<string, string[]>();
+  let current: TestClass | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (blank(line)) continue;
     const indent = indentOf(line);
     if (indent === 0) {
       current = null;
-      const cls = /^class\s+(\w+)/.exec(line);
-      if (cls) classes.set(cls[1]!, (current = { end: i, tests: new Set(), indent: null }));
+      const header = classHeader(lines, i);
+      if (header) {
+        current = { end: header.end, tests: new Set(), indent: null, unittest: false };
+        classes.set(header.name, current);
+        bases.set(header.name, header.bases);
+        i = header.end;
+        continue;
+      }
       const def = /^(?:async\s+)?def\s+(\w+)/.exec(line);
       if (def) topTests.add(def[1]!);
-      return;
+      continue;
     }
     if (current) {
       current.end = i;
@@ -194,12 +359,99 @@ export function pytestStubEdit(
       const def = /^\s+(?:async\s+)?def\s+(\w+)/.exec(line);
       if (def) current.tests.add(def[1]!);
     }
-  });
+  }
 
-  const missing = chosen.filter((s) =>
-    s.cls === null ? !topTests.has(testName(s)) : !classes.get(`Test${s.cls}`)?.tests.has(testName(s)),
-  );
+  // Resolve TestCase bases: `unittest.TestCase` / `TestCase`, imported aliases such as
+  // `from unittest import TestCase as TC`, and classes of this file that inherit one.
+  const testCaseNames = new Set<string>();
+  for (const st of importStatements(lines)) {
+    if (st.module !== "unittest" && !st.module?.startsWith("unittest.")) continue;
+    for (const item of st.fromItems) if (item.name === "TestCase") testCaseNames.add(item.local);
+  }
+  const direct = (base: string): boolean => {
+    const name = baseName(base);
+    if (!name || name.includes("=")) return false;
+    return testCaseNames.has(name) || name === "TestCase" || name.endsWith(".TestCase");
+  };
+  const resolved = new Map<string, boolean>();
+  const isUnittest = (name: string, seen: Set<string>): boolean => {
+    const known = resolved.get(name);
+    if (known !== undefined) return known;
+    if (!classes.has(name) || seen.has(name)) return false;
+    const next = new Set(seen).add(name);
+    const result = (bases.get(name) ?? []).some((base) => {
+      const parent = baseName(base);
+      if (direct(parent)) return true;
+      return !parent.includes(".") && !parent.includes("=") && isUnittest(parent, next);
+    });
+    resolved.set(name, result);
+    return result;
+  };
+  for (const [name, cls] of classes) cls.unittest = isUnittest(name, new Set());
+  return { topTests, classes };
+}
+
+/** Whether `text` already has a top-level class named `className` that is not a `unittest.TestCase`. */
+export function pythonTestClassConflict(text: string, className: string): boolean {
+  const cls = scanTestFile(text.split("\n")).classes.get(className);
+  return cls !== undefined && !cls.unittest;
+}
+
+function stubEdit(
+  text: string,
+  module: string | null,
+  chosen: readonly PythonTestSubject[],
+  target: StubTarget,
+  unit: string,
+): TestFileEdit | null {
+  const lines = text.split("\n");
+  const starts = lineStarts(lines);
+  const at = (line: number) => Math.min(starts[line]!, text.length);
+  const { topTests, classes } = scanTestFile(lines);
+  const existingClass = target.framework === "unittest" ? classes.get(target.className) : undefined;
+  // Appending unittest methods to a class that is not a TestCase would never run under unittest,
+  // and adding a second class of the same name would shadow the existing one.
+  if (existingClass && !existingClass.unittest) return null;
+
+  const methodNames = new Map<PythonTestSubject, string>();
+  let missing: PythonTestSubject[];
+  if (target.framework === "unittest") {
+    const existingTests = existingClass?.tests ?? new Set<string>();
+    const taken = new Set(existingTests);
+    // A bare test name shared by several chosen subjects is ambiguous: a plain test_<name>
+    // in the class cannot tell which subject it covers, so those subjects get scoped names.
+    const plainCounts = new Map<string, number>();
+    for (const s of chosen) {
+      const plain = testName(s);
+      plainCounts.set(plain, (plainCounts.get(plain) ?? 0) + 1);
+    }
+    missing = [];
+    for (const s of chosen) {
+      const plain = testName(s);
+      const scoped = s.cls ? `test_${s.cls}_${s.name === "__init__" ? "init" : s.name}` : plain;
+      const shared = (plainCounts.get(plain) ?? 0) > 1;
+      // A scoped test from an earlier run covers the subject; a plain test does too unless
+      // several chosen subjects share that bare name (a top-level function keeps its plain name).
+      if (existingTests.has(scoped)) continue;
+      if (!shared && existingTests.has(plain)) continue;
+      // Methods in one unittest class share one namespace: name clashes get the class in the name.
+      let name = shared && s.cls !== null ? scoped : plain;
+      if (taken.has(name)) {
+        name = scoped;
+        for (let n = 2; taken.has(name); n++) name = `${scoped}_${n}`;
+      }
+      taken.add(name);
+      methodNames.set(s, name);
+      missing.push(s);
+    }
+  } else {
+    missing = chosen.filter((s) =>
+      s.cls === null ? !topTests.has(testName(s)) : !classes.get(`Test${s.cls}`)?.tests.has(testName(s)),
+    );
+    for (const s of missing) methodNames.set(s, testName(s));
+  }
   if (!missing.length) return null;
+  const methodName = (s: PythonTestSubject) => methodNames.get(s) ?? testName(s);
 
   const changes: Change[] = [];
   // Where each new stub's body starts, relative to the start of its change's text.
@@ -219,22 +471,45 @@ export function pytestStubEdit(
     const line = lines[own.from]!;
     const code = line.replace(/#.*$/, "").trimEnd();
     changes.push({ from: at(own.from) + code.length, insert: `, ${names.join(", ")}` });
-  } else if (names.length) {
-    const line = `from ${module} import ${names.join(", ")}\n`;
-    const last = statements[statements.length - 1];
-    if (last) changes.push(insertLines(last.to + 1, line));
-    else if (!text.trim()) changes.push({ from: 0, insert: line });
-    else {
-      // After a shebang, coding line or module docstring; two blank lines before the code below.
-      const h = headerEnd(lines);
-      const next = lines[h];
-      const after = next !== undefined && next.trim() ? "\n\n" : "";
-      changes.push(h ? insertLines(h, `\n${line}${after}`) : { from: 0, insert: `${line}\n\n` });
+  }
+  const needsUnittest =
+    target.framework === "unittest" &&
+    !statements.some((st) => st.modules.some((n) => n === "unittest" || n.startsWith("unittest.")));
+  // A new file takes its imports in the same change as the stubs below.
+  let emptyImports = "";
+  if (!statements.length) {
+    const linesToAdd: string[] = [];
+    if (needsUnittest) linesToAdd.push("import unittest\n");
+    if (names.length && !own) linesToAdd.push(`from ${module} import ${names.join(", ")}\n`);
+    const line = linesToAdd.join("");
+    if (line) {
+      if (!text.trim()) emptyImports = line;
+      else {
+        // After a shebang, coding line or module docstring; two blank lines before the code below.
+        const h = headerEnd(lines);
+        const next = lines[h];
+        const after = next !== undefined && next.trim() ? "\n\n" : "";
+        changes.push(h ? insertLines(h, `\n${line}${after}`) : { from: 0, insert: `${line}\n\n` });
+      }
     }
+  } else {
+    const future = statements.filter((st) => st.module === "__future__");
+    const lastFuture = future[future.length - 1];
+    const firstOther = statements.find((st) => st.module !== "__future__");
+    const standalone = new Map<number, string>();
+    const addAt = (line: number, insert: string) => standalone.set(line, (standalone.get(line) ?? "") + insert);
+    if (needsUnittest) {
+      if (lastFuture) addAt(lastFuture.to + 1, "import unittest\n");
+      else if (firstOther) addAt(firstOther.from, "import unittest\n");
+    }
+    if (names.length && !own)
+      addAt(statements[statements.length - 1]!.to + 1, `from ${module} import ${names.join(", ")}\n`);
+    for (const [line, insert] of standalone) changes.push(insertLines(line, insert));
   }
 
+  const selfParam = (s: PythonTestSubject) => (target.framework === "unittest" || s.cls ? "self" : "");
   const stub = (s: PythonTestSubject, indent: string, inner = unit) =>
-    `${indent}def ${testName(s)}(${s.cls ? "self" : ""}):\n${indent}${inner}assert False\n`;
+    `${indent}def ${methodName(s)}(${selfParam(s)}):\n${indent}${inner}assert False\n`;
   /** Appends `piece` to `out`, noting where its body starts. */
   const add = (out: { text: string; bodies: number[] }, sep: string, piece: string) => {
     out.text += sep;
@@ -242,19 +517,28 @@ export function pytestStubEdit(
     out.text += piece;
   };
 
-  // Methods of classes that already have a `Test<Class>`: at the end of that class.
-  const newTop = missing.filter((s) => s.cls === null);
+  // Methods of classes that already have a test class: at the end of that class.
+  const newTop: PythonTestSubject[] = [];
   const newClasses = new Map<string, PythonTestSubject[]>();
   const intoClasses = new Map<string, PythonTestSubject[]>();
-  for (const s of missing) {
-    if (s.cls === null) continue;
-    const map = classes.has(`Test${s.cls}`) ? intoClasses : newClasses;
-    map.set(s.cls, [...(map.get(s.cls) ?? []), s]);
+  if (target.framework === "unittest") {
+    const map = existingClass?.unittest ? intoClasses : newClasses;
+    map.set(target.className, missing);
+  } else {
+    for (const s of missing) {
+      if (s.cls === null) {
+        newTop.push(s);
+        continue;
+      }
+      const cls = `Test${s.cls}`;
+      const map = classes.has(cls) ? intoClasses : newClasses;
+      map.set(cls, [...(map.get(cls) ?? []), s]);
+    }
   }
-  for (const [cls, list] of intoClasses) {
+  for (const [name, list] of intoClasses) {
     const out = { text: "", bodies: [] as number[] };
     // The class's own indentation (tabs, two spaces), whatever the editor's unit.
-    const existing = classes.get(`Test${cls}`)!;
+    const existing = classes.get(name)!;
     const indent = existing.indent ?? unit;
     for (const s of list) add(out, "\n", stub(s, indent, indent));
     const from = at(existing.end + 1);
@@ -265,18 +549,18 @@ export function pytestStubEdit(
     for (const rel of out.bodies) bodies.push({ change, rel: rel + lead.length });
   }
 
-  // New top-level tests, then new `Test<Class>` blocks, at the end of the file.
+  // New top-level tests, then new test classes, at the end of the file.
   const tail = { text: "", bodies: [] as number[] };
   for (const s of newTop) add(tail, "\n\n", stub(s, ""));
-  for (const [cls, list] of newClasses) {
-    tail.text += `\n\nclass Test${cls}:\n`;
+  for (const [name, list] of newClasses) {
+    tail.text += target.framework === "unittest" ? `\n\nclass ${name}(unittest.TestCase):\n` : `\n\nclass ${name}:\n`;
     list.forEach((s, i) => add(tail, i ? "\n" : "", stub(s, unit)));
   }
   if (tail.text) {
     let change: Change;
     if (!text.trim()) {
       // A new file: the stubs follow the import line, which becomes part of this change.
-      const head = names.length ? changes.pop()!.insert : "";
+      const head = emptyImports;
       const body = head ? tail.text : tail.text.replace(/^\n+/, "");
       const shift = head.length - (tail.text.length - body.length);
       change = { from: 0, to: text.length, insert: head + body };
