@@ -24,6 +24,7 @@ import { pythonInvertIfIntentions } from "./invertIf";
 import { pythonDeMorganIntentions } from "./deMorgan";
 import { pythonConditionalIntentions } from "./conditional";
 import { pythonSplitIfIntentions } from "./splitIf";
+import { pythonLambdaIntentions } from "./lambdaToFunction";
 import { pythonLibraryImports } from "./libraryImports";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
@@ -77,6 +78,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonDeMorganIntentions(view),
       ...pythonConditionalIntentions(view),
       ...pythonSplitIfIntentions(view),
+      ...pythonLambdaIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,

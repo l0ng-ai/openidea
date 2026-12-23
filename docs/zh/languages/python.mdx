@@ -140,6 +140,10 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 如果一个 `if` 中只有另一个 `if`，且两者都没有 `elif` 或 `else`，可在任一 `if` 行上选择**合并两个 if 语句**，将其合并为一个 `and` 条件。
 
+### 将 lambda 转换为函数
+
+光标位于 `lambda` 中时，`⌥⏎` / `Alt+Enter` 提供**将 lambda 转换为函数**。`f = lambda x: x + 1` 变为 `def f(x):` 和 `return x + 1`。其他位置的 lambda（如 `sorted(users, key=lambda u: u.age)`）会移到该语句上方的 `def` 中，新名称在两处同时选中，可直接输入其他名称。如果函数放在那里无法正常工作，则不提供该操作，例如 lambda 使用了外层推导式的变量、带有 `q[0]` 或 `[]` 这样的默认值，或该语句不在行首。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：
