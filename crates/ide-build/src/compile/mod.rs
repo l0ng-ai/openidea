@@ -1550,6 +1550,11 @@ fn launch_plan(
         }
     }
     // An application runs without the test classes, so tests that don't compile must not block it.
+    if plan.system == BuildSystem::Gradle && !test {
+        for step in &mut plan.steps {
+            step.args.retain(|arg| arg != "testClasses" && !arg.ends_with(":testClasses"));
+        }
+    }
     if plan.system == BuildSystem::Sbt && !test {
         for step in &mut plan.steps {
             step.args.retain(|arg| arg != "Test/compile" && !arg.ends_with("/Test/compile"));
@@ -2986,6 +2991,25 @@ mod tests {
             merged_launch_plan(root, &model, &modules(&["app", "unrelated"]), false, BuildKind::Build, &cancel)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn gradle_launch_compiles_tests_only_for_a_test_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("g");
+        write(&root, "settings.gradle", "include 'app'");
+        write(&root, "build.gradle", "apply plugin: 'java'");
+        write(&root, "app/build.gradle", "apply plugin: 'java'");
+        let model = crate::load(&root, &tmp.path().join("cache"), None);
+        let args = |module: &Path, test, kind| {
+            launch_plan(&root, &model, module, test, kind, &CancellationToken::new()).unwrap().steps[0].args.clone()
+        };
+        let app = root.join("app");
+        assert_eq!(args(&app, false, BuildKind::Build), ["--console=plain", ":app:classes"]);
+        assert_eq!(args(&app, false, BuildKind::Rebuild), ["--console=plain", ":app:clean", ":app:classes"]);
+        assert_eq!(args(&app, true, BuildKind::Build), ["--console=plain", ":app:classes", ":app:testClasses"]);
+        assert_eq!(args(&root, false, BuildKind::Build), ["--console=plain", "classes"]);
+        assert_eq!(args(&root, true, BuildKind::Build), ["--console=plain", "classes", "testClasses"]);
     }
 
     #[test]
