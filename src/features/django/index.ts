@@ -11,7 +11,8 @@ import { forgetModels, isModels, lookupCompletionExtension } from "./models";
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
 
-const isUrls = (path: string) => path.endsWith("/urls.py");
+/** What URL names are read from: a manage.py tells which folder modules are imported from. */
+const isUrls = (path: string) => /\/(?:urls|manage)\.py$/.test(path);
 
 /** A Django project's interpreter without type stubs gets the banner. */
 async function checkProject(attempt = 0) {

@@ -153,6 +153,10 @@ Java 调试使用 jdtls 内的 Microsoft java-debug，Kotlin 调试使用 Kotlin
 - **Cron 表达式**：`@Scheduled(cron = "…")`（Spring 和 Quarkus，Java 和 Kotlin）中的表达式后面会用嵌入提示说明含义，例如 `0 0 9 * * MON-FRI` 显示为“在 09:00, 星期一–星期五”。可在 **设置 › 编辑器 › 嵌入提示 › 其他提示** 中关闭。
 - **Facet**：在 **项目结构**（`⌘;` / `Ctrl+Alt+Shift+S`）里记录模块使用的框架（Web、Spring、JPA）。添加 Web Facet 还会把其中的 `WEB-INF/lib/*.jar` 加入 jdtls 的类路径。
 
+### XML 中的 Java 名称
+
+在 XML 文件的类名上转到声明会打开该类；在包名的某一段上则会在项目工具窗口中选中对应的包。支持 Spring Bean 文件、`web.xml`、CDI `beans.xml`、Logback 和 Log4j 配置（包括 logger 名称）、`persistence.xml`、`orm.xml`、Hibernate 配置和 `*.hbm.xml` 映射、`faces-config.xml`、`struts.xml` 以及 TestNG 套件。文件按根元素识别。名称必须带包名：相对于映射文件 `package` 的类名不会解析。
+
 ### MyBatis
 
 MyBatis mapper 接口与 XML 语句之间的跳转不属于 IDE 本体，可以由插件提供。
