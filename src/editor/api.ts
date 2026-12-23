@@ -53,6 +53,7 @@ export {
   registerNavigationProvider,
   type NavigationMatch,
 } from "@/editor/navigationProviders";
+export { registerAnchorProvider } from "@/editor/anchorProviders";
 export { registerRelatedProvider, type RelatedContext, type RelatedItem } from "@/editor/relatedProviders";
 export {
   contributedUsages,

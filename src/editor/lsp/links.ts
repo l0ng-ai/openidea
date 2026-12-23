@@ -8,6 +8,7 @@
  */
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import { anchorLine } from "@/editor/anchorProviders";
 import { whenSynced, type EditorDocContext } from "@/editor/api";
 import { call, commands, isTauri, type DocumentLink } from "@/platform/ipc";
 import { onOtherShare } from "@/platform/paths";
@@ -148,20 +149,26 @@ async function isFile(path: string): Promise<boolean> {
   }
 }
 
+const percentDecoded = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return null;
+  }
+};
+
 /** Resolves a `path` reference (in the backend, like IDEA's file references); null when nothing exists there. */
 export async function resolvePath(ref: Reference, from: string): Promise<Reference | null> {
   if (ref.kind !== "path") return ref;
   if (ref.value.startsWith("#")) {
-    try {
-      return { kind: "file", from: ref.from, to: ref.to, path: from, fragment: decodeURIComponent(ref.value.slice(1)) };
-    } catch {
-      return null;
-    }
+    const fragment = percentDecoded(ref.value.slice(1));
+    return fragment === null ? null : { kind: "file", from: ref.from, to: ref.to, path: from, fragment };
   }
   if (!isTauri()) return null;
   const path = await call(commands.fsResolveReference(from, ref.value)).catch(() => null);
   if (!path) return null;
-  const fragment = ref.value.split("#")[1] ?? null;
+  const raw = ref.value.split("#")[1] ?? null;
+  const fragment = raw && (percentDecoded(raw) ?? raw);
   return (await isFile(path))
     ? { kind: "file", from: ref.from, to: ref.to, path, fragment }
     : { kind: "folder", from: ref.from, to: ref.to, path };
@@ -169,35 +176,23 @@ export async function resolvePath(ref: Reference, from: string): Promise<Referen
 
 // --- following ----------------------------------------------------------------
 
-/** The offset a `#fragment` names in `text` of `path`: `L12[,5]`, an element id or a Markdown heading. */
-export function fragmentOffset(text: string, path: string, fragment: string): number | null {
+/** The offset a `#fragment` names in `text` of `path`: `L12[,5]`, a Markdown heading or an element id. */
+export async function fragmentOffset(text: string, path: string, fragment: string): Promise<number | null> {
   const line = /^L(\d+)(?:[,:C](\d+))?$/i.exec(fragment);
   const lines = text.split("\n");
+  const lineStart = (n: number) => lines.slice(0, n).reduce((a, l) => a + l.length + 1, 0);
   if (line) {
     const n = Math.min(Number(line[1]) - 1, lines.length - 1);
     if (n < 0) return null;
     const col = Math.min(Math.max(Number(line[2] ?? 1) - 1, 0), lines[n]!.length);
-    return lines.slice(0, n).reduce((a, l) => a + l.length + 1, 0) + col;
+    return lineStart(n) + col;
   }
+  const anchor = await anchorLine(path, text, fragment);
+  if (anchor !== null) return lineStart(anchor);
   const esc = fragment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (/\.(md|markdown|mdx)$/i.test(path)) {
-    let offset = 0;
-    for (const l of lines) {
-      const h = /^#{1,6}\s+(.*?)\s*#*$/.exec(l);
-      if (h && slug(h[1]!) === fragment.toLowerCase()) return offset;
-      offset += l.length + 1;
-    }
-  }
   const m = new RegExp(`\\b(?:id|name)\\s*=\\s*["']?${esc}(?=["'\\s>])`).exec(text);
   return m ? m.index : null;
 }
-
-const slug = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s-]/gu, "")
-    .trim()
-    .replace(/\s+/g, "-");
 
 export async function followReference(ref: Reference): Promise<void> {
   if (ref.kind === "missing") throw new Error(`Cannot find file '${ref.value}'`);
@@ -213,7 +208,7 @@ export async function followReference(ref: Reference): Promise<void> {
   let selection: { line: number; col: number } | undefined;
   if (ref.fragment) {
     const text = await call(commands.fsReadText(ref.path)).catch(() => null);
-    const offset = text === null ? null : fragmentOffset(text, ref.path, ref.fragment);
+    const offset = text === null ? null : await fragmentOffset(text, ref.path, ref.fragment);
     if (text !== null && offset !== null) {
       const before = text.slice(0, offset);
       const line = before.split("\n").length - 1;
