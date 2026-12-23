@@ -273,6 +273,29 @@ describe("expansion", () => {
     expect(r.text).toBe("    if () {\n      foo();\n      if (x) {\n          bar();\n      }\n    }");
   });
 
+  it("indents every $SELECTION$ line when the template is indented with spaces", () => {
+    const env = { selection: "a = 1\n    if a:\n        b()", selectionIndent: "    " };
+    const doc = "    a = 1";
+    const surround = (body: string) => apply(doc, expandTemplate({ body }, env).snippet, 4, doc.length).text;
+    expect(surround("with lock:\n    $SELECTION$")).toBe(
+      "    with lock:\n        a = 1\n        if a:\n            b()",
+    );
+    // A tab is one indent unit (two spaces here); spaces after it are kept as they are.
+    expect(surround("try:\n\twith lock:\n\t  $SELECTION$")).toBe(
+      "    try:\n      with lock:\n        a = 1\n        if a:\n            b()",
+    );
+    // Only the indentation is repeated, not the text before the selection.
+    expect(surround("with lock:\n    x; $SELECTION$")).toBe(
+      "    with lock:\n        x; a = 1\n        if a:\n            b()",
+    );
+    // A second copy on the line is indented like the first, whatever the first one ends with.
+    expect(surround("f($SELECTION$, $SELECTION$)")).toBe(
+      "    f(a = 1\n    if a:\n        b(), a = 1\n    if a:\n        b())",
+    );
+    const { preview } = expandTemplate({ body: "with lock:\n    $SELECTION$" }, env);
+    expect(preview).toBe("with lock:\n    a = 1\n    if a:\n        b()");
+  });
+
   it("escapes braces from selections and predefined values", () => {
     const e = expandTemplate({ body: "($EXPR$)$END$" }, { predefined: { EXPR: "{a: 1}" } });
     expect(apply("", e.snippet, 0).text).toBe("({a: 1})");
