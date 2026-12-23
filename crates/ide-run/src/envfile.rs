@@ -37,13 +37,13 @@ fn parse_with_keys(
             quoted(body, '\'', &mut lines).unwrap_or_else(|| rest.to_owned())
         } else if let Some(body) = rest.strip_prefix('"') {
             let v = quoted(body, '"', &mut lines).unwrap_or_else(|| rest.to_owned());
-            expand(&unescape(&v), &out, lookup, normalize)
+            expand(&v, true, &out, lookup, normalize)
         } else {
             let v = match rest.find(" #") {
                 Some(i) => &rest[..i],
                 None => rest,
             };
-            expand(v.trim_end(), &out, lookup, normalize)
+            expand(v.trim_end(), false, &out, lookup, normalize)
         };
         out.retain(|(k, _)| k != key);
         out.push((key.to_owned(), value));
@@ -71,27 +71,10 @@ fn quoted<'a>(first: &str, quote: char, lines: &mut impl Iterator<Item = &'a str
     }
 }
 
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some(other) => out.push(other),
-            None => out.push('\\'),
-        }
-    }
-    out
-}
-
+/// Resolves references in `value`; `escapes` also decodes backslash escapes, so `\$` stays a literal `$`.
 fn expand(
     value: &str,
+    escapes: bool,
     earlier: &[(String, String)],
     lookup: &dyn Fn(&str) -> Option<String>,
     normalize: fn(&str) -> &str,
@@ -110,6 +93,19 @@ fn expand(
     let bytes = value.as_bytes();
     let mut i = 0;
     while i < value.len() {
+        if escapes
+            && bytes[i] == b'\\'
+            && let Some(c) = value[i + 1..].chars().next()
+        {
+            out.push(match c {
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                other => other,
+            });
+            i += 1 + c.len_utf8();
+            continue;
+        }
         if bytes[i] == b'$' {
             if bytes.get(i + 1) == Some(&b'{')
                 && let Some(end) = value[i + 2..].find('}')
@@ -192,5 +188,30 @@ mod tests {
     fn references_fall_back_to_base() {
         let v = parse("P=$HOME/bin:${MISSING}x", &|n| (n == "HOME").then(|| "/h".to_owned()));
         assert_eq!(v, [("P".to_owned(), "/h/bin:x".to_owned())]);
+    }
+
+    #[test]
+    fn escaped_dollar_in_double_quotes_is_literal() {
+        let text = concat!(
+            "ss=no\n",
+            "PASS=\"p\\$ss\"\n",
+            "BRACES=\"\\${ss} $\\{ss}\"\n",
+            "BACKSLASH=\"\\\\$ss\"\n",
+            "NAME_END=\"$ss\\nx $ss\\_y\"\n",
+            "COPY=\"${PASS}\"\n",
+            "UNQUOTED=C:\\new\\$ss\n",
+            "UNICODE=\"\\é$ss\"\n",
+            "SINGLE='p\\$ss'\n",
+        );
+        let v = parse(text, &none);
+        let get = |k: &str| v.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("PASS"), Some("p$ss"));
+        assert_eq!(get("BRACES"), Some("${ss} ${ss}"));
+        assert_eq!(get("BACKSLASH"), Some("\\no"));
+        assert_eq!(get("NAME_END"), Some("no\nx no_y"));
+        assert_eq!(get("COPY"), Some("p$ss"));
+        assert_eq!(get("UNQUOTED"), Some("C:\\new\\no"));
+        assert_eq!(get("UNICODE"), Some("éno"));
+        assert_eq!(get("SINGLE"), Some("p\\$ss"));
     }
 }
