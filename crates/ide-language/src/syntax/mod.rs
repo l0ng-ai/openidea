@@ -70,6 +70,19 @@ pub(crate) struct Grammar {
     kinds: OnceLock<folding::KindTable>,
 }
 
+/// Source text temporarily adapted for a Python analysis tool, with byte-for-byte restoration data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PythonAnalysisMask {
+    pub text: String,
+    replacements: Vec<(String, String)>,
+}
+
+impl PythonAnalysisMask {
+    pub fn restore(&self, text: &str) -> String {
+        self.replacements.iter().fold(text.to_owned(), |text, (marker, original)| text.replace(marker, original))
+    }
+}
+
 impl Grammar {
     fn kinds(&self) -> &folding::KindTable {
         self.kinds.get_or_init(|| folding::KindTable::new(self.spec, &self.language))

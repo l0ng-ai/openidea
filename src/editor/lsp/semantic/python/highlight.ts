@@ -477,11 +477,20 @@ export function pythonSyntaxRanges(
 ): SemanticRange[] {
   const ranges: SemanticRange[] = [];
   const firstStatements = new Map<number, number>();
+  const importStatements = new WeakMap<SyntaxNode, Set<string>>();
   tree.iterate({
     enter(cursor) {
       const node = cursor.node;
       // Incomplete declarations may contain zero-width recovery nodes.
       if (node.from === node.to) return;
+      if (node.name === "ImportStatement" && node.parent) {
+        let seen = importStatements.get(node.parent);
+        if (!seen) importStatements.set(node.parent, (seen = new Set()));
+        const statement = doc.sliceString(node.from, node.to).replace(/#.*$/gm, "").replace(/\s+/g, "");
+        if (seen.has(statement))
+          ranges.push({ from: node.from, to: node.to, className: "cm-sem-python-unused-import", source: "syntax" });
+        else seen.add(statement);
+      }
       if (
         ![
           "VariableName",

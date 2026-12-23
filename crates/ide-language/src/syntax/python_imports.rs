@@ -2,12 +2,141 @@
 //! client (no `workspace/willRenameFiles`). Works on dotted module names; the caller maps
 //! files to them from the project's roots.
 
+use super::PythonAnalysisMask;
 use super::lines::LineIndex;
 use crate::{LanguageId, Syntax};
 use ide_core::TextEdit;
 use tree_sitter::{Node, Tree};
 
 impl Syntax {
+    /// Top-level absolute module names imported by Python text, for resolving project-owned
+    /// import roots when an interpreter PYTHONPATH contains both source and library folders.
+    pub fn python_import_modules(&self, text: &str) -> Vec<String> {
+        self.analyze(&LanguageId::new("python"), text, |_, tree, text| {
+            let mut modules = Vec::new();
+            collect(tree.root_node(), &mut |node| {
+                let module = match node.kind() {
+                    "import_statement" => {
+                        let mut cursor = node.walk();
+                        node.children_by_field_name("name", &mut cursor).find_map(|name| {
+                            let name =
+                                if name.kind() == "aliased_import" { name.child_by_field_name("name")? } else { name };
+                            Some(text.get(name.byte_range())?.split('.').next()?.to_owned())
+                        })
+                    }
+                    "import_from_statement" => node
+                        .child_by_field_name("module_name")
+                        .filter(|module| module.kind() != "relative_import")
+                        .and_then(|module| text.get(module.byte_range()))
+                        .and_then(|module| module.split('.').find(|part| !part.is_empty()))
+                        .map(str::to_owned),
+                    _ => None,
+                };
+                if let Some(module) = module.filter(|module| !modules.contains(module)) {
+                    modules.push(module);
+                }
+            });
+            Some(modules)
+        })
+        .unwrap_or_default()
+    }
+
+    /// Masks Python 2 `print` statements so a Python 3-only tool can analyze imports in a legacy
+    /// file. No source file is changed; callers restore the original statements after analysis.
+    pub fn python2_print_mask(&self, text: &str) -> Option<PythonAnalysisMask> {
+        self.analyze(&LanguageId::new("python"), text, |_, tree, text| {
+            let mut statements = Vec::new();
+            collect(tree.root_node(), &mut |node| {
+                if node.kind() == "print_statement" {
+                    statements.push(node);
+                }
+            });
+            if statements.is_empty() {
+                return None;
+            }
+            let mut masked = text.to_owned();
+            let mut replacements = Vec::with_capacity(statements.len());
+            for (index, node) in statements.into_iter().enumerate().rev() {
+                let marker = format!("pass # __OPENIDEA_PY2_PRINT_{index}__");
+                let original = text.get(node.byte_range())?.to_owned();
+                masked.replace_range(node.byte_range(), &marker);
+                replacements.push((marker, original));
+            }
+            replacements.reverse();
+            Some(PythonAnalysisMask { text: masked, replacements })
+        })
+    }
+
+    /// Temporarily disables Ruff suppression comments while optimizing imports. PyCharm's
+    /// optimizer still removes duplicate/unused bindings when the source line has `# noqa`.
+    pub fn python_noqa_mask(&self, text: &str) -> Option<PythonAnalysisMask> {
+        self.analyze(&LanguageId::new("python"), text, |_, tree, text| {
+            let mut comments = Vec::new();
+            collect(tree.root_node(), &mut |node| {
+                if node.kind() == "comment" {
+                    let comment = &text[node.byte_range()];
+                    if let Some(offset) = comment.to_ascii_lowercase().find("noqa") {
+                        comments.push((node.start_byte() + offset, node.start_byte() + offset + 4));
+                    }
+                }
+            });
+            if comments.is_empty() {
+                return None;
+            }
+            let mut masked = text.to_owned();
+            let replacements = comments
+                .iter()
+                .map(|&(start, end)| {
+                    let original = text[start..end].to_owned();
+                    let marker = if original == "NOQA" { "N0QA" } else { "n0qa" }.to_owned();
+                    masked.replace_range(start..end, &marker);
+                    (marker, original)
+                })
+                .collect();
+            Some(PythonAnalysisMask { text: masked, replacements })
+        })
+    }
+
+    /// Restores noqa comments after Ruff has merged duplicate imports, collapsing duplicate
+    /// identical directives that Ruff carries over from each merged line.
+    pub fn python_noqa_restore(&self, text: &str, mask: &PythonAnalysisMask) -> String {
+        let restored = mask.restore(text);
+        self.analyze(&LanguageId::new("python"), &restored, |_, tree, text| {
+            let mut removals = Vec::new();
+            collect(tree.root_node(), &mut |node| {
+                if node.kind() != "comment" {
+                    return;
+                }
+                let comment = &text[node.byte_range()];
+                let hashes: Vec<usize> = comment.match_indices('#').map(|(index, _)| index).collect();
+                let mut seen = Vec::new();
+                for (index, &start) in hashes.iter().enumerate() {
+                    let end = hashes.get(index + 1).copied().unwrap_or(comment.len());
+                    let directive = comment[start + 1..end].trim();
+                    let lower = directive.to_ascii_lowercase();
+                    if !(lower == "noqa" || lower.starts_with("noqa:") || lower.starts_with("noqa ")) {
+                        continue;
+                    }
+                    if seen.contains(&lower) {
+                        let mut remove_start = start;
+                        while remove_start > 0 && comment.as_bytes()[remove_start - 1].is_ascii_whitespace() {
+                            remove_start -= 1;
+                        }
+                        removals.push((node.start_byte() + remove_start, node.start_byte() + end));
+                    } else {
+                        seen.push(lower);
+                    }
+                }
+            });
+            let mut output = text.to_owned();
+            for (start, end) in removals.into_iter().rev() {
+                output.replace_range(start..end, "");
+            }
+            Some(output)
+        })
+        .unwrap_or(restored)
+    }
+
     /// Edits that keep the imports of a Python `text` resolving after `moves` (old → new
     /// dotted names; a package covers its submodules). `package` is the package relative
     /// imports start from (`a.b` for `a/b/c.py` and `a/b/__init__.py`), `new_package` the
@@ -384,6 +513,33 @@ mod tests {
     }
 
     const RENAME: &[(&str, &str)] = &[("pkg.models", "pkg.domain")];
+
+    #[test]
+    fn masks_and_restores_python_2_print_statements_for_modern_tools() {
+        let syntax = Syntax::new();
+        let source = "import sys\nprint 88888, value\n";
+        let mask = syntax.python2_print_mask(source).unwrap();
+        assert!(mask.text.contains("pass # __OPENIDEA_PY2_PRINT_0__"));
+        assert!(!mask.text.contains("print 88888"));
+        assert_eq!(mask.restore(&mask.text), source);
+    }
+
+    #[test]
+    fn finds_top_level_absolute_modules_and_skips_relative_imports() {
+        let source = "import pkg.sub as local\nfrom jz_config import value\nfrom .helper import run\n";
+        assert_eq!(Syntax::new().python_import_modules(source), ["pkg", "jz_config"]);
+    }
+
+    #[test]
+    fn masks_and_restores_noqa_for_import_optimization() {
+        let syntax = Syntax::new();
+        let source = "import os  # noqa: F401\nimport os  # noqa\n";
+        let mask = syntax.python_noqa_mask(source).unwrap();
+        assert!(!mask.text.contains("noqa"));
+        assert!(mask.text.contains("n0qa: F401"));
+        assert_eq!(mask.restore(&mask.text), source);
+        assert_eq!(syntax.python_noqa_restore("import os  # n0qa  # n0qa\n", &mask), "import os  # noqa\n");
+    }
 
     #[test]
     fn absolute_imports() {

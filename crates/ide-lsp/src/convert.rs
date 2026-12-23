@@ -1359,16 +1359,23 @@ pub fn diagnostic(conv: &Conv, path: &Path, d: lsp::Diagnostic, server_name: &st
     // svelte-language-server reports an unused selector without the tag; IDEA greys it as unused code.
     let unused_selector = d.source.as_deref() == Some("svelte")
         && matches!(&d.code, Some(lsp::NumberOrString::String(c)) if c == "css_unused_selector" || c == "css-unused-selector");
+    let source = d.source.unwrap_or_else(|| server_name.to_owned());
+    let code = d.code.map(|c| match c {
+        lsp::NumberOrString::Number(n) => n.to_string(),
+        lsp::NumberOrString::String(s) => s,
+    });
+    let unnecessary = tags.contains(&lsp::DiagnosticTag::UNNECESSARY)
+        || matches!(
+            (server_name, code.as_deref()),
+            ("ruff", Some("F401" | "F811")) | ("basedpyright" | "pyright", Some("reportUnusedImport"))
+        );
     Diagnostic {
         range: conv.range(path, d.range),
         severity,
         message: d.message,
-        source: Some(d.source.unwrap_or_else(|| server_name.to_owned())),
-        code: d.code.map(|c| match c {
-            lsp::NumberOrString::Number(n) => n.to_string(),
-            lsp::NumberOrString::String(s) => s,
-        }),
-        unnecessary: unused_selector || tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
+        source: Some(source),
+        code,
+        unnecessary: unused_selector || unnecessary,
         deprecated: tags.contains(&lsp::DiagnosticTag::DEPRECATED),
         server: Some(server_name.to_owned()),
     }
@@ -2009,6 +2016,35 @@ mod tests {
         assert_eq!((unused.severity, unused.code.as_deref()), (Severity::Warning, Some("css_unused_selector")));
         assert!(svelte("css-unused-selector").unnecessary);
         assert!(!svelte("a11y_missing_attribute").unnecessary);
+    }
+
+    #[test]
+    fn python_unused_import_diagnostics_are_unnecessary() {
+        let conv = Conv::utf16();
+        for (server, code) in [
+            ("basedpyright", "reportUnusedImport"),
+            ("pyright", "reportUnusedImport"),
+            ("ruff", "F401"),
+            ("ruff", "F811"),
+        ] {
+            let raw: lsp::Diagnostic = serde_json::from_value(json!({
+                "range": {"start": {"line": 0, "character": 7}, "end": {"line": 0, "character": 10}},
+                "severity": 2,
+                "code": code,
+                "message": "unused import",
+            }))
+            .unwrap();
+            assert!(diagnostic(&conv, Path::new("/a.py"), raw, server).unnecessary, "{server} {code}");
+        }
+
+        let unrelated = serde_json::from_value(json!({
+            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+            "severity": 2,
+            "code": "F401",
+            "message": "unrelated source",
+        }))
+        .unwrap();
+        assert!(!diagnostic(&conv, Path::new("/a.py"), unrelated, "other").unnecessary);
     }
 
     #[test]

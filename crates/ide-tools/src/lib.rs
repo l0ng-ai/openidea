@@ -155,6 +155,12 @@ pub fn python_lib_dir(tools_root: &Path, name: &str) -> PathBuf {
     tools_root.join(name).join("lib")
 }
 
+fn python_version_is_three(output: &str) -> bool {
+    output
+        .lines()
+        .any(|line| line.trim().strip_prefix("Python ").and_then(|version| version.split('.').next()) == Some("3"))
+}
+
 /// Every directory a managed tool's executables can live in (existing or not,
 /// so a `PATH` computed at startup also covers tools installed later).
 pub fn tools_bin_dirs(app_data: &Path) -> Vec<PathBuf> {
@@ -725,6 +731,31 @@ impl Tools {
             })
     }
 
+    fn python3_command(&self) -> Option<Command> {
+        let candidates: &[&str] =
+            if self.platform.os == Os::Windows { &["python3", "py", "python"] } else { &["python3", "python"] };
+        for name in candidates {
+            let Some(path) = self.which(name) else { continue };
+            let launcher = self.platform.os == Os::Windows && *name == "py";
+            let mut probe = self.python_command(&path);
+            if launcher {
+                probe.arg("-3");
+            }
+            probe.arg("--version");
+            if !run_quiet(probe, Duration::from_secs(5))
+                .is_some_and(|(ok, output)| ok && python_version_is_three(&output))
+            {
+                continue;
+            }
+            let mut command = self.python_command(path);
+            if launcher {
+                command.arg("-3");
+            }
+            return Some(command);
+        }
+        None
+    }
+
     /// Executable `cmd` inside `dir`, honouring Windows suffixes.
     fn exe_in(&self, dir: &Path, cmd: &str) -> Option<PathBuf> {
         let candidates: Vec<String> = if self.platform.os == Os::Windows {
@@ -856,7 +887,13 @@ impl Tools {
     }
 
     fn for_tool(&self, spec: &ToolSpec) -> Self {
-        let mut tools = self.for_method(spec.method);
+        // Ruff is an IDE-managed tool, not a package installed into the project's Python.
+        // In particular, old project interpreters (such as Python 2.3) cannot host its venv.
+        let mut base = self.clone();
+        if spec.name == "ruff" {
+            base.runtime_commands.remove("python");
+        }
+        let mut tools = base.for_method(spec.method);
         if spec.name == vue::SERVER && self.vue_version.is_none() {
             let release = self.vue_release();
             if release != "latest" {
@@ -1537,7 +1574,9 @@ impl Tools {
             if let Some(uv) = self.which("uv") {
                 let mut c = self.command(&uv);
                 c.arg("venv").arg(&venv);
-                if let Some(python) = self.runtime_commands.get("python") {
+                if spec.name == "ruff" {
+                    c.args(["--python", "3"]);
+                } else if let Some(python) = self.runtime_commands.get("python") {
                     c.arg("--python").arg(python);
                 }
                 run_streamed(c, cancel, emit)?;
@@ -1545,7 +1584,13 @@ impl Tools {
                 c.args(["pip", "install", "--python"]).arg(&python).arg(package);
                 run_streamed(c, cancel, emit)?;
             } else {
-                let mut c = self.python_command(self.python().expect("checked"));
+                let mut c = if spec.name == "ruff" {
+                    self.python3_command().ok_or_else(|| {
+                        IdeError::unavailable("Ruff requires Python 3 or uv to install (https://www.python.org)")
+                    })?
+                } else {
+                    self.python_command(self.python().expect("checked"))
+                };
                 c.args(["-m", "venv"]).arg(&venv);
                 run_streamed(c, cancel, emit)?;
                 let mut c = self.python_command(&python);

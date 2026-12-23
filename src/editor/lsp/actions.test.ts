@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { CodeAction } from "@/bindings";
-import { executeAction } from "@/platform/actions";
+import { executeAction, registerActions } from "@/platform/actions";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { _setFocusedCellEditor } from "@/editor/api";
 import { registerLspActions } from "./actions";
@@ -140,6 +140,38 @@ describe("editor actions with a focused notebook cell", () => {
     } finally {
       cell.clear();
       hostRemove(textView);
+    }
+  });
+});
+
+describe("Python Optimize Imports", () => {
+  it("installs Ruff through the tool manager when missing, then retries the organizer", async () => {
+    const install = vi.fn();
+    const disposeInstall = registerActions([
+      { id: "tools.install", title: "Install Tool", run: ({ arg }) => install(arg) },
+    ]);
+    runKindAction.mockImplementation(async (_view, _kind, opts) => {
+      await opts.fallback?.("empty");
+    });
+    const view = await mountTextEditor("/p/main.py");
+    view.dispatch({
+      effects: StateEffect.appendConfig.of(
+        lspDoc.of({ doc: -1, path: "/p/main.py", language: "python", uiMode: "Python", readOnly: false }),
+      ),
+    });
+    view.focus();
+    setContext("projectOpen", true);
+    try {
+      ctrl.publishContext();
+      expect(await executeAction("code.optimizeImports")).toBe(true);
+      expect(runKindAction).toHaveBeenCalled();
+      expect(runKindAction.mock.calls[0]?.[2]).toHaveProperty("fallback");
+      await vi.waitFor(() => expect(install).toHaveBeenCalledWith("ruff"));
+      expect(runKindAction).toHaveBeenCalledTimes(2);
+      expect(runKindAction.mock.calls[1]![2].fallback).toBeUndefined();
+    } finally {
+      disposeInstall();
+      hostRemove(view);
     }
   });
 });

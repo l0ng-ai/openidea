@@ -720,6 +720,9 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-property": semanticStyle("property", "property"),
   ".cm-sem-parameter": semanticStyle("param", "variable"),
   ".cm-sem-parameter.cm-sem-unused": { color: "var(--fg-unused, var(--fg-faint))" },
+  ".cm-sem-python-unused-import, .cm-sem-python-unused-import *": {
+    color: "var(--fg-unused, var(--fg-faint)) !important",
+  },
   ".cm-sem-self": semanticStyle("self", "keyword"),
   ".cm-sem-keyword": semanticStyle("keyword", "keyword"),
   // Before the builtin rule: library globals (`print`, `string`) keep the predefined colour.

@@ -12,6 +12,23 @@ async function parse(source: string) {
 }
 
 describe("Python PyCharm categories", () => {
+  it("greys repeated imports in the same block", async () => {
+    const state = await parse("import os\nimport os  # noqa\nfrom pkg import item\nfrom pkg import item\n");
+    const duplicateImports = pythonSyntaxRanges(state.tree, state.doc).filter((range) =>
+      range.className.includes("cm-sem-python-unused-import"),
+    );
+    expect(duplicateImports.map((range) => state.doc.sliceString(range.from, range.to))).toEqual([
+      "import os",
+      "from pkg import item",
+    ]);
+    const scopes = await parse("import os\ndef f():\n    import os\n");
+    expect(
+      pythonSyntaxRanges(scopes.tree, scopes.doc).filter((range) =>
+        range.className.includes("cm-sem-python-unused-import"),
+      ),
+    ).toHaveLength(0);
+  });
+
   it.each(["async def ():\n    ", "def ():\n    ", "class :\n    "])(
     "does not color zero-width recovery nodes in %j",
     async (source) => {

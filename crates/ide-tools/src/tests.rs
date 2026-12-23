@@ -1334,7 +1334,7 @@ static DEBUGPY_INSTALL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 #[cfg(unix)]
 #[test]
-fn selected_python_is_used_for_pip_and_uv_even_with_a_versioned_filename() {
+fn selected_python_is_used_for_project_tools_but_not_ruff() {
     let _guard = DEBUGPY_INSTALL.lock();
     let env = Env::new();
     env.script(&env.sys, "python3", "exit 99");
@@ -1342,7 +1342,7 @@ fn selected_python_is_used_for_pip_and_uv_even_with_a_versioned_filename() {
     let pip_log = env._tmp.path().join("pip.log");
     env.script(
         &sdk,
-        "python3.14",
+        "python2.3",
         &format!(
             r#"
 echo "$@" >> '{log}'
@@ -1360,8 +1360,8 @@ exit 1
             log = pip_log.display()
         ),
     );
-    let tools = env.tools().with_runtime(BTreeMap::from([("python".into(), sdk.join("python3.14"))]), BTreeMap::new());
-    assert_eq!(tools.python(), Some(sdk.join("python3.14")));
+    let tools = env.tools().with_runtime(BTreeMap::from([("python".into(), sdk.join("python2.3"))]), BTreeMap::new());
+    assert_eq!(tools.python(), Some(sdk.join("python2.3")));
     let info = tools.install("debugpy", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
     assert_eq!(info.status, ToolStatus::Installed);
     assert_eq!(info.version.as_deref(), Some("1.2.3"));
@@ -1370,7 +1370,31 @@ exit 1
     env.script(&env.sys, "uv", &format!("echo \"$@\" >> '{}'; exit 1", log.display()));
     let _ = tools.install("ruff", &langs(), &CancellationToken::new(), &|_| {});
     let args = fs::read_to_string(log).unwrap();
-    assert!(args.contains(&format!("--python {}", sdk.join("python3.14").display())), "{args}");
+    assert!(args.contains("--python 3"), "{args}");
+    assert!(!args.contains(&sdk.join("python2.3").display()), "{args}");
+}
+
+#[test]
+fn ruff_python3_version_check_rejects_python23() {
+    assert!(!python_version_is_three("Python 2.3.3"));
+    assert!(python_version_is_three("Python 3.12.8"));
+    assert!(!python_version_is_three("Python 10.0.0"));
+}
+
+#[cfg(unix)]
+#[test]
+fn ruff_without_uv_uses_the_python3_launcher_instead_of_python23() {
+    let env = Env::new();
+    env.script(&env.sys, "python", "echo Python 2.3.3");
+    env.script(&env.sys, "py", "[ \"$1\" = \"-3\" ] || exit 1; echo Python 3.12.8");
+    let mut tools = env.tools();
+    tools.platform = Platform { os: Os::Windows, arch: Arch::X64 };
+
+    let mut command = tools.python3_command().expect("the py launcher can select Python 3");
+    command.arg("--version");
+    let (ok, output) = run_quiet(command, Duration::from_secs(5)).unwrap();
+    assert!(ok, "{output}");
+    assert!(output.contains("Python 3.12.8"), "{output}");
 }
 
 /// A virtualenv made by uv has no pip: debugpy's private copy is made with pip through uv.

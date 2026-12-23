@@ -2125,11 +2125,33 @@ async fn with_ruff_organize_imports(
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    if !only.iter().any(|k| k == ORGANIZE_IMPORTS) || result.as_ref().is_ok_and(|a| a.iter().any(organizes_imports)) {
+    if !only.iter().any(|k| k == ORGANIZE_IMPORTS) {
         return result;
     }
     // A missing provider permits a fallback. Stale, invalid and cancelled requests must still fail.
     if result.as_ref().is_err_and(|e| !matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable)) {
+        return result;
+    }
+    let python = host.project(window)?.documents.snapshot(doc)?.language.as_str() == "python";
+    let server_offers_organize_imports = result.as_ref().is_ok_and(|actions| actions.iter().any(organizes_imports));
+    if python {
+        if let Some(action) = ruff_organize_imports(host, window, doc, cancel).await? {
+            if action.disabled_reason.is_none() {
+                let mut actions = result.unwrap_or_default();
+                actions.retain(|existing| !organizes_imports(existing));
+                actions.push(action);
+                return Ok(actions);
+            }
+            if server_offers_organize_imports {
+                return result;
+            }
+            let mut actions = result.unwrap_or_default();
+            actions.push(action);
+            return Ok(actions);
+        }
+        return result;
+    }
+    if server_offers_organize_imports {
         return result;
     }
     match ruff_organize_imports(host, window, doc, cancel).await? {
@@ -3769,7 +3791,7 @@ mod tests {
         let ruff = base.join("ruff");
         std::fs::write(
             &ruff,
-            "#!/bin/sh\n[ \"$1 $2 $3 $4 $5\" = \"check --extend-select I --fixable I,F401\" ] || exit 2\nsed '/^import sys$/d'\n",
+            "#!/bin/sh\ncase \"$*\" in *\"check --extend-select I --fixable I,F401\"*) ;; *) exit 2 ;; esac\nsed '/^import sys$/d' | awk '!seen[$0]++'\n",
         )
         .unwrap();
         std::fs::set_permissions(&ruff, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -3804,13 +3826,14 @@ mod tests {
             .unwrap();
         let cancel = CancellationToken::new();
         let only = [ORGANIZE_IMPORTS.to_owned()];
-        // A server that offers organize imports keeps the request to itself.
+        // Python uses the same Ruff section order even when its language server offers sorting.
         let server = CodeAction { kind: Some(ORGANIZE_IMPORTS.into()), ..action_stub() };
-        let kept =
+        let preferred =
             with_ruff_organize_imports(&host, "main", doc, &only, Ok(vec![server]), cancel.clone()).await.unwrap();
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].server, ServerId(7));
-        // No server: the Ruff action, for the editor and the MCP tools alike.
+        assert_eq!(preferred.len(), 1);
+        assert_eq!(preferred[0].kind.as_deref(), Some(RUFF_ORGANIZE_IMPORTS));
+        assert_eq!(preferred[0].server, PLUGIN_SERVER);
+        // No server offers the action: the same Ruff result is used for the editor and MCP tools.
         let no_server = Err(ide_core::IdeError::unavailable("no server"));
         let mut actions =
             with_ruff_organize_imports(&host, "main", doc, &only, no_server, cancel.clone()).await.unwrap();
@@ -3830,6 +3853,19 @@ mod tests {
         let (_, edits) =
             crate::formatter::python_import_edits(&host, "main", imports_only, cancel.clone()).await.unwrap().unwrap();
         assert_eq!(edits, [TextEdit { range: Range::new(Pos::default(), Pos::new(1, 0)), new_text: String::new() }]);
+        let legacy = root.join("legacy.py");
+        std::fs::write(&legacy, "import sys\nprint 88888, value\n").unwrap();
+        let legacy = project.documents.open(&legacy).unwrap().id;
+        let (_, edits) =
+            crate::formatter::python_import_edits(&host, "main", legacy, cancel.clone()).await.unwrap().unwrap();
+        assert_eq!(edits, [TextEdit { range: Range::new(Pos::default(), Pos::new(1, 0)), new_text: String::new() }]);
+        let duplicate = root.join("duplicate.py");
+        std::fs::write(&duplicate, "import os  # noqa\nimport os  # noqa\n").unwrap();
+        let duplicate = project.documents.open(&duplicate).unwrap().id;
+        let (_, edits) =
+            crate::formatter::python_import_edits(&host, "main", duplicate, cancel.clone()).await.unwrap().unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].range, Range::new(Pos::new(1, 0), Pos::new(2, 0)));
         let text = project.documents.open(&root.join("notes.txt")).unwrap().id;
         assert!(ruff_organize_imports(&host, "main", text, cancel.clone()).await.unwrap().is_none());
         assert!(

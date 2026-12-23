@@ -169,6 +169,16 @@ const optimizeImports = async (v: EditorView) => {
     whole: true,
     none: "Optimize imports is not available",
     label: "Optimize Imports",
+    fallback: async (reason) => {
+      if (reason !== "empty" || docOf(v)?.language !== "python") return false;
+      if (!(await executeAction("tools.install", "ruff"))) return false;
+      await runKindAction(v, "source.organizeImports", {
+        whole: true,
+        none: "Optimize imports is not available",
+        label: "Optimize Imports",
+      });
+      return true;
+    },
   });
 };
 

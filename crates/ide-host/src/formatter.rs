@@ -1285,6 +1285,31 @@ pub async fn python_import_edits(
     let custom = ide_sdk::apply::setting_path(&project.root, &settings.languages.ruff.path);
     let configured = settings.languages.ruff.configuration_directory.clone();
     let root = project.root.clone();
+    let mut source_roots = vec![project.root.clone()];
+    if let Some(parent) = snap.path.parent() {
+        source_roots.push(parent.to_path_buf());
+    }
+    source_roots.extend(ruff_project_content_roots(&root, &settings));
+    source_roots.extend(
+        project
+            .roots()
+            .roots
+            .into_iter()
+            .filter(|folder| {
+                matches!(folder.kind, ide_workspace::roots::RootKind::Source | ide_workspace::roots::RootKind::Test)
+            })
+            .map(|folder| project.root.join(folder.path)),
+    );
+    let syntax = host.syntax();
+    let import_modules = syntax.python_import_modules(&snap.text);
+    let indexed_roots =
+        ruff_indexed_import_roots(&import_modules, &source_roots, |name| project.index.files_named(name));
+    source_roots.extend(indexed_roots);
+    let pythonpath_roots = ruff_pythonpath_roots(&root, snap.path.parent(), &settings, &source_roots);
+    source_roots.extend(pythonpath_roots);
+    source_roots.retain(|path| path.is_dir());
+    source_roots.sort();
+    source_roots.dedup();
     let tools = Tools::new(&host.local_data_dir);
     tokio::task::spawn_blocking(move || {
         let config_file = ide_sdk::apply::ruff_configuration(&root, &configured)?;
@@ -1293,12 +1318,80 @@ pub async fn python_import_edits(
         if let Some(dir) = snap.path.parent() {
             command.current_dir(dir);
         }
+        if !ruff_config_defines_src(config_file.as_deref()) {
+            let src = toml::Value::Array(
+                source_roots.into_iter().map(|path| toml::Value::String(path.to_string_lossy().into_owned())).collect(),
+            );
+            command.args(["--config", &format!("src = {src}")]);
+        }
         command.args(formatter::ruff_organize_imports_arguments(&snap.path, config_file.as_deref()));
-        let fixed = formatter::run("ruff", command, &snap.text, &cancel)?;
+        let print_mask = syntax.python2_print_mask(&snap.text);
+        let py2_compatible = print_mask.as_ref().map_or(snap.text.as_str(), |mask| mask.text.as_str());
+        let noqa_mask = syntax.python_noqa_mask(py2_compatible);
+        let input = noqa_mask.as_ref().map_or(py2_compatible, |mask| mask.text.as_str());
+        let fixed = formatter::run("ruff", command, input, &cancel)?;
+        let fixed = if let Some(mask) = noqa_mask { syntax.python_noqa_restore(&fixed, &mask) } else { fixed };
+        let fixed = if let Some(mask) = print_mask { mask.restore(&fixed) } else { fixed };
         Ok(Some((snap.path, diff_edits(&ide_text::Document::new(&snap.text), &fixed))))
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+fn ruff_indexed_import_roots(
+    modules: &[String],
+    project_roots: &[PathBuf],
+    mut files_named: impl FnMut(&str) -> Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for module in modules {
+        for path in files_named(&format!("{module}.py")) {
+            if !project_roots.iter().any(|root| path.starts_with(root)) {
+                continue;
+            }
+            if let Some(parent) = path.parent().filter(|parent| !roots.contains(&parent.to_path_buf())) {
+                roots.push(parent.to_path_buf());
+            }
+        }
+    }
+    roots
+}
+
+fn ruff_pythonpath_roots(
+    root: &Path,
+    file_dir: Option<&Path>,
+    settings: &Settings,
+    project_roots: &[PathBuf],
+) -> Vec<PathBuf> {
+    let Some(python) = ide_sdk::apply::python_interpreter_near(root, file_dir, settings) else { return Vec::new() };
+    ide_sdk::apply::interpreter_user_paths(&python, settings)
+        .into_iter()
+        .filter(|path| project_roots.iter().any(|root| path.starts_with(root)))
+        .collect()
+}
+
+fn ruff_project_content_roots(root: &Path, settings: &Settings) -> Vec<PathBuf> {
+    settings
+        .project_structure
+        .content_roots
+        .iter()
+        .filter_map(|path| ide_sdk::apply::setting_path(root, path))
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+fn ruff_config_defines_src(path: Option<&Path>) -> bool {
+    let Some(path) = path else { return false };
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let Ok(config) = toml::from_str::<toml::Table>(&text) else { return false };
+    config
+        .get("tool")
+        .and_then(toml::Value::as_table)
+        .and_then(|tool| tool.get("ruff"))
+        .and_then(toml::Value::as_table)
+        .and_then(|ruff| ruff.get("src"))
+        .or_else(|| config.get("src"))
+        .is_some()
 }
 
 #[cfg(test)]
@@ -1316,6 +1409,81 @@ mod tests {
     ) -> IdeResult<Option<ExternalFormatter>> {
         let language = LanguageRegistry::load(None).unwrap().get(&LanguageId::new(language));
         external_tool(forced, language.as_ref(), file, settings)
+    }
+
+    #[test]
+    fn ruff_import_roots_respect_explicit_src_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("ruff.toml");
+        std::fs::write(&config, "src = [\"custom\"]\n").unwrap();
+        assert!(ruff_config_defines_src(Some(&config)));
+        std::fs::write(&config, "line-length = 100\n").unwrap();
+        assert!(!ruff_config_defines_src(Some(&config)));
+        let pyproject = dir.path().join("pyproject.toml");
+        std::fs::write(&pyproject, "[tool.ruff]\nsrc = [\"custom\"]\n").unwrap();
+        assert!(ruff_config_defines_src(Some(&pyproject)));
+        std::fs::write(&pyproject, "[tool.other]\nsrc = [\"custom\"]\n").unwrap();
+        assert!(!ruff_config_defines_src(Some(&pyproject)));
+    }
+
+    #[test]
+    fn only_interpreter_paths_inside_project_roots_are_first_party() {
+        let dir = tempfile::tempdir().unwrap();
+        let project_root = dir.path().join("project");
+        let source_path = project_root.join("share");
+        let external_path = dir.path().join("tribon-libraries");
+        let python = dir.path().join("python.exe");
+        std::fs::create_dir_all(&source_path).unwrap();
+        std::fs::create_dir(&external_path).unwrap();
+        std::fs::write(&python, "").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.python.interpreter = python.to_string_lossy().into_owned();
+        settings.languages.python.interpreter_paths.insert(
+            python.to_string_lossy().into_owned(),
+            vec![source_path.to_string_lossy().into_owned(), external_path.to_string_lossy().into_owned()],
+        );
+
+        assert_eq!(
+            ruff_pythonpath_roots(&project_root, Some(&source_path), &settings, std::slice::from_ref(&project_root)),
+            [source_path],
+        );
+    }
+
+    #[test]
+    fn dependency_roots_are_not_used_as_python_first_party_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = dir.path().join("shared-source");
+        let dependency = dir.path().join("tribon-libraries");
+        std::fs::create_dir(&content).unwrap();
+        std::fs::create_dir(&dependency).unwrap();
+        let mut settings = Settings::default();
+        settings.project_structure.content_roots.push(content.to_string_lossy().into_owned());
+        settings.project_structure.dependencies.push(dependency.to_string_lossy().into_owned());
+
+        assert_eq!(ruff_project_content_roots(dir.path(), &settings), [content]);
+    }
+
+    #[test]
+    fn indexed_project_modules_are_first_party_but_external_modules_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let project_share = project.join("JZApp/share");
+        let tribon = dir.path().join("kcs/lib");
+        std::fs::create_dir_all(&project_share).unwrap();
+        std::fs::create_dir_all(&tribon).unwrap();
+        let project_module = project_share.join("EntityStructure.py");
+        let library_module = tribon.join("kcs_draft.py");
+
+        let roots = ruff_indexed_import_roots(
+            &["EntityStructure".into(), "kcs_draft".into()],
+            std::slice::from_ref(&project),
+            |name| match name {
+                "EntityStructure.py" => vec![project_module.clone()],
+                "kcs_draft.py" => vec![library_module.clone()],
+                _ => Vec::new(),
+            },
+        );
+        assert_eq!(roots, [project_share]);
     }
 
     #[test]

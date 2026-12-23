@@ -21,6 +21,7 @@ install-hint = "pip install basedpyright (or: uv tool install basedpyright)"
 # `[tool.basedpyright]` / pyrightconfig.json still takes precedence.
 [language-servers.initialization-options.settings.basedpyright.analysis]
 typeCheckingMode = "standard"
+reportUnusedImport = "warning"
 # Off whenever analysis settings are sent without it: `src/` layouts would stop resolving.
 autoSearchPaths = true
 
@@ -32,6 +33,9 @@ command = "pyright-langserver"
 args = ["--stdio"]
 root-markers = ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile", "pyrightconfig.json"]
 install-hint = "npm i -g pyright (or: pip install pyright)"
+
+[language-servers.initialization-options.settings.pyright.analysis]
+reportUnusedImport = "warning"
 
 [[language-servers]]
 name = "ty"
