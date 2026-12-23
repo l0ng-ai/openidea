@@ -419,6 +419,16 @@ A `run` after the request line, in the same block, is body text. Several `run` l
 
 The HTTP client tool for agents lists each entry's `kind` (`request` or `run`). It will not run a `run` entry: run the requests it points to, one by one.
 
+## Move requests to another file
+
+**Move…** (`F6`) in a request file, or **Move HTTP Requests…** in `⌥Enter` (`Alt+Enter`) on a request, moves requests to another `.http` or `.rest` file. The dialog lists the requests and `run` blocks of the file, with the ones at the caret or in the selection checked. In **To file**, choose a request file of the project or type a path, relative to the project or absolute; a file that does not exist yet is created. The requests are added at the end of that file, and the move is one undo step.
+
+- `@name = value` lines and `import` lines stay in the file. The variables the moved requests read are also added to the destination, unless it defines them.
+- Relative paths after `<`, `>`, `>>` and `run` are rewritten when the destination is in another folder. Paths inside scripts are not.
+- **Problems Detected** lists what would change, for you to confirm: a variable with another value in the destination, a variable that one file's requests would now read from the other's `@name` line, a `run` that would no longer find its request or would find another one, a path starting with a variable, a request name the destination already has, and an error in the destination. Only these two files are checked, not other files that import them.
+
+Environment files are looked up from the destination's folder, so requests moved to another folder may use a different `http-client.env.json`.
+
 ## Not supported
 
 - Saving responses with `>>` / `>>!`, and `<>` references to previous responses (skipped).
