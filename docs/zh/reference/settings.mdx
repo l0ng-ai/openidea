@@ -192,7 +192,7 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 | `shellPath`                              | `""`               | shell 命令行；为空时启动登录 shell。                                |
 | `startDirectory`                         | `""`               | 起始目录；为空时为项目根目录，相对路径相对于项目根目录。            |
 | `env`                                    | 空                 | 额外的环境变量。                                                    |
-| `tabName`                                | `"Local"`          | 新标签页的名称。                                                    |
+| `tabName`                                | `""`               | 新标签页的名称；为空时为 `本地`，在远程窗口中为远程主机名。         |
 | `useEditorFont`                          | `true`             | 使用编辑器字体；关闭后使用 `fontFamily`、`fontSize`、`lineHeight`。 |
 | `overrideIdeShortcuts`                   | `true`             | 让 shell 接收同时也是 IDE 快捷键的按键。                            |
 | `escapeToEditor`                         | `false`            | 按 Escape 把焦点移回编辑器，而不是发给 shell。                      |
