@@ -933,7 +933,7 @@ export function targetConfig(
         : target.kind === "suite"
           ? pestFilter(target.path)
           : pestFilter(target.path.slice(0, -1), target.path[target.path.length - 1]);
-      return named(phpunitArgs(file.args, { target: relToCwd(relPath, file), filter }));
+      return named(phpunitArgs(file.command, file.args, { target: relToCwd(relPath, file), filter }));
     }
     case "unittest": {
       if (!target.unittest) return null;
