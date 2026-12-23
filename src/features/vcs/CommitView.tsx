@@ -886,7 +886,10 @@ function usePreviewDiff(tree: PreviewTree, path: string | null | undefined) {
  * (issue #1599).
  */
 function ChangesPanel() {
-  const runner = useCommitRunner(useIncludedCount());
+  const commit = useCommitRunner(useIncludedCount());
+  // After Fixup… / Squash Into…, the second button is Commit and Rebase.
+  const fixup = useCommit((s) => !!pendingFixup(s.message, s.fixupTarget));
+  const runner = { ...commit, canPush: commit.canPush && !fixup };
   const preview = useCommit((s) => s.commitDiffPreview);
   const path = useCommit((s) => (s.selection.length === 1 ? s.selection[0] : null));
   const selectionKey = useCommit((s) => (s.selectionKeys.length === 1 ? s.selectionKeys[0] : null));
@@ -1360,10 +1363,12 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
         data-changes-tree={mode}
         onKeyDownCapture={(e) => {
           if (!runner || e.key !== "Enter" || e.defaultPrevented || isImeKey(e.nativeEvent)) return;
-          if (strokeOf(e.nativeEvent) !== hostBinding("Meta+Enter")) return;
+          const stroke = strokeOf(e.nativeEvent);
+          const push = stroke === normalizeBinding(hostBinding("Alt+Meta+Enter"));
+          if (!push && stroke !== hostBinding("Meta+Enter")) return;
           e.preventDefault();
           e.stopPropagation();
-          if (!e.repeat && runner.canCommit) void runner.run(false);
+          if (!e.repeat && (push ? runner.canPush : runner.canCommit)) void runner.run(push);
         }}
         onKeyDown={(e) => {
           if (e.defaultPrevented) return;
@@ -1745,6 +1750,8 @@ export interface CommitRunner {
   emptyError: boolean;
   /** Whether the Commit buttons are enabled. */
   canCommit: boolean;
+  /** Whether Commit and Push… is enabled. */
+  canPush: boolean;
   run: (push: boolean, rebaseFixup?: boolean) => Promise<void>;
 }
 
@@ -1756,6 +1763,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   const amend = useCommit((s) => s.amend);
   const git = useCommitTargetsGit();
   const merging = useVcs((s) => s.branch?.operation === "merge");
+  const remoteBusy = useVcs((s) => !!s.remoteBusy);
   const [emptyError, setEmptyError] = useState(false);
   // The message also changes outside the field: history, Amend, a finished commit.
   useEffect(
@@ -1766,7 +1774,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
     [],
   );
   const busy = useCommit((s) => !!s.operation);
-  const loadingAmend = useCommit((s) => s.amend && s.amendPreview?.status === "loading");
+  const loadingAmend = useCommit((s) => s.amend && (s.amendLoading || s.amendPreview?.status === "loading"));
   const scope = useStagedRepositoryScope();
   const excluded = useCommit((s) => s.excludedStagedRepos);
   const hasRepository = !scope || [...scope].some((repo) => !excluded.has(repo));
@@ -1780,17 +1788,15 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
     if (fixup && !committed.some((entry) => entry.continuedApply)) void rebaseAfterFixup(fixup);
     else if (push) void pushAfterCommit(committed);
   };
-  return {
-    emptyError,
-    canCommit:
-      hasAvailableRepo &&
-      hasRepository &&
-      (included > 0 || amend || merging) &&
-      !busy &&
-      !loadingAmend &&
-      (!amend || git),
-    run,
-  };
+  const canCommit =
+    hasAvailableRepo &&
+    hasRepository &&
+    (included > 0 || amend || merging) &&
+    !busy &&
+    !loadingAmend &&
+    (!amend || git);
+  // A Subversion commit already is on the server: there is nothing to push.
+  return { emptyError, canCommit, canPush: canCommit && git && !remoteBusy, run };
 }
 
 /** Amend, message history and the message field with its inspections and failed checks. */
@@ -1976,7 +1982,7 @@ export function CommitMessageField({
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
-            if (runner.canCommit) void runner.run(e.altKey);
+            if (e.altKey ? runner.canPush : runner.canCommit) void runner.run(e.altKey);
             return true;
           }
           return false;
@@ -2093,7 +2099,6 @@ function CommitPanel({ runner }: { runner: CommitRunner }) {
   const amend = useCommit((s) => s.amend);
   const author = useCommit((s) => s.author.trim());
   const authorDate = useCommit((s) => s.authorDate);
-  const remoteBusy = useVcs((s) => s.remoteBusy);
   const blocked = useCommit((s) => !!s.checkResult?.blocked && !s.checkResult.stale);
   const optionsRef = useRef<HTMLButtonElement>(null);
   const authorRef = useRef<HTMLButtonElement>(null);
@@ -2171,7 +2176,7 @@ function CommitPanel({ runner }: { runner: CommitRunner }) {
           git && (
             <Button
               className={styles.pushButton}
-              disabled={!canCommit || !!remoteBusy}
+              disabled={!runner.canPush}
               onClick={() => void runner.run(true)}
               title={`${tx(commitAndPushLabel(amend))} (${formatBinding(hostBinding("Alt+Meta+Enter"))})`}
             >

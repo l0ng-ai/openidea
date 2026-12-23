@@ -137,6 +137,16 @@ describe("terminal links", () => {
     ]);
   });
 
+  it("ends a URL at CJK punctuation, which text puts after it without a space", () => {
+    const texts = (line: string) => findTerminalLinks(line).map((l) => l.text);
+    expect(texts("本地地址：http://localhost:5173/，按 Ctrl+C 退出")).toEqual(["http://localhost:5173/"]);
+    expect(texts("请访问（https://a.dev/x?y=1）。")).toEqual(["https://a.dev/x?y=1"]);
+    expect(texts("「https://a.dev/x」を開く、https://b.dev。")).toEqual(["https://a.dev/x", "https://b.dev"]);
+    // Letters stay part of the path, and a file name may hold any punctuation.
+    expect(texts("http://localhost:8080/文档/a.html")).toEqual(["http://localhost:8080/文档/a.html"]);
+    expect(texts("file:///p/说明（新）.md:3")).toEqual(["file:///p/说明（新）.md:3"]);
+  });
+
   it("trims trailing punctuation from URLs", () => {
     expect(trimUrl("https://a.dev/x.")).toBe("https://a.dev/x");
     expect(trimUrl("https://a.dev/(x)")).toBe("https://a.dev/(x)");

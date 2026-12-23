@@ -1271,12 +1271,15 @@ export function handlePluginRequest(e: PluginEvent): boolean {
     case "notification": {
       const plugin = usePlugins.getState().plugins.find((p) => p.id === e.pluginId);
       const name = plugin?.name ?? e.pluginId;
+      const title = e.title || name;
       const icon = e.level === "info" && plugin?.icon ? pluginIconName(e.pluginId, plugin.icon) : undefined;
       notifications().notify({
+        // Not a key: a plugin's next notification with this title must not replace this one.
+        muteId: `plugins:${e.pluginId}:${title}`,
         group: "plugins",
         level: e.level,
         ...(icon ? { icon } : {}),
-        title: e.title || name,
+        title,
         body: e.body || undefined,
         verbatim: true,
         actions: e.actions.map((a) => ({
@@ -1303,7 +1306,9 @@ export function handlePluginRequest(e: PluginEvent): boolean {
 
 /** A remote window's plugin code runs on its server: what it opens here, the user confirms first. */
 async function openRemoteUrl(pluginId: string, url: string) {
-  if (isOpenable(url) && (await confirmRemoteOpen(pluginId, url))) await openExternalUrl(url);
+  if (isOpenable(url) && (await confirmRemoteOpen(pluginId, url))) {
+    await openExternalUrl(url);
+  }
 }
 
 /** A remote window's plugin code runs on its server: what it copies here, the user confirms first. */

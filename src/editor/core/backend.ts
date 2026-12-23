@@ -70,6 +70,8 @@ export interface DocBackend {
   folding(doc: DocId): Promise<FoldRange[]>;
   /** Tree-sitter highlighting, for languages without a CodeMirror mode. */
   highlights(doc: DocId): Promise<SyntaxHighlights>;
+  /** `[from, to]` offset pairs of a document's script parts (CFScript in a CFML page). */
+  scriptRanges(doc: DocId): Promise<number[]>;
   selectionRanges(doc: DocId, offset: number): Promise<Range[]>;
   languages(): Promise<LanguageInfo[]>;
   /**
@@ -81,6 +83,10 @@ export interface DocBackend {
   onDirty(handler: (e: DocDirtyEvent) => void): () => void;
   /** Files changed on disk (used to refresh nothing but closed-file state). */
   onFsChanged?(handler: (e: { removed: string[] }) => void): () => void;
+  /** Entries came or went in excluded or git-ignored folders; their files stay out of `onFsChanged`. */
+  onExcludedDirsChanged?(handler: (e: { dirs: string[] }) => void): () => void;
+  /** Whether nothing is at `path` on disk; `false` when that can't be told. */
+  isMissing?(path: string): Promise<boolean>;
   /** A file changed on disk (or was deleted) while its buffer had unsaved changes, which the buffer kept. */
   onDiskConflict?(handler: (e: { doc: DocId; path: string; deleted: boolean }) => void): () => void;
   /** Load Changes from Disk: drops the buffer's unsaved changes and reads its file again. */
@@ -122,12 +128,19 @@ export const ipcBackend: DocBackend = {
   outline: (doc) => call(commands.docOutline(doc)),
   folding: (doc) => call(commands.docFolding(doc)),
   highlights: (doc) => call(commands.docHighlights(doc)),
+  scriptRanges: (doc) => call(commands.docScriptRanges(doc)),
   selectionRanges: (doc, offset) => call(commands.docSelectionRanges(doc, offset)),
   languages: () => commands.languages(),
   languageOf: (path, firstLine) => call(commands.docLanguage(path, firstLine ?? null)),
   onPatched: (h) => onIdeEvent("docPatched", (e) => h(e)),
   onDirty: (h) => onIdeEvent("docDirty", (e) => h(e)),
   onFsChanged: (h) => onIdeEvent("fsChanged", (e) => h(e)),
+  onExcludedDirsChanged: (h) => onIdeEvent("excludedDirsChanged", (e) => h(e)),
+  isMissing: (path) =>
+    call(commands.fsEntryKind(path)).then(
+      () => false,
+      (e: unknown) => e instanceof IpcError && e.kind === "notFound",
+    ),
   onDiskConflict: (h) => onIdeEvent("docDiskConflict", (e) => h(e)),
   reloadDiscarding: async (doc) => void (await call(commands.docReloadFromDisk(doc))),
   onApplicationDeactivated: (h) => {
@@ -755,6 +768,9 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
         }
       });
       return out.sort((a, b) => a.start_line - b.start_line);
+    },
+    async scriptRanges() {
+      return [];
     },
     async selectionRanges() {
       return [];

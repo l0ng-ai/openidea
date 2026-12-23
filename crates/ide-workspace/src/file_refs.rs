@@ -1,8 +1,10 @@
 //! File references in text (`href="css/a.css"`, `url(../img/x.png)`,
 //! `open("data/x.csv")`), resolved like IDEA's file references: relative to the
 //! referencing file, `/`-rooted paths against the project root and its resource
-//! roots (`public/`, `src/main/resources`), which web servers serve at `/`.
+//! roots (`public/`, `src/main/resources`), which web servers serve at `/`. Imports of a Less or
+//! Sass file also follow the preprocessor's rules (`style_imports`).
 
+use crate::style_imports;
 use std::path::{Component, Path, PathBuf};
 
 /// Whether `value` names a local file at all (not a URL, an anchor, a data URI
@@ -115,7 +117,13 @@ pub fn resolve(value: &str, from: &Path, root: Option<&Path>, resource_roots: &[
     if !is_file_reference(value) || path_part(value).is_empty() {
         return None;
     }
-    candidates(value, from, root, resource_roots).into_iter().find(|p| p.exists())
+    let path = path_part(value);
+    let dirs = base_dirs(&path, from, root, resource_roots);
+    let import = style_imports::candidates(&path, from, root, &dirs)
+        .into_iter()
+        .map(|p| normalize(&p))
+        .find(|p| reachable(p, from) && p.is_file());
+    import.or_else(|| candidates(value, from, root, resource_roots).into_iter().find(|p| p.exists()))
 }
 
 /// The existing file `value` names when `base` serves it at `/` (a web content folder):
@@ -152,7 +160,13 @@ pub fn complete(prefix: &str, from: &Path, root: Option<&Path>, resource_roots: 
     let show_hidden = last.starts_with('.');
     let rel = dir_value.trim_start_matches('/');
     let mut out: Vec<PathCompletion> = Vec::new();
-    for base in base_dirs(&dir_value, from, root, resource_roots) {
+    let mut bases = base_dirs(&dir_value, from, root, resource_roots);
+    if !prefix.starts_with(['/', '.']) {
+        // Not every installed package before a folder is typed.
+        let load = style_imports::load_dirs(from, root);
+        bases.extend(load.into_iter().filter(|dir| !rel.is_empty() || !dir.ends_with("node_modules")));
+    }
+    for base in bases {
         // The file system root only as a last resort for `/` paths.
         if base == Path::new("/") && !out.is_empty() {
             continue;

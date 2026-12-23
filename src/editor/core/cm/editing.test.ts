@@ -909,6 +909,132 @@ describe("Enter after a case label", async () => {
   });
 });
 
+describe("YAML indentation", async () => {
+  const yaml = (await loadSupport(findLanguageDescription("YAML", "test.yaml")!))!;
+
+  it.each([
+    ["person:|", "person:\n  |"],
+    ["数据库:|", "数据库:\n  |"],
+    ['"server:port":|', '"server:port":\n  |'],
+    ["items:\n  - - name:|", "items:\n  - - name:\n        |"],
+    ["server: # config\n  database:|", "server: # config\n  database:\n    |"],
+    ["person: # name|", "person: # name\n  |"],
+    ["person:\n  address:|", "person:\n  address:\n    |"],
+    ["person:\n  address:\n    - addr1:|", "person:\n  address:\n    - addr1:\n        |"],
+    ["server:|\n  port: 8080", "server:\n  |\n  port: 8080"],
+    ["server: # config|\n    port: 8080", "server: # config\n    |\n    port: 8080"],
+    ["a:\n  b:|\n  # note\n    c: 1", "a:\n  b:\n    |\n  # note\n    c: 1"],
+    ["items:|\n- a", "items:\n|\n- a"],
+    ["items:|\n  - a", "items:\n  |\n  - a"],
+    ["server:|\nport: 1", "server:\n  |\nport: 1"],
+  ])("indents after an empty YAML key in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+
+  it.each([
+    ["name: test|", "name: test\n|"],
+    ["server: null|", "server: null\n|"],
+    ["server: {}|", "server: {}\n|"],
+    ["message: 'hello:'|", "message: 'hello:'\n|"],
+    ["person:\n  name: test|", "person:\n  name: test\n  |"],
+    ['message: "hello:"|', 'message: "hello:"\n|'],
+    ["url: https://example.com:8080|", "url: https://example.com:8080\n|"],
+    ["server: # config\n  port: 8080|", "server: # config\n  port: 8080\n  |"],
+    [
+      "server: # config\n  database:\n# db\n    port: 3306|",
+      "server: # config\n  database:\n# db\n    port: 3306\n    |",
+    ],
+  ])("keeps indentation after a YAML key with a value in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+
+  it.each([
+    ["server:| localhost", "server:\n|localhost"],
+    ["---|", "---\n|"],
+  ])("preserves CodeMirror's default YAML indentation in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+
+  it.each([
+    ["{key:|", "{key:\n |"],
+    ["config: {key:|", "config: {key:\n         |"],
+    ["config: {key: value,|", "config: {key: value,\n         |"],
+    ["config: {key: value}|", "config: {key: value}\n|"],
+  ])("preserves YAML flow mapping indentation in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+
+  // Insert literal YAML directly because make() treats brackets and pipes as selection markers.
+  it.each([
+    ["server: []", ""],
+    ["key: |", "  "],
+    ["key: >", "  "],
+    ["description: |-", "  "],
+    ["description: >-", "  "],
+    ["server: # config\n  description: |", "    "],
+    ["server: # config\n  description: >", "    "],
+  ])("preserves indentation after a YAML sequence or block scalar header in %s", (text, indent) => {
+    const v = make("", yaml);
+    v.dispatch({
+      changes: { from: 0, insert: text },
+      selection: { anchor: text.length },
+    });
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(`${text}\n${indent}|`);
+  });
+
+  it("respects a four-space indent unit", () => {
+    const v = make("spring:\n    datasource:|", [yaml, indentUnit.of("    ")]);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe("spring:\n    datasource:\n        |");
+  });
+
+  it.each([
+    // Standalone comments
+    ["# config|", "# config\n|"],
+    ["server:\n  # config|", "server:\n  # config\n  |"],
+    ["server:\n  # database:|", "server:\n  # database:\n  |"],
+
+    // Nested comments
+    [
+      "server: # config\n  database: # db\n    port: 3306|",
+      "server: # config\n  database: # db\n    port: 3306\n    |",
+    ],
+
+    // Consecutive comments
+    ["server:\n  # first\n  # second\n  port: 8080|", "server:\n  # first\n  # second\n  port: 8080\n  |"],
+
+    // Multiple sibling keys
+    ["server: # config\n  host: localhost\n  port: 8080|", "server: # config\n  host: localhost\n  port: 8080\n  |"],
+
+    // Inline comments after a value
+    ["server: 8080 # port:|", "server: 8080 # port:\n|"],
+    ["server: # config\n  port: 8080 # port|", "server: # config\n  port: 8080 # port\n  |"],
+
+    // Hash inside a quoted string
+    ['message: "hello # world:"|', 'message: "hello # world:"\n|'],
+
+    // Empty keys with trailing whitespace
+    ["server:   |", "server:   \n  |"],
+    ["server:   # config|", "server:   # config\n  |"],
+
+    // List items with comments
+    ["items:\n  - name: # user|", "items:\n  - name: # user\n      |"],
+  ])("handles YAML comments and whitespace in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+});
+
 describe("Kotlin continuation indentation", async () => {
   const kt = (await loadSupport(languages.find((l) => l.name === "Kotlin")!))!;
   const ext = [kt, indentUnit.of("    ")];

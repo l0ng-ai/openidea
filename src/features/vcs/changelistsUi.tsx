@@ -8,6 +8,7 @@ import {
   addList,
   checksForList,
   editList,
+  listOf,
   moveFiles,
   relOf,
   removeList,
@@ -284,7 +285,7 @@ export function commitChangelist(id: string) {
   const { status, root } = useVcs.getState();
   const checks = checksForList(status, root ?? "", useChangelists.getState().state, id);
   useCommit.setState((s) => ({ checks, tab: "changes", focusTick: s.focusTick + 1 }));
-  openCommit();
+  openCommit(id);
 }
 
 /**
@@ -294,10 +295,17 @@ export function commitChangelist(id: string) {
 export function commitFiles(paths: readonly string[]) {
   const chosen = new Set(paths.map(stripSlash));
   const checks = new Map<string, "all" | "none">();
+  const lists = new Set<string>();
   for (const f of useVcs.getState().status)
-    if (groupOf(f) === "changes") checks.set(f.path, chosen.has(stripSlash(f.path)) ? "all" : "none");
+    if (groupOf(f) === "changes") {
+      const included = chosen.has(stripSlash(f.path));
+      checks.set(f.path, included ? "all" : "none");
+      if (included) lists.add(listOf(useChangelists.getState().state, relOf(f.path)));
+    }
   useCommit.setState((s) => ({ checks, tab: "changes", focusTick: s.focusTick + 1 }));
-  if (isModalCommit()) openCommit();
+  // As in IntelliJ, files of several lists open the active one.
+  const [list] = lists;
+  if (isModalCommit()) openCommit(lists.size === 1 ? list : null);
 }
 
 /** Moves files (absolute paths) to a list. */

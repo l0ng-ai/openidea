@@ -3163,7 +3163,7 @@ impl AutomationService {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
         std::io::Write::write_all(&mut tmp, &json)?;
         tmp.as_file().sync_all()?;
-        tmp.persist(&target).map_err(|e| IdeError::internal(e.error.to_string()))?;
+        ide_core::replace::persist(tmp, &target).map_err(|e| IdeError::internal(e.to_string()))?;
         Ok(())
     }
 

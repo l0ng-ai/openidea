@@ -140,6 +140,7 @@ export const vscodeMacos: Record<string, string[]> = {
   // Code
   "code.completion": ["Ctrl+Space"],
   "code.smartTypeCompletion": [],
+  "editor.chooseLookupItemReplace": ["Tab"],
   "editor.inlineCompletion.trigger": ["Alt+\\"],
   "editor.inlineCompletion.accept": ["Tab"],
   "editor.inlineCompletion.acceptWord": ["Meta+Right"],

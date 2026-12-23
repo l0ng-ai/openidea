@@ -248,6 +248,20 @@ describe("muted notifications", () => {
     expect(useNotifications.getState().items.find((x) => x.id === id)).toBeUndefined();
   });
 
+  it("mutes by the mute id, which does not replace earlier notifications", async () => {
+    setNotifications({ balloons: true });
+    const send = (muteId: string, body: string) => notify({ muteId, level: "info", title: "Done", body });
+    const ids = [send("one", "a"), send("one", "b"), send("two", "c")];
+    const shown = () => useNotifications.getState().items.filter((x) => ids.includes(x.id) && x.balloon);
+    expect(shown()).toHaveLength(3);
+
+    await suppressKey({ muteId: "one", title: "Done" });
+
+    expect(shown().map((x) => x.body)).toEqual(["c"]);
+    const after = [send("one", "d"), send("two", "e")];
+    expect(after.map((id) => useNotifications.getState().items.some((x) => x.id === id))).toEqual([false, true]);
+  });
+
   it("still pops up a muted notification when userInitiated is true", async () => {
     setNotifications({ balloons: true, muted: [{ id: "k1", title: "t" }] });
     const id = notify({ key: "k1", level: "error", title: "Command failed", userInitiated: true });

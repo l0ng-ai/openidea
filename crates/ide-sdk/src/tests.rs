@@ -1103,6 +1103,38 @@ fn maven_daemon_uses_the_runner_jre_version() {
 }
 
 #[test]
+fn servers_that_import_the_build_find_the_configured_maven_and_gradle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let bin = |home: &str, unix: &str, windows: &str| {
+        let bin = root.join(home).join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(if cfg!(windows) { windows } else { unix }), "").unwrap();
+        bin
+    };
+    let maven = bin("maven", "mvn", "mvn.cmd");
+    let gradle = bin("gradle", "gradle", "gradle.bat");
+    let mvnd = bin("mvnd", "mvnd", "mvnd.cmd");
+    let mut s = Settings::default();
+    s.languages.java.maven.home = "maven".into();
+    s.languages.java.gradle.distribution = ide_core::settings::GradleDistribution::Local;
+    s.languages.java.gradle.home = "gradle".into();
+    // These servers know `mvn` only.
+    s.languages.java.maven.daemon = true;
+    s.languages.java.maven.mvnd_home = mvnd.parent().unwrap().to_string_lossy().into_owned();
+    for name in ["kotlin-lsp", "kotlin-language-server", "metals"] {
+        let mut cfg = server(name);
+        configure_server(&mut cfg, root, root, &s);
+        let path: Vec<_> = std::env::split_paths(&cfg.env["PATH"]).take(2).collect();
+        assert_eq!(path, [maven.clone(), gradle.clone()], "{name}");
+
+        let mut cfg = server(name);
+        configure_server(&mut cfg, root, root, &Settings::default());
+        assert!(!cfg.env.contains_key("PATH"), "{name}: nothing configured");
+    }
+}
+
+#[test]
 fn maven_options_carry_active_profiles_into_the_command_line() {
     let tmp = tempfile::tempdir().unwrap();
     let mut s = Settings::default();

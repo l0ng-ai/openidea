@@ -18,10 +18,6 @@ async function setEditorSetting(key: string, value: unknown) {
   useProject.setState({ settings: await call(commands.settingsSet("global", `editor.${key}`, JSON.stringify(value))) });
 }
 
-function toggle(label: string, key: string, on: boolean): MenuItem {
-  return { label, checked: on, run: () => void setEditorSetting(key, !on) };
-}
-
 /** A global editor setting that is both a gutter Appearance item and a View toggle action. */
 export interface AppearanceSwitch {
   title: string;
@@ -80,20 +76,26 @@ export const localAppearanceSwitches = {
   },
 } satisfies Record<LocalAppearanceKey, LocalAppearanceSwitch>;
 
-const switchItem = (s: AppearanceSwitch) => toggle(s.title, s.key, s.on());
+function switchItem({ title, key, on }: AppearanceSwitch): MenuItem {
+  return { label: title, checked: on(), run: () => void setEditorSetting(key, !on()) };
+}
 
 function appearanceItems(): MenuItem[] {
   const p = editorPrefs();
   const s = appearanceSwitches;
   return [
     switchItem(s.lineNumbers),
-    toggle("Show Gutter Icons", "showGutterIcons", p.showGutterIcons),
-    toggle("Show Folding Outline", "folding.showOutline", p.folding.showOutline),
+    switchItem({ title: "Show Gutter Icons", key: "showGutterIcons", on: () => p.showGutterIcons }),
+    switchItem({ title: "Show Folding Outline", key: "folding.showOutline", on: () => p.folding.showOutline }),
     switchItem(s.indentGuides),
     switchItem(s.stickyLines),
     switchItem(s.whitespaces),
-    toggle("Show Method Separators", "appearance.methodSeparators", p.appearance.methodSeparators),
-    toggle("Show Breadcrumbs", "breadcrumbs.show", p.breadcrumbs.show),
+    switchItem({
+      title: "Show Method Separators",
+      key: "appearance.methodSeparators",
+      on: () => p.appearance.methodSeparators,
+    }),
+    switchItem({ title: "Show Breadcrumbs", key: "breadcrumbs.show", on: () => p.breadcrumbs.show }),
   ];
 }
 

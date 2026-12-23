@@ -39,6 +39,8 @@ const MAX_KEY: usize = 256;
 /// Most status bar items per plugin.
 const MAX_STATUS_ITEMS: usize = 8;
 const MAX_CONTEXT_KEYS: usize = 100;
+/// Actions on one decoration's hover card (API 1.26; 4 before).
+const MAX_CARD_ACTIONS: usize = 8;
 /// Most diff text of a pending commit, all files together.
 const MAX_COMMIT_DIFF: usize = 1 << 20;
 /// How long a window may take to describe its pending commit (it saves editors first).
@@ -360,6 +362,33 @@ pub(crate) fn net_runtime() -> &'static tokio::runtime::Runtime {
             .build()
             .expect("plugin network runtime")
     })
+}
+
+/// Sends a request built by `PluginApi::http_request` and reads its whole body (at most
+/// [`MAX_RESPONSE`]), masking echoed secrets: `net.fetch` and `net.start`.
+async fn send_request(
+    builder: reqwest::RequestBuilder,
+    echoes: Option<Arc<ResponseSecrets>>,
+) -> Result<HttpResponse, HostError> {
+    let mut response = builder.send().await.map_err(|error| network_error(error, echoes.is_some()))?;
+    let status = response.status().as_u16();
+    let mut headers = response_headers(&response);
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| network_error(error, echoes.is_some()))? {
+        if body.len() + chunk.len() > MAX_RESPONSE {
+            return Err(HostError::Failed(format!("response larger than {} MiB", MAX_RESPONSE >> 20)));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if let Some(echoes) = echoes {
+        echoes.redact_headers(&mut headers)?;
+        if echoes.contains(&body) {
+            let mut redacted = Vec::new();
+            echoes.redact_prefix(&body, 0, &mut redacted)?;
+            body = redacted;
+        }
+    }
+    Ok(HttpResponse { status, headers, body })
 }
 
 #[derive(Debug)]
@@ -1172,6 +1201,8 @@ pub(super) struct Shared {
     next_process: AtomicU64,
     connections: super::ipc::Connections,
     http_streams: super::http_stream::HttpStreams,
+    /// Requests started with `net.start`, in flight or waiting to be polled.
+    pub(super) net_requests: super::net_requests::NetRequests,
     pub loopbacks: RwLock<Arc<dyn super::auth::Service>>,
     process_shutdowns: Mutex<Vec<std::thread::JoinHandle<()>>>,
     pub(super) prompts: Mutex<HashMap<u64, PromptEntry>>,
@@ -1305,6 +1336,7 @@ impl Shared {
             next_process: AtomicU64::new(1),
             connections: super::ipc::Connections::default(),
             http_streams: super::http_stream::HttpStreams::default(),
+            net_requests: Default::default(),
             loopbacks: RwLock::new(Arc::new(super::auth::Loopbacks::default())),
             process_shutdowns: Mutex::default(),
             prompts: Mutex::default(),
@@ -1580,6 +1612,7 @@ impl Shared {
         self.kill_processes(plugin);
         self.connections.clear(plugin);
         self.http_streams.clear(plugin);
+        self.net_requests.clear(plugin);
         self.websockets.disconnect_plugin(plugin);
         self.setting_snapshots.lock().retain(|(_, p), _| p != plugin);
         let channels: Vec<_> = {
@@ -1791,8 +1824,7 @@ fn replace_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp =
         tempfile::Builder::new().prefix(".entry-").suffix(".tmp").tempfile_in(path.parent().expect("has parent"))?;
     tmp.write_all(bytes)?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    ide_core::replace::persist(tmp, path)
 }
 
 /// A key's file name: its hash, since keys may hold any character.
@@ -4317,38 +4349,44 @@ impl HostApi for PluginApi {
     fn fetch(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpResponse, HostError> {
         let timeout = request.timeout;
         let (builder, echoes) = self.http_request(request)?;
-        let builder = builder.timeout(timeout);
+        let send = send_request(builder.timeout(timeout), echoes);
         let cancel = cancel.clone();
         net_runtime().block_on(async move {
-            let send = async {
-                let response = builder.send().await.map_err(|error| network_error(error, echoes.is_some()))?;
-                let status = response.status().as_u16();
-                let mut headers = response_headers(&response);
-                let mut body = Vec::new();
-                let mut response = response;
-                while let Some(chunk) =
-                    response.chunk().await.map_err(|error| network_error(error, echoes.is_some()))?
-                {
-                    if body.len() + chunk.len() > MAX_RESPONSE {
-                        return Err(HostError::Failed(format!("response larger than {} MiB", MAX_RESPONSE >> 20)));
-                    }
-                    body.extend_from_slice(&chunk);
-                }
-                if let Some(echoes) = echoes {
-                    echoes.redact_headers(&mut headers)?;
-                    if echoes.contains(&body) {
-                        let mut redacted = Vec::new();
-                        echoes.redact_prefix(&body, 0, &mut redacted)?;
-                        body = redacted;
-                    }
-                }
-                Ok(HttpResponse { status, headers, body })
-            };
             tokio::select! {
                 r = send => r,
                 () = cancel.cancelled() => Err(HostError::Cancelled),
             }
         })
+    }
+
+    fn fetch_start(&self, request: HttpRequest, client: Option<&str>, timer: Option<String>) -> Result<u64, HostError> {
+        self.shared.net_requests.check(self.id())?;
+        let timeout = request.timeout;
+        let (builder, echoes) = self.http_request(request)?;
+        let send = send_request(builder.timeout(timeout), echoes);
+        let shared = Arc::downgrade(&self.shared);
+        let plugin = self.id().to_owned();
+        let client = client.map(str::to_owned);
+        self.shared.net_requests.start(self.id(), send, move || {
+            // The plugin's own completion timer, due now: delivered like any `events.schedule` one.
+            let (Some(id), Some(shared)) = (timer, shared.upgrade()) else { return false };
+            if client.as_deref().is_some_and(|c| shared.client_closed(c)) {
+                return false;
+            }
+            let mut timers = shared.timers.lock();
+            let mine = timers.entry(plugin).or_default();
+            mine.retain(|t| t.id != id);
+            mine.push(Timer { id, due: Instant::now(), client });
+            true
+        })
+    }
+
+    fn fetch_poll(&self, id: u64) -> Result<Option<Result<HttpResponse, HostError>>, HostError> {
+        self.shared.net_requests.poll(self.id(), id)
+    }
+
+    fn fetch_cancel(&self, id: u64) {
+        self.shared.net_requests.cancel(self.id(), id);
     }
 
     fn fetch_stream(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpStreamHead, HostError> {
@@ -5574,9 +5612,13 @@ impl PluginApi {
         }
         items.iter_mut().for_each(|d| d.font = d.font.take().filter(|f| !f.is_empty()));
         // Hover-card actions (API 1.21): bounded, and each command must be one the plugin declares.
+        // Up to 4 are buttons; API 1.26 allows 8, the card showing those past 3 in a More Actions menu.
         for item in &items {
+            if item.actions.len() > MAX_CARD_ACTIONS {
+                return Err(HostError::Invalid(format!("at most {MAX_CARD_ACTIONS} actions per decoration")));
+            }
             if item.actions.len() > 4 {
-                return Err(HostError::Invalid("at most 4 actions per decoration".into()));
+                self.require_api("more than 4 actions per decoration", 26)?;
             }
             for a in &item.actions {
                 if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {

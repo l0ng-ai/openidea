@@ -579,6 +579,84 @@ describe("plugin menus", () => {
     off();
   });
 
+  it("projects changes and Git Log file menu entries with their paths", () => {
+    const off = registerAction({ id: "plugin.exp.export", title: "Export", run: () => {} });
+    const plugin = { id: "exp", name: "Export", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "exp",
+          point: "menus",
+          key: "changes.context/export",
+          decl: { menu: "changes.context", command: "export", when: "resourceExtname == .java" },
+        },
+        {
+          pluginId: "exp",
+          point: "menus",
+          key: "git.log.changes.context/export",
+          decl: { menu: "git.log.changes.context", command: "export" },
+        },
+      ],
+      [plugin],
+    );
+    expect(pluginMenuItems("changes", ["/p/A.java"])).toEqual([
+      { kind: "action", action: "plugin.exp.export", arg: { path: "/p/A.java", paths: ["/p/A.java"] } },
+    ]);
+    expect(pluginMenuItems("changes", ["/p/A.txt"])).toEqual([]);
+    expect(pluginMenuItems("changes", [])).toEqual([]);
+    expect(pluginMenuItems("gitLogChanges", ["/p/A.java", "/p/B.java"])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.exp.export",
+        arg: { path: "/p/A.java", paths: ["/p/A.java", "/p/B.java"] },
+      },
+    ]);
+    expect(pluginMenuItems("gitLogChanges", [])).toEqual([]);
+    off();
+  });
+
+  it("registers plugin menus in the changes context menu groups", () => {
+    const dispose = startViewUi(() => {});
+    const off = registerAction({ id: "plugin.exp.export", title: "Export", run: () => {} });
+    const plugin = { id: "exp", name: "Export", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "exp",
+          point: "menus",
+          key: "changes.context/export",
+          decl: { menu: "changes.context", command: "export" },
+        },
+        {
+          pluginId: "exp",
+          point: "menus",
+          key: "git.log.changes.context/export",
+          decl: { menu: "git.log.changes.context", command: "export" },
+        },
+      ],
+      [plugin],
+    );
+    try {
+      const entry = {
+        kind: "action",
+        action: "plugin.exp.export",
+        arg: { path: "/p/A.java", paths: ["/p/A.java"] },
+      };
+      expect(menuGroupItems("changes", { paths: ["/p/A.java"] })).toContainEqual(entry);
+      expect(menuGroupItems("gitLogChanges", { paths: ["/p/A.java"] })).toContainEqual(entry);
+      expect(menuGroupItems("changes", { paths: [] })).toEqual([]);
+      expect(menuGroupItems("gitLogChanges", { paths: [] })).toEqual([]);
+    } finally {
+      syncUiContributions([], []);
+      off();
+      dispose();
+    }
+  });
+
   it("projects view item menu entries with the item key as argument", () => {
     const off = registerAction({ id: "plugin.k.logs", title: "Logs", run: () => {} });
     syncUiContributions(

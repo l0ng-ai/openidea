@@ -91,6 +91,18 @@ Put environments in `http-client.env.json`, and secrets in `http-client.private.
 
 OpenIDEA looks for environment files in the request file's folder, then in each parent folder up to the project root (or the containing scratch or mounted folder root, never leaving the mount), and uses the closest one by default. For requests started with `run`, OpenIDEA looks from the folder of the file where you started `run` or Run All. Files in different directories are not merged, and private overrides are not mixed across directories when choosing a source. Only string, number and boolean values are used.
 
+To send requests to a server with a self-signed certificate or one from a private authority, add the authority to your system's trusted certificates. If you can't, turn the certificate check off for an environment in `http-client.private.env.json`:
+
+```json http-client.private.env.json
+{
+  "dev": {
+    "SSLConfiguration": { "verifyHostCertificate": false }
+  }
+}
+```
+
+The setting is ignored in `http-client.env.json`. Under `$shared` it applies to every environment that doesn't set it. Without the check, anyone on the network path can read and change the traffic, so use it for development servers only.
+
 When more than one folder along the ancestor chain has environment files, an **Environment file** selector appears next to **Run with:** showing each source's relative path so you can pick the file and then an environment from that file. Both choices are remembered per request file and apply to Run, Run All, Copy as cURL, and variable navigation. Click **Reload Environments** after editing the files.
 
 ## Run requests
@@ -244,6 +256,8 @@ An indented script after a URL ending in `?` or `&` ends the URL. OpenIDEA skips
 
 `< scripts/sign.js` runs that file instead. Several scripts run in order. `client.exit()` stops only the script that called it; later scripts of the same request still run.
 
+Inline scripts are highlighted as JavaScript, and completion lists the names below. It offers only what the kind of script supports.
+
 The script can use:
 
 - `request.variables.set`, `get`, `isEmpty`, `clear` and `clearAll`, for this request only.
@@ -251,6 +265,7 @@ The script can use:
 - `client.global.set`, `get`, `clear`, `clearAll` and `isEmpty`.
 - `client.log`, `console.log` and `client.exit`.
 - `request.headers.all()` and `findByName` (the name is matched ignoring case). Each header has `name`, `getRawValue()` and `tryGetSubstitutedValue()`.
+- `request.cookiesByName(name)`, the [saved cookies](#cookies) with that name (case-sensitive) that match the request's URL. Each has `name`, `value`, `domain`, `path`, `secure`, `httpOnly` and `expires` (milliseconds since 1970, `null` for a session cookie). Set the variables of the URL first: if the final URL does not match a cookie the script has read, the request is not sent.
 - `tryGetSubstituted()` on the URL and the body, and `tryGetSubstitutedValue()` on a header. The header preview includes Base64 encoding for `Authorization: Basic user password`. The body preview decodes included files as UTF-8, replacing invalid byte sequences. The request sends the original bytes, so don’t use binary file previews for signatures that require an exact byte match.
 - `crypto` and `crypto.hmac` with `sha1`, `sha256`, `sha384`, `sha512` and `md5`: `updateWithText`, `updateWithHex`, `updateWithBase64`, `withTextSecret`, `withHexSecret`, `withBase64Secret`, `digest().toHex()` and `digest().toBase64()`. `encoding` accepts only `UTF-8` or `UTF8`, in any letter case.
 
@@ -283,6 +298,19 @@ Authorization: Bearer {{access_token}}
 ```
 
 Supported in the handler: `client.global.set` / `get` / `clear` / `clearAll` / `isEmpty`, `client.test`, `client.assert`, `client.log`, `client.exit`, `console.log`, and `response.status`, `response.body` (parsed JSON when the content type is JSON), `response.headers.valueOf` / `valuesOf`, `response.contentType.mimeType` / `charset`. Inline `> {% … %}` and `> file.js` both work. Globals live for the project session (cleared when the project closes or the IDE restarts) and are looked up in the order under Variables.
+
+`response.cookies()` and `response.cookiesByName(name)` return the cookies of the response's `Set-Cookie` headers, with the same fields as `request.cookiesByName` in a pre-request script. Cookies the server may not set, such as one for another domain, are left out. After redirects, they are the cookies of the last response.
+
+For example, Laravel Sanctum expects the value of its `XSRF-TOKEN` cookie in a header. The cookie is saved, so a pre-request script can read it, also after a restart:
+
+```http
+< {%
+const xsrf = request.cookiesByName("XSRF-TOKEN")[0];
+if (xsrf) request.variables.set("xsrf", decodeURIComponent(xsrf.value));
+%}
+POST https://example.test/login
+X-XSRF-TOKEN: {{xsrf}}
+```
 
 ## Import and run
 

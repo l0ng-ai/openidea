@@ -4,7 +4,6 @@
  */
 import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { createElement, Fragment } from "react";
-import { askUsagesDetected, fileUsages, showFileUsages, viewUsages } from "@/editor/refactor";
 import { executeAction, getAction } from "@/platform/actions";
 import {
   archiveContainerPath,
@@ -465,6 +464,7 @@ export async function safeToDelete(files: string[]): Promise<boolean> {
   }, SAFE_DELETE_PROGRESS_DELAY_MS);
   let result;
   try {
+    const { fileUsages } = await import("@/editor/refactor");
     result = await fileUsages(files, abort.signal);
   } catch {
     if (user.choice) return user.choice === "skip";
@@ -483,6 +483,7 @@ export async function safeToDelete(files: string[]): Promise<boolean> {
   if (result.status !== "ok" || !result.usages.length) return true;
   const name = files.length === 1 ? nameOf(files[0]!) : `${files.length} files`;
   const subject = files.length === 1 ? tx`File '${name}'` : tx`The ${files.length} files`;
+  const { askUsagesDetected, viewUsages } = await import("@/editor/refactor");
   const answer = await askUsagesDetected(subject, result.usages, files.length > 1);
   if (answer === "view") viewUsages(name, result.usages);
   return answer === "delete";
@@ -490,7 +491,7 @@ export async function safeToDelete(files: string[]): Promise<boolean> {
 
 /** Find Usages (⌥F7) on a file: its imports and usages of its top-level symbols from other files. */
 export function findFileUsages(path: string) {
-  return showFileUsages(path);
+  return import("@/editor/refactor").then((m) => m.showFileUsages(path));
 }
 
 /**

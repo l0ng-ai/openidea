@@ -103,3 +103,42 @@ describe("change signature of a Python function", () => {
     expect(signatureChanged(f, { ...f })).toBe(false);
   });
 });
+
+describe("change signature of a Go function", () => {
+  const row = (type: string, name: string, originalIndex: number) => ({
+    type,
+    name,
+    defaultValue: "",
+    originalIndex,
+  });
+  const f: MethodSignature = {
+    methodIdentifier: "",
+    modifier: "",
+    returnType: "(Result, error)",
+    methodName: "Combine",
+    parameters: [row("string", "first", 0), row("string", "second", 1)],
+    exceptions: [],
+    isConstructor: false,
+    delegateSupported: false,
+  };
+
+  it("previews a Go declaration", () => {
+    expect(signatureText(f, "go")).toBe("func Combine(first string, second string) (Result, error)");
+    expect(signatureText({ ...f, parameters: [], returnType: "" }, "go")).toBe("func Combine()");
+  });
+
+  it("refuses adding parameters and duplicate names", () => {
+    expect(signatureProblem(f, "go")).toBeNull();
+    expect(signatureProblem({ ...f, parameters: [...f.parameters, row("int", "x", -1)] }, "go")).toBe(
+      "Adding parameters is not supported for Go",
+    );
+    expect(signatureProblem({ ...f, parameters: [row("string", "first", 0), row("string", "first", 1)] }, "go")).toBe(
+      "Duplicate parameter name",
+    );
+  });
+
+  it("sees reordered and removed parameters", () => {
+    expect(signatureChanged(f, { ...f, parameters: [...f.parameters].reverse() })).toBe(true);
+    expect(signatureChanged(f, { ...f, parameters: [f.parameters[0]!] })).toBe(true);
+  });
+});

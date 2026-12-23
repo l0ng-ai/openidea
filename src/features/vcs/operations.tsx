@@ -27,6 +27,7 @@ import { diffInput, openVcsDiff, vcsDiffInFront, type DiffData, type DiffSide } 
 import { confirmDialog, openDialog, promptText } from "./dialogs";
 import { KIND_COLOR, fileCount } from "./model";
 import {
+  completedText,
   describeOperation,
   emptyCherryPickFeedback,
   errorMessage,
@@ -34,6 +35,7 @@ import {
   runGitOperation,
   runGitOperationWith,
   runOp,
+  stoppedText,
   type GitOperationOptions,
 } from "./ops";
 import { resumeRebaseWithEditor } from "./rebaseEditor";
@@ -594,14 +596,6 @@ async function applyCommitSelection(commits: Commit[], kind: "cherryPick" | "rev
 
   const multiple = groups.size > 1;
   const completed: string[] = [];
-  const completedText = () => {
-    const repositories = completed.join(", ");
-    return completed.length ? tx`Completed in ${repositories}.` : "";
-  };
-  const stoppedText = (repo: string) => {
-    const name = repoName(repo);
-    return [tx`Stopped in ${name}.`, completedText()].filter(Boolean).join("\n");
-  };
   let activeRepo: string | null = null;
   let cancelled = false;
   const empty = { skip: 0, createEmpty: 0 };
@@ -631,7 +625,7 @@ async function applyCommitSelection(commits: Commit[], kind: "cherryPick" | "rev
             level: "warning",
             sticky: true,
             title: pick ? "Cherry-pick has conflicts" : "Revert has conflicts",
-            body: stoppedText(repo),
+            body: stoppedText(repoName(repo), completed),
             actions: [
               { label: "Resolve…", run: () => void conflictsInstead(repo) },
               ...stoppedActions(repo, pick ? "cherry-pick" : "revert", ""),
@@ -672,7 +666,7 @@ async function applyCommitSelection(commits: Commit[], kind: "cherryPick" | "rev
       } catch (error) {
         cancelled = isCancelled(error);
         if (cancelled || !multiple || !activeRepo) throw error;
-        throw new Error([stoppedText(activeRepo), tx(errorMessage(error))].join("\n\n"), {
+        throw new Error([stoppedText(repoName(activeRepo), completed), tx(errorMessage(error))].join("\n\n"), {
           cause: error,
         });
       }
@@ -685,7 +679,7 @@ async function applyCommitSelection(commits: Commit[], kind: "cherryPick" | "rev
       userInitiated: true,
       level: "info",
       title: "Git operation cancelled",
-      body: completedText(),
+      body: completedText(completed),
     });
   }
 }
