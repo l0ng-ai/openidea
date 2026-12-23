@@ -169,6 +169,61 @@ enum Kind {
     expect(at("tagged")).toEqual(["tagged", "com.shop.Kind#tagged", true]);
   });
 
+  it("reads qualified types in front of a Java method name", () => {
+    const src = `package com.shop;
+
+class Orders<K, V> {
+    Map.Entry<K, V> first() { return null; }
+    public java.sql.Date placed(int id) { return null; }
+    static Set<Map.Entry<String, Integer>> totals(int id) { return null; }
+    Node.OfInt[] nodes(int id) { return null; }
+    Table<K>.Row<V> row(int id) { return null; }
+    public static <T> List< Map.Entry<T, ?> > entries(int id) { return null; }
+    <T extends Map.Entry<K, V>> void add(int id) { }
+    List< String > names(int id) { return null; }
+
+    boolean fits(Rect rect) {
+        this.count(rect);
+        rect.owner.count (rect);
+        return rect.width > 0 &&
+            rect.width < limit(rect) &&
+            rect.height > floor(rect) &&
+            rect.flags >> shift(rect) > 0 &&
+            rect.shape instanceof Circle(double r) &&
+            rect.fixed ? wide(rect) : tall(rect);
+    }
+
+    void load() {
+        Collections.<String> emptyList();
+        query("""
+            JOIN shop.items USING (id)
+            o.id IN (1, 2)
+            """);
+    }
+}
+`;
+    const lines = src.split("\n");
+    const at = (text: string) => {
+      const line = lines.findIndex((l) => l.includes(text));
+      return [text, methodAt("java", src, line)?.name, startsMethod("java", lines, line)];
+    };
+    for (const name of ["first", "placed", "totals", "nodes", "row", "entries", "add", "names"])
+      expect(at(`${name}(`)).toEqual([`${name}(`, `com.shop.Orders#${name}`, true]);
+    for (const text of [
+      "this.count",
+      "owner.count",
+      "limit(",
+      "floor(",
+      "shift(",
+      "Circle(",
+      "wide(",
+      "emptyList(",
+      "USING (",
+      "IN (",
+    ])
+      expect(at(text)).toEqual([text, undefined, false]);
+  });
+
   it("finds Java fields (not locals) as watchpoint ids", () => {
     expect(fieldAt("java", java, 5)).toEqual({ dataId: "com.shop.Orders#count", label: "Orders.count" });
     expect(fieldAt("java", java, 6)).toEqual({ dataId: "com.shop.Orders#NAME", label: "Orders.NAME" });
