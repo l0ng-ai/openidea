@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fieldAt, methodAt } from "../breakpoints/symbols";
+import { fieldAt, methodAt, startsMethod } from "../breakpoints/symbols";
 
 const java = `package com.shop;
 
@@ -36,6 +36,94 @@ describe("method / field declarations", () => {
     expect(methodAt("java", java, 14)).toBeNull();
     expect(methodAt("java", java, 15)).toBeNull();
     expect(methodAt("java", java, 16)).toBeNull();
+  });
+
+  it("tells Java method declarations from statements, anonymous classes, records and text", () => {
+    const src = `package com.shop;
+
+class Orders {
+    static final String HELP = """
+        It's a {
+        usage of load(id)
+        """;
+    /*
+    void old(int id) {
+    */
+    record Line(int id) {
+        int doubled(int n) { return n; }
+    }
+
+    boolean same(Object object) {
+        return object instanceof Orders;
+    }
+
+    void run(int id) {
+        if (id < 0)
+            throw failure(id);
+        else log(id);
+        assert valid(id);
+        new Thread(new Runnable() {
+            int runs = 0;
+            @Override public void run() {
+                yield compute(id);
+            }
+        });
+    }
+
+    enum Kind {
+        SMALL {
+            int size(int n) { return n; }
+        };
+        abstract int size(int n);
+    }
+
+    void stop(int id) {
+    }
+}
+`;
+    const lines = src.split("\n");
+    const at = (text: string) =>
+      methodAt(
+        "java",
+        src,
+        lines.findIndex((l) => l.includes(text)),
+      )?.name;
+    expect(at("boolean same")).toBe("com.shop.Orders#same");
+    expect(at("void run(int")).toBe("com.shop.Orders#run");
+    expect(at("int doubled")).toBe("com.shop.Orders$Line#doubled");
+    expect(at("abstract int size")).toBe("com.shop.Orders$Kind#size");
+    expect(at("void stop")).toBe("com.shop.Orders#stop");
+    const others = [
+      "usage of load",
+      "void old",
+      "record Line",
+      "throw failure",
+      "else log",
+      "assert valid",
+      "public void run()",
+      "yield compute",
+      " int size(int n) {",
+    ];
+    for (const text of others) expect([text, at(text)]).toEqual([text, undefined]);
+    // Jump to Source looks for a variable up to the start of its method, whether or not it has a name for the adapter.
+    const starts = (text: string) =>
+      startsMethod(
+        "java",
+        lines,
+        lines.findIndex((l) => l.includes(text)),
+      );
+    for (const text of ["void run(int", "public void run()", " int size(int n) {"])
+      expect([text, starts(text)]).toEqual([text, true]);
+    for (const text of ["throw failure", "else log", "assert valid", "yield compute", "record Line"])
+      expect([text, starts(text)]).toEqual([text, false]);
+    const field = (text: string) =>
+      fieldAt(
+        "java",
+        src,
+        lines.findIndex((l) => l.includes(text)),
+      );
+    expect(field("String HELP")?.dataId).toBe("com.shop.Orders#HELP");
+    expect(field("int runs")).toBeNull();
   });
 
   it("finds Java fields (not locals) as watchpoint ids", () => {
