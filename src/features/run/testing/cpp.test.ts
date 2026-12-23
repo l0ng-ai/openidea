@@ -175,6 +175,102 @@ describe("C++ test output", () => {
     expect(statuses(results)).toEqual({ "A > Crash": "failed" });
   });
 
+  it("reads GoogleTest's verdicts after output without a newline", () => {
+    // From GoogleTest 1.15.2, shortened.
+    const { events, results } = run(
+      "gtest",
+      `[----------] 2 tests from Suite
+[ RUN      ] Suite.First
+hello[       OK ] Suite.First (0 ms)
+[ RUN      ] Suite.Second
+a
+b[       OK ] Suite.Second (3 ms)
+[----------] 2 tests from Suite (0 ms total)
+
+[----------] 3 tests from Out
+[ RUN      ] Out.Fails
+t.cpp:7: Failure
+Expected equality of these values:
+  1
+  2
+
+[OK] step[  FAILED  ] Out.Fails (0 ms)
+[ RUN      ] Out.Skips
+[  SKIPPED ] Out.Skips (0 ms)
+[----------] 1 test from Nums/P
+[ RUN      ] Nums/P.Named/0
+bye[  FAILED  ] Nums/P.Named/0, where GetParam() = "[       OK ] x" (0 ms)
+[ RUN      ] Out.Last
+done[       OK ] Out.Last (0 ms)
+[==========] 6 tests from 3 test suites ran. (0 ms total)
+[  FAILED  ] Out.Fails`,
+    );
+    expect(statuses(results)).toEqual({
+      "Suite > First": "passed",
+      "Suite > Second": "passed",
+      "Out > Fails": "failed",
+      "Out > Skips": "skipped",
+      "Nums/P > Named/0": "failed",
+      "Out > Last": "passed",
+    });
+    expect(events).toContainEqual({ type: "result", path: ["Suite", "Second"], status: "passed", durationMs: 3 });
+    expect(results.node(["Suite", "First"]).output).toEqual(["hello"]);
+    expect(results.node(["Suite", "Second"]).output).toEqual(["a", "b"]);
+    expect(results.node(["Out", "Fails"]).output.at(-1)).toBe("[OK] step");
+    expect(results.node(["Nums/P", "Named/0"]).output).toEqual(["bye"]);
+  });
+
+  it("keeps markers of other tests in a GoogleTest test's output", () => {
+    const { events, results } = run(
+      "gtest",
+      [
+        "[ RUN      ] A.Outer",
+        "child: [ RUN      ] B.Inner",
+        "child: [  FAILED  ] B.Inner (1 ms)",
+        "child: [       OK ] A.OuterToo (1 ms)",
+        "[       OK ] A.Outer (2 ms)",
+      ].join("\n"),
+    );
+    expect(statuses(results)).toEqual({ "A > Outer": "passed" });
+    expect(events.filter((e) => e.type === "output")).toHaveLength(3);
+  });
+
+  it("takes a GoogleTest test's own verdict over one it printed", () => {
+    const text = [
+      "[ RUN      ] A.Outer",
+      "child: [ RUN      ] A.Outer",
+      "child: [       OK ] A.Outer (1 ms)",
+      "child: [----------] 1 test from A (1 ms total)",
+      "t.cpp:9: Failure",
+      "[  FAILED  ] A.Outer (5 ms)",
+      "[ RUN      ] A.Next",
+      "[       OK ] A.Next (0 ms)",
+    ];
+    const { events, results } = run("gtest", text.join("\n"));
+    expect(statuses(results)).toEqual({ "A > Outer": "failed", "A > Next": "passed" });
+    expect(locations(events)).toEqual(["A > Outer @ t.cpp:9"]);
+    expect(events.filter((e) => e.type === "result")).toHaveLength(2);
+    // Crashed after printing it.
+    expect(statuses(run("gtest", text.slice(0, 3).join("\n")).results)).toEqual({ "A > Outer": "failed" });
+  });
+
+  it("fails a GoogleTest test whose failure comes after a printed verdict and suite end", () => {
+    const text = [
+      "[ RUN      ] A.Outer",
+      "[ RUN      ] A.Outer",
+      "hi[       OK ] A.Outer (0 ms)",
+      "[----------] 1 test from A (0 ms total)",
+      "[  FAILED  ] A.Outer, where GetParam() = 3 (5 ms)",
+    ];
+    expect(statuses(run("gtest", text.join("\n")).results)).toEqual({ "A > Outer": "failed" });
+    // Only the summary names it.
+    const summary = [...text.slice(0, 4), "[ RUN      ] A.Next", "[       OK ] A.Next (0 ms)", "[==========] 2 tests"];
+    expect(statuses(run("gtest", [...summary, "[  FAILED  ] A.Outer"].join("\n")).results)).toEqual({
+      "A > Outer": "failed",
+      "A > Next": "passed",
+    });
+  });
+
   it("reads Catch2's TeamCity reporter, at the failed assertion", () => {
     const { events, results } = run("catch2", CATCH2);
     expect(statuses(results)).toEqual({
