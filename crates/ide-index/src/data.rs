@@ -12,6 +12,7 @@
 use ide_core::{Range, SymbolKind, TypeFlavor};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::ops::Range as IndexRange;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -445,6 +446,37 @@ pub(crate) struct SymHead {
     pub name: Span,
 }
 
+/// Where each container of one file is stored. Members of a class follow each other, so the
+/// previous container is compared before the map is asked.
+pub(crate) struct Containers<K> {
+    last: Option<(K, Span)>,
+    spans: HashMap<K, Span>,
+}
+
+impl<K: Copy + Eq + Hash> Containers<K> {
+    pub(crate) fn new() -> Self {
+        Self { last: None, spans: HashMap::new() }
+    }
+
+    /// Forgets the previous file's containers.
+    pub(crate) fn clear(&mut self) {
+        self.last = None;
+        self.spans.clear();
+    }
+
+    /// The span of `container`; `write` stores its text when this file does not hold it yet.
+    pub(crate) fn span(&mut self, container: K, write: impl FnOnce() -> Span) -> Span {
+        if let Some((last, span)) = self.last
+            && last == container
+        {
+            return span;
+        }
+        let span = *self.spans.entry(container).or_insert_with(write);
+        self.last = Some((container, span));
+        span
+    }
+}
+
 /// What only some type definitions have, kept beside the columns: a slot in every row would
 /// cost more than the entries do.
 #[derive(Clone, Copy)]
@@ -589,13 +621,13 @@ impl SymTable {
     fn push(&mut self, symbols: &[StoredSymbol]) -> (u32, u64) {
         let start = self.head.len() as u32;
         let mut agg_mask = 0u64;
-        let mut containers: HashMap<&str, Span> = HashMap::new();
+        let mut containers = Containers::new();
         for s in symbols {
             let mask = char_mask(&s.name);
             agg_mask |= mask;
             let name = self.intern(&s.name);
             let container = match &s.container {
-                Some(c) => *containers.entry(c).or_insert_with(|| self.intern(c)),
+                Some(c) => containers.span(c.as_str(), || self.intern(c)),
                 None => Span::NONE,
             };
             let bases = if s.bases.is_empty() { Span::NONE } else { self.intern(&s.bases.join("\0")) };
@@ -652,7 +684,7 @@ impl SymTable {
         let mut extras = Vec::with_capacity(self.extras.len());
         let mut live = 0u32;
         // The containers of the file being copied: old span to new.
-        let mut containers: HashMap<Span, Span> = HashMap::new();
+        let mut containers = Containers::new();
         for (slot, row) in rows.iter_mut().enumerate() {
             if !row.live {
                 row.sym_start = 0;
@@ -675,7 +707,7 @@ impl SymTable {
                 if container_span.start == u32::MAX {
                     container.push(Span::NONE);
                 } else {
-                    container.push(*containers.entry(container_span).or_insert_with(|| {
+                    container.push(containers.span(container_span, || {
                         let c = container_span.get(&self.text);
                         let span = Span::of(&text, c);
                         text.push_str(c);
