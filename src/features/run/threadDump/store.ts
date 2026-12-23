@@ -1,5 +1,6 @@
 // A thread dump tab's state: the dump and how the user is looking at it. The tab lives in the
 // Run tool window's tab list (`useStackTraces`), so these are plain functions over a tab.
+import { tx } from "@/platform/i18n";
 import type { DebugSessionId, JvmThreadDump, RunId, VirtualThreadsNote } from "@/platform/ipc";
 import { parseThreadDump, threadLabel, type DumpThread, type ThreadDump, type ThreadState } from "./parse";
 import { monitorCycles, virtualThreads } from "./parseJson";
@@ -33,6 +34,8 @@ export interface ThreadDumpTab {
   selected: number | null;
   filter: string;
   hideJvm: boolean;
+  /** List threads with the same state and stack as one row. */
+  mergeIdentical: boolean;
 }
 
 const EMPTY_DUMP: ThreadDump = { header: "", threads: [], deadlocks: [] };
@@ -103,6 +106,7 @@ export function threadDumpTab(
     selected: defaultSelection(dump, hideJvm),
     filter: "",
     hideJvm,
+    mergeIdentical: false,
   };
 }
 
@@ -121,18 +125,49 @@ export function withDumpText(tab: ThreadDumpTab, text: string, virtual: VirtualS
   };
 }
 
-/** The listed threads with a heading over the virtual ones and one over each of their containers. */
-export function threadRows(threads: readonly DumpThread[], shown: readonly number[]): ThreadRow[] {
+/**
+ * Same key, same row under Merge identical stack traces: the state, the frames and the locks (a JSON dump
+ * keeps them out of the frames) match, within one container. Deadlocked threads stay apart, and so do
+ * threads without a stack (the JVM's native ones).
+ */
+export function stackKey(threads: readonly DumpThread[], i: number): string {
+  const t = threads[i]!;
+  if (t.deadlocked || !t.frames.length) return String(i);
+  return JSON.stringify([t.container, t.state, t.stateDetail, t.frames, t.waitsOn, t.holds]);
+}
+
+/** The listed threads by `stackKey`; the first of each group stands for it in the list. */
+export function identicalThreads(threads: readonly DumpThread[], shown: readonly number[]): Map<string, number[]> {
+  const groups = new Map<string, number[]>();
+  for (const i of shown) {
+    const key = stackKey(threads, i);
+    const group = groups.get(key);
+    if (group) group.push(i);
+    else groups.set(key, [i]);
+  }
+  return groups;
+}
+
+/**
+ * The listed threads with a heading over the virtual ones and one over each of their containers.
+ * With `groups` (`identicalThreads`), only the first thread of each; the count stays that of all.
+ */
+export function threadRows(
+  threads: readonly DumpThread[],
+  shown: readonly number[],
+  groups: ReadonlyMap<string, readonly number[]> | null = null,
+): ThreadRow[] {
   const platform: ThreadRow[] = [];
   const byContainer = new Map<string, number[]>();
   let count = 0;
   for (const i of shown) {
     const container = threads[i]!.container;
+    if (container !== undefined) count++;
+    if (groups && groups.get(stackKey(threads, i))?.[0] !== i) continue;
     if (container === undefined) {
       platform.push(i);
       continue;
     }
-    count++;
     const group = byContainer.get(container);
     if (group) group.push(i);
     else byContainer.set(container, [i]);
@@ -159,12 +194,22 @@ export function stateCounts(threads: readonly DumpThread[], shown: readonly numb
   return [...counts];
 }
 
-/** The selected thread's console text, laid out as in the dump so the frames read the same. */
-export function threadStackText(t: DumpThread): string {
-  const head = [t.name ? `"${t.name}"` : null, t.number === null ? null : `#${t.number}`, t.daemon ? "daemon" : null]
+function threadHead(t: DumpThread): string {
+  return [t.name ? `"${t.name}"` : null, t.number === null ? null : `#${t.number}`, t.daemon ? "daemon" : null]
     .filter(Boolean)
     .join(" ");
+}
+
+/** The selected thread's console text, laid out as in the dump so the frames read the same. */
+export function threadStackText(t: DumpThread): string {
   const state =
     t.state === "UNKNOWN" ? [] : [`   java.lang.Thread.State: ${t.state}${t.stateDetail ? ` (${t.stateDetail})` : ""}`];
-  return [head, ...state, ...t.frames.map((f) => `\t${f}`)].join("\n");
+  return [threadHead(t), ...state, ...t.frames.map((f) => `\t${f}`)].join("\n");
+}
+
+/** A merged row's console text: the stack first, so that a long list of threads does not push it away. */
+export function mergedStackText(threads: readonly DumpThread[]): string {
+  return [threadStackText(threads[0]!), "", tx("Threads with this stack trace:"), ...threads.map(threadHead)].join(
+    "\n",
+  );
 }
