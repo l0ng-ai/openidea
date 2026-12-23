@@ -7,7 +7,7 @@ description: "Run a configuration with coverage and see covered, partly covered 
 
 - **Editor gutter**: a stripe per line. Green is covered, yellow is partly covered (not every branch or block ran), red is not covered. Hover a stripe for the hit count and branch count.
 - **Project view**: a percentage of covered lines next to each file and folder.
-- **Coverage tool window**: a tree of folders and files with **Line, %** and **Branch, %** columns. Click a column header to sort; open a file from the tree. **Hide Fully Covered Files** (the filter button in its header) leaves only files with uncovered lines or branches. **Show Only Modified Files** (next to it) leaves only files with uncommitted changes in your change lists; the two filters combine.
+- **Coverage tool window**: a tree of folders and files with **Line, %** and **Branch, %** columns. Click a column header to sort; open a file from the tree. **Hide Fully Covered Files** (the filter button in its header) leaves only files with uncovered lines or branches. **Show Only Modified Files** (next to it) leaves only files with uncommitted changes in your change lists; the two filters combine. The **⋮** menu has two options, both off by default: **Always Select Opened File** selects the file of the active editor tab in the tree, and **Navigate with Single Click** opens the file you select with a click or the arrow keys and leaves the focus in the tree.
 
 ## Run with coverage
 
@@ -73,6 +73,16 @@ File paths recorded on another machine are mapped into the project by their long
 
 Each coverage run or imported report is a suite. The last five runs stay available as tabs in the Coverage tool window header.
 
-**Manage Coverage Reports…** (`⌘⌥F6` / `Ctrl+Alt+F6`) opens the **Coverage Reports** dialog: choose a suite and click **Show Selected**, **Delete** a suite, or **Import…** more reports. Imported reports are remembered per project.
+**Manage Coverage Reports…** (`⌘⌥F6` / `Ctrl+Alt+F6`) opens the **Coverage Reports** dialog: choose a suite and click **Show Selected**, **Delete** a suite, or **Import…** more reports. Double-clicking a suite shows it too. Imported reports are remembered per project.
+
+To see several suites together, for example unit and integration tests, select them with `⌘`/`Ctrl`-click or `⇧` and click **Show Selected**. The editor, the project view and a tab of their own in the Coverage tool window show the merged results: a line is covered if at least one of the suites executed it, and its hit counts add up. The IDE compares how many branches of a line each suite covered, not which ones, so a merged line shows the highest count: two suites that take different branches can still leave it partly covered. Click the tab of a single suite to go back to it; a new coverage run is shown on its own.
+
+## Generate an HTML report
+
+**Run › Generate Coverage Report…**, also a button in the Coverage tool window header, saves the suite you are looking at as HTML pages that you can open without the IDE. Choose the output directory (`htmlReport` in the project by default) and whether to open the report in the browser. `index.html` lists the files with their percentages, and each file of the project has a page with its source, hit counts and covered, partly covered and uncovered lines in color. Files of an imported report that are not in the project are listed without their source.
+
+If several suites are shown, the report has their merged results. The filters of the tool window don't apply to it. Generating into the same directory again replaces the earlier report; the IDE refuses a directory whose `index.html` or `sources` folder is not from a coverage report.
+
+## Hide coverage
 
 To remove the highlighting, use **Run › Hide Coverage** or the button in the Coverage tool window. **Show Coverage** brings the selected suite back. Editor stripes follow your edits until the next run.

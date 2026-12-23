@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reversedMoves, withEditorsFollowing } from "@/editor/fileMoves";
 import { useProject } from "@/platform/project";
 import type { Breakpoint, FileMove } from "@/platform/ipc";
+import { useBookmarkGroups } from "@/workbench/contributions";
 import { activate } from "../index";
+import { breakpointsBookmarkGroup } from "../breakpoints/bookmarks";
 import {
   addBreakpoint,
   breakpointsOf,
@@ -165,6 +167,10 @@ describe("breakpoints follow renamed and moved files", () => {
     await move({ from, to });
     expect(useOverlays.getState().popover).toMatchObject({ path: to, id: bp.id, x: 1, y: 2 });
     useOverlays.setState({ popover: null });
+  });
+
+  it("registers the Breakpoints group in the Bookmarks tool window", () => {
+    expect(useBookmarkGroups.getState().groups.get("debugger.breakpoints")).toBe(breakpointsBookmarkGroup);
   });
 
   it("does nothing for files without breakpoints", async () => {

@@ -8,6 +8,7 @@ import {
   customProfileId,
   CUCUMBER_UNDEFINED_STEP_INSPECTION,
   JAVA_SERIAL_VERSION_INSPECTION,
+  MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
   PYTHON_REQUIREMENTS_INSPECTION,
   SPELLING_INSPECTION,
   SPELLING_OPTIONS,
@@ -24,6 +25,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["PyPackageRequirementsInspection", PYTHON_REQUIREMENTS_INSPECTION],
   ["SerializableHasSerialVersionUIDField", JAVA_SERIAL_VERSION_INSPECTION],
   ["CucumberUndefinedStep", CUCUMBER_UNDEFINED_STEP_INSPECTION],
+  ["MavenDuplicateDependenciesInspection", MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION],
   // PyCharm's short names are the `# noinspection` id plus "Inspection".
   ...BUILTIN_INSPECTIONS.flatMap((b) => (b.suppressId ? [[`${b.suppressId}Inspection`, b.id] as const] : [])),
 ]);

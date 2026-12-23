@@ -24,7 +24,7 @@ mod model;
 mod old_jdk;
 
 pub use classfile::{ClassFile, ConstantValue, class_file_access, class_file_header, class_file_name, constant_fields};
-pub(crate) use javac::with_heap_limit;
+pub(crate) use javac::with_ide_options;
 pub use javac::{JavacPool, Reply, ServerKey};
 
 use incremental::{ClassRecord, SetStamp, SetState};
@@ -543,6 +543,7 @@ pub struct JavaBuild<'a> {
     /// Explicit Maven goals the project's settings allow the IDE to skip in compile phases.
     pub ignored_maven_compile_goals: &'a [String],
     pub javac_heap_mb: Option<u32>,
+    pub javac_vm_options: &'a [String],
     pub service: &'a JavaBuildService,
     /// The JDK home that compiles for a release, when Maven's environment names none.
     pub jdk: &'a (dyn Fn(Option<u32>) -> Option<PathBuf> + Sync),
@@ -2141,7 +2142,11 @@ impl JavaBuild<'_> {
             upstream_states,
             processor_states: processor_states(&config, &classpath, outputs),
             processor_path: config.processor_path.unwrap_or_default(),
-            jvm_args: with_heap_limit(jvm_config(top, &subdir(self.root, top.rel_dir())), self.javac_heap_mb),
+            jvm_args: with_ide_options(
+                jvm_config(top, &subdir(self.root, top.rel_dir())),
+                self.javac_vm_options,
+                self.javac_heap_mb,
+            ),
             java_home,
             encoding: encoding.as_deref(),
             state_file: state_path(dir, project, test, "compile"),

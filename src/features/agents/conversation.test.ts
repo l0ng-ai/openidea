@@ -3,11 +3,19 @@ import {
   fileHref,
   findAll,
   findRanges,
+  formatClockTooltip,
   formatDuration,
+  formatIdleAge,
+  formatSentAt,
+  formatTimeDivider,
+  formatTimeRange,
   isFindRangeShown,
+  isLongTurn,
   pathLink,
   quoteText,
+  sameCalendarDay,
   symbolRef,
+  TIME_GAP_MS,
   userMessageText,
   webUrl,
   withQuote,
@@ -51,6 +59,24 @@ describe("pathLink", () => {
     });
     expect(pathLink("~/.freehand/skills/demo/SKILL.md", cwd)).toBeNull();
   });
+  it.each([
+    ["src/a.ts:10-20", 9, undefined],
+    ["src/a.ts:10:3-20:5", 9, 2],
+    ["src/a.ts#L10-L20", 9, undefined],
+    ["src/a.ts#L10-20", 9, undefined],
+    ["src/a.ts#L10C3", 9, 2],
+    ["src/a.ts#L10C3-L20C5", 9, 2],
+  ])("opens a range of lines at its start: %s", (text, line, col) => {
+    const at = { line, ...(col === undefined ? {} : { col }) };
+    expect(pathLink(text, cwd)).toEqual({ path: "/repo/src/a.ts", ...at });
+    expect(pathLink(`/abs/${text}`, cwd)).toEqual({ path: "/abs/src/a.ts", ...at });
+    expect(pathLink(`~/${text}`, cwd, "/Users/alice")).toEqual({ path: "/Users/alice/src/a.ts", ...at });
+    expect(fileHref(text, cwd)).toEqual({ path: "/repo/src/a.ts", ...at });
+  });
+  it.each(["src/a.ts:10-", "src/a.ts:-20", "src/a.ts#L10-", "src/a.ts#L10-x", "src/a.ts-20"])(
+    "doesn't read a range that isn't one: %s",
+    (text) => expect(pathLink(text, cwd)).toBeNull(),
+  );
   it("ignores code that isn't a path", () => {
     for (const t of [
       "foo()",
@@ -187,6 +213,10 @@ describe("fileHref", () => {
   it("resolves a link against the task folder", () => {
     expect(fileHref("docs/my%20notes.md:3", cwd)).toEqual({ path: "C:/repo/docs/my notes.md", line: 2 });
     expect(fileHref("/abs/x.py#L7", cwd)).toEqual({ path: "/abs/x.py", line: 6 });
+    expect(fileHref("Makefile#L10-L20", cwd)).toEqual({ path: "C:/repo/Makefile", line: 9 });
+    expect(fileHref("docs/my%20notes.md:3-8", cwd)).toEqual({ path: "C:/repo/docs/my notes.md", line: 2 });
+    for (const name of ["logs/2026-12-23", "logs/2026-12-23T10:15:30-0500", "logs/run-10:30-45"])
+      expect(fileHref(name, cwd)).toEqual({ path: `C:/repo/${name}` });
     expect(fileHref("https://x.dev/a.md", cwd)).toBeNull();
     expect(fileHref("#top", cwd)).toBeNull();
   });
@@ -229,6 +259,58 @@ describe("formatDuration", () => {
     expect(formatDuration(12_400)).toBe("12s");
     expect(formatDuration(65_000)).toBe("1m 05s");
     expect(formatDuration(2 * 3600_000 + 3 * 60_000)).toBe("2h 03m");
+  });
+});
+
+describe("long-run timing formatting", () => {
+  const local = (day: number, h: number, m: number, s = 0) => new Date(2026, 11, day, h, m, s).getTime();
+
+  it("detects long turns across the 15-minute threshold or midnight", () => {
+    expect(isLongTurn(local(22, 10, 0), local(22, 10, 14))).toBe(false);
+    expect(isLongTurn(local(22, 10, 0), local(22, 10, 0) + TIME_GAP_MS)).toBe(true);
+    expect(isLongTurn(local(22, 23, 59), local(23, 0, 1))).toBe(true);
+    expect(isLongTurn(local(22, 10, 5), local(22, 10, 0))).toBe(false);
+    expect(sameCalendarDay(local(22, 23, 59), local(23, 0, 0))).toBe(false);
+    expect(sameCalendarDay(local(23, 0, 0), local(23, 23, 59))).toBe(true);
+  });
+
+  it("formats same-day and midnight-crossing ranges without duplicating dates", () => {
+    const now = local(23, 14, 0);
+    const sameToday = formatTimeRange(local(23, 9, 10), local(23, 11, 45), now);
+    expect(sameToday).toBe(`${formatSentAt(local(23, 9, 10), now)} – ${formatSentAt(local(23, 11, 45), now)}`);
+
+    const earlierDay = formatTimeRange(local(22, 9, 10), local(22, 11, 45), now);
+    const datePart = new Date(local(22, 9, 10)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    expect(earlierDay.split(datePart).length - 1).toBe(1);
+
+    const acrossMidnight = formatTimeRange(local(22, 23, 24), local(23, 2, 40), now);
+    const dec23 = new Date(local(23, 2, 40)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    expect(acrossMidnight).toContain(datePart);
+    expect(acrossMidnight).toContain(dec23);
+  });
+
+  it("includes the date on time dividers only when crossing a day boundary", () => {
+    const sameDay = formatTimeDivider(local(22, 23, 44), local(22, 23, 24));
+    const dec22 = new Date(local(22, 23, 44)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    expect(sameDay).not.toContain(dec22);
+
+    const nextDay = formatTimeDivider(local(23, 0, 8), local(22, 23, 44));
+    const dec23 = new Date(local(23, 0, 8)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    expect(nextDay).toContain(dec23);
+  });
+
+  it("formats idle ages and clock tooltips", () => {
+    expect(formatIdleAge(60_000)).toBe("1m");
+    expect(formatIdleAge(4 * 60_000 + 50_000)).toBe("4m");
+    expect(formatIdleAge(60 * 60_000)).toBe("1h");
+    expect(formatIdleAge(125 * 60_000)).toBe("2h 05m");
+
+    const s = local(22, 23, 24, 5);
+    const e = local(22, 23, 24, 25);
+    expect(formatClockTooltip(s)).toBe(new Date(s).toLocaleString());
+    expect(formatClockTooltip(s, e)).toBe(`${new Date(s).toLocaleString()} – ${new Date(e).toLocaleTimeString()}`);
+    const next = local(23, 0, 8, 0);
+    expect(formatClockTooltip(s, next)).toBe(`${new Date(s).toLocaleString()} – ${new Date(next).toLocaleString()}`);
   });
 });
 

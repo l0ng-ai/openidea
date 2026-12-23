@@ -47,15 +47,18 @@ export function parseYaml(text: string): Map<string, string> {
   return out;
 }
 
-/** `${PORT:8081}` → `8081`; a placeholder without a default is unknown. */
+/** An innermost placeholder; its default may hold plain braces, two deep (`${BASE:/{id:[0-9]{3}}}`). */
+const INNERMOST_PLACEHOLDER = /\$\{([^{}:]*)(?::((?:[^${}]|\$(?!\{)|\{(?:[^{}]|\{[^{}]*\})*\})*))?\}/;
+
+/** `${PORT:8081}` and `${PORT:${SERVER_PORT:8081}}` → `8081`; a placeholder without a default is unknown. */
 export function resolveConfigValue(value: string | undefined): string | null {
   if (value === undefined) return null;
-  let unknown = false;
-  const out = value.replace(/\$\{[^}:]*(?::([^}]*))?\}/g, (_m, def: string | undefined) => {
-    if (def === undefined) unknown = true;
-    return def ?? "";
-  });
-  return unknown ? null : out;
+  let out = value;
+  for (let m; (m = INNERMOST_PLACEHOLDER.exec(out));) {
+    if (m[2] === undefined) return null;
+    out = out.slice(0, m.index) + m[2] + out.slice(m.index + m[0].length);
+  }
+  return out;
 }
 
 /** `http://localhost:<server.port><context path>` from Spring Boot / Quarkus configuration (first file with a value wins). */

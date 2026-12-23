@@ -43,11 +43,43 @@ interface Token {
   col: number;
 }
 
+/** The end of the Scala string interpolation (`s"…"`) whose quote is at `at`; null when it isn't closed. */
+function interpolationEnd(src: string, at: number): number | null {
+  const raw = src.startsWith('"""', at);
+  let i = at + (raw ? 3 : 1);
+  while (i < src.length) {
+    const c = src[i];
+    if (raw ? src.startsWith('"""', i) : c === '"') {
+      i += raw ? 3 : 1;
+      while (raw && src[i] === '"') i++;
+      return i;
+    }
+    if (c === "\n" && !raw) return null;
+    if ((c === "\\" && !raw) || (c === "$" && src[i + 1] === "$")) i += 2;
+    else if (c === "$" && src[i + 1] === "{") {
+      // The expression can hold strings, braces and line breaks of its own.
+      let depth = 0;
+      for (i++; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}" && --depth === 0) break;
+        else if (src[i] === '"') {
+          const end = interpolationEnd(src, i);
+          if (end === null) return null;
+          i = end - 1;
+        }
+      }
+      i++;
+    } else i++;
+  }
+  return null;
+}
+
 /** Blanks comments, strings, text blocks and char literals (newlines kept). */
 export function stripCommentsAndStrings(src: string): string {
   let out = "";
   let i = 0;
   const n = src.length;
+  let interpolated: number | null;
   const blank = (s: string) => s.replace(/[^\n]/g, " ");
   while (i < n) {
     const c = src[i]!;
@@ -62,17 +94,29 @@ export function stripCommentsAndStrings(src: string): string {
       const stop = end < 0 ? n : end + 2;
       out += blank(src.slice(i, stop));
       i = stop;
+    } else if (c === "`" && /^`[^`\n]+`/.test(src.slice(i, i + 200))) {
+      // A quoted name (Kotlin, Scala) can hold anything: `application/*`.
+      const stop = src.indexOf("`", i + 1) + 1;
+      out += src.slice(i, stop);
+      i = stop;
+    } else if (c === '"' && /\w/.test(src[i - 1] ?? "") && (interpolated = interpolationEnd(src, i))) {
+      out += '"' + blank(src.slice(i + 1, interpolated - 1)) + '"';
+      i = interpolated;
     } else if (c === '"' && src.startsWith('"""', i)) {
       const end = src.indexOf('"""', i + 3);
-      const stop = end < 0 ? n : end + 3;
+      let stop = end < 0 ? n : end + 3;
+      // Kotlin and Scala: quotes right before the closing ones belong to the string.
+      while (src[stop] === '"') stop++;
       out += '""' + blank(src.slice(i + 2, stop));
       i = stop;
     } else if (c === '"' || c === "'") {
       let j = i + 1;
       while (j < n && src[j] !== c && src[j] !== "\n") j += src[j] === "\\" ? 2 : 1;
-      const stop = Math.min(n, j + 1);
-      out += c + blank(src.slice(i + 1, stop - 1)) + (src[stop - 1] === c ? c : " ");
-      i = stop;
+      if (src[j] === c) out += c + blank(src.slice(i + 1, j++)) + c;
+      // Not closed on its line: a Scala symbol (`'name`), or a string still being typed.
+      else if (c === "'") out += src.slice(i, (j = i + 1));
+      else out += c + blank(src.slice(i + 1, j));
+      i = j;
     } else {
       out += c;
       i++;
