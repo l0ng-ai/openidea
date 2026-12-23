@@ -617,6 +617,11 @@ export const intellijWindows: Record<string, string[]> = {
   "find.popup.previousResult": ["Shift+F3", "Ctrl+Shift+L"],
   "find.popup.openResult": jumpToSource,
   "find.popup.recentSearches": ["Alt+Down"],
+  // After Go to Declaration, Save As and Copy Path, whose keys these take in a Markdown file.
+  "markdown.toggleBold": ["Ctrl+B"],
+  "markdown.toggleItalic": ["Ctrl+I"],
+  "markdown.toggleStrikethrough": ["Ctrl+Shift+S"],
+  "markdown.toggleCodeSpan": ["Ctrl+Shift+C"],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Ctrl+Shift+Enter"],

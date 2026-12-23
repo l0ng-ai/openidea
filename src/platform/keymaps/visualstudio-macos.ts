@@ -77,6 +77,8 @@ export const visualStudioMacos: Record<string, string[]> = {
   "editor.rightWithSelection": ["Shift+Right", "Ctrl+Shift+Right"],
   "editor.toggleLocalWhitespaces": ["Meta+R W", "Meta+R Meta+W"],
   "file.openFile": ["Meta+O"],
+  // Its key is Save here.
+  "markdown.toggleStrikethrough": [],
   "file.save": ["Shift+Meta+S"],
   "file.saveAs": [],
   "find.highlightUsages": ["Alt+Shift+F11"],
