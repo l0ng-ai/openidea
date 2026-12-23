@@ -6,15 +6,18 @@ import { setContext } from "@/platform/context";
 import { maybeEditorService } from "@/workbench/contributions";
 import { existingNotebookSession, type NotebookSession, type NotebookView } from "./session";
 
-interface Focused {
+export interface Focused {
   session: NotebookSession;
   view?: NotebookView;
 }
 
 let focused: Focused | null = null;
+/** The pane that had focus last, for a notebook shown in several. */
+let recent: Focused | null = null;
 
 function setFocused(next: Focused | null) {
   focused = next;
+  if (next) recent = next;
   setContext("notebookFocus", !!next);
 }
 
@@ -33,15 +36,17 @@ export function trackNotebookFocus(root: Element, session: NotebookSession, view
   return () => {
     document.removeEventListener("focusin", onFocusIn);
     if (focused === own) setFocused(null);
+    if (recent === own) recent = null;
   };
 }
 
 /** The notebook that has focus, else the active tab's: a popup such as Find Action holds focus itself. */
-function target(): Focused | null {
+export function target(): Focused | null {
   if (focused) return focused;
   const path = maybeEditorService()?.activeInput?.()?.path;
   const session = path ? existingNotebookSession(path) : undefined;
-  return session ? { session } : null;
+  if (!session) return null;
+  return recent?.session === session ? recent : { session };
 }
 
 type Next = "stay" | "select" | "insert";
