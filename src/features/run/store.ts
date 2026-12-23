@@ -1007,14 +1007,14 @@ function newRuntime(config: RunConfig): SessionRuntime {
     if (tests && parser) applyTests(parser.feed(line));
   };
   const framework = tests && parser ? frameworkFor(config) : null;
-  // PHPUnit `--teamcity` and Gradle's test init script report through service messages, Minitest,
-  // node:test, Mocha, Jasmine and Python's unittest and doctest through the IDE's own reporters (RSpec has none: its progress dots must show as they come).
+  // PHPUnit `--teamcity` and Gradle's test init script report through service messages, Minitest, RSpec,
+  // node:test, Mocha, Jasmine and Python's unittest and doctest through the IDE's own reporters.
   const stdout =
     framework === "go"
       ? new GoTestOutput(feed)
       : framework === "phpunit" || framework === "jvm" || framework === "cypress" || framework === "catch2" // Cypress, Catch2: their `teamcity` reporter
         ? new TeamcityOutput(feed, framework !== "phpunit")
-        : framework === "ruby" && config.kind !== "rspec"
+        : framework === "ruby"
           ? new RubyTestOutput(feed)
           : framework === "node-test" ||
               framework === "mocha" ||

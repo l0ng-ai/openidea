@@ -2,6 +2,7 @@
 //! for "Emulate terminal in output console"), stream output, stdin, stop.
 
 use crate::junit::{ReportSnapshot, TestCaseReport};
+use crate::ruby_reporter::RecordFilter;
 use crate::utf8::OutputDecoder;
 use crate::{OutputChunk, RunAttach, RunConfig, RunInfo};
 use ide_core::pty::native_pty_system;
@@ -525,19 +526,27 @@ pub(crate) fn resolve_launch_executable(root: &Path, config: &RunConfig, command
     Ok(program)
 }
 
-/// "Save console output to file": everything shown in the console is also written to `path`.
-fn tee_output(path: &Path, on_output: OutputFn) -> IdeResult<OutputFn> {
+/// "Save console output to file": everything shown in the console is also written to `path`. `records`
+/// takes out those of the IDE's Ruby test reporter.
+fn tee_output(path: &Path, mut records: Option<RecordFilter>, on_output: OutputFn) -> IdeResult<OutputFn> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let file = std::fs::File::create(path)
         .map_err(|e| IdeError::invalid(format!("cannot write console output to {}: {e}", path.display())))?;
-    let file = Mutex::new(std::io::LineWriter::new(file));
-    Ok(Arc::new(move |chunk: OutputChunk| {
-        let text = match &chunk {
-            OutputChunk::Stdout { text } | OutputChunk::Stderr { text } | OutputChunk::System { text } => text,
+    let mut file = std::io::LineWriter::new(file);
+    let write = Mutex::new(move |chunk: &OutputChunk| {
+        let mut keep = |chunk: &OutputChunk| {
+            let (OutputChunk::Stdout { text } | OutputChunk::Stderr { text } | OutputChunk::System { text }) = chunk;
+            let _ = file.write_all(text.as_bytes());
         };
-        let _ = file.lock().write_all(text.as_bytes());
+        match &mut records {
+            Some(records) => records.chunks(chunk).iter().for_each(keep),
+            None => keep(chunk),
+        }
+    });
+    Ok(Arc::new(move |chunk: OutputChunk| {
+        (write.lock())(&chunk);
         on_output(chunk);
     }))
 }
@@ -660,7 +669,10 @@ impl ProcessManager {
         }
         let on_output: OutputFn = Arc::from(on_output);
         let on_output = match extras.output_file.as_deref() {
-            Some(file) => tee_output(&resolve_cwd(root, Some(Path::new(file))), on_output)?,
+            Some(file) => {
+                let records = crate::ruby_reporter::applies(config).then(RecordFilter::default);
+                tee_output(&resolve_cwd(root, Some(Path::new(file))), records, on_output)?
+            }
             None => on_output,
         };
         let stop = if let Some(direct) = options.direct_stop.clone() {
@@ -1406,6 +1418,11 @@ pub(crate) fn inherited_env(root: &Path) -> BTreeMap<String, String> {
         ide_core::process::shell_env_in(root).filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
     );
     vars
+}
+
+/// The variables a run adds to the ones it inherits.
+pub(crate) fn configured_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
+    Ok(launch_env(root, config)?.vars)
 }
 
 pub(crate) fn resolved_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {

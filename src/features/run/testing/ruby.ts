@@ -15,6 +15,7 @@
  * 7 runs, 5 assertions, 1 failures, 1 errors, 1 skips
  * ```
  */
+import { stripAnsi } from "@/ui/ansi";
 import { parseDuration, TestStdout, type TestEvent, type TestOutputParser, type TestStatus } from "./types";
 
 // Spec descriptions keep their spaces and punctuation in both the class and the test name
@@ -87,13 +88,19 @@ const located = (path: string[]): TestEvent => ({
   location: { path: path[1]!, className: path[0], resolve: "rubyTest" },
 });
 
-/** Starts a record of the IDE's own Minitest reporter (`ide-run/src/ruby_reporter`); a JSON object follows. */
+/** Starts a record of the IDE's own Minitest and RSpec reporters (`ide-run/src/ruby_reporter`); a JSON object follows. */
 export const RECORD_MARK = "@@OPENIDEA@@";
 
 interface ReporterRecord {
-  t: "start" | "result" | "summary";
+  /** `group`: an RSpec group begins; `printed`: what the running RSpec example prints ends here. */
+  t: "group" | "start" | "printed" | "result" | "summary";
+  /** Minitest: the class and the method. */
   c?: string;
   n?: string;
+  /** RSpec: the descriptions of the groups, then the example's. */
+  p?: string[];
+  /** RSpec: the path the example started at, before RSpec named it after its matcher. */
+  from?: string[];
   s?: "passed" | "failed" | "skipped";
   /** Seconds. */
   d?: number | null;
@@ -106,14 +113,16 @@ interface ReporterRecord {
   skips?: number;
 }
 
-/** What a reporter record says: the test's real file and line, its status, time and failure text. */
-function fromRecord(json: string): TestEvent[] {
-  let r: ReporterRecord;
+function parseRecord(json: string): ReporterRecord | null {
   try {
-    r = JSON.parse(json) as ReporterRecord;
+    return JSON.parse(json) as ReporterRecord;
   } catch {
-    return [];
+    return null;
   }
+}
+
+/** What a reporter record says: the test's real file and line, its status, time and failure text. */
+function fromRecord(r: ReporterRecord): TestEvent[] {
   if (r.t === "summary") {
     const failed = (r.failures ?? 0) + (r.errors ?? 0);
     const skipped = r.skips ?? 0;
@@ -127,9 +136,10 @@ function fromRecord(json: string): TestEvent[] {
       },
     ];
   }
-  if (!r.c || !r.n) return [];
-  const path = [r.c, r.n];
+  const path = r.p ?? (r.c && r.n ? [r.c, r.n] : []);
+  if (!path.length) return [];
   const events: TestEvent[] = [];
+  if (r.from) events.push({ type: "move", from: r.from, into: path });
   if (r.t === "start") events.push({ type: "start", path });
   if (r.t === "result" && r.s) {
     events.push({
@@ -138,7 +148,7 @@ function fromRecord(json: string): TestEvent[] {
       status: r.s,
       durationMs: typeof r.d === "number" ? Math.round(r.d * 1000 * 1000) / 1000 : undefined,
     });
-    for (const line of (r.m ?? "").split("\n")) if (line) events.push({ type: "output", path, line });
+    for (const line of (r.m ?? "").split("\n")) if (line) events.push({ type: "output", path, line, failure: true });
   }
   if (r.f && r.l) {
     events.push({ type: "location", path, location: { path: r.f, line: r.l, resolve: "path" } });
@@ -152,16 +162,19 @@ function fromRecord(json: string): TestEvent[] {
  */
 export class RubyTestOutput extends TestStdout {
   constructor(feedLine: (line: string) => void) {
-    super(feedLine, (line) => {
+    const display = (line: string) => {
       const at = line.indexOf(RECORD_MARK);
       return at < 0 ? line + "\n" : line.slice(0, at);
-    });
+    };
+    super(feedLine, display, RECORD_MARK);
   }
 }
 
 export function rubyParser(): TestOutputParser {
   /** The reporter's records are the source of results; the text is then ignored (it would repeat them). */
   let records = false;
+  /** The RSpec example that is running: what is printed is its output. */
+  let printing: string[] | null = null;
   const seen = new Set<string>();
   /** The test's own location, once. */
   const locate = (path: string[]): TestEvent[] => {
@@ -182,9 +195,17 @@ export function rubyParser(): TestOutputParser {
       const mark = line.indexOf(RECORD_MARK);
       if (mark >= 0) {
         records = true;
-        return fromRecord(line.slice(mark + RECORD_MARK.length));
+        const record = parseRecord(line.slice(mark + RECORD_MARK.length));
+        if (!record) return [];
+        // Text before `printed` is the end of the example's output; before another record, a formatter's.
+        const printed: TestEvent[] =
+          printing && record.t === "printed" && mark > 0
+            ? [{ type: "output", path: printing, line: stripAnsi(line.slice(0, mark)) }]
+            : [];
+        printing = record.t === "start" && record.p ? record.p : null;
+        return [...printed, ...fromRecord(record)];
       }
-      if (records) return [];
+      if (records) return printing ? [{ type: "output", path: printing, line: stripAnsi(line) }] : [];
       const events: TestEvent[] = [];
       let m: RegExpExecArray | null;
 

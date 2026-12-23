@@ -106,7 +106,9 @@ export function testResultsXml(results: TestResults, info: TestExportInfo): stri
       status: statusOf(node),
       duration: ms(nodeDuration(node)),
     })}`;
-    const comparison = tag === "test" && nodeStatus(node) === "failed" ? nodeComparison(node) : null;
+    const parsed = tag === "test" && nodeStatus(node) === "failed" ? nodeComparison(node) : null;
+    // Labelled values (Rust's `left` / `right`) don't say which side is expected; the output shows them.
+    const comparison = parsed?.labels ? null : parsed;
     if (node.children.length === 0 && node.output.length === 0 && !comparison) {
       out.push(`${head}/>`);
       return;
