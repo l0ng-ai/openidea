@@ -42,6 +42,7 @@ import {
   createList,
   describeBookmark,
   isBookmarkMissing,
+  isSameMark,
   openBookmark,
   targetKey,
   renameList,
@@ -53,6 +54,7 @@ import {
   useBookmarks,
   type Bookmark,
   type BookmarkList,
+  type BookmarkTarget,
   type PathBookmark,
 } from "./store";
 import styles from "./BookmarkPopups.module.css";
@@ -81,7 +83,7 @@ const LETTERS = MNEMONICS.filter((m) => /[A-Z]/.test(m));
 function MnemonicChooser() {
   const target = useBookmarkPopups((s) => s.chooser)!;
   const items = useBookmarks((s) => s.items);
-  const current = bookmarkAt(items, target.path, target.line);
+  const current = bookmarkAt(items, target);
   const assigned = useMemo(
     () => new Set(items.filter((b) => b.mnemonic && b !== current).map((b) => b.mnemonic!)),
     [items, current],
@@ -101,7 +103,7 @@ function MnemonicChooser() {
       e.preventDefault();
       if (current?.mnemonic) choose(current.mnemonic);
       else if (current) {
-        updateBookmarks((list) => describeBookmark(list, target.path, target.line, description));
+        updateBookmarks((list) => describeBookmark(list, target, description));
         close();
       }
       return;
@@ -290,13 +292,13 @@ function BookmarksPopup() {
       e.preventDefault();
       e.stopPropagation();
       if (selectedList) useBookmarkPopups.setState({ naming: { listId: selectedList.listId } });
-      else if (selected) useBookmarkPopups.setState({ editing: { path: selected.path, line: selected.line } });
+      else if (selected) useBookmarkPopups.setState({ editing: selected });
       return;
     }
     if (!selected) return;
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
-      updateBookmarks((list) => removeBookmarks(list, (b) => b.path === selected.path && b.line === selected.line));
+      updateBookmarks((list) => removeBookmarks(list, (b) => isSameMark(b, selected)));
     }
   };
 
@@ -312,8 +314,9 @@ function BookmarksPopup() {
       <span className={styles.dim}>{root ? relPath(path) : path}</span>
     </span>
   );
+  const isGone = (b: BookmarkTarget) => !!b.lost || isBookmarkMissing(missing, b);
   const target = selected ?? (selectedPath && !selectedPath.dir ? selectedPath : null);
-  const previewPath = target && !isBookmarkMissing(missing, target) ? target.path : null;
+  const previewPath = target && !isGone(target) ? target.path : null;
 
   return (
     <Dialog
@@ -364,10 +367,8 @@ function BookmarksPopup() {
                 fileLabel(r.path, r.dir)
               ) : r.kind === "mark" ? (
                 <span
-                  className={clsx(styles.markRow, isBookmarkMissing(missing, r.bookmark) && styles.missing)}
-                  title={
-                    isBookmarkMissing(missing, r.bookmark) ? `${r.bookmark.path} · ${tx("unavailable")}` : undefined
-                  }
+                  className={clsx(styles.markRow, isGone(r.bookmark) && styles.missing)}
+                  title={isGone(r.bookmark) ? `${r.bookmark.path} · ${tx("unavailable")}` : undefined}
                 >
                   {r.bookmark.mnemonic ? (
                     <span className={styles.mnemonic}>{r.bookmark.mnemonic}</span>
@@ -375,7 +376,7 @@ function BookmarksPopup() {
                     <Icon name="bookmark" size={14} />
                   )}
                   <span className={styles.markText}>{bookmarkLabel(r.bookmark) || <T>(empty line)</T>}</span>
-                  {isBookmarkMissing(missing, r.bookmark) && unavailable}
+                  {isGone(r.bookmark) && unavailable}
                   <span className={styles.lineNumber}>{r.bookmark.line + 1}</span>
                 </span>
               ) : null
@@ -395,12 +396,12 @@ function BookmarksPopup() {
 
 function EditDescriptionDialog() {
   const editing = useBookmarkPopups((s) => s.editing)!;
-  const bookmark = useBookmarks((s) => bookmarkAt(s.items, editing.path, editing.line));
+  const bookmark = useBookmarks((s) => bookmarkAt(s.items, editing));
   const fieldId = useId();
   const [text, setText] = useState(bookmark?.description ?? bookmark?.text ?? "");
   const close = () => useBookmarkPopups.setState({ editing: null });
   const save = () => {
-    updateBookmarks((list) => describeBookmark(list, editing.path, editing.line, text));
+    updateBookmarks((list) => describeBookmark(list, editing, text));
     close();
   };
   const buttons: DialogButton[] = [

@@ -290,6 +290,7 @@ export const intellijWindows: Record<string, string[]> = {
   "file.reloadFromDisk": ["Ctrl+Alt+Y"],
   // Before the project view's Ctrl+Shift+C (Copy Absolute Path), which wins there.
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": [],
   "editor.copyPathReference": ["Ctrl+Shift+C"],
@@ -492,6 +493,7 @@ export const intellijWindows: Record<string, string[]> = {
   "code.pasteAsPlainText": ["Ctrl+Alt+Shift+V"],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "file.exportToHtml": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
   "code.implementMethods": ["Ctrl+I"],
   "code.overrideMethods": ["Ctrl+O"],

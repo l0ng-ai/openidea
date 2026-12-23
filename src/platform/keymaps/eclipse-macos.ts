@@ -9,6 +9,7 @@ const jumpToSource = ["F3"];
 
 export const eclipseMacos: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "agents.focusInput": ["Meta+L"],

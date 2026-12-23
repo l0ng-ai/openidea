@@ -749,6 +749,11 @@ fn add_daemon_commands(
             tokio::task::spawn_blocking(move || recent.list_live()).await.map_err(|e| IdeError::internal(e.to_string()))
         }
     });
+    let menu = recent.clone();
+    dispatcher.add("menu_model", TrustClass::Always, move |_| {
+        let recent = menu.clone();
+        async move { Ok(ide_host::menu::served_model(&recent.list(), &[])) }
+    });
     let recording = recent.clone();
     dispatcher.after("open_project", move |host, window| {
         if let Ok(project) = host.project(window)

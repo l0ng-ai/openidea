@@ -190,6 +190,15 @@ async fn serve(app: AppHandle, session: Session) {
             Ok(projects)
         }
     });
+    // The desktop workbench a phone shows in Samsung DeX or on a tablet draws this menu bar.
+    let menu = app.clone();
+    dispatcher.add("menu_model", TrustClass::Always, move |_| {
+        let app = menu.clone();
+        async move {
+            let remote = app.state::<crate::menu::MenuState>().remote_recent.lock().clone();
+            Ok(crate::menu::served_model(&app.state::<AppState>().recent.list(), &remote))
+        }
+    });
     let open = app.clone();
     dispatcher.add(OPEN_PROJECTS_COMMAND, TrustClass::Always, move |c| {
         let app = open.clone();

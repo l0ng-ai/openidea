@@ -278,6 +278,14 @@ describe("expansion", () => {
     expect(apply("", e.snippet, 0).text).toBe("({a: 1})");
   });
 
+  it("keeps only the first line of a multi-line field value, without an unclosed brace", () => {
+    const e = expandTemplate(
+      { body: "log($V$);$END$", variables: [{ name: "V", expression: "clipboard()" }] },
+      { fns: { clipboard: () => "if (x) {\n  y();\n}" } },
+    );
+    expect(apply("", e.snippet, 0).text).toBe("log(if (x) );");
+  });
+
   it("filters by context and scope", () => {
     const ts = applicableTemplates(BUILTIN_TEMPLATES, "typescript");
     expect(ts.some((t) => t.abbrev === "log")).toBe(true);

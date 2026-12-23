@@ -10,6 +10,7 @@ import {
   type StateEffect,
   type Text,
 } from "@codemirror/state";
+import { isolateHistory } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import type { LanguageDescription, LanguageSupport } from "@codemirror/language";
 import type { EditorConfigProps } from "@/bindings";
@@ -661,12 +662,17 @@ export class DocModel {
     this.changeCounter++;
     const prevOverLimit = this.overInsightLimit;
     const primary = this.primarySlot();
-    for (const s of this.slots)
-      s.applyExternal(cs, [remoteChange.of(true), Transaction.addToHistory.of(!grouped && s === primary)]);
+    const annotations = (undoable: boolean) => [
+      remoteChange.of(true),
+      Transaction.addToHistory.of(undoable),
+      // Its own Undo step: an edit right after it is not part of the reload.
+      isolateHistory.of("full"),
+    ];
+    for (const s of this.slots) s.applyExternal(cs, annotations(!grouped && s === primary));
     // Without a tab, the first attached view keeps backend edits (Replace in Files…) undoable.
     let first = !grouped && !primary;
     for (const a of this.attachments) {
-      a.applyExternal(cs, [remoteChange.of(true), Transaction.addToHistory.of(first)]);
+      a.applyExternal(cs, annotations(first));
       first = false;
     }
     this.syncSizeLimits(prevOverLimit);
