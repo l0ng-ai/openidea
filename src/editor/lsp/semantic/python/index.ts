@@ -19,6 +19,7 @@ import { pythonTypeHintIntentions } from "./typeHints";
 import { pythonStringIntentions } from "./stringFormat";
 import { pythonQuoteIntentions } from "./quotes";
 import { pythonDocstringIntentions } from "./docstring";
+import { pythonInvertIfIntentions } from "./invertIf";
 import { pythonLibraryImports } from "./libraryImports";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
@@ -67,6 +68,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonStringIntentions(view),
       ...pythonQuoteIntentions(view),
       ...pythonDocstringIntentions(view),
+      ...pythonInvertIfIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,
