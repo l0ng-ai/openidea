@@ -60,6 +60,10 @@ fn bench(c: &mut Criterion) {
     g.bench_function("reinsert", |b| {
         b.iter_batched(|| class_files(5_000, 2, 9), |files| index.insert(files), BatchSize::LargeInput)
     });
+    let classes = index.inheritance();
+    assert_eq!((classes.len(), classes.iter().filter(|c| !c.bases.is_empty()).count()), (10_000, 5_000));
+    drop(classes);
+    g.bench_function("inheritance", |b| b.iter_with_large_drop(|| index.inheritance()));
     g.finish();
 }
 

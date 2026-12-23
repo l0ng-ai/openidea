@@ -45,6 +45,7 @@ export const RUST_BENCHMARKS: Readonly<Record<string, readonly string[]>> = {
     "class_symbols_100k/save_snapshot",
     "class_symbols_100k/compact_symbols",
     "class_symbols_100k/reinsert",
+    "class_symbols_100k/inheritance",
     "startup_20k/reopen_wait_idle",
   ],
   "ide-search": [
@@ -89,6 +90,7 @@ const OBSERVE_ONLY: Readonly<Record<string, true>> = {
   "class_symbols_100k/save_snapshot": true,
   "class_symbols_100k/compact_symbols": true,
   "class_symbols_100k/reinsert": true,
+  "class_symbols_100k/inheritance": true,
   "startup_20k/reopen_wait_idle": true,
   "search_excluded_subtrees/5k_dependencies": true,
   "search_long_line/1mb": true,

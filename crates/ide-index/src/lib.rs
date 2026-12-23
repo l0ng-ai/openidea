@@ -901,6 +901,10 @@ pub mod bench_support {
             matching::find_symbols(&self.data, &matching::Recents::new(&self.recent), query, filter, limit)
         }
 
+        pub fn inheritance(&self) -> Vec<ClassDecl> {
+            matching::class_decls(&self.data)
+        }
+
         /// Writes the warm-start snapshot of this index into `cache`.
         pub fn save_snapshot(&self, cache: &Path) {
             let root = Path::new(ROOT);
