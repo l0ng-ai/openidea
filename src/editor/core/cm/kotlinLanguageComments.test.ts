@@ -161,6 +161,13 @@ describe("highlighting", () => {
     expect(view.contentDOM.querySelector(".cm-injected-language")).toBeNull();
   });
 
+  it("colours the text once a file without such a comment gets one", () => {
+    const view = open('// lang\nval q = "SELECT 1"');
+    expect(view.contentDOM.querySelector(".cm-injected-language")).toBeNull();
+    view.dispatch({ changes: { from: 7, insert: "uage=SQL" } });
+    expect(coloured(view, t.keyword)).toEqual(["SELECT"]);
+  });
+
   it("colours the text once a mode that wasn't loaded is", async () => {
     const view = open('// language=TOML\nval q = """\n[a]\nb = 12\n"""');
     expect(coloured(view, t.number)).toEqual([]);

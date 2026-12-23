@@ -255,6 +255,16 @@ export function kotlinCommentFragments(state: EditorState): KotlinFragment[] {
   return out;
 }
 
+/** Whether a line changed by `u` has a `language=` comment, or text that looks like one. */
+function changesComment(u: ViewUpdate): boolean {
+  let found = false;
+  u.changes.iterChangedRanges((_fromA, _toA, from, to) => {
+    const { doc } = u.state;
+    found ||= doc.sliceString(doc.lineAt(from).from, doc.lineAt(to).to).search(COMMENT) >= 0;
+  });
+  return found;
+}
+
 const modeLoaded = StateEffect.define<null>();
 /** The fragment's text without a colour of its own is code, not the string's. */
 const fragmentMark = Decoration.mark({ class: "cm-injected-language" });
@@ -264,18 +274,23 @@ function highlighter(resolve: LanguageResolver) {
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
-      fragments: KotlinFragment[];
+      fragments: KotlinFragment[] = [];
+      /** Whether the document has had a `language=` comment: without one, typing reads only the changed lines. */
+      commented: boolean;
       /** Parsed fragments by language and text: typing elsewhere reuses them. */
       trees = new Map<string, Tree>();
       loading = new Set<LanguageDescription>();
       alive = true;
 
       constructor(readonly view: EditorView) {
-        this.fragments = kotlinCommentFragments(view.state);
+        this.commented = view.state.doc.toString().search(COMMENT) >= 0;
+        if (this.commented) this.fragments = kotlinCommentFragments(view.state);
         this.decorations = this.build();
       }
 
       update(u: ViewUpdate) {
+        this.commented ||= u.docChanged && changesComment(u);
+        if (!this.commented) return;
         const parsed = u.docChanged || syntaxTree(u.state) !== syntaxTree(u.startState);
         if (parsed) this.fragments = kotlinCommentFragments(u.state);
         if (
