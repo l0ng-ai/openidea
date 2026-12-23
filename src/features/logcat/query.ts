@@ -15,6 +15,7 @@
  *   (a|b) -c             grouping
  *   message~:^Tile.*     a case-insensitive regular expression
  *   message:"two words"  quoted values, single or double
+ *   "pid: 12 died"       a quoted colon is text, not a field
  *
  * A bare word matches the tag, the message, the process name, or `#pid`.
  */
@@ -77,9 +78,8 @@ const LEVEL_NAMES: Record<string, LogcatLevel> = {
 
 class QueryError extends Error {}
 
-/** Splits one word into a term. Unknown `key:value` pairs stay plain text. */
-function toTerm(raw: string): QueryTerm {
-  const colon = raw.indexOf(":");
+/** Splits one word at its `colon` into a term. Unknown `key:value` pairs stay plain text. */
+function toTerm(raw: string, colon: number): QueryTerm {
   if (colon > 0) {
     let key = raw.slice(0, colon).toLowerCase();
     const regex = key.endsWith("~");
@@ -150,14 +150,18 @@ class Parser {
       this.index++;
       return node;
     }
-    const word = this.word();
+    const { word, colon } = this.word();
     if (!word) throw new QueryError(`Unexpected “${next}”`);
-    return { kind: "term", term: toTerm(word) };
+    return { kind: "term", term: toTerm(word, colon) };
   }
 
-  /** A run of characters up to whitespace or a separator, quotes removed. */
-  private word(): string {
+  /**
+   * A run of characters up to whitespace or a separator, quotes removed. `colon` is where its
+   * first colon is, or -1 when it has none or the first one was quoted.
+   */
+  private word(): { word: string; colon: number } {
     let word = "";
+    let colon = -1;
     for (;;) {
       const c = this.source[this.index];
       if (c === undefined || /\s/.test(c) || c === "|" || c === "&" || c === ")" || c === "(") break;
@@ -170,10 +174,11 @@ class Parser {
         if (this.index < this.source.length) this.index++;
         continue;
       }
+      if (c === ":" && !word.includes(":")) colon = word.length;
       word += c;
       this.index++;
     }
-    return word;
+    return { word, colon };
   }
 }
 
