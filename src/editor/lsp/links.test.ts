@@ -74,6 +74,46 @@ describe("text references", () => {
     expect(textReference(text, offset)).toMatchObject({ kind: "url", url: "https://example.com/a" });
   });
 
+  it("keeps balanced parentheses in a URL", () => {
+    for (const [source, url] of [
+      ["// https://en.wikipedia.org/wiki/Fo|o_(bar)", "https://en.wikipedia.org/wiki/Foo_(bar)"],
+      ["// (see https://en.wikipedia.org/wiki/Fo|o_(bar)).", "https://en.wikipedia.org/wiki/Foo_(bar)"],
+      ["[Foo](https://en.wikipedia.org/wiki/Foo_(b|ar)) and (more)", "https://en.wikipedia.org/wiki/Foo_(bar)"],
+      ['"https://example.com/a?x=(1)&y|=2"', "https://example.com/a?x=(1)&y=2"],
+      ["https://example.com/a_((b)_c)/d|, e", "https://example.com/a_((b)_c)/d"],
+      ["https://docs.example.com/String.html#equals(java.lang.Obj|ect)", null],
+      ["https://docs.example.com/String.html#length|().", "https://docs.example.com/String.html#length()"],
+    ] as const) {
+      const { text, offset } = at(source);
+      const whole = url ?? source.replace("|", "");
+      const from = source.indexOf("https:");
+      expect(textReference(text, offset), source).toEqual({ kind: "url", from, to: from + whole.length, url: whole });
+    }
+  });
+
+  it("ends a URL at a parenthesis that is not part of it", () => {
+    for (const [source, url] of [
+      ["(https://exa|mple.com/a)", "https://example.com/a"],
+      ["[a](https://exa|mple.com/a)[b](https://example.com/b)", "https://example.com/a"],
+      ["a { background: url(https://exa|mple.com/a.png) }", "https://example.com/a.png"],
+      ["https://exa|mple.com/a(see below)", "https://example.com/a"],
+      ["https://exa|mple.com/a_(b.", "https://example.com/a_"],
+      // Text against the host, which holds no parentheses.
+      ["https://exa|mple.com(mirror)", "https://example.com"],
+      ["mailto:me@exa|mple.com(work)", "mailto:me@example.com"],
+      ["https://exa|mple.com/a.(see)", "https://example.com/a"],
+      ["https://exa|mple.com/a(https://example.com/b)", "https://example.com/a"],
+      ["https://example.com/a(https://exa|mple.com/b)", "https://example.com/b"],
+      ["https://exa|mple.com/a(or:https://example.com/b)", "https://example.com/a"],
+      ["https://exa|mple.com/a(mailto:me@example.com)", "https://example.com/a"],
+      // AsciiDoc: the link's text.
+      ["https://exa|mple.com/a_(b)[Docs]", "https://example.com/a_(b)"],
+    ] as const) {
+      const { text, offset } = at(source);
+      expect(textReference(text, offset), source).toMatchObject({ kind: "url", url });
+    }
+  });
+
   it("finds quoted paths in any language", () => {
     const { text, offset } = at('df = open("data/x|.csv")');
     expect(textReference(text, offset)).toMatchObject({ kind: "path", value: "data/x.csv" });

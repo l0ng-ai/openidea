@@ -78,7 +78,18 @@ export function linkReference(
 // --- references found in the text -------------------------------------------
 
 const URL_END = `\\s"'\`<>()[\\]{}${CJK_PUNCTUATION}`;
-const URL_RE = new RegExp(`\\b(?:https?:\\/\\/|mailto:)[^${URL_END}]+[^${URL_END},.;:!?]`, "g");
+const URL_CHAR = `[^${URL_END}]`;
+const URL_LAST = `[^${URL_END},.;:!?]`;
+const GROUP_CHAR = `(?!https?:\\/\\/|mailto:)${URL_CHAR}`;
+/** Balanced parentheses, around no other URL. */
+const URL_GROUP = `\\((?:${GROUP_CHAR}|\\((?:${GROUP_CHAR})*\\))*\\)`;
+/** Parentheses right after punctuation are not part of the URL: `/Foo_(bar)` is whole, `/Foo.(bar)` ends at `Foo`. */
+const URL_PART = `[,.;:!?]*${URL_LAST}(?:${URL_GROUP})*`;
+const URL_RE = new RegExp(
+  `\\b(?:https?:\\/\\/[^${URL_END}/?#]+(?:[/#](?:${URL_GROUP})*(?:${URL_PART})*|\\?(?:${URL_PART})+)` +
+    `|(?:https?:\\/\\/|mailto:)${URL_CHAR}+${URL_LAST})`,
+  "g",
+);
 const QUOTED_RE = /"([^"\\\n]*)"|'([^'\\\n]*)'|`([^`\\\n]*)`/g;
 /** Unquoted targets: Markdown `[x](path)` / `![x](path "title")`, CSS `url(path)`. */
 const BARE_RE = /\]\(([^()\s]+)(?:\s+"[^"]*")?\)|\burl\(\s*([^()'"\s]+)\s*\)/g;
