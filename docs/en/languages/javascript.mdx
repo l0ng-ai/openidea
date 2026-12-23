@@ -108,6 +108,12 @@ With the caret on the `if` keyword or the condition of an `if` statement that ha
 
 With the caret on `&&` or `||`, `⌥⏎` / `Alt+Enter` offers **Replace '&&' with '||'** (or the reverse): `a && b` becomes `!(!a || !b)`, and `!(a && b)` becomes `!a || !b`. On `!(a && b)` it also works with the caret on the `!`. Where the value itself is used, as in `const x = a && b`, the action is offered only if the result is the same, that is, if both sides are comparisons or other booleans.
 
+### Split and join if statements
+
+With the caret on an `&&` or `||` in the condition of an `if` statement, `⌥⏎` / `Alt+Enter` offers **Split into 2 'if' statements**. `if (a && b) { … }` becomes `if (a) { if (b) { … } }`, and `if (a || b) { … }` becomes `if (a) { … } else if (b) { … }`, each with a copy of the body. An `&&` is not split when an `else` follows, or when it is an operand of an `||`.
+
+When an `if` holds nothing but another `if`, and neither has an `else`, **Join two 'if' statements** on the keyword or condition of either one turns them into one `&&` condition. Neither action is offered when a comment would get lost.
+
 ### Conditional expressions and if-else
 
 With the caret on the `if` keyword or the condition of an `if` statement whose two branches each only return a value or assign to the same variable or property, `⌥⏎` / `Alt+Enter` offers **Replace 'if else' with '?:'**: `if (a) { return b; } else { return c; }` becomes `return a ? b : c;`.

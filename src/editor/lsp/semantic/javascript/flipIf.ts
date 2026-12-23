@@ -125,7 +125,7 @@ export function unclear(node: SyntaxNode, condition: SyntaxNode, source: Source)
 }
 
 /** Statements that may stand in either branch without braces. */
-const SIMPLE = new Set([
+export const SIMPLE = new Set([
   "ExpressionStatement",
   "ReturnStatement",
   "ThrowStatement",
@@ -165,7 +165,7 @@ export function reindented(state: EditorState, node: SyntaxNode, outer: string, 
 export const indentAt = (state: EditorState, pos: number) => /^\s*/.exec(state.doc.lineAt(pos).text)![0];
 
 /** `statement` in braces, one level deeper than `indent`. */
-function inBraces(state: EditorState, statement: SyntaxNode, indent: string): string {
+export function inBraces(state: EditorState, statement: SyntaxNode, indent: string): string {
   const inner = indent + state.facet(indentUnit);
   return `{\n${inner}${reindented(state, statement, indentAt(state, statement.from), inner)}\n${indent}}`;
 }

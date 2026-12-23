@@ -29,7 +29,7 @@ const LOOSE = new Set([
 ]);
 
 /** `&&` or `||` when `node` is such an expression. */
-function logicalOperator(node: SyntaxNode | null, source: Source): string | null {
+export function logicalOperator(node: SyntaxNode | null, source: Source): string | null {
   const operator = node?.name === "BinaryExpression" ? node.getChild("LogicOp") : null;
   const symbol = operator && source(operator.from, operator.to);
   return symbol === "&&" || symbol === "||" ? symbol : null;
