@@ -315,7 +315,7 @@ export function cppTestDeclarations(content: string): CppTestDeclaration[] {
   return out;
 }
 
-/** Escapes the characters a Catch2 test spec or a doctest filter would read as syntax. */
+/** Escapes the characters a Catch2 test spec, a doctest filter or a regexp would read as syntax. */
 const escapeSpec = (name: string, special: RegExp) => name.replace(special, "\\$&");
 
 /** Arguments that run only `test` of a `framework` executable. */
@@ -349,4 +349,17 @@ export function cppTestFilter(framework: CppFramework, test: CppTestDeclaration)
     case "ctest":
       return [];
   }
+}
+
+/** Regexp source over the full names (`Suite.Name`, `name`) of the tests a parameterized, typed or template `test` registers. */
+export function cppTestInstances({ macro, path }: CppTestDeclaration): string | undefined {
+  const [first, second] = path.map((name) => escapeSpec(name, /[.*+?^${}()|[\]\\]/g));
+  // The instantiation's prefix is optional: `INSTANTIATE_TEST_SUITE_P(, Suite, …)`.
+  if (macro === "TEST_P") return `^(?:\\w+/)?${first}\\.${second}/\\w+$`;
+  if (macro === "TYPED_TEST") return `^${first}/[^/]+\\.${second}$`;
+  if (macro === "TYPED_TEST_P") return `^(?:\\w+/)?${first}/[^/]+\\.${second}$`;
+  if (macro.startsWith("TEMPLATE_")) return `^${first} - .+$`;
+  // Before 2.4.9, doctest leaves out a type without `TYPE_TO_STRING`: `name<>`.
+  if (macro.includes("TEST_CASE_TEMPLATE")) return `^${first}<.*>$`;
+  return undefined;
 }
