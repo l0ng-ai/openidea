@@ -96,6 +96,172 @@ describe("response bodies", () => {
     );
   });
 
+  it("ends HTML elements whose end tag is omitted", () => {
+    const lines = (body: string) => prettyMarkup(body, true).split("\n");
+    expect(lines("<ul><li>One<li>Two <b>bold</b><li><ul><li>Nested</ul></ul><p>After")).toEqual([
+      "<ul>",
+      "  <li>One",
+      "  <li>",
+      "    Two",
+      "    <b>bold</b>",
+      "  <li>",
+      "    <ul>",
+      "      <li>Nested",
+      "    </ul>",
+      "</ul>",
+      "<p>After",
+    ]);
+    expect(lines("<table><thead><tr><th>A<th>B<tbody><tr><td>1<td><p>2<tr><td>3</table><hr>")).toEqual([
+      "<table>",
+      "  <thead>",
+      "    <tr>",
+      "      <th>A",
+      "      <th>B",
+      "  <tbody>",
+      "    <tr>",
+      "      <td>1",
+      "      <td>",
+      "        <p>2",
+      "    <tr>",
+      "      <td>3",
+      "</table>",
+      "<hr>",
+    ]);
+    expect(lines("<DIV><P>One<P>Two<br>more<PRE> x </PRE><p>Three</DIV><dl><dt>T<dd>D<dt>U</dl>")).toEqual([
+      "<DIV>",
+      "  <P>One",
+      "  <P>",
+      "    Two",
+      "    <br>",
+      "    more",
+      "  <PRE> x </PRE>",
+      "  <p>Three",
+      "</DIV>",
+      "<dl>",
+      "  <dt>T",
+      "  <dd>D",
+      "  <dt>U",
+      "</dl>",
+    ]);
+  });
+
+  it("ends options without an end tag at their select", () => {
+    expect(
+      prettyMarkup("<p><select><option>a<optgroup><option>b<option>c<optgroup><option>d</select><b>t</b></p>", true),
+    ).toBe(
+      [
+        "<p>",
+        "  <select>",
+        "    <option>a",
+        "    <optgroup>",
+        "      <option>b",
+        "      <option>c",
+        "    <optgroup>",
+        "      <option>d",
+        "  </select>",
+        "  <b>t</b>",
+        "</p>",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps the indentation at a stray or misnested HTML end tag", () => {
+    // `<div>` ends the paragraph, so its `</p>` has nothing to end.
+    expect(prettyMarkup("<main><p>a<div>b</div></p><i>c</i></main>", true)).toBe(
+      ["<main>", "  <p>a", "  <div>b</div>", "  </p>", "  <i>c</i>", "</main>"].join("\n"),
+    );
+    expect(prettyMarkup("<div><b><i><br></b></i><u>c</u></div>", true)).toBe(
+      ["<div>", "  <b>", "    <i>", "      <br>", "  </b>", "  </i>", "  <u>c</u>", "</div>"].join("\n"),
+    );
+    // The `</div>` ends the unclosed `<nav>` as well; the `</a>` leaves the `<p>` inside it open.
+    expect(prettyMarkup("<ul><li><div><nav><br></div></div></li><li>b</li></ul>", true)).toBe(
+      [
+        "<ul>",
+        "  <li>",
+        "    <div>",
+        "      <nav>",
+        "        <br>",
+        "    </div>",
+        "    </div>",
+        "  </li>",
+        "  <li>b</li>",
+        "</ul>",
+      ].join("\n"),
+    );
+    expect(prettyMarkup("<div><a><div><br></a></div><u>c</u></div>", true)).toBe(
+      ["<div>", "  <a>", "    <div>", "      <br>", "    </a>", "  </div>", "  <u>c</u>", "</div>"].join("\n"),
+    );
+    // An end tag in a cell or a nested list ends nothing outside it.
+    expect(prettyMarkup("<div><table><tr><td><br></div></table><u>c</u></div>", true)).toBe(
+      [
+        "<div>",
+        "  <table>",
+        "    <tr>",
+        "      <td>",
+        "        <br>",
+        "        </div>",
+        "  </table>",
+        "  <u>c</u>",
+        "</div>",
+      ].join("\n"),
+    );
+  });
+
+  it("ends HTML elements only where a parser does", () => {
+    /** Start tags with their depth: `ul0 li1`. */
+    const nesting = (body: string) =>
+      prettyMarkup(body, true)
+        .split("\n")
+        .flatMap((l) => /^( *)<(\w+)/.exec(l)?.slice(1) ?? [])
+        .map((v, i) => (i % 2 ? `${v} ` : v.length / 2))
+        .join("")
+        .trim();
+    // Text between misnested inline tags.
+    expect(nesting("<div><b><i>x</b></i><u>c</u></div>")).toBe("0div 1b 2i 1u");
+    expect(nesting("<div><span>x</div></span><p>a</p>")).toBe("0div 1span 0p");
+    // A cell ends the list left open in the cell before it, and an item the button.
+    expect(nesting("<table><tr><td><ul><li>x</li></td><td>y</td></tr><tr><td>z</table>")).toBe(
+      "0table 1tr 2td 3ul 4li 2td 1tr 2td",
+    );
+    expect(nesting("<ul><li><button><br></li><li>b</li></ul>")).toBe("0ul 1li 2button 3br 1li");
+    // An item in a section of another item, though not in a `<div>`.
+    expect(nesting("<ul><li><section><li>a</li></section></li></ul>")).toBe("0ul 1li 2section 3li");
+    expect(nesting("<ul><li><button><li>a</li></button></ul>")).toBe("0ul 1li 2button 3li");
+    expect(nesting("<ul><li><div><li>a</ul>")).toBe("0ul 1li 2div 1li");
+    // `</form>` ends the form alone.
+    expect(nesting("<div><form><div><br></form></div><p>x</p></div><i>k</i>")).toBe("0div 1form 2div 3br 1p 0i");
+    expect(nesting("<div><h1>Title</h2><p>x</p></div><p>y</p>")).toBe("0div 1h1 1p 0p");
+    expect(nesting("<div><object><br></div></object><p>x</p></div>")).toBe("0div 1object 2br 1p");
+    // HTML in an SVG description.
+    expect(nesting("<p><svg><desc><p>x</p></desc><path/></svg></p><i>k</i>")).toBe("0p 1svg 2desc 3p 2path 0i");
+  });
+
+  it("ends an omitted </body> at </html>", () => {
+    expect(prettyMarkup("<html><head><title>T</title><body><p>x</html>", true)).toBe(
+      ["<html>", "  <head>", "    <title>T</title>", "  <body>", "    <p>x", "</html>"].join("\n"),
+    );
+  });
+
+  it("nests XHTML responses as XML", () => {
+    const body = "<p><b>a</b><ul><li>b</li></ul></p>";
+    const lines = (contentType: string) => prettyBody("html", body, contentType).split("\n");
+    expect(lines("application/xhtml+xml; charset=utf-8")).toEqual([
+      "<p>",
+      "  <b>a</b>",
+      "  <ul>",
+      "    <li>b</li>",
+      "  </ul>",
+      "</p>",
+    ]);
+    expect(lines("text/html")).toEqual(["<p>", "  <b>a</b>", "<ul>", "  <li>b</li>", "</ul>", "</p>"]);
+  });
+
+  it("nests XML elements named like HTML ones as written", () => {
+    expect(prettyMarkup("<li><p><li>1</li><p>2</p></p></li>")).toBe(
+      ["<li>", "  <p>", "    <li>1</li>", "    <p>2</p>", "  </p>", "</li>"].join("\n"),
+    );
+  });
+
   it("ends raw HTML elements at their closing tag after text that lowercases longer", () => {
     // "İ".toLowerCase() is two UTF-16 units, so a lowercased copy of the body no longer lines up with it.
     const nav = "<nav>İLETİŞİM · İÇERİK · İNDİRİM · İADE · İŞ İLANLARI</nav>";

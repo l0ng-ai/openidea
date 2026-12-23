@@ -25,6 +25,20 @@ fn bench(c: &mut Criterion) {
     g.bench_function("find_symbols_types/UsSe", |b| {
         b.iter(|| black_box(index.find_symbols("UsSe", SymbolFilter::Types, 50).len()))
     });
+    let reply_names: Vec<String> = (0..50)
+        .map(|i| if i % 5 == 0 { format!("orderService{}", i % 10) } else { format!("MissingSymbolName{i}") })
+        .collect();
+    let bench_root = std::path::Path::new("/bench");
+    let sub_root = std::path::Path::new("/bench/src/core");
+    g.bench_function("symbols_named_any/50_root", |b| {
+        b.iter(|| black_box(index.symbols_named_any(&reply_names, bench_root, 50).len()))
+    });
+    g.bench_function("symbols_named_any/50_subdir", |b| {
+        b.iter(|| black_box(index.symbols_named_any(&reply_names, sub_root, 50).len()))
+    });
+    g.bench_function("symbols_named_within/1_root", |b| {
+        b.iter(|| black_box(index.symbols_named_within("orderService0", None, &[bench_root.to_path_buf()], 50).len()))
+    });
     let cache = tempfile::tempdir().unwrap();
     index.save_snapshot(cache.path());
     let hydrated = hydrate_snapshot(cache.path());

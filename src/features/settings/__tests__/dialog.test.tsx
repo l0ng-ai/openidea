@@ -393,6 +393,15 @@ describe("Settings dialog", () => {
     expect(settingsSet).toHaveBeenCalledWith("global", "vcs.commit.fixOnCommit", "true");
   });
 
+  it("offers go fix as a before-commit modification", async () => {
+    const dialog = await openDialog("vcs.commit");
+    const fix = within(dialog).getByRole("checkbox", { name: "Run go fix" });
+    expect(fix).not.toBeChecked();
+    fireEvent.click(fix);
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+    expect(settingsSet).toHaveBeenCalledWith("global", "vcs.commit.goFix", "true");
+  });
+
   it("stages manual editor and proportional CJK fallback names and applies them", async () => {
     const dialog = await openDialog("editor.font");
     fireEvent.change(within(dialog).getByRole("combobox", { name: "Font" }), { target: { value: "Maple Mono NF" } });

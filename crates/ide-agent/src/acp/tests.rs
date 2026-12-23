@@ -482,7 +482,7 @@ fn a_captured_v2_turn_folds_into_the_timeline() {
     let [diff] = diffs.as_slice() else { panic!() };
     assert_eq!(diff.path, IpcPath("/work/proj/note.txt".into()));
     assert_eq!((diff.added, diff.removed), (1, 0));
-    assert_eq!(e[3], AgentEntry::Agent { text: "done".into() });
+    assert!(matches!(&e[3], AgentEntry::Agent { text, sent_ms: Some(_) } if text == "done"), "{:?}", e[3]);
 }
 
 /// jcode's memory notices arrive as `notice` updates and fold one muted entry each.
@@ -514,7 +514,7 @@ fn notice_updates_fold_into_their_own_entries() {
             meta: None,
         }
     );
-    assert_eq!(e[2], AgentEntry::Agent { text: "It is in lexer.rs".into() });
+    assert!(matches!(&e[2], AgentEntry::Agent { text, sent_ms: Some(_) } if text == "It is in lexer.rs"), "{:?}", e[2]);
 }
 
 #[test]
@@ -536,7 +536,7 @@ fn a_captured_subagent_gets_its_card_and_timeline() {
     let child = c.timeline(&Some(id.clone())).unwrap();
     assert_eq!(tool(&child.entries[1]), ("ls", AgentToolStatus::Completed, Some("note.txt")));
     // The answer's chunks make one message.
-    let AgentEntry::Agent { text } = c.main.entries.last().unwrap() else { panic!() };
+    let AgentEntry::Agent { text, .. } = c.main.entries.last().unwrap() else { panic!() };
     assert!(text.starts_with("当前目录里只有一个文件") && text.ends_with("核。"), "{text}");
     assert_eq!(c.owner(Some(&root)), None);
 }
@@ -554,7 +554,11 @@ fn a_replayed_history_clears_each_message_before_its_chunks() {
     // The resume without a replay sent only its state snapshot; the replay, the history.
     assert_eq!(replay[0].1, json!({ "sessionUpdate": "state_update", "state": "idle" }));
     assert_eq!(t.entries.len(), 4);
-    assert_eq!(t.entries[3], AgentEntry::Agent { text: "done".into() });
+    assert!(
+        matches!(&t.entries[3], AgentEntry::Agent { text, sent_ms: Some(_) } if text == "done"),
+        "{:?}",
+        t.entries[3]
+    );
 }
 
 #[test]

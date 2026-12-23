@@ -28,12 +28,15 @@ mod distribution;
 #[cfg(unix)]
 mod docker_run_targets_real;
 mod external_log;
+mod file_language;
+mod go_fix;
 mod gradle_linkage;
 mod groovy_excluded_classpath;
 mod ij_svn_roots;
 mod ilspy;
 mod java_analyzer_encoding;
 mod java_build;
+mod java_builds_while_open;
 mod jdtls_excluded_checkout;
 mod light_edit;
 #[cfg(unix)] // Its fake tools are executable scripts.

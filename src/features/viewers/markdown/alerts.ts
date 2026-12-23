@@ -1,6 +1,6 @@
 import { Renderer, type Token, type Tokens } from "marked";
 
-const MARKER = /^\[!(note|tip|important|warning|caution)\][ \t]*(?:\n|$)/i;
+export const ALERT_MARKER = /^\[!(note|tip|important|warning|caution)\][ \t]*(?:\n|$)/i;
 /** Callout style and heading. The heading is part of the document, so it is not translated. */
 const ALERTS: Record<string, readonly [callout: string, heading: string]> = {
   note: ["note", "Note"],
@@ -29,7 +29,7 @@ function dropText(tokens: Token[], length: number): Token[] | null {
 /** A quote whose first line is `[!NOTE]`, `[!TIP]`, … is an alert, as on GitHub. */
 export function renderBlockquote(this: Renderer, quote: Tokens.Blockquote): string {
   const [first, ...others] = quote.tokens;
-  const marker = first?.type === "paragraph" ? MARKER.exec((first as Tokens.Paragraph).text) : null;
+  const marker = first?.type === "paragraph" ? ALERT_MARKER.exec((first as Tokens.Paragraph).text) : null;
   const inline = marker && dropText((first as Tokens.Paragraph).tokens, marker[0].length);
   // Without any text it stays a quote.
   if (!marker || !inline || (!inline.length && !others.some((t) => t.type !== "space")))

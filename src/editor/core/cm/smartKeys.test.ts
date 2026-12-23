@@ -1,6 +1,6 @@
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
-import { EditorView, runScopeHandlers } from "@codemirror/view";
+import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { indentService, indentUnit, LanguageSupport, StreamLanguage } from "@codemirror/language";
 import { closeBrackets, insertBracket } from "@codemirror/autocomplete";
 import { history, isolateHistory, undo } from "@codemirror/commands";
@@ -12,8 +12,10 @@ import { python } from "@codemirror/legacy-modes/mode/python";
 import { rust } from "@codemirror/legacy-modes/mode/rust";
 import { go } from "@codemirror/legacy-modes/mode/go";
 import { validateEditorExtras } from "@/platform/editorSettings";
+import { useProject } from "@/platform/project";
 import {
   autoIndentBackspace,
+  cursorLineEnd,
   skipClosingBracket,
   enterInStringLiteral,
   insertTab,
@@ -23,7 +25,8 @@ import {
   tabOutOfScope,
 } from "./smartKeys";
 import { prefsExtension } from "./prefs";
-import { loadLanguageInfos } from "./languages";
+import { languageDescriptionFor, loadLanguageInfos, loadSupport } from "./languages";
+import { stickySelectionField, toggleStickySelection } from "./stickySelection";
 import { hungryBackspace } from "./lineDeletion";
 import { baseExtensions, type SetupOptions } from "./setup";
 import type { EditorSettings } from "@/platform/ipc";
@@ -98,6 +101,125 @@ function show(view: EditorView): string {
       : out.slice(0, r.from) + "[" + out.slice(r.from, r.to) + "]" + out.slice(r.to);
   return out;
 }
+
+describe("End on a blank line", () => {
+  const initial = useProject.getState().settings;
+  const enable = (endOnBlankLine: boolean) =>
+    useProject.setState({ settings: { ...initial, editor: { smartKeys: { endOnBlankLine } } } });
+  beforeEach(() => enable(true));
+  afterEach(() => useProject.setState({ settings: initial }));
+  const end = (text: string, ext: Extension = java(), unit = "    ") => {
+    const v = make(text, ext, unit);
+    cursorLineEnd(v);
+    return show(v);
+  };
+
+  it("moves the caret to the indent the language computes", () => {
+    expect(end("class A {\n|\n}")).toBe("class A {\n    |\n}");
+    expect(end("class A {\n  |\n}")).toBe("class A {\n    |\n}");
+    expect(end("class A {\n    void f() {\n|\n    }\n}", java(), "\t")).toBe(
+      "class A {\n    void f() {\n\t\t|\n    }\n}",
+    );
+  });
+
+  it("moves to the end of a line that is not blank, already indented, or has no indent", () => {
+    expect(end("class A {\n|    int a;\n}")).toBe("class A {\n    int a;|\n}");
+    expect(end("class A {\n  |    \n}")).toBe("class A {\n      |\n}");
+    expect(end("class A {\n}\n|\n")).toBe("class A {\n}\n|\n");
+    expect(end("  text\n|\n", [])).toBe("  text\n|\n");
+  });
+
+  it("does not change a multi-line string", () => {
+    const js = javascript();
+    expect(end("function f() {\n  return `a\n|\nb`;\n}", js, "  ")).toBe("function f() {\n  return `a\n|\nb`;\n}");
+    expect(end('class A {\n    String s = """\n|\n        """;\n}')).toBe(
+      'class A {\n    String s = """\n|\n        """;\n}',
+    );
+  });
+
+  it("does not change a PHP heredoc", async () => {
+    const php = (await cmLanguages.find((l) => l.name === "PHP")!.load()) as LanguageSupport;
+    const doc = "<?php\nfunction f() {\n    $a = <<<X\nfoo\n|\nX;\n}\n";
+    expect(end(doc, php)).toBe(doc);
+  });
+
+  it("goes by the code above in Python, where only that line tells the indent", async () => {
+    const py = (await cmLanguages.find((l) => l.name === "Python")!.load()) as LanguageSupport;
+    expect(end("def f():\n|", py)).toBe("def f():\n    |");
+    expect(end("def f():\n    x = 1\n\n|", py)).toBe("def f():\n    x = 1\n\n    |");
+    expect(end("x = 1\n|\n", py)).toBe("x = 1\n|\n");
+    const nested = (blank: string) =>
+      `class A:\n    def f(self):\n        x = 1\n${blank}\n    def g(self):\n        pass`;
+    expect(end(nested("|"), py)).toBe(nested("        |"));
+    expect(end(nested("\n|"), py)).toBe(nested("\n    |"));
+    const separated = "def f():\n    x = 1\n\n|\ndef g():\n    pass";
+    expect(end(separated, py)).toBe(separated);
+  });
+
+  it("stays at the level of a Java annotation above", async () => {
+    const support = await loadSupport((await languageDescriptionFor("A.java", undefined, null))!);
+    expect(end("@Foo\n|\nclass A {\n}", support!)).toBe("@Foo\n|\nclass A {\n}");
+    expect(end("class A {\n    @Foo\n|\n    int a;\n}", support!)).toBe("class A {\n    @Foo\n    |\n    int a;\n}");
+  });
+
+  it("only moves the caret in Vim's Normal and Visual modes", () => {
+    const press = (mode: string, vim = true) => {
+      const v = make("class A {\n|\n}", java(), "    ");
+      v.dom.toggleAttribute("data-openidea-vim", vim);
+      v.dom.setAttribute("data-vim-mode", mode);
+      cursorLineEnd(v);
+      return show(v);
+    };
+    expect(press("normal")).toBe("class A {\n|\n}");
+    expect(press("visual")).toBe("class A {\n|\n}");
+    expect(press("insert")).toBe("class A {\n    |\n}");
+    // The mode stays on an editor whose Vim was turned off.
+    expect(press("normal", false)).toBe("class A {\n    |\n}");
+  });
+
+  it("keeps the selection of sticky selection mode", () => {
+    const v = make("class A {\n    |int a;\n\n}", [java(), stickySelectionField], "    ");
+    toggleStickySelection(v);
+    v.dispatch({ selection: EditorSelection.range(14, 21) });
+    cursorLineEnd(v);
+    expect(v.state.doc.toString()).toBe("class A {\n    int a;\n\n}");
+    expect(v.state.selection.main).toMatchObject({ anchor: 14, head: 21 });
+  });
+
+  it("handles every caret, and undoes in one step", () => {
+    const v = make("class A {\n|\n    i|nt a;\n|\n}", [java(), history()], "    ");
+    cursorLineEnd(v);
+    expect(show(v)).toBe("class A {\n    |\n    int a;|\n    |\n}");
+    undo(v);
+    expect(v.state.doc.toString()).toBe("class A {\n\n    int a;\n\n}");
+  });
+
+  it("leaves the text alone when off or read-only", () => {
+    expect(end("class A {\n|\n}", [java(), EditorState.readOnly.of(true)])).toBe("class A {\n|\n}");
+    enable(false);
+    expect(end("class A {\n|\n}")).toBe("class A {\n|\n}");
+  });
+
+  it("is what the End key runs, while Shift+End only selects", () => {
+    const press = (text: string, endOnBlankLine: boolean, shiftKey = false) => {
+      enable(endOnBlankLine);
+      const prefs = prefsExtension({
+        prefs: validateEditorExtras({ smartKeys: { endOnBlankLine } }),
+        path: "",
+        showWhitespace: false,
+        hardWrapAt: 120,
+        readOnly: false,
+        language: "java",
+      });
+      const v = make(text, [java(), prefs, keymap.of([{ key: "End", run: () => true }])], "    ");
+      runScopeHandlers(v, new KeyboardEvent("keydown", { key: "End", keyCode: 35, shiftKey }), "editor");
+      return show(v);
+    };
+    expect(press("class A {\n|\n}", true)).toBe("class A {\n    |\n}");
+    expect(press("class A {\n|\n}", false)).toBe("class A {\n|\n}");
+    expect(press("class A {\n|\n}", true, true)).toBe("class A {\n|\n}");
+  });
+});
 
 describe("Enter in a string literal", () => {
   const enter = (text: string, language: string, ext: Extension) => {

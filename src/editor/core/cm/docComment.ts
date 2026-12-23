@@ -2,7 +2,8 @@
  * Smart Keys › Enter › Insert documentation comment stub: Enter right after a `/**` that opens a
  * new comment closes it, the caret on the summary line. In PHP the stub of a function lists its
  * parameters (`@param`) and return type (`@return`), as PhpStorm does; in Java a method's,
- * constructor's or generic type's parameters, return value and exceptions, as IDEA does; in
+ * constructor's or generic type's parameters, return value and exceptions, as IDEA does, also below
+ * a `///` that opens a Markdown comment (JEP 467); in
  * JavaScript / TypeScript a function's parameters and result, as WebStorm does.
  */
 import { ensureSyntaxTree, language, syntaxTree } from "@codemirror/language";
@@ -542,6 +543,47 @@ function hasCBlockComments(state: EditorState, pos: number): boolean {
     .some((t) => t.block?.open === "/*" && t.block.close === "*/");
 }
 
+/** The code below `line`, as far as a stub reads it, with its strings and comments blanked. */
+function codeBelow(state: EditorState, line: { number: number }): string {
+  const below = line.number < state.doc.lines ? state.sliceDoc(state.doc.line(line.number + 1).from) : "";
+  return withoutLiterals(below.slice(0, 4000));
+}
+
+/** Whether the line comment at `pos` stands right above a Java declaration that can have tags. */
+function aboveJavaDeclaration(state: EditorState, pos: number): boolean {
+  const tree = ensureSyntaxTree(state, Math.min(state.doc.length, pos + 4000), 50) ?? syntaxTree(state);
+  const comment = tree.resolveInner(pos, -1);
+  return (
+    comment.name === "LineComment" &&
+    /^(?:Method|Constructor|Class|Interface|Record)Declaration$/.test(comment.nextSibling?.name ?? "")
+  );
+}
+
+/**
+ * Enter after a `///` alone above a Java declaration: its tags go on `///` lines below, and the
+ * caret stays on the summary line. Without tags to add, Enter only continues the comment.
+ */
+function enterInMarkdownDocComment(view: EditorView): boolean {
+  const { state } = view;
+  const { head } = state.selection.main;
+  const line = state.doc.lineAt(head);
+  const opener = /^([ \t]*\/\/\/)[ \t]*$/.exec(line.text)?.[1];
+  if (!opener || head < line.from + opener.length) return false;
+  // A line of a comment that goes on above or below is not the start of one.
+  const isDoc = (n: number) => n >= 1 && n <= state.doc.lines && state.doc.line(n).text.trimStart().startsWith("///");
+  if (isDoc(line.number - 1) || isDoc(line.number + 1) || !aboveJavaDeclaration(state, head)) return false;
+  const tags = javaDocTags(codeBelow(state, line));
+  if (!tags.length) return false;
+  const from = line.from + opener.length;
+  view.dispatch({
+    changes: { from, to: line.to, insert: " " + tags.map((t) => `${state.lineBreak}${opener} ${t}`).join("") },
+    selection: EditorSelection.cursor(from + 1),
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  return true;
+}
+
 /** The Enter command for documents of `language` (stub tags in PHP). */
 export function enterInDocComment(language: string | undefined): Command {
   return (view) => {
@@ -549,6 +591,7 @@ export function enterInDocComment(language: string | undefined): Command {
     if (state.readOnly || state.selection.ranges.length !== 1) return false;
     const r = state.selection.main;
     if (!r.empty) return false;
+    if (language === "java" && enterInMarkdownDocComment(view)) return true;
     // Lezer PHP leaves `<?php` + an unclosed `/**` to the HTML around it, whose comments are
     // `<!-- -->`; PHP code always takes `/* */`.
     if (language !== "php" && !hasCBlockComments(state, r.head)) return false;
@@ -560,8 +603,7 @@ export function enterInDocComment(language: string | undefined): Command {
     if (next.startsWith("*")) return false;
     const indent = /^[ \t]*/.exec(before)![0];
     const br = state.lineBreak;
-    const below = line.number < state.doc.lines ? state.sliceDoc(state.doc.line(line.number + 1).from) : "";
-    const code = withoutLiterals(below.slice(0, 4000));
+    const code = codeBelow(state, line);
     const tags =
       language === "php"
         ? phpDocTags(code)
