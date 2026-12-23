@@ -130,6 +130,12 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 光标位于 `and` 或 `or` 上时，按 `⌥⏎` / `Alt+Enter` 可选择**将“and”替换为“or”**（或反向替换）：`a and b` 变为 `not (not a or not b)`，`not (a and b)` 变为 `not a or not b`。对于 `not (a and b)`，光标位于 `not` 上时也可使用。`a < b` 之类的比较会变为 `not a < b`，因为对于集合和 NaN，`a >= b` 与之并不等价。如果使用的是表达式的值本身（如 `x = a and b`），则仅在从语法上能确定结果相同时提供此操作：例如 `x = a > 1 and b is None` 会提供，而 `x = a > 1 and b == 2` 不会，因为对 NumPy 数组或 pandas Series 使用 `==` 得到的不是布尔值。
 
+### 拆分与合并 if 语句
+
+光标位于 `if` 或 `elif` 条件中的 `and` 或 `or` 上时，按 `⌥⏎` / `Alt+Enter` 可选择**拆分为 2 个 if 语句**。`if a and b:` 变为 `if a:` 并在其中嵌套 `if b:`；`if a or b:` 变为 `if a:` 和 `elif b:`，两者各有一份相同的代码块。如果后面还有 `elif` 或 `else`，或者条件中括号之外还有 `or`，则不能在 `and` 处拆分。
+
+如果一个 `if` 中只有另一个 `if`，且两者都没有 `elif` 或 `else`，可在任一 `if` 行上选择**合并两个 if 语句**，将其合并为一个 `and` 条件。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：
