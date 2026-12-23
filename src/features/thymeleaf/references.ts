@@ -129,24 +129,6 @@ export function templatesRoot(path: string): string | null {
   return nearest >= 0 ? path.slice(0, nearest + "/templates".length) : null;
 }
 
-/**
- * The message bundles (`messages`, `i18n/messages`) of Spring's `spring.messages.basename`
- * in `application.properties` / `.yml` text; `messages` when it is not set.
- */
-export function messageBasenames(application: string): string[] {
-  const flat = /^[ \t]*spring\.messages\.basename[ \t]*[=:][ \t]*(.+)$/m.exec(application);
-  const nested = /^[ \t]*messages:[ \t]*\r?\n[ \t]+basename:[ \t]*(.+)$/m.exec(application);
-  const value = (flat?.[1] ?? nested?.[1])?.trim().replace(/^["']|["']$/g, "");
-  if (!value) return ["messages"];
-  const bases = value.split(",").map((b) =>
-    b
-      .trim()
-      .replace(/^classpath\*?:\/?/, "")
-      .replace(/\./g, "/"),
-  );
-  return bases.filter(Boolean);
-}
-
 /** Whether the file named `file` belongs to the bundle `base` (`messages.properties`, `messages_zh_CN.properties`). */
 export function inBundle(file: string, base: string): boolean {
   const name = base.slice(base.lastIndexOf("/") + 1);
@@ -181,26 +163,82 @@ function commentRanges(text: string): Array<readonly [number, number]> {
   return out;
 }
 
+/**
+ * The dotted path and the text after `key:` of each block mapping entry of a YAML file, down to
+ * four levels; an item of a block list comes with the path of its list, a `---` with an empty path.
+ */
+function* yamlEntries(document: string): Generator<{ path: string; value: string }> {
+  const parents: { indent: number; key: string }[] = [];
+  for (const raw of document.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (line === "---" || line.startsWith("--- #")) {
+      parents.length = 0;
+      yield { path: "", value: "" };
+      continue;
+    }
+    const indent = raw.length - raw.trimStart().length;
+    const item = /^-[ \t]+(.*)$/.exec(line);
+    // A list may sit at the indent of its own key.
+    const inside = (parent: { indent: number; key: string }) =>
+      parent.indent < indent || (item !== null && parent.indent === indent && parent.key !== "");
+    while (parents.length && !inside(parents[parents.length - 1]!)) parents.pop();
+    const entry = /^([\w.-]+)[ \t]*:(.*)$/.exec(line);
+    const key = item ? "" : (entry?.[1] ?? "");
+    if (parents.length <= 3 && (item || key)) {
+      const path = parents.map((parent) => parent.key);
+      if (key) path.push(key);
+      yield { path: path.join("."), value: (item?.[1] ?? entry?.[2] ?? "").trim() };
+    }
+    parents.push({ indent, key });
+  }
+}
+
+/** A YAML scalar or one-line `[a, b]` without its quotes and trailing comment; list items are joined with `,`. */
+function yamlScalar(value: string): string {
+  const list = /^\[([^\]]*)\]/.exec(value);
+  if (list)
+    return list[1]!
+      .split(",")
+      .map((item) => yamlScalar(item.trim()))
+      .join(",");
+  const quoted = /^(?:"([^"]*)"|'([^']*)')/.exec(value);
+  return quoted ? (quoted[1] ?? quoted[2]!) : value.replace(/(?:^|[ \t]+)#.*$/, "");
+}
+
+/**
+ * The message bundles (`messages`, `i18n/messages`) of Spring's `spring.messages.basename`
+ * in the application config; `messages` when it is not set.
+ */
+export function messageBasenames({ properties, yaml }: ApplicationConfig): string[] {
+  const property = /^[ \t]*spring\.messages\.basename[ \t]*[=:][ \t]*((?:.*\\\r?\n)*.*)$/m.exec(properties);
+  let value = (property?.[1] ?? "")
+    .replace(/\\\r?\n[ \t]*/g, "")
+    .trim()
+    .replace(/^["']|["']$/g, "");
+  for (const document of yaml) {
+    if (value) break;
+    const items: string[] = [];
+    for (const entry of yamlEntries(document)) {
+      if (entry.path === "spring.messages.basename") items.push(yamlScalar(entry.value));
+      else if (items.some(Boolean)) break;
+    }
+    value = items.filter(Boolean).join(",");
+  }
+  const bases = value.split(",").map((b) =>
+    b
+      .trim()
+      .replace(/^classpath\*?:\/?/, "")
+      .replace(/\./g, "/"),
+  );
+  return value ? bases.filter(Boolean) : ["messages"];
+}
+
 function customTemplateLocation({ properties, yaml }: ApplicationConfig): boolean {
   if (/^[ \t]*spring\.thymeleaf\.(?:prefix|suffix)(?:[ \t=:\r]|$)/m.test(properties)) return true;
   return yaml.some((document) => {
-    const parents: { indent: number; key: string }[] = [];
-    for (const raw of document.split("\n")) {
-      const line = raw.trim();
-      if (!line || line.startsWith("#")) continue;
-      if (line === "---" || line.startsWith("--- #")) {
-        parents.length = 0;
-        continue;
-      }
-      const indent = raw.length - raw.trimStart().length;
-      while (parents.length && parents[parents.length - 1]!.indent >= indent) parents.pop();
-      const key = /^([\w.-]+)[ \t]*:/.exec(line)?.[1] ?? "";
-      if (parents.length <= 2) {
-        const path = [...parents.map((parent) => parent.key), key].join(".");
-        if (path === "spring.thymeleaf.prefix" || path === "spring.thymeleaf.suffix") return true;
-      }
-      parents.push({ indent, key });
-    }
+    for (const { path } of yamlEntries(document))
+      if (path === "spring.thymeleaf.prefix" || path === "spring.thymeleaf.suffix") return true;
     return false;
   });
 }
