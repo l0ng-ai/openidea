@@ -42,6 +42,7 @@ import { SearchCursor } from "@codemirror/search";
 import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
+import { isYamlEntry, planYamlMove } from "./yamlMove";
 import { charAround } from "@/platform/codePoints";
 import type { WordMoveStops } from "@/platform/editorSettings";
 
@@ -644,6 +645,7 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
   const cur = statementAround(state, head);
   if (!cur) return "line";
   if (CASE_LABEL.test(cur.type.name) && cur.parent) return planCaseMove(state, cur, up);
+  if (isYamlEntry(cur)) return planYamlMove(state, cur, up);
   const doc = state.doc;
   if (/^[{}]$/.test(cur.type.name)) {
     for (let g: Node | null = cur.parent; g; g = g.parent)
