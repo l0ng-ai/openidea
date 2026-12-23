@@ -130,6 +130,10 @@ Test results are read from the JUnit XML reports Maven and Gradle write, so pass
 
 See [Run configurations](/en/guide/run) and [Testing](/en/guide/testing).
 
+### JShell Console
+
+**Tools › JShell Console** runs the `jshell` of the module's JDK in a terminal tab, with the module's runtime classpath: its compiled classes, the modules it depends on and its libraries. Import the project's classes and call them right away; `Tab` completes names and `/exit` ends the session. The module is the one of the active file, otherwise OpenIDEA asks which one to use. It is built first like an Application, and a build that fails doesn't open the console. The tab stays after `/exit`; press `Enter` there to start `jshell` again. After changing code, open a new console: it builds the module and loads the new classes. Test classes are not on the classpath, and the JDK must be version 9 or later.
+
 ### Show Bytecode
 
 **View › Show Bytecode** opens the `javap -c -p -v` output of the class at the caret in a read-only tab. Nested classes show their own class file (`Outer$Inner`); a local or anonymous class shows its enclosing class. The class file comes from the module's build output and `javap` from the module's JDK. When the class is not compiled yet, or its source changed after it was compiled, a notification offers **Build Module** instead of showing outdated bytecode.

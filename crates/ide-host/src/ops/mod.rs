@@ -51,6 +51,7 @@ pub mod settings_sync;
 pub mod spell;
 pub mod ssh;
 pub mod stream_trace;
+pub mod string_keys;
 pub mod svn;
 pub mod syntax;
 pub mod term;

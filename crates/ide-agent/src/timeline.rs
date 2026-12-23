@@ -548,6 +548,26 @@ impl Timeline {
         None
     }
 
+    pub fn last_turn_tokens(&self) -> Option<AgentTokens> {
+        self.entries.iter().rev().find_map(|e| match e {
+            AgentEntry::User { steered: false, turn_tokens, .. } => Some(turn_tokens.clone()),
+            _ => None,
+        })?
+    }
+
+    /// Adds `used` to the counts of the turn it belongs to: the last one, also for what the
+    /// agent does on its own after it. Returns the turn's entry and its new counts.
+    pub fn add_turn_tokens(&mut self, used: &AgentTokens) -> Option<(usize, AgentTokens)> {
+        self.entries.iter_mut().enumerate().rev().find_map(|(index, e)| match e {
+            AgentEntry::User { steered: false, turn_tokens, .. } => {
+                let tokens = turn_tokens.get_or_insert_default();
+                tokens.add(used);
+                Some((index, tokens.clone()))
+            }
+            _ => None,
+        })
+    }
+
     /// Settles what an ended turn left open: running tools and pending permissions (but the
     /// requests in `open`), and records when the turn ended (`done`) on the message that started it.
     pub fn end_turn(&mut self, done: Option<f64>, open: &HashSet<u32>) -> Vec<usize> {
@@ -1340,6 +1360,10 @@ mod tests {
         };
         assert_eq!(tok.input, 1000);
         assert_eq!(tok.output, 300);
+        let more = AgentTokens { input: 5, cached: 1, output: 2 };
+        assert_eq!(t.add_turn_tokens(&more), Some((0, AgentTokens { input: 1005, cached: 201, output: 302 })));
+        assert_eq!(t.last_turn_tokens(), Some(AgentTokens { input: 1005, cached: 201, output: 302 }));
+        assert_eq!(Timeline::default().add_turn_tokens(&more), None);
     }
 
     #[test]
