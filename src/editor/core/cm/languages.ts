@@ -783,7 +783,7 @@ const caseBodyIndent = indentService.of((cx, pos) => {
   return cx.countColumn(before, before.search(/\S|$/)) + cx.unit;
 });
 
-/** Enter after a YAML key with an empty value indents one level past the key, even in a list item. */
+/** Enter after a YAML key with nothing beside it goes to its children's column, else one level past the key. */
 const yamlIndent = indentService.of((cx, pos) => {
   if (cx.simulatedBreak == null || cx.textAfterPos(pos).trim()) return undefined;
   const state = cx.state;
@@ -807,10 +807,14 @@ const yamlIndent = indentService.of((cx, pos) => {
   if (
     previousNode.name === ":" &&
     previousNode.parent?.name === "Pair" &&
-    previousNode.nextSibling === null &&
     keyNode?.name === "Key" &&
     keyNode.from >= line.from
   ) {
+    let value = previousNode.nextSibling;
+    while (value?.name === "Comment") value = value.nextSibling;
+    // The key's children are on the lines below: the new line joins them. A block starts right after the `:`.
+    const child = value?.getChild("Pair") ?? value?.getChild("-") ?? value;
+    if (child) return child.from > line.to ? cx.column(child.from, 1) : undefined;
     return cx.countColumn(before, keyNode.from - line.from) + cx.unit;
   }
   // A leading comment can be the mapping's first child. Align with the first pair instead.

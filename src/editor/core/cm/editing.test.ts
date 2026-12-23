@@ -921,6 +921,12 @@ describe("YAML indentation", async () => {
     ["person: # name|", "person: # name\n  |"],
     ["person:\n  address:|", "person:\n  address:\n    |"],
     ["person:\n  address:\n    - addr1:|", "person:\n  address:\n    - addr1:\n        |"],
+    ["server:|\n  port: 8080", "server:\n  |\n  port: 8080"],
+    ["server: # config|\n    port: 8080", "server: # config\n    |\n    port: 8080"],
+    ["a:\n  b:|\n  # note\n    c: 1", "a:\n  b:\n    |\n  # note\n    c: 1"],
+    ["items:|\n- a", "items:\n|\n- a"],
+    ["items:|\n  - a", "items:\n  |\n  - a"],
+    ["server:|\nport: 1", "server:\n  |\nport: 1"],
   ])("indents after an empty YAML key in %s", (input, expected) => {
     const v = make(input, yaml);
     insertNewlineAndIndent(v);
@@ -948,7 +954,6 @@ describe("YAML indentation", async () => {
 
   it.each([
     ["server:| localhost", "server:\n|localhost"],
-    ["server:|\n  port: 8080", "server:\n|\n  port: 8080"],
     ["---|", "---\n|"],
   ])("preserves CodeMirror's default YAML indentation in %s", (input, expected) => {
     const v = make(input, yaml);
