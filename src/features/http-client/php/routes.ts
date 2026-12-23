@@ -150,6 +150,12 @@ function literal(arg: string | undefined): string | null {
 const literals = (arg: string | undefined): string[] =>
   [...(arg ?? "").matchAll(/'((?:[^'\\]|\\.)*)'|"((?:[^"\\$]|\\.)*)"/g)].map((m) => m[1] ?? m[2] ?? "");
 
+/** The HTTP methods in `arg`: strings, and constants of Symfony's `Request` such as `Request::METHOD_POST`. */
+const httpMethods = (arg: string | undefined): string[] =>
+  literals(
+    (arg ?? "").replace(/::\s*METHOD_(HEAD|GET|POST|PUT|PATCH|DELETE|PURGE|OPTIONS|TRACE|CONNECT|QUERY)\b/g, "'$1'"),
+  ).map((m) => m.toUpperCase());
+
 /** `App\Http\Controllers\OrderController::class` as `OrderController`. */
 const className = (arg: string | undefined) => /([A-Za-z_]\w*)\s*::\s*class\b/.exec(arg ?? "")?.[1] ?? null;
 
@@ -273,7 +279,7 @@ function laravelRoutes(source: PhpSource, code: string): PhpRoute[] {
         const uri = literal(uriArg);
         if (uri === null) break;
         const { controller, handler } = call.name === "view" ? NO_ACTION : actionOf(action, groupController ?? null);
-        const methods = call.name === "match" ? literals(call.args[0]).map((m) => m.toUpperCase()) : [verb];
+        const methods = call.name === "match" ? httpMethods(call.args[0]) : [verb];
         for (const method of methods) add(method, uri, controller, handler);
         break;
       }
@@ -336,12 +342,48 @@ interface Declared {
   name: string;
 }
 
-/** A `Route` attribute or annotation: its path (null when not a plain string), its methods, and where it ends. */
+/** A route's path under `""`, or its localized paths by locale. */
+type Paths = Map<string, string>;
+
+/** A `Route` attribute or annotation: its paths (null when not plain strings), its methods, and where it ends. */
 interface Mapping {
   at: number;
   end: number;
-  path: string | null;
+  paths: Paths | null;
   methods: string[];
+}
+
+/** Symfony's own pattern for `{page<\d+>?1}`, `{!page}` and `{slug:post.slug}`, from its `Route` class. */
+const PLACEHOLDER = /\{!?([\w\x80-\uffff]+)(?::[\w\x80-\uffff]+(?:\.[\w\x80-\uffff]+)?)?(?:<.*?>)?(?:\?[^}]*)?\}/g;
+
+/** The path under `prefix`, its placeholders by name only. */
+const symfonyPath = (prefix: string, path: string) =>
+  joinPath(prefix.replace(PLACEHOLDER, "{$1}"), path.replace(PLACEHOLDER, "{$1}"));
+
+/** `'/about'`, or the localized `['en' => '/about', 'nl' => '/over-ons']`. */
+function attributePaths(arg: string): Paths | null {
+  const path = literal(arg);
+  if (path !== null) return new Map([["", path]]);
+  const open = arg.search(/\S/);
+  if (arg[open] !== "[") return null;
+  const paths: Paths = new Map();
+  for (const entry of parts(arg, open + 1, closing(arg, open))) {
+    const m = /^\s*(['"])([\w.@-]+)\1\s*=>([\s\S]+)$/.exec(entry);
+    // The options array of Symfony 5, `['path' => '/about', 'name' => 'about']`, not a path per locale.
+    if (/^(?:path|value|name)$/.test(m?.[2] ?? "")) return null;
+    const localized = literal(m?.[3]);
+    if (m && localized !== null) paths.set(m[2]!, localized);
+  }
+  return paths.size ? paths : null;
+}
+
+/** The URLs of a route in a class with `prefixes`: localized ones go with the same locale's. */
+function symfonyUrls(prefixes: Paths, paths: Paths): string[] {
+  const urls = new Set<string>();
+  for (const [locale, path] of paths)
+    for (const [prefixLocale, prefix] of prefixes)
+      if (!locale || !prefixLocale || locale === prefixLocale) urls.add(symfonyPath(prefix, path));
+  return [...urls];
 }
 
 /** The classes and functions of the file, in order. */
@@ -379,8 +421,8 @@ function attributeRoutes(source: PhpSource, code: string): PhpRoute[] {
     mappings.push({
       at: attribute.index,
       end,
-      path: literal(named("path") ?? first ?? "''"),
-      methods: literals(named("methods")).map((v) => v.toUpperCase()),
+      paths: attributePaths(named("path") ?? first ?? "''"),
+      methods: httpMethods(named("methods")),
     });
   }
   return symfonyRoutes(source, code, mappings);
@@ -396,16 +438,20 @@ function annotationRoutes(source: PhpSource, code: string): PhpRoute[] {
     const end = source.text.indexOf("*/", m.index);
     if (close < 0 || end < 0 || close > end) continue;
     const args = source.text.slice(m.index + m[0].length, close);
+    const path =
+      literal(/^\s*(?:path\s*=\s*)?("(?:[^"\\]|\\.)*")/.exec(args)?.[1]) ??
+      (/^\s*(?!path\b)\w+\s*=/.test(args) ? "" : null);
     mappings.push({
       at: m.index,
       end,
-      path:
-        literal(/^\s*(?:path\s*=\s*)?("(?:[^"\\]|\\.)*")/.exec(args)?.[1]) ?? (/^\s*\w+\s*=/.test(args) ? "" : null),
+      paths: path === null ? null : new Map([["", path]]),
       methods: literals(/methods\s*=\s*\{([^}]*)\}/.exec(args)?.[1]).map((v) => v.toUpperCase()),
     });
   }
   return symfonyRoutes(source, code, mappings);
 }
+
+const NO_PREFIX: Paths = new Map([["", ""]]);
 
 /** Each mapping with what it is on: a class gives its methods a prefix, a method is a route. */
 function symfonyRoutes(source: PhpSource, code: string, mappings: Mapping[]): PhpRoute[] {
@@ -422,11 +468,11 @@ function symfonyRoutes(source: PhpSource, code: string, mappings: Mapping[]): Ph
   }
   const out: PhpRoute[] = [];
   const add = (mapping: Mapping, prefix: Mapping | undefined, controller: string, handler: string) => {
-    if (mapping.path === null || prefix?.path === null) return;
+    if (mapping.paths === null || prefix?.paths === null) return;
     const methods = mapping.methods.length ? mapping.methods : prefix?.methods.length ? prefix.methods : ["*"];
     const where = { path: source.path, rel: source.rel, ...position(source.text, mapping.at) };
-    const url = joinPath(prefix?.path ?? "", mapping.path);
-    for (const method of methods) out.push({ framework: "Symfony", method, url, controller, handler, ...where });
+    for (const url of symfonyUrls(prefix?.paths ?? NO_PREFIX, mapping.paths))
+      for (const method of methods) out.push({ framework: "Symfony", method, url, controller, handler, ...where });
   };
   for (const { mapping, method } of onMethod) {
     const cls = classOf(method.at);
@@ -452,6 +498,8 @@ const isSymfonyRouteFile = (rel: string) => /(^|\/)config\/(routes[^/]*|routes\/
  *         path: /blog/{slug}
  *         controller: App\Controller\BlogController::show
  *         methods: GET|HEAD
+ *
+ * `path` may also hold a path for each locale, on lines of their own.
  */
 function yamlRoutes(source: PhpSource): PhpRoute[] {
   const out: PhpRoute[] = [];
@@ -466,32 +514,42 @@ function yamlRoutes(source: PhpSource): PhpRoute[] {
     if (!name) continue;
     const entry: Record<string, string> = {};
     const methods: string[] = [];
-    let list = false;
+    const paths: Paths = new Map();
+    /** The route's key the line is under, and the indentation of those keys. */
+    let under = "";
+    let indent = -1;
     for (let j = i + 1; j < lines.length && /^(\s+\S|\s*$)/.test(lines[j]!); j++) {
       const line = lines[j]!;
-      const key = /^\s+([A-Za-z_]+):\s*(.*)$/.exec(line);
+      const key = /^(\s+)(['"]?)([\w.@-]+)\2\s*:(\s.*)?$/.exec(line);
       const item = /^\s+-\s*(.+)$/.exec(line);
       if (key) {
-        entry[key[1]!] = scalar(key[2]!);
-        list = key[1] === "methods" && !entry.methods;
-      } else if (item && list) methods.push(scalar(item[1]!));
+        const [, space, , name, value = ""] = key;
+        if (indent < 0) indent = space!.length;
+        if (space!.length <= indent) {
+          under = name!;
+          // Braces are a YAML map: localized paths in one, `{ en: /about }`, aren't read.
+          if (under !== "path" || !/^\s*\{/.test(value)) entry[under] = scalar(value);
+        } else if (under === "path" && !entry.path) paths.set(name!, scalar(value));
+      } else if (item && under === "methods" && !entry.methods) methods.push(scalar(item[1]!));
     }
     const controller = entry.controller ?? "";
     if (entry.path === undefined || !controller || entry.resource !== undefined) continue;
+    if (!paths.size) paths.set("", entry.path);
     const listed = methods.length ? methods : (entry.methods ?? "").split(/[^A-Za-z]+/).filter(Boolean);
     const [cls, handler] = controller.split("::");
-    for (const method of listed.length ? listed : ["*"])
-      out.push({
-        framework: "Symfony",
-        method: method.toUpperCase(),
-        url: joinPath(entry.path),
-        controller: cls!.split("\\").pop()!,
-        handler: handler ?? "__invoke",
-        path: source.path,
-        rel: source.rel,
-        line: i,
-        col: 0,
-      });
+    for (const url of symfonyUrls(NO_PREFIX, paths))
+      for (const method of listed.length ? listed : ["*"])
+        out.push({
+          framework: "Symfony",
+          method: method.toUpperCase(),
+          url,
+          controller: cls!.split("\\").pop()!,
+          handler: handler ?? "__invoke",
+          path: source.path,
+          rel: source.rel,
+          line: i,
+          col: 0,
+        });
   }
   return out;
 }
