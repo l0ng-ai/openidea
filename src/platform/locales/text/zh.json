@@ -15516,5 +15516,16 @@
   "Django verbatim block": "Django verbatim 块",
   "Django with block": "Django with 块",
   "Show full method signatures": "显示完整方法签名",
-  "Show the method name and return type in the parameter info popup.": "在形参信息弹出窗口中显示方法名和返回类型。"
+  "Show the method name and return type in the parameter info popup.": "在形参信息弹出窗口中显示方法名和返回类型。",
+  "Expression types": "表达式类型",
+  "String literal": "字符串字面量",
+  "Number literal": "数字字面量",
+  "Boolean value": "布尔值",
+  "Null / nil": "空值 / nil",
+  "Array / list": "数组 / 列表",
+  "Object / map": "对象 / 映射",
+  "Function / lambda": "函数 / lambda",
+  "Call result": "调用结果",
+  "Member access": "成员访问",
+  "Identifier": "标识符"
 }

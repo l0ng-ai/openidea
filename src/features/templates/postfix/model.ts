@@ -11,6 +11,22 @@ import { charAround } from "@/platform/codePoints";
 import { suggestVariableName } from "../editorContext";
 import { goErrorReturn } from "./goErrors";
 
+/** Value kinds an expression can be classified as locally, for `expressionTypes` filters. */
+export const POSTFIX_EXPRESSION_TYPES = [
+  "string",
+  "number",
+  "boolean",
+  "null",
+  "array",
+  "object",
+  "function",
+  "call",
+  "member",
+  "identifier",
+] as const;
+
+export type PostfixExpressionType = (typeof POSTFIX_EXPRESSION_TYPES)[number];
+
 export interface PostfixTemplate {
   /** Stable id: `<lang group>.<key>`. */
   id: string;
@@ -21,6 +37,8 @@ export interface PostfixTemplate {
   variables?: TemplateVariable[];
   /** Only offered when the expression starts its line (statement position). */
   statement?: boolean;
+  /** Only offered when a candidate expression is one of these kinds (any when absent). */
+  expressionTypes?: PostfixExpressionType[];
   /** Wrap compound expressions (`a + b`) in parentheses for `$EXPR$`. */
   wrapCompound?: boolean;
   /**
@@ -574,21 +592,39 @@ export const POSTFIX_GROUPS: Array<{ id: string; title: string; langs: string[] 
   { id: "cs", title: "C#", langs: ["csharp"] },
 ];
 
-/** A postfix template the user added in Settings, for the languages of one group. */
-export interface CustomPostfixTemplate {
-  /** `custom.<group>.<unique>`. */
-  id: string;
-  group: string;
+/** The user-editable fields of a postfix template. */
+export interface PostfixTemplateFields {
   key: string;
   description: string;
   body: string;
   variables?: TemplateVariable[];
   /** Only offered when the expression starts its line. */
   statement?: boolean;
+  /** Only offered when a candidate expression is one of these kinds (any when absent). */
+  expressionTypes?: PostfixExpressionType[];
 }
+
+/** A postfix template the user added in Settings, for the languages of one group. */
+export interface CustomPostfixTemplate extends PostfixTemplateFields {
+  /** `custom.<group>.<unique>`. */
+  id: string;
+  group: string;
+  /** Built-in template this copy was duplicated from, keeping its `values`. */
+  sourceId?: string;
+  /** Wrap compound expressions when duplicated from a built-in that does. */
+  wrapCompound?: boolean;
+  /** Editor action run on the expression when duplicated from a built-in that has one. */
+  action?: string;
+}
+
+/** The edited fields of a built-in template, stored by its id. */
+export type PostfixTemplateOverride = PostfixTemplateFields;
 
 export function customPostfixTemplate(t: CustomPostfixTemplate): PostfixTemplate {
   const langs = POSTFIX_GROUPS.find((g) => g.id === t.group)?.langs ?? [];
+  const source = t.sourceId ? POSTFIX_TEMPLATES.find((b) => b.id === t.sourceId) : undefined;
+  const wrapCompound = t.wrapCompound ?? source?.wrapCompound;
+  const action = t.action ?? source?.action;
   return {
     id: t.id,
     key: t.key,
@@ -597,7 +633,22 @@ export function customPostfixTemplate(t: CustomPostfixTemplate): PostfixTemplate
     body: t.body,
     variables: t.variables,
     statement: t.statement,
+    expressionTypes: t.expressionTypes,
+    ...(wrapCompound ? { wrapCompound } : {}),
+    ...(action ? { action } : {}),
+    ...(source?.values ? { values: source.values } : {}),
   };
+}
+
+/**
+ * Applies the user's edits to a built-in template; other built-in fields
+ * (`langs`, `wrapCompound`, `action`, `values`) stay.
+ */
+export function applyPostfixOverride(
+  template: PostfixTemplate,
+  override: PostfixTemplateOverride | undefined,
+): PostfixTemplate {
+  return override ? { ...template, ...override } : template;
 }
 
 /** A usable key: what the expression scanner reads after the dot. */
@@ -610,9 +661,11 @@ export function postfixTemplatesFor(
   language: string,
   disabled: ReadonlySet<string> = new Set(),
   custom: readonly CustomPostfixTemplate[] = [],
+  overrides: Readonly<Record<string, PostfixTemplateOverride>> = {},
 ): PostfixTemplate[] {
-  return [...custom.filter((t) => isPostfixKey(t.key)).map(customPostfixTemplate), ...POSTFIX_TEMPLATES].filter(
-    (t) => t.langs.includes(language) && !disabled.has(t.id),
+  const builtins = POSTFIX_TEMPLATES.map((t) => applyPostfixOverride(t, overrides[t.id]));
+  return [...custom.filter((t) => isPostfixKey(t.key)).map(customPostfixTemplate), ...builtins].filter(
+    (t) => isPostfixKey(t.key) && t.langs.includes(language) && !disabled.has(t.id),
   );
 }
 
@@ -626,7 +679,7 @@ export interface PostfixTarget {
   end: number;
   key: string;
   /** Candidate expressions, innermost first; each ends at `dot`. */
-  candidates: Array<{ from: number; text: string; statement: boolean }>;
+  candidates: Array<{ from: number; text: string; statement: boolean; expressionType?: PostfixExpressionType }>;
 }
 
 const OPEN: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
@@ -805,6 +858,347 @@ function lineIsBlankBefore(state: EditorState, pos: number): boolean {
   return state.sliceDoc(line.from, pos).trim() === "";
 }
 
+// ---------------------------------------------------------------------------
+// Expression kinds
+
+const BOOLEAN_LITERAL = /^(?:true|false|True|False)$/;
+const NULL_LITERAL = /^(?:null|nil|None|undefined)$/;
+const NUMBER_LITERAL =
+  /^[+-]?(?:(?:0[xX][\da-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+)|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?)(?:[a-zA-Z][a-zA-Z0-9]*)?$/;
+const IDENTIFIER_LITERAL = /^(?:@|r#)?[\p{L}_$][\p{L}\p{N}_$]*$/u;
+
+const TREE_EXPRESSION_TYPES: ReadonlyArray<readonly [RegExp, PostfixExpressionType]> = [
+  [/String|TextBlock|TemplateString/i, "string"],
+  [/Boolean|Bool\b/i, "boolean"],
+  [/Number|Numeric|Integer|Float|Double|Decimal|BigInt/i, "number"],
+  [/Null|None|Nil/i, "null"],
+  [/ArrayExpression|ArrayLiteral|ListLiteral|Tuple|ListDisplay|Slice|CompositeLit/i, "array"],
+  [/ObjectExpression|ObjectLiteral|Dictionary|Dict|MapLiteral|Record|Struct/i, "object"],
+  [/ArrowFunction|Lambda|Closure|Function/i, "function"],
+  [/CallExpression|Invocation|NewExpression|InstanceCreation|CreationExpression|Constructor/i, "call"],
+  [/MemberExpression|MemberAccess|FieldExpression|FieldAccess|Selector|Attribute|IndexExpression|Subscript/i, "member"],
+  [/VariableName|Identifier/i, "identifier"],
+];
+
+/** Whether `text` is a string literal (including prefixed, raw and triple-quoted forms). */
+function isStringLiteral(text: string): boolean {
+  let i = 0;
+  while (i < text.length && i < 4) {
+    const c = text[i]!;
+    if (c === "$" || c === "@" || (i < 2 && /[rbfuRBFU]/.test(c))) i++;
+    else break;
+  }
+  let hashes = 0;
+  while (text[i] === "#") {
+    hashes++;
+    i++;
+  }
+  const quote = text[i];
+  if (quote !== '"' && quote !== "'" && quote !== "`") return false;
+  const triple = text.startsWith(quote.repeat(3), i);
+  const close = quote.repeat(triple ? 3 : 1);
+  const end = text.length - hashes - close.length;
+  if (end < i + close.length || text.slice(end) !== `${close}${"#".repeat(hashes)}`) return false;
+  if (triple) return true;
+  for (let j = i + close.length; j < end; j++) {
+    if (text[j] === "\\") {
+      j++;
+      continue;
+    }
+    if (text[j] === quote) {
+      if (quote === '"' && text[j + 1] === '"') {
+        j++;
+        continue;
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+function stripOuterParens(text: string): string {
+  let s = text;
+  while (s.startsWith("(") && s.endsWith(")") && matchOpen(s, s.length) === 0) {
+    const inner = s.slice(1, -1).trim();
+    if (!inner) break;
+    s = inner;
+  }
+  return s;
+}
+
+function isFunctionLiteral(text: string): boolean {
+  if (/^(?:async\s+)?(?:function\b|lambda\b|delegate\b|func\b)/.test(text)) return true;
+  if (
+    /^(?:async\s+)?(?:<[^>\n]*>\s*)?(?:\([^()\n]*\)|[\p{L}_$][\p{L}\p{N}_$]*)\s*(?:=>|->)/u.test(text)
+  )
+    return true;
+  // Rust closures (`|x| expr`, `|| expr`) and Kotlin lambdas (`{ x -> expr }`).
+  if (/^(?:move\s+)?\|[^|]*\||^(?:move\s+)?\|\|(?:\s|$)/.test(text)) return true;
+  return text.startsWith("{") && text.endsWith("}") && /->/.test(text);
+}
+
+/** An operator that makes a binary or unary expression boolean, at the top level. */
+function hasTopLevelBooleanOperator(text: string): boolean {
+  let surface = "";
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '"' || c === "'" || c === "`") {
+      for (i += 1; i < text.length; i++) {
+        if (text[i] === "\\") {
+          i++;
+          continue;
+        }
+        if (text[i] === c) {
+          if (c === '"' && text[i + 1] === '"') {
+            i++;
+            continue;
+          }
+          break;
+        }
+      }
+      surface += " ";
+      continue;
+    }
+    if ("([{".includes(c)) {
+      depth++;
+      if (depth === 1) surface += " ";
+      continue;
+    }
+    if (")]}".includes(c)) {
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) surface += " ";
+      continue;
+    }
+    if (depth === 0) surface += c;
+  }
+  if (/(?:^|[^=!<>])(?:===|!==|==|!=|&&|\|\|)(?:[^=]|$)/.test(surface)) return true;
+  if (/(?:^|[^<>])(?:<=|>=)(?:[^=]|$)/.test(surface)) return true;
+  if (/\s(?:and|or|is|in|instanceof)\s/.test(surface)) return true;
+  if (/\b(?:not\s+in|is\s+not)\s/.test(surface)) return true;
+  if (/(?:^|[^=!])!i[sn]\s/.test(surface)) return true;
+  return /\s[<>]\s/.test(surface);
+}
+
+/** Whether a top-level `.`, `::`, `->`, `?.[` or `[` accesses a member or index. */
+function hasTopLevelAccess(text: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '"' || c === "'" || c === "`") {
+      for (i += 1; i < text.length; i++) {
+        if (text[i] === "\\") {
+          i++;
+          continue;
+        }
+        if (text[i] === c) {
+          if (c === '"' && text[i + 1] === '"') {
+            i++;
+            continue;
+          }
+          break;
+        }
+      }
+      continue;
+    }
+    if ("([{".includes(c)) {
+      if (depth === 0 && c === "[") return true;
+      depth++;
+      continue;
+    }
+    if (")]}".includes(c)) {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth > 0) continue;
+    if (c === ".") {
+      if (text[i - 1] === "." || text[i + 1] === ".") continue;
+      if (/\d/.test(text[i - 1] ?? "") && /\d/.test(text[i + 1] ?? "")) continue;
+      return true;
+    }
+    if ((c === ":" && text[i + 1] === ":") || (c === "-" && text[i + 1] === ">")) return true;
+    if (c === "?" && (text[i + 1] === "." || text[i + 1] === "[")) return true;
+  }
+  return false;
+}
+
+/** Lexical kind, synchronously; syntax-tree heuristics follow in {@link expressionType}. */
+function lexicalExpressionType(expression: string): PostfixExpressionType | undefined {
+  let s = stripOuterParens(expression.trim());
+  if (!s) return undefined;
+  while (/^await\s+/.test(s)) s = stripOuterParens(s.replace(/^await\s+/, "").trim());
+  if (/^!(?!=)/.test(s) || /^not\s/.test(s)) return "boolean";
+  if (isStringLiteral(s)) return "string";
+  if (BOOLEAN_LITERAL.test(s)) return "boolean";
+  if (NULL_LITERAL.test(s)) return "null";
+  if (NUMBER_LITERAL.test(s)) return "number";
+  if (isFunctionLiteral(s)) return "function";
+  if (/^new\s/.test(s)) {
+    if (/\[\s*\]\s*\{/.test(s) || /^new\s+[^(){}]*\[[^\]]*\]$/.test(s)) return "array";
+    return s.endsWith("}") ? "object" : "call";
+  }
+  if (s.startsWith("[") && matchOpen(s, s.length) === 0) return "array";
+  if (/^[\p{L}_][\p{L}\p{N}_]*!\s*\[/u.test(s) && s.endsWith("]") && matchOpen(s, s.length) > 0) return "array";
+  if (s.startsWith("{") && s.endsWith("}") && matchOpen(s, s.length) === 0) return "object";
+  // Go composite literals and Rust struct expressions.
+  if (s.endsWith("}")) {
+    if (s.startsWith("map[")) return "object";
+    if (/^\[[^\]]*\]/.test(s)) return "array";
+    if (/^[\p{Lu}_][\p{L}\p{N}_$]*(?:(?:\.|::)[\p{L}\p{N}_$]+)*\s*\{/u.test(s)) return "object";
+  }
+  // Postfix operators (`?`, `!!`, `!`) don't change the kind of the expression.
+  let t = s;
+  while (t.length > 1 && (t.endsWith("?") || t.endsWith("!"))) t = t.slice(0, -1).trimEnd();
+  if (hasTopLevelBooleanOperator(t)) return "boolean";
+  if (t.endsWith(")") && matchOpen(t, t.length) > 0) {
+    const open = matchOpen(t, t.length);
+    let before = open - 1;
+    while (before >= 0 && /\s/.test(t[before]!)) before--;
+    const prev = before >= 0 ? t[before]! : "";
+    if (prev && /[)\]}>\p{L}\p{N}_$!?.'"`]/u.test(prev)) return "call";
+  }
+  if (hasTopLevelAccess(t)) return "member";
+  if (IDENTIFIER_LITERAL.test(t)) return "identifier";
+  return undefined;
+}
+
+/** Syntax-tree node names that tell a kind the text alone could not. */
+function treeExpressionType(state: EditorState, from: number, to: number): PostfixExpressionType | undefined {
+  const tree = syntaxTree(state);
+  if (!tree.length || to <= from) return undefined;
+  let node: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = tree.resolveInner(to - 1, -1);
+  while (node.parent && node.parent.from >= from && node.parent.to <= to) node = node.parent;
+  if (node.from < from || node.to > to) return undefined;
+  for (const [pattern, type] of TREE_EXPRESSION_TYPES) if (pattern.test(node.name)) return type;
+  return undefined;
+}
+
+/** The locally classified kind of an expression, or undefined when it can't be told. */
+function expressionType(
+  state: EditorState,
+  from: number,
+  to: number,
+  expression: string,
+): PostfixExpressionType | undefined {
+  return lexicalExpressionType(expression) ?? treeExpressionType(state, from, to);
+}
+
+// ---------------------------------------------------------------------------
+// Stream-language infix widening
+
+/**
+ * The legacy clike stream modes share a flat `Document` tree, so their infix
+ * expressions (`x !is T`, `a && b`) can't be widened through syntax nodes.
+ * C# comparisons keep their existing prefix-only behavior (`a > b.par`).
+ */
+const STREAM_INFIX_LANGS = new Set(["kotlin", "scala", "dart", "groovy", "csharp"]);
+
+const INFIX_OPERATORS = [
+  "instanceof",
+  "not in",
+  "is not",
+  "===",
+  "!==",
+  "!is",
+  "!in",
+  "&&",
+  "||",
+  "==",
+  "!=",
+  "<=",
+  ">=",
+  "and",
+  "or",
+  "is",
+  "in",
+  "<",
+  ">",
+] as const;
+
+const WORD_INFIX = new Set<string>(["instanceof", "not in", "is not", "and", "or", "is", "in"]);
+const COMPARISON_INFIX = new Set<string>(["<=", ">=", "<", ">"]);
+
+const CLOSING_BOUNDARY = ")]}\"'`";
+const OPENING_BOUNDARY = "([{\"'`";
+
+function isBoundaryBefore(c: string): boolean {
+  return /\s/.test(c) || CLOSING_BOUNDARY.includes(c);
+}
+
+function isBoundaryAfter(c: string): boolean {
+  return /\s/.test(c) || OPENING_BOUNDARY.includes(c);
+}
+
+/** Start of an infix operator ending at `end`, or null. */
+function matchInfixOperator(text: string, end: number, language: string): number | null {
+  for (const op of INFIX_OPERATORS) {
+    if (language === "csharp" && COMPARISON_INFIX.has(op)) continue;
+    if (!text.endsWith(op, end)) continue;
+    const start = end - op.length;
+    const before = start > 0 ? text[start - 1]! : "";
+    const after = text[end] ?? "";
+    if (WORD_INFIX.has(op)) {
+      if (before && !isBoundaryBefore(before)) continue;
+      if (after && !isBoundaryAfter(after)) continue;
+    } else if (op === "!is" || op === "!in") {
+      if (before === "!" || before === "=") continue;
+      if (after && !isBoundaryAfter(after)) continue;
+    } else if (op === "<" || op === ">") {
+      if (before === "-" || before === "<" || before === ">" || before === "=") continue;
+      if (op === "<" && after === "=") continue;
+    }
+    return start;
+  }
+  return null;
+}
+
+/** Where the left operand before `opStart` starts, including a unary `!`. */
+function infixOperandStart(text: string, opStart: number, language: string): number {
+  let leftEnd = opStart;
+  while (leftEnd > 0 && (text[leftEnd - 1] === " " || text[leftEnd - 1] === "\t")) leftEnd--;
+  if (leftEnd <= 0) return -1;
+  let leftStart = scanExpressionStart(text, leftEnd, language);
+  if (leftStart >= leftEnd) return -1;
+  for (;;) {
+    let p = leftStart;
+    while (p > 0 && (text[p - 1] === " " || text[p - 1] === "\t")) p--;
+    if (p > 0 && text[p - 1] === "!" && text[p] !== "=") {
+      leftStart = p - 1;
+      continue;
+    }
+    break;
+  }
+  return leftStart;
+}
+
+/** Widens `rhs` through infix operators ending before it (`x !is T`, `a && b`). */
+function widenStreamInfixCandidates(
+  state: EditorState,
+  windowFrom: number,
+  dot: number,
+  start: number,
+  language: string,
+  candidates: PostfixTarget["candidates"],
+  candidateAt: (from: number, expression: string) => PostfixTarget["candidates"][number],
+): void {
+  const text = state.sliceDoc(windowFrom, dot);
+  let operandStart = start - windowFrom;
+  for (;;) {
+    let opEnd = operandStart;
+    while (opEnd > 0 && (text[opEnd - 1] === " " || text[opEnd - 1] === "\t")) opEnd--;
+    if (opEnd <= 0) break;
+    const opStart = matchInfixOperator(text, opEnd, language);
+    if (opStart === null) break;
+    const leftStart = infixOperandStart(text, opStart, language);
+    if (leftStart < 0 || leftStart >= opStart) break;
+    const expression = text.slice(leftStart);
+    if (!candidates.some((c) => c.text === expression)) {
+      candidates.push(candidateAt(windowFrom + leftStart, expression));
+    }
+    operandStart = leftStart;
+  }
+}
+
 /**
  * Finds the postfix key and candidate expressions before the caret: `foo.bar().if|`
  * → key `if`, expressions [`foo.bar()`]. Wider expressions (`a + b`) are
@@ -824,9 +1218,13 @@ export function findPostfixTarget(state: EditorState, pos: number, language: str
   if (start >= dot) return null;
   const inner = state.sliceDoc(start, dot);
   if (/^\d+$/.test(inner)) return null; // `1.` is a number literal being typed
-  const candidates: PostfixTarget["candidates"] = [
-    { from: start, text: inner, statement: lineIsBlankBefore(state, start) },
-  ];
+  const candidateAt = (from: number, expression: string): PostfixTarget["candidates"][number] => ({
+    from,
+    text: expression,
+    statement: lineIsBlankBefore(state, from),
+    expressionType: expressionType(state, from, dot, expression),
+  });
+  const candidates: PostfixTarget["candidates"] = [candidateAt(start, inner)];
   if (language === "csharp") {
     // `$"{map["key"]}"` was cut at a quote inside it, or the chain at a comment.
     const token = syntaxTree(state).resolveInner(start, -1);
@@ -835,7 +1233,7 @@ export function findPostfixTarget(state: EditorState, pos: number, language: str
     const prefix = /(?:!|\bawait\s+)+$/.exec(text.slice(0, start - windowFrom));
     if (prefix) {
       const from = start - prefix[0].length;
-      candidates.push({ from, text: state.sliceDoc(from, dot), statement: lineIsBlankBefore(state, from) });
+      candidates.push(candidateAt(from, state.sliceDoc(from, dot)));
     }
   }
 
@@ -850,7 +1248,11 @@ export function findPostfixTarget(state: EditorState, pos: number, language: str
     if (!textN || KEYWORD_START.test(textN) || textN.endsWith(".")) break;
     if (/[;{}]/.test(textN.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, ""))) break;
     if (candidates.some((c) => c.text === textN)) continue;
-    candidates.push({ from: n.from, text: textN, statement: lineIsBlankBefore(state, n.from) });
+    candidates.push(candidateAt(n.from, textN));
+  }
+  // Stream modes have no expression nodes to widen through.
+  if (STREAM_INFIX_LANGS.has(language)) {
+    widenStreamInfixCandidates(state, windowFrom, dot, start, language, candidates, candidateAt);
   }
   return { dot, end: pos, key, candidates };
 }
@@ -879,7 +1281,8 @@ export function isCompound(expr: string): boolean {
 }
 
 /**
- * Candidates a template may use (statement templates need a statement position). With its
+ * Candidates a template may use: statement templates need a statement position, and
+ * a template with `expressionTypes` needs a candidate of one of those kinds. With its
  * action available, a template applies to any expression (IDEA's `.var` inside a call).
  */
 export function candidatesFor(
@@ -887,5 +1290,9 @@ export function candidatesFor(
   target: PostfixTarget,
   withAction = false,
 ): PostfixTarget["candidates"] {
-  return t.statement && !(withAction && t.action) ? target.candidates.filter((c) => c.statement) : target.candidates;
+  const candidates =
+    t.statement && !(withAction && t.action) ? target.candidates.filter((c) => c.statement) : target.candidates;
+  if (!t.expressionTypes?.length) return candidates;
+  const types = new Set(t.expressionTypes);
+  return candidates.filter((c) => c.expressionType !== undefined && types.has(c.expressionType));
 }

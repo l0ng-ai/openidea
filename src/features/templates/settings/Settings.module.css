@@ -120,7 +120,8 @@
 .disabledItem .itemLabel {
   color: var(--fg-faint);
 }
-.modified {
+.modified,
+.mono.modified {
   color: var(--link);
 }
 .editor {

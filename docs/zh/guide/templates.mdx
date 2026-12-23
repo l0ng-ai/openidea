@@ -15,7 +15,7 @@ description: "展开缩写、包围代码、使用后缀补全和 Emmet、编写
 
 展开后光标位于第一个字段，`⇥` / `Tab` 跳到下一个字段，同名字段会同步变化，`Esc` 退出模板。
 
-内置模板覆盖 Rust、JavaScript / TypeScript、Python、Go、Java、Kotlin、PHP 和 SQL，另有几个通用模板（`todo`、`fixme`、`hack`、`date`）。**插入实时模板…** 列出在光标处适用的模板。默认情况下模板只在代码中展开，在注释和字符串中不会展开。
+内置模板覆盖 Rust、JavaScript / TypeScript、Python、Go、Java、Kotlin、PHP 和 SQL，另有几个通用模板（`todo`、`fixme`、`hack`、`date`）。**插入实时模板…** 列出在光标处适用的模板；在点号之后，它会列出适用于点号前表达式的后缀模板。默认情况下模板只在代码中展开，在注释和字符串中不会展开。
 
 Django 和 Jinja HTML 模板提供一组 Django 模板标签（`autoescape`、`block`、`comment`、`csrf_token`、`cycle`、`extends`、`filter`、`firstof`、`for`、`if`、`ifchanged`、`include`、`load`、`now`、`spaceless`、`static`、`templatetag`、`url`、`verbatim`、`with`）。
 
@@ -46,9 +46,11 @@ items.for         →  for (var item : items) { … }
 
 C# 使用 Rider 的关键字：`foreach` 遍历集合，`for` 和 `forr` 按索引循环（集合使用 `Count` 时，直接改写 `Length`），另有 `notnull`、`await`、`throw`、`switch`、`lock`、`using`、`while`、`yield`、`typeof`、`new`、`cast`、`parse`、`tryparse`、`arg` 和 `to`（赋值给变量）。
 
-在 **设置 › 编辑器 › 常规 › 后缀补全** 中可以开关后缀补全和单个模板，设置是否用 `Tab` 展开，以及是否在补全列表中显示后缀模板。
+在 **设置 › 编辑器 › 常规 › 后缀补全** 中可以开关后缀补全和单个模板，设置是否用 `Tab` 展开，以及是否在补全列表中显示后缀模板。在点号之后，**插入实时模板…**（`⌘J` / `Ctrl+J`）也会列出适用于点号前表达式的后缀模板。
 
 要添加自己的模板，在那里选择语言后点击 **+**：填写键、描述和模板文本，其中 `$EXPR$` 是点号前的表达式，`$END$` 是光标位置。其他变量（`$NAME$`）会成为要填写的字段；给变量设置 `suggestVariableName()` 之类的表达式即可自动填好。例如，Java 模板 `new` 的文本为 `$EXPR$ $NAME$ = new $EXPR$();$END$`、`NAME` 的表达式为 `suggestVariableName()`，就会把 `Customer.new` 变成 `Customer customer = new Customer();`。自己的模板与内置模板同键时，使用自己的模板。
+
+内置模板可以直接编辑；**恢复默认值** 会撤销修改，**复制模板** 会在同一语言组中创建一个自定义副本。用 **表达式类型** 可将模板限定为只匹配相应表达式，例如字符串或数字字面量、数组、函数或调用；全部不选则适用于任意表达式。
 
 ## Emmet
 

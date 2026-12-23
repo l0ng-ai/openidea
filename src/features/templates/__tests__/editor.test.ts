@@ -50,7 +50,7 @@ import { setInvokeRoute } from "@/platform/tauriCore";
 import { completionExtension } from "@/editor/lsp/completion";
 import { tabKeymap } from "@/editor/core/cm/smartKeys";
 import { liveTemplates, removeTemplate, saveTemplate } from "../live/store";
-import { updatePostfixSettings } from "../postfix/store";
+import { resetPostfixOverride, savePostfixOverride, updatePostfixSettings } from "../postfix/store";
 
 const MODES: Record<string, string> = {
   typescript: "TypeScript",
@@ -542,6 +542,55 @@ describe("user postfix templates", () => {
     expect(v.state.doc.toString()).toBe(
       "class A { void f() {\n  ModelRoutesVo modelRoutesVo = new ModelRoutesVo();\n} }",
     );
+  });
+});
+
+describe("postfix customization and expression types", () => {
+  afterEach(() => updatePostfixSettings({ custom: [], overrides: {} }));
+
+  it("expands an edited built-in template and restores it", async () => {
+    savePostfixOverride("ts.if", { key: "when", description: "when expr", body: "when ($EXPR$) {$END$}" });
+    const v = await editor("typescript", "ready.when");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("when (ready) {");
+    v.destroy();
+
+    resetPostfixOverride("ts.if");
+    const w = await editor("typescript", "ready.if");
+    expect(expandPostfixAtCaret(w)).toBe(true);
+    await tick();
+    expect(w.state.doc.toString()).toContain("if (ready) {");
+  });
+
+  it("filters postfix templates by expression type in Tab and completion", async () => {
+    updatePostfixSettings({
+      custom: [
+        {
+          id: "custom.ts.shout",
+          group: "ts",
+          key: "shout",
+          description: "Upper case",
+          body: "$EXPR$.toUpperCase()$END$",
+          expressionTypes: ["string"],
+        },
+      ],
+    });
+    const v = await editor("typescript", '"hi".shout');
+    const matched = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, false));
+    expect(matched?.options.map((option) => option.label)).toContain("shout");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe('"hi".toUpperCase()');
+    v.destroy();
+
+    const w = await editor("typescript", "count.shout");
+    expect(expandPostfixAtCaret(w)).toBe(false);
+    const unmatched = await templateCompletionSource(new CompletionContext(w.state, w.state.doc.length, false));
+    expect(unmatched).not.toBeNull();
+    const labels = unmatched!.options.map((option) => option.label);
+    expect(labels).not.toContain("shout");
+    expect(labels).toContain("par");
   });
 });
 
@@ -1228,6 +1277,19 @@ describe("⌘J Insert Live Template", () => {
     await tick();
     expect(completionStatus(v.state)).toBeNull();
     expect(exclusive()).toBeUndefined();
+  });
+
+  it("lists and expands postfix templates after a dot in the lookup", async () => {
+    const v = await editor("typescript", "items.for", undefined, [autocompletion()]);
+    insertLiveTemplate(v);
+    const result = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, true));
+    expect(result?.from).toBe(6);
+    expect(result?.options.map((option) => option.label)).toEqual(expect.arrayContaining(["if", "for", "par"]));
+    const option = result?.options.find((candidate) => candidate.label === "for");
+    if (typeof option?.apply !== "function") throw new Error("Expected a postfix template completion");
+    option.apply(v, option, result!.from, v.state.doc.length);
+    await vi.waitFor(() => expect(v.state.doc.toString()).toContain("for (const item of items)"));
+    expect(v.state.doc.toString()).not.toMatch(/\.for/);
   });
 });
 
