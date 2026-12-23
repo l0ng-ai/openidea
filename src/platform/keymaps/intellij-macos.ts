@@ -81,6 +81,7 @@ export const intellijMacos: Record<string, string[]> = {
   "find.inPath": ["Meta+Shift+F"],
   "find.replaceInPath": ["Meta+Shift+R"],
   "find.usages": ["Alt+F7"],
+  "find.usagesInFile": ["Meta+F7"],
   "find.showUsages": ["Meta+Alt+F7"],
   "find.recentUsages": [],
   "find.highlightUsages": ["Meta+Shift+F7"],

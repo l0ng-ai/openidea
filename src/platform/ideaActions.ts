@@ -48,6 +48,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   FindWordAtCaret: "find.wordAtCaret",
   FindPrevWordAtCaret: "find.previousWordAtCaret",
   FindUsages: "find.usages",
+  FindUsagesInFile: "find.usagesInFile",
   ShowUsages: "find.showUsages",
   ShowRecentFindUsagesGroup: "find.recentUsages",
   HighlightUsagesInFile: "find.highlightUsages",

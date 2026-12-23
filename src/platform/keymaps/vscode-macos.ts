@@ -135,6 +135,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "find.inPath": ["Meta+Shift+F"],
   "find.replaceInPath": ["Meta+Shift+H"],
   "find.usages": ["Alt+Shift+F12"],
+  "find.usagesInFile": [],
   "find.showUsages": ["Shift+F12"],
   "find.recentUsages": [],
   "find.highlightUsages": [],

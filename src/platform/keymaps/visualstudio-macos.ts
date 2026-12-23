@@ -87,6 +87,7 @@ export const visualStudioMacos: Record<string, string[]> = {
   "find.replaceInPath": ["Shift+Meta+H"],
   "find.showUsages": ["Alt+Shift+F12"],
   "find.usages": ["Shift+F12"],
+  "find.usagesInFile": [],
   "find.wordAtCaret": ["Meta+F3"],
   "layout.restoreCurrent": [],
   "localHistory.recentChanges": [],
