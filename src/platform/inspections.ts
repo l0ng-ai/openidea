@@ -28,6 +28,8 @@ export type ProfileOverrides = Readonly<Record<string, InspectionOverride>>;
 
 export interface CustomProfile {
   name: string;
+  /** Free-text description shown in Settings › Editor › Inspections. */
+  description?: string;
   overrides: ProfileOverrides;
 }
 
@@ -37,6 +39,10 @@ export interface InspectionSettingsValid {
   profile: ProfileId;
   default: ProfileOverrides;
   project: ProfileOverrides;
+  /** Description of the `Default` profile. */
+  defaultDescription: string;
+  /** Description of the `Project Default` profile. */
+  projectDescription: string;
   ideProfiles: CustomProfiles;
   projectProfiles: CustomProfiles;
 }
@@ -45,6 +51,8 @@ export const DEFAULT_INSPECTIONS: InspectionSettingsValid = {
   profile: "default",
   default: {},
   project: {},
+  defaultDescription: "",
+  projectDescription: "",
   ideProfiles: {},
   projectProfiles: {},
 };
@@ -89,7 +97,8 @@ function validateCustom(raw: unknown): Record<string, CustomProfile> {
     const o = obj(v);
     if (!key.trim()) continue;
     const name = typeof o.name === "string" && o.name.trim() ? o.name.trim() : key;
-    out[key] = { name, overrides: validateOverrides(o.overrides) };
+    const description = typeof o.description === "string" ? o.description.trim() : "";
+    out[key] = { name, ...(description ? { description } : {}), overrides: validateOverrides(o.overrides) };
   }
   return out;
 }
@@ -104,6 +113,8 @@ export function validateInspections(raw: unknown): InspectionSettingsValid {
     profile,
     default: validateOverrides(r.default),
     project: validateOverrides(r.project),
+    defaultDescription: typeof r.defaultDescription === "string" ? r.defaultDescription.trim() : "",
+    projectDescription: typeof r.projectDescription === "string" ? r.projectDescription.trim() : "",
     ideProfiles: validateCustom(r.ideProfiles),
     projectProfiles: validateCustom(r.projectProfiles),
   };
@@ -140,6 +151,13 @@ export function effectiveProfileId(s: InspectionSettingsValid, hasProject: boole
 export function profileLabel(s: InspectionSettingsValid, id: ProfileId): string {
   if (id === "default" || id === "project") return PROFILE_LABELS[id];
   return customOf(s, id)?.name ?? id;
+}
+
+/** Description of profile `id`; empty when it has none. */
+export function profileDescription(s: InspectionSettingsValid, id: ProfileId): string {
+  if (id === "default") return s.defaultDescription;
+  if (id === "project") return s.projectDescription;
+  return customOf(s, id)?.description ?? "";
 }
 
 /** Overrides of profile `id` (empty when it does not exist). */
