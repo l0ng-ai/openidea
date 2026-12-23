@@ -1555,6 +1555,11 @@ fn launch_plan(
             step.args.retain(|arg| arg != "testClasses" && !arg.ends_with(":testClasses"));
         }
     }
+    if plan.system == BuildSystem::Sbt && !test {
+        for step in &mut plan.steps {
+            step.args.retain(|arg| arg != "Test/compile" && !arg.ends_with("/Test/compile"));
+        }
+    }
     Ok(plan)
 }
 
@@ -2924,6 +2929,27 @@ mod tests {
                     goal
                 ]
             );
+        }
+    }
+
+    #[test]
+    fn sbt_launch_compiles_tests_only_for_a_test_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "build.sbt", "lazy val root = project in file(\".\")\nlazy val core = project\n");
+        write(root, "core/src/main/scala/Main.scala", "object Main");
+        let model = BuildModel { sbt: crate::sbt::load(root), ..BuildModel::default() };
+        let cancel = CancellationToken::new();
+        for (module, test, kind, tasks) in [
+            ("core", false, BuildKind::Build, vec!["core/compile"]),
+            ("core", false, BuildKind::Rebuild, vec!["core/clean", "core/compile"]),
+            ("core", true, BuildKind::Build, vec!["core/compile", "core/Test/compile"]),
+            ("", false, BuildKind::Build, vec!["compile"]),
+            ("", true, BuildKind::Rebuild, vec!["clean", "compile", "Test/compile"]),
+        ] {
+            let plan = launch_plan(root, &model, &subdir(root, module), test, kind, &cancel).unwrap();
+            assert_eq!(plan.system, BuildSystem::Sbt);
+            assert_eq!(&plan.steps[0].args[2..], tasks);
         }
     }
 
