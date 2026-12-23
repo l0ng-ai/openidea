@@ -407,6 +407,8 @@
   "Add as Maven Project": "Add as Maven Project",
   "Add blank line": "Add blank line",
   "Add custom dictionary…": "Add custom dictionary…",
+  "Add missing properties {shown}": "Add missing properties {shown}",
+  "Add missing property {shown}": "Add missing property {shown}",
   "Add model": "Add model",
   "Add or Remove Caret": "Add or Remove Caret",
   "Add or Update OpenIDEA Package": "Add or Update OpenIDEA Package",

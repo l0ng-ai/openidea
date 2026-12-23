@@ -71,6 +71,8 @@ In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Fix 
 
 In a JSON file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Sort properties alphabetically** sorts the object at the caret. With a selection it also sorts the objects inside that the selection touches. Comments move with their property.
 
+In a JSON or YAML file checked against a JSON Schema, **Show Context Actions** (`⌥↵` / `Alt+Enter`) on a _Missing property_ problem offers **Add missing property**, or **Add missing properties** when the object lacks several. They go to the end of the object with the value the schema suggests: the default, or empty quotes or brackets of the right type (`null` in JSON when the type has no empty form, or when no space follows the `{` or a comma, as in `{"a": 1}`). In YAML the properties required inside them are added too, except in a list item that has only one key. Mappings written in braces (`{a: 1}`) are not covered in YAML.
+
 In a `.properties` file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) offers **Copy property key to the clipboard** and **Copy property value to the clipboard** for the entry at the caret. Escapes such as `\u00e9` and `\:` are resolved and the lines of a continued value are joined, so you get the text the application reads.
 
 In a shell script, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Explain shell** opens the command at the caret on [explainshell.com](https://explainshell.com), which explains each of its arguments. The whole pipeline or `&&` / `||` list is taken, or the selected text. The IDE shows the command and asks before it sends it.
