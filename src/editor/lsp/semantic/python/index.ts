@@ -23,6 +23,7 @@ import { pythonDictFormIntentions } from "./dictForm";
 import { pythonDocstringIntentions } from "./docstring";
 import { pythonInvertIfIntentions } from "./invertIf";
 import { pythonDeMorganIntentions } from "./deMorgan";
+import { pythonFlipComparisonIntentions } from "./flipComparison";
 import { pythonConditionalIntentions } from "./conditional";
 import { pythonSplitIfIntentions } from "./splitIf";
 import { pythonLambdaIntentions } from "./lambdaToFunction";
@@ -78,6 +79,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonDocstringIntentions(view),
       ...pythonInvertIfIntentions(view),
       ...pythonDeMorganIntentions(view),
+      ...pythonFlipComparisonIntentions(view),
       ...pythonConditionalIntentions(view),
       ...pythonSplitIfIntentions(view),
       ...pythonLambdaIntentions(view),
