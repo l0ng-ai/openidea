@@ -52,7 +52,10 @@ it("tells about a reply once and opens that plugin's reviews", async () => {
   await vi.advanceTimersByTimeAsync(60_000);
   expect(h.notify).toHaveBeenCalledTimes(1);
   const shown = h.notify.mock.calls[0]![0];
-  expect(shown.title).toBe("Bob replied to your review of alice.arthas");
+  expect([shown.title, shown.body]).toEqual([
+    "Plugin reviews and replies",
+    "Bob replied to your review of alice.arthas",
+  ]);
   shown.actions[0].run();
   expect(h.execute).toHaveBeenCalledWith("file.settings", "plugins#reviews:alice.arthas");
   await vi.advanceTimersByTimeAsync(3_600_000);
@@ -71,7 +74,7 @@ it("puts several into one notification", async () => {
   const stop = startReviewNews();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(h.notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([
-    ["3 new plugin reviews and replies", "a.one, b.two"],
+    ["Plugin reviews and replies", "3 new: a.one, b.two"],
   ]);
   stop();
 });

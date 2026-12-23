@@ -1,6 +1,7 @@
 /** Tells signed-in users about new reviews of their plugins and replies to their reviews. */
 import type { ReviewNews } from "@/bindings";
 import { executeAction } from "@/platform/actions";
+import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { accountAvailable } from "@/workbench/account";
 import { notifications } from "@/workbench/contributions";
@@ -20,20 +21,20 @@ const nameOf = (id: string) => {
 
 const describe = (n: ReviewNews) =>
   n.kind === "reply"
-    ? `${n.from} replied to your review of ${nameOf(n.plugin)}`
-    : `${n.from} reviewed ${nameOf(n.plugin)}`;
+    ? tx`${n.from} replied to your review of ${nameOf(n.plugin)}`
+    : tx`${n.from} reviewed ${nameOf(n.plugin)}`;
 
 export function announceReviewNews(news: readonly ReviewNews[]) {
   const [first] = news;
   if (!first) return;
   const names = [...new Set(news.map((n) => nameOf(n.plugin)))];
   notifications().notify({
-    // "Don't Show Again" turns all of them off.
+    // "Don't Show Again" turns all of them off; Settings then lists them by the title.
     muteId: "plugins.reviews",
     group: "plugins",
     level: "info",
-    title: news.length === 1 ? describe(first) : `${news.length} new plugin reviews and replies`,
-    body: news.length === 1 ? undefined : names.join(", "),
+    title: "Plugin reviews and replies",
+    body: news.length === 1 ? describe(first) : tx`${news.length} new: ${names.join(", ")}`,
     actions: [
       {
         label: "Show Reviews",
