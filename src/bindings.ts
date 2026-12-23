@@ -2661,6 +2661,20 @@ export const commands = {
 	 */
 	remoteDevcontainerCheckRequirements: (folder: string, config: string) => typedError<HostRequirementsCheck, IdeError>(__TAURI_INVOKE("remote_devcontainer_check_requirements", { folder, config })),
 	/**
+	 *  The dev container of a local folder when its configuration changed since the IDE built it:
+	 *  opening the folder starts the old container as it is.
+	 */
+	remoteDevcontainerConfigChange: (folder: string, config: string) => typedError<{
+	container: string,
+	/**  The changed files, relative to the project folder (as they are when outside it). */
+	files: string[],
+} | null, IdeError>(__TAURI_INVOKE("remote_devcontainer_config_change", { folder, config })),
+	/**
+	 *  Removes `container`, the dev container of a local folder, so that opening the folder builds
+	 *  a new one. Refused while a window is open in it.
+	 */
+	remoteDevcontainerRemove: (folder: string, config: string, container: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_devcontainer_remove", { folder, config, container })),
+	/**
 	 *  Live limits, `docker stats` usage, configured limits, local override, pending limit removals,
 	 *  and OOM state for a dev container window. Runs on the desktop where the local Docker daemon
 	 *  lives; returns `None` for SSH / WSL windows.
@@ -11037,6 +11051,13 @@ export type DeploymentSettings = {
 export type DeploymentType = "sftp" | "ftp" | 
 /**  FTP secured with `AUTH TLS` (explicit FTPS). */
 "ftps" | "local";
+
+/**  An existing dev container whose configuration changed since it was built. */
+export type DevContainerConfigChange = {
+	container: string,
+	/**  The changed files, relative to the project folder (as they are when outside it). */
+	files: string[],
+};
 
 /**  Running or stopped container metadata for a dev container. */
 export type DevContainerContainerSummary = {
