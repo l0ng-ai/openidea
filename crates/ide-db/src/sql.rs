@@ -922,6 +922,70 @@ pub fn triggers(driver: DbDriver, schema: &str, table: &str) -> String {
     }
 }
 
+/// `name, expression` rows of `table`'s check constraints. `None` for the engines whose
+/// catalog lists none (SQLite keeps them in the table's SQL only).
+pub fn checks(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
+    let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
+    match driver {
+        DbDriver::Postgres => Some(format!(
+            "SELECT con.conname, pg_get_expr(con.conbin, con.conrelid) FROM pg_constraint con \
+             JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE con.contype = 'c' AND n.nspname = {s} AND c.relname = {t} ORDER BY 1"
+        )),
+        // Only MariaDB runs the `/*M! */` part: its check names are unique per table, not per schema,
+        // and MySQL's `check_constraints` has no `table_name`.
+        DbDriver::Mysql => Some(format!(
+            "SELECT c.constraint_name, c.check_clause FROM information_schema.table_constraints tc \
+             JOIN information_schema.check_constraints c ON c.constraint_schema = tc.constraint_schema \
+             AND c.constraint_name = tc.constraint_name /*M! AND c.table_name = tc.table_name */ \
+             WHERE tc.constraint_type = 'CHECK' AND tc.table_schema = {s} AND tc.table_name = {t} ORDER BY 1"
+        )),
+        DbDriver::SqlServer => Some(format!(
+            "SELECT name, definition FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N{}) ORDER BY 1",
+            quote_literal(driver, &qualified(driver, schema, table))
+        )),
+        // `search_condition` is a LONG, which a WHERE clause cannot read: see `check_expression`.
+        DbDriver::Oracle => Some(format!(
+            "SELECT constraint_name, search_condition FROM all_constraints \
+             WHERE constraint_type = 'C' AND owner = {s} AND table_name = {t} ORDER BY 1"
+        )),
+        DbDriver::Sqlite | DbDriver::Clickhouse | DbDriver::Snowflake | DbDriver::Jdbc => None,
+    }
+}
+
+/// The expression of a [`checks`] row as SQL. `None` for the check Oracle keeps for a `NOT NULL` column.
+pub fn check_expression(driver: DbDriver, raw: &str) -> Option<String> {
+    match driver {
+        DbDriver::Oracle => {
+            let column = raw.trim().strip_prefix('"').and_then(|r| r.strip_suffix("\" IS NOT NULL"));
+            (!column.is_some_and(|c| !c.contains('"'))).then(|| raw.to_owned())
+        }
+        DbDriver::Mysql => Some(unescape_check_clause(raw).unwrap_or_else(|| raw.to_owned())),
+        _ => Some(raw.to_owned()),
+    }
+}
+
+/// MySQL reports a check clause escaped as a string literal's contents (`_utf8mb4\'new\'`).
+/// `None` when it isn't: MariaDB leaves the quotes bare.
+fn unescape_check_clause(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => return None,
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                '0' => out.push('\0'),
+                'Z' => out.push('\u{1a}'),
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
 /// `grantee, grantor, privilege, grantable` rows of `table`'s object privileges, for the
 /// engines whose catalog keeps them per table: PostgreSQL's ACL (its implicit owner
 /// privileges when `relacl` is null) and MySQL's `TABLE_PRIVILEGES` (no grantor). `None`
@@ -1556,6 +1620,7 @@ mod tests {
             completion_columns(d, CompletionScope::All),
             foreign_keys(d).to_owned(),
             table_foreign_keys(d, "dbo", "t"),
+            checks(d, "dbo", "t").unwrap(),
             routines(d, "dbo").unwrap(),
         ];
         const COLUMNS: [&str; 15] = [
@@ -1627,6 +1692,22 @@ mod tests {
         assert!(routines(DbDriver::Oracle, "hr").unwrap().contains("all_objects"));
         assert!(packages(DbDriver::Oracle, "hr").unwrap().contains("object_type = 'PACKAGE'"));
         assert!(sequences(DbDriver::Oracle, "hr").unwrap().contains("all_sequences"));
+    }
+
+    #[test]
+    fn check_expressions_read_as_sql() {
+        let of = check_expression;
+        // The row Oracle keeps for a NOT NULL column is not a check the user wrote.
+        assert_eq!(of(DbDriver::Oracle, "\"QTY\" IS NOT NULL"), None);
+        assert_eq!(of(DbDriver::Oracle, "qty > 0").as_deref(), Some("qty > 0"));
+        let either = "\"A\" IS NOT NULL OR \"B\" IS NOT NULL";
+        assert_eq!(of(DbDriver::Oracle, either).as_deref(), Some(either));
+
+        let mysql = r"(`state` in (_utf8mb4\'new\',_utf8mb4\'it\\\'s\'))";
+        assert_eq!(of(DbDriver::Mysql, mysql).as_deref(), Some(r"(`state` in (_utf8mb4'new',_utf8mb4'it\'s'))"));
+        let mariadb = r"`state` in ('new','it\'s')";
+        assert_eq!(of(DbDriver::Mysql, mariadb).as_deref(), Some(mariadb));
+        assert_eq!(of(DbDriver::Postgres, r"(a ~ '\d'::text)").as_deref(), Some(r"(a ~ '\d'::text)"));
     }
 
     #[test]
@@ -1926,6 +2007,7 @@ mod tests {
             foreign_keys(pg).to_owned(),
             table_foreign_keys(pg, "s", "t"),
             triggers(pg, "s", "t"),
+            checks(pg, "s", "t").unwrap(),
             routines(pg, "s").unwrap(),
             sequences(pg, "s").unwrap(),
         ];

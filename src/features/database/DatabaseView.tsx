@@ -1,8 +1,8 @@
 /**
  * Database tool window (IDEA's layout): data source → database (PostgreSQL) → schema → `tables` /
  * `views` / `materialized views` / `routines` (optionally `procedures` / `functions`) / `packages` /
- * `sequences` folders → table → `columns` / `keys` / `foreign keys` / `indexes` / `triggers`,
- * with counts and column types, loaded lazily. Double-click a table to open its data, a data
+ * `sequences` folders → table → `columns` / `keys` / `foreign keys` / `indexes` / `checks` /
+ * `triggers`, with counts and column types, loaded lazily. Double-click a table to open its data, a data
  * source to open its query console.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -80,6 +80,7 @@ const GROUP_LABELS: Record<Group, string> = {
   keys: "keys",
   foreignKeys: "foreign keys",
   indexes: "indexes",
+  checks: "checks",
   triggers: "triggers",
 };
 
@@ -146,12 +147,13 @@ function status<T>(key: string, l: Loaded<T> | undefined, map: (v: T) => Node[])
 
 const primaryKey = (d: DbTableDetails) => d.columns.filter((c) => c.primaryKey).map((c) => c.name);
 
-/** Rows under a table: IDEA's columns / keys / foreign keys / indexes folders (empty ones left out). */
+/** Rows under a table: IDEA's columns / keys / foreign keys / indexes / checks folders (empty ones left out). */
 function groupsOf(d: DbTableDetails): Group[] {
   const g: Group[] = ["columns"];
   if (primaryKey(d).length) g.push("keys");
   if (d.foreignKeys.length) g.push("foreignKeys");
   if (d.indexes.length) g.push("indexes");
+  if (d.checks?.length) g.push("checks");
   if (d.triggers.length) g.push("triggers");
   return g;
 }
@@ -160,6 +162,7 @@ function groupSize(d: DbTableDetails, g: Group): number {
   if (g === "columns") return d.columns.length;
   if (g === "keys") return primaryKey(d).length ? 1 : 0;
   if (g === "foreignKeys") return d.foreignKeys.length;
+  if (g === "checks") return d.checks?.length ?? 0;
   if (g === "triggers") return d.triggers.length;
   return d.indexes.length;
 }
@@ -444,6 +447,8 @@ export function DatabaseView() {
             return d.foreignKeys.map((fk, i) => ({ kind: "foreignKey", key: `${n.key}/${i}`, fk, ...at }));
           case "indexes":
             return d.indexes.map((index) => ({ kind: "index", key: `${n.key}/${index.name}`, index, ...at }));
+          case "checks":
+            return (d.checks ?? []).map((check) => ({ kind: "check", key: `${n.key}/${check.name}`, check, ...at }));
           case "triggers":
             return d.triggers.map((trigger) => ({ kind: "trigger", key: `${n.key}/${trigger.name}`, trigger, ...at }));
         }
@@ -685,6 +690,8 @@ export function DatabaseView() {
         return `foreign-key #${Number(n.key.slice(n.key.lastIndexOf("/") + 1)) + 1}`;
       case "index":
         return n.index.name;
+      case "check":
+        return n.check.name;
       case "message":
         return n.text;
     }
@@ -723,6 +730,8 @@ export function DatabaseView() {
         return `(${n.fk.columns.join(", ")}) → ${n.fk.refTable} (${n.fk.refColumns.join(", ")})`;
       case "index":
         return `${n.index.unique ? "unique " : ""}(${n.index.columns.join(", ")})`;
+      case "check":
+        return n.check.expression;
       case "table": {
         const comment = st.showTableComments ? n.table.comment?.replace(/\s+/g, " ").trim() : undefined;
         const size = tableSize(n);
@@ -768,6 +777,8 @@ export function DatabaseView() {
         return "db-foreign-key";
       case "index":
         return "db-index";
+      case "check":
+        return "db-check";
       case "message":
         return n.error ? "error" : undefined;
     }

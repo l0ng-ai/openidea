@@ -531,6 +531,7 @@ const ICONS = {
   "db-key": "openidea/database/key",
   "db-foreign-key": "openidea/database/foreignKey",
   "db-index": "openidea/database/index",
+  "db-check": "openidea/database/check",
   "db-schema": "openidea/database/schema",
   "db-database": "openidea/database/database",
   "db-console": "openidea/database/console",

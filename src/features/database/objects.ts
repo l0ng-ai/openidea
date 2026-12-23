@@ -4,6 +4,7 @@
  * Pure functions.
  */
 import type {
+  DbCheckInfo,
   DbColumnInfo,
   DbDriver,
   DbForeignKey,
@@ -473,6 +474,8 @@ export interface KeySupport {
   index: boolean;
   /** Foreign keys. */
   foreignKey: boolean;
+  /** Check constraints. */
+  check: boolean;
 }
 
 export function keySupport(driver: DbDriver): KeySupport {
@@ -481,15 +484,15 @@ export function keySupport(driver: DbDriver): KeySupport {
     case "mysql":
     case "sqlServer":
     case "oracle":
-      return { primaryKey: true, uniqueKey: true, index: true, foreignKey: true };
+      return { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true };
     // SQLite's ALTER TABLE adds and drops no constraint (that takes rebuilding the table); a unique index does a unique key's work.
     case "sqlite":
-      return { primaryKey: false, uniqueKey: false, index: true, foreignKey: false };
+      return { primaryKey: false, uniqueKey: false, index: true, foreignKey: false, check: false };
     // Snowflake has no indexes, and its unique and foreign keys (not enforced) are not read back.
     case "snowflake":
-      return { primaryKey: true, uniqueKey: false, index: false, foreignKey: false };
+      return { primaryKey: true, uniqueKey: false, index: false, foreignKey: false, check: false };
     default:
-      return { primaryKey: false, uniqueKey: false, index: false, foreignKey: false };
+      return { primaryKey: false, uniqueKey: false, index: false, foreignKey: false, check: false };
   }
 }
 
@@ -699,18 +702,36 @@ export function dropForeignKeySql(driver: DbDriver, schema: string, table: strin
   return `alter table ${qualifiedName(driver, schema, table)} drop ${what} ${ident(driver, name)};`;
 }
 
-/** The keys and indexes Modify Table edits: the primary key's constraint name, the unique keys, indexes and foreign keys. */
+/**
+ * A check constraint of the Modify Table dialog; `original` is the one it started as (absent: new).
+ * An existing one is kept or dropped, not edited, as an index is.
+ */
+export interface CheckDraft {
+  key: number;
+  original: DbCheckInfo | null;
+  name: string;
+  /** The condition, with or without parentheses around it. */
+  expression: string;
+  dropped: boolean;
+}
+
+export function checkDraftOf(c: DbCheckInfo, key: number): CheckDraft {
+  return { key, original: c, name: c.name, expression: c.expression, dropped: false };
+}
+
+/** The keys and indexes Modify Table edits: the primary key's constraint name, the unique keys, indexes, foreign keys and checks. */
 export interface KeyEdits {
   /** The primary key's index, named as its constraint (PostgreSQL, SQL Server drop it by that name). */
   primaryKeyName?: string;
   indexes: readonly IndexDraft[];
   foreignKeys?: readonly ForeignKeyDraft[];
+  checks?: readonly CheckDraft[];
 }
 
 /**
  * The statements dropping (`drops`, run before the column changes) and adding (`adds`, run
- * after them, with the columns' new names) the primary key, unique keys, indexes and foreign keys
- * of `table`. A changed primary key is dropped and added again. Foreign keys are dropped first and
+ * after them, with the columns' new names) the primary key, unique keys, indexes, checks and foreign
+ * keys of `table`. A changed primary key is dropped and added again. Foreign keys are dropped first and
  * added last, as one may reference a key of the same table.
  */
 function keySql(
@@ -727,6 +748,9 @@ function keySql(
   const foreignKeys = support.foreignKey ? (keys.foreignKeys ?? []) : [];
   for (const d of foreignKeys)
     if (d.original?.name && d.dropped) drops.push(dropForeignKeySql(driver, schema, table, d.original.name));
+  const checks = support.check ? (keys.checks ?? []) : [];
+  for (const d of checks)
+    if (d.original && d.dropped) drops.push(`alter table ${q} drop constraint ${ident(driver, d.original.name)};`);
   const pk = columns.filter((c) => c.primaryKey && !c.dropped && c.name.trim()).map((c) => c.name.trim());
   if (canChangePrimaryKey(driver, columns, keys.primaryKeyName) && primaryKeyChanged(columns)) {
     if (columns.some((c) => c.original?.primaryKey))
@@ -765,6 +789,10 @@ function keySql(
         : `alter table ${q} add constraint ${ident(driver, d.name.trim())} unique (${columnList(driver, d.columns)});`,
     );
   }
+  for (const d of checks) {
+    if (d.original || d.dropped || !d.name.trim() || !d.expression.trim()) continue;
+    adds.push(`alter table ${q} add constraint ${ident(driver, d.name.trim())} check (${d.expression.trim()});`);
+  }
   for (const d of foreignKeys) {
     const complete =
       d.name.trim() &&
@@ -778,17 +806,19 @@ function keySql(
   return { drops, adds };
 }
 
-/** The unique keys, indexes and foreign keys added with New › Table, after its `create table`. */
+/** The unique keys, indexes, checks and foreign keys added with New › Table, after its `create table`. */
 export function createTableKeySql(
   driver: DbDriver,
   schema: string,
   name: string,
   indexes: readonly IndexDraft[],
   foreignKeys: readonly ForeignKeyDraft[] = [],
+  checks: readonly CheckDraft[] = [],
 ): string[] {
   return keySql(driver, schema, name, [], {
     indexes: indexes.filter((d) => !d.original),
     foreignKeys: foreignKeys.filter((d) => !d.original),
+    checks: checks.filter((d) => !d.original),
   }).adds;
 }
 
@@ -902,7 +932,7 @@ function propertySql(
  * The statements turning the table `table` into `name` with `columns`
  * (Modify Table): renames, added / dropped columns, and — PostgreSQL / MySQL /
  * Oracle / Snowflake — type, nullability, default and comment changes, and the table's comment;
- * with `keys`, the primary key, unique keys, indexes and foreign keys (see `keySupport`); with `properties`,
+ * with `keys`, the primary key, unique keys, indexes, checks and foreign keys (see `keySupport`); with `properties`,
  * the owner, tablespace, storage options and persistence (see `propertySupport`).
  */
 export function alterTableSql(

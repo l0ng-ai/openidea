@@ -33,6 +33,8 @@ A light bulb appears on the caret line when something can be done there. **Show 
 
 From the submenu of a problem's entry (`→`) you can also open the inspection's settings, disable the inspection, or change its severity. These changes are written to the inspection profile in effect.
 
+In CSS, Sass and Less code, including `<style>` blocks and `style` attributes, **Replace with shorthand** on one of `padding-top`, `padding-right`, `padding-bottom` and `padding-left` combines the four into `padding`. It works the same for the other properties whose shorthand takes one value for each, when the full set is written together.
+
 The submenu's **Suppressed rules** lists the codes the profile in effect turns off for the inspection: uncheck an entry to remove that rule, and **Add rule…** suppresses a code before it has ever reported (for example Ruff's `UP045`). Rules are written to the inspection profile in effect too; the editor, the Problems tool window and Inspect Code no longer show problems of those codes.
 
 ## Inspection profiles

@@ -1056,7 +1056,9 @@
   overflow-y: auto;
   overflow-wrap: anywhere;
 }
-.dropFailure {
+.sqlFailure {
+  flex: none;
+  user-select: text;
   font-size: var(--fs-small);
   color: var(--danger);
   line-height: 1.4;
