@@ -6,6 +6,12 @@
   if (typeof internals?.invoke !== "function") return;
   // Settings windows load this page too, with the splash logo hidden: nothing to replace.
   if (document.documentElement?.dataset?.window === "settings") return;
+  // Written by src/platform/appIcon.ts: without a custom icon the bundled logo shows right away.
+  try {
+    if (!window.localStorage.getItem("openidea.customAppIcon")) return;
+  } catch {
+    return;
+  }
   const logos = [...document.querySelectorAll("img.splash-logo")];
   if (!logos.length) return;
   const bundled = logos.map((logo) => logo.getAttribute("src"));

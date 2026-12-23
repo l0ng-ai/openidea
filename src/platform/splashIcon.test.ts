@@ -13,7 +13,15 @@ interface FakeLogo {
   error(): void;
 }
 
-function run({ png, reject = false, windowKind }: { png: string | null; reject?: boolean; windowKind?: string }) {
+interface Options {
+  png: string | null;
+  reject?: boolean;
+  windowKind?: string;
+  /** Whether the app has seen a custom icon before. */
+  known?: boolean;
+}
+
+function run({ png, reject = false, windowKind, known = true }: Options) {
   const logos: FakeLogo[] = ["bundled.svg"].map((bundled) => {
     const errorHandlers: Array<() => void> = [];
     return {
@@ -36,7 +44,8 @@ function run({ png, reject = false, windowKind }: { png: string | null; reject?:
     if (reject) throw new Error("unavailable");
     return png;
   });
-  const window = { __TAURI_INTERNALS__: { invoke }, setTimeout, clearTimeout };
+  const localStorage = { getItem: (key: string) => (known && key === "openidea.customAppIcon" ? "1" : null) };
+  const window = { __TAURI_INTERNALS__: { invoke }, localStorage, setTimeout, clearTimeout };
   const document = {
     documentElement: { dataset: windowKind ? { window: windowKind } : {} },
     querySelectorAll: (selector: string) => (selector === "img.splash-logo" ? logos : []),
@@ -68,6 +77,12 @@ describe("startup splash app icon", () => {
     const { logos } = run({ png: null });
     await settled(logos);
     expect(logos[0]!.src).toBe("bundled.svg");
+  });
+
+  it("shows the bundled logo right away when no custom icon was ever set", () => {
+    const { logos, invoke } = run({ png: null, known: false });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(logos[0]!.style.visibility).toBe("visible");
   });
 
   it("does nothing in a settings window, where the splash logo is hidden", () => {
