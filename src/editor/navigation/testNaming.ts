@@ -2,9 +2,10 @@
  * Go to Test / Go to Test Subject (⇧⌘T) naming conventions, per language:
  * JVM / .NET `FooTest`, `FooTests`, `TestFoo`; Go `foo_test.go`; Python
  * `test_foo.py`, `foo_test.py`; JS/TS `foo.test.ts`, `foo.spec.ts`; Ruby
- * `foo_spec.rb`, `foo_test.rb`; C/C++ `foo_test.cc`, `test_foo.c`; Rust
- * integration tests `tests/foo.rs` (unit tests live in the file's
- * `#[cfg(test)] mod`). Pure: no IPC.
+ * `foo_spec.rb`, `foo_test.rb`; Dart `foo_test.dart`; Elixir `foo_test.exs`
+ * for `foo.ex`; C/C++ `foo_test.cc`, `test_foo.c`; Rust integration tests
+ * `tests/foo.rs` (unit tests live in the file's `#[cfg(test)] mod`). Pure: no
+ * IPC.
  */
 
 export interface SplitName {
@@ -14,7 +15,8 @@ export interface SplitName {
 }
 
 const JS_EXT = /\.(?:[cm]?[jt]sx?)$/;
-const JVM_EXT = /\.(java|kt|kts|scala|groovy|cs|fs|vb|swift|dart|php)$/;
+const JVM_EXT = /\.(java|kt|kts|scala|groovy|cs|fs|vb|swift|php)$/;
+const ELIXIR_EXT = /\.exs?$/;
 const C_EXT = /\.(c|cc|cpp|cxx|h|hpp|m|mm)$/;
 
 export function splitName(name: string): SplitName {
@@ -26,7 +28,7 @@ export function splitName(name: string): SplitName {
 export function isTestName(name: string): boolean {
   const { stem, ext } = splitName(name);
   if (/^\.(test|spec)$/.test(splitName(stem).ext) && JS_EXT.test(ext)) return true;
-  if (ext === ".go") return stem.endsWith("_test");
+  if (ext === ".go" || ext === ".dart" || ext === ".exs") return stem.endsWith("_test");
   if (ext === ".py") return stem.startsWith("test_") || stem.endsWith("_test") || stem === "conftest";
   if (ext === ".rb") return stem.endsWith("_spec") || stem.endsWith("_test");
   if (JVM_EXT.test(name))
@@ -39,7 +41,9 @@ export function isTestName(name: string): boolean {
 export function testNamesFor(name: string): string[] {
   const { stem, ext } = splitName(name);
   if (JS_EXT.test(name)) return [`${stem}.test${ext}`, `${stem}.spec${ext}`];
-  if (ext === ".go") return [`${stem}_test.go`];
+  if (ext === ".go" || ext === ".dart") return [`${stem}_test${ext}`];
+  // ExUnit runs `.exs` scripts, whatever the module's own extension.
+  if (ELIXIR_EXT.test(ext)) return [`${stem}_test.exs`];
   if (ext === ".py") return [`test_${stem}.py`, `${stem}_test.py`];
   if (ext === ".rb") return [`${stem}_spec.rb`, `${stem}_test.rb`];
   if (ext === ".rs") return [`${stem}.rs`, `${stem}_test.rs`, `${stem}_tests.rs`];
@@ -57,6 +61,11 @@ export function subjectNamesFor(name: string): string[] {
     const base = inner.stem;
     // `foo.test.ts` may test `foo.tsx` / `foo.js` too.
     return [...new Set([`${base}${ext}`, ...[".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs"].map((e) => `${base}${e}`)])];
+  }
+  if (ext === ".dart" || ELIXIR_EXT.test(ext)) {
+    const base = stem.endsWith("_test") ? stem.slice(0, -"_test".length) : "";
+    if (!base) return [];
+    return ext === ".dart" ? [`${base}.dart`] : [`${base}.ex`, `${base}.exs`];
   }
   const out: string[] = [];
   const strip = (s: string) => out.push(`${s}${ext}`);

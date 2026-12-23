@@ -21,6 +21,9 @@ describe("test naming conventions (Go to Test)", () => {
     ["Button.tsx", ["Button.test.tsx", "Button.spec.tsx"]],
     ["lexer.rs", ["lexer.rs", "lexer_test.rs", "lexer_tests.rs"]],
     ["user.rb", ["user_spec.rb", "user_test.rb"]],
+    ["counter.dart", ["counter_test.dart"]],
+    ["math.ex", ["math_test.exs"]],
+    ["math.exs", ["math_test.exs"]],
   ])("%s → tests", (name, tests) => {
     expect(testNamesFor(name)).toEqual(tests);
   });
@@ -33,6 +36,10 @@ describe("test naming conventions (Go to Test)", () => {
     ["test_foo.py", ["foo.py"]],
     ["foo_test.py", ["foo.py"]],
     ["lexer.rs", ["lexer.rs"]],
+    ["counter_test.dart", ["counter.dart"]],
+    ["math_test.exs", ["math.ex", "math.exs"]],
+    ["_test.exs", []],
+    ["test_helper.exs", []],
   ])("%s → subjects", (name, subjects) => {
     expect(subjectNamesFor(name)).toEqual(subjects);
   });
@@ -52,9 +59,23 @@ describe("test naming conventions (Go to Test)", () => {
       "foo.spec.js",
       "foo_spec.rb",
       "bar_test.cc",
+      "counter_test.dart",
+      "math_test.exs",
     ])
       expect(isTestName(n), n).toBe(true);
-    for (const n of ["Foo.java", "Test.java", "Testing.java", "foo.go", "foo.py", "foo.ts", "contest.py", "latest.ts"])
+    for (const n of [
+      "Foo.java",
+      "Test.java",
+      "Testing.java",
+      "foo.go",
+      "foo.py",
+      "foo.ts",
+      "contest.py",
+      "latest.ts",
+      "contest.dart",
+      "math_test.ex",
+      "test_helper.exs",
+    ])
       expect(isTestName(n), n).toBe(false);
     expect(newTestName("Foo.java")).toBe("FooTest.java");
   });

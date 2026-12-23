@@ -250,7 +250,7 @@ async function testsOf(path: string, name: string, deps: TestNavDeps): Promise<s
 function createItem(path: string, name: string, tests: readonly string[], deps: TestNavDeps): ChooserItem {
   const roots = deps.roots();
   const root = deps.projectRoot();
-  const { ext } = splitName(name);
+  const test = splitName(newTestName(name));
   const directory = testDirectoryFor(path, root, roots);
   return {
     kind: "create",
@@ -262,8 +262,8 @@ function createItem(path: string, name: string, tests: readonly string[], deps: 
           ? deps.createPythonTest({ existing: tests[0] ?? null, path: `${directory}/${newTestName(name)}` })
           : deps.createTest({
               directory,
-              name: splitName(newTestName(name)).stem,
-              extension: ext.replace(/^\./, ""),
+              name: test.stem,
+              extension: test.ext.replace(/^\./, ""),
               subject: name,
             }),
   };
