@@ -124,6 +124,28 @@ describe("Go to Test / Test Subject", () => {
     expect(d.open).toHaveBeenLastCalledWith("/p/web/x.spec.ts");
   });
 
+  it.each([
+    ["Dart", "/p/lib/src/counter.dart", "/p/test/src/counter_test.dart"],
+    ["Elixir", "/p/lib/app/math.ex", "/p/test/app/math_test.exs"],
+  ])("%s: from lib/ to the test and back", async (_lang, subject, test) => {
+    const d = deps([subject, test], []);
+    await gotoTestOrSubject(subject, "", d);
+    expect(d.open).toHaveBeenLastCalledWith(test);
+    await gotoTestOrSubject(test, "", d);
+    expect(d.open).toHaveBeenLastCalledWith(subject);
+  });
+
+  it("Elixir: Create New Test… asks for an .exs script", async () => {
+    const d = deps(["/p/lib/math.ex"], []);
+    await createTestFor("/p/lib/math.ex", d);
+    expect(d.createTest).toHaveBeenCalledWith({
+      directory: "/p/lib",
+      name: "math_test",
+      extension: "exs",
+      subject: "math.ex",
+    });
+  });
+
   it("Rust: the in-file test module and integration tests", async () => {
     const text = "pub fn lex() {}\n#[cfg(test)]\nmod tests {}\n";
     const d = deps(["/p/src/lexer.rs", "/p/tests/lexer.rs"], []);
