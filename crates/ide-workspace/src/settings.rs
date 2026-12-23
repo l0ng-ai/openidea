@@ -733,16 +733,26 @@ impl SettingsStore {
         Settings::default()
     }
 
-    /// The `agentSecurity.blockedCommands` written in the project's own file, as they are there.
-    pub fn project_blocked_commands(&self) -> IdeResult<Vec<String>> {
-        let Some(file) = self.file(SettingsScope::Project) else { return Ok(Vec::new()) };
+    /// The project's own file as written; `Null` when there is none.
+    fn project_layer(&self) -> IdeResult<Json> {
+        let Some(file) = self.file(SettingsScope::Project) else { return Ok(Json::Null) };
         let text = match std::fs::read_to_string(file) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Json::Null),
             Err(e) => return Err(e.into()),
         };
-        let layer =
-            parse_layer(&text).map_err(|e| IdeError::invalid(format!("{} is not valid TOML: {e}", file.display())))?;
+        parse_layer(&text).map_err(|e| IdeError::invalid(format!("{} is not valid TOML: {e}", file.display())))
+    }
+
+    /// Whether the project's own file sets the dotted `key`, also to the value it would have anyway.
+    pub fn project_has(&self, key: &str) -> IdeResult<bool> {
+        let layer = self.project_layer()?;
+        Ok(key.split('.').try_fold(&layer, |v, segment| v.get(segment)).is_some())
+    }
+
+    /// The `agentSecurity.blockedCommands` written in the project's own file, as they are there.
+    pub fn project_blocked_commands(&self) -> IdeResult<Vec<String>> {
+        let layer = self.project_layer()?;
         let blocked = layer.pointer("/agentSecurity/blockedCommands").and_then(Json::as_array);
         Ok(blocked.into_iter().flatten().filter_map(Json::as_str).map(str::to_owned).collect())
     }
@@ -2124,6 +2134,7 @@ mod tests {
                 "optimizeImports": false,
                 "cleanup": false,
                 "fixOnCommit": false,
+                "goFix": false,
                 "blankLineAfterSubject": true,
                 "limitSubject": true,
                 "subjectLimit": 72,
@@ -2741,6 +2752,28 @@ mod tests {
         assert!(store.project_blocked_commands().is_err());
         std::fs::remove_file(&project_file).unwrap();
         assert!(store.project_blocked_commands().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_project_value_equal_to_the_users_still_counts_as_its_own() {
+        const KEY: &str = "appearance.backgroundImage";
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        let store = SettingsStore::load(&tmp.path().join("config"), Some(&project));
+        let image = json!({"path": "/pics/all.png", "opacity": 15});
+        store.set(SettingsScope::Global, KEY, image.clone()).unwrap();
+        assert!(!store.project_has(KEY).unwrap());
+        store.set(SettingsScope::Project, KEY, image).unwrap();
+        assert!(store.project_has(KEY).unwrap());
+
+        let s = store.set(SettingsScope::Global, KEY, json!({"path": "/pics/new.png"})).unwrap();
+        assert_eq!(s.appearance.background_image.path, "/pics/all.png");
+        let s = store.set(SettingsScope::Project, KEY, json!(null)).unwrap();
+        assert_eq!(s.appearance.background_image.path, "/pics/new.png");
+        assert!(!store.project_has(KEY).unwrap());
+
+        std::fs::write(project.join(".openidea/settings.toml"), "[appearance\n").unwrap();
+        assert!(store.project_has(KEY).is_err());
     }
 
     #[test]

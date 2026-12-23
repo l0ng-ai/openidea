@@ -22,8 +22,13 @@ test("breaks a Java string into a literal per line of its text", async ({ workbe
   const lines = editor.locator(".cm-line");
   await expect(editor).toBeFocused();
 
-  await page.keyboard.press("Alt+Enter");
-  await page.getByRole("option", { name: "Break string on '\\n'" }).click();
+  const breakString = page.getByRole("option", { name: "Break string on '\\n'" });
+  // The Java actions load with the first Java file.
+  await expect(async () => {
+    await page.keyboard.press("Alt+Enter");
+    await expect(breakString).toBeVisible({ timeout: 1000 });
+  }).toPass();
+  await breakString.click();
   await expect(lines.nth(1)).toHaveText('    String text = "usage:\\n" +');
   await expect(lines.nth(2)).toHaveText('            "  run\\n";');
   await expect(editor).toBeFocused();

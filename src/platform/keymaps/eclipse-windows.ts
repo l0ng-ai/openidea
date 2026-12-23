@@ -15,6 +15,9 @@ export const eclipseWindows: Record<string, string[]> = {
   "agents.focusInput": ["Ctrl+L"],
   "agents.cycleEffort": ["Alt+T"],
   // $Undo / $Redo stay unbound as in the parent keymap: the focused editor or view handles them.
+  // Their keys are Build Project and Auto-Indent Lines here.
+  "markdown.toggleBold": [],
+  "markdown.toggleItalic": [],
   "code.autoIndentLines": ["Ctrl+I"],
   "navigate.back": ["Alt+Left", "Button4"],
   "refactor.changeSignature": ["Shift+Alt+C"],
@@ -85,6 +88,7 @@ export const eclipseWindows: Record<string, string[]> = {
   "code.addCaretNextOccurrence": ["Alt+Y"],
   "code.unselectOccurrence": ["Alt+Shift+Y"],
   "find.usages": ["Ctrl+G"],
+  "find.usagesInFile": [],
   "project.findUsages": ["Ctrl+G"],
   "navigate.forward": ["Alt+Right", "Button5"],
   "navigate.gotoTest": [],

@@ -112,6 +112,7 @@ describe("inspections tree", () => {
       "HTTP Client",
       "Java",
       "JavaScript",
+      "Maven",
       "Other",
       "PHP",
       "Proofreading",

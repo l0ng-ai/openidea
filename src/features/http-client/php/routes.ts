@@ -601,15 +601,20 @@ function annotationRoutes(source: PhpSource, code: string): PhpRoute[] {
     const close = closing(source.text, m.index + m[0].length - 1);
     const end = source.text.indexOf("*/", m.index);
     if (close < 0 || end < 0 || close > end) continue;
-    const args = source.text.slice(m.index + m[0].length, close);
-    const path =
-      literal(/^\s*(?:path\s*=\s*)?("(?:[^"\\]|\\.)*")/.exec(args)?.[1]) ??
-      (/^\s*(?!path\b)\w+\s*=/.test(args) ? "" : null);
+    // Lines of the docblock start with its `*`.
+    const args = parts(source.text, m.index + m[0].length, close)
+      .map((arg) => arg.replace(/^[\s*]+|[\s*]+$/g, ""))
+      .filter(Boolean);
+    const named = (name: string) =>
+      args.map((arg) => new RegExp(`^${name}\\s*=[\\s*]*([\\s\\S]*)$`).exec(arg)?.[1]).find((v) => v !== undefined);
+    // Symfony 4 reads the unnamed argument as `value`, which wins over `path`.
+    const given = args.find((arg) => !/^\w+\s*=/.test(arg)) ?? named("value") ?? named("path");
+    const path = given === undefined && args.length ? "" : literal(given);
     mappings.push({
       at: m.index,
       end,
       paths: path === null ? null : new Map([["", path]]),
-      methods: literals(/methods\s*=\s*\{([^}]*)\}/.exec(args)?.[1]).map((v) => v.toUpperCase()),
+      methods: httpMethods(named("methods")),
     });
   }
   return symfonyRoutes(source, code, mappings);
@@ -617,7 +622,7 @@ function annotationRoutes(source: PhpSource, code: string): PhpRoute[] {
 
 const NO_PREFIX: Paths = new Map([["", ""]]);
 
-/** Each mapping with what it is on: a class gives its methods a prefix, a method is a route. */
+/** Each mapping with what it is on: a class gives its methods a prefix and HTTP methods, a method is a route. */
 function symfonyRoutes(source: PhpSource, code: string, mappings: Mapping[]): PhpRoute[] {
   if (!mappings.length) return [];
   const declared = declarations(code);
@@ -633,7 +638,8 @@ function symfonyRoutes(source: PhpSource, code: string, mappings: Mapping[]): Ph
   const out: PhpRoute[] = [];
   const add = (mapping: Mapping, prefix: Mapping | undefined, controller: string, handler: string) => {
     if (mapping.paths === null || prefix?.paths === null) return;
-    const methods = mapping.methods.length ? mapping.methods : prefix?.methods.length ? prefix.methods : ["*"];
+    const methods = new Set([...(prefix?.methods ?? []), ...mapping.methods]);
+    if (!methods.size) methods.add("*");
     const where = { path: source.path, rel: source.rel, ...position(source.text, mapping.at) };
     for (const url of symfonyUrls(prefix?.paths ?? NO_PREFIX, mapping.paths))
       for (const method of methods) out.push({ framework: "Symfony", method, url, controller, handler, ...where });
@@ -667,7 +673,7 @@ const isSymfonyRouteFile = (rel: string) => /(^|\/)config\/(routes[^/]*|routes\/
  */
 function yamlRoutes(source: PhpSource): PhpRoute[] {
   const out: PhpRoute[] = [];
-  const lines = source.text.split("\n");
+  const lines = source.text.split(/\r?\n/);
   const scalar = (value: string) =>
     value
       .replace(/\s+#.*$/, "")

@@ -342,6 +342,47 @@ describe("Java names in Spring and web.xml files", () => {
     expect(openFile).toHaveBeenCalledWith("/p/app/src/main/java/com/acme/web/HomeServlet.java", expect.anything());
   });
 
+  it("opens the class or selects the package a logger is named after", async () => {
+    const LOGBACK = [
+      "<configuration>",
+      '  <logger name="com.acme.web" level="DEBUG"/>',
+      '  <logger name="com.acme.web.HomeServlet" level="DEBUG"/>',
+      "</configuration>",
+    ].join("\n");
+    view.destroy();
+    view = open(LOGBACK, "/p/app/src/main/resources/logback.xml");
+    await gotoTargets(view, "definition", at("com.acme.web", "HomeServlet"));
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(
+      "/p/app/src/main/java/com/acme/web/HomeServlet.java",
+      expect.anything(),
+    );
+    await gotoTargets(view, "definition", at("com.acme.web", "web"));
+    expect(select).toHaveBeenCalledExactlyOnceWith("/p/app/src/main/java/com/acme/web");
+  });
+
+  it("reads a logger's name the other way when its capitals mislead", async () => {
+    PACKAGES["/p/app/src/main/java"]!.push("com/ACME/web");
+    CLASSES.push(sym("iPhone", "com.acme.web", "/p/app/src/main/java/com/acme/web/iPhone.java"));
+    try {
+      view.destroy();
+      view = open(
+        '<configuration>\n<logger name="com.acme.web.iPhone"/>\n<logger name="com.ACME.web"/>\n</configuration>',
+        "/p/app/src/main/resources/logback.xml",
+      );
+      await gotoTargets(view, "definition", at("com.acme", "iPhone"));
+      expect(openFile).toHaveBeenCalledExactlyOnceWith(
+        "/p/app/src/main/java/com/acme/web/iPhone.java",
+        expect.anything(),
+      );
+      expect(select).not.toHaveBeenCalled();
+      await gotoTargets(view, "definition", at("com.ACME", "web"));
+      expect(select).toHaveBeenCalledExactlyOnceWith("/p/app/src/main/java/com/ACME/web");
+    } finally {
+      PACKAGES["/p/app/src/main/java"]!.pop();
+      CLASSES.pop();
+    }
+  });
+
   it.each([
     ["a value that names no package", "db.properties", "db"],
     ["a comment", "<!-- com", "acme"],

@@ -138,6 +138,30 @@ private:
     expect(fieldsOf(src)!.fields.map((f) => f.name)).toEqual(["len"]);
   });
 
+  it.each([
+    "bool operator<(const S &o) const { return a < o.a; }",
+    "bool operator <= (const S &o) const { return a <= o.a; }",
+    "S &operator<<(int n) { a <<= n; return *this; }",
+    "S &operator<<=(int n) { a <<= n; return *this; }",
+    "friend std::ostream &operator<<(std::ostream &os, const S &s) { return os << s.a; }",
+    "template <typename T> S &operator<<(const T &v) { return *this; }",
+    "auto operator<=>(const S &o) const { return a <=> o.a; }",
+    "bool operator>(const S &o) const { return a > o.a; }",
+    "S &operator>>=(int n) { a >>= n; return *this; }",
+    "S *operator->() { return this; }",
+    "bool operator()(int x) const { return x < a; }",
+    "operator std::vector<int>() const { return {a}; }",
+    "bool operator<(const S &o) const { return a < o.a; };",
+  ])("lists the field after %s", (operator) => {
+    const src = `struct S {\n    int a;\n    ${operator}\n    int b;\n    std::vector<int> c{1}, d;\n    @\n};`;
+    expect(fieldsOf(src)!.fields.map((f) => `${f.type} ${f.name}`)).toEqual([
+      "int a",
+      "int b",
+      "std::vector<int> c",
+      "std::vector<int> d",
+    ]);
+  });
+
   it("strips member prefixes and suffixes from accessor names", () => {
     expect(["m_value", "mValue", "_value", "value_", "value", "m", "_"].map(baseName)).toEqual([
       "value",
@@ -152,6 +176,14 @@ private:
 });
 
 describe("C++ Generate", () => {
+  it("compares the field declared after an operator", async () => {
+    const doc =
+      "struct Version {\n    int major;\n    bool operator<(const Version &o) const { return major < o.major; }\n    int minor;@\n};";
+    expect(await run(doc, generateCppEquality)).toContain(
+      "return major == other.major &&\n            minor == other.minor;",
+    );
+  });
+
   it("writes a constructor initializing the fields", async () => {
     const out = await run("class Point {\n    int x_;\n    std::string name_;\n@\n};", generateCppConstructor);
     expect(out).toBe(

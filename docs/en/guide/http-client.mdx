@@ -231,6 +231,18 @@ Node.js routes are indexed too, from the JavaScript and TypeScript files (`.js`,
 - Paths and prefixes may be string literals, static template literals, `+` concatenations, or constants (including imported constants, object constants and string enums). Routes whose path or prefix is only known at runtime (dynamic template expressions, regex paths, environment lookups) are left out rather than shown under a wrong URL.
 - Path parameters are written `{name}` (`:id`, `:id?`, `:id(\d+)`, Hono's `:id{[0-9]+}` and `*splat` become `{id}` and `{splat}`). The routes show in the **Endpoints** tool window and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get an **Open in HTTP Client** gutter icon (requesting `http://localhost:3000` by default) that follows the file as you type.
 
+### Go
+
+Go routes are indexed too, from the `.go` files that import a router of `net/http`, Gin, Chi or Gorilla mux, or register a route (`_test.go` files, `vendor`, `testdata` and excluded folders are skipped):
+
+- `net/http`: `HandleFunc` and `Handle` on a `ServeMux` and on the default one, with the method, host and wildcards of a pattern (`GET /tasks/{id}/`), and the prefix `http.StripPrefix` cuts off before another router.
+- Gin: `GET` / `POST` / `PUT` / `PATCH` / `DELETE` / `HEAD` / `OPTIONS`, `Any`, `Handle` and `Match`, under the prefixes of nested `Group`s.
+- Chi: `Get` / `Post` / …, `Method`, `MethodFunc`, `Handle` and `HandleFunc`, under the prefixes of `Route` and `Mount`, inside `Group` and after `With`.
+- Gorilla mux: `HandleFunc` and `Handle` with the methods given by `Methods`, `PathPrefix(…).Subrouter()` and routes built from `Path(…)`.
+- A router is followed through variables, struct fields, function parameters and results, also into the other packages of the project: `users.Register(r.Group("/users"))` puts the routes of `Register` under `/users`.
+- A path may be a string literal, a constant, a function parameter that callers give one of these, or a `+` of them. Routes registered through a function of your own (`a.Get("/users", h)`) are listed where it is called. A route whose path, method or prefix is only known at runtime (a configuration value, a loop over a table of routes) is left out rather than shown under a wrong URL. So is a route on a Gin group that nothing in the project passes in.
+- Path parameters are written `{name}` (`:id`, `*path`, `{id:[0-9]+}` and `{path...}` become `{id}` and `{path}`). The routes show in the **Endpoints** tool window and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get an **Open in HTTP Client** gutter icon (requesting `http://localhost:8080`) that follows the file as you type.
+
 Plugins can contribute endpoints of other frameworks; they get an **Open in HTTP Client** gutter icon.
 
 ### Feign navigation

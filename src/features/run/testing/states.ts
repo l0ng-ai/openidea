@@ -108,11 +108,15 @@ export interface StateQuery {
    * `path`. Other files have groups of the same name, so a result located outside `file` is not theirs.
    */
   spec?: { names: RegExp; file: string };
+  /** C++: matches the full names of the tests a parameterized, typed or template test registers, in place of `path`. */
+  instances?: RegExp;
 }
 
 /** Whether a result's test path is the gutter target's. */
-export function matchesTarget(result: string[], { path, file, jvm = false, spec }: StateQuery): boolean {
+export function matchesTarget(result: string[], { path, file, jvm = false, spec, instances }: StateQuery): boolean {
   if (spec) return result.length === 2 && spec.names.test(result.join("#"));
+  // GoogleTest results are `[Suite, Name]`; Catch2 and doctest put the name last, under the executable or suite.
+  if (instances) return result.length >= path.length && instances.test(result.slice(-path.length).join("."));
   if (!path.length || result.length < path.length) return false;
   const offset = result.length - path.length;
   if (!path.every((p, i) => segmentMatches(result[offset + i]!, p, jvm))) return false;

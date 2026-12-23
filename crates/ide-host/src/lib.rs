@@ -19,6 +19,7 @@ mod direnv;
 pub mod environment;
 mod formatter;
 pub mod github_auth;
+mod go_fix;
 mod java_runtime;
 mod kotlin_bridge;
 pub mod mcp;

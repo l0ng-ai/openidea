@@ -2071,14 +2071,14 @@ mod tests {
             ["javac shop (main, 1 of 6 files)", "javac shop (main, 2 of 6 files)", "javac shop (tests, 1 of 2 files)",]
         );
 
-        // 5. Constant change recompiles the rest of main and all tests.
+        // 5. Constant change recompiles only its users.
         write_bumped(
             &root.join("src/com/a/Const.java"),
             "package com.a;\npublic class Const { public static final int X = 2; }\n",
         );
         assert_eq!(
             step_commands(&run_kind(BuildKind::Build)),
-            ["javac shop (main, 1 of 6 files)", "javac shop (main, 5 of 6 files)", "javac shop (tests, 2 files)",]
+            ["javac shop (main, 1 of 6 files)", "javac shop (main, 1 of 6 files)", "javac shop (tests, 1 of 2 files)",]
         );
 
         // 6. Deleting an unreferenced source removes its .class without running javac.

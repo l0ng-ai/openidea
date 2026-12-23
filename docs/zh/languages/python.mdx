@@ -122,6 +122,10 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 **重新排列代码**（在查找操作或代码菜单中）对文件中每个类的方法排序：`__new__`、`__init__` 和 `__post_init__`，其他双下划线方法，公开方法，`_受保护` 方法，最后是 `__私有` 方法；同组内保持原有顺序。第一个方法之前的文档字符串和类属性不动；方法连同装饰器和紧贴其上方的注释行一起移动，同名定义（property 及其 setter、`@overload` 声明）一起移动。移动可能改变类的行为时，类保持不变：方法之间夹有其他语句、独立注释或 `# region` / `# fmt: off` 标记，或者装饰器、默认值、类型注解引用了本类的其他方法。有语法错误的文件不会重新排列。
 
+### 字典
+
+将光标放在字典中，按 `⌥⏎` / `Alt+Enter` 会提供 **将字典字面量转换为 dict 构造函数**，把 `{'a': 1}` 改为 `dict(a=1)`；反向操作是 **将 dict 构造函数转换为字典字面量**。只有当每个键都是可用作参数名的普通字符串时，才能转换字面量；`dict(...)` 则只能包含 `name=value` 形式的参数。如果文件定义了自己的 `dict`，则两者都不提供。
+
 ### 条件表达式
 
 将光标放在赋值或 `return` 中的 `a if c else b` 上，`⌥⏎` / `Alt+Enter` 会提供 **将条件表达式转换为 if/else 语句**：`x = a if c else b` 会变成包含 `x = a` 的 `if c:` 和包含 `x = b` 的 `else:`。`x: int = …` 的类型只在 `if` 上方声明一次。只有当条件表达式就是整个值，并且语句所在行除注释外没有其他内容时，才会提供该操作。条件表达式各部分之间有注释时不提供。
@@ -136,11 +140,19 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 光标位于 `and` 或 `or` 上时，按 `⌥⏎` / `Alt+Enter` 可选择**将“and”替换为“or”**（或反向替换）：`a and b` 变为 `not (not a or not b)`，`not (a and b)` 变为 `not a or not b`。对于 `not (a and b)`，光标位于 `not` 上时也可使用。`a < b` 之类的比较会变为 `not a < b`，因为对于集合和 NaN，`a >= b` 与之并不等价。如果使用的是表达式的值本身（如 `x = a and b`），则仅在从语法上能确定结果相同时提供此操作：例如 `x = a > 1 and b is None` 会提供，而 `x = a > 1 and b == 2` 不会，因为对 NumPy 数组或 pandas Series 使用 `==` 得到的不是布尔值。
 
+### 翻转比较
+
+光标位于比较表达式中时，按 `⌥⏎` / `Alt+Enter` 可交换其两侧：**将“<”翻转为“>”**把 `a < b` 变为 `b > a`，**翻转“==”**把 `None == x` 变为 `x == None`。支持 `==`、`!=`、`<`、`>`、`<=` 和 `>=`，但不支持 `a < b < c` 这样的链式比较，也不支持一侧使用另一侧通过 `:=` 赋值的名称的情况。两侧的求值顺序也会随之改变，如果两侧都调用了有副作用的函数，需要注意这一点。
+
 ### 拆分与合并 if 语句
 
 光标位于 `if` 或 `elif` 条件中的 `and` 或 `or` 上时，按 `⌥⏎` / `Alt+Enter` 可选择**拆分为 2 个 if 语句**。`if a and b:` 变为 `if a:` 并在其中嵌套 `if b:`；`if a or b:` 变为 `if a:` 和 `elif b:`，两者各有一份相同的代码块。如果后面还有 `elif` 或 `else`，或者条件中括号之外还有 `or`，则不能在 `and` 处拆分。
 
 如果一个 `if` 中只有另一个 `if`，且两者都没有 `elif` 或 `else`，可在任一 `if` 行上选择**合并两个 if 语句**，将其合并为一个 `and` 条件。
+
+### 将 lambda 转换为函数
+
+光标位于 `lambda` 中时，`⌥⏎` / `Alt+Enter` 提供**将 lambda 转换为函数**。`f = lambda x: x + 1` 变为 `def f(x):` 和 `return x + 1`。其他位置的 lambda（如 `sorted(users, key=lambda u: u.age)`）会移到该语句上方的 `def` 中，新名称在两处同时选中，可直接输入其他名称。如果函数放在那里无法正常工作，则不提供该操作，例如 lambda 使用了外层推导式的变量、带有 `q[0]` 或 `[]` 这样的默认值，或该语句不在行首。
 
 ## 运行与测试
 
@@ -229,7 +241,7 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 
 如果上层最近的相关文件夹（声明 `django` 的文件夹、含 `package.json` 或 `.git` 的文件夹会终止向上查找）的 `pyproject.toml`、`requirements*.txt`、`Pipfile`、`setup.cfg` 或 `setup.py` 声明了 `flask`、`quart`、`fastapi`、`starlette` 或 `jinja2`，`templates` 文件夹下的 `.html` 文件也以 Jinja2 HTML 打开。Django 项目（有 `manage.py`）中它们仍是 Django 模板，**覆盖文件类型** 优先于两者。
 
-在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string` 和 `template_name` 里的模板名同样支持。模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；不读取自定义的 `template_folder`。
+在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string`、`@register.inclusion_tag(…)`、`template_name`（以及 `email_template_name`、`html_email_template_name` 和 `subject_template_name`）、`ModelAdmin` 与 `AdminSite` 的模板属性（如 `change_list_template`）里的模板名同样支持。模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；不读取自定义的 `template_folder`。
 
 ### Celery
 

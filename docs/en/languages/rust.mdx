@@ -13,6 +13,8 @@ While rust-analyzer is still loading a project, it has no answers for navigation
 
 Diagnostics come from rust-analyzer's own analysis and from `cargo check` (or Clippy) after each save.
 
+In `Cargo.toml`, **Show Context Actions** (`⌥↵` / `Alt+Enter`) on a dependency such as `serde = "1.0"` offers **Expand dependency specification**, which writes it as `serde = { version = "1.0" }` so that you can add features or other keys. **Simplify dependency specification** turns a table that only has a `version` back into the string.
+
 ### Installing rust-analyzer
 
 If rust-analyzer is missing, OpenIDEA shows a **rust-analyzer is not installed** notification with an **Install** button. You can also install it, or select your own binary, in **Settings › Languages & Frameworks › Language Servers**.

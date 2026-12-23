@@ -411,7 +411,7 @@ class Api {
     expect(parse("src/Old.php", annotation)).toEqual([]);
   });
 
-  it("gives a class's methods to routes that name none, and reads an invokable controller", () => {
+  it("adds a class's methods to those of its routes, and reads an invokable controller", () => {
     const api = parse(
       "src/Controller/Api.php",
       `<?php
@@ -424,7 +424,23 @@ class Api {
 }
 `,
     );
-    expect(shown(api)).toEqual(["POST /api/orders Api::create", "DELETE /api/orders/{id} Api::remove"]);
+    expect(shown(api)).toEqual([
+      "POST /api/orders Api::create",
+      "POST /api/orders/{id} Api::remove",
+      "DELETE /api/orders/{id} Api::remove",
+    ]);
+    const repeated = `<?php
+#[Route('/api', methods: ['GET', 'HEAD'])]
+class Api {
+    #[Route('/a', methods: ['HEAD', 'POST'])]
+    public function a() {}
+}
+`;
+    expect(shown(parse("src/Api.php", repeated))).toEqual([
+      "GET /api/a Api::a",
+      "HEAD /api/a Api::a",
+      "POST /api/a Api::a",
+    ]);
     const invokable = parse(
       "src/Controller/Health.php",
       `<?php\n#[AsController]\n#[Route('/health', methods: ['GET'])]\nclass Health { public function __invoke() { return new class extends Base {}; } }\n`,
@@ -461,6 +477,55 @@ class LegacyController
       "* /legacy/items/{id} LegacyController::item",
     ]);
     expect(routes[0]!.line).toBe(9);
+    const methods = (value: string) =>
+      parse(
+        "src/A.php",
+        `<?php\nclass A {\n  /** @Route("/a", methods=${value}) */\n  public function a() {}\n}\n`,
+      ).map((r) => r.method);
+    expect(methods('{Request::METHOD_POST, "put"}')).toEqual(["POST", "PUT"]);
+    expect(methods('"DELETE"')).toEqual(["DELETE"]);
+    expect(methods("Request::METHOD_PATCH")).toEqual(["PATCH"]);
+    expect(methods("{Request::ANY}")).toEqual(["*"]);
+    expect(methods('{"GET",\n   *   "POST"\n   * }, options={"x"="y"}')).toEqual(["GET", "POST"]);
+    const nested = `requirements={"methods"="GET|POST"}, options={"d"="methods=""GET"" here"},\n   *   methods={"PUT"}`;
+    expect(
+      parse("src/A.php", `<?php\nclass A {\n  /** @Route("/a", ${nested}) */\n  public function a() {}\n}\n`).map(
+        (r) => r.method,
+      ),
+    ).toEqual(["PUT"]);
+    const both = `<?php\n/** @Route("/api", methods={"GET"}) */\nclass A {\n  /** @Route("/a", methods={"POST"}) */\n  public function a() {}\n}\n`;
+    expect(shown(parse("src/A.php", both))).toEqual(["GET /api/a A::a", "POST /api/a A::a"]);
+  });
+
+  it("reads an annotation's path wherever it is among the arguments", () => {
+    const annotated = (args: string) =>
+      shown(
+        parse(
+          "src/A.php",
+          `<?php\n/** @Route("/api") */\nclass A {\n  /**\n   * @Route(${args})\n   */\n  public function a() {}\n}\n`,
+        ),
+      );
+    const multiline = `\n   *     "/{id}",\n   *     name="show",\n   *     requirements={"id"="\\d+"},\n   *     methods={"GET"}\n   * `;
+    expect(annotated(multiline)).toEqual(["GET /api/{id} A::a"]);
+    expect(annotated(multiline.replaceAll("\n", "\r\n"))).toEqual(["GET /api/{id} A::a"]);
+    expect(annotated(`\n   *     "/a"\n   * `)).toEqual(["* /api/a A::a"]);
+    expect(annotated(`\n   *     path="/a",\n   *     name="a",\n   * `)).toEqual(["* /api/a A::a"]);
+    expect(annotated(`name="a", path="/a"`)).toEqual(["* /api/a A::a"]);
+    expect(annotated(`name="a", methods={"POST"}, path="/a"`)).toEqual(["POST /api/a A::a"]);
+    expect(annotated(`\n   *     name="a",\n   *     "/a"\n   * `)).toEqual(["* /api/a A::a"]);
+    expect(annotated(`"/a", path="/b"`)).toEqual(["* /api/a A::a"]);
+    // Symfony 4's other name for it.
+    expect(annotated(`name="a", value="/a"`)).toEqual(["* /api/a A::a"]);
+    // `path` inside another argument is not the route's path.
+    expect(annotated(`name="a", defaults={"path"="/b"}, options={"c"="path=""/d"""}`)).toEqual(["* /api A::a"]);
+    // A path only known at runtime is left out, not listed as the class's.
+    expect(annotated(`name="a", path=A::PATH`)).toEqual([]);
+    expect(annotated(`\n   *     A::PATH,\n   *     name="a"\n   * `)).toEqual([]);
+    expect(annotated(`name="a", path={"en": "/a", "nl": "/b"}`)).toEqual([]);
+    expect(annotated("")).toEqual([]);
+    expect(annotated("\n   * ")).toEqual([]);
+    const onClass = `<?php\n/**\n * @Route(\n *     name="blog_",\n *     path="/blog"\n * )\n */\nclass B {\n  /** @Route("/a") */\n  public function a() {}\n}\n`;
+    expect(shown(parse("src/B.php", onClass))).toEqual(["* /blog/a B::a"]);
   });
 
   it("reads the routes of config/routes.yaml that name a controller", () => {
@@ -508,12 +573,11 @@ redirect:
       "DELETE /listed Listed::run",
     ]);
     expect(routes[1]).toMatchObject({ framework: "Symfony", line: 5, col: 0, rel: "config/routes.yaml" });
+    expect(parse("config/routes.yaml", text.replaceAll("\n", "\r\n"))).toEqual(routes);
     expect(shown(parse("config/routes/admin.yml", "admin:\n  path: /admin\n  controller: App\\Admin::home\n"))).toEqual(
       ["* /admin Admin::home"],
     );
-    const more = parse(
-      "config/routes.yaml",
-      `about:
+    const localized = `about:
     path:
         # One for each locale.
         en: /about-us
@@ -538,8 +602,8 @@ json:
 quoted:
     path: '{slug}'
     controller: App\\Page::show
-`,
-    );
+`;
+    const more = parse("config/routes.yaml", localized);
     expect(shown(more)).toEqual([
       "GET /about-us About::show",
       "GET /over-ons About::show",
@@ -547,6 +611,7 @@ quoted:
       "* /{path} Spa::index",
       "* /{slug} Page::show",
     ]);
+    expect(shown(parse("config/routes.yaml", localized.replaceAll("\n", "\r\n")))).toEqual(shown(more));
     // Other YAML that happens to say `controller:` is not a routes file.
     expect(parse("config/services.yaml", "home:\n  path: /\n  controller: App\\Home::index\n")).toEqual([]);
   });

@@ -211,6 +211,52 @@ describe("scriptToCells", () => {
     expect(scriptToCells('# %%\n"""\n# doc\n"""')).toEqual([{ cellType: "code", source: '"""\n# doc\n"""' }]);
   });
 
+  it("keeps a cell marker inside a string as code", () => {
+    for (const source of [
+      'text = """\n# %%\nx = 1\n"""\nprint(text)',
+      "text = '''\n# %% [markdown]\n# Title\n'''",
+      'text = f(r"""\n#%%\n""", 1)',
+      'text = """a""" + """\n# %%\n"""',
+      'text = """it\'s \\"""\n# %%\n"""',
+      `text = """\n'''\n# %%\n"""`,
+      "text = 'a \\\n# %%\nb'",
+    ]) {
+      const cells = [
+        { cellType: "code", source },
+        { cellType: "code", source: "y = 2" },
+      ];
+      expect(scriptToCells(`# %%\n${source}\n\n# %%\ny = 2`), source).toEqual(cells);
+      expect(scriptToCells(`${source}\n# %%\ny = 2`), source).toEqual(cells);
+      expect(scriptToCells(notebookToScript(cells)), source).toEqual(cells);
+    }
+  });
+
+  it("starts a cell after quotes that leave no string open", () => {
+    const next = 'def f():\n    """Doc.\n\n    More.\n    """';
+    for (const source of [
+      '# it is """',
+      'x = \'"""\'',
+      "x = 'it\\'s \"\"\"'",
+      'x = "" # """',
+      `x = """it's 'a"""`,
+      'print("a \\\nb", """c""")',
+      "x = [",
+      `!echo '"""' it's """`,
+    ])
+      expect(scriptToCells(`# %%\n${source}\n# %%\n${next}`), source).toEqual([
+        { cellType: "code", source },
+        { cellType: "code", source: next },
+      ]);
+    expect(scriptToCells('# %%\nx = """never closed\n# %%\ny = 2')).toEqual([
+      { cellType: "code", source: 'x = """never closed' },
+      { cellType: "code", source: "y = 2" },
+    ]);
+    expect(scriptToCells(`# %% [raw]\nuse """ here\n# %%\n${next}`)).toEqual([
+      { cellType: "raw", source: 'use """ here' },
+      { cellType: "code", source: next },
+    ]);
+  });
+
   it("makes a script without markers one code cell", () => {
     expect(scriptToCells("print(1)\n\nprint(2)\n")).toEqual([{ cellType: "code", source: "print(1)\n\nprint(2)" }]);
     expect(scriptToCells("")).toEqual([]);
