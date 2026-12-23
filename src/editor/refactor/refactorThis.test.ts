@@ -365,6 +365,15 @@ describe("Refactor menu actions", () => {
     expect(labels()).toEqual(["Inline variable", "Inline call"]);
   });
 
+  it("move the requests of a .http file with its own dialog, without a language server", async () => {
+    const run = vi.fn();
+    const off = registerAction({ id: "http.moveRequests", title: "Move HTTP Requests…", run });
+    await runRefactoring(editor("GET /price\n", "http"), "move");
+    off();
+    expect(run).toHaveBeenCalledOnce();
+    expect(lspCodeActionQuery).not.toHaveBeenCalled();
+  });
+
   it("say the server doesn't support it when its advertised kinds can't produce it", async () => {
     query = answer([], ["quickfix", "refactor.extract", "refactor.inline"]);
     const v = editor();

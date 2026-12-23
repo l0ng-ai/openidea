@@ -162,6 +162,70 @@ private:
     ]);
   });
 
+  it.each([
+    "void f(Options o = {}) { run(o); }",
+    "void f(Options o = {}, int n = 1) { run(o); }",
+    "void f(std::vector<int> v = {1, 2}) const;",
+    "S(T n) requires requires { n.x; } : a{n.x} {}",
+    "S(Options o = {}) : a(o.a) {}",
+    "S() : a(Options{}.a) {}",
+    "S() : a(sum({1, 2})), b{0} { run({}); }",
+    "S(int n) noexcept(noexcept(T{})) : a(n) {}",
+    "void each(std::function<void()> f = [] { run(); }) { f(); }",
+    "std::array<int, 1 << 4> table() { return {}; }",
+    "std::array<int, 1 << 4> table() const { return {}; }",
+    "void f(Options o = {}, std::bitset<1 << 4> b = {}) { run(o); }",
+  ])("lists the field after %s", (member) => {
+    const src = `struct S {\n    int a;\n    ${member}\n    int b;\n    @\n};`;
+    expect(fieldsOf(src)!.fields.map((f) => `${f.type} ${f.name}`)).toEqual(["int a", "int b"]);
+  });
+
+  it("lists a field initialized with braces in parentheses or with a shift in its type", () => {
+    const src = `struct S {
+    std::vector<int> made = make({1, 2});
+    int sum = add(Point{1, 2}, {3, 4}), other = 0;
+    std::array<int, 1 << 4> table = {};
+    std::bitset<1 << 4> bits{0};
+    unsigned mask = uint32_t{1} << pos(3) | uint32_t{1} << 4;
+    unsigned flags = 1u << bit(2) | Flags{3}.value;
+    int called = 1 << [](int x) { return x; }(3);
+    int chosen = pick(1) ? Point{1}.x : Point{2}[0];
+    int last;
+    @
+};`;
+    expect(fieldsOf(src)!.fields.map((f) => `${f.type} ${f.name}`)).toEqual([
+      "std::vector<int> made",
+      "int sum",
+      "int other",
+      "std::array<int, 1 << 4> table",
+      "std::bitset<1 << 4> bits",
+      "unsigned mask",
+      "unsigned flags",
+      "int called",
+      "int chosen",
+      "int last",
+    ]);
+  });
+
+  it.each(["::ns::T b;", "[[maybe_unused]] ::ns::T b;", "~S() {}\n::ns::T b;"])(
+    "ends a function body before %j",
+    (next) => {
+      const src = `struct S {\nint a;\nvoid f(int n) { run(n); }\n${next}\n@\n};`;
+      expect(fieldsOf(src)!.fields.map((f) => `${f.type} ${f.name}`)).toEqual(["int a", "::ns::T b"]);
+    },
+  );
+
+  it.each([
+    "void f(\nvoid g() {}",
+    "void f(\nprivate:\nvoid g() {}",
+    "void f(int x { }",
+    "void f(\nint a;\nvoid g(Options o = {}) {}",
+    "#if X\nvoid f(int a,\n#else\nvoid f(\n#endif\nint b) { run(b); }",
+  ])("lists the fields after the unclosed parenthesis in %j", (member) => {
+    const src = `struct S {\n${member}\nint c;\nint d;\n@\n};`;
+    expect(fieldsOf(src)!.fields.map((f) => f.name)).toEqual(["c", "d"]);
+  });
+
   it("strips member prefixes and suffixes from accessor names", () => {
     expect(["m_value", "mValue", "_value", "value_", "value", "m", "_"].map(baseName)).toEqual([
       "value",

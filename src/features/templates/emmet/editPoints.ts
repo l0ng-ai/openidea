@@ -16,6 +16,7 @@ export const EDIT_POINT_LANGUAGES = [
   "astro",
   "razor",
   "jsp",
+  "gsp",
   "twig",
   "freemarker",
   "django-html",
