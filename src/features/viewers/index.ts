@@ -50,6 +50,7 @@ import { markdownGenerateEntries } from "./markdown/generate";
 import { registerMarkdownLiveSource } from "./markdown/live";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
 import { reformatTableIntentions } from "./markdown/reformatTable";
+import { tableEditIntentions } from "./markdown/tableEdits";
 import type { LayoutMode } from "@/workbench/layoutModes";
 import { registerSvgLiveSource } from "./svg/live";
 import { registerRstLiveSource } from "./rst/live";
@@ -300,6 +301,11 @@ export function activate(): () => void {
       id: "markdown.reformatTable",
       extensions: ({ language }) =>
         language === "markdown" || language === "mdx" ? intentionProviders.of(reformatTableIntentions) : [],
+    }),
+    registerEditorContribution({
+      id: "markdown.tableEdits",
+      extensions: ({ language }) =>
+        language === "markdown" || language === "mdx" ? intentionProviders.of(tableEditIntentions) : [],
     }),
     provideMarkdownDraftEditor(
       lazyComponent(() => import("./markdown/MarkdownDraftEditor").then((m) => m.MarkdownDraftEditor)),

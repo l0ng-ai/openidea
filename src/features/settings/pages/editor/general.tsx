@@ -205,6 +205,23 @@ const GENERAL = editorPage({
       ],
     },
     {
+      title: "Caret Movement",
+      items: [
+        {
+          t: "select",
+          key: `${P}.general.wordMoveStops`,
+          label: "When moving by words",
+          options: [
+            { value: "current", label: "Jump to the current word boundaries" },
+            { value: "neighbor", label: "Jump to the next/previous word boundaries" },
+            { value: "start", label: "Always jump to the word start" },
+            { value: "end", label: "Always jump to the word end" },
+            { value: "both", label: "Stop at both word boundaries" },
+          ],
+        },
+      ],
+    },
+    {
       title: "Gutter",
       items: [
         {
@@ -975,6 +992,10 @@ const SMART_KEYS = editorPage({
           label: "Escape text on paste in string literals",
         },
       ],
+    },
+    {
+      title: "JavaDoc",
+      items: [{ t: "check", key: `${P}.smartKeys.closeJavadocTags`, label: "Automatically insert closing tag" }],
     },
     {
       title: "Cycle Identifier Case",

@@ -7,9 +7,17 @@ import type { EditorState, Line } from "@codemirror/state";
 import type { VirtualElement } from "@floating-ui/react-dom";
 import { Decoration, type EditorView } from "@codemirror/view";
 import { executeAction } from "@/platform/actions";
-import { shortcutLabel } from "@/platform/keymap";
+import { useContextKeys } from "@/platform/context";
+import { isImeKey } from "@/platform/ime";
+import { call, commands } from "@/platform/ipc";
+import { registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { previewColors, tokenSpans, type CodeToken } from "@/editor/lineTokens";
 import { IconButton, Popup, selectableText } from "@/ui";
+import type { CommitMessageTarget } from "@/workbench/contributions";
+import { commitHunk, hunkChanges, hunkRepository, type ShownHunk } from "./commitHunk";
+import { useCommit } from "./commitStore";
+import { useStagingArea } from "./staging";
+import { useVcs } from "./store";
 import { compareWords, type Range as WordChange } from "./comparison";
 import { DiffTooBigError } from "./comparison/lcs";
 import {
@@ -17,6 +25,7 @@ import {
   editorHunks,
   equivalentStagingHunk,
   gotoChange,
+  hasLinkedHistory,
   highlightPopupWords,
   hunkAtPos,
   rollbackHunks,
@@ -226,8 +235,121 @@ function OriginalText({
   );
 }
 
+function useShownHunk({ path, view, hunk }: PopupState) {
+  const staging = useStagingArea();
+  const repo = useVcs((s) => hunkRepository(path, s));
+  const eligible = !staging && !hunk.staging && !hasLinkedHistory(view.state) && repo;
+  const [shown, setShown] = useState<ShownHunk | null>();
+  useEffect(() => {
+    if (!eligible) return;
+    let active = true;
+    const { start, lines, oldStart, oldLines, oldText, from, to } = hunk;
+    const newText = view.state.doc.sliceString(from, to);
+    // An unsaved edit may have no status entry. Check the actual path in HEAD, including its type.
+    void call(commands.vcsFileMode(path, "HEAD"))
+      .catch(() => null)
+      .then((mode) => {
+        if (active)
+          setShown(
+            mode?.startsWith("100")
+              ? { path, repo: eligible, start, lines, oldStart, oldLines, oldText, newText }
+              : null,
+          );
+      });
+    return () => {
+      active = false;
+    };
+  }, [eligible, hunk, path, view]);
+  return eligible && (!shown || shown.repo === eligible) ? shown : null;
+}
+
+function HunkCommitField({ state, shown, busy }: { state: PopupState; shown: ShownHunk; busy: boolean }) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const showAgent = useContextKeys((s) => !!s.commitAgentButton);
+  const [draft, setDraft] = useState({ message: "", revision: 0 });
+  const revision = useRef(0);
+  const edit = (message: string) => setDraft({ message, revision: ++revision.current });
+  const { message } = draft;
+  const disabled = busy || !message.trim();
+
+  useLayoutEffect(() => registerKeyClaim((event) => event.target === field.current), []);
+  useLayoutEffect(() => {
+    const el = field.current!;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [message, showAgent]);
+
+  const live = () =>
+    current === state && !!field.current && revision.current === draft.revision && !useCommit.getState().operation;
+  const target: CommitMessageTarget = {
+    revision: () => revision.current,
+    changes: async () => {
+      if (!live()) return null;
+      const changes = await hunkChanges(shown, draft.revision);
+      return live() ? changes : null;
+    },
+    setMessage: (rev, text) => {
+      if (rev !== draft.revision || !live()) return false;
+      edit(text);
+      field.current?.focus({ preventScroll: true });
+      return true;
+    },
+  };
+  const submit = async () => {
+    if (disabled || !live()) return;
+    const committed = await commitHunk(shown, message);
+    if (current !== state) return;
+    if (committed) {
+      closeHunkPopup();
+      state.view.focus();
+    } else field.current?.focus({ preventScroll: true });
+  };
+
+  return (
+    <div className={styles.commitField}>
+      <textarea
+        ref={field}
+        data-autofocus
+        rows={1}
+        aria-label={tx("Commit message")}
+        placeholder={tx("Commit this change")}
+        value={message}
+        disabled={busy}
+        onChange={(e) => edit(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" || e.key === "Tab") return;
+          e.stopPropagation();
+          if (e.key !== "Enter" || e.shiftKey || e.altKey || isImeKey(e.nativeEvent)) return;
+          e.preventDefault();
+          if (!e.repeat) void submit();
+        }}
+      />
+      {showAgent && (
+        <IconButton
+          icon="toolwindow-agents"
+          action="agents.generateCommitMessage"
+          actionArg={target}
+          size="small"
+          disabled={busy}
+        />
+      )}
+      <span className={styles.divider} />
+      <IconButton
+        icon="send"
+        title="Commit this change"
+        size="small"
+        tone="accent"
+        disabled={disabled}
+        onClick={() => void submit()}
+      />
+    </div>
+  );
+}
+
 function HunkPopupView({ state }: { state: PopupState }) {
   const { view, hunk, path } = state;
+  const shown = useShownHunk(state);
+  const busy = useCommit((s) => !!shown && s.operation !== null);
   const [copied, setCopied] = useState(false);
   const all = editorHunks(view.state);
   const index = all.findIndex((h) => h.start === hunk.start && h.oldStart === hunk.oldStart);
@@ -268,7 +390,12 @@ function HunkPopupView({ state }: { state: PopupState }) {
       anchor={state.anchor}
       placement="bottom-start"
       offset={2}
-      onClose={closeHunkPopup}
+      onClose={(reason) => {
+        closeHunkPopup();
+        if (reason === "escape" && shown) view.focus();
+      }}
+      autoFocus={shown !== undefined}
+      trapFocus={shown !== null}
       aria-label={title}
       className={styles.popup}
       style={{ "--hunk-popup-width": `${state.width}px` } as CSSProperties}
@@ -280,6 +407,7 @@ function HunkPopupView({ state }: { state: PopupState }) {
           title="Previous Change"
           shortcut={shortcutLabel("vcs.prevChange")}
           size="small"
+          disabled={busy}
           onClick={() => step(-1)}
         />
         <IconButton
@@ -287,21 +415,22 @@ function HunkPopupView({ state }: { state: PopupState }) {
           title="Next Change"
           shortcut={shortcutLabel("vcs.nextChange")}
           size="small"
+          disabled={busy}
           onClick={() => step(1)}
         />
         <IconButton
           icon="undo"
           title="Rollback"
           size="small"
-          disabled={!canRollback}
-          data-autofocus={canRollback || undefined}
+          disabled={busy || !canRollback}
+          data-autofocus={(!shown && canRollback) || undefined}
           onClick={rollback}
         />
         <IconButton
           icon="diff"
           title="Show Diff"
           size="small"
-          disabled={!!stage && !canStageEdit}
+          disabled={busy || (!!stage && !canStageEdit)}
           onClick={() => {
             closeHunkPopup();
             if (stage) void executeAction("vcs.showDiffForLines", { view, path, hunks: [hunk] });
@@ -312,7 +441,7 @@ function HunkPopupView({ state }: { state: PopupState }) {
           icon={copied ? "check" : "copy"}
           title="Copy Original Text"
           size="small"
-          disabled={!original}
+          disabled={busy || !original}
           onClick={() => {
             void writeClipboardText(original).then(() => setCopied(true));
           }}
@@ -337,11 +466,19 @@ function HunkPopupView({ state }: { state: PopupState }) {
             data-autofocus={(canStageEdit && !stage.unstaged) || undefined}
           />
         )}
-        <span className={styles.title}>
-          {title}
-          {index >= 0 && all.length > 1 && <span className={styles.counter}>{tx`${index + 1} of ${all.length}`}</span>}
-        </span>
-        <IconButton icon="close" title="Close" size="small" onClick={closeHunkPopup} />
+        {shown ? (
+          <HunkCommitField state={state} shown={shown} busy={busy} />
+        ) : shown === null ? (
+          <>
+            <span className={styles.title}>
+              {title}
+              {index >= 0 && all.length > 1 && (
+                <span className={styles.counter}>{tx`${index + 1} of ${all.length}`}</span>
+              )}
+            </span>
+            <IconButton icon="close" title="Close" size="small" onClick={closeHunkPopup} />
+          </>
+        ) : null}
       </div>
       {stage
         ? ((stage.staged && hunk.oldText) || (stage.unstaged && stage.indexText)) && (

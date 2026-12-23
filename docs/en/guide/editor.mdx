@@ -59,6 +59,8 @@ The editor follows IntelliJ IDEA's behaviour and default keymap. Shortcuts below
 
 **Move Caret Forward a Paragraph** / **Backward a Paragraph** jump each caret over a run of non-blank lines to the blank line after or before it (a line of only spaces or tabs counts as blank), or to the end or start of the file; their **with Selection** variants select up to there. They have no default shortcut.
 
+**Settings › Editor › General › Caret Movement › When moving by words** sets where `⌥←` / `⌥→` (`Ctrl+←` / `Ctrl+→` on Windows and Linux), also with `⇧` / `Shift`, stop: at the boundary of the current word (the word end going right, the word start going left; the default), at the next or previous word's near boundary, always at the word start, always at the word end, or at both. It also applies to CamelHumps words; deleting by word is not affected.
+
 **Move Caret to Next Word** / **Previous Word in Different "CamelHumps" Mode** (and their **with Selection** variants), **Delete to Word Start** and **Delete to Word End in Different "CamelHumps" Mode** move or delete by word the other way from **Settings › Editor › General › Smart Keys › Use "CamelHumps" words**: by hump (`parse|HTML|Document`) while it is off, by whole word while it is on. They have no default shortcut.
 
 **Edit › Sort Lines** and **Edit › Reverse Lines** reorder the selected lines (the whole file without a selection); they have no default shortcut. Sort Lines orders by character code, so uppercase letters come before lowercase ones. **Delete Duplicate Lines** works on the same lines and keeps only the first of each repeated line (the text must match exactly, whitespace included); run it from **Find Action** or assign a shortcut in **Settings › Keymap**.
@@ -75,7 +77,7 @@ In a JSON file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Sort pro
 
 **Duplicate Entire Lines** copies every line touched by a caret or selection below itself, even when only part of a line is selected, and keeps the selection on the copy. It has no default shortcut; run it from **Find Action** or assign one in **Settings › Keymap**.
 
-In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Reformat table** lines up the columns of the table at the caret by their alignment, adds missing pipes at both ends of its rows and fills short rows with empty cells.
+In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Reformat table** lines up the columns of the table at the caret by their alignment, adds missing pipes at both ends of its rows and fills short rows with empty cells. In a cell of a table with pipes at both ends of its rows, **Insert column to the left**, **Insert column to the right** and **Remove column** change the whole column, and **Remove row** deletes the row at the caret.
 
 **Fill Paragraph** re-wraps the paragraph at the caret to the hard wrap column (**Settings › Editor › Code Style**): a run of line comments, the `*` lines of a documentation comment up to the next blank line or `@` tag, or the lines between blank lines of a plain text file. In code it does nothing. It has no default shortcut.
 
@@ -85,6 +87,8 @@ On an attribute of an HTML, XML or JSX tag, **Show Context Actions** (`⌥↵` /
 
 In an XML or JSX element without content, **Show Context Actions** › **Collapse empty tag** turns `<a></a>` into `<a/>`. It also works on components in Vue, Svelte and Astro files. HTML elements in those files and in HTML are left alone, and so is an element with whitespace between its tags, except a line break in JSX and components, which has no effect there.
 
+On a self-closing tag, **Show Context Actions** › **Expand tag** does the reverse: `<a/>` becomes `<a></a>`. It works in HTML too, where browsers ignore the slash and put what follows `<div/>` or `<script/>` inside the element. Elements that never have a closing tag, such as `<br/>`, are left alone, and so is an HTML tag that has its closing tag, as in `<div/>text</div>`.
+
 In the text of an HTML or XML element, **Show Context Actions** › **Split current tag** closes the element at the caret and opens another one with the same attributes, except the id: `<p>one| two</p>` becomes `<p>one</p><p> two</p>`. It also works in Vue and Svelte files. It is not offered where the result would be invalid, such as in the root of an XML file or on `v-else`, and in an HTML, Vue or Svelte element whose own text has braces or template tags, such as `{{#if}}`, `{#if}` or `<% %>`, unless they are a Vue or Angular `{{ }}` interpolation.
 
 In the text of an XML element, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Convert text to CDATA** puts the text into a CDATA section and replaces references such as `&lt;` with their characters; **Convert CDATA to text** does the reverse. **Convert text to CDATA** is not offered when the text uses an entity declared in the DTD, which a CDATA section cannot contain.
@@ -93,7 +97,7 @@ On a number in Java, JavaScript or TypeScript, **Show Context Actions** (`⌥↵
 
 On a Java string literal with `\n` in the middle, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Break string on '\n'** splits it after each `\n` into literals joined with `+`, one per line.
 
-Brackets and quotes are paired as you type, and typing a quote or bracket over a selection surrounds it. These and other typing aids (smart Home, Tab out of a closing bracket, a `;` typed before a closing `)` moving to the end of the statement, smart indent on Enter, documentation comment stubs, what Backspace does with indentation, reformat on paste) are under **Settings › Editor › General › Smart Keys**.
+Brackets and quotes are paired as you type, and typing a quote or bracket over a selection surrounds it. These and other typing aids (smart Home, Tab out of a closing bracket, a `;` typed before a closing `)` moving to the end of the statement, smart indent on Enter, documentation comment stubs, the closing tag added when you type an HTML tag in a Javadoc comment, what Backspace does with indentation, reformat on paste) are under **Settings › Editor › General › Smart Keys**.
 
 ## Clipboard
 

@@ -174,7 +174,7 @@ fn statement_of<'t>(cx: &Ctx, node: Node<'t>) -> Option<Node<'t>> {
     statement_or_clause_of(cx, node, false)
 }
 
-/// Like [`statement_of`], but a `switch` / `when` branch reached from its header counts too.
+/// Like [`statement_of`], but a branch (`LangKinds::clauses`) reached from its header counts too.
 fn statement_or_clause_of<'t>(cx: &Ctx, node: Node<'t>, clauses: bool) -> Option<Node<'t>> {
     let mut cur = Some(node);
     while let Some(n) = cur {
@@ -187,10 +187,12 @@ fn statement_or_clause_of<'t>(cx: &Ctx, node: Node<'t>, clauses: bool) -> Option
     None
 }
 
-/// The neighbouring statement; a branch's neighbours are the other branches (not the `switch` subject).
+/// The neighbouring statement; a branch's neighbours are the other branches (not the `switch` subject),
+/// and a statement's never are (the `rescue` after the last statement of a `begin`).
 fn statement_sibling<'t>(cx: &Ctx, node: Node<'t>, next: bool) -> Option<Node<'t>> {
     let s = sibling(node, next)?;
-    (!cx.kinds.is_clause(&node) || cx.kinds.is_clause(&s)).then_some(s)
+    let fixed = cx.kinds.is_fixed_clause(&node) || cx.kinds.is_fixed_clause(&s);
+    (!fixed && cx.kinds.is_clause(&node) == cx.kinds.is_clause(&s)).then_some(s)
 }
 
 /// Nearest ancestor-or-self that is a direct named child of a class body or the file.
