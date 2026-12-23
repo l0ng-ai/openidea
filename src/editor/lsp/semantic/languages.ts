@@ -125,6 +125,7 @@ const modules = {
   properties: () => import("./properties"),
   python: () => import("./python"),
   razor: () => import("./razor"),
+  ruby: () => import("./ruby"),
   rust: () => import("./rust"),
   scala: () => import("./scala"),
 };
@@ -149,6 +150,7 @@ const loaders: Record<string, keyof typeof modules> = {
   properties: "properties",
   python: "python",
   razor: "razor",
+  ruby: "ruby",
   rust: "rust",
   scala: "scala",
 };

@@ -3,6 +3,7 @@
 
 mod jvm;
 mod locals_langs;
+mod ruby_conditions;
 mod structure;
 mod tree;
 
