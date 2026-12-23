@@ -1034,7 +1034,6 @@ export function SessionComposer({
       )}
       <Composer
         id={task.id}
-        showDraft={!!phone && hasDraft}
         optimization={
           !task.remote &&
           !queuedEdit &&
