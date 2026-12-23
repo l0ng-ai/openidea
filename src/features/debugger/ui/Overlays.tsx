@@ -19,6 +19,7 @@ import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily } from "@/platform/fonts";
 import type { AttachableProcess, ExceptionFilter, RunConfig, Variable } from "@/platform/ipc";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { promptInput } from "@/workbench/inputDialogs";
 import {
   Button,
   Checkbox,
@@ -36,6 +37,7 @@ import {
   SplitPanel,
   Toggle,
   T,
+  showContextMenu,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { isConditional, suspends, type BreakpointEntry } from "../breakpoints/model";
@@ -528,6 +530,41 @@ type DialogRow =
 
 const ANY_EXCEPTION_KEY = "any-exception";
 
+type DescribedRow = Extract<DialogRow, { type: "line" | "special" | "exceptionClass" }>;
+
+function hasDescription(r: DialogRow | undefined): r is DescribedRow {
+  return r?.type === "line" || r?.type === "special" || r?.type === "exceptionClass";
+}
+
+async function editDescription(r: DescribedRow) {
+  const text = await promptInput({
+    title: tx("Edit Description"),
+    label: tx("Description:"),
+    initial: r.bp.description,
+    // An empty description removes it.
+    validate: () => null,
+  });
+  if (text === null) return;
+  const description = text || undefined;
+  if (r.type === "line") updateBreakpoint(r.path, r.bp.id, { description });
+  else if (r.type === "special") updateSpecial(r.bp.id, { description });
+  else updateExceptionClass(r.bp.id, { description });
+}
+
+/** The end of a row: the breakpoint's description, or where it is when it has none. */
+function RowNote({ description, location }: { description?: string; location?: string }) {
+  if (description)
+    return (
+      <span
+        className={`${styles.bpDir} ${styles.bpDescription}`}
+        title={location ? `${description}\n${location}` : description}
+      >
+        {description}
+      </span>
+    );
+  return location ? <span className={styles.bpDir}>{location}</span> : null;
+}
+
 function BreakpointLocation({ path, line }: { path: string; line: number }) {
   return (
     <span className={styles.bpLocation} title={`${path}:${line + 1}`}>
@@ -592,6 +629,10 @@ function BreakpointsDialog() {
     return () => observer.disconnect();
   }, [open]);
   const current = items.find((r) => r.key === (selected ?? state?.id)) ?? items[0];
+  const select = (key: string | null) => {
+    commitRef.current?.();
+    setSelected(key);
+  };
   const close = () => {
     commitRef.current?.();
     setSelected(null);
@@ -629,7 +670,19 @@ function BreakpointsDialog() {
         storageKey={stacked ? "openidea.debug.breakpoints.stacked" : "openidea.debug.breakpoints.split"}
         className={styles.bpDialog}
       >
-        <SplitPanel id="breakpoint-list" defaultSize={stacked ? "42%" : "35%"} minSize={stacked ? "34%" : "216px"}>
+        <SplitPanel
+          id="breakpoint-list"
+          defaultSize={stacked ? "42%" : "35%"}
+          minSize={stacked ? "34%" : "216px"}
+          onKeyDown={(e) => {
+            if (e.key !== "F2" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !hasDescription(current)) return;
+            // The exception fields below the list keep their keys.
+            if (!(e.target as Element).closest('[role="listbox"]')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            void editDescription(current);
+          }}
+        >
           <div className={styles.bpListHeader}>
             <Toggle checked={muted} onChange={setMuted} label="Mute breakpoints" />
             <div className={styles.bpListActions}>
@@ -662,9 +715,13 @@ function BreakpointsDialog() {
               <div className={styles.exceptionAdapter}>{r.type === "section" ? tx(r.label) : ""}</div>
             )}
             activeIndex={current ? rows.indexOf(current) : -1}
-            onActiveChange={(i) => {
-              commitRef.current?.();
-              setSelected(rows[i]?.key ?? null);
+            onActiveChange={(i) => select(rows[i]?.key ?? null)}
+            onContextMenu={(r, _i, e) => {
+              if (!hasDescription(r)) return;
+              select(r.key);
+              showContextMenu(e, [
+                { label: "Edit Description…", icon: "edit", shortcut: "F2", run: () => void editDescription(r) },
+              ]);
             }}
             // A click selects; double-click or Enter goes to the source.
             onActivate={(r, _i, e) => {
@@ -710,6 +767,7 @@ function BreakpointsDialog() {
                     <span className={styles.bpName} title={name}>
                       {name}
                     </span>
+                    <RowNote description={r.bp.description} />
                   </div>
                 );
               }
@@ -726,12 +784,12 @@ function BreakpointsDialog() {
                     <span className={styles.bpName} title={specialTitle(r.bp)}>
                       {specialTitle(r.bp)}
                     </span>
-                    {r.bp.path && (
-                      <span className={styles.bpDir}>
-                        {basename(r.bp.path)}
-                        {r.bp.line != null ? `:${r.bp.line + 1}` : ""}
-                      </span>
-                    )}
+                    <RowNote
+                      description={r.bp.description}
+                      location={
+                        r.bp.path ? `${basename(r.bp.path)}${r.bp.line != null ? `:${r.bp.line + 1}` : ""}` : undefined
+                      }
+                    />
                     {st && !st.verified && isLive(activeSession()) && (
                       <span className={styles.bpCond}>
                         <T>unverified</T>
@@ -760,7 +818,7 @@ function BreakpointsDialog() {
                     aria-hidden
                   />
                   <BreakpointLocation path={r.path} line={r.bp.line} />
-                  <span className={styles.bpDir}>{relativePath(root, r.path)}</span>
+                  <RowNote description={r.bp.description} location={relativePath(root, r.path)} />
                   {isConditional(r.bp) && <span className={styles.bpCond}>{suspends(r.bp) ? "if" : "log"}</span>}
                   {r.bp.temporary && (
                     <span className={styles.bpCond}>
@@ -779,6 +837,9 @@ function BreakpointsDialog() {
         <SplitHandle />
         <SplitPanel id="breakpoint-detail" minSize={stacked ? "42%" : "284px"}>
           <div className={styles.bpDetail}>
+            {hasDescription(current) && current.bp.description && (
+              <div className={`${styles.statusLine} ${styles.bpDescribed}`}>{current.bp.description}</div>
+            )}
             {current?.type === "line" ? (
               <BreakpointDetail key={current.key} row={current} onGo={() => goTo(current)} commitRef={commitRef} />
             ) : current?.type === "special" ? (

@@ -42,9 +42,19 @@ export const imeSyllableSpaces = ViewPlugin.fromClass(
     /** Between `compositionstart` and `compositionend`. */
     active = false;
     timer: ReturnType<typeof setTimeout> | undefined;
-    constructor(readonly view: EditorView) {}
+    constructor(readonly view: EditorView) {
+      // Capture on the editor root: a Vim Insert-mode boundary can stop the event before
+      // CodeMirror's handlers while the input method still owns the composition.
+      view.dom.addEventListener("keydown", this.onKeyDown, true);
+    }
+    onKeyDown = (e: KeyboardEvent) => {
+      if (!this.active) return;
+      this.keyTyped = true;
+      if (isQuoteKey(e)) this.quoteTyped = true;
+    };
     destroy() {
       clearTimeout(this.timer);
+      this.view.dom.removeEventListener("keydown", this.onKeyDown, true);
     }
   },
   {
@@ -54,11 +64,6 @@ export const imeSyllableSpaces = ViewPlugin.fromClass(
         this.keyTyped = false;
         this.quoteTyped = false;
         this.active = true;
-      },
-      keydown(e) {
-        if (!this.active) return;
-        this.keyTyped = true;
-        if (isQuoteKey(e)) this.quoteTyped = true;
       },
       compositionupdate(e) {
         this.composition = e.data;

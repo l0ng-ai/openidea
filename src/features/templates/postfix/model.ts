@@ -324,6 +324,21 @@ const java = set(
     },
     { key: "return", description: "return expr;", body: "return $EXPR$;$END$", statement: true },
     { key: "sout", description: "System.out.println(expr)", body: "System.out.println($EXPR$);$END$", statement: true },
+    { key: "serr", description: "System.err.println(expr)", body: "System.err.println($EXPR$);$END$", statement: true },
+    {
+      key: "souf",
+      description: 'System.out.printf("", expr)',
+      body: 'System.out.printf("$END$", $EXPR$);',
+      statement: true,
+    },
+    {
+      key: "soutv",
+      description: 'System.out.println("expr = " + expr)',
+      body: 'System.out.println("$TEXT$ = " + $EXPR$);$END$',
+      statement: true,
+      wrapCompound: true,
+      variables: [{ name: "TEXT", expression: "escapeString(expressionText())", skipIfDefined: true }],
+    },
     {
       key: "for",
       description: "for (var item : expr)",
@@ -338,11 +353,41 @@ const java = set(
       statement: true,
       variables: [I],
     },
+    {
+      key: "forr",
+      description: "for (int i = expr - 1; i >= 0; i--)",
+      body: "for (int $I$ = $EXPR$ - 1; $I$ >= 0; $I$--) {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: true,
+      variables: [I],
+    },
     { key: "nn", description: "if (expr != null)", body: "if ($EXPR$ != null) {\n\t$END$\n}", statement: true },
+    { key: "notnull", description: "if (expr != null)", body: "if ($EXPR$ != null) {\n\t$END$\n}", statement: true },
     { key: "null", description: "if (expr == null)", body: "if ($EXPR$ == null) {\n\t$END$\n}", statement: true },
     { key: "while", description: "while (expr)", body: "while ($EXPR$) {\n\t$END$\n}", statement: true },
+    { key: "switch", description: "switch (expr)", body: "switch ($EXPR$) {\n\t$END$\n}", statement: true },
+    {
+      key: "synchronized",
+      description: "synchronized (expr)",
+      body: "synchronized ($EXPR$) {\n\t$END$\n}",
+      statement: true,
+    },
+    { key: "assert", description: "assert expr;", body: "assert $EXPR$;$END$", statement: true },
     { key: "par", description: "(expr)", body: "($EXPR$)$END$" },
     { key: "cast", description: "((Type) expr)", body: "(($TYPE$) $EXPR$)$END$", wrapCompound: true },
+    {
+      key: "instanceof",
+      description: "(expr instanceof Type ? ((Type) expr) : null)",
+      body: "($EXPR$ instanceof $TYPE$ ? (($TYPE$) $EXPR$)$END$ : null)",
+      wrapCompound: true,
+    },
+    { key: "lambda", description: "() -> expr", body: "() -> $EXPR$$END$" },
+    { key: "opt", description: "Optional.ofNullable(expr)", body: "java.util.Optional.ofNullable($EXPR$)$END$" },
+    {
+      key: "reqnonnull",
+      description: "Objects.requireNonNull(expr)",
+      body: "java.util.Objects.requireNonNull($EXPR$)$END$",
+    },
     {
       key: "try",
       description: "try { expr } catch",
@@ -350,6 +395,14 @@ const java = set(
       statement: true,
     },
     { key: "throw", description: "throw expr;", body: "throw $EXPR$;$END$", statement: true },
+    {
+      key: "twr",
+      description: "try (var resource = expr)",
+      body: "try (var $NAME$ = $EXPR$) {\n\t$END$\n}",
+      statement: true,
+      // Not a suggested name: for a plain variable that is the variable itself.
+      variables: [{ name: "NAME", defaultValue: '"resource"' }],
+    },
   ],
 );
 

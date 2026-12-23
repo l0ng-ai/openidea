@@ -472,6 +472,50 @@ describe("user postfix templates", () => {
   });
 });
 
+describe("Java postfix templates", () => {
+  const expand = async (expression: string, key: string) => {
+    const before = `class A { void f() {\n  ${expression}.${key}`;
+    const v = await editor("java", `${before}\n} }`, before.length);
+    if (!expandPostfixAtCaret(v)) return null;
+    await vi.waitFor(() => expect(v.state.doc.toString()).not.toContain(`.${key}`));
+    return v.state.doc.toString().slice("class A { void f() {\n  ".length, -"\n} }".length);
+  };
+
+  it.each([
+    ["assert", "assert user.name();"],
+    ["forr", "for (int i = user.name() - 1; i >= 0; i--) {\n    \n  }"],
+    ["instanceof", "(user.name() instanceof  ? (() user.name()) : null)"],
+    ["lambda", "() -> user.name()"],
+    ["notnull", "if (user.name() != null) {\n    \n  }"],
+    ["opt", "java.util.Optional.ofNullable(user.name())"],
+    ["reqnonnull", "java.util.Objects.requireNonNull(user.name())"],
+    ["serr", "System.err.println(user.name());"],
+    ["souf", 'System.out.printf("", user.name());'],
+    ["soutv", 'System.out.println("user.name() = " + user.name());'],
+    ["switch", "switch (user.name()) {\n    \n  }"],
+    ["synchronized", "synchronized (user.name()) {\n    \n  }"],
+    ["twr", "try (var resource = user.name()) {\n    \n  }"],
+  ])("expands .%s", async (key, expected) => {
+    expect(await expand("user.name()", key)).toBe(expected);
+  });
+
+  it("keeps a compound expression together", async () => {
+    expect(await expand("a + b", "soutv")).toBe('System.out.println("a + b = " + (a + b));');
+    expect(await expand("a + b", "forr")).toContain("int i = (a + b) - 1;");
+  });
+
+  it("escapes the expression in the .soutv label", async () => {
+    expect(await expand('map.get("a\\n{$x}")', "soutv")).toBe(
+      'System.out.println("map.get(\\"a\\\\n{$x}\\") = " + map.get("a\\n{$x}"));',
+    );
+  });
+
+  it("offers statements only where one can start", async () => {
+    expect(await expand("call(user", "switch")).toBeNull();
+    expect(await expand("call(user", "reqnonnull")).toBe("call(java.util.Objects.requireNonNull(user)");
+  });
+});
+
 describe("Java .var", () => {
   it("runs Introduce Variable on the expression, ended as a statement", async () => {
     let seen: { doc: string; selected: string } | null = null;

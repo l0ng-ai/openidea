@@ -198,6 +198,7 @@
   "menu.debug.forceStepInto": "Force Step Into",
   "menu.debug.smartStepInto": "Smart Step Into",
   "menu.debug.forceRunToCursor": "Force Run to Cursor",
+  "menu.debug.setNextStatement": "Set Next Statement",
   "menu.debug.showExecutionPoint": "Show Execution Point",
   "menu.debug.resetFrame": "Reset Frame",
   "menu.debug.toggleTemporaryBreakpoint": "Toggle Temporary Line Breakpoint",

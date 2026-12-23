@@ -138,6 +138,32 @@ describe("external tool macros", () => {
     expect(config?.args).toEqual(["/p/mod", ""]);
   });
 
+  it.each([
+    ["/tmp/logs/server.log", "/tmp/logs"],
+    ["/p2/a.txt", "/p2"],
+  ])("gives the relative macros the full path of a file outside the project: %s", async (path, dir) => {
+    setProjectViewLead({ path, dir: false });
+    const config = await externalToolConfig({
+      ...tool,
+      arguments: "$FilePathRelativeToProjectRoot$ $FileRelativePath$ $FileRelativeDir$",
+    });
+    expect(config?.args).toEqual([path, path, dir]);
+  });
+
+  it("finds a file inside a Windows project whatever the case of the drive letter", async () => {
+    useProject.setState({ project: { root: "C:/proj", name: "demo" } as never });
+    setProjectViewLead({ path: "c:/proj/src/a.ts", dir: false });
+    vi.spyOn(commands, "fsReadTexts").mockImplementation(async (paths) => ({
+      status: "ok",
+      data: paths.map(() => null),
+    }));
+    const config = await externalToolConfig({
+      ...tool,
+      arguments: "$FilePathRelativeToProjectRoot$ $FileRelativeDir$",
+    });
+    expect(config?.args).toEqual(["src/a.ts", "src"]);
+  });
+
   it("gives a selected folder no caret macros and no file text (#12137)", async () => {
     setProjectViewLead({ path: "/p/src", dir: true });
     const read = vi.spyOn(commands, "fsReadText");

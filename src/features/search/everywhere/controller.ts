@@ -26,6 +26,7 @@ import { isClassFile } from "@/platform/classFiles";
 import { archiveDiskPath } from "@/platform/fileManager";
 import { basename } from "../common/open";
 import { parseLocationQuery } from "../common/query";
+import { calculatorItem } from "./calculator";
 import { matchRoutes } from "./routes";
 import { passesFilter, type ResolvedFilter } from "./filters";
 import {
@@ -123,7 +124,7 @@ export function sectionLimit(tab: SeTab, section: SectionId, extra: number): num
 const byScore = (a: { m: FileMatch; folder: boolean }, b: { m: FileMatch; folder: boolean }) =>
   b.m.score - a.m.score || Number(a.folder) - Number(b.folder);
 
-const LITERAL_SECTIONS: ReadonlySet<SectionId> = new Set(["endpoints", "actions", "text"]);
+const LITERAL_SECTIONS: ReadonlySet<SectionId> = new Set(["calculator", "endpoints", "actions", "text"]);
 
 export class SeController {
   private gen = 0;
@@ -361,6 +362,11 @@ export class SeController {
             .filter((a) => a.enabled || req.includeDisabled !== false)
             .slice(0, limit);
           this.set(id, gen, items, false, false);
+          break;
+        }
+        case "calculator": {
+          const item = calculatorItem(text);
+          this.set(id, gen, item ? [item] : [], false, false);
           break;
         }
         case "files": {

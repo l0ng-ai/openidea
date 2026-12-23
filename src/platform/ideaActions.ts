@@ -29,6 +29,8 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   FileStructurePopup: "navigate.fileStructure",
   GotoNextError: "navigate.nextError",
   GotoPreviousError: "navigate.prevError",
+  EmmetNextEditPoint: "emmet.nextEditPoint",
+  EmmetPreviousEditPoint: "emmet.previousEditPoint",
   MethodDown: "navigate.nextMethod",
   MethodUp: "navigate.previousMethod",
   CallHierarchy: "navigate.callHierarchy",

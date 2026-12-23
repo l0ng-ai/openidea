@@ -279,6 +279,13 @@ describe("settings pages", () => {
     );
   });
 
+  it("previews a template that uses the expression's text", () => {
+    render(<PostfixPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Java" }));
+    fireEvent.click(screen.getByText(".soutv"));
+    expect(screen.getByRole("region", { name: "Template preview" })).toHaveTextContent(/println\("(\S+) = " \+ \1\);/);
+  });
+
   it("adds, edits and removes a postfix template of the selected language", () => {
     render(<PostfixPage />);
     fireEvent.click(screen.getByRole("tab", { name: "Java" }));
