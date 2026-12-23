@@ -57,8 +57,10 @@ describe("the Flask / FastAPI endpoint provider", () => {
     readText.mockResolvedValue({ status: "ok", data: "x = 1\n" });
     changed("modified", "/p/app/items.py");
     expect(await urls()).toEqual([]);
+    const reads = readText.mock.calls.length;
     changed("removed", "/p/notes.txt");
-    expect(readText).toHaveBeenCalledTimes(2);
+    expect(await urls()).toEqual([]);
+    expect(readText).toHaveBeenCalledTimes(reads);
     expect(scanSources).toHaveBeenCalledTimes(1);
   });
 
@@ -86,6 +88,95 @@ describe("the Flask / FastAPI endpoint provider", () => {
     const reads = readText.mock.calls.length;
     await urls();
     expect(readText).toHaveBeenCalledTimes(reads);
+  });
+
+  it("reads the packages a router is imported through, and again when one changes", async () => {
+    dispose = registerPythonEndpointProvider();
+    const main = MAIN.replace("app.items import router", "app.api import router");
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: ipcPath("/p/backend/app/main.py"), text: main },
+        { path: ipcPath("/p/backend/app/api/v1/routes/items.py"), text: items("/items") },
+        { path: ipcPath("/p/backend/app/api/v1/routes/users.py"), text: items("/users") },
+        {
+          path: ipcPath("/p/backend/tests/test_items.py"),
+          text: `import fastapi\nfrom unittest import mock\n\n@mock.patch("app.x")\ndef test_items(m): ...\n`,
+        },
+      ],
+    });
+    const disk = new Map([
+      ["/p/backend/app/api/__init__.py", "from .v1 import router\n"],
+      ["/p/backend/app/api/v1/__init__.py", "from .routes import router\n"],
+      ["/p/backend/app/api/v1/routes/__init__.py", "from .items import router\n"],
+    ]);
+    readText.mockImplementation(async (path) => {
+      const data = disk.get(path);
+      return data === undefined
+        ? { status: "error", error: { kind: "notFound", message: "no such file" } as never }
+        : { status: "ok", data };
+    });
+    expect(await urls()).toEqual(["GET /api/items", "GET /users"]);
+    expect(readText.mock.calls.filter(([path]) => path.includes("unittest"))).toEqual([]);
+
+    disk.set("/p/backend/app/api/v1/routes/__init__.py", "from .users import router\n");
+    changed("modified", "/p/backend/app/api/v1/routes/__init__.py");
+    expect(await urls()).toEqual(["GET /items", "GET /api/users"]);
+  });
+
+  it("looks for a package from every file importing it, and for a settings module beside a package it read", async () => {
+    dispose = registerPythonEndpointProvider();
+    const main = MAIN.replace("app.items import router", "app import router");
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: ipcPath("/p/scripts/dev.py"), text: main.replace("/api", "/dev") },
+        { path: ipcPath("/p/src/app/main.py"), text: main },
+        { path: ipcPath("/p/src/app/items.py"), text: items("/items") },
+      ],
+    });
+    const disk = new Map([
+      ["/p/src/app/__init__.py", "from .items import router\n"],
+      ["/p/src/app/config.py", 'API = "/v2"\n'],
+    ]);
+    readText.mockImplementation(async (path) => {
+      const data = disk.get(path);
+      return data === undefined
+        ? { status: "error", error: { kind: "notFound", message: "no such file" } as never }
+        : { status: "ok", data };
+    });
+    expect(await urls()).toEqual(["GET /dev/items", "GET /api/items"]);
+
+    disk.set(
+      "/p/src/app/main.py",
+      main.replace("import router", "import router, config").replace('"/api"', "config.API"),
+    );
+    changed("modified", "/p/src/app/main.py");
+    expect(await urls()).toEqual(["GET /dev/items", "GET /v2/items"]);
+  });
+
+  it("reads each service's settings module, also after one of them changes", async () => {
+    dispose = registerPythonEndpointProvider();
+    const main = (name: string) =>
+      `from fastapi import FastAPI\nfrom ${name}.app.items import router\nfrom app.config import PREFIX\napp = FastAPI()\napp.include_router(router, prefix=PREFIX)\n`;
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: ["one", "two"].flatMap((name) => [
+        { path: ipcPath(`/p/${name}/app/main.py`), text: main(name) },
+        { path: ipcPath(`/p/${name}/app/items.py`), text: items(`/${name}-items`) },
+      ]),
+    });
+    const disk = new Map(["one", "two"].map((name) => [`/p/${name}/app/config.py`, `PREFIX = "/${name}"\n`]));
+    readText.mockImplementation(async (path) => {
+      const data = disk.get(path);
+      return data === undefined
+        ? { status: "error", error: { kind: "notFound", message: "no such file" } as never }
+        : { status: "ok", data };
+    });
+    expect(await urls()).toEqual(["GET /one/one-items", "GET /two/two-items"]);
+    disk.set("/p/one/app/config.py", 'PREFIX = "/uno"\n');
+    changed("modified", "/p/one/app/config.py");
+    expect(await urls()).toEqual(["GET /uno/one-items", "GET /two/two-items"]);
   });
 
   it("drops a deleted file without reading the text an editor may still hold, also for a file importing it", async () => {
