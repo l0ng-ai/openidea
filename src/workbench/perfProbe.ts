@@ -198,8 +198,8 @@ function requireView() {
 export function installPerfProbe(): () => void {
   if (!isTauri()) {
     // The plain-browser perf build has no backend: answer `close_project` so closing a project
-    // runs the same frontend cleanup as the desktop app.
-    setRoute("perfCloseProject", (cmd) => (cmd === "close_project" ? Promise.resolve(undefined) : null));
+    // runs the same frontend cleanup as the desktop app. E2E tests stub a desktop later: that one answers itself.
+    setRoute("perfCloseProject", (cmd) => (cmd === "close_project" && !isTauri() ? Promise.resolve(undefined) : null));
   }
   let diagnosticGeneration = 0;
   let diagnosticOpening: { generation: number; path: string; doc: number | null; published: boolean } | null = null;
