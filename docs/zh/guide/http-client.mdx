@@ -146,9 +146,14 @@ OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根�
 
 - 支持 HTTP/1.1 和 HTTP/2，自动解码 gzip、deflate 和 brotli。
 - TLS 证书按系统信任库校验。
-- 自动跟随重定向（最多 50 次）：303 之后以不带请求体的 GET 继续，其余重定向保留方法与请求体，并在响应中显示跳转链。
+- 自动跟随重定向（最多 50 次）：303 之后以不带请求体的 GET 继续，其余重定向保留方法与请求体，并在响应中显示跳转链。要把重定向本身作为响应返回，在请求行之前写 `# @no-redirect`。
 - 请求之间会保留 Cookie，见 [Cookie](#cookie)。
-- 连接超时为 30 秒，没有整体请求超时。
+- 连接超时为 30 秒，没有整体请求超时。要为某个请求单独设置，在它的请求行之前写标签：
+  - `# @connection-timeout 2 m`：建立连接最多用多长时间。
+  - `# @timeout 600`：等待响应开始的最长时间（包括建立连接和发送请求体），以及之后等待响应体每一部分的最长时间。
+
+  数值以秒为单位，也可以在后面写单位：`ms`、`s` 或 `m`。`0` 表示不限制。标签也可以写在 `//` 之后，但必须在请求行之前。**转换为 cURL 并复制** 不包含这些标签。
+
 - 代理使用 **设置 › 外观与行为 › 系统设置 › HTTP 代理** 中的配置。
 
 HTTP 客户端没有单独的设置页面。
@@ -397,7 +402,7 @@ client.global.set("token", response.body.token);
 - `$auth` 和 `Security` 块。
 - 在被导入文件的 `import` 里查找 `run #name`。请直接导入定义这个名字的文件。
 - 在 `.http` 文件中发送 WebSocket、gRPC 和 GraphQL 请求。GraphQL 在 `.graphql` 文件中有单独的支持。
-- 按请求配置 SSL、客户端证书和关闭重定向。
+- 按请求配置 SSL 和客户端证书。
 - XML 的 DOM API、响应处理脚本中的 Crypto API、shell `exec`，以及 ES 模块 `import`。
 - 请求前脚本中没有：`client.test`、`client.assert`、`crypto.subtle`、`jwt`、`crypto.hmac.sha3`、`client.global.headers`、`client.variables`、`request.iteration()`、`request.templateValue()`，以及传给 `request.variables.set` 的数组（`collections are not supported`）。调用其中之一会以 `… is not supported in pre-request scripts` 结束脚本（数组的错误是 `collections are not supported`），请求不会发送。
 - `sleep()`、`setTimeout()`、`clearTimeout()`，以及请求前脚本顶层的 `await`。顶层 `await` 的错误是 `await is not supported in pre-request scripts`。

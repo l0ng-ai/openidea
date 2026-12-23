@@ -145,9 +145,14 @@ Each project has its own jar of up to 300 cookies. It survives a restart and is 
 
 - HTTP/1.1 and HTTP/2. gzip, deflate and brotli responses are decoded.
 - TLS certificates are verified against the system trust store.
-- Redirects are followed (up to 50): a 303 continues as GET without the body, other redirects keep the method and body, and the hops are shown in the response.
+- Redirects are followed (up to 50): a 303 continues as GET without the body, other redirects keep the method and body, and the hops are shown in the response. To get the redirect itself as the response, put `# @no-redirect` before the request line.
 - Cookies are kept between requests, see [Cookies](#cookies).
-- Connections time out after 30 seconds; there is no overall request timeout.
+- Connections time out after 30 seconds; there is no overall request timeout. To change this for one request, put a tag before its request line:
+  - `# @connection-timeout 2 m`: how long connecting may take.
+  - `# @timeout 600`: the longest wait for the response to start, connecting and sending the body included, and then for each next part of its body.
+
+  The value is in seconds, or in the unit after it: `ms`, `s` or `m`. `0` means no limit. The tags also work after `//`, and only before the request line. **Convert to cURL and Copy** leaves them out.
+
 - The proxy comes from **Settings › Appearance & Behavior › System Settings › HTTP Proxy**.
 
 There is no separate HTTP client settings page.
@@ -394,7 +399,7 @@ The HTTP client tool for agents lists each entry's `kind` (`request` or `run`). 
 - `$auth` and `Security` blocks.
 - Searching for a `run #name` in the imports of an imported file. Import the file that defines the name.
 - WebSocket, gRPC and GraphQL requests in `.http` files. GraphQL has its own support in `.graphql` files.
-- Per-request SSL options, client certificates, and turning off redirects.
+- Per-request SSL options and client certificates.
 - DOM APIs for XML bodies, Crypto API in response handlers, shell `exec`, and ES module `import`.
 - In pre-request scripts: `client.test`, `client.assert`, `crypto.subtle`, `jwt`, `crypto.hmac.sha3`, `client.global.headers`, `client.variables`, `request.iteration()`, `request.templateValue()`, and an array passed to `request.variables.set` (`collections are not supported`). Calling one ends the script with `… is not supported in pre-request scripts` (the array says `collections are not supported`), and the request is not sent.
 - `sleep()`, `setTimeout()`, `clearTimeout()`, and `await` at the top level of a pre-request script. Top-level `await` fails with `await is not supported in pre-request scripts`.
