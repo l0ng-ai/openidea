@@ -85,13 +85,7 @@ describe("Python docstrings", () => {
         ":seealso: :class:`pathlib.Path`",
       ].join("\n"),
     );
-    expect(headings(root)).toEqual([
-      tx("Parameters"),
-      tx("Returns"),
-      tx("Raises"),
-      tx("Note"),
-      tx("See Also"),
-    ]);
+    expect(headings(root)).toEqual([tx("Parameters"), tx("Returns"), tx("Raises"), tx("Note"), tx("See Also")]);
     expect(root.querySelector("pre > code")?.textContent?.trim()).toBe("def load(path: str) -> bytes");
     const parameters = root.querySelector("ul li");
     expect(parameters?.querySelectorAll("code")[0]?.textContent).toBe("path");
@@ -125,8 +119,8 @@ describe("Python docstrings", () => {
         "    OSError: when unreadable",
         "",
         "Examples:",
-        "    >>> load(\"a\")",
-        "    b\"\"",
+        '    >>> load("a")',
+        '    b""',
       ].join("\n"),
     );
     expect(headings(root)).toEqual(["Args", "Returns", "Raises", "Examples"]);
@@ -141,8 +135,8 @@ describe("Python docstrings", () => {
     expect(lists[1]!.querySelector("li code")?.textContent).toBe("bytes");
     expect(lists[2]!.querySelector("li code")?.textContent).toBe("OSError");
     const example = root.querySelector("pre > code.language-python");
-    expect(example?.textContent).toContain(">>> load(\"a\")");
-    expect(example?.textContent).toContain("b\"\"");
+    expect(example?.textContent).toContain('>>> load("a")');
+    expect(example?.textContent).toContain('b""');
   });
 
   it("keeps Google Methods signatures intact", () => {
@@ -179,8 +173,8 @@ describe("Python docstrings", () => {
     expect(google.querySelector("h4")?.textContent).toBe("Returns");
     expect(google.querySelector("ul li code")?.textContent).toBe("bytes");
     expect(google.querySelector("ul li")?.textContent).toContain("file contents");
-    const plain = render("Examples:\n    x = load(\"a\")");
-    expect(plain.querySelector("pre > code.language-python")?.textContent?.trim()).toBe("x = load(\"a\")");
+    const plain = render('Examples:\n    x = load("a")');
+    expect(plain.querySelector("pre > code.language-python")?.textContent?.trim()).toBe('x = load("a")');
   });
 
   it("renders Google generic and union type expressions", () => {
@@ -215,8 +209,8 @@ describe("Python docstrings", () => {
         "",
         "Examples",
         "--------",
-        ">>> load(\"a\")",
-        "b\"\"",
+        '>>> load("a")',
+        'b""',
       ].join("\n"),
     );
     expect(headings(root)).toEqual(["Parameters", "Returns", "Examples"]);
@@ -231,7 +225,7 @@ describe("Python docstrings", () => {
     expect(lists[1]!.querySelector("li code")?.textContent).toBe("bytes");
     expect(lists[1]!.textContent).toContain("File contents.");
     const example = root.querySelector("pre > code.language-python");
-    expect(example?.textContent).toContain(">>> load(\"a\")");
+    expect(example?.textContent).toContain('>>> load("a")');
   });
 
   it("ends NumPy sections at custom setext headings", () => {
@@ -324,14 +318,14 @@ describe("Python docstrings", () => {
         "",
         "Example::",
         "",
-        "    load(\"a\")",
+        '    load("a")',
       ].join("\n"),
     );
     expect(headings(root)).toEqual([tx("Note"), tx("Warning"), tx("Version Added")]);
     const codeBlocks = [...root.querySelectorAll("pre > code")];
     expect(codeBlocks[0]?.classList.contains("language-python")).toBe(true);
     expect(codeBlocks[0]?.textContent?.trim()).toBe("data = 1");
-    expect(codeBlocks[1]?.textContent?.trim()).toBe("load(\"a\")");
+    expect(codeBlocks[1]?.textContent?.trim()).toBe('load("a")');
     expect(root.textContent).not.toContain(":linenos:");
     expect(root.textContent).toContain("Cached in memory.");
     expect(root.textContent).toContain("Experimental.");
@@ -400,10 +394,7 @@ describe("Python docstrings", () => {
   });
 
   it("escapes role HTML and rejects unsafe documentation URL mappings", () => {
-    useExternalDocsSettings.setState(
-      { mappings: [{ prefix: "evil", url: "javascript:alert(1)" }] },
-      true,
-    );
+    useExternalDocsSettings.setState({ mappings: [{ prefix: "evil", url: "javascript:alert(1)" }] }, true);
     const root = render(
       ":class:`<img src=x onerror=alert(1)>` :class:`evil.Thing` :func:`safe <img src=x onerror=alert(1)>`",
     );
