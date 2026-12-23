@@ -909,6 +909,57 @@ describe("docker compose detection and targets", () => {
       expect(target("    volumes: [data:/da|ta]")).toBeNull();
       expect(target('    links: ["db:ca|che"]')).toBeNull();
     });
+
+    it.each([
+      ["a service", "    depends_on:\n      - d|b", "db"],
+      ["a quoted service", '    depends_on:\n      - "d|b"', "db"],
+      ["a list level with its key", "    depends_on:\n    - d|b", "db"],
+      ["a service with a condition", "    depends_on:\n      d|b:\n        condition: service_healthy", "db"],
+      ["a quoted key", '    depends_on:\n      "d|b":\n        condition: service_healthy', "db"],
+      ["a key without its colon yet", "    networks:\n      fr|ont", "front"],
+      ["a link with an alias", "    links:\n      - d|b:cache", "db"],
+      ["volumes_from with a mode", "    volumes_from:\n      - d|b:ro", "db"],
+      ["a volume", "    volumes:\n      - da|ta:/data", "data"],
+      ["a quoted volume", "    volumes:\n      - 'da|ta:/data'", "data"],
+      ["a source", "    volumes:\n      - type: volume\n        source: da|ta\n        target: /data", "data"],
+      ["a source that comes first", '    volumes:\n      - source: "da|ta"\n        target: /data', "data"],
+      ["a source in braces", "    volumes:\n      - { type: volume, source: da|ta, target: /data }", "data"],
+      ["a source in braces over lines", "    volumes:\n      - { type: volume,\n          source: da|ta }", "data"],
+      ["a secret's source", "    secrets:\n      - source: tok|en\n        target: key", "token"],
+      ["a config with a comment", "    configs:\n      - si|te # front page", "site"],
+      ["an extended service", "    extends:\n      service: d|b", "db"],
+      ["a list below its key", "    volumes:\n      [\n        da|ta:/data,\n      ]", "data"],
+      ["a list on one line below its key", "    depends_on:\n      [db, ca|che]", "cache"],
+      ["braces below the key", "    networks:\n      { default: {}, fr|ont: {} }", "front"],
+      ["a source written as JSON", '    volumes:\n      - {"type":"volume","source":"da|ta","target":"/data"}', "data"],
+      ["an anchored source", "    volumes:\n      - type: volume\n        source: &vol da|ta", "data"],
+      ["an anchored item", "    networks:\n      - &net fr|ont", "front"],
+      ["a quoted extended service", "    extends:\n      service: 'd|b'", "db"],
+    ])("goes from a block to the declaration: %s", (_, body, name) => {
+      expect(target(body)).toBe(name);
+    });
+
+    it.each([
+      ["a host directory", "    volumes:\n      - ./da|ta:/x"],
+      ["a folder below a plain name", "    volumes:\n      - da|ta/sub:/x"],
+      ["a quoted host directory", '    volumes:\n      - "./da|ta:/x"'],
+      ["a container path", "    volumes:\n      - data:/da|ta"],
+      ["a name with a variable in it", "    volumes:\n      - da|ta${SUFFIX}:/x"],
+      ["a link's alias", "    links:\n      - db:ca|che"],
+      ["a mount's target", "    volumes:\n      - type: volume\n        source: data\n        target: /da|ta"],
+      ["a mount option", "    volumes:\n      - ./x:/x:ro,da|ta"],
+      ["a host directory with a space", "    volumes:\n      - ./my da|ta:/x"],
+      ["a variable", "    volumes:\n      - ${da|ta}:/x"],
+      ["a bind mount's folder", "    volumes:\n      - type: bind\n        source: ./da|ta"],
+      ["a secret's target", "    secrets:\n      - source: token\n        target: tok|en"],
+      ["a target in braces", "    volumes:\n      - { source: data, target: /da|ta }"],
+      ["the value of a network", "    networks:\n      front: da|ta"],
+      ["a network's inline alias", "    networks:\n      default: { aliases: [fr|ont] }"],
+      ["a service of another file", "    extends:\n      file: common.yaml\n      service: d|b"],
+      ["a service of a file named below it", "    extends:\n      service: d|b\n      file: common.yaml"],
+    ])("goes nowhere from a block's %s", (_, body) => {
+      expect(target(body)).toBeNull();
+    });
   });
 });
 
