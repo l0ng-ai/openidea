@@ -687,6 +687,8 @@ describe("editor context", () => {
     expect(suggestVariableName("loadUserProfile(id)", "python")).toBe("load_user_profile");
     expect(suggestVariableName("fetchUsers()", "typescript")).toBe("fetchUsers");
     expect(suggestVariableName("42", "typescript")).toBe("value");
+    expect(suggestVariableName("args.Object", "csharp")).toBe("objectValue");
+    expect(suggestVariableName("args.object", "java")).toBe("object");
   });
 });
 

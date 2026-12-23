@@ -38,9 +38,11 @@ user.name.nn      →  if (user.name != null) { … }
 items.for         →  for (var item : items) { … }
 ```
 
-Postfix templates are available for JavaScript / TypeScript, Rust, Python, Go, Java and Kotlin. Common keys are `if`, `else`, `not`, `var`, `return`, `for`, `fori`, `nn` (not null), `null`, `par` (wrap in parentheses) and `try`; each language adds its own, such as `match`, `ok` and `some` in Rust, `sout` in Java and Kotlin, `opt`, `reqnonnull`, `twr` (try-with-resources) and `soutv` in Java, `when` in Kotlin, `await` in JavaScript / TypeScript and Python.
+Postfix templates are available for JavaScript / TypeScript, Rust, Python, Go, Java, Kotlin and C#. Common keys are `if`, `else`, `not`, `var`, `return`, `for`, `fori`, `nn` (not null), `null`, `par` (wrap in parentheses) and `try`; each language adds its own, such as `match`, `ok` and `some` in Rust, `sout` in Java and Kotlin, `opt`, `reqnonnull`, `twr` (try-with-resources) and `soutv` in Java, `when` in Kotlin, `await` in JavaScript / TypeScript and Python.
 
 In Go, `err.rr` (or `.reterr`) checks the error and returns it from the enclosing function, with zero values for its other results: `if err != nil { return 0, err }`. On a call it declares `err` first. `os.Open(name).varCheckError` also declares a variable for the call's value.
+
+C# uses Rider's keys: `foreach` iterates over a collection, `for` and `forr` loop over its indexes (type over `Length` if the collection has `Count`), and there are also `notnull`, `await`, `throw`, `switch`, `lock`, `using`, `while`, `yield`, `typeof`, `new`, `cast`, `parse`, `tryparse`, `arg` and `to` (assign to a variable).
 
 Enable or disable postfix completion, individual templates, `Tab` expansion and whether postfix templates appear in the completion list in **Settings › Editor › General › Postfix Completion**.
 

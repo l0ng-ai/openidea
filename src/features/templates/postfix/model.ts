@@ -459,6 +459,99 @@ const kotlin = set(
   ],
 );
 
+/** The collection's size: `Length` on arrays and strings, `Count` on lists, which can't be told from the text. */
+const LENGTH: TemplateVariable = { name: "LENGTH", defaultValue: '"Length"' };
+
+const csharp = set(
+  "cs",
+  ["csharp"],
+  [
+    { key: "if", description: "if (expr)", body: "if ($EXPR$)\n{\n\t$END$\n}", statement: true },
+    {
+      key: "else",
+      description: "if (!expr)",
+      body: "if (!$EXPR$)\n{\n\t$END$\n}",
+      statement: true,
+      wrapCompound: true,
+    },
+    { key: "not", description: "!expr", body: "!$EXPR$$END$", wrapCompound: true },
+    { key: "null", description: "if (expr == null)", body: "if ($EXPR$ == null)\n{\n\t$END$\n}", statement: true },
+    { key: "notnull", description: "if (expr != null)", body: "if ($EXPR$ != null)\n{\n\t$END$\n}", statement: true },
+    { key: "nn", description: "if (expr != null)", body: "if ($EXPR$ != null)\n{\n\t$END$\n}", statement: true },
+    {
+      key: "var",
+      description: "var name = expr;",
+      body: "var $NAME$ = $EXPR$;$END$",
+      statement: true,
+      variables: [NAME],
+    },
+    { key: "to", description: "lvalue = expr;", body: "$TARGET$ = $EXPR$;$END$", statement: true },
+    {
+      key: "foreach",
+      description: "foreach (var item in expr)",
+      body: "foreach (var $ITEM$ in $EXPR$)\n{\n\t$END$\n}",
+      statement: true,
+      variables: [ITEM],
+    },
+    {
+      key: "for",
+      description: "for (var i = 0; i < expr.Length; i++)",
+      body: "for (var $I$ = 0; $I$ < $EXPR$.$LENGTH$; $I$++)\n{\n\t$END$\n}",
+      statement: true,
+      wrapCompound: true,
+      variables: [I, LENGTH],
+    },
+    {
+      key: "forr",
+      description: "for (var i = expr.Length - 1; i >= 0; i--)",
+      body: "for (var $I$ = $EXPR$.$LENGTH$ - 1; $I$ >= 0; $I$--)\n{\n\t$END$\n}",
+      statement: true,
+      wrapCompound: true,
+      variables: [I, LENGTH],
+    },
+    { key: "while", description: "while (expr)", body: "while ($EXPR$)\n{\n\t$END$\n}", statement: true },
+    { key: "switch", description: "switch (expr)", body: "switch ($EXPR$)\n{\n\t$END$\n}", statement: true },
+    { key: "lock", description: "lock (expr)", body: "lock ($EXPR$)\n{\n\t$END$\n}", statement: true },
+    {
+      key: "using",
+      description: "using (var resource = expr)",
+      body: "using (var $NAME$ = $EXPR$)\n{\n\t$END$\n}",
+      statement: true,
+      // Not a suggested name: for a plain variable that is the variable itself.
+      variables: [{ name: "NAME", defaultValue: '"resource"' }],
+    },
+    { key: "return", description: "return expr;", body: "return $EXPR$;$END$", statement: true },
+    { key: "yield", description: "yield return expr;", body: "yield return $EXPR$;$END$", statement: true },
+    { key: "throw", description: "throw expr;", body: "throw $EXPR$;$END$", statement: true },
+    { key: "await", description: "await expr", body: "await $EXPR$$END$", wrapCompound: true },
+    { key: "par", description: "(expr)", body: "($EXPR$)$END$" },
+    { key: "cast", description: "((Type) expr)", body: "(($TYPE$) $EXPR$)$END$", wrapCompound: true },
+    {
+      key: "arg",
+      description: "Method(expr)",
+      body: "$METHOD$($EXPR$)$END$",
+      variables: [{ name: "METHOD", defaultValue: '"Method"' }],
+    },
+    { key: "new", description: "new Type()", body: "new $EXPR$($END$)" },
+    { key: "typeof", description: "typeof(expr)", body: "typeof($EXPR$)$END$" },
+    {
+      key: "parse",
+      description: "int.Parse(expr)",
+      body: "$TYPE$.Parse($EXPR$)$END$",
+      variables: [{ name: "TYPE", defaultValue: '"int"' }],
+    },
+    {
+      key: "tryparse",
+      description: "int.TryParse(expr, out var value)",
+      body: "$TYPE$.TryParse($EXPR$, out var $NAME$)$END$",
+      variables: [
+        { name: "TYPE", defaultValue: '"int"' },
+        { name: "NAME", defaultValue: '"value"' },
+      ],
+    },
+  ],
+);
+
 export const POSTFIX_TEMPLATES: readonly PostfixTemplate[] = [
   ...tsLike,
   ...rust,
@@ -467,6 +560,7 @@ export const POSTFIX_TEMPLATES: readonly PostfixTemplate[] = [
   ...zig,
   ...java,
   ...kotlin,
+  ...csharp,
 ];
 
 export const POSTFIX_GROUPS: Array<{ id: string; title: string; langs: string[] }> = [
@@ -477,6 +571,7 @@ export const POSTFIX_GROUPS: Array<{ id: string; title: string; langs: string[] 
   { id: "zig", title: "Zig", langs: ["zig"] },
   { id: "java", title: "Java", langs: ["java"] },
   { id: "kt", title: "Kotlin", langs: ["kotlin"] },
+  { id: "cs", title: "C#", langs: ["csharp"] },
 ];
 
 /** A postfix template the user added in Settings, for the languages of one group. */
@@ -589,7 +684,7 @@ function skipStringBack(text: string, end: number): number {
 }
 
 /** Start of a `<...>` generic argument list closing at `close - 1`, or -1. */
-function matchGeneric(text: string, close: number): number {
+function matchGeneric(text: string, close: number, language: string): number {
   let depth = 0;
   for (let i = close - 1; i >= 0 && close - i < 200; i--) {
     const c = text[i]!;
@@ -597,7 +692,7 @@ function matchGeneric(text: string, close: number): number {
     else if (c === "<") {
       depth--;
       if (depth === 0) return i;
-    } else if (!/[\w\s,.?:&[\]$]/.test(c)) return -1;
+    } else if (!/[\w\s,.?:&[\]$]/.test(c) && !(language === "csharp" && /[()]/.test(c))) return -1;
   }
   return -1;
 }
@@ -610,6 +705,8 @@ function matchGeneric(text: string, close: number): number {
 export function scanExpressionStart(text: string, end: number, language: string): number {
   let i = end;
   const ops = POSTFIX_OPS[language] ?? "";
+  const csharp = language === "csharp";
+  let initializer = false;
   for (;;) {
     const start = i;
     // One primary (with trailing calls / indexing / postfix operators).
@@ -620,21 +717,39 @@ export function scanExpressionStart(text: string, end: number, language: string)
         const o = matchOpen(text, i);
         if (o < 0) return start === end ? end : start;
         i = o;
+        if (csharp && text[o] === "{") {
+          initializer = true;
+          i = text.slice(0, i).trimEnd().length;
+        }
         continue;
       }
       if (c === '"' || c === "'" || c === "`") {
         const s = skipStringBack(text, i);
         if (s < 0) break;
+        if (csharp) {
+          // The end of a raw `"""…"""` or a verbatim `@"…""…"` string, not a whole literal.
+          if (text[s - 1] === '"') return end;
+          i = s;
+          while (text[i - 1] === "$" || text[i - 1] === "@") i--;
+          break;
+        }
         i = s;
         break;
+      }
+      // C# `!(a)` negates and `a!` doesn't; `a?[0]` is one expression.
+      if (csharp && (c === "!" || (c === "?" && text[i] === "["))) {
+        if (!/[\p{L}\p{N}_)\]>"]/u.test(charAround(text, i - 2))) break;
+        i--;
+        continue;
       }
       // `foo?` / `foo!!` / `foo!` and Rust macro calls `vec![…]`.
       if (ops.includes(c) || (c === "!" && language === "rust" && IDENT.test(charAround(text, i - 2)))) {
         i--;
         continue;
       }
-      if (c === ">" && GENERIC_LANGS.has(language) && i !== end) {
-        const g = matchGeneric(text, i);
+      // `List<int>.typeof`: only a C# template takes a type.
+      if (c === ">" && GENERIC_LANGS.has(language) && (i !== end || csharp)) {
+        const g = matchGeneric(text, i, language);
         if (g > 0 && (IDENT.test(charAround(text, g - 1)) || text.slice(g - 2, g) === "::")) {
           i = g;
           continue;
@@ -643,26 +758,41 @@ export function scanExpressionStart(text: string, end: number, language: string)
       }
       if (IDENT.test(charAround(text, i - 1))) {
         while (i > 0 && IDENT.test(charAround(text, i - 1))) i--;
+        if (csharp && text[i - 1] === "@") i--;
+        // `"text"u8`
+        if (csharp && text[i - 1] === '"') continue;
         // Lifetimes / labels are not expressions; numbers are fine.
         break;
       }
       break;
     }
     if (i === start) break;
+    if (csharp) {
+      // `.5`
+      if (/\d/.test(text[i]!) && /(^|\D)\.$/.test(text.slice(Math.max(0, i - 2), i))) return end;
+      // A chain wrapped after its dots.
+      const wrapped = /[^.](\.\s+)$/.exec(text.slice(0, i));
+      if (wrapped) i -= wrapped[1]!.length - 1;
+    }
     // A link to the previous part of the chain.
     const before = text.slice(Math.max(0, i - 2), i);
     if (before.endsWith("?.")) i -= 2;
     else if (before === "::" || before === "->") i -= 2;
     else if (before.endsWith(".") && !before.endsWith("..")) i -= 1;
     else break;
+    if (csharp) i = text.slice(0, i).trimEnd().length;
     if (i <= 0) break;
   }
   if (i === end) return end;
+  // The start of the C# chain wasn't recognized: a part of it is no expression.
+  if (csharp && (/^\s*\??\./.test(text.slice(i, end)) || /\bstackalloc\s+$/.test(text.slice(0, i)))) return end;
   // Skip a leading link that has nothing before it.
   while (text[i] === "." || text[i] === ":") i++;
   // `new Foo()` (Java, Kotlin has no `new`, TS/JS, C#).
   const m = /\bnew\s+$/.exec(text.slice(Math.max(0, i - 12), i));
   if (m && language !== "kotlin" && language !== "rust" && language !== "go" && language !== "python") i -= m[0].length;
+  // `{ … }` belongs to an expression only as the initializer of `new`.
+  if (initializer && !/^new\b/.test(text.slice(i, end))) return end;
   return i;
 }
 
@@ -697,6 +827,17 @@ export function findPostfixTarget(state: EditorState, pos: number, language: str
   const candidates: PostfixTarget["candidates"] = [
     { from: start, text: inner, statement: lineIsBlankBefore(state, start) },
   ];
+  if (language === "csharp") {
+    // `$"{map["key"]}"` was cut at a quote inside it, or the chain at a comment.
+    const token = syntaxTree(state).resolveInner(start, -1);
+    if (/string|comment/i.test(token.name) && token.from < start && token.to > start) return null;
+    // The C# mode has no expression nodes to widen through.
+    const prefix = /(?:!|\bawait\s+)+$/.exec(text.slice(0, start - windowFrom));
+    if (prefix) {
+      const from = start - prefix[0].length;
+      candidates.push({ from, text: state.sliceDoc(from, dot), statement: lineIsBlankBefore(state, from) });
+    }
+  }
 
   // Widen through the syntax tree: ancestors ending at the key (or the dot).
   let n: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(state).resolveInner(dot, -1);
@@ -730,7 +871,7 @@ export function isCompound(expr: string): boolean {
       /[\s+\-*/%<>=&|^?:,]/.test(c) &&
       !(c === ":" && expr[i + 1] === ":") &&
       !(c === ":" && expr[i - 1] === ":") &&
-      !(c === "?" && expr[i + 1] === ".")
+      !(c === "?" && (expr[i + 1] === "." || expr[i + 1] === "["))
     )
       return true;
   }
