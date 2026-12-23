@@ -94,6 +94,15 @@ pub struct TriggerInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[serde(rename = "DbCheckInfo")]
+pub struct CheckInfo {
+    pub name: String,
+    /// The condition as the catalog prints it (`(qty > 0)`), with or without its parentheses.
+    pub expression: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 #[serde(rename = "DbRoutineInfo")]
 pub struct RoutineInfo {
     pub name: String,
@@ -255,6 +264,10 @@ pub struct TableDetails {
     pub indexes: Vec<IndexInfo>,
     pub foreign_keys: Vec<ForeignKey>,
     pub triggers: Vec<TriggerInfo>,
+    /// The check constraints; empty on the engines [`sql::checks`] doesn't cover.
+    #[serde(default)]
+    #[specta(optional)]
+    pub checks: Vec<CheckInfo>,
     /// The role owning the table (PostgreSQL); `None` where the schema owns its tables.
     #[serde(default)]
     #[specta(optional)]
@@ -1611,7 +1624,7 @@ impl DbManager {
             sql::table_foreign_keys(driver, schema, table),
             sql::triggers(driver, schema, table),
         );
-        let (index_rows, fk_rows, trigger_rows, comment_rows, property_rows) = futures::join!(
+        let (index_rows, fk_rows, trigger_rows, check_rows, comment_rows, property_rows) = futures::join!(
             pool.rows(&index_q, MAX_META_ROWS),
             async {
                 if !keys {
@@ -1635,6 +1648,12 @@ impl DbManager {
                         tracing::warn!("triggers: {}", e.message);
                         Ok(Vec::new())
                     }
+                }
+            },
+            async {
+                match sql::checks(driver, schema, table) {
+                    Some(q) => pool.rows(&q, MAX_META_ROWS).await,
+                    None => Ok::<Rows, IdeError>(Vec::new()),
                 }
             },
             async {
@@ -1695,6 +1714,19 @@ impl DbManager {
                 Some(TriggerInfo { name, timing, events })
             })
             .collect();
+        // MySQL has no `check_constraints` before 8.0.16.
+        let checks = check_rows
+            .unwrap_or_else(|e| {
+                tracing::warn!("check constraints: {}", e.message);
+                Vec::new()
+            })
+            .into_iter()
+            .filter_map(|r| {
+                let mut it = r.into_iter();
+                let name = it.next().flatten()?;
+                Some(CheckInfo { name, expression: sql::check_expression(driver, &it.next().flatten()?)? })
+            })
+            .collect();
         let comment = comment_rows.map_or_else(
             |e| {
                 tracing::warn!("table comment: {}", e.message);
@@ -1702,7 +1734,8 @@ impl DbManager {
             },
             |rows| rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).filter(|c| !c.is_empty()),
         );
-        let mut details = TableDetails { comment, columns, indexes, foreign_keys, triggers, ..Default::default() };
+        let mut details =
+            TableDetails { comment, columns, indexes, foreign_keys, triggers, checks, ..Default::default() };
         match property_rows {
             Ok(rows) => {
                 if let Some(row) = rows.into_iter().next() {

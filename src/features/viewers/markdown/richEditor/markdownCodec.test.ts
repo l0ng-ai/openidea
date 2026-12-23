@@ -123,6 +123,24 @@ describe("Markdown <-> TipTap JSON codec", () => {
     expect(tipTapDocToMarkdown(doc, false)).toBe(md);
   });
 
+  it("keeps task items with blank lines, code blocks, and nested lists intact", () => {
+    const loose = markdownToTipTapDoc("- [ ] Write docs\n\n- [x] Ship it\n");
+    expect(tipTapDocToMarkdown(loose)).toBe("- [ ] Write docs\n- [x] Ship it\n");
+
+    const source = [
+      "- [ ] Install",
+      "",
+      "  ```sh",
+      "  pnpm install",
+      "  ```",
+      "- [x] Test",
+      "  - unit",
+      "  - [ ] e2e",
+      "",
+    ].join("\n");
+    expect(tipTapDocToMarkdown(markdownToTipTapDoc(source))).toBe(source);
+  });
+
   it("round-trips blockquotes, horizontal rules, fenced code blocks, and display math", () => {
     const md = [
       "> Quoted text",

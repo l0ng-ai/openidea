@@ -122,8 +122,11 @@ export function suggestVariableName(expr: string, language: string, fallback = "
   if (STOP_WORDS.has(word)) word = parts[parts.length - 2] ?? "";
   if (!word || /^\d/.test(word)) return fallback;
   const name = snake ? snakeCase(word) || fallback : decapitalize(/^[A-Z]/.test(word) ? word : camelCase(word) || word);
-  return KEYWORDS.has(name) ? `${name}Value` : name;
+  return KEYWORDS.has(name) || (language === "go" && GO_KEYWORDS.has(name)) ? `${name}Value` : name;
 }
+
+/** Go keywords that are ordinary names elsewhere (`db.Select()`, `items.map()`). */
+const GO_KEYWORDS = new Set(["chan", "defer", "fallthrough", "go", "goto", "interface", "map", "range", "select"]);
 
 const KEYWORDS = new Set([
   "if",
