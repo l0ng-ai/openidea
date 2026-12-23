@@ -440,6 +440,29 @@ function cachedComposeModel(doc: EditorState["doc"]): { text: string; model: Com
   return entry;
 }
 
+/** What may stand before a whole name on its line: a list dash, a bracket, a comma or a key (group 1). */
+const NAME_START =
+  /(?:^\s*(?:-\s+)?|(?:^|[^$])[[{]\s*|,\s*|([A-Za-z0-9._-]+)["']?\s*:(?:\s+|(?=["'])))(?:[&!]\S*\s+)*["']?$/;
+const NAME_END = /^["']?(?:$|[\s,\]}:])/;
+
+/** What the names under `services.<svc>.<section>` refer to. */
+function referencedDeclarations(model: ComposeDocumentModel, section: string): Map<string, ComposeDeclaration> | null {
+  switch (section) {
+    case "depends_on":
+    case "links":
+    case "volumes_from":
+    case "extends":
+      return model.services;
+    case "networks":
+    case "volumes":
+    case "configs":
+    case "secrets":
+      return model[section];
+    default:
+      return null;
+  }
+}
+
 /** Resolves a service, network, volume, config or secret reference at `pos` to its declaration. */
 export function resolveComposeReferenceAt(state: EditorState, pos: number): ComposeDeclaration | null {
   const clamped = Math.max(0, Math.min(pos, state.doc.length));
@@ -458,33 +481,37 @@ export function resolveComposeReferenceAt(state: EditorState, pos: number): Comp
   const rawLead = code.length - code.trimStart().length;
   const lead = isListKey ? rawLead + 2 : isListItem ? rawLead + 1 : rawLead;
   const inlineItem = inlineListItemAt(lines, lineIndex, col);
-  // Only an item's leading name is a reference: not a link's alias or a volume's paths.
-  if (inlineItem && !ITEM_NAME.test(inlineItem.text)) return null;
-  const path = inlineItem?.path ?? ancestorPathAt(lines, lineIndex, lead).path;
+  const { path, parentLine } = inlineItem
+    ? { path: inlineItem.path, parentLine: -1 }
+    : ancestorPathAt(lines, lineIndex, lead);
+  if (path.length !== 3 || path[0] !== "services") return null;
 
-  if (path.length === 3 && path[0] === "services") {
-    const section = path[2];
-    if (section === "depends_on" || section === "links" || section === "volumes_from") {
-      return model.services.get(wordInfo.word) ?? null;
+  const section = path[2]!;
+  const declarations = referencedDeclarations(model, section);
+  if (!declarations) return null;
+  const before = code.slice(0, wordInfo.startCol);
+  const after = code.slice(wordInfo.endCol);
+  // Only a whole name is a reference: not a link's alias, a folder of a path or a part of `data-${ENV}`.
+  const start = NAME_START.exec(before);
+  if (!start || !NAME_END.test(after)) return null;
+  if (inlineItem) return ITEM_NAME.test(inlineItem.text) ? (declarations.get(wordInfo.word) ?? null) : null;
+  // The comma of `- data:/data:ro,z` separates options, and `front: { aliases: [db] }` holds a list of its own.
+  if (start[0].startsWith(",") && /^\s*-\s+[^[{]/.test(code)) return null;
+  if (/:\s*\[[^\]]*$/.test(before)) return null;
+
+  const key = start[1];
+  if (section === "extends") {
+    // With `file`, the service is declared in that file.
+    if (!/^\s*["']?service\b/.test(before) || collectSiblingKeys(lines, lineIndex, parentLine, lead).has("file")) {
+      return null;
     }
-    if (section === "networks") {
-      return model.networks.get(wordInfo.word) ?? null;
-    }
-    if (section === "volumes") {
-      return model.volumes.get(wordInfo.word) ?? null;
-    }
-    if (section === "configs") {
-      return model.configs.get(wordInfo.word) ?? null;
-    }
-    if (section === "secrets") {
-      return model.secrets.get(wordInfo.word) ?? null;
-    }
-    if (section === "extends") {
-      const m = /^\s*service\s*:\s*([A-Za-z0-9._-]+)/.exec(code);
-      if (m?.[1] === wordInfo.word) return model.services.get(wordInfo.word) ?? null;
-    }
+  } else if (key) {
+    if (key !== "source") return null;
+  } else if (section !== "depends_on" && section !== "networks" && /^(?:["']\s*:|\s*:(?:\s|$))/.test(after)) {
+    // `source` and `target` themselves.
+    return null;
   }
-  return null;
+  return declarations.get(wordInfo.word) ?? null;
 }
 
 function composeCompletion(path: string): CompletionSource {
