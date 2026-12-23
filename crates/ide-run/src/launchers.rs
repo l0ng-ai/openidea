@@ -320,7 +320,7 @@ impl Launcher for Dotnet {
     }
 
     fn program(&self, view: &ProcessView<'_>, root: u32, launch: &RunLaunch, _: &mut WalkState) -> LaunchedTarget {
-        one_in_outputs(view, root, &launch.outputs, |parts| matches!(parts, [_, _, _]))
+        one_in_outputs(view, root, &launch.outputs, |parts| matches!(parts, [_, _, _] | [_, _, _, _]))
     }
 }
 
@@ -709,6 +709,8 @@ mod tests {
             ("/work", "/work/bin/Debug/net11.0/probe-dotnet"),
             ("/Users/u/work", "/Users/u/work/bin/Release/net9.0/app"),
             (r"C:\work", r"C:\work\bin\Debug\net9.0\app.exe"),
+            ("/work", "/work/bin/Debug/net9.0/linux-x64/App"),
+            (r"C:\work", r"C:\work\bin\Debug\net9.0\win-x64\App.exe"),
         ] {
             let dotnet = pick(&config("dotnet.exe"), false, cwd, cwd);
             let rows = [(1, 0, "dotnet"), (2, 1, "MSBuild"), (3, 2, "VBCSCompiler"), (4, 1, exe)];
