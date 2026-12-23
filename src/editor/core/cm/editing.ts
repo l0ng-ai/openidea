@@ -927,21 +927,319 @@ export function lineCommentToken(state: EditorState, pos: number): string | unde
   return tokens?.line;
 }
 
-/**
- * The text-based Complete Current Statement (⌘⇧↵) on the caret line: a `;`
- * (before a trailing comment), a `{ }` block after a block header, `:` in
- * Python, then a new line. `null` on an empty line.
- */
-export function completeStatementSpec(state: EditorState, language: string): TransactionSpec | null {
+interface CompleteContext {
+  state: EditorState;
+  language: string;
+  line: Line;
+  full: string;
+  /** The line's code without its trailing line comment. */
+  text: string;
+  comment: boolean;
+  unit: string;
+  baseIndent: string;
+  br: string;
+}
+
+function completionContext(state: EditorState, language: string): CompleteContext | null {
   const line = state.doc.lineAt(state.selection.main.head);
   const full = line.text.trimEnd();
   const trimmed = full.trim();
   if (!trimmed) return null;
   const comment = /^(\/\/|#|\*|\/\*|--)/.test(trimmed);
   const text = comment ? full : full.slice(0, codeEnd(full, lineCommentToken(state, line.from)));
-  const unit = indentString(state, getIndentUnit(state));
-  const baseIndent = /^\s*/.exec(line.text)![0];
-  const br = state.lineBreak;
+  return {
+    state,
+    language,
+    line,
+    full,
+    text,
+    comment,
+    unit: indentString(state, getIndentUnit(state)),
+    baseIndent: /^\s*/.exec(line.text)![0],
+    br: state.lineBreak,
+  };
+}
+
+const JS_COLLECTION_LANGS = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact"]);
+const PYTHON_DEF = /^\s*(?:async\s+)?def\s+[\p{L}\p{N}_]+/u;
+
+/** The index of the `)` matching the `(` at `open` in `text`, or -1 when it is missing. */
+function matchParen(text: string, open: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = open; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** The nearest less-indented line above is a `class ...:` header (not a nested `def`, `if`…). */
+function pythonClassMember(state: EditorState, lineNumber: number, indent: number, comment: string): boolean {
+  for (let n = lineNumber - 1; n >= 1; n--) {
+    const raw = state.doc.line(n).text;
+    const own = raw.search(/\S/);
+    if (own < 0) continue;
+    const code = raw.slice(0, codeEnd(raw.trimEnd(), comment)).trim();
+    if (!code) continue;
+    if (own >= indent) continue;
+    return /^class\s+[\p{L}\p{N}_]+/u.test(code) && code.endsWith(":");
+  }
+  return false;
+}
+
+/** A `@staticmethod` decorator directly above the `def` (other decorators may sit between). */
+function pythonStaticMethodAbove(state: EditorState, lineNumber: number, indent: number, comment: string): boolean {
+  for (let n = lineNumber - 1; n >= 1; n--) {
+    const raw = state.doc.line(n).text;
+    const own = raw.search(/\S/);
+    if (own < 0) continue;
+    const code = raw.slice(0, codeEnd(raw.trimEnd(), comment)).trim();
+    if (!code) continue;
+    if (own !== indent || !code.startsWith("@")) break;
+    if (/^@staticmethod\b/.test(code)) return true;
+  }
+  return false;
+}
+
+/**
+ * Complete a Python `def` header: give a bare name its `()` and an empty parameter
+ * list `self` inside a class body (unless `@staticmethod`), close it and add `:`,
+ * then move to the indented body line.
+ */
+function pythonDefCompletion(ctx: CompleteContext): TransactionSpec | null {
+  const { state, line, full, text, unit, baseIndent, br } = ctx;
+  const m = PYTHON_DEF.exec(text);
+  if (!m) return null;
+  const nameEnd = m[0].length;
+  const rest = text.slice(nameEnd).trimStart();
+  if (rest && !rest.startsWith("(")) return null;
+  const comment = lineCommentToken(state, line.from) ?? "#";
+  const indent = /^\s*/.exec(line.text)![0].length;
+  const classMember =
+    pythonClassMember(state, line.number, indent, comment) &&
+    !pythonStaticMethodAbove(state, line.number, indent, comment);
+  const colon = text.endsWith(":") ? "" : ":";
+  // A complete header (`def f():`) only moves to its body; an unfinished one gets `self`.
+  const wantSelf = classMember && !text.endsWith(":");
+  const newline = br + baseIndent + unit;
+  const changes: ChangeSpec[] = [];
+  let delta = 0;
+  if (!rest) {
+    const insert = `${wantSelf ? "(self)" : "()"}${colon}`;
+    changes.push({ from: line.from + nameEnd, insert });
+    delta += insert.length;
+  } else {
+    const open = text.indexOf("(", nameEnd);
+    const close = matchParen(text, open);
+    if (close < 0) {
+      const empty = text.slice(open + 1).trim() === "";
+      const insert = `${empty && wantSelf ? "self" : ""})${colon}`;
+      changes.push({ from: line.from + text.length, insert });
+      delta += insert.length;
+    } else {
+      if (text.slice(open + 1, close).trim() === "" && wantSelf) {
+        changes.push({ from: line.from + open + 1, to: line.from + close, insert: "self" });
+        delta += "self".length - (close - open - 1);
+      }
+      if (colon) {
+        changes.push({ from: line.from + text.length, insert: colon });
+        delta += colon.length;
+      }
+    }
+  }
+  changes.push({ from: line.from + full.length, to: line.to, insert: newline });
+  return {
+    changes,
+    selection: { anchor: line.from + full.length + delta + newline.length },
+    scrollIntoView: true,
+    userEvent: "input.complete",
+  };
+}
+
+/** Whether a JS/TS `{` opens an object literal rather than a block, class or interface body. */
+function isObjectLiteralBrace(before: string): boolean {
+  const s = before.trimEnd();
+  if (!s) return false;
+  if (/\)$/.test(s)) return false;
+  if (/\b(else|try|finally|do|function|class|interface|enum|switch|for|while|if|catch|with)$/.test(s)) return false;
+  if (/^\s*(case\b|default\s*:)/.test(s)) return false;
+  return /(?:=|\(|\[|,|:|\?|&&|\|\||\.\.\.|\breturn\b|\byield\b|\bawait\b|\bdefault\b)$/.test(s);
+}
+
+/** Whether a Python `(` opens a tuple/grouping expression rather than a call. */
+function isTupleOpener(before: string): boolean {
+  const s = before.trimEnd();
+  if (!s) return true;
+  if (/[\p{L}\p{N}_$)\]"'`]$/u.test(s)) return /\b(return|yield|await|not|and|or|in|is)$/.test(s);
+  return true;
+}
+
+/** Brackets and quotes on one line are balanced. */
+function bracketsBalanced(code: string): boolean {
+  const open: string[] = [];
+  let quote: string | null = null;
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (c === "(" || c === "[" || c === "{") open.push(c);
+    else if (c === ")" || c === "]" || c === "}") {
+      const want = c === ")" ? "(" : c === "]" ? "[" : "{";
+      if (open.pop() !== want) return false;
+    }
+  }
+  return !quote && !open.length;
+}
+
+interface EnclosingCollection {
+  ch: string;
+  /** The opener line's text before the bracket. */
+  before: string;
+  line: number;
+}
+
+/** Brackets still open before `line` (innermost last), from a text scan ignoring strings and comments. */
+function enclosingCollections(state: EditorState, line: Line, comment: string | undefined): EnclosingCollection[] {
+  const stack: EnclosingCollection[] = [];
+  let quote: string | null = null;
+  for (let n = 1; n < line.number; n++) {
+    const text = state.doc.line(n).text;
+    if (quote !== "`") quote = null;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i]!;
+      if (quote) {
+        if (c === "\\") i++;
+        else if (c === quote) quote = null;
+        continue;
+      }
+      if (comment && text.startsWith(comment, i)) break;
+      if (c === '"' || c === "'" || c === "`") quote = c;
+      else if (c === "(" || c === "[" || c === "{") stack.push({ ch: c, before: text.slice(0, i), line: n });
+      else if (c === ")" || c === "]" || c === "}") {
+        const want = c === ")" ? "(" : c === "]" ? "[" : "{";
+        let at = stack.length - 1;
+        while (at >= 0 && stack[at]!.ch !== want) at--;
+        if (at >= 0) stack.length = at;
+        else stack.length = 0;
+      }
+    }
+  }
+  return stack;
+}
+
+/** The next non-blank, non-comment line starts with `ch`. */
+function nextLineStartsWith(state: EditorState, lineNo: number, ch: string, comment: string | undefined): boolean {
+  for (let n = lineNo + 1; n <= state.doc.lines; n++) {
+    const text = state.doc.line(n).text.trim();
+    if (!text || (comment && text.startsWith(comment))) continue;
+    return text.startsWith(ch);
+  }
+  return false;
+}
+
+/** A simple key on its own line in a `{...}` literal: string, number, identifier or dotted name. */
+function isCollectionKey(code: string): boolean {
+  if (/^[rbfuRBFU]{0,2}(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')$/.test(code)) return true;
+  if (/^[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*$/u.test(code)) return true;
+  return /^-?\d+(?:\.\d+)?$/.test(code);
+}
+
+/**
+ * Complete an element of a multiline Python/JS/TS collection: a dict/object key
+ * gets `: ` (caret stays on the line for the value), any other element without a
+ * trailing comma gets `,` and a new line at the element indent.
+ */
+function collectionCompletion(ctx: CompleteContext): TransactionSpec | null {
+  const { state, language, line, full, text, baseIndent, br } = ctx;
+  const trimmedCode = text.trim();
+  if (!trimmedCode || /^[)\]}]/.test(trimmedCode)) return null;
+  const comment =
+    lineCommentToken(state, line.from) ??
+    (language === "python" ? "#" : JS_COLLECTION_LANGS.has(language) ? "//" : undefined);
+  const stack = enclosingCollections(state, line, comment);
+  const open = stack[stack.length - 1];
+  if (!open) return null;
+  let kind: "brace" | "bracket" | "paren";
+  if (open.ch === "{") {
+    if (language !== "python" && !isObjectLiteralBrace(open.before)) return null;
+    kind = "brace";
+  } else if (open.ch === "[") {
+    kind = "bracket";
+  } else if (open.ch === "(" && language === "python" && isTupleOpener(open.before)) {
+    kind = "paren";
+  } else {
+    return null;
+  }
+  if (kind === "brace" && !trimmedCode.includes(":") && isCollectionKey(trimmedCode)) {
+    const at = line.from + text.length;
+    return {
+      changes: { from: at, insert: ": " },
+      selection: { anchor: at + 2 },
+      scrollIntoView: true,
+      userEvent: "input.complete",
+    };
+  }
+  if (trimmedCode.endsWith(",")) return null;
+  if (!bracketsBalanced(text)) return null;
+  if (/[,[{(:;=+\-*/%&|^<>!?~\\]$/.test(trimmedCode)) return null;
+  if (
+    language === "python" &&
+    /^(?:async\s+)?(?:for|if|elif|else|while|with|def|class|try|except|finally|import|from|return|raise|assert|pass|break|continue|global|nonlocal|del|match|case)\b/.test(
+      trimmedCode,
+    )
+  )
+    return null;
+  // A parenthesized expression's last element is not given a trailing comma before its `)`.
+  if (kind === "paren" && nextLineStartsWith(state, line.number, ")", comment)) return null;
+  const newline = br + baseIndent;
+  const changes: ChangeSpec[] = [
+    { from: line.from + text.length, insert: "," },
+    { from: line.from + full.length, to: line.to, insert: newline },
+  ];
+  return {
+    changes,
+    selection: { anchor: line.from + full.length + 1 + newline.length },
+    scrollIntoView: true,
+    userEvent: "input.complete",
+  };
+}
+
+/** Python/JS/TS completions that must run before the generic line rules (and before tree-sitter's token fixes). */
+function specialCompletion(ctx: CompleteContext): TransactionSpec | null {
+  if (ctx.comment) return null;
+  if (ctx.language === "python") {
+    const def = pythonDefCompletion(ctx);
+    if (def) return def;
+  }
+  if (ctx.language === "python" || JS_COLLECTION_LANGS.has(ctx.language)) return collectionCompletion(ctx);
+  return null;
+}
+
+/** The Python-specific part of Complete Current Statement, for callers that consult tree-sitter first. */
+export function pythonCompleteStatementSpec(state: EditorState): TransactionSpec | null {
+  const ctx = completionContext(state, "python");
+  return ctx ? specialCompletion(ctx) : null;
+}
+
+/**
+ * The text-based Complete Current Statement (⌘⇧↵) on the caret line: a `;`
+ * (before a trailing comment), a `{ }` block after a block header, `:` in
+ * Python, then a new line. `null` on an empty line.
+ */
+export function completeStatementSpec(state: EditorState, language: string): TransactionSpec | null {
+  const ctx = completionContext(state, language);
+  if (!ctx) return null;
+  const { line, full, text, comment, unit, baseIndent, br } = ctx;
+  const special = specialCompletion(ctx);
+  if (special) return special;
   const braces = !KEYWORD_BLOCK_LANGS.has(language);
   if (braces && !comment && PAREN_CONDITION_LANGS.has(language) && BARE_CONDITION.test(text)) {
     // `for` → `for (|) {` + `}`: the condition comes first.
