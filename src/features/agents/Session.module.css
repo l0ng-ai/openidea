@@ -1881,6 +1881,12 @@
 }
 
 /* The Changes tab: the file tree beside the diff of every file, under one toolbar. */
+.changesTreeWrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
 .changes {
   composes: surface glassClear from "../../styles/BackgroundImage.module.css";
   --background-image-surface: var(--bg-app);
