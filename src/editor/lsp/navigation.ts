@@ -98,7 +98,7 @@ import {
 import { showHint, showPendingHint } from "./hint";
 import { outsideProjectReason } from "./outsideProject";
 import { caretAnchor, openPopup, updatePopup, type ListPopupItem } from "./popupStore";
-import { readManyFileLines, targetLabel, withDocument } from "./files";
+import { phpTypeName, readManyFileLines, targetLabel, withDocument } from "./files";
 import {
   documentLinks,
   followReference,
@@ -361,7 +361,8 @@ export async function locationItems(
     const where = chooserWhere(root, l.path, l.range.start.line + 1);
     // Index symbols carry their container; server targets take the index's answer or the enclosing type.
     const indexSymbol = !!(l.kind && l.name);
-    const label = indexSymbol ? l.name! : (l.name ?? names[i] ?? basename(l.path));
+    const line = files.get(l.path)?.[l.range.start.line] ?? "";
+    const label = l.name ?? phpTypeName(l.path, line, l.range.start.col) ?? names[i] ?? basename(l.path);
     const container = indexSymbol ? l.container : (indexed.get(i) ?? enclosingType(files.get(l.path), l));
     return { l, where, label, container: container || null, indexSymbol, isInterface: interfaces[i] ?? false };
   });
