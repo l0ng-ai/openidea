@@ -71,6 +71,25 @@ describe("the ASP.NET Core endpoint provider", () => {
     expect(await urls()).toEqual(["GET /v2/Todo", "GET /todos"]);
   });
 
+  it("drops a deleted file without reading the text an editor may still hold", async () => {
+    dispose = registerAspnetEndpointProvider();
+    scanSources.mockResolvedValue({ status: "ok", data: [{ path: ipcPath("/p/Endpoints/T.cs"), text: TODOS }] });
+    expect(await urls()).toEqual(["GET /todos"]);
+    readText.mockResolvedValue(text(TODOS.replace("/todos", "/draft")));
+    emitLocalIdeEvent({
+      type: "fsChanged",
+      created: [],
+      modified: [],
+      removed: ["/p/Endpoints", "/p/Endpoints/T.cs"].map(ipcPath),
+    });
+    expect(await urls()).toEqual([]);
+    expect(readText).not.toHaveBeenCalled();
+
+    // Saving the draft puts the file back.
+    changed("created", "/p/Endpoints/T.cs");
+    expect(await urls()).toEqual(["GET /draft"]);
+  });
+
   it("ignores changes to other files and the build output", async () => {
     dispose = registerAspnetEndpointProvider();
     scanSources.mockResolvedValue({ status: "ok", data: [{ path: ipcPath("/p/Program.cs"), text: PROGRAM }] });

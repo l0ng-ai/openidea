@@ -969,3 +969,129 @@ describe("terminal tab spinner state (#3831)", () => {
     session.dispose();
   });
 });
+
+describe("composed text", () => {
+  const initialPlatform = usePlatform.getState();
+  afterEach(() => {
+    usePlatform.setState(initialPlatform);
+    ipc.commands.termWrite.mockReset();
+  });
+
+  async function withTerminal(os: string, type: (textarea: HTMLTextAreaElement) => Promise<void> | void) {
+    usePlatform.setState({ os });
+    ipc.commands.termWrite.mockReset();
+    ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "zsh" });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const session = new TerminalSession({ key: `s-ime-${os}`, cwd: "/repo", onChange() {}, onFocus() {} });
+    Object.defineProperty(session.host, "offsetWidth", { configurable: true, get: () => 400 });
+    Object.defineProperty(session.host, "offsetHeight", { configurable: true, get: () => 300 });
+    // jsdom has no canvas for the marks beside the scrollbar.
+    session.term.options.scrollbar = { width: 0 };
+    try {
+      session.attach(container);
+      await session.start();
+      await vi.waitFor(() => expect(session.term.textarea).toBeTruthy());
+      await type(session.term.textarea!);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return ipc.commands.termWrite.mock.calls.map((c) => c[1] as string).join("");
+    } finally {
+      session.dispose();
+      container.remove();
+    }
+  }
+
+  function composition(textarea: HTMLTextAreaElement, type: string, data: string) {
+    textarea.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+  }
+
+  function insertText(textarea: HTMLTextAreaElement, data: string) {
+    textarea.value += data;
+    textarea.dispatchEvent(new InputEvent("input", { inputType: "insertText", data, bubbles: true, composed: true }));
+  }
+
+  function keyDown(textarea: HTMLTextAreaElement, key: string, keyCode: number) {
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode, bubbles: true, composed: true }));
+  }
+
+  it("does not send DEL after Enter clears a WebView2 commit with a preceding IME keydown", async () => {
+    const sent = await withTerminal("windows", (textarea) => {
+      insertText(textarea, "ab");
+      keyDown(textarea, "Process", 229);
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "文");
+      textarea.value += "文";
+      composition(textarea, "compositionend", "文");
+      keyDown(textarea, "Enter", 13);
+    });
+    expect(sent).toBe("ab文\r");
+  });
+
+  it("does not resend punctuation that follows a WebView2 commit before xterm's timer", async () => {
+    const sent = await withTerminal("windows", (textarea) => {
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "你好");
+      textarea.value = "你好";
+      composition(textarea, "compositionend", "你好");
+      insertText(textarea, "，");
+    });
+    expect(sent).toBe("你好，");
+  });
+
+  it("keeps the next WebView2 preedit out of a pending read after Latin text", async () => {
+    const sent = await withTerminal("windows", async (textarea) => {
+      insertText(textarea, "ab");
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "中");
+      textarea.value += "中";
+      composition(textarea, "compositionend", "中");
+      insertText(textarea, "cd");
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "wen");
+      textarea.value += "wen";
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      textarea.value = textarea.value.slice(0, -3) + "文";
+      composition(textarea, "compositionend", "文");
+    });
+    expect(sent).toBe("ab中cd文");
+  });
+
+  it.each(["windows", "linux", "macos"])("sends every one of the same syllables typed in a row on %s", async (os) => {
+    const sent = await withTerminal(os, async (textarea) => {
+      composition(textarea, "compositionstart", "");
+      for (const last of [false, false, true]) {
+        composition(textarea, "compositionupdate", "ㅋ");
+        textarea.value += "ㅋ";
+        composition(textarea, "compositionend", "ㅋ");
+        // Korean input begins the next syllable right after the one it ends.
+        if (!last) composition(textarea, "compositionstart", "");
+        // oxlint-disable-next-line no-await-in-loop -- xterm sends each syllable from a timer
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    });
+    expect(sent).toBe("ㅋㅋㅋ");
+  });
+
+  it.each([
+    ["再说一次", "再说一次"],
+    ["zai", "再"],
+    ["zai", ""],
+  ])("sends only the WebView2 commit (%j → %j) and the next syllable before immediate Enter", async (shown, commit) => {
+    const sent = await withTerminal("windows", async (textarea) => {
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", shown);
+      textarea.value = shown;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      keyDown(textarea, "Meta", 91);
+      textarea.value = commit;
+      composition(textarea, "compositionend", commit);
+      // Enter arrives before xterm's deferred composition updates and sends.
+      composition(textarea, "compositionstart", "");
+      composition(textarea, "compositionupdate", "完");
+      textarea.value += "完";
+      composition(textarea, "compositionend", "完");
+      keyDown(textarea, "Enter", 13);
+    });
+    expect(sent).toBe(commit + "完\r");
+  });
+});

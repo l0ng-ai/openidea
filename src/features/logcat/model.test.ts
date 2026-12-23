@@ -57,6 +57,26 @@ describe("filter expressions", () => {
     expect(tags("tag:glide | tag:flutter")).toEqual(["Glide", "flutter"]);
   });
 
+  it("or-s terms that repeat a field without an operator", () => {
+    expect(tags("tag:glide tag:flutter")).toEqual(["Glide", "flutter"]);
+    expect(tags("tag:glide level:warn tag~:^flu level:info tag:activity")).toEqual(["ActivityManager", "Glide"]);
+    expect(tags("message:boom msg:bitmap")).toEqual(["Glide", "flutter"]);
+    // Operators, negations and parentheses keep their meaning.
+    expect(tags("tag:glide & tag:flutter")).toEqual([]);
+    expect(tags("tag:glide tag:flutter & level:error")).toEqual(["flutter"]);
+    expect(tags("tag:a -tag:activity -tag:chatty")).toEqual([]);
+    expect(tags("tag:glide (tag:flutter)")).toEqual([]);
+    expect(tags("tag:glide tag:flutter | tag:chatty tag:activity")).toEqual([
+      "chatty",
+      "ActivityManager",
+      "Glide",
+      "flutter",
+    ]);
+    // Bare words are not a field.
+    expect(tags("load bitmap")).toEqual(["Glide"]);
+    expect(tags("glide flutter")).toEqual([]);
+  });
+
   it("groups, so a negation can apply to either term", () => {
     expect(tags("(tag:glide|tag:flutter) -level:error")).toEqual(["Glide"]);
     expect(tags("-(tag:glide|tag:flutter)")).toEqual(["chatty", "ActivityManager", ""]);
@@ -85,6 +105,15 @@ describe("filter expressions", () => {
     expect(tags('tag:""')).toEqual([""]);
   });
 
+  it("searches a quoted phrase as text, even when it starts like a field", () => {
+    const died = [line("info", "Zygote", "pid: 12 died"), line("info", "Zygote", "battery level: 3 reached")];
+    const messages = (query: string) => filterLines(died, "verbose", query).map((l) => l.message);
+    expect(messages('"pid: 12 died"')).toEqual(["pid: 12 died"]);
+    expect(messages("'level: 3 reached'")).toEqual(["battery level: 3 reached"]);
+    expect(messages('-"level: 3"')).toEqual(["pid: 12 died"]);
+    expect(messages('message:"pid: 12"')).toEqual(["pid: 12 died"]);
+  });
+
   it("treats an unknown key as plain text", () => {
     expect(tags("color:red")).toEqual([]);
   });
@@ -94,6 +123,61 @@ describe("filter expressions", () => {
     expect(compileQuery("message~:(").error).toBeTruthy();
     expect(compileQuery("").error).toBeNull();
     expect(tags("tag:((")).toHaveLength(5);
+  });
+});
+
+describe("is:", () => {
+  const matching = (query: string, log: LogcatLine[]) => filterLines(log, "verbose", query).map((l) => l.message);
+
+  it("keeps the lines of Java and native crashes", () => {
+    const crash = [
+      line("error", "AndroidRuntime", "FATAL EXCEPTION: main"),
+      line("error", "AndroidRuntime", "Process: com.example.app, PID: 4242"),
+      line("error", "AndroidRuntime", "\tat com.example.app.Main.onCreate(Main.kt:12)"),
+      line("fatal", "libc", "Fatal signal 11 (SIGSEGV), code 1 in tid 4242"),
+      line("fatal", "DEBUG", "backtrace:"),
+    ];
+    const other = [
+      line("debug", "AndroidRuntime", "Shutting down VM"),
+      line("warn", "libc", "Access denied finding property"),
+      line("debug", "DEBUG", "an app's own tag"),
+      line("fatal", "App", "Log.wtf is no crash"),
+      line("error", "App", "java.io.IOException: closed"),
+    ];
+    expect(matching("is:crash", [...other, ...crash])).toEqual(crash.map((l) => l.message));
+    expect(matching("-IS:Crash", [...other, ...crash])).toEqual(other.map((l) => l.message));
+  });
+
+  it("keeps the lines of a stack trace at any level", () => {
+    const trace = [
+      "java.lang.IllegalStateException: boom",
+      "com.example.Api$HttpError",
+      "\tat com.example.app.Main$load$1.invokeSuspend(Main.kt:12)",
+      "    at java.lang.reflect.Method.invoke(Native Method)",
+      "\tat a.b.<init>(Unknown Source:2)",
+      "\tSuppressed: java.io.IOException: closed",
+      "Caused by: java.net.UnknownHostException: api.example.com",
+      "\t... 12 more",
+    ];
+    const other = [
+      "Failed to load bitmap",
+      "at 10.5 seconds (approx.)",
+      "look at com.example.Main.load(Main.kt:12)",
+      "Error: no route",
+      "... 12 more items",
+      "com.example.ErrorReporter: started",
+    ];
+    const log = [...other, ...trace].map((message) => line("debug", "App", message));
+    expect(matching("is:stacktrace", log)).toEqual(trace);
+    expect(matching("-is:stacktrace", log)).toEqual(other);
+    expect(matching("is:crash is:stacktrace", log)).toEqual(trace);
+  });
+
+  it("rejects an unknown value, and still finds the text when quoted", () => {
+    expect(compileQuery("is:cras").error).toContain("cras");
+    expect(compileQuery("is:constructor").error).toBeTruthy();
+    expect(compileQuery("is:").error).toBeTruthy();
+    expect(matching('"is:open"', [line("info", "Door", "is:open"), line("info", "Door", "shut")])).toEqual(["is:open"]);
   });
 });
 
@@ -161,7 +245,9 @@ describe("package filters", () => {
   it("knows how a query uses package:mine", () => {
     expect(mineUse("package:mine")).toBe("filter");
     expect(mineUse("package:'mine' level:error")).toBe("filter");
-    expect(mineUse("tag:x -package:mine")).toBe("other");
+    expect(mineUse("tag:x -package:mine")).toBe("negated");
+    // Two packages are alternatives, as with `|`.
+    expect(mineUse("package:mine package:com.other")).toBe("other");
     expect(mineUse("(package:mine|tag:x)")).toBe("other");
     expect(mineUse("package:minecraft")).toBe("none");
     expect(mineUse("package~:mine")).toBe("none");
@@ -177,6 +263,12 @@ describe("package filters", () => {
     expect(withMine("tag:A | tag:B")).toBe("package:mine (tag:A | tag:B)");
     expect(withMine("(package:mine tag:A) level:error")).toBe("(package:mine tag:A) level:error");
     expect(withMine("-package:mine")).toBe("package:mine");
+    expect(withMine("tag:A | -(package:mine tag:B)")).toBe("package:mine");
+    // Beside another package the rest of the query stays.
+    const both = withMine("package:mine package:com.other level:info");
+    expect(both).toBe("package:mine (package:mine package:com.other level:info)");
+    expect(messages(both, ["com.example.app"])).toEqual(["first run", "sync service", "FATAL EXCEPTION", "restarted"]);
+    expect(mineUse(both)).toBe("filter");
     // An unfinished quote is closed before the parenthesis, so the query still parses.
     expect(withMine('message:"boom')).toBe('package:mine (message:"boom")');
     expect(compileQuery(withMine('message:"boom'), ["com.example.app"]).error).toBeNull();

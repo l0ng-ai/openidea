@@ -1606,7 +1606,7 @@ pub async fn lsp_implementations(
     if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Implementation) {
         let count = positions.len();
         let found = plugin_call(move || {
-            positions.into_iter().map(|pos| plugins.language_implementation(&d, pos)).collect::<Vec<_>>()
+            positions.into_iter().map(|pos| plugins.language_implementation_markers(&d, pos)).collect::<Vec<_>>()
         })
         .await
         .unwrap_or_default();

@@ -23,7 +23,7 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
 import { isLibraryPath, libraryNavigationOrigin, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
-import { useDocMeta } from "@/editor/core/model/document";
+import { useDocMeta } from "@/editor/core/model/docMeta";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
@@ -1093,7 +1093,8 @@ export function ProjectView() {
   const isExpandable = useCallback(
     (n: ProjectNode) =>
       n.dir
-        ? !n.placeholder
+        ? // A folder read and found empty has nothing to expand; one not read yet may.
+          !n.placeholder && (n.root || model.children.get(n.key)?.length !== 0)
         : n.member
           ? n.member.children.length > 0 || classChildren.has(n.key)
           : isArchiveNode(n) ||

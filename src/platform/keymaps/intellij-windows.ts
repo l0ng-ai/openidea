@@ -29,6 +29,8 @@ export const intellijWindows: Record<string, string[]> = {
   "navigate.fileStructure": ["Ctrl+F12"],
   "navigate.nextError": ["F2"],
   "navigate.prevError": ["Shift+F2"],
+  "emmet.nextEditPoint": ["Alt+Shift+]"],
+  "emmet.previousEditPoint": ["Alt+Shift+["],
   "navigate.callHierarchy": ["Ctrl+Alt+H"],
   "navigate.typeHierarchy": ["Ctrl+H"],
   // Shared with Shelve Silently, which only takes it in the Commit and Git tool windows.
@@ -290,6 +292,7 @@ export const intellijWindows: Record<string, string[]> = {
   "file.reloadFromDisk": ["Ctrl+Alt+Y"],
   // Before the project view's Ctrl+Shift+C (Copy Absolute Path), which wins there.
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": [],
   "editor.copyPathReference": ["Ctrl+Shift+C"],
@@ -402,6 +405,7 @@ export const intellijWindows: Record<string, string[]> = {
   "debug.attachToProcess": ["Ctrl+Alt+F5"],
   "debug.setValue": ["F2"],
   "debug.markObject": ["F11"],
+  "debug.pinToTop": [],
   "debug.moveWatchUp": ["Alt+Shift+Up"],
   "debug.moveWatchDown": ["Alt+Shift+Down"],
   "debug.jumpToTypeSource": ["Shift+F4"],
@@ -491,6 +495,7 @@ export const intellijWindows: Record<string, string[]> = {
   "code.pasteAsPlainText": ["Ctrl+Alt+Shift+V"],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "file.exportToHtml": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
   "code.implementMethods": ["Ctrl+I"],
   "code.overrideMethods": ["Ctrl+O"],

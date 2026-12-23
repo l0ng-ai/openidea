@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { HierarchyItem } from "@/bindings";
+import type { HierarchyRoot } from "./hierarchy";
 
 // The tree mounts the rows of its virtual window only: here the first ten.
 vi.mock("@tanstack/react-virtual", () => ({
@@ -213,6 +214,14 @@ it("filters Call Hierarchy callers by Scope (Production, Tests, Project Files, C
     expect(screen.getByText("saveBatch")).toBeInTheDocument();
     expect(screen.queryByText("checkout")).not.toBeInTheDocument();
     expect(screen.queryByText("testSaveOrder")).not.toBeInTheDocument();
+
+    // Opened at a call: the file it was opened in, not the called method's.
+    const openedIn = (openedAt?: HierarchyRoot["openedAt"]) =>
+      act(() => useHierarchy.setState((s) => ({ root: { ...s.root!, openedAt } })));
+    openedIn({ name: "saveOrder", path: prodApi.path, line: 3, col: 4 });
+    expect(screen.getByText("checkout")).toBeInTheDocument();
+    expect(screen.queryByText("saveBatch")).not.toBeInTheDocument();
+    openedIn();
 
     // Custom scope from Settings › Scopes matches by pattern.
     chooseScope(/^API/);

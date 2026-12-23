@@ -1013,6 +1013,19 @@ async fn search_file_matches_fs_read_dir_for_ignored_names_excluded_folders_and_
     std::fs::write(attached.join(".openidea/settings.toml"), "[projectStructure]\nexcluded = [\"gen_ext\"]\n").unwrap();
     h.host.trust.decide(&attached, true, false).unwrap();
     ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();
+    // Attaching writes `workspace.json` and its ignore rule; the tree applies the rule once the
+    // watcher has heard of it, `search_file` at once.
+    let ignored = async || {
+        let entries = ide_host::ops::fs::fs_read_dir(&h.host, "main", h.root.join(".openidea")).await.unwrap();
+        entries.iter().any(|e| e.name == "workspace.json" && e.ignored)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while !ignored().await {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("workspace.json is ignored");
     let attached_shown = |rel: &str| attached.join(rel).to_string_lossy().replace('\\', "/");
 
     // Reference walk using `ops::fs::fs_read_dir` + `FileMask` (the exact source of truth).

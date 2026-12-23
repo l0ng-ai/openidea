@@ -1415,9 +1415,9 @@ export const toggleCaseText = (text: string): string =>
   text.toLowerCase() !== text ? text.toLowerCase() : text.toUpperCase();
 
 /** A word for Toggle Case at a text field's caret. */
-export const CASE_WORD_CHAR = /[\p{L}\p{N}_$]/u;
+export const CASE_WORD_CHAR = /[\p{L}\p{M}\p{N}_$]/u;
 
-const NAME_CHAR = /[\p{L}\p{N}_$-]/u;
+const NAME_CHAR = /[\p{L}\p{M}\p{N}_$-]/u;
 
 /** A name for Cycle Identifier Case at a text field's caret. */
 export const CYCLE_NAME_CHAR = NAME_CHAR;

@@ -12,8 +12,10 @@ import { whenSynced, type EditorDocContext } from "@/editor/api";
 import { call, commands, isTauri, type DocumentLink } from "@/platform/ipc";
 import { onOtherShare } from "@/platform/paths";
 import { openExternalUrl } from "@/platform/openUrl";
+import { CJK_PUNCTUATION } from "@/platform/urlText";
 import { executeAction } from "@/platform/actions";
 import { editorService } from "@/workbench/contributions";
+import { workflowUsesReference } from "./githubWorkflows";
 import { lspRequest } from "./lsp";
 import { npmDependencyReference } from "./npmDependencies";
 import { rangeToOffsets } from "./positions";
@@ -74,7 +76,8 @@ export function linkReference(
 
 // --- references found in the text -------------------------------------------
 
-const URL_RE = /\b(?:https?:\/\/|mailto:)[^\s"'`<>()[\]{}]+[^\s"'`<>()[\]{},.;:!?]/g;
+const URL_END = `\\s"'\`<>()[\\]{}${CJK_PUNCTUATION}`;
+const URL_RE = new RegExp(`\\b(?:https?:\\/\\/|mailto:)[^${URL_END}]+[^${URL_END},.;:!?]`, "g");
 const QUOTED_RE = /"([^"\\\n]*)"|'([^'\\\n]*)'|`([^`\\\n]*)`/g;
 /** Unquoted targets: Markdown `[x](path)` / `![x](path "title")`, CSS `url(path)`. */
 const BARE_RE = /\]\(([^()\s]+)(?:\s+"[^"]*")?\)|\burl\(\s*([^()'"\s]+)\s*\)/g;
@@ -234,6 +237,8 @@ export async function referenceAt(view: EditorView, doc: EditorDocContext, offse
     if (!doc.virtual) {
       const npm = await npmDependencyReference(view.state.doc, offset, doc.path);
       if (npm) return npm;
+      const uses = await workflowUsesReference(view.state.doc, offset, doc.path);
+      if (uses) return uses;
     }
     if (!ref || doc.virtual) return ref?.kind === "url" ? ref : null;
     return resolvePath(ref, doc.path);

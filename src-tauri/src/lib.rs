@@ -17,6 +17,7 @@ mod dictation;
 #[cfg(target_os = "macos")]
 mod dock_menu;
 mod events;
+mod ipc_trace;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
 mod linux_webkit;
@@ -204,6 +205,7 @@ pub fn run() {
         if request.message.command() == "user_font_data" { raw_invoke(request) } else { typed_invoke(request) }
     });
     app.invoke_handler(move |request| {
+        ipc_trace::note_command(request.message.command());
         let webview = request.message.webview_ref();
         if let Some(state) = webview.try_state::<AppState>() {
             let label = AppState::owner_window(webview.label());
@@ -435,7 +437,7 @@ pub fn run() {
             tracing::info!(?code, "exit requested");
         }
         if let tauri::RunEvent::Exit = event {
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
             tracing::info!(restart, "exiting");
@@ -447,6 +449,7 @@ pub fn run() {
                 };
                 ide_db::stop_external_tunnels_on_exit();
                 state.web_server.stop_within(&state.host.runtime, std::time::Duration::from_secs(3));
+                state.host.web.remove_html();
                 state.host.stop_processes_on_exit();
                 state.host.mcp.stop(&state.host);
                 state.host.clear_workspace_edit_history_on_exit();

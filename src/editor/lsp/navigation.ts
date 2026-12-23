@@ -95,10 +95,11 @@ import {
   usageRole,
   type DeclarationTarget,
 } from "./syntaxFallback";
+import { workflowUsesAt } from "./githubWorkflows";
 import { showHint, showPendingHint } from "./hint";
 import { outsideProjectReason } from "./outsideProject";
 import { caretAnchor, openPopup, updatePopup, type ListPopupItem } from "./popupStore";
-import { readManyFileLines, targetLabel, withDocument } from "./files";
+import { phpTypeName, readManyFileLines, targetLabel, withDocument } from "./files";
 import {
   documentLinks,
   followReference,
@@ -361,7 +362,8 @@ export async function locationItems(
     const where = chooserWhere(root, l.path, l.range.start.line + 1);
     // Index symbols carry their container; server targets take the index's answer or the enclosing type.
     const indexSymbol = !!(l.kind && l.name);
-    const label = indexSymbol ? l.name! : (l.name ?? names[i] ?? basename(l.path));
+    const line = files.get(l.path)?.[l.range.start.line] ?? "";
+    const label = l.name ?? phpTypeName(l.path, line, l.range.start.col) ?? names[i] ?? basename(l.path);
     const container = indexSymbol ? l.container : (indexed.get(i) ?? enclosingType(files.get(l.path), l));
     return { l, where, label, container: container || null, indexSymbol, isInterface: interfaces[i] ?? false };
   });
@@ -1473,7 +1475,9 @@ function linkAt(view: EditorView, x: number, y: number): { from: number; to: num
     const own = definition.referenceAt?.(view.state, pos);
     if (own) return { from: own.from, to: own.to, link: false };
   }
-  const text = textReference(view.state.doc, pos);
+  const doc = docOf(view);
+  const text =
+    (doc && !doc.virtual && workflowUsesAt(view.state.doc, pos, doc.path)) || textReference(view.state.doc, pos);
   if (text) return { from: text.from, to: text.to, link: true };
   const word = navigationWord(view, pos);
   return word && word.from < word.to ? { from: word.from, to: word.to, link: false } : null;

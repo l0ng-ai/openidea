@@ -86,7 +86,11 @@ impl PluginHost {
         let epoch = {
             let mut state = self.endpoints.lock();
             state.cache.retain(|(_, r), _| open(r));
-            if !open(root) || !self.endpoint_eligible(&loaded, root) {
+            if !open(root) {
+                return Ok(Arc::default());
+            }
+            if let Some(reason) = self.endpoints_withheld(&loaded, root) {
+                tracing::info!(plugin, project = %root.display(), "not serving endpoints: {reason}");
                 return Ok(Arc::default());
             }
             if let Some(cached) = state.cache.get(&key).filter(|c| c.fresh) {
@@ -103,7 +107,7 @@ impl PluginHost {
         let mut state = self.endpoints.lock();
         // Disabled, replaced or closed meanwhile: its routes are gone.
         let current = self.plugins.read().get(plugin).is_some_and(|p| Arc::ptr_eq(p, &loaded));
-        if !current || !open(root) || !self.endpoint_eligible(&loaded, root) {
+        if !current || !open(root) || self.endpoints_withheld(&loaded, root).is_some() {
             state.cache.remove(&key);
             return Ok(Arc::default());
         }
@@ -161,14 +165,33 @@ impl PluginHost {
         }
     }
 
-    fn endpoint_eligible(&self, plugin: &super::LoadedPlugin, root: &Path) -> bool {
-        plugin.status().is_live()
-            && self.enabled_for_project(plugin, Some(root))
-            && !self.ui.items(POINT, Some(plugin.id())).is_empty()
-            && {
-                let meta = plugin.meta.lock();
-                meta.pending.is_empty() && meta.granted.contains(&Capability::ProjectRead)
-            }
+    /// Tells the UI that `plugin`'s routes can be asked for: a query while it was being loaded
+    /// got none, and an unchanged declaration doesn't make the UI ask again.
+    pub(super) fn endpoints_loaded(&self, plugin: &str) {
+        if self.ui.items(POINT, Some(plugin)).is_empty() {
+            return;
+        }
+        let Some(workspace) = self.shared.workspace() else { return };
+        for root in workspace.projects() {
+            self.emit(None, PluginEvent::EndpointsChanged { plugin_id: plugin.to_owned(), root: to_ipc(&root).into() });
+        }
+    }
+
+    /// Why `plugin` has no routes to give in the project `root`.
+    fn endpoints_withheld(&self, plugin: &super::LoadedPlugin, root: &Path) -> Option<String> {
+        let status = plugin.status();
+        if !status.is_live() {
+            return Some(format!("the plugin is not running ({status:?})"));
+        }
+        if !self.enabled_for_project(plugin, Some(root)) {
+            return Some("the plugin is disabled for this project".into());
+        }
+        if self.ui.items(POINT, Some(plugin.id())).is_empty() {
+            return Some("the plugin declares no endpoints".into());
+        }
+        let meta = plugin.meta.lock();
+        (!meta.pending.is_empty() || !meta.granted.contains(&Capability::ProjectRead))
+            .then(|| "the plugin was not granted project.read".into())
     }
 }
 

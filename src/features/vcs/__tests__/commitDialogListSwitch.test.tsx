@@ -25,8 +25,10 @@ import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { provideNotificationService, registerCommitCheckProvider } from "@/workbench/contributions";
 import { registerVcsActions } from "../actions";
+import { commitChanges } from "../changeOps";
 import { useChangelists } from "../changelists";
 import { showCommitDialog } from "../CommitDialog";
+import { commitFromContext } from "../commitUi";
 import { installDraftRevision } from "../commitSelection";
 import { useCommit } from "../commitStore";
 import { VcsDialogHost } from "../dialogs";
@@ -79,14 +81,22 @@ beforeEach(() => {
       files: { "a.ts": "feature", "b.ts": "default" },
     },
   });
-  useCommit.setState({ message: "Fix b", amend: false, checks: new Map(), checkResult: null, operation: null });
+  useCommit.setState({
+    message: "Fix b",
+    amend: false,
+    checks: new Map(),
+    excludedHunks: new Map(),
+    excludedHunkLines: new Map(),
+    checkResult: null,
+    operation: null,
+  });
   dispose = installDraftRevision();
   render(<VcsDialogHost />);
   act(() => showCommitDialog("default"));
 });
 
 afterEach(() => {
-  if (screen.queryByRole("dialog", { name: "Commit Changes" })) press("Cancel");
+  for (const cancel of screen.queryAllByRole("button", { name: "Cancel" })) fireEvent.click(cancel);
   dispose();
   cleanup();
   useVcs.setState({ roots: [], root: null, status: [], kinds: {} });
@@ -108,6 +118,45 @@ it("commits the files of the chosen list", async () => {
   expect(committedFiles()).toEqual([["/p/b.ts"]]);
 });
 
+it.each(["before", "after"])(
+  "commits just the files chosen when Commit… is pressed again, the list chosen %s an earlier commit ends",
+  async (when) => {
+    useProject.setState({
+      settings: { vcs: { commit: { nonModal: false, includeChangesByDefault: false } } } as Settings,
+    });
+    act(() => {
+      useVcs.setState({ status: [file("a.ts"), file("b.ts"), file("c.ts")] });
+      useChangelists.setState((s) => ({ state: { ...s.state, files: { ...s.state.files, "c.ts": "default" } } }));
+    });
+    const tick = (name: string) =>
+      fireEvent.mouseDown(within(dialog()).getByRole("checkbox", { name: `Include ${name} in commit` }));
+    const chooseC = () => {
+      choose("Changes");
+      tick("c.ts");
+    };
+    tick("b.ts");
+    const committing = deferred<string>();
+    mocks.commit.mockReturnValueOnce(committing.promise);
+    press("Commit");
+    await waitFor(() => expect(mocks.commit).toHaveBeenCalled());
+    press("Cancel");
+
+    act(() => showCommitDialog());
+    tick("a.ts");
+    if (when === "before") chooseC();
+    act(() => useVcs.setState({ status: [file("a.ts"), file("c.ts")] }));
+    await act(async () => committing.resolve("c1"));
+    await finished();
+    if (when === "after") chooseC();
+
+    act(() => useCommit.setState({ message: "Fix c" }));
+    await act(async () => commitFromContext());
+    press("Commit");
+    await waitFor(() => expect(committedFiles()).toEqual([["/p/b.ts"], ["/p/c.ts"]]));
+    await finished();
+  },
+);
+
 it("does not commit another list chosen while the files are saved", async () => {
   await commitAndMeanwhile(() => choose("Feature"));
   expect(committedFiles()).toEqual([]);
@@ -117,6 +166,135 @@ it("does not commit another list chosen while the files are saved", async () => 
 it("does not commit the active list when the dialog is closed while the files are saved", async () => {
   await commitAndMeanwhile(() => press("Cancel"));
   expect(committedFiles()).toEqual([]);
+});
+
+it.each(["Commit", "Commit and Push…"])("keeps a dialog reopened while %s runs", async (button) => {
+  const committing = deferred<string>();
+  mocks.commit.mockReturnValueOnce(committing.promise);
+  press(button);
+  await waitFor(() => expect(mocks.commit).toHaveBeenCalled());
+  press("Cancel");
+  act(() => showCommitDialog("default"));
+  act(() => useCommit.setState({ message: "Second" }));
+  await act(async () => committing.resolve("c1"));
+  await finished();
+  if (button !== "Commit") {
+    const push = await screen.findByRole("dialog", { name: /^Push/ });
+    fireEvent.click(within(push).getByRole("button", { name: "Cancel" }));
+  }
+
+  expect(within(dialog()).getByRole("button", { name: "Changelist" })).toHaveTextContent("Changes");
+  expect(useCommit.getState().message).toBe("Second");
+  // Commit… focuses this dialog instead of opening another one over it.
+  act(() => showCommitDialog());
+  expect(screen.getAllByRole("dialog", { name: "Commit Changes" })).toHaveLength(1);
+
+  mocks.commit.mockClear();
+  press("Commit");
+  await finished();
+  expect(committedFiles()).toEqual([["/p/b.ts"]]);
+});
+
+describe("a file committed in part while the dialog is reopened", () => {
+  const [a, b, c] = [file("a.ts"), file("b.ts"), file("c.ts")];
+  const commitFiles = async (...files: FileStatus[]) => {
+    act(() => commitFromContext({ arg: files.map(({ path }) => path) }));
+    await waitFor(() => expect(dialog()).toBeInTheDocument());
+  };
+  /** Commits the staged part of b.ts, does `meanwhile` with the dialog closed, then commits again. */
+  async function commitAgain(active: string, meanwhile: () => Promise<void>) {
+    press("Cancel");
+    useProject.setState({ settings: { vcs: { commit: { nonModal: false } } } as Settings });
+    useVcs.setState({ status: [a, { ...b, staged: "modified" }, c] });
+    useChangelists.setState(({ state }) => ({
+      state: { ...state, active, files: { ...state.files, "c.ts": "default" } },
+    }));
+    await commitFiles(b);
+    const committing = deferred<string>();
+    mocks.commit.mockReturnValueOnce(committing.promise);
+    press("Commit");
+    await waitFor(() => expect(mocks.commit).toHaveBeenCalled());
+    press("Cancel");
+    await meanwhile();
+    await act(async () => committing.resolve("c1"));
+    await finished();
+    act(() => useVcs.setState({ status: [a, b, c] }));
+    mocks.commit.mockClear();
+    press("Commit");
+    await finished();
+    return committedFiles();
+  }
+
+  describe.each(["default", "feature"])("with %s active", (active) => {
+    it.each([
+      { chosen: [c], committed: [c.path] },
+      { chosen: [b, c], committed: [b.path, c.path] },
+      { chosen: [b], committed: [b.path] },
+    ])("commits the files chosen again: $committed", async ({ chosen, committed }) => {
+      expect(await commitAgain(active, () => commitFiles(...chosen))).toEqual([committed]);
+    });
+
+    it("leaves out a file unchecked in the reopened dialog", async () => {
+      const files = await commitAgain(active, async () => {
+        act(() => showCommitDialog("default"));
+        act(() => useCommit.setState({ checks: new Map([[b.path, "none"]]) }));
+      });
+      expect(files).toEqual([[c.path]]);
+    });
+
+    it.each(["blocks", "lines"])("leaves out a file with %s unchecked in the reopened dialog", async (part) => {
+      const files = await commitAgain(active, async () => {
+        await commitFiles(b, c);
+        const checks = new Map(useCommit.getState().checks).set(b.path, "hunks");
+        const lines = new Map([["k", { old: new Set<number>(), current: new Set([1]) }]]);
+        act(() =>
+          useCommit.setState(
+            part === "blocks"
+              ? { checks, excludedHunks: new Map([[b.path, new Set(["k"])]]) }
+              : { checks, excludedHunkLines: new Map([[b.path, lines]]) },
+          ),
+        );
+      });
+      expect(files).toEqual([[c.path]]);
+      expect(useCommit.getState().excludedHunks.has(b.path)).toBe(false);
+      expect(useCommit.getState().excludedHunkLines.has(b.path)).toBe(false);
+    });
+  });
+});
+
+describe("a file whose inclusion changes while it is committed", () => {
+  const b = "/p/b.ts";
+  async function commitWhile(change: () => void) {
+    const committing = deferred<string>();
+    mocks.commit.mockReturnValueOnce(committing.promise);
+    const done = commitChanges();
+    await waitFor(() => expect(mocks.commit).toHaveBeenCalled());
+    act(change);
+    await act(async () => committing.resolve("c1"));
+    await done;
+  }
+  it("is included again when it was unchecked in the Commit window", async () => {
+    press("Cancel");
+    act(() => useChangelists.setState(({ state }) => ({ state: { ...state, active: "default" } })));
+    await commitWhile(() => useCommit.setState({ checks: new Map([[b, "none"]]) }));
+    expect(useCommit.getState().checks.has(b)).toBe(false);
+  });
+
+  it("starts over when only another file was unchecked in the dialog", async () => {
+    const lines = new Map([["k", { old: new Set<number>(), current: new Set([1]) }]]);
+    const excludedHunks = new Map([[b, new Set(["k"])]]);
+    act(() => useCommit.setState({ excludedHunks, excludedHunkLines: new Map([[b, lines]]) }));
+    await commitWhile(() =>
+      useCommit.setState({
+        checks: new Map([
+          [b, "hunks"],
+          ["/p/c.ts", "none"],
+        ]),
+      }),
+    );
+    const { checks, excludedHunks: hunks, excludedHunkLines } = useCommit.getState();
+    expect([checks.has(b), hunks.has(b), excludedHunkLines.has(b)]).toEqual([false, false, false]);
+  });
 });
 
 it("checks another list instead of offering to commit it despite the first list's problems", () => {

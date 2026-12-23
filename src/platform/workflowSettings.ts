@@ -223,6 +223,7 @@ export interface TerminalSettingsValid {
   startDirectory: string;
   env: Record<string, string>;
   shellPath: string;
+  /** Empty = "Local", or the host's name in a remote window. */
   tabName: string;
   appTitleAsTabName: TerminalAppTitle;
   keepSshTabName: boolean;
@@ -473,7 +474,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     startDirectory: "",
     env: {},
     shellPath: "",
-    tabName: "Local",
+    tabName: "",
     appTitleAsTabName: "running",
     keepSshTabName: false,
     audibleBell: true,

@@ -8,6 +8,7 @@ import { intellijWindows } from "./intellij-windows";
 
 export const visualStudioWindows: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijWindows,
   "build.buildProject": ["F7"],
@@ -117,6 +118,9 @@ export const visualStudioWindows: Record<string, string[]> = {
   "navigate.nextOccurrence": ["Ctrl+Alt+Down", "F8"],
   "navigate.prevBookmark": ["Ctrl+K P", "Ctrl+K Ctrl+P"],
   "navigate.prevError": ["Alt+PageUp"],
+  // Alt+Shift+[ is Move Caret to Code Block Start here.
+  "emmet.nextEditPoint": [],
+  "emmet.previousEditPoint": [],
   "navigate.prevOccurrence": ["Ctrl+Alt+Up", "Shift+F8"],
   "navigate.recentFiles": ["Ctrl+,"],
   "navigate.relatedSymbol": ["Ctrl+Alt+F7"],

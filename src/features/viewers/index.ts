@@ -8,6 +8,7 @@ import { registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { call, commands, isErrorKind } from "@/platform/ipc";
 import { activeEditor, useEditorRegistry } from "@/editor/api";
+import { registerLanguageSemantics } from "@/editor/lsp/semantic/languages";
 import { openWithSystemApp } from "@/platform/fileManager";
 import { onFileTypesChange } from "@/platform/fileTypes";
 import { basename, useProject } from "@/platform/project";
@@ -45,9 +46,10 @@ import { ImageViewer, toggleChessboard, toggleGrid, useImageViewers } from "./Im
 import { HexViewer } from "./HexViewer";
 import { MediaViewer } from "./MediaViewer";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
+import { markdownGenerateEntries } from "./markdown/generate";
 import { registerMarkdownLiveSource } from "./markdown/live";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
-import type { LayoutMode } from "./layoutModes";
+import type { LayoutMode } from "@/workbench/layoutModes";
 import { registerSvgLiveSource } from "./svg/live";
 import { registerRstLiveSource } from "./rst/live";
 import { rstModes, RstLayoutActions } from "./rst/RstLayoutActions";
@@ -211,6 +213,7 @@ function markdownActions(): Action[] {
 }
 
 export function activate(): () => void {
+  registerLanguageSemantics("markdown", { generate: markdownGenerateEntries });
   const disposers = [
     // Open tabs gain or lose the Markdown preview when File Types change.
     onFileTypesChange(() =>
@@ -229,18 +232,21 @@ export function activate(): () => void {
     }),
     registerEditorKind({
       kind: IMAGE_KIND,
+      restorable: true,
       component: ImageViewer,
       title: titleOf,
       icon: iconOf,
     }),
     registerEditorKind({
       kind: BINARY_KIND,
+      restorable: true,
       component: HexViewer,
       title: titleOf,
       icon: iconOf,
     }),
     registerEditorKind({
       kind: MEDIA_KIND,
+      restorable: true,
       component: MediaViewer,
       title: titleOf,
       icon: iconOf,

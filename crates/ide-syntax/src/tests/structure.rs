@@ -623,3 +623,28 @@ fn scope_declarations_reports_what_is_visible_at_a_position() {
     let earlier_names: Vec<&str> = before.iter().map(|d| d.name.as_str()).collect();
     assert!(!earlier_names.contains(&"later"), "a later declaration is not visible: {earlier_names:?}");
 }
+
+#[test]
+fn valid_makefile_text_the_grammar_rejects_is_not_a_syntax_error() {
+    let make = lang("makefile");
+    let errors = |src: &str| service().syntax_errors(&snap(&make, src), &none()).unwrap().errors;
+    for src in [
+        "ITEMS := $$(echo a | sort)\nall:\n\t@echo $(ITEMS)\n",
+        "N = $$(( 1 + 2 ))\nall:\n\t@for f in $$(ls | sort -u); do echo \"$${f%.c}\" $$? $(N); done\n",
+        "all: $$$(X)\n\t@awk '{ print $$1 | \"sort\" }' in > $@ && test -n \"$$(cat $< | wc -l)\"\n",
+        "E := $(shell jq -r '.p[] | select(.m == \"x\") | .n' f.json)\nV0 = $(V:0=)\nA := 中文 (x) \\\n  b)\n",
+        "test: export SLOW = 1\ntest:\n\techo\n",
+        // Checked with something the grammar rejects before it.
+        "A := (x)\n# don't $(\nifeq ($(A),$(shell uname | head -1))\n  B = 1\nelse ifneq ($(A),y)\n  B = 2\nendif\n\
+         $(info a, \\\n  b)\nifndef B\n$(error no B)\nendif\nall: $(A).o lib.a(x.o)\n\t$(call run,$@)\n\t$(A) $(B)\n",
+    ] {
+        assert_eq!(errors(src), [], "{src}");
+    }
+    // Real errors are still found, where they are in the text.
+    let found = errors("A := 中 $$(echo a | sort)\nall:\n\techo\nendif\n");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].range.start.line, 3);
+    for src in ["A := $(shell ls\nall:\n\techo\n", "A := (x)\nifeq ($(A)\nall:\n\techo\n", "A := (x)\nwhat is this\n"] {
+        assert!(!errors(src).is_empty(), "{src}");
+    }
+}

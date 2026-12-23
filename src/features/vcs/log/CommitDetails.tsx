@@ -20,7 +20,7 @@ import {
   type MenuItem,
   type TreeHandle,
 } from "@/ui";
-import { maybeEditorService, type EditorInput } from "@/workbench/contributions";
+import { maybeEditorService, menuGroupItems, type EditorInput } from "@/workbench/contributions";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import clsx from "clsx";
 import {
@@ -670,6 +670,14 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
 export function changesMenu(changes: LogChange[], source?: { commit: Commit; total: number }): MenuItem[] {
   const one = changes.length === 1 ? changes[0]! : null;
   const edit = source ? { arg: { commit: source.commit, changes }, disabled: changes.length >= source.total } : null;
+  const pluginPaths = [
+    ...new Set(
+      changes
+        .filter((change) => change.after !== null)
+        .map((change) => absolutePath(change.path, change.repo ?? undefined)),
+    ),
+  ];
+  const contributed = pluginPaths.length ? menuGroupItems("gitLogChanges", { paths: pluginPaths }) : [];
   return [
     { kind: "action", action: "vcs.log.changes.showDiff", arg: changes },
     { kind: "action", action: "vcs.log.changes.compareWithLocal", arg: changes, disabled: !one?.after || one.readOnly },
@@ -741,6 +749,7 @@ export function changesMenu(changes: LogChange[], source?: { commit: Commit; tot
             disabled: !one?.after,
           } satisfies MenuItem,
         ]),
+    ...(contributed.length ? [{ kind: "separator" as const }, ...contributed] : []),
   ];
 }
 

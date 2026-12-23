@@ -29,6 +29,7 @@ import { availableFileTemplates, fileTemplates, useFileTemplates, watchTemplateP
 import type { FileTemplate } from "./files/model";
 import { templateIcon } from "./files/icon";
 import { syncTemplatesFromStorage } from "./sync";
+import { EDIT_POINT_LANGUAGES, moveToEditPoint } from "./emmet/editPoints";
 import { tagAtCaret, updateTag } from "./emmet/editor";
 import { loadEmmet } from "./emmet/model";
 import { promptAbbreviation, UpdateTagDialogHost } from "./emmet/UpdateTagDialog";
@@ -36,6 +37,7 @@ import { tx, txPart } from "@/platform/i18n";
 import type { ProjectType } from "@/ui/projectType";
 
 const EDITOR_WHEN = "textEditorActive && !editorReadOnly && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
+const EDIT_POINT_WHEN = `textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus && (${EDIT_POINT_LANGUAGES.map((id) => `editorLangId == ${id}`).join(" || ")})`;
 const TEMPLATE_EDIT_WHEN = `${EDITOR_WHEN} || diffEditorFocus || embeddedEditorFocus`;
 const diffPaneFocus = () => {
   const ctx = getContext();
@@ -47,14 +49,14 @@ const MARKUP_PATH = /\.(html?|xhtml|shtml|vue|svelte|xml)$/i;
 async function updateTagWithEmmet() {
   const target = templateTarget();
   if (!target) return;
-  const tag = tagAtCaret(target.view);
+  const tag = tagAtCaret(target.view, target.ctx.language);
   if (!tag) {
     notifications().notify({ level: "info", title: "No tag at the caret", key: "emmet-update-tag" });
     return;
   }
   const [abbreviation] = await Promise.all([promptAbbreviation(tag), loadEmmet()]);
   target.view.focus();
-  if (abbreviation && !updateTag(target.view, abbreviation))
+  if (abbreviation && !updateTag(target.view, target.ctx.language, abbreviation))
     notifications().notify({
       level: "warning",
       title: "Cannot update the tag",
@@ -62,6 +64,18 @@ async function updateTagWithEmmet() {
       key: "emmet-update-tag",
     });
 }
+
+const editPointAction = (id: string, title: string, dir: 1 | -1): Action => ({
+  id,
+  title,
+  category: "Navigate",
+  when: EDIT_POINT_WHEN,
+  keywords: ["emmet", "empty", "attribute", "tag"],
+  run: () => {
+    const view = activeEditor()?.view;
+    if (view) moveToEditPoint(dir)(view);
+  },
+});
 
 interface NewFileArg {
   directory?: string;
@@ -283,6 +297,8 @@ export function activate(): () => void {
         keywords: ["emmet", "tag", "rename", "class", "attribute"],
         run: updateTagWithEmmet,
       },
+      editPointAction("emmet.nextEditPoint", "Next Emmet Edit Point", 1),
+      editPointAction("emmet.previousEditPoint", "Previous Emmet Edit Point", -1),
       {
         id: "templates.newFromTemplate",
         title: "New from Template…",

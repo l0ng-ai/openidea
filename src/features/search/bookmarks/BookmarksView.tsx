@@ -1,9 +1,10 @@
-import { useMemo, type KeyboardEvent } from "react";
+import { useEffect, useMemo, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { dirname } from "@/platform/project";
 import { shortcutLabel } from "@/platform/keymap";
 import { confirm } from "@/workbench/messages";
+import { usePaneShown } from "@/workbench/contributions";
 import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import { tx, useT, useTx } from "@/platform/i18n";
 import {
@@ -23,9 +24,14 @@ import { CodePreview } from "../find/parts";
 import {
   BOOKMARK_PREVIEW_KEY,
   bookmarkLabel,
+  checkBookmarkFiles,
   deleteList,
+  isBookmarkMissing,
+  isSameMark,
   moveBookmarks,
+  openBookmark,
   setDefaultList,
+  targetKey,
   updateBookmarkData,
   useBookmarkPopups,
   useBookmarkTreeState,
@@ -33,7 +39,7 @@ import {
   type Bookmark,
   type BookmarkData,
   type BookmarkList,
-  type BookmarkRef,
+  type BookmarkTarget,
   type PathBookmark,
 } from "./store";
 import styles from "./BookmarksView.module.css";
@@ -54,7 +60,7 @@ type Node =
   | { kind: "folder"; key: string; list: string; path: string; name: string; dir: string }
   | { kind: "mark"; key: string; bookmark: Bookmark };
 
-const markKey = (b: Bookmark) => `b:${b.path}:${b.line}`;
+const markKey = (b: Bookmark) => `b:${b.path}:${b.line}:${b.created}`;
 
 /** The bookmark tree, its nodes by key, and the keys of the nodes that expand. */
 function useBookmarkNodes() {
@@ -130,29 +136,28 @@ export function buildBookmarkTree(data: BookmarkData): Node[] {
   });
 }
 
-const refsOf = (n: Node): BookmarkRef[] => {
+const refsOf = (n: Node): BookmarkTarget[] => {
   switch (n.kind) {
     case "list":
       return [];
     case "mark":
-      return [{ path: n.bookmark.path, line: n.bookmark.line }];
+      return [n.bookmark];
     case "folder":
-      return [{ path: n.path }];
+      return [{ path: n.path, dir: true }];
     case "file":
       return [
         ...(n.bookmarked ? [{ path: n.path }] : []),
-        ...n.children.flatMap((c) => (c.kind === "mark" ? [{ path: c.bookmark.path, line: c.bookmark.line }] : [])),
+        ...n.children.flatMap((c) => (c.kind === "mark" ? [c.bookmark] : [])),
       ];
   }
 };
 
-function removeRefs(data: BookmarkData, refs: readonly BookmarkRef[]): BookmarkData {
-  const lines = new Set(refs.filter((r) => r.line !== undefined).map((r) => `${r.path}:${r.line}`));
-  const paths = new Set(refs.filter((r) => r.line === undefined).map((r) => r.path));
+function removeRefs(data: BookmarkData, refs: readonly BookmarkTarget[]): BookmarkData {
+  const paths = new Set(refs.filter((r) => r.line === undefined).map(targetKey));
   return {
     ...data,
-    items: data.items.filter((b) => !lines.has(`${b.path}:${b.line}`)),
-    paths: data.paths.filter((b) => !paths.has(b.path)),
+    items: data.items.filter((b) => !refs.some((r) => isSameMark(r, b))),
+    paths: data.paths.filter((b) => !paths.has(targetKey(b))),
   };
 }
 
@@ -196,6 +201,19 @@ function projectPath(node: Node): string | null {
   return node.kind === "file" || node.kind === "folder" ? node.path : null;
 }
 
+/** What a node opens; none for lists. */
+const targetOf = (node: Node) =>
+  node.kind === "mark" ? node.bookmark : node.kind === "list" ? null : { path: node.path, dir: node.kind === "folder" };
+
+const isNodeMissing = (missing: ReadonlySet<string>, node: Node) => {
+  const target = targetOf(node);
+  return !!target && isBookmarkMissing(missing, target);
+};
+
+/** Its file is missing, or a reload took its line away. */
+const isNodeGone = (missing: ReadonlySet<string>, node: Node) =>
+  isNodeMissing(missing, node) || (node.kind === "mark" && !!node.bookmark.lost);
+
 const newList = (then?: (id: string) => void) => useBookmarkPopups.setState({ naming: { then } });
 
 function moveMenu(targets: Node[], lists: readonly BookmarkList[]): MenuItem[] {
@@ -220,6 +238,12 @@ export function BookmarksView() {
   const items = useBookmarks((s) => s.items);
   const paths = useBookmarks((s) => s.paths);
   const lists = useBookmarks((s) => s.lists);
+  const missing = useBookmarks((s) => s.missing);
+  // Files outside the project's folders change without an event.
+  const shown = usePaneShown();
+  useEffect(() => {
+    if (shown) void checkBookmarkFiles();
+  }, [shown]);
   const { roots, byKey } = useBookmarkNodes();
   const expanded = useBookmarkTreeState((s) => s.expanded);
   const selected = useBookmarkTreeState((s) => s.selected);
@@ -227,11 +251,12 @@ export function BookmarksView() {
   const previewTarget = useMemo(() => {
     if (selected.size !== 1) return null;
     const node = byKey.get([...selected][0]!);
+    if (node && isNodeGone(missing, node)) return null;
     if (node?.kind === "mark" && !node.bookmark.path.startsWith("git-log:"))
       return { path: node.bookmark.path, line: node.bookmark.line };
     if (node?.kind === "file") return { path: node.path, line: 0 };
     return null;
-  }, [byKey, selected]);
+  }, [byKey, selected, missing]);
   const showPreviewPanel = showPreview && previewTarget !== null;
   // Docked at a side the preview goes below the tree; at the bottom, beside it.
   const anchor = useToolWindowPanelAnchor("bookmarks", "left");
@@ -246,13 +271,17 @@ export function BookmarksView() {
   }
 
   const open = (n: Node, focus = true) => {
+    const target = targetOf(n);
+    if (!target || (!focus && isNodeGone(missing, n))) return;
     const options = focus ? undefined : { focus: false, preview: true };
-    if (n.kind === "mark") void openLocation(n.bookmark.path, { line: n.bookmark.line, col: 0 }, options);
-    else if (n.kind === "file") void openLocation(n.path, null, options);
-    else if (n.kind === "folder") void executeAction("navigate.selectInProjectView", n.path);
+    openBookmark(target, () => {
+      if (n.kind === "mark") return openLocation(n.bookmark.path, { line: n.bookmark.line, col: 0 }, options);
+      if (n.kind === "file") return openLocation(n.path, null, options);
+      return executeAction("navigate.selectInProjectView", target.path);
+    });
   };
 
-  const rename = (b: Bookmark) => useBookmarkPopups.setState({ editing: { path: b.path, line: b.line } });
+  const rename = (b: Bookmark) => useBookmarkPopups.setState({ editing: b });
   const renameList = (l: BookmarkList) => useBookmarkPopups.setState({ naming: { listId: l.id } });
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -336,7 +365,7 @@ export function BookmarksView() {
               const bookmarks = targets.filter((target) => target.kind !== "list");
               showContextMenu(e, [
                 ...(node.kind !== "list" && node.kind !== "folder"
-                  ? [{ label: "Jump to Source", run: () => open(node) }]
+                  ? [{ label: "Jump to Source", disabled: isNodeMissing(missing, node), run: () => open(node) }]
                   : []),
                 ...(node.kind === "mark" && targets.length === 1
                   ? [{ label: "Rename…", shortcut: "F2", run: () => rename(node.bookmark) }]
@@ -351,6 +380,10 @@ export function BookmarksView() {
               ]);
             }}
             renderNode={(n) => {
+              const gone = isNodeGone(missing, n);
+              const node = clsx(styles.node, gone && styles.missing);
+              const titled = (title: string) => (gone ? `${title} · ${tx("unavailable")}` : title);
+              const unavailable = gone && <span className={styles.srOnly}>{tx("unavailable")}</span>;
               switch (n.kind) {
                 case "list":
                   return (
@@ -367,24 +400,26 @@ export function BookmarksView() {
                   );
                 case "folder":
                   return (
-                    <span className={styles.node}>
+                    <span className={node}>
                       <Icon name="folder" size={16} className={styles.icon} />
-                      <span className={styles.label} title={n.path}>
+                      <span className={styles.label} title={titled(n.path)}>
                         {n.name}
                       </span>
+                      {unavailable}
                       <span className={styles.meta}>{n.dir}</span>
                     </span>
                   );
                 case "file":
                   return (
-                    <span className={styles.node}>
+                    <span className={node}>
                       <Icon name={fileIconName(n.name)} size={16} className={styles.icon} />
-                      <span className={styles.label} title={n.path}>
+                      <span className={styles.label} title={titled(n.path)}>
                         {n.name}
                       </span>
                       {n.bookmarked && (
                         <Icon name="bookmark" size={12} className={styles.icon} label="Bookmarked file" />
                       )}
+                      {unavailable}
                       <span className={styles.meta}>{n.dir}</span>
                     </span>
                   );
@@ -395,7 +430,7 @@ export function BookmarksView() {
                   const isCommit = bookmark.path.startsWith("git-log:");
                   const fileAndLine = `${basename(bookmark.path)}:${line}`;
                   return (
-                    <span className={styles.node}>
+                    <span className={node}>
                       {bookmark.mnemonic ? (
                         <span className={styles.mnemonic} aria-label={`Mnemonic ${bookmark.mnemonic}`}>
                           {bookmark.mnemonic}
@@ -411,16 +446,17 @@ export function BookmarksView() {
                       ) : (
                         <>
                           {!isCommit && (
-                            <span className={styles.lineNumber} title={`${bookmark.path}:${line}`}>
+                            <span className={styles.lineNumber} title={titled(`${bookmark.path}:${line}`)}>
                               {line}:
                             </span>
                           )}
-                          <span className={styles.label} title={label}>
+                          <span className={styles.label} title={titled(label)}>
                             {label}
                           </span>
                           {isCommit && <span className={styles.meta}>{fileAndLine}</span>}
                         </>
                       )}
+                      {unavailable}
                     </span>
                   );
                 }
@@ -453,11 +489,11 @@ export function BookmarksActions() {
   const { byKey, allKeys } = useBookmarkNodes();
   const targets = [...selected].map((key) => byKey.get(key)).filter((n): n is Node => !!n);
   const only = targets.length === 1 ? targets[0] : null;
+  const missing = useBookmarks((s) => s.missing);
   const canRename = only?.kind === "mark" || only?.kind === "list";
-  const path = only ? projectPath(only) : null;
+  const path = only && !isNodeMissing(missing, only) ? projectPath(only) : null;
   const rename = () => {
-    if (only?.kind === "mark")
-      useBookmarkPopups.setState({ editing: { path: only.bookmark.path, line: only.bookmark.line } });
+    if (only?.kind === "mark") useBookmarkPopups.setState({ editing: only.bookmark });
     else if (only?.kind === "list") useBookmarkPopups.setState({ naming: { listId: only.list.id } });
   };
   return (

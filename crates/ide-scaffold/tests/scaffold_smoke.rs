@@ -11,10 +11,28 @@ use std::process::Command;
 fn smoke(generator: &str, values: &[(&str, &str)], build: &[&str]) {
     let (_tmp, dir) = create_project(generator, true, values);
     assert!(dir.join(".git").is_dir(), "{generator}: no repository");
+    assert_environment_in_place(&dir);
     if build.is_empty() {
         return;
     }
     run(&dir, build);
+}
+
+/// A virtual environment points at the project, not at the folder it was created in.
+fn assert_environment_in_place(dir: &Path) {
+    let mut folders = vec![dir.join(".venv")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_symlink() {
+                continue;
+            } else if path.is_dir() {
+                folders.push(path);
+            } else if let Ok(text) = std::fs::read_to_string(&path) {
+                assert!(!text.contains(".openidea-new-"), "{} names the staging folder", path.display());
+            }
+        }
+    }
 }
 
 /// Creates `smoke-app` in a temporary folder that lasts as long as the returned guard.

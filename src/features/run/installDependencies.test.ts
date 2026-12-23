@@ -1,7 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { installAction, installDependenciesMenu, pythonInstallConfig } from "./installDependencies";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as contributions from "@/workbench/contributions";
+import { commands } from "@/platform/ipc";
+import { installAction, installDependenciesMenu, pythonInstallConfig, pythonManifest } from "./installDependencies";
 
 const venv = { python: "/p/.venv/bin/python", pip: true };
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("Install dependencies", () => {
   it("maps each manifest to its ecosystem's install action", () => {
@@ -16,6 +20,13 @@ describe("Install dependencies", () => {
     expect(installAction("/p/ios/Podfile")).toBe("cocoapods.install");
     for (const name of ["package-lock.json", "tsconfig.json", "Pipfile.lock", "setup.py", "go.sum", "Podfile.lock"])
       expect(installAction(`/p/${name}`)).toBeNull();
+  });
+
+  it("installs requirements files by any common name, not constraints", () => {
+    for (const path of ["dev-requirements.txt", "requirements/base.txt", "api/requirements/dev.txt"])
+      expect(installAction(`/p/${path}`, "/p"), path).toBe("python.installDependencies");
+    for (const path of ["constraints.txt", "requirements/constraints.txt", "requirements/base.in", "notes.txt"])
+      expect(installAction(`/p/${path}`, "/p"), path).toBeNull();
   });
 
   it("leaves installed packages alone, wherever the project is", () => {
@@ -55,6 +66,40 @@ describe("Install dependencies", () => {
       args: ["pip", "install", "--python", "/p/.venv/bin/python", "-r", "requirements.txt"],
       cwd: "/p",
     });
+  });
+
+  it("installs a file known only by its requirements folder from the menu, not as the open file", async () => {
+    const active = vi.spyOn(contributions, "maybeEditorService");
+    vi.spyOn(commands, "fsReadDir").mockImplementation(async (dir) => ({
+      status: "ok",
+      data: dir === "/p" ? [{ name: "pyproject.toml" } as never] : [],
+    }));
+    const open = (path: string) => active.mockReturnValue({ activePath: () => path } as never);
+    open("/p/requirements/login.txt");
+    expect(await pythonManifest(undefined, "/p")).toBe("/p/pyproject.toml");
+    expect(await pythonManifest("/p/requirements/base.txt", "/p")).toBe("/p/requirements/base.txt");
+    open("/p/dev-requirements.txt");
+    expect(await pythonManifest(undefined, "/p")).toBe("/p/dev-requirements.txt");
+  });
+
+  it("installs a file in a requirements folder from the folder above", () => {
+    expect(pythonInstallConfig("/p/api/requirements/dev.txt", new Set(), null, venv, "/p")).toMatchObject({
+      name: "pip install -r requirements/dev.txt",
+      args: ["-m", "pip", "install", "-r", "requirements/dev.txt"],
+      cwd: "/p/api",
+    });
+    // Written for the folder pip has always run in: `-e ..` is the project.
+    expect(pythonInstallConfig("/p/requirements/requirements-dev.txt", new Set(), null, venv, "/p")).toMatchObject({
+      args: ["-m", "pip", "install", "-r", "requirements-dev.txt"],
+      cwd: "/p/requirements",
+    });
+    // The project's own folder has that name: nothing above it belongs to the project.
+    expect(
+      pythonInstallConfig("/w/requirements/dev-requirements.txt", new Set(), null, venv, "/w/requirements"),
+    ).toMatchObject({ args: ["-m", "pip", "install", "-r", "dev-requirements.txt"], cwd: "/w/requirements" });
+    expect(pythonInstallConfig("/p/requirements/pyproject.toml", new Set(["uv.lock"]), null, venv, "/p")).toMatchObject(
+      { command: "uv", args: ["sync"], cwd: "/p/requirements" },
+    );
   });
 
   it("runs the tool whose lockfile or table pyproject.toml has", () => {
