@@ -3,7 +3,7 @@ title: "性能测试"
 description: "用 pnpm perf 测量 UI 交互延迟、帧和内存泄漏，用 pnpm perf:rust 跑后端基准，用 pnpm perf:csharp 测 C# 与 Unity 耗时，perf/budgets.json 中的预算，以及 perf/compare 中的外部 IDE 对比。"
 ---
 
-共有四个性能工具，都在本地运行（CI 不跑）：
+共有四个性能工具。`pnpm perf` 还会在 CI 中作为 `Perf guard` 检查在 PR 和合并队列里运行（见 [CI 守卫](#ci-守卫)）；其他工具在本地运行：
 
 | 工具                    | 测量内容                                                       | 对照                                        |
 | ----------------------- | -------------------------------------------------------------- | ------------------------------------------- |
@@ -28,13 +28,30 @@ pnpm perf -- --only typing --trace           # 最后一次运行的 Chrome trac
 pnpm perf -- --only typing --profile --unminified   # CPU profile 和耗时最多的函数
 ```
 
-其他选项：`--warmup <n>`（默认 1）、`--headed`、`--no-build`（复用上次构建）、`--channel <browser>`（默认 `chromium`，或 `OPENIDEA_PERF_CHANNEL`）、`--fail-on-regression`。
+其他选项：`--warmup <n>`（默认 1）、`--headed`、`--no-build`（复用上次构建）、`--channel <browser>`（默认 `chromium`，或 `OPENIDEA_PERF_CHANNEL`）、`--fail-on-regression`、`--guard`、`--baseline <file>`、`--allow-regressions`。
 
 `--runs` 必须为正整数，`--warmup` 为非负整数，`--cpu` 为不小于 1 的有限数值。`--only` 中的空项或未知场景会在构建或启动浏览器前报错。每个选中场景必须恰好返回一份结果；预算指标缺失或指标非有限值都会失败，即使 CPU 降速关闭了耗时预算检查。未压缩的性能分析构建不检查包体积。
 
 `target/perf/report.json` 保留每次尝试（包括预热）的状态、指标和失败原因，Markdown 显示有效/计划次数及实际尝试次数。缺失或非有限值不会从中位数中被过滤，预热无效也会导致场景失败。构建、浏览器和清理失败都会用新的失败报告替换旧报告。
 
 UI 构建和每次尝试都有独立于渲染器动画帧的五分钟墙钟期限。浏览器启动限时 30 秒，上下文及 HTTP 清理限时五秒，必要时有界强制终止浏览器。独立管理的 Playwright 浏览器服务增加一次本地 WebSocket 命令跳转，页面内计时基准不变。
+
+### CI 守卫
+
+`.github/workflows/perf.yml` 在改动前端测试框架或应用源码的 PR 上（以及合并队列中）运行 `Perf guard` 作业。它同时检出基线提交和 PR head，在同一个 runner 上分别测量（`--runs 3 --warmup 1`），并把 head 的 `perf/` 测试框架和守卫配置覆盖到基线源码上，保证两侧使用完全相同的场景和定义。
+
+守卫只比较 `perf/budgets.json` › `ci.metrics` 中列出的指标（启动交互、输入、滚动、空闲，以及标签页/项目关闭后的资源保持）。每个指标有相对 `tolerance`（默认 `ci.tolerance`）和绝对 `floor`（默认 `ci.floor`）；当 `head > base × (1 + tolerance)` **且** `head − base > floor` 时判定退化。CI 不检查绝对预算，因为共享 runner 比开发机更慢、噪声更大。
+
+报告（基线、head、变化、允许上限、判定）会写入作业摘要，并作为 `perf-report` artifact 上传，包含两侧的 `report.json` / `report.md`。受守卫指标缺失或非有限会直接失败且不能用标签放行。如果性能升高是有意为之，维护者给 PR 加上 `perf-reviewed` 标签并重新运行作业：退化仍会在报告中以 `REGRESSED` 显示，但作业通过。标签在作业运行时从 PR 读取，贡献者无法自行添加。
+
+本地复现：先在基线提交上测量并保存基线，再在改动上对比：
+
+```sh
+pnpm perf -- --guard --save-baseline   # 在基线提交上
+pnpm perf -- --guard                   # 在改动上，对比 target/perf/baseline-1x.json
+```
+
+`--guard` 会从 `budgets.json` 自动选择被守卫的场景（不能与 `--only` 同时使用），绝对预算超限只作为信息展示；除非用 `--save-baseline` 写入新基线，否则需要已有基线。`--baseline <file>` 指定其他基线文件；`--allow-regressions` 保留报告中的退化判定并正常退出（工作流在存在 `perf-reviewed` 标签时会传入它）。
 
 场景（`perf/scenarios.ts`）：`typing`、`typingLarge`、`typingAngular`、`completion`、`consoleOutput`、`terminalTui`、`keyRepeat`、`scroll`、`gitLog`、`gitLogScrollbar`、`resizePanels`、`startup`、`startupInteractive`、`feedback`、`idle`、`tabsMemory`、`projectClose`、`tabs`、`agentTabs`、`popups`、`toolWindows`、`projectTree`、`leaks`。除 `--unminified` 外，每次运行都会检查包体积（`bundle.initialJsKb`、`bundle.initialCssKb`）。
 
@@ -128,7 +145,8 @@ pnpm perf:csharp -- --runs 8 --warmup 0 --settle-ms 3000
 
 - `ui`：`<scenario>.<metric>` → 上限，与多次测量的中位数比较；只在 CPU 1x 时强制检查；
 - `rust`：Criterion 基准 id → 平均值（微秒）；
-- `regressionTolerance`（0.2）和 `regressionFloor`（1）：指标比基线差多少（相对和绝对）才算退化。
+- `regressionTolerance`（0.2）和 `regressionFloor`（1）：指标比基线差多少（相对和绝对）才算退化；
+- `ci`：CI 中守卫的指标（`ci.metrics`，默认 `ci.tolerance` / `ci.floor`，可按指标覆盖），与同一 runner 上的基线测量对比。
 
 每个指标会得到一个判定：
 

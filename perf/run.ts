@@ -8,6 +8,7 @@
  *   pnpm perf -- --only typing,scroll --runs 5
  *   pnpm perf -- --cpu 4          4× CPU slowdown (reported, budgets not enforced)
  *   pnpm perf -- --save-baseline  store this run as target/perf/baseline-<cpu>x.json
+ *   pnpm perf -- --guard          CI guard: compare perf/budgets.json › ci metrics vs base
  *   pnpm perf -- --only typing --trace   Chrome trace of the last run → target/perf/traces/
  *   pnpm perf -- --only typing --profile --unminified   CPU profile + top functions
  */
@@ -23,6 +24,7 @@ import { topFunctions, type CpuProfile } from "./lib/profile.ts";
 import { installInPage } from "./lib/inpage.ts";
 import { countOption } from "./lib/options.ts";
 import { evaluate, loadBudgets, printReport, type ScenarioResult } from "./lib/report.ts";
+import { evaluateGuard, guardScenarios, loadGuard, printGuardReport } from "./lib/guard.ts";
 import { closeServer, DeadlineError, launchBrowser, withDeadline, type BrowserSession } from "./lib/lifecycle.ts";
 import { errorMessage, evidenceJson, metricErrors, summarizeTrials, type Trial } from "./lib/trials.ts";
 import { SCENARIOS } from "./scenarios.ts";
@@ -43,6 +45,9 @@ const { values: args } = parseArgs({
     "no-build": { type: "boolean", default: false },
     "save-baseline": { type: "boolean", default: false },
     "fail-on-regression": { type: "boolean", default: false },
+    baseline: { type: "string" },
+    guard: { type: "boolean", default: false },
+    "allow-regressions": { type: "boolean", default: false },
     list: { type: "boolean", default: false },
     trace: { type: "boolean", default: false },
     profile: { type: "boolean", default: false },
@@ -70,14 +75,28 @@ if (known.size !== SCENARIOS.length) throw new Error("duplicate scenario ID");
 if (only?.some((id) => !known.has(id))) {
   throw new Error(`unknown scenario(s): ${only.filter((id) => !known.has(id)).join(", ")} (see --list)`);
 }
-const scenarios = only ? SCENARIOS.filter((s) => only.includes(s.id)) : SCENARIOS;
-if (!scenarios.length) throw new Error("empty workload");
-const budgets = loadBudgets(join(ROOT, "perf", "budgets.json"));
+const budgetFile = join(ROOT, "perf", "budgets.json");
+const budgets = loadBudgets(budgetFile);
 for (const key of Object.keys(budgets.ui)) {
   const id = key.slice(0, key.indexOf("."));
   if (id !== "bundle" && !known.has(id)) throw new Error(`budget references unknown scenario: ${key}`);
 }
+const guard = args.guard ? loadGuard(budgetFile, known) : undefined;
+if (guard && only) throw new Error("--guard selects the guarded scenarios; do not combine with --only");
+if (args["allow-regressions"] && !guard) throw new Error("--allow-regressions is only valid with --guard");
+const guardIds = guard ? new Set(guardScenarios(guard)) : undefined;
+const scenarios = guard
+  ? SCENARIOS.filter((s) => guardIds!.has(s.id))
+  : only
+    ? SCENARIOS.filter((s) => only.includes(s.id))
+    : SCENARIOS;
+if (!scenarios.length) throw new Error("empty workload");
 const expected = [...(args.unminified ? [] : ["bundle"]), ...scenarios.map((s) => s.id)];
+const baselinePath = args.baseline ? resolve(args.baseline) : join(OUT, `baseline-${cpu}x.json`);
+if (args.baseline && !existsSync(baselinePath)) throw new Error(`baseline not found: ${baselinePath}`);
+if (guard && !args["save-baseline"] && !existsSync(baselinePath)) {
+  throw new Error("--guard needs a baseline: measure the base commit with --save-baseline, or pass --baseline <file>");
+}
 
 async function build() {
   await buildBundle(ROOT, DIST, args.unminified ? ["--minify", "false"] : []);
@@ -166,13 +185,19 @@ async function main() {
   const trials: Record<string, Trial[]> = {};
   const counts: Record<string, unknown> = {};
   const infrastructure: string[] = [];
-  const baselineFile = join(OUT, `baseline-${cpu}x.json`);
   let baseline: ScenarioResult[] | null = null;
   let runtime: BrowserSession | undefined;
   let server: Server | undefined;
   let browserVersion = "not started";
   let completed = false;
-  const meta = { date: new Date().toISOString(), cpu, runs, warmup, channel: args.channel };
+  const meta = {
+    date: new Date().toISOString(),
+    cpu,
+    runs,
+    warmup,
+    channel: args.channel,
+    ...(guard ? { guard: true } : {}),
+  };
   const progress = () => {
     writeFileSync(
       join(OUT, "report.json"),
@@ -182,7 +207,7 @@ async function main() {
   progress();
   writeFileSync(join(OUT, "report.md"), "# OpenIDEA performance report\n\nRun in progress; no passing verdict.\n");
   try {
-    baseline = existsSync(baselineFile) ? (JSON.parse(readFileSync(baselineFile, "utf8")) as ScenarioResult[]) : null;
+    baseline = existsSync(baselinePath) ? (JSON.parse(readFileSync(baselinePath, "utf8")) as ScenarioResult[]) : null;
     if (!args["no-build"]) await build();
     if (!existsSync(join(DIST, "index.html"))) throw new Error(`no build in ${DIST}; run without --no-build`);
     if (!args.unminified) results.push({ id: "bundle", title: "Initial bundle (gzip)", metrics: bundleMetrics() });
@@ -264,19 +289,29 @@ async function main() {
   }
   const report = evaluate(results, budgets.ui, baseline, {
     expected,
-    enforceBudgets: cpu === 1,
+    enforceBudgets: guard ? false : cpu === 1,
     tolerance: budgets.regressionTolerance,
     floor: budgets.regressionFloor,
   });
   for (const error of infrastructure) report.errors.push({ id: "infrastructure", error });
   report.failures += infrastructure.length;
+  const guardReport =
+    guard && baseline && completed
+      ? evaluateGuard(results, baseline, guard, { allowRegressions: args["allow-regressions"] })
+      : null;
+  if (guardReport) report.failures += guardReport.errors;
+  const failed =
+    report.failures > 0 ||
+    (guardReport ? !guardReport.passed : false) ||
+    (!guard && args["fail-on-regression"] && report.regressions > 0);
   const finalMeta = { ...meta, browser: browserVersion };
   writeFileSync(
     join(OUT, "report.json"),
     evidenceJson({
       meta: finalMeta,
-      status: report.failures ? "failed" : "complete",
+      status: failed ? "failed" : "complete",
       ...report,
+      ...(guardReport ? { guard: guardReport } : {}),
       expected,
       results,
       trials,
@@ -295,12 +330,12 @@ async function main() {
       return `| ${id} | ${c.valid}/${c.planned} | ${c.attempted} | ${c.warmupValid}/${c.warmupAttempted} |`;
     }),
   ].join("\n");
-  writeFileSync(join(OUT, "report.md"), printReport(report, finalMeta) + trialTable + "\n");
+  const reportMarkdown = guardReport ? printGuardReport(guardReport, finalMeta) : printReport(report, finalMeta);
+  writeFileSync(join(OUT, "report.md"), reportMarkdown + trialTable + "\n");
   if (args["save-baseline"] && completed) {
-    writeFileSync(baselineFile, evidenceJson(results));
-    console.log(`Baseline saved to ${baselineFile}`);
+    writeFileSync(baselinePath, evidenceJson(results));
+    console.log(`Baseline saved to ${baselinePath}`);
   }
-  const failed = report.failures > 0 || (args["fail-on-regression"] && report.regressions > 0);
   process.exit(failed ? 1 : 0);
 }
 
