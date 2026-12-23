@@ -155,6 +155,10 @@ See [Debugging](/en/guide/debugging).
 - **Cron expressions** in `@Scheduled(cron = "…")` (Spring and Quarkus, Java and Kotlin) are followed by an inlay hint that puts them in words: `0 0 9 * * MON-FRI` is “At 09:00, Monday–Friday”. Turn it off with **Settings › Editor › Inlay Hints › Other hints**.
 - **Facets** in **Project Structure** (`⌘;` / `Ctrl+Alt+Shift+S`) record the frameworks a module uses (Web, Spring, JPA). A Web facet also adds its `WEB-INF/lib/*.jar` to the jdtls classpath.
 
+### Java names in XML
+
+Go to Declaration on a class name in an XML file opens the class, and on a segment of its package selects the package in the Project tool window. It works in Spring bean files, `web.xml`, CDI `beans.xml`, Logback and Log4j configurations (logger names included), `persistence.xml`, `orm.xml`, Hibernate configurations and `*.hbm.xml` mappings, `faces-config.xml`, `struts.xml` and TestNG suites. The file is recognized by its root element. Names must be written with their package: a class relative to the mapping's `package` is not resolved.
+
 ### MyBatis
 
 Navigation between MyBatis mapper interfaces and their XML statements is not part of the IDE itself; a plugin can provide it.
