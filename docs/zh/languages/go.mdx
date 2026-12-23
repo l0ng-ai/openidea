@@ -15,6 +15,8 @@ gopls 负责 `.go`、`go.mod` 和 `go.work` 文件。工作区从最近的 `go.w
 
 `.gohtml` 和 `.html.gotmpl` 文件以 Go HTML 模板打开。模板动作在 HTML 之上高亮，块（`{{ if }}`、`{{ range }}`、`{{ with }}`、`{{ define }}`、`{{ block }}`）可以折叠、缩进其内容，并与对应的 `{{ end }}` 匹配。标记部分与 HTML 文件一样有补全、Emmet 和成对标签编辑。模板动作由 gopls 提供服务，标记由 HTML 语言服务器提供服务。**使用行注释** 会用 `{{/* */}}`。
 
+输入块动作结尾的 `}}` 时，会在光标后补上它的 `{{ end }}`（该块已有时除外）；在两者之间按 Enter 会在块内另起一行。`.tmpl`、`.gotmpl` 文件和 Helm 模板同样如此。
+
 `.html` 和 `.html.tmpl` 文件以 HTML 打开。要把其中某个文件当作模板，请在它的上下文菜单中用 **覆盖文件类型** 选择 **Go HTML Template**。
 
 ## 环境配置
