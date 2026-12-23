@@ -489,6 +489,12 @@ not dropped by the event queue cap.
 [`[[contributes.caretEffects]]`](#caret-effects) lets a package web page draw
 the visible carets in each text editor using `openidea.caret.render`.
 
+**File language in binary editors.** `openidea.document.resolveLanguage()` in the page of a
+`binary = true` custom editor returns the id of the language the text editor would use for the
+open file (`xml`, `plaintext`…): the user's file types and overrides, then the name, then the
+start of the first line. Only the head of the file is read. Earlier versions lack the
+function, so check for it when the plugin also supports them.
+
 **Typography overrides.** `host::set_font_decorations` (`decorations.set-fonts`,
 `project.read`) and `host::set_font_labels` (`decorations.set-label-fonts`, `project.read`)
 publish the same editor decorations and inline labels with a `font` override:
