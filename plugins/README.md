@@ -1873,11 +1873,13 @@ first word names a supported launcher. For Cargo, `go run`, `dotnet run`
 and a JVM forked by Maven, the host looks for one program in the launcher's
 process tree. Gradle daemons start programs outside that tree.
 
-To find build outputs, the host uses the run's environment, including env
-files and, when enabled, inherited variables. For Cargo it checks
-`--target-dir`, `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR` in that
-order. It does not read `build.target-dir` from `.cargo/config.toml`.
-For Go it checks `GOTMPDIR` then `TMPDIR`.
+To find Cargo build outputs, the host uses the run's environment, including
+env files and, when enabled, inherited variables. It checks `--target-dir`,
+`CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR` in that order. It does not
+read `build.target-dir` from `.cargo/config.toml`.
+
+For `go run`, the host recognizes the program by the end of its path,
+`go-build<N>/b<N>/exe/<name>`, wherever Go puts its temporary files.
 
 For npm, pnpm and Yarn, the host follows a script shell to its only child
 immediately. Otherwise it waits for the same process to be the package
@@ -1891,9 +1893,8 @@ launch qualify too, unless an ancestor is remote. For a child that specifies
 `processId` or a direct attach, the reported ID must match the requested
 one. If the root session is an attach, its children report nothing.
 
-The debugpy subprocess configuration was checked in `adapter/servers.py`
-(lines 311 to 315, version unverified). The same rule applies to Node child
-sessions, but it has not been verified in a live js-debug session.
+The host samples eligible child sessions that report their own process,
+and whether Node child sessions report one depends on the adapter.
 
 See the [sample plugin](../crates/ide-plugin/tests/fixtures/run-metrics).
 
