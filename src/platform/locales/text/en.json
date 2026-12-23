@@ -2683,7 +2683,6 @@
   "Fixup (Edit)": "Fixup (Edit)",
   "Fixup (Replace)": "Fixup (Replace)",
   "Flash the taskbar or Dock icon when an agent waits for an answer": "Flash the taskbar or Dock icon when an agent waits for an answer",
-  "Flask server": "Flask server",
   "Flat": "Flat",
   "Float": "Float",
   "Flutter": "Flutter",
@@ -8567,7 +8566,6 @@
   "Update Table of Contents": "Update Table of Contents",
   "No headings in this file": "No headings in this file",
   "Django": "Django",
-  "Flask": "Flask",
   "Django autoescape block": "Django autoescape block",
   "Django block tag": "Django block tag",
   "Django comment block": "Django comment block",
@@ -8587,10 +8585,5 @@
   "Django templatetag tag": "Django templatetag tag",
   "Django url tag": "Django url tag",
   "Django verbatim block": "Django verbatim block",
-  "Django with block": "Django with block",
-  "Flask application": "Flask application",
-  "Flask blueprint": "Flask blueprint",
-  "Flask error handler": "Flask error handler",
-  "Flask render_template call": "Flask render_template call",
-  "Flask route decorator and view": "Flask route decorator and view"
+  "Django with block": "Django with block"
 }

@@ -320,49 +320,6 @@ const python = group(
   ],
 );
 
-const flask = group(
-  "Flask",
-  "flask",
-  ["python"],
-  [
-    {
-      abbrev: "app",
-      description: "Flask application",
-      body: 'from flask import Flask\n\n$APP$ = Flask(__name__)\n\n\nif __name__ == "__main__":\n\t$APP$.run(debug=True)$END$',
-      variables: [v("APP", undefined, '"app"')],
-    },
-    {
-      abbrev: "blueprint",
-      description: "Flask blueprint",
-      body: 'from flask import Blueprint\n\n$NAME$ = Blueprint("$NAME$", __name__)$END$',
-      variables: [v("NAME", undefined, '"blueprint"')],
-    },
-    {
-      abbrev: "errorhandler",
-      description: "Flask error handler",
-      body: "@$APP$.errorhandler($CODE$)\ndef $NAME$(error):\n\t$END$",
-      variables: [v("APP", undefined, '"app"'), v("CODE", undefined, '"404"'), v("NAME", undefined, '"not_found"')],
-    },
-    {
-      abbrev: "render",
-      description: "Flask render_template call",
-      body: 'render_template("$TEMPLATE$"$END$)',
-      variables: [v("TEMPLATE", undefined, '"index.html"')],
-    },
-    {
-      abbrev: "route",
-      description: "Flask route decorator and view",
-      body: '@$APP$.route("$ROUTE$")\ndef $NAME$($PARAMS$):\n\t$END$',
-      variables: [
-        v("APP", undefined, '"app"'),
-        v("ROUTE", undefined, '"/"'),
-        v("NAME", undefined, '"index"'),
-        v("PARAMS"),
-      ],
-    },
-  ],
-);
-
 const go = group(
   "Go",
   "go",
@@ -1036,7 +993,6 @@ export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
   ...reactComponents(true),
   ...django,
   ...python,
-  ...flask,
   ...go,
   ...zig,
   ...cFamily,
