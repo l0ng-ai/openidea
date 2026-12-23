@@ -273,4 +273,28 @@ describe("runGutter", () => {
       clearTestStates();
     }
   });
+
+  it("runs a Rails test by its new description when only its spaces change", async () => {
+    const path = `${ROOT}/test/page_test.rb`;
+    const view = new EditorView({
+      doc: 'class PageTest < ActiveSupport::TestCase\n  test "a_b" do\n  end\nend\n',
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "ruby", uiMode: null, readOnly: false })],
+    });
+    const icons = () =>
+      [...view.dom.querySelectorAll('[role="button"][aria-label^="Run"] svg')].map((i) => i.getAttribute("data-icon"));
+    try {
+      await expect.poll(icons).toEqual(["gutter-run-all", "gutter-run"]);
+      const results = new TestResults();
+      results.apply([{ type: "result", path: ["PageTest", "test_0001_a b"], status: "passed" }]);
+      recordTestStates(results);
+      expect(icons()).toEqual(["gutter-run-passed", "gutter-run"]);
+      const at = view.state.doc.toString().indexOf("a_b");
+      view.dispatch({ changes: { from: at, to: at + 3, insert: "a b" } });
+      await expect.poll(icons).toEqual(["gutter-run-passed", "gutter-run-passed"]);
+    } finally {
+      view.destroy();
+      clearTestStates();
+    }
+  });
 });

@@ -13,6 +13,8 @@ export type TestState = "passed" | "failed";
 interface Entry {
   path: string[];
   state: TestState;
+  /** The recording it is from, counted up. */
+  run: number;
   /** Where the test is, for results that say it. */
   file?: string;
 }
@@ -21,6 +23,7 @@ const SEP = "\u0000";
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
 let version = 0;
+let lastRun = 0;
 
 export function testStatesVersion(): number {
   return version;
@@ -38,13 +41,16 @@ function toState(s: TestStatus | null): TestState | null {
 /** Records the outcome of every finished test and suite of a run (newer runs win). */
 export function recordTestStates(results: Pick<TestResults, "roots">) {
   let changed = false;
+  const run = ++lastRun;
   const visit = (n: TestNode) => {
     const state = toState(nodeStatus(n));
     if (state) {
       const key = n.path.join(SEP);
-      if (entries.get(key)?.state !== state) changed = true;
       const file = n.location?.resolve === "path" ? n.location.path : undefined;
-      entries.set(key, { path: n.path, state, file });
+      const old = entries.get(key);
+      // With other results recorded since, it may be the newest of its target again.
+      if (old?.state !== state || old.run < run - 1) changed = true;
+      entries.set(key, { path: n.path, state, run, file });
     }
     n.children.forEach(visit);
   };
@@ -104,10 +110,12 @@ export interface StateQuery {
   /** A test in a JVM language (Java, Kotlin, Groovy, Scala). */
   jvm?: boolean;
   /**
-   * Ruby: matches the `Class#method` results of a Minitest `describe` group or `it` example, in place of
-   * `path`. Other files have groups of the same name, so a result located outside `file` is not theirs.
+   * Ruby: matches the `Class#method` results of a Minitest `describe` group or `it` example, or of a Rails
+   * `test "…"`, in place of `path`. Other files have groups of the same name, so a result located outside
+   * `file` is not theirs. Without `file` it is one test, whose number changes with the tests above it: only
+   * its newest result counts.
    */
-  spec?: { names: RegExp; file: string };
+  spec?: { names: RegExp; file?: string };
   /** C++: matches the full names of the tests a parameterized, typed or template test registers, in place of `path`. */
   instances?: RegExp;
 }
@@ -129,12 +137,18 @@ export function matchesTarget(result: string[], { path, file, jvm = false, spec,
  */
 export function testState(query: StateQuery): TestState | null {
   if (!query.path.length) return null;
+  const { spec } = query;
   let passed = false;
+  let newest: Entry | null = null;
   for (const e of entries.values()) {
     if (!matchesTarget(e.path, query)) continue;
-    if (query.spec && e.file && !sameFile(e.file, query.spec.file)) continue;
+    if (spec?.file && e.file && !sameFile(e.file, spec.file)) continue;
+    if (spec && !spec.file) {
+      if (!newest || e.run > newest.run || (e.run === newest.run && e.state === "failed")) newest = e;
+      continue;
+    }
     if (e.state === "failed") return "failed";
     passed = true;
   }
-  return passed ? "passed" : null;
+  return newest?.state ?? (passed ? "passed" : null);
 }
