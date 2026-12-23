@@ -87,6 +87,12 @@ The jdtls workspace is kept in the IDE's data directory (`lsp/jdtls/`), not in y
 
 When the project uses Lombok (in its build file, an inherited parent POM or Gradle build, or its imports), OpenIDEA adds a Lombok agent to jdtls. It uses the agent from **Language Servers**, which is the bundled one by default. If that agent is missing, the IDE falls back to the newest Lombok in your Maven or Gradle caches. A `-javaagent` you put in **JVM options** takes precedence. Your project's own Lombok dependency is not changed.
 
+## Packages in the Project tool window
+
+**⋮ › Appearance › Flatten Packages** lists every package of a source or test root as one row with its full name (`com.acme.orders.api`), next to its parent package instead of inside it. **Hide Empty Middle Packages**, in the same menu, leaves out packages that only hold other packages; turn it off to list those too. Folders whose names cannot be package names, such as `META-INF`, stay folders. A source root is flattened when it belongs to a Maven or Gradle module, or its folder is named `java`, `kotlin`, `scala` or `groovy`.
+
+Flattening applies to the **Project** pane; **Project Files** always shows the folders. A package row still stands for its folder: deleting or moving it takes its subpackages along.
+
 ## Build tools
 
 jdtls imports Maven and Gradle projects (including the Gradle wrapper) automatically. A folder without a build file is opened as a plain Java project, and jars under `lib/` are added to its classpath. OpenIDEA also shows **Maven** and **Gradle** tool windows for running goals and tasks, reloading, profiles and dependency analysis. Their settings are in **Settings › Build, Execution, Deployment › Maven** and **Gradle**:
