@@ -6201,6 +6201,17 @@ fn endpoint_exports_refresh_matching_files_and_follow_plugin_lifecycle() {
     std::fs::write(&routes, "/enabled\n").unwrap();
     f.host.set_enabled(id, true).unwrap();
     assert_eq!(paths(), ["/enabled"]);
+    // What a window asked for while the plugin was away was empty: it is told again afterwards.
+    f.take_events();
+    f.host.reload(id).unwrap();
+    let events = f.take_events();
+    let last = |matches: fn(&PluginEvent) -> bool| events.iter().rposition(|(_, e)| matches(e)).unwrap();
+    assert!(
+        last(|e| matches!(e, PluginEvent::EndpointsChanged { .. }))
+            > last(|e| matches!(e, PluginEvent::CommandsChanged)),
+        "{events:?}"
+    );
+    assert_eq!(paths(), ["/enabled"]);
     f.take_events();
     assert!(f.run(id, "crash", None).is_err());
     assert!(changed(&f), "a crash withdraws the routes");
