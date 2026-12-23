@@ -155,6 +155,7 @@ export function frameworkFor(config: FrameworkConfig): Framework {
 
 /** `TESTOPTS=-v` / a trailing `-v`: Minitest prints a line per test only when verbose. */
 function rubyVerbose<T extends Pick<RunConfig, "kind" | "command" | "args">>(config: T): T {
+  // The IDE's reporter names RSpec's examples (`ide-run/src/ruby_reporter`).
   if (config.kind === "rspec") return config;
   if (config.kind === "rake") {
     const at = config.args.findIndex((a) => a.startsWith("TESTOPTS="));
