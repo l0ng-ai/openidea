@@ -10,6 +10,7 @@ import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange }
 import { conditionalIntentions } from "./conditional";
 import { deMorganIntentions } from "./deMorgan";
 import { flipIfIntentions } from "./flipIf";
+import { splitIfIntentions } from "./splitIf";
 import { numberLiteralIntentions } from "../numberLiterals";
 
 const decoratorTypes = new WeakMap<NodeSet, number>();
@@ -205,6 +206,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...flipIfIntentions(view),
     ...deMorganIntentions(view),
     ...conditionalIntentions(view),
+    ...splitIfIntentions(view),
     ...numberLiteralIntentions(view, "javascript"),
   ],
 };
