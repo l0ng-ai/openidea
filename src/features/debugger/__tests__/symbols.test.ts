@@ -126,6 +126,49 @@ class Orders {
     expect(field("int runs")).toBeNull();
   });
 
+  it("doesn't take Java enum constants and calls with a space before the parenthesis for methods", () => {
+    const src = `package com.shop;
+
+enum Kind {
+    SMALL (1),
+    @Deprecated MEDIUM(2),
+    @Label(text = "l") LARGE (3) {
+        int size() { return 3; }
+    },
+    HUGE, GIANT(4);
+
+    Kind (int size) {
+        register (size);
+    }
+
+    @Inject Kind() {
+    }
+
+    int next (int n) { return n; }
+    static <K, V> Map<K, List<V>> group (List<V> all) { return null; }
+    static Map<String,
+        List<String>, Kind> wrapped(int n) {
+        return null;
+    }
+    @Label(text = "t") public void tagged(int n) {
+    }
+}
+`;
+    const lines = src.split("\n");
+    const at = (text: string) => {
+      const line = lines.findIndex((l) => l.includes(text));
+      return [text, methodAt("java", src, line)?.name, startsMethod("java", lines, line)];
+    };
+    for (const text of ["SMALL", "MEDIUM", "LARGE", "GIANT", "register"])
+      expect(at(text)).toEqual([text, undefined, false]);
+    expect(at("Kind (int size)")).toEqual(["Kind (int size)", "com.shop.Kind#<init>", true]);
+    expect(at("@Inject")).toEqual(["@Inject", "com.shop.Kind#<init>", true]);
+    expect(at("int next")).toEqual(["int next", "com.shop.Kind#next", true]);
+    expect(at("group")).toEqual(["group", "com.shop.Kind#group", true]);
+    expect(at("wrapped")).toEqual(["wrapped", "com.shop.Kind#wrapped", true]);
+    expect(at("tagged")).toEqual(["tagged", "com.shop.Kind#tagged", true]);
+  });
+
   it("finds Java fields (not locals) as watchpoint ids", () => {
     expect(fieldAt("java", java, 5)).toEqual({ dataId: "com.shop.Orders#count", label: "Orders.count" });
     expect(fieldAt("java", java, 6)).toEqual({ dataId: "com.shop.Orders#NAME", label: "Orders.NAME" });
