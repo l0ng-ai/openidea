@@ -100,13 +100,11 @@ describe("Structural replace", () => {
         {
           range: { start: { line: 1, col: 4 }, end: { line: 1, col: 14 } },
           text: "x.unwrap()",
-          lineText: "",
           replacement: "x?",
         },
         {
           range: { start: { line: 2, col: 4 }, end: { line: 2, col: 14 } },
           text: "y.unwrap()",
-          lineText: "",
           replacement: "y?",
         },
       ],
@@ -118,7 +116,6 @@ describe("Structural replace", () => {
         {
           range: { start: { line: 0, col: 0 }, end: { line: 0, col: 10 } },
           text: "z.unwrap()",
-          lineText: "",
           replacement: "z?",
         },
       ],

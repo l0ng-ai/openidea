@@ -174,6 +174,17 @@ Java 和 Kotlin 中的 JAX-RS（`jakarta.ws.rs` 与 `javax.ws.rs`）资源也会
 - 正则路径模板（如 `{id: \d+}`）会规范为 `{id}`，`@Consumes` / `@Produces`、`@QueryParam` / `@HeaderParam` / `@DefaultValue` 以及请求体类型会一并用于生成 HTTP 请求（并读取 `quarkus.http.port` / `quarkus.http.root-path` 或 `server.port`）。
 - 这些端点会出现在 **端点** 工具窗口（**JAX-RS** 框架筛选项下）与随处搜索的 **端点** 标签页中，支持 `.http` 文件 URL 补全与跳转，并在 `@Path` 路径字面量旁提供边栏图标与 **URL 操作**。
 
+### Micronaut
+
+Java 和 Kotlin 中的 Micronaut 控制器也会与 Spring 一并建立索引：
+
+- `@Controller` 类中带 `@Get`、`@Post`、`@Put`、`@Delete`、`@Patch`、`@Head`、`@Options`、`@Trace` 或 `@CustomHttpMethod` 注解的方法，包括从接口或基类继承的方法。`uris` 中的每个路径都会列出。
+- URI 模板会被简化：`{id:[0-9]+}` 和 `{+id}` 变为 `{id}`，`{/id}` 变为 `/{id}`，`{?max,offset}` 中的变量会成为所生成请求的查询参数。`${api.path:/v1}` 这样的占位符会替换为其默认值。
+- 生成的请求会使用方法上的 `@QueryValue`、`@Header`、`@Body` 和媒体类型，以及 `application.properties` 或 `application.yml` 中的 `micronaut.server.port`、`micronaut.server.context-path` 和 TLS 设置。
+- 这些路由会出现在 **端点** 工具窗口（**Micronaut** 框架筛选项下）和随处搜索中，支持 `.http` 文件中的补全与跳转，并提供边栏图标与 **URL 操作**。
+
+Micronaut 为每个 `@Get` 自动添加的 `HEAD` 路由、管理端点（`@Endpoint`）、在代码中构建的路由以及 Groovy 控制器不会列出。如果继承链中位于控制器与该方法之间的类没有导入 `io.micronaut.http.annotation`，继承的方法也不会列出。
+
 ### Flask 和 FastAPI
 
 Flask 和 FastAPI 的路由也会建立索引，来源是导入了这两个框架之一的 Python 文件（跳过虚拟环境和排除的文件夹）：

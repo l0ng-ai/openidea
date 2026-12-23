@@ -29,6 +29,16 @@ use PeerList::{Computers, Servers};
 const IDE_EVENT: &str = "phone://event";
 /// Sent to the webview when the connection to the desktop drops.
 const DISCONNECTED_EVENT: &str = "phone://disconnected";
+/// Matches iroh's 30s relay path idle timeout and exceeds relay dial/recovery timeouts
+/// (10s connect, 15s ping/send) so relayed handshakes do not abort early, while still
+/// bounding silent offline links well below the 45s outer connection deadline.
+const PHONE_IDLE_TIMEOUT_MS: u32 = 30_000;
+
+fn phone_transport_config() -> iroh::endpoint::QuicTransportConfig {
+    iroh::endpoint::QuicTransportConfig::builder()
+        .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(PHONE_IDLE_TIMEOUT_MS).into()))
+        .build()
+}
 
 /// A command's failure, shaped like the desktop's `IdeError`.
 #[derive(Debug, Serialize)]
@@ -277,11 +287,8 @@ impl Phone {
                 let key = self.identity_key()?;
                 // Some webviews never report going offline. Bound a silent link without
                 // imposing a deadline on long-running commands over a healthy connection.
-                let transport = iroh::endpoint::QuicTransportConfig::builder()
-                    .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(10_000).into()))
-                    .build();
                 ide_pair::endpoint_builder(key, &self.relays())
-                    .transport_config(transport)
+                    .transport_config(phone_transport_config())
                     .bind()
                     .await
                     .map_err(|e| failure("unavailable", e))
@@ -1189,5 +1196,65 @@ mod tests {
         assert_eq!(refreshed.ip_addrs().copied().collect::<Vec<_>>(), vec![direct]);
         assert_eq!(refreshed.relay_urls().collect::<Vec<_>>(), vec![&new]);
         endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn handshake_survives_slow_relay_startup_past_ten_seconds() {
+        let server = ide_pair::bind_local(true).await;
+        let server_addr = *server.addr().ip_addrs().next().expect("server loopback addr");
+        let proxy = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy.local_addr().unwrap();
+        let relay_delay = Duration::from_secs(11);
+        let forwarder = tokio::spawn(async move {
+            let mut client_addr = None;
+            let mut held_initial = None;
+            let mut buf = [0u8; 4096];
+            let release = tokio::time::sleep(relay_delay);
+            tokio::pin!(release);
+            // Hold client Initials until `relay_delay` elapses, simulating a slow relay dial.
+            loop {
+                tokio::select! {
+                    _ = &mut release => break,
+                    res = proxy.recv_from(&mut buf) => {
+                        let Ok((n, from)) = res else { return };
+                        if from != server_addr {
+                            client_addr = Some(from);
+                            held_initial = Some(buf[..n].to_vec());
+                        }
+                    }
+                }
+            }
+            if let Some(pkt) = held_initial {
+                let _ = proxy.send_to(&pkt, server_addr).await;
+            }
+            while let Ok((n, from)) = proxy.recv_from(&mut buf).await {
+                if from == server_addr {
+                    if let Some(client) = client_addr {
+                        let _ = proxy.send_to(&buf[..n], client).await;
+                    }
+                } else {
+                    client_addr = Some(from);
+                    let _ = proxy.send_to(&buf[..n], server_addr).await;
+                }
+            }
+        });
+
+        let client = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .transport_config(phone_transport_config())
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let via_proxy = iroh::EndpointAddr::new(server.id()).with_ip_addr(proxy_addr);
+        let accept = tokio::spawn(async move { server.accept().await.unwrap().await.unwrap() });
+        let conn =
+            client.connect(via_proxy, ide_pair::ALPN).await.expect("handshake should survive an 11s relay stall");
+        let server_conn = accept.await.unwrap();
+        conn.close(0u32.into(), b"done");
+        server_conn.close(0u32.into(), b"done");
+        forwarder.abort();
+        client.close().await;
     }
 }

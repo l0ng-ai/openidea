@@ -37,6 +37,15 @@ OpenIDEA 会运行 `devcontainer up` 来构建或启动容器，然后在其中�
 
 欢迎页的对话框会直接显示连接错误。在本地项目中，**在容器中重新打开**操作会通过通知报告失败。如果有 CLI 日志，错误消息会附上日志末尾的内容。
 
+### 配置发生更改时
+
+`devcontainer up` 会原样启动已有的容器。如果在 OpenIDEA 构建容器之后，`devcontainer.json`、其 Dockerfile 或 Compose 文件发生了更改（例如编辑、拉取或切换分支），在容器中打开项目时会先列出已更改的文件：
+
+- **重新构建**：删除该容器并构建新容器。项目文件夹和卷会保留，容器中的其他文件会丢失。
+- **打开现有容器**：打开旧容器，下次打开时会再次询问。
+
+对于 `devcontainer.json`，注释、属性顺序，以及 `remoteEnv`、`forwardPorts` 等无需重新构建的属性不算更改。`postStartCommand` 和 `postAttachCommand` 也不算更改，但 CLI 会按创建容器时的内容运行它们，要使用新命令需重新构建容器。对于由早期版本或其他工具构建的容器，OpenIDEA 不会询问；也不会检查本地 features、Dockerfile 复制的文件，以及 Compose 文件引用的文件（`include`、`extends`、`env_file`、`.env`）。
+
 ### `devcontainer.json` 中哪些内容生效
 
 - `devcontainer up` 负责的一切：镜像、Dockerfile、features、挂载和生命周期命令。它们由 CLI 执行一次，服务端不会再次运行 `postStartCommand`。
