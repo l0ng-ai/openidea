@@ -449,7 +449,8 @@ const fieldDefault = (s: string) => {
   return line === s ? escapeFieldBraces(s) : line.replace(/[{}]/g, "");
 };
 
-function dedentSelection(text: string, indent: string | undefined): string[] {
+/** The lines of `text` without the indentation they share, `indent` being the first line's. */
+export function dedentSelection(text: string, indent: string | undefined): string[] {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   if (lines.length > 1 && lines[lines.length - 1]!.trim() === "") lines.pop();
   const rest = lines.slice(1).filter((l) => l.trim());
