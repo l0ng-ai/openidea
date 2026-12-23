@@ -302,6 +302,7 @@ describe("fileIconName", () => {
     ["test.go", "file-go"],
     ["cart_test.go.tmpl", "file-go"],
     ["page.gotmpl", "file-go"],
+    ["page.gohtml", "file-go"],
     ["message.tmpl", "file-go"],
     ["docker-stack.yaml.go.tmpl", "file-go"],
     ["main.c", "file-c"],

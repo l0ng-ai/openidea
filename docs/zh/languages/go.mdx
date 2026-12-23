@@ -11,6 +11,12 @@ gopls 负责 `.go`、`go.mod` 和 `go.work` 文件。工作区从最近的 `go.w
 
 缺少 gopls 时，OpenIDEA 会弹出 **gopls 未安装** 通知，点 **安装** 即可。也可以在 **设置 › 语言和框架 › 语言服务器** 中安装，或在那里指定你自己的 `gopls`。IDE 通过 `go install golang.org/x/tools/gopls@latest` 把它装进自己的工具文件夹，因此 `PATH` 上需要有 Go。`PATH` 上已有的 `gopls` 会直接使用。
 
+### HTML 模板
+
+`.gohtml` 和 `.html.gotmpl` 文件以 Go HTML 模板打开。模板动作在 HTML 之上高亮，块（`{{ if }}`、`{{ range }}`、`{{ with }}`、`{{ define }}`、`{{ block }}`）可以折叠、缩进其内容，并与对应的 `{{ end }}` 匹配。标记部分与 HTML 文件一样有补全、Emmet 和成对标签编辑。模板动作由 gopls 提供服务，标记由 HTML 语言服务器提供服务。**使用行注释** 会用 `{{/* */}}`。
+
+`.html` 和 `.html.tmpl` 文件以 HTML 打开。要把其中某个文件当作模板，请在它的上下文菜单中用 **覆盖文件类型** 选择 **Go HTML Template**。
+
 ## 环境配置
 
 ### Go SDK

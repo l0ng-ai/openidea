@@ -136,7 +136,7 @@ export async function pathCompletionSource(ctx: CompletionContext): Promise<Comp
 
 // --- unresolved references --------------------------------------------------
 
-const WEB_LANGUAGES = new Set(["html", "jinja-html", "css", "scss", "less", "vue", "svelte"]);
+const WEB_LANGUAGES = new Set(["html", "jinja-html", "gohtml", "css", "scss", "less", "vue", "svelte"]);
 const SOURCE = "file-references";
 const INSPECT_DELAY = 600;
 
@@ -163,6 +163,7 @@ export function unresolvedReferences(): Extension {
             source:
               doc.language === "html" ||
               doc.language === "jinja-html" ||
+              doc.language === "gohtml" ||
               doc.language === "vue" ||
               doc.language === "svelte"
                 ? "HTML"

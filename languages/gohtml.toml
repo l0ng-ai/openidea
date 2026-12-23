@@ -1,0 +1,43 @@
+id = "gohtml"
+name = "Go HTML Template"
+extensions = ["gohtml", "html.gotmpl", "htm.gotmpl"]
+block-comment = ["{{/*", "*/}}"]
+indent = { tab-size = 2, insert-spaces = true }
+ui-mode = "Go HTML Template"
+tree-sitter = "html"
+
+# The template actions: syntax errors, highlighting, completion and definitions.
+[[language-servers]]
+name = "gopls"
+command = "gopls"
+initialization-options = { semanticTokens = true, vulncheck = "Imports", hints = { constantValues = true } }
+root-markers = ["go.work", "go.mod"]
+# The server knows the id of Go templates, not ours.
+language-id = "gotmpl"
+install-hint = "go install golang.org/x/tools/gopls@latest"
+
+# The markup between the actions: completion and hover of tags and attributes. No
+# formatter: HTML formatters reflow the actions.
+[[language-servers]]
+name = "vscode-html-language-server"
+command = "vscode-html-language-server"
+args = ["--stdio"]
+initialization-options = { embeddedLanguages = { css = true, javascript = true } }
+install-hint = "npm i -g vscode-langservers-extracted"
+
+# Tailwind CSS: class completion, hover and diagnostics, only in a project that uses Tailwind
+# (`tailwind.config.*` or `tailwindcss` in package.json). After the language's own servers,
+# which answer hover first.
+[[language-servers]]
+name = "tailwindcss-language-server"
+command = "tailwindcss-language-server"
+args = ["--stdio"]
+# The server knows the id of HTML, not ours.
+language-id = "html"
+root-markers = ["tailwind.config.*", "package.json#dependencies.tailwindcss", "package.json#devDependencies.tailwindcss"]
+require-root-marker = true
+install-hint = "npm i -g @tailwindcss/language-server"
+
+# Rainbow brackets › angle: the markup's tags.
+[rainbow-brackets]
+tags = ["OpenTag", "CloseTag", "SelfClosingTag"]

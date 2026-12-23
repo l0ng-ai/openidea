@@ -18,6 +18,7 @@ const LANGUAGES = new Set([
   "jsp",
   "django-html",
   "jinja-html",
+  "gohtml",
   "twig",
   "freemarker",
   "php",

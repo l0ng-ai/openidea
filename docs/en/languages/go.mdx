@@ -11,6 +11,12 @@ gopls serves `.go`, `go.mod` and `go.work` files. A workspace starts at the near
 
 If gopls is missing, OpenIDEA shows a **gopls is not installed** notification with an **Install** button. You can also install it in **Settings › Languages & Frameworks › Language Servers**, or select your own `gopls` there. The IDE installs it with `go install golang.org/x/tools/gopls@latest` into its own tools folder, so Go must be on `PATH`. A `gopls` already on `PATH` is used as is.
 
+### HTML templates
+
+`.gohtml` and `.html.gotmpl` files open as Go HTML templates. The template actions are highlighted on top of the HTML, and blocks (`{{ if }}`, `{{ range }}`, `{{ with }}`, `{{ define }}`, `{{ block }}`) fold, indent their content and match their `{{ end }}`. The markup has completion, Emmet and paired tag editing, as in an HTML file. gopls serves the actions, the HTML language server the markup. **Comment with Line Comment** uses `{{/* */}}`.
+
+`.html` and `.html.tmpl` files open as HTML. To read one as a template, use **Override File Type** in its context menu and choose **Go HTML Template**.
+
 ## Setup
 
 ### Go SDK
