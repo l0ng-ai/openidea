@@ -11,6 +11,19 @@ The HTTP client runs requests written in `.http` and `.rest` files, in the same 
 - In the Project tool window, **New › HTTP Request** creates a `.http` file in the selected folder.
 - Any file ending in `.http` or `.rest` works.
 
+On a line where a request can start, a [live template](/en/guide/templates#live-templates) writes one. Type its abbreviation and press `⇥` / `Tab`:
+
+| Abbreviation | Request                                  |
+| ------------ | ---------------------------------------- |
+| `gtr`        | `GET`                                    |
+| `gtrp`       | `GET` with query parameters              |
+| `ptr`        | `POST` with a JSON body                  |
+| `ptrp`       | `POST` with form parameters              |
+| `fptr`       | `POST` with the body from a file         |
+| `mptr`       | `POST` with a `multipart/form-data` body |
+
+Below another request, type `###` on its own line first: until then the line belongs to that request.
+
 ## Syntax
 
 ```http
