@@ -79,6 +79,8 @@ In a JSON file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Sort pro
 
 In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Reformat table** lines up the columns of the table at the caret by their alignment, adds missing pipes at both ends of its rows and fills short rows with empty cells. In a cell of a table with pipes at both ends of its rows, **Insert column to the left**, **Insert column to the right** and **Remove column** change the whole column, and **Remove row** deletes the row at the caret.
 
+`Tab` moves the caret to the next cell of a Markdown table and `⇧Tab` / `Shift+Tab` to the previous one; from the last cell, `Tab` goes to the end of the row. Turn this off with **Use Tab/Shift+Tab to navigate table cells** in **Settings › Editor › General › Smart Keys**.
+
 **Fill Paragraph** re-wraps the paragraph at the caret to the hard wrap column (**Settings › Editor › Code Style**): a run of line comments, the `*` lines of a documentation comment up to the next blank line or `@` tag, or the lines between blank lines of a plain text file. In code it does nothing. It has no default shortcut.
 
 **Convert Indents to Spaces** and **Convert Indents to Tabs** rewrite the leading whitespace of the selected lines (the whole file without a selection) using the editor's tab size; when converting to tabs, indentation that does not reach the next tab stop stays as spaces. They have no default shortcut; run them from **Find Action** or assign one in **Settings › Keymap**.

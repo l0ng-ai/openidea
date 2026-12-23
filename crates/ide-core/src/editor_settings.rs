@@ -346,6 +346,8 @@ pub struct SmartKeysSettings {
     pub json_quote_names: bool,
     /// Python › Insert 'self' when defining a method: `(` after a method's name adds `self` or `cls`.
     pub insert_python_self: bool,
+    /// Markdown › Use Tab/Shift+Tab to navigate table cells.
+    pub markdown_table_navigation: bool,
     /// Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`.
     pub backspace_unindent: String,
     /// The styles Cycle Identifier Case goes through.
@@ -400,6 +402,7 @@ impl Default for SmartKeysSettings {
             json_comma_on_enter: true,
             json_quote_names: true,
             insert_python_self: true,
+            markdown_table_navigation: true,
             backspace_unindent: "autoindent".into(),
             cycle_case: CycleCaseSettings::default(),
         }

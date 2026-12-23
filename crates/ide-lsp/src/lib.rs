@@ -123,6 +123,9 @@ const LONG_TIMEOUT: Duration = Duration::from_secs(30);
 /// An explicit Find Usages in Java (#7376): searching a large workspace's sources takes jdtls
 /// longer than other requests, and the user cancels it from the Find tool window instead.
 const USAGES_TIMEOUT: Duration = Duration::from_secs(300);
+/// Finding out which usages write the symbol: the usages are shown already, so it has to be short.
+const ACCESS_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_ACCESS_FILES: usize = 200;
 
 fn did_change_content(
     sync: SyncKind,
@@ -3969,13 +3972,82 @@ impl LspManager {
             {
                 partial(v.clone());
             }
+            let shown = v.locations.len();
             v.locations.extend(self.go_mentions_beyond_search(&snap, t, pos, &cancel, false).await.locations);
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
             convert::dedup_locations(&mut v.locations);
+            if t.caps().has("documentHighlightProvider") {
+                if let Some(partial) = partial.filter(|_| v.locations.len() > shown) {
+                    partial(v.clone());
+                }
+                v.classified = self.reference_access(t, &v.locations, &cancel).await;
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+            }
         }
         Ok(v)
+    }
+
+    /// Which of a symbol's `locations` read and which write it, as the server's document
+    /// highlights say: one request per file, since the answer covers the file's other usages.
+    /// One entry per location, `Unknown` where the server gives no kind; empty when nothing
+    /// is written, as for a function or a type.
+    async fn reference_access(
+        &self,
+        t: &Target,
+        locations: &[Location],
+        cancel: &CancellationToken,
+    ) -> Vec<ClassifiedReference> {
+        let mut seen = std::collections::HashSet::new();
+        let firsts: Vec<Location> = locations
+            .iter()
+            .filter(|l| l.uri.is_none() && seen.insert(l.path.clone()))
+            .take(MAX_ACCESS_FILES)
+            .cloned()
+            .collect();
+        let mut answers = futures::stream::iter(firsts)
+            .map(|l| async move {
+                let conv = self.conv(t.enc());
+                let params = json!({
+                    "textDocument": { "uri": uri::path_to_uri_string(&l.path) },
+                    "position": conv.lsp_pos(&l.path, l.range.start)?,
+                });
+                let highlights: Option<Vec<lsp::DocumentHighlight>> =
+                    self.call(t, "textDocument/documentHighlight", params, Some(cancel), ACCESS_TIMEOUT).await.ok()?;
+                let highlights = highlights?.into_iter().map(|h| convert::highlight(&conv, &l.path, h));
+                Some(highlights.map(|h| ((l.path.clone(), h.range), h.kind)).collect::<Vec<_>>())
+            })
+            .buffer_unordered(8);
+        let mut kinds = std::collections::HashMap::new();
+        // The usages are complete already: what the server doesn't answer in time stays unknown.
+        let _ = tokio::time::timeout(ACCESS_TIMEOUT, async {
+            while let Some(found) = answers.next().await {
+                kinds.extend(found.into_iter().flatten());
+            }
+        })
+        .await;
+        let access = |l: &Location| match kinds.get(&(l.path.clone(), l.range)).filter(|_| l.uri.is_none()) {
+            Some(HighlightKind::Read) => ReferenceAccess::Read,
+            Some(HighlightKind::Write) => ReferenceAccess::Write,
+            Some(HighlightKind::Text) | None => ReferenceAccess::Unknown,
+        };
+        let classified: Vec<_> = locations
+            .iter()
+            .map(|l| ClassifiedReference {
+                access: Some(access(l)),
+                location: l.clone(),
+                kind: ReferenceKind::Unknown,
+                text: None,
+            })
+            .collect();
+        if classified.iter().any(|r| matches!(r.access, Some(ReferenceAccess::Write))) {
+            classified
+        } else {
+            Vec::new()
+        }
     }
 
     pub async fn document_highlights(&self, doc: DocId, pos: Pos) -> IdeResult<Vec<Highlight>> {

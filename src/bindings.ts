@@ -22033,6 +22033,8 @@ export type SmartKeysSettings = {
 	jsonQuoteNames?: boolean,
 	/**  Python › Insert 'self' when defining a method: `(` after a method's name adds `self` or `cls`. */
 	insertPythonSelf?: boolean,
+	/**  Markdown › Use Tab/Shift+Tab to navigate table cells. */
+	markdownTableNavigation?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */
 	backspaceUnindent?: string,
 	/**  The styles Cycle Identifier Case goes through. */
