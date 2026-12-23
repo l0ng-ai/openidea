@@ -1,4 +1,5 @@
 import { activateFeatures, featuresReady } from "./features";
+import { interactiveFeaturesReady } from "./platform/startupReadiness";
 import { queueEarlyKeys } from "./platform/earlyKeys";
 import { setLocale } from "./platform/i18n";
 import { isTauri } from "./platform/ipc";
@@ -54,8 +55,9 @@ export async function initializeWorkbenchWindow(options: { phone?: boolean } = {
     if (!startupLaunchHandlingWasInstalled()) releaseStartupSplash();
   });
   const installDispatcher = () => {
-    // Features (terminal, Vim) registered their key handlers during activation; install
-    // the global dispatcher after them so their capture-phase handlers run first.
+    // Features on the interactive path registered their key handlers and claims; install
+    // the global dispatcher after them so their capture-phase handlers run first. The rest
+    // of the features activate in the background, after early shortcuts already replayed.
     installKeyboardDispatcher();
     earlyKeys?.release();
   };
@@ -65,7 +67,7 @@ export async function initializeWorkbenchWindow(options: { phone?: boolean } = {
     markStartup("features");
   } else {
     markStartup("features");
-    void featuresReady().then(installDispatcher);
+    void interactiveFeaturesReady().then(installDispatcher);
   }
   return Workbench;
 }

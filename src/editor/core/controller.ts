@@ -587,8 +587,11 @@ export class EditorController implements SlotHost {
             ...Array.from(restoredDrafts, (id) => this.ensureSlot(id)),
           ]).then(() => {
             if (generation !== this.projectGeneration) return;
-            if (scope) return this.restoreSession(scope);
-            else if (s.lightEdit) return this.restoreSession(LIGHT_EDIT_SESSION);
+            // Session restore waits for every editor kind to register; opening a file the
+            // user asked for must not wait behind it. The restore merges with tabs opened
+            // meanwhile instead of replacing them.
+            const restore = scope || s.lightEdit ? this.restoreSession(scope ?? LIGHT_EDIT_SESSION) : Promise.resolve();
+            void restore.catch((e: unknown) => console.error("restoring editor session failed", e));
           });
         } else if (previous.opening && !s.opening && this.closeCommitted) {
           // A failed project open returns to the same project.
@@ -605,7 +608,10 @@ export class EditorController implements SlotHost {
         this.upgradeWrappedImageTabs(wrappers);
       }),
     );
-    if (prevScope) this.projectTransition = this.restoreSession(prevScope);
+    if (prevScope) {
+      // Do not hold the first file open behind session restore (see the project switch above).
+      void this.restoreSession(prevScope).catch((e: unknown) => console.error("restoring editor session failed", e));
+    }
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
     if (this.manager.backend.onExcludedDirsChanged)

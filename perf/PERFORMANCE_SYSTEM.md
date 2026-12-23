@@ -6,25 +6,25 @@
 
 ## 0. 响应速度 SLO 与当前基线
 
-| 类别                            | 指标                                                 | 目标                        | 当前基线（`--runs 1`，Chromium）                         |
-| ------------------------------- | ---------------------------------------------------- | --------------------------- | -------------------------------------------------------- |
-| 1. 启动到可交互                 | `startup.readyMs`                                    | 不回退                      | 138 ms                                                   |
-| 1. 启动后首次快捷键             | `startupInteractive.firstShortcutMs`                 | < 100 ms                    | **422 ms**（首帧后立即按快捷键，等待 deferred features） |
-| 1. 启动后打开文件               | `startupInteractive.openFileMs`                      | < 150 ms                    | 60 ms                                                    |
-| 2. 输入                         | `typing.p95Ms` / `maxMs`                             | p95 < 16 ms / max < 33 ms   | 见完整 perf 报告                                         |
-| 2. 输入（大文件）               | `typingLarge.p95Ms` / `maxMs`                        | p95 < 16 ms / max < 33 ms   | 见完整 perf 报告                                         |
-| 2. 补全                         | `completion.openMs`                                  | 首次 < 100 ms，缓存 < 30 ms | 见完整 perf 报告                                         |
-| 3. 标签页切换                   | `tabs.switchP95Ms`                                   | < 33 ms                     | 见完整 perf 报告                                         |
-| 3. 工具窗口                     | `toolWindows.maxMs`                                  | < 50 ms                     | 见完整 perf 报告                                         |
-| 3. 主题切换                     | `feedback.themeToggleMs`                             | < 100 ms                    | 27 ms                                                    |
-| 3. 设置页打开                   | `feedback.settingsOpenMs` / `settingsReopenMs`       | < 100 ms                    | 48 ms / 19 ms                                            |
-| 4. 命令面板 / Search Everywhere | `popups.findActionOpenMs` / `searchEverywhereOpenMs` | < 50 ms                     | 见完整 perf 报告                                         |
-| 5. 点击到可见反馈               | `feedback.gitLogFeedbackMs`（后端 500 ms）           | < 100 ms                    | 16 ms（内容 554 ms）                                     |
-| 6. 流式输出（Agent）            | `agentStream.droppedFramesPct` / `tbtMs`             | 掉帧 < 2%，无长任务         | 1.2%–2.5% / 0 ms（预算暂设 4% 防回退）                   |
-| 6. 流式输出（终端）             | `terminalSoak.droppedFramesPct` / `tbtMs`            | 掉帧 < 2%，无长任务         | 0% / 0 ms                                                |
-| 6. 流式输出（Run Console）      | `consoleOutput.droppedFramesPct` / `tbtMs`           | 掉帧 < 2%，无长任务         | 见完整 perf 报告                                         |
+| 类别                            | 指标                                                 | 目标                        | 当前基线（`--runs 1`，Chromium）       |
+| ------------------------------- | ---------------------------------------------------- | --------------------------- | -------------------------------------- |
+| 1. 启动到可交互                 | `startup.readyMs`                                    | 不回退                      | 138 ms                                 |
+| 1. 启动后首次快捷键             | `startupInteractive.firstShortcutMs`                 | < 100 ms                    | 60 ms（首帧后立即按快捷键）            |
+| 1. 启动后打开文件               | `startupInteractive.openFileMs`                      | < 150 ms                    | 46 ms（不再等会话恢复 / 全部 feature） |
+| 2. 输入                         | `typing.p95Ms` / `maxMs`                             | p95 < 16 ms / max < 33 ms   | 见完整 perf 报告                       |
+| 2. 输入（大文件）               | `typingLarge.p95Ms` / `maxMs`                        | p95 < 16 ms / max < 33 ms   | 见完整 perf 报告                       |
+| 2. 补全                         | `completion.openMs`                                  | 首次 < 100 ms，缓存 < 30 ms | 见完整 perf 报告                       |
+| 3. 标签页切换                   | `tabs.switchP95Ms`                                   | < 33 ms                     | 见完整 perf 报告                       |
+| 3. 工具窗口                     | `toolWindows.maxMs`                                  | < 50 ms                     | 见完整 perf 报告                       |
+| 3. 主题切换                     | `feedback.themeToggleMs`                             | < 100 ms                    | 27 ms                                  |
+| 3. 设置页打开                   | `feedback.settingsOpenMs` / `settingsReopenMs`       | < 100 ms                    | 48 ms / 19 ms                          |
+| 4. 命令面板 / Search Everywhere | `popups.findActionOpenMs` / `searchEverywhereOpenMs` | < 50 ms                     | 见完整 perf 报告                       |
+| 5. 点击到可见反馈               | `feedback.gitLogFeedbackMs`（后端 500 ms）           | < 100 ms                    | 16 ms（内容 554 ms）                   |
+| 6. 流式输出（Agent）            | `agentStream.droppedFramesPct` / `tbtMs`             | 掉帧 < 2%，无长任务         | 1.2%–2.5% / 0 ms（预算暂设 4% 防回退） |
+| 6. 流式输出（终端）             | `terminalSoak.droppedFramesPct` / `tbtMs`            | 掉帧 < 2%，无长任务         | 0% / 0 ms                              |
+| 6. 流式输出（Run Console）      | `consoleOutput.droppedFramesPct` / `tbtMs`           | 掉帧 < 2%，无长任务         | 见完整 perf 报告                       |
 
-> 基线只用于校准和防回退；`startupInteractive.firstShortcutMs = 376–422 ms` 是当前最明确的可交互性缺口，预算暂设为 600 ms 防回退，优化后收紧到 100 ms。`agentStream` 掉帧当前在 1.2%–2.5% 波动，预算暂设 4%，优化后收紧到 2%。
+> 基线只用于校准和防回退；`startupInteractive` 已优化到首帧后快捷键 60 ms、打开文件 46 ms，预算按 SLO 收紧到 100 ms / 150 ms。`agentStream` 掉帧当前在 1.2%–2.5% 波动，预算暂设 4%，优化后收紧到 2%。
 
 ## 1. 观测能力
 
@@ -59,13 +59,14 @@
 
 ## 4. 第 1 阶段响应速度优化（下一步实现）
 
-- [ ] 4.1 启动后关键 feature 优先激活：app / editor / keymap / 命令面板 / 项目树操作先 ready，其他分片激活并让出主线程
-- [ ] 4.2 缩短首帧后快捷键 replay 延迟：命令面板只依赖 action registry 最小集合
-- [ ] 4.3 标签页切换“先框架后 hydrate”：先恢复标题 / 滚动位置 / caret 占位，再异步创建编辑器 / 预览 / 终端
-- [ ] 4.4 命令面板 / Search Everywhere 先出最近项或缓存结果，异步补全
-- [ ] 4.5 项目树乐观展开：先插入 loading 子节点，再异步拉取
-- [ ] 4.6 流式输出按帧合并 + 有界缓冲，隐藏时暂停消费
-- [ ] 4.7 清理阻塞交互的同步大计算（JSON.parse / 全量排序 / 全量搜索 / 布局读取）
+- [x] 4.1 启动后关键 feature 优先激活：editor / app / search / vim 在首帧后立即激活，其余 feature 分片激活并在每个 feature 之间让出主线程
+- [x] 4.2 缩短首帧后快捷键 replay 延迟：全局 dispatcher 与 early keys 只等关键 feature 就绪，不等全部 feature
+- [x] 4.3 打开文件不再等会话恢复：会话恢复继续等全部 editor kind 注册，但用户显式打开文件先进入编辑器，恢复结果稍后合并
+- [ ] 4.4 标签页切换“先框架后 hydrate”：先恢复标题 / 滚动位置 / caret 占位，再异步创建编辑器 / 预览 / 终端
+- [ ] 4.5 命令面板 / Search Everywhere 先出最近项或缓存结果，异步补全
+- [ ] 4.6 项目树乐观展开：先插入 loading 子节点，再异步拉取
+- [ ] 4.7 流式输出按帧合并 + 有界缓冲，隐藏时暂停消费
+- [ ] 4.8 清理阻塞交互的同步大计算（JSON.parse / 全量排序 / 全量搜索 / 布局读取）
 
 ## 5. 第二期（暂不在本期实现）
 

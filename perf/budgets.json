@@ -11,8 +11,8 @@
     "startup.heapMb": 30,
     "startup.domNodes": 1500,
 
-    "startupInteractive.firstShortcutMs": 600,
-    "startupInteractive.paletteOpenMs": 80,
+    "startupInteractive.firstShortcutMs": 100,
+    "startupInteractive.paletteOpenMs": 50,
     "startupInteractive.openFileMs": 150,
 
     "feedback.themeToggleMs": 50,

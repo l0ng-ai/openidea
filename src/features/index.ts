@@ -15,6 +15,7 @@ import {
   beginFeaturesReady,
   featuresReady as waitFeaturesReady,
   finishFeaturesReady,
+  finishInteractiveReady,
 } from "@/platform/startupReadiness";
 
 type Activate = () => void | (() => void);
@@ -125,14 +126,25 @@ function activateOne(what: string, name: string, activate: Activate, push: (d: (
   }
 }
 
-function afterFirstPaint(run: () => void): () => void {
+/**
+ * Features on the first-interaction path: opening the command palette or a file
+ * right after the first frame must not wait for tools, language support or
+ * views. Vim is here because its key claims and context decide how shortcuts
+ * replay; the engine itself still loads only when Vim mode is on.
+ */
+const interactiveNames = new Set(["project-trust", "editor", "app", "search", "vim"]);
+const interactive = deferred.filter((f) => interactiveNames.has(f.name));
+const background = deferred.filter((f) => !interactiveNames.has(f.name));
+
+function afterFirstPaint(run: () => void, delayMs = 150): () => void {
   let cancelled = false;
   let frame = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const start = () => {
     if (cancelled) return;
     // Let the first frame (project tree) paint and settle before loading feature code.
-    timer = setTimeout(run, 150);
+    if (delayMs > 0) timer = setTimeout(run, delayMs);
+    else run();
   };
   if (typeof requestAnimationFrame === "function") {
     frame = requestAnimationFrame(() => {
@@ -167,7 +179,6 @@ export function activateFeatures(): () => void {
   for (const f of core) activateOne("feature", f.name, f.activate!, push);
 
   beginFeaturesReady();
-  let started = false;
   const load = (f: Feature) =>
     f.load!().then(
       (m) => ({ f, activate: m.activate }),
@@ -176,10 +187,9 @@ export function activateFeatures(): () => void {
         return null;
       },
     );
-  const start = () => {
-    if (started || disposed) return;
-    started = true;
-    const loaded = deferred.map(load);
+  const yieldToMain = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const run = (features: Feature[], done: () => void, yieldBetween = false) => {
+    const loaded = features.map(load);
     void (async () => {
       // Imports ran in parallel; activation stays in the declared order.
       for (const entry of loaded) {
@@ -187,20 +197,58 @@ export function activateFeatures(): () => void {
         const value = await entry;
         if (!value || disposed) continue;
         activateOne("feature", value.f.name, value.activate, push);
+        // Background features activate one per task so a slow one cannot block input or paint.
+        if (yieldBetween) await yieldToMain();
       }
-    })().finally(() => {
+    })().finally(done);
+  };
+
+  let cancel = () => {};
+  if (import.meta.env.DEV) {
+    // Development starts every feature right away so tests and HMR see every contribution.
+    run(deferred, () => {
+      finishInteractiveReady();
+      finishFeaturesReady();
+      if (typeof window !== "undefined") prefetchLazyComponents();
+    });
+  } else {
+    let interactiveDone = false;
+    let backgroundDone = false;
+    const maybeAllDone = () => {
+      if (!interactiveDone || !backgroundDone) return;
       finishFeaturesReady();
       // Features register their prefetched views while activating; start the idle prefetch
       // after that so those views are warm before the first time they are opened.
       if (typeof window !== "undefined") prefetchLazyComponents();
-    });
-  };
-  // Development starts the deferred features right away so tests and HMR see every
-  // contribution; a production launch paints its first frame before loading the rest.
-  const cancel = import.meta.env.DEV ? (start(), () => {}) : afterFirstPaint(start);
+    };
+    // The first-interaction features start as soon as the first frame is painted; the rest
+    // keep the settle delay so their downloads and activation don't compete with input.
+    const cancelInteractive = afterFirstPaint(() => {
+      run(interactive, () => {
+        interactiveDone = true;
+        finishInteractiveReady();
+        maybeAllDone();
+      });
+    }, 0);
+    const cancelBackground = afterFirstPaint(() => {
+      run(
+        background,
+        () => {
+          backgroundDone = true;
+          maybeAllDone();
+        },
+        true,
+      );
+    }, 150);
+    cancel = () => {
+      cancelInteractive();
+      cancelBackground();
+    };
+  }
   return () => {
     disposed = true;
     cancel();
+    finishInteractiveReady();
     finishFeaturesReady();
     disposers.reverse().forEach((d) => d());
   };

@@ -155,6 +155,31 @@ describe("restoring an editor session", () => {
     expect(useTabErrors.getState()).toEqual({ [selected]: message });
   });
 
+  it("opens a file while deferred features still block session restore", async () => {
+    storeSession(root, {
+      version: 1,
+      layout: { kind: "pane", tabs: [{ path: existing }], active: 0 },
+      activePane: 0,
+      files: {},
+    });
+    useProject.setState({ project: { root, name: "session-restore", settings: {} } as never });
+    beginFeaturesReady();
+    try {
+      controller = new EditorController(createMemoryBackend({ [existing]: text, [`${root}/opened.txt`]: "opened" }));
+      controller.start();
+      await controller.openFile(`${root}/opened.txt`);
+      expect(openFilePaths(useTabs.getState())).toEqual([`${root}/opened.txt`]);
+      finishFeaturesReady();
+      // The restore lands later and merges with the file the user opened instead of replacing it.
+      await vi.waitFor(() =>
+        expect(openFilePaths(useTabs.getState()).sort()).toEqual([existing, `${root}/opened.txt`].sort()),
+      );
+    } finally {
+      finishFeaturesReady();
+      useProject.setState({ project: null, settings: null });
+    }
+  });
+
   it("waits for deferred features before restoring or saving tabs of their kinds", async () => {
     const custom = { kind: "testTable", key: "table-1", data: { name: "orders" } };
     storeSession(root, {
