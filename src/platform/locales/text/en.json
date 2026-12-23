@@ -7184,6 +7184,8 @@
   "Use only the configured package registries": "Use only the configured package registries",
   "Use only {displayName}": "Use only {displayName}",
   "Use semicolons": "Use semicolons",
+  "Use native title bar": "Use native title bar",
+  "Use the window manager's title bar on X11. Restart the IDE to apply changes.": "Use the window manager's title bar on X11. Restart the IDE to apply changes.",
   "Use source settings": "Use source settings",
   "Use the Repository's": "Use the Repository's",
   "Use the query console to change JDBC data.": "Use the query console to change JDBC data.",

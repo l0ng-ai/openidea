@@ -477,11 +477,19 @@ function CloseWithoutWelcomeOption() {
 
 function UiOptionsGrid() {
   const supportsMnemonics = usePlatform((s) => s.os === "windows" || s.os === "linux");
+  const nativeTitleBar = usePlatform((s) => s.os === "linux" && !s.wayland);
   return (
     <Grid
       left={
         <>
           <BoundToggle k="appearance.compactMode" label="Compact mode" hint="UI elements take up less screen space" />
+          {isTauri() && nativeTitleBar && (
+            <BoundToggle
+              k="appearance.nativeTitleBar"
+              label="Use native title bar"
+              hint="Use the window manager's title bar on X11. Restart the IDE to apply changes."
+            />
+          )}
           <BoundToggle k="appearance.fullPathInTitle" label="Always show full path in window header" />
           <BoundToggle
             k="appearance.projectTabsFitNames"
@@ -1426,6 +1434,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Compact mode",
             keywords: [
+              "Use native title bar",
               "Always show full path in window header",
               "Use project colors in main toolbar",
               "Project color strength",

@@ -1461,7 +1461,7 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     }
     #[cfg(target_os = "linux")]
     let show_after_build = {
-        configure_native_titlebar(&mut config);
+        configure_native_titlebar(&mut config, appearance.as_ref());
         crate::linux_window_state::prepare(app, &mut config)
     };
     // Windows opens a project window at the configured size (window-state restores only the
@@ -1554,10 +1554,8 @@ fn decorate_csd(window: &WebviewWindow) {
 }
 
 #[cfg(target_os = "linux")]
-fn configure_native_titlebar(config: &mut WindowConfig) {
-    if !crate::linux_window_state::is_wayland()
-        && std::env::var_os("OPENIDEA_NATIVE_TITLEBAR").as_deref() == Some(std::ffi::OsStr::new("1"))
-    {
+fn configure_native_titlebar(config: &mut WindowConfig, appearance: Option<&AppearanceSettings>) {
+    if !crate::linux_window_state::is_wayland() && appearance.is_some_and(|a| a.native_title_bar) {
         config.decorations = true;
     }
 }
@@ -2734,7 +2732,10 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     windows.set_launch(&label, aux.launch);
     #[cfg(target_os = "linux")]
     {
-        configure_native_titlebar(&mut config);
+        configure_native_titlebar(
+            &mut config,
+            app.try_state::<AppState>().as_ref().map(|s| s.global_settings.effective().appearance).as_ref(),
+        );
         crate::linux_window_state::prepare(app, &mut config);
     }
     let builder = WebviewWindowBuilder::from_config(app, &config);

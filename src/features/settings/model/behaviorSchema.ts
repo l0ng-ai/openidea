@@ -103,6 +103,7 @@ export interface AppearanceExtras {
   reduceMotion: boolean;
   differentToolWindowBackground: boolean;
   compactMode: boolean;
+  nativeTitleBar: boolean;
   /** IDEA "Use smaller indents in trees": tool window trees indent less per level. */
   smallTreeIndents: boolean;
   /**
@@ -256,6 +257,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   reduceMotion: false,
   differentToolWindowBackground: false,
   compactMode: false,
+  nativeTitleBar: false,
   smallTreeIndents: false,
   treeStickyScroll: false,
   treeStickyScrollMaxRows: 5,
@@ -361,6 +363,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     reduceMotion: b("reduceMotion"),
     differentToolWindowBackground: b("differentToolWindowBackground"),
     compactMode: b("compactMode"),
+    nativeTitleBar: b("nativeTitleBar"),
     smallTreeIndents: b("smallTreeIndents"),
     treeStickyScroll: b("treeStickyScroll"),
     treeStickyScrollMaxRows: int(a.treeStickyScrollMaxRows, d.treeStickyScrollMaxRows, TREE_STICKY_MAX_ROWS),
