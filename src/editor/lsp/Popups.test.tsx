@@ -28,15 +28,8 @@ vi.mock("@/workbench/contributions", async (orig) => {
 
 const { LspPopups, DocumentationWindow } = await import("./Popups");
 const { closePopup, focusPopup, openPopup, updatePopup, useLspPopup } = await import("./popupStore");
-const {
-  useDocWindow,
-  useDocWindowOptions,
-  hoverDoc,
-  pushHistory,
-  stepHistory,
-  hoverCandidates,
-  setDocWindowPinned,
-} = await import("./docs");
+const { useDocWindow, useDocWindowOptions, hoverDoc, pushHistory, stepHistory, hoverCandidates, setDocWindowPinned } =
+  await import("./docs");
 const { mountHoverDoc } = await import("./DocView");
 const { hoverSource } = await import("./hover");
 import type { ListPopupItem, ListPreview, LspPopup } from "./popupStore";
