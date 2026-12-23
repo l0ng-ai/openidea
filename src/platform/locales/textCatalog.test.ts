@@ -111,6 +111,7 @@ const UNTRANSLATED = new Set<string>([
   "Laravel Pint",
   "Xdebug",
   "Zig",
+  "YAML",
   // Resource kinds of a browser's network panel
   "Fetch/XHR",
   "JS",

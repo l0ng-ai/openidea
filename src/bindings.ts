@@ -22015,6 +22015,8 @@ export type SmartKeysSettings = {
 	insertPythonSelf?: boolean,
 	/**  Markdown › Use Tab/Shift+Tab to navigate table cells. */
 	markdownTableNavigation?: boolean,
+	/**  YAML › Auto expand key sequences upon paste: `a.b.c` becomes nested keys. */
+	yamlExpandKeysOnPaste?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */
 	backspaceUnindent?: string,
 	/**  The styles Cycle Identifier Case goes through. */
