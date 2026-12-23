@@ -14282,7 +14282,7 @@
   "table": "表",
   "tables": "表",
   "tag": "标签",
-  "tag: · package: · package:mine · process: · message: · pid: · level: · is:crash · is:stacktrace · -term · a|b · (a|b) -c · message~:regex · ↑ for history": "tag: · package: · package:mine · process: · message: · pid: · level: · is:crash · is:stacktrace · -term · a|b · (a|b) -c · message~:regex · ↑ 调出历史",
+  "tag: · package: · package:mine · process: · message: · pid: · level: · age:5m · is:crash · is:stacktrace · -term · a|b · (a|b) -c · message~:regex · ↑ for history": "tag: · package: · package:mine · process: · message: · pid: · level: · age:5m · is:crash · is:stacktrace · -term · a|b · (a|b) -c · message~:regex · ↑ 调出历史",
   "taken while suspended": "暂停时获取",
   "tasks": "任务",
   "tcp://build-host:2376 or ssh://me@build-host": "tcp://build-host:2376 或 ssh://me@build-host",
