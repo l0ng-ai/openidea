@@ -653,7 +653,9 @@ export function parseRemoteLocation(location: string): { target: RemoteTarget; p
         : kind === "iroh"
           ? { kind, host: name }
           : { kind, folder: name, config };
-  return { target, path: rest.slice(slash) };
+  const path = rest.slice(slash);
+  // A Windows host's folder (`C:/src/app`) has no leading slash.
+  return { target, path: (kind === "ssh" || kind === "iroh") && /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path };
 }
 
 /**
