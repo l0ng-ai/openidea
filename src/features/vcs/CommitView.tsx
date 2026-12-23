@@ -1774,7 +1774,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
     [],
   );
   const busy = useCommit((s) => !!s.operation);
-  const loadingAmend = useCommit((s) => s.amend && s.amendPreview?.status === "loading");
+  const loadingAmend = useCommit((s) => s.amend && (s.amendLoading || s.amendPreview?.status === "loading"));
   const scope = useStagedRepositoryScope();
   const excluded = useCommit((s) => s.excludedStagedRepos);
   const hasRepository = !scope || [...scope].some((repo) => !excluded.has(repo));

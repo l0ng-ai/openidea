@@ -102,6 +102,7 @@ import { defineProgressBarUiPoint } from "./views/progressBar";
 import { projectDialog, type DialogDecl } from "./views/dialog";
 import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigForm";
 import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
+import { projectUrlHandler, type UrlHandlerDecl } from "./urlHandlers";
 import { registerContentActions } from "./views/contentActions";
 import {
   PluginContentEditor,
@@ -965,6 +966,10 @@ export function defineViewUiPoints(): () => void {
     defineUiPoint<CommitCheckDecl>("commitChecks", {
       title: "Commit Checks",
       project: ({ pluginId, decl }) => projectCommitCheck(pluginId, decl),
+    }),
+    defineUiPoint<UrlHandlerDecl>("urlHandlers", {
+      title: "URL Handlers",
+      project: (item) => projectUrlHandler(item),
     }),
     defineTemplateUiPoints(),
   ];
