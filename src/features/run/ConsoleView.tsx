@@ -32,7 +32,8 @@ import { useClearableConsole } from "@/workbench/clearConsole";
 import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import type { ConsoleLine, ConsoleModel } from "./console";
 import { findOutputLinks, type FileTarget, type OutputLink } from "./links";
-import { debugConsoleUrl, findByName, openTarget, openUrl, resolveJvmLoggerLinks } from "./navigate";
+import { debugConsoleUrl, findByName, openTarget, openUrl } from "./navigate";
+import { useLoggerLinks } from "./useLoggerLinks";
 import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
 import { useConsoleSelection } from "@/ui/useConsoleSelection";
@@ -100,27 +101,11 @@ const Line = memo(
     /** Start of the link Previous / Next Occurrence stepped to on this line. */
     currentLink?: number;
   }) {
-    const [loggerResult, setLoggerResult] = useState<{ key: string; links: OutputLink[] }>();
-    const loggerLookupStarted = useRef<string | null>(null);
-    const loggerHovered = useRef(false);
-    const loggerKey = `${module ?? ""}\u0000${line.text}`;
-    const resolveLoggerLinks = () => {
-      const text = line.text;
-      const key = loggerKey;
-      if (loggerLookupStarted.current === key) return;
-      loggerLookupStarted.current = key;
-      void resolveJvmLoggerLinks(text, module).then((links) => {
-        if (line.text === text) setLoggerResult({ key, links });
-      });
-    };
-    useEffect(() => {
-      if (loggerHovered.current) resolveLoggerLinks();
-    }, [line.text, module]);
-    const loggerLinks = loggerResult?.key === loggerKey ? loggerResult.links : [];
-    // Logger class lookup is deliberately deferred until the user enters a row.
+    // Not memoised: the open (last) line mutates in place; `memo` below re-renders when the text or its length changes.
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
     const { links: outputLinks, frame } = lineLinks(line);
-    const links = line.kind === "system" ? [] : mergeSegmentLinks([...outputLinks, ...loggerLinks], pluginLinks);
+    const { links: allLinks, hover } = useLoggerLinks(line.text, outputLinks, module);
+    const links = line.kind === "system" ? [] : mergeSegmentLinks(allLinks, pluginLinks);
     const segments = segmentLine(spans, links, marks);
     const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
@@ -137,15 +122,7 @@ const Line = memo(
     // A blank line is an empty row: its height comes from CSS, never from a character in the text.
     if (segments.length === 0) return null;
     return (
-      <span
-        onMouseEnter={() => {
-          loggerHovered.current = true;
-          resolveLoggerLinks();
-        }}
-        onMouseLeave={() => {
-          loggerHovered.current = false;
-        }}
-      >
+      <>
         {segments.map((seg, i) => {
           const base = seg.link?.kind === "plugin" && seg.link.style ? { ...seg.style, ...seg.link.style } : seg.style;
           // A match keeps the span's colours but takes the search background (as IDEA does).
@@ -176,23 +153,24 @@ const Line = memo(
               onClick={(e) => activate(e, seg.link!)}
               role="link"
               tabIndex={-1}
+              {...hover}
               {...marked}
             >
               {seg.text}
             </a>
           ) : seg.mark ? (
             // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position in an immutable line is stable
-            <mark key={i} className={styles.match} style={style} {...marked}>
+            <mark key={i} className={styles.match} style={style} {...hover} {...marked}>
               {seg.text}
             </mark>
           ) : (
             // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position in an immutable line is stable
-            <span key={i} style={style}>
+            <span key={i} style={style} {...hover}>
               {seg.text}
             </span>
           );
         })}
-      </span>
+      </>
     );
   },
   (a, b) =>

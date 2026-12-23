@@ -8,12 +8,6 @@ function files(text: string) {
     .map((l) => ({ ...l.target, text: text.slice(l.start, l.end) }));
 }
 
-function loggerFiles(text: string) {
-  return findJvmLoggerLinks(text)
-    .filter((l): l is Extract<OutputLink, { kind: "file" }> => l.kind === "file")
-    .map((l) => ({ ...l.target, text: text.slice(l.start, l.end) }));
-}
-
 describe("findOutputLinks", () => {
   it.each([":10", ":10:2"])(
     "keeps the narrow path when a message looks like a directory with spaces (%s)",
@@ -217,39 +211,6 @@ describe("findOutputLinks", () => {
     expect(files("(Main.java:3)")[0]).toEqual({ path: "Main.java", line: 3, resolve: "name", text: "Main.java:3" });
   });
 
-  it("finds fully qualified and shortened Java logger class names, not the method", () => {
-    expect(loggerFiles("c.t.c.m.m.M.selectDrawingFilesByMbNoList - [debug,143]")).toEqual([
-      expect.objectContaining({ className: "c.t.c.m.m.M", resolve: "name", jvmClass: true, text: "c.t.c.m.m.M" }),
-    ]);
-    expect(loggerFiles("2026-01-01 INFO com.acme.OrderService.save - started")).toEqual([
-      expect.objectContaining({ className: "com.acme.OrderService", resolve: "name", jvmClass: true, text: "com.acme.OrderService" }),
-    ]);
-  });
-
-  it("keeps logger parsing out of the streaming link pass", () => {
-    expect(files("INFO com.acme.OrderService.save - started")).toEqual([]);
-    expect(loggerFiles("INFO com.acme.OrderService.save - started")).toHaveLength(1);
-  });
-  it("does not turn unknown or unrelated dotted prose into a link", () => {
-    expect(loggerFiles("INFO com.unknown.Missing.save - started")).toEqual([
-      expect.objectContaining({ className: "com.unknown.Missing" }),
-    ]);
-    expect(files("ordinary com.example.text.value - not a JVM log")).toEqual([]);
-  });
-
-  it("supports Kotlin logger names and associates a source line", () => {
-    expect(loggerFiles("INFO com.acme.OrderService.save(OrderService.kt:42) - started")).toContainEqual(
-      expect.objectContaining({ className: "com.acme.OrderService", line: 42, jvmClass: true }),
-    );
-  });
-
-  it("associates a Java logger class with its parenthesized source line", () => {
-    const links = loggerFiles("INFO com.acme.OrderService.save(OrderService.java:42)");
-    expect(links).toContainEqual(
-      expect.objectContaining({ className: "com.acme.OrderService", line: 42, resolve: "name", jvmClass: true, text: "com.acme.OrderService" }),
-    );
-  });
-
   it("go and generic path:line", () => {
     expect(files("    math_test.go:12: expected 1")[0]).toMatchObject({ path: "math_test.go", line: 12 });
     expect(files("./cmd/server/main.go:8:2: undefined: x")[0]).toMatchObject({
@@ -344,9 +305,10 @@ describe("findOutputLinks", () => {
         text: "OrderService.java:5",
       },
     ]);
-    expect(files("错误在com.acme.Foo.bar(Foo.java:3)")).toContainEqual(
-      expect.objectContaining({ path: "com/acme/Foo.java", className: "com.acme.Foo" }),
-    );
+    expect(files("错误在com.acme.Foo.bar(Foo.java:3)")[0]).toMatchObject({
+      path: "com/acme/Foo.java",
+      className: "com.acme.Foo",
+    });
     expect(files("\tat com.acme.Заказ.оформить(Заказ.kt:9)")).toEqual([
       { path: "com/acme/Заказ.kt", line: 9, resolve: "name", className: "com.acme.Заказ", text: "Заказ.kt:9" },
     ]);
@@ -470,5 +432,38 @@ describe("joinPath", () => {
       ])
         expect(joinPath(base, path), `${path} from ${base}`).toMatch(/^\/[^/]/);
     }
+  });
+});
+
+describe("logger classes", () => {
+  const classes = (text: string) => findJvmLoggerLinks(text).map((link) => text.slice(link.start, link.end));
+
+  it("reads the class name in the usual log layouts", () => {
+    // Spring Boot, Logback's default, Log4j with the method and the line, and with the method alone.
+    expect(classes("2026-01-02T10:00:00.1+08:00  INFO 7 --- [main] c.acme.shop.ShopApplication   : Started")).toEqual([
+      "c.acme.shop.ShopApplication",
+    ]);
+    expect(classes("10:00:00.123 [main] DEBUG com.acme.OrderService$Item -- saved")).toEqual([
+      "com.acme.OrderService$Item",
+    ]);
+    expect(classes("[WARN ] c.a.OrderService.save(OrderService.java:42) - slow")).toEqual(["c.a.OrderService"]);
+    expect(classes("INFO c.t.c.m.m.M.selectDrawingFilesByMbNoList - [debug,143]")).toEqual(["c.t.c.m.m.M"]);
+    expect(classes("INFO [com.acme.Заказы] открыт")).toEqual(["com.acme.Заказы"]);
+  });
+
+  it("takes the line from the link after the class", () => {
+    const [link] = findJvmLoggerLinks("INFO com.acme.OrderService.save(OrderService.kt:42) - started");
+    expect(link).toMatchObject({ target: { className: "com.acme.OrderService", line: 42 } });
+  });
+
+  it("leaves other dotted text and the pass over streaming output alone", () => {
+    expect(classes("INFO https://a.example.com/x.Y config.yaml v1.2.Final /srv/app.Main 10.0.0.1")).toEqual([]);
+    expect(findOutputLinks("INFO com.acme.OrderService - started")).toEqual([]);
+  });
+
+  it("reads a long line of dotted names in linear time", () => {
+    const started = performance.now();
+    findJvmLoggerLinks(`INFO ${"a.".repeat(1900)}`);
+    expect(performance.now() - started).toBeLessThan(200);
   });
 });

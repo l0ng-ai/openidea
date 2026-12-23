@@ -51,10 +51,11 @@ import {
 } from "../state";
 import { pushHistory, readHistory, setConsoleHistoryBrowser } from "./expressionHistory";
 import { useExpressionCompletion } from "./ExpressionCompletion";
-import { findOutputLinks, type OutputLink } from "@/features/run/links";
-import { debugConsoleUrl, openTarget, openUrl, resolveJvmLoggerLinks, runDirectory } from "@/features/run/navigate";
+import { findOutputLinks } from "@/features/run/links";
+import { debugConsoleUrl, openTarget, openUrl, runDirectory } from "@/features/run/navigate";
 import { containerTarget } from "@/features/run/remote";
 import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "@/features/run/segments";
+import { useLoggerLinks } from "@/features/run/useLoggerLinks";
 import styles from "./DebugToolWindow.module.css";
 import { textColumns, WidestColumns } from "@/platform/consoleColumns";
 
@@ -107,25 +108,9 @@ const DebugLine = memo(
     /** The Docker / Compose run target the run is in: its absolute paths are the container's. */
     container?: string | null;
   }) {
-    const [loggerResult, setLoggerResult] = useState<{ key: string; links: OutputLink[] }>();
-    const loggerLookupStarted = useRef<string | null>(null);
-    const loggerHovered = useRef(false);
-    const loggerKey = `${module ?? ""}\u0000${line.text}`;
-    const resolveLoggerLinks = () => {
-      const text = line.text;
-      const key = loggerKey;
-      if (loggerLookupStarted.current === key) return;
-      loggerLookupStarted.current = key;
-      void resolveJvmLoggerLinks(text, module).then((links) => {
-        if (line.text === text) setLoggerResult({ key, links });
-      });
-    };
-    useEffect(() => {
-      if (loggerHovered.current) resolveLoggerLinks();
-    }, [line.text, module]);
-    const loggerLinks = loggerResult?.key === loggerKey ? loggerResult.links : [];
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
-    const links = line.category === "system" ? [] : mergeSegmentLinks([...findOutputLinks(line.text), ...loggerLinks], pluginLinks);
+    const { links: outputLinks, hover } = useLoggerLinks(line.text, findOutputLinks(line.text), module);
+    const links = line.category === "system" ? [] : mergeSegmentLinks(outputLinks, pluginLinks);
     const segments = segmentLine(spans, links, marks);
     const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
@@ -141,15 +126,7 @@ const DebugLine = memo(
     };
     if (segments.length === 0) return <>{"\u200B"}</>;
     return (
-      <span
-        onMouseEnter={() => {
-          loggerHovered.current = true;
-          resolveLoggerLinks();
-        }}
-        onMouseLeave={() => {
-          loggerHovered.current = false;
-        }}
-      >
+      <>
         {segments.map((seg, i) => {
           const base = seg.link?.kind === "plugin" && seg.link.style ? { ...seg.style, ...seg.link.style } : seg.style;
           const style = seg.mark
@@ -171,23 +148,24 @@ const DebugLine = memo(
               onClick={(e) => activate(e, seg.link!)}
               role="link"
               tabIndex={-1}
+              {...hover}
               {...marked}
             >
               {seg.text}
             </a>
           ) : seg.mark ? (
             // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position in an immutable line is stable
-            <mark key={i} className={styles.findMatch} style={style} {...marked}>
+            <mark key={i} className={styles.findMatch} style={style} {...hover} {...marked}>
               {seg.text}
             </mark>
           ) : (
             // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position in an immutable line is stable
-            <span key={i} style={style}>
+            <span key={i} style={style} {...hover}>
               {seg.text}
             </span>
           );
         })}
-      </span>
+      </>
     );
   },
   (a, b) =>
