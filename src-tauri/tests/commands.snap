@@ -490,6 +490,7 @@ git_credential_forget                        always             desktop      bin
 git_credentials                              always             desktop      bindings sync
 go_fix_text                                  trusted            project_host bindings async
 go_playground_share                          always             project_host bindings async
+go_route_sources                             trusted            project_host bindings async
 gradle_dependencies                          trusted            project_host bindings async
 gradle_link_projects                         trusted            project_host bindings async
 gradle_published_catalog                     trusted            project_host bindings async

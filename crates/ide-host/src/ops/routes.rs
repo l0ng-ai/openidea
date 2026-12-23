@@ -1,6 +1,6 @@
 //! Web framework routes, source side: the project's files that could declare a route
 //! (Spring's Java and Kotlin, Flask's, FastAPI's and Django's Python, Laravel's and Symfony's PHP
-//! and YAML, ASP.NET Core's C# and Razor Pages, and Node.js's JS/TS), with their text.
+//! and YAML, ASP.NET Core's C# and Razor Pages, Node.js's JS/TS, and Go), with their text.
 //! The UI owns the parsers and the index they feed, so this side stays a cheap scan.
 
 use crate::Host;
@@ -170,12 +170,54 @@ pub(crate) const NODE: RouteFiles = RouteFiles {
     generated: &[],
 };
 
+/// Go routes (`net/http`, Gin, Chi, Gorilla mux): sources that import a router or register a
+/// route, the constants their paths are made of, and `go.mod`, which says what an import path
+/// names. A file with a server's routes often imports no router: it is a field another file
+/// declares. Not the installed packages, nor what Go itself leaves out of a build.
+pub(crate) const GO: RouteFiles = RouteFiles {
+    extensions: &["go", "mod"],
+    rules: &[RouteRule {
+        words: &[
+            "\"github.com/gin-gonic/gin\"",
+            "\"github.com/go-chi/chi",
+            "\"github.com/gorilla/mux\"",
+            "ServeMux",
+            "HandleFunc(",
+            ".Handle(",
+            "StripPrefix(",
+            ".GET(",
+            ".POST(",
+            ".PUT(",
+            ".PATCH(",
+            ".DELETE(",
+            ".Get(\"/",
+            ".Post(\"/",
+            ".Put(\"/",
+            ".Patch(\"/",
+            ".Delete(\"/",
+            ".Group(",
+            ".PathPrefix(",
+            ".Subrouter(",
+            ".Route(",
+            ".Mount(",
+            // A constant with a path, and the module of a `go.mod`.
+            "= \"/",
+            "\ngo 1.",
+        ],
+        owners: &[],
+    }],
+    skipped: &["vendor", "node_modules", "testdata"],
+    generated: &[],
+};
+
 impl RouteFiles {
     fn declares_routes(&self, path: &Path) -> bool {
         path.extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| self.extensions.iter().any(|ext| e.eq_ignore_ascii_case(ext)))
             && !path.components().any(|c| self.skipped.iter().any(|folder| c.as_os_str() == *folder))
+            // Go tests register routes of their own.
+            && !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("_test.go"))
     }
 }
 
@@ -305,8 +347,15 @@ pub async fn node_route_sources(host: &Host, window: &str) -> IdeResult<Vec<Rout
     route_sources(host, window, NODE, "node").await
 }
 
+/// Every `net/http` / Gin / Chi / Gorilla mux route source of the project, for the request-path index.
+#[command(trust = trusted)]
+pub async fn go_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
+    route_sources(host, window, GO, "go").await
+}
+
 ide_command::domain!(
     routes: aspnet_route_sources,
+    go_route_sources,
     node_route_sources,
     php_route_sources,
     python_route_sources,
@@ -606,6 +655,31 @@ mod tests {
         assert!(!NODE.declares_routes(Path::new("node_modules/express/index.js")));
         assert!(!NODE.declares_routes(Path::new("dist/app.js")));
         assert!(!NODE.declares_routes(Path::new("build/app.js")));
+    }
+
+    #[test]
+    fn go_sources_that_register_or_import_a_router_are_read_outside_vendor_and_tests() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = tmp.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("go.mod", "module example.com/shop\n\ngo 1.25\n");
+        write("server/paths.go", "const usersPath = \"/users\"\n");
+        write("main.go", "import \"github.com/go-chi/chi/v5\"\n");
+        write("server/routes.go", "func (s *server) routes() { s.router.Get(\"/users\", s.users()) }\n");
+        write("server/mux.go", "func (s *server) mux() { http.HandleFunc(\"GET /ping\", ping) }\n");
+        write("server/headers.go", "func id(r *http.Request) string { return r.Header.Get(\"X-Id\") }\n");
+        write("server/routes_test.go", "func TestRoutes(t *testing.T) { http.HandleFunc(\"/fake\", fake) }\n");
+        write("server/testdata/src/a.go", "func f() { http.HandleFunc(\"/fixture\", f) }\n");
+        write("vendor/github.com/go-chi/chi/v5/mux.go", "import \"github.com/go-chi/chi/v5\"\n");
+        let files = sources_in(tmp.path(), &[], GO);
+        let found: Vec<String> = files
+            .iter()
+            .map(|f| Path::new(&*f.path).strip_prefix(tmp.path()).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(found, ["go.mod", "main.go", "server/mux.go", "server/paths.go", "server/routes.go"]);
     }
 
     #[test]

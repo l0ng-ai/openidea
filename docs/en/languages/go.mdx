@@ -86,6 +86,8 @@ The **Go Build** and **Go Test** configuration types in **Run › Edit Configura
 
 **Build Project** runs `go build ./...` in each module (each module of a `go.work`); **Rebuild Project** adds `-a`. Compiler errors go to the Build tool window and the editor. **Run with Coverage** on `go test` uses Go's own `-coverprofile`; see [Coverage](/en/guide/coverage).
 
+**HTTP endpoints**: routes of `net/http`, Gin, Chi and Gorilla mux are listed in the **Endpoints** tool window and Search Everywhere, complete in `.http` files, and have an **Open in HTTP Client** gutter icon. See [HTTP Client](/en/guide/http-client#go).
+
 ### Go Playground
 
 Select code in a `.go` file, right-click and choose **Open In › Go Playground** to share it on [go.dev/play](https://go.dev/play/); with nothing selected, or from an editor tab or the Project view, the whole file is shared. OpenIDEA asks before uploading: anyone with the link can read the code. The snippet then opens in the browser, and the notification copies its URL. The Playground runs a complete `package main` program, so select one, and it refuses code over 64 KB.

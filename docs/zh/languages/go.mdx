@@ -86,6 +86,8 @@ GOROOT 和模块缓存会出现在项目视图的 **外部库** 下。
 
 **构建项目** 会在每个模块（`go.work` 中的每个模块）里执行 `go build ./...`，**重新构建项目** 会加上 `-a`。编译错误显示在构建工具窗口和编辑器中。对 `go test` 使用 **使用覆盖率运行** 时，采用 Go 自带的 `-coverprofile`，见[覆盖率](/zh/guide/coverage)。
 
+**HTTP 端点**：`net/http`、Gin、Chi 和 Gorilla mux 的路由会列在 **端点** 工具窗口和随处搜索中，在 `.http` 文件里参与补全，并在编辑器边栏提供 **在 HTTP 客户端中打开** 图标。详见 [HTTP 客户端](/zh/guide/http-client#go)。
+
 ### Go Playground
 
 在 `.go` 文件中选中代码，右键选择 **打开于 › Go Playground**，即可分享到 [go.dev/play](https://go.dev/play/)；没有选中内容，或从编辑器标签页、项目视图中操作时，会分享整个文件。上传前 OpenIDEA 会先询问：任何拥有链接的人都可以查看这段代码。随后代码片段会在浏览器中打开，也可以从通知中复制它的 URL。Playground 运行的是完整的 `package main` 程序，因此请选中完整程序；超过 64 KB 的代码会被拒绝。

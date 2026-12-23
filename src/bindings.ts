@@ -1386,6 +1386,8 @@ export const commands = {
 	 *  and returns the snippet's page.
 	 */
 	goPlaygroundShare: (text: string) => typedError<string, IdeError>(__TAURI_INVOKE("go_playground_share", { text })),
+	/**  Every `net/http` / Gin / Chi / Gorilla mux route source of the project, for the request-path index. */
+	goRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("go_route_sources")),
 	/**  The resolved dependency tree of a Gradle project for one configuration (Dependency Analyzer). */
 	gradleDependencies: (gradlePath: string, configuration: string, offline: boolean, request: RequestId, buildDir: string | null) => typedError<GradleDependency[], IdeError>(__TAURI_INVOKE("gradle_dependencies", { gradlePath, configuration, offline, request, buildDir })),
 	gradleLinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_link_projects", { paths })),
