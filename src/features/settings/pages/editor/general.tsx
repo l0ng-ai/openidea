@@ -17,13 +17,7 @@ import {
 import { commands, isTauri } from "@/platform/ipc";
 import { Checkbox, Icon, Radio, type IconName } from "@/ui";
 import { Row, SearchLabel, Select, Toggle } from "../../components/Form";
-import {
-  useLabelMatch,
-  useLiveExternal,
-  usePageContext,
-  useSearchQuery,
-  useSetting,
-} from "../../components/context";
+import { useLabelMatch, useLiveExternal, usePageContext, useSearchQuery, useSetting } from "../../components/context";
 import { labelMatches } from "../../model/pages";
 import { editorPage } from "./kit";
 import { InlayHintsPanel, inlayHintLabels } from "./InlayHintsPanel";

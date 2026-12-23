@@ -276,8 +276,7 @@ it("does not auto-update while pinned, disabled or the tool window is hidden", (
   installAutoUpdate();
   const view = editor();
   register(view);
-  const move = () =>
-    _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: 24, offset: 24 });
+  const move = () => _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: 24, offset: 24 });
 
   docs.setDocWindowPinned(true);
   move();

@@ -25,8 +25,7 @@ export function parseDocumentationSettings(raw: string | null | undefined): Docu
     return {
       openInPopup:
         typeof value.openInPopup === "boolean" ? value.openInPopup : DEFAULT_DOCUMENTATION_SETTINGS.openInPopup,
-      autoUpdate:
-        typeof value.autoUpdate === "boolean" ? value.autoUpdate : DEFAULT_DOCUMENTATION_SETTINGS.autoUpdate,
+      autoUpdate: typeof value.autoUpdate === "boolean" ? value.autoUpdate : DEFAULT_DOCUMENTATION_SETTINGS.autoUpdate,
     };
   } catch {
     return DEFAULT_DOCUMENTATION_SETTINGS;

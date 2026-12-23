@@ -66,13 +66,7 @@ export function useSettingsFormFor(pageId: string, scope: Scope): SettingsForm {
   );
 }
 
-function useExternalValue<T>(
-  page: string,
-  key: string,
-  base: T,
-  apply: (value: T) => Promise<T>,
-  preferBase = false,
-) {
+function useExternalValue<T>(page: string, key: string, base: T, apply: (value: T) => Promise<T>, preferBase = false) {
   const id = externalKey(page, key);
   const staged = useSettingsDialog((s) => s.stagedExternal[id]);
   const current = useSettingsDialog((s) =>

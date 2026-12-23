@@ -59,11 +59,8 @@ const { disableRemote } = await import("@/platform/remote");
 const { useProject } = await import("@/platform/project");
 const { editorService } = await import("@/workbench/contributions");
 const { stage, useSettingsDialog } = await import("../model/staging");
-const {
-  DEFAULT_DOCUMENTATION_SETTINGS,
-  DOCUMENTATION_SETTINGS_KEY,
-  useDocumentationSettings,
-} = await import("@/platform/documentationSettings");
+const { DEFAULT_DOCUMENTATION_SETTINGS, DOCUMENTATION_SETTINGS_KEY, useDocumentationSettings } =
+  await import("@/platform/documentationSettings");
 
 describe("the native Settings window", () => {
   it("opens even when a page fails to register, and logs why", async () => {
