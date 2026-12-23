@@ -5337,6 +5337,7 @@
   "Restricted projects": "Restricted projects",
   "Result": "Result",
   "Result {n}-{index}": "Result {n}-{index}",
+  "Result: {value}": "Result: {value}",
   "Resumable agents restart automatically on your next message. 0 keeps them running until archived, the window closes, or OpenIDEA quits.": "Resumable agents restart automatically on your next message. 0 keeps them running until archived, the window closes, or OpenIDEA quits.",
   "Resume Indexing": "Resume Indexing",
   "Resume Schedule": "Resume Schedule",
