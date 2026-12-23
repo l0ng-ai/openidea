@@ -8932,6 +8932,8 @@
   "Put Label…": "添加标签…",
   "Put a stack trace or a complete thread dump here:": "在此处放入堆栈跟踪或完整的线程转储：",
   "Put the caret on a method declaration, or add a method breakpoint by name in View Breakpoints.": "请将光标放在方法声明上，或在“查看断点”中按名称添加方法断点。",
+  "Put attributes on one line": "将属性放在一行",
+  "Put attributes on separate lines": "将各属性放在单独的行",
   "PyPI": "PyPI",
   "Python": "Python",
   "Python Console": "Python 控制台",
