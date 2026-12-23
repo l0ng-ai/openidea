@@ -336,6 +336,16 @@ describe("settings pages", () => {
 });
 
 describe("dialogs", () => {
+  it("previews both Rust module layouts for the same input", () => {
+    render(<NewFileDialogHost />);
+    act(() => openNewFileDialog({ directory: "/p", templateId: "rust" }));
+    const name = screen.getByLabelText("Name");
+    fireEvent.change(name, { target: { value: "demo/src/HttpClient" } });
+    expect(name).toHaveAccessibleDescription(/demo\/src\/http_client\.rs$/);
+    fireEvent.keyDown(name, { key: "ArrowDown" });
+    expect(name).toHaveAccessibleDescription(/demo\/src\/http_client\/mod\.rs$/);
+  });
+
   it("offers Exception inside New Java Class", () => {
     render(<NewFileDialogHost />);
     act(() => openNewFileDialog({ directory: "/p/src/main/java/com/acme" }));

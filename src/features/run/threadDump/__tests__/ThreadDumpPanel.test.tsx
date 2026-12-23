@@ -5,6 +5,7 @@ import { usePlatform } from "@/platform/platformInfo";
 import { addThreadDump, updateThreadDump, useStackTraces } from "../../stackTrace";
 import { ThreadDumpPanel } from "../ThreadDumpPanel";
 import { withDumpText, type ThreadDumpTab, type VirtualSource } from "../store";
+import jdk17Juc from "../__fixtures__/jdk17-juc.txt?raw";
 import jdk25Sync from "../__fixtures__/jdk25-sync.txt?raw";
 import jdk25None from "../__fixtures__/jdk25-none.txt?raw";
 import jdk21Mixed from "../__fixtures__/jdk21-mixed.txt?raw";
@@ -145,6 +146,31 @@ describe("ThreadDumpPanel", () => {
     expect(rowNames()).toEqual(["sync-1", "sync-2"]);
   });
 
+  it("filters the list by a stack line, a lock address or a state", () => {
+    open(jdk25Sync);
+    const filterBy = (value: string) =>
+      fireEvent.change(screen.getByRole("textbox", { name: "Filter threads" }), { target: { value } });
+    filterBy("deadlock.java:11");
+    expect(rowNames()).toEqual(["sync-2"]);
+    // sync-1 waits for this lock and sync-2 holds it.
+    filterBy("0x0000007018419290");
+    expect(rowNames()).toEqual(["sync-1", "sync-2"]);
+    filterBy("blocked (on");
+    expect(rowNames()).toEqual(["sync-1", "sync-2"]);
+    filterBy("Thread.sleep");
+    expect(rowNames()).toEqual(["main"]);
+    filterBy("no such frame");
+    expect(screen.queryAllByRole("option")).toEqual([]);
+  });
+
+  it("finds the owner of a java.util.concurrent lock by its address, not only the threads waiting for it", () => {
+    open(jdk17Juc);
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter threads" }), {
+      target: { value: "0x000000701841c728" },
+    });
+    expect(rowNames()).toEqual(["juc-1", "juc-2"]);
+  });
+
   it("hides JVM threads until the toggle shows them", () => {
     open(jdk25Sync);
     expect(rowNames()).toEqual(["main", "sync-1", "sync-2"]);
@@ -230,7 +256,8 @@ describe("virtual threads", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Filter threads" }), { target: { value: "v-" } });
     expect(listLines()).toEqual(["Virtual threads (1)", "<root>", "v-a"]);
     fireEvent.change(screen.getByRole("textbox", { name: "Filter threads" }), { target: { value: "main" } });
-    expect(listLines()).toEqual(["main"]);
+    // idle runs a lambda of Deadlock.main.
+    expect(listLines()).toEqual(["main", "idle"]);
   });
 
   it("shows a selected virtual thread's stack", () => {
@@ -266,6 +293,8 @@ describe("virtual threads", () => {
     expect(screen.getByTestId("thread-state-counts").textContent).not.toContain("UNKNOWN");
     const row = rows().find((r) => r.textContent === "v-juc-1")!;
     expect(within(row).getByLabelText("State unknown")).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter threads" }), { target: { value: "UNKNOWN" } });
+    expect(rowNames()).not.toContain("v-juc-1");
   });
 
   it("adds no note to a Java 25 dump", () => {
@@ -312,6 +341,18 @@ describe("unnamed virtual threads", () => {
     expect(listLines()).toEqual(["Virtual threads (1)", "java.util.concurrent.ThreadPerTaskExecutor@2a", "#102"]);
   });
 
+  it("are found by a line of their stack", () => {
+    openTaken(jdk25None, json25(unnamedDump));
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter threads" }), { target: { value: "work.java:5" } });
+    expect(rowNames()).toEqual(["#101", "#102", "#103"]);
+  });
+
+  it("are found by a lock they wait for or hold", () => {
+    openTaken(jdk25None, json25(unnamedDump));
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter threads" }), { target: { value: "Object@b" } });
+    expect(rowNames()).toEqual(["#101", "#102"]);
+  });
+
   it("are selected from the deadlock banner, and their stack is headed by the id", () => {
     openTaken(jdk25None, json25(unnamedDump));
     const banner = screen.getByRole("alert");
@@ -332,6 +373,145 @@ describe("unnamed virtual threads", () => {
     const id = openTaken(jdk25None, json25(unnamedDump));
     fireEvent.click(within(screen.getByRole("alert")).getAllByRole("button", { name: "#102" })[0]!);
     act(() => updateThreadDump(id, (t) => withDumpText(t, jdk25None, json25(unnamedDump))));
+    expect(selectedName()).toBe("#102");
+  });
+});
+
+describe("Merge identical stack traces", () => {
+  const LOCK = "- parking to wait for  <0x00000007000000a0>  (a java.util.concurrent.locks.AbstractQueuedSynchronizer)";
+  const jstack = (name: string, n: number, state: string, frames: string[]) =>
+    [
+      `"${name}" #${n} prio=5 os_prio=31 tid=0x${n} nid=${n} waiting on condition`,
+      `   java.lang.Thread.State: ${state}`,
+      ...frames.map((f) => `\t${f}`),
+      "",
+    ].join("\n");
+  const idle = ["at jdk.internal.misc.Unsafe.park(Native Method)", LOCK, "at app.Pool.take(Pool.java:12)"];
+  const pool = [
+    "Full thread dump OpenJDK 64-Bit Server VM (25.0.3+9-LTS mixed mode, sharing):",
+    "",
+    jstack("main", 1, "RUNNABLE", ["at app.Main.main(Main.java:3)"]),
+    jstack("worker-1", 31, "WAITING (parking)", idle),
+    jstack("worker-2", 32, "RUNNABLE", ["at app.Job.run(Job.java:8)"]),
+    jstack("worker-3", 33, "WAITING (parking)", idle),
+    jstack("worker-4", 34, "WAITING (parking)", idle),
+    jstack("timed", 35, "TIMED_WAITING (parking)", idle),
+    jstack("other-lock", 36, "WAITING (parking)", [idle[0]!, LOCK.replace("a0>", "b0>"), idle[2]!]),
+    jstack("bare-1", 37, "RUNNABLE", []),
+    jstack("bare-2", 38, "RUNNABLE", []),
+  ].join("\n");
+  const names = ["main", "worker-1", "worker-2", "worker-3", "worker-4", "timed", "other-lock", "bare-1", "bare-2"];
+  const merged = ["main", "worker-1and 2 similar", "worker-2", "timed", "other-lock", "bare-1", "bare-2"];
+
+  const toggle = () => screen.getByRole("button", { name: "Merge identical stack traces" });
+  const select = (name: string) => fireEvent.mouseDown(rows().find((r) => r.textContent === name)!);
+  const stack = () => screen.getByRole("log").textContent ?? "";
+
+  it("is off until pressed, and lists every thread again when released", () => {
+    open(pool);
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    expect(rowNames()).toEqual(names);
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    expect(rowNames()).toEqual(merged);
+    fireEvent.click(toggle());
+    expect(rowNames()).toEqual(names);
+  });
+
+  it("names every merged thread under their one stack", () => {
+    open(pool);
+    fireEvent.click(toggle());
+    select("worker-1and 2 similar");
+    for (const name of ["worker-1", "worker-3", "worker-4"]) expect(stack()).toContain(`"${name}"`);
+    expect(stack()).not.toContain('"worker-2"');
+    expect(stack().split("app.Pool.take")).toHaveLength(2);
+    expect(stack().indexOf("app.Pool.take")).toBeLessThan(stack().indexOf('"worker-3"'));
+    select("main");
+    expect(stack()).not.toContain("Threads with this stack trace:");
+  });
+
+  it("keeps the selected thread when its row merges into another", () => {
+    const id = open(pool);
+    select("worker-3");
+    fireEvent.click(toggle());
+    expect(selectedName()).toBe("worker-1and 2 similar");
+    act(() => updateThreadDump(id, (t) => withDumpText(t, pool, null)));
+    expect(rowNames()).toEqual(merged);
+    fireEvent.click(toggle());
+    expect(selectedName()).toBe("worker-3");
+  });
+
+  it("keeps the row selected when the filter drops the selected thread but not the row", () => {
+    open(pool);
+    select("worker-3");
+    fireEvent.click(toggle());
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter threads" }), { target: { value: "worker-1" } });
+    expect(rowNames()).toEqual(["worker-1"]);
+    expect(selectedName()).toBe("worker-1");
+    expect(stack()).toContain('"worker-1"');
+    expect(stack()).not.toContain('"worker-3"');
+  });
+
+  it("merges the threads a stack line finds, with the whole row", () => {
+    open(pool);
+    fireEvent.click(toggle());
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter threads" }), { target: { value: "app.Pool.take" } });
+    expect(rowNames()).toEqual(["worker-1and 2 similar", "timed", "other-lock"]);
+  });
+
+  it("keeps virtual threads apart that wait for or hold different locks, which their frames do not show", () => {
+    const threads = [
+      vthread("100", "BLOCKED", { blockedOn: "java.lang.Object@a" }),
+      vthread("101", "BLOCKED", { blockedOn: "java.lang.Object@a" }),
+      vthread("102", "BLOCKED", { blockedOn: "java.lang.Object@b" }),
+      vthread("103", "BLOCKED", {
+        blockedOn: "java.lang.Object@a",
+        monitorsOwned: [{ depth: 1, locks: ["java.lang.Object@c"] }],
+      }),
+    ];
+    const virtual = JSON.stringify({ threadDump: { threadContainers: [{ container: "pool-a", threads }] } });
+    openTaken(jdk25None, json25(virtual));
+    fireEvent.click(toggle());
+    const lines = listLines();
+    expect(lines.slice(lines.indexOf("pool-a") + 1)).toEqual(["#100and 1 similar", "#102", "#103"]);
+  });
+
+  it("merges only the threads the filter leaves, and still counts each one", () => {
+    open(pool);
+    fireEvent.click(toggle());
+    expect(screen.getByTestId("thread-state-counts").textContent).toContain("WAITING 4");
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter threads" }), { target: { value: "worker-4" } });
+    expect(rowNames()).toEqual(["worker-4"]);
+  });
+
+  it("keeps virtual threads in their containers and the heading's count of all of them", () => {
+    const vthreads = (from: number) => [0, 1].map((i) => vthread(String(from + i), "WAITING"));
+    const virtual = JSON.stringify({
+      threadDump: {
+        threadContainers: [
+          { container: "pool-a", threads: vthreads(100) },
+          { container: "pool-b", threads: vthreads(200) },
+        ],
+      },
+    });
+    openTaken(jdk25None, json25(virtual));
+    fireEvent.click(toggle());
+    const lines = listLines();
+    expect(lines.slice(lines.indexOf("Virtual threads (4)"))).toEqual([
+      "Virtual threads (4)",
+      "pool-a",
+      "#100and 1 similar",
+      "pool-b",
+      "#200and 1 similar",
+    ]);
+  });
+
+  it("never merges deadlocked threads", () => {
+    // #101 and #102 have the same frames, and only their locks tell them apart.
+    openTaken(jdk25None, json25(unnamedDump));
+    fireEvent.click(toggle());
+    expect(listLines()).toEqual(expect.arrayContaining(["#101", "#102"]));
+    fireEvent.click(within(screen.getByRole("alert")).getAllByRole("button", { name: "#102" })[0]!);
     expect(selectedName()).toBe("#102");
   });
 });

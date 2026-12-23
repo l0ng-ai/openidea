@@ -32,6 +32,17 @@ export function openNewFileDialog(r: Request) {
 
 const close = () => useNewFile.setState({ request: null });
 
+/** Both layouts use the same module template, including any user edits. */
+function withModuleLayout(template: FileTemplate): FileTemplate {
+  if (template.id !== "rust") return template;
+  const kinds = template.kinds.flatMap((kind) =>
+    kind.id === "module" && (kind.extension ?? template.extension) === "rs"
+      ? [kind, { ...kind, id: "module-dir", label: "Module (mod.rs)" }]
+      : kind,
+  );
+  return { ...template, kinds };
+}
+
 export function NewFileDialogHost() {
   const { request, seq } = useNewFile();
   const templates = useFileTemplates((s) => s.templates);
@@ -45,7 +56,7 @@ export function NewFileDialogHost() {
     return (
       <NameStep
         key={`${seq}:${template.id}`}
-        template={template}
+        template={withModuleLayout(template)}
         directory={request.directory}
         initialName={request.name ?? template.defaultName}
         initialKind={request.kindId}
@@ -146,7 +157,7 @@ function NameStep({
   const [pkg, setPkg] = useState("");
   const root = useProject((s) => s.project?.root ?? "");
   const effective = withKind(template, template.kinds[kind]);
-  const plan = planFile(effective, directory, name);
+  const plan = planFile(effective, directory, name, template.kinds[kind]?.id);
   const packageStyle = packageStyleFor(effective);
 
   useEffect(() => {
@@ -186,6 +197,7 @@ function NameStep({
         values,
         () => !active.current,
       );
+      if (!created && active.current) close();
     } catch (e) {
       if (created) {
         notifications().notify({

@@ -2080,8 +2080,7 @@ function TwoPaneDiff({
       {
         id: "help",
         label: "Help",
-        run: () =>
-          void openExternalUrl("https://github.com/l0ng-ai/openidea/blob/main/docs/en/guide/vcs.mdx#diff-viewer"),
+        run: () => void openExternalUrl("https://openidea.sh/en/guide/vcs#diff-viewer"),
       },
       ...contribs.flatMap((c) => {
         const items = c.settingsItems?.() ?? [];

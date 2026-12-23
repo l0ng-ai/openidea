@@ -34,6 +34,7 @@ import {
   setViewMode,
   setViewOption,
   useProjectTree,
+  applyFsChange,
 } from "./store";
 import type { OutlineItem, ProjectInfo, UnityProjectInfo } from "@/bindings";
 import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
@@ -658,6 +659,26 @@ describe("ProjectView", () => {
     } finally {
       gate.resolve();
     }
+  });
+
+  it("shows no expand arrow on a folder read and found empty, until something is added to it", async () => {
+    const { tree, row, rows } = setup();
+    await waitFor(() => expect(row("src")).toBeDefined());
+    await act(() => fs.createDir(`${ROOT}/empty`));
+    await act(() => applyFsChange({ created: [`${ROOT}/empty`], modified: [], removed: [] }));
+    expect(row("empty")).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.mouseDown(row("empty"));
+    tree.focus();
+    fireEvent.keyDown(tree, { key: "ArrowRight" });
+    await waitFor(() => expect(row("empty")).not.toHaveAttribute("aria-expanded"));
+    expect(row("empty").querySelector('[class*="chevron"] svg')).toBeNull();
+
+    const file = `${ROOT}/empty/New.ts`;
+    await act(() => fs.createFile(file));
+    await act(() => applyFsChange({ created: [file], modified: [], removed: [] }));
+    expect(row("empty")).toHaveAttribute("aria-expanded", "true");
+    expect(rows()).toContain("New.ts");
   });
 
   it("closes every workspace root and reopens only the chosen root", async () => {

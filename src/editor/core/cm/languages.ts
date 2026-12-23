@@ -30,6 +30,7 @@ import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
 import { wildcardMatch } from "@/platform/fileTypes";
 import { CSS_TAGS } from "./cssTags";
+import { jsChainIndent } from "./jsChains";
 import { JS_TAGS } from "./jsTags";
 import { literalBounds } from "./javaLiterals";
 import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
@@ -866,6 +867,15 @@ const EXTRA_SUPPORT: Record<string, Extension[]> = {
   JSON: [jsonEscapes],
   Kotlin: [kotlinContinuation],
   YAML: [yamlIndent],
+  JavaScript: [jsChainIndent],
+  TypeScript: [jsChainIndent],
+  JSX: [jsChainIndent],
+  TSX: [jsChainIndent],
+  "Angular TypeScript": [jsChainIndent],
+  Astro: [jsChainIndent],
+  HTML: [jsChainIndent],
+  Svelte: [jsChainIndent],
+  Vue: [jsChainIndent],
 };
 
 function patchSupport(desc: LanguageDescription, support: LanguageSupport): LanguageSupport {

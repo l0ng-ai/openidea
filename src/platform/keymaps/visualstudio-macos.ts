@@ -8,6 +8,7 @@ import { intellijMacos } from "./intellij-macos";
 
 export const visualStudioMacos: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "build.buildProject": ["F7"],

@@ -27,6 +27,7 @@ import { loadExceptionClasses } from "./breakpoints/exceptionClasses";
 import { loadJsBreakpoints, watchPageSessions } from "./js/eventBreakpoints";
 import { watchNetworkSessions } from "./js/networkSessions";
 import { loadResponseOverrides, watchOverrideSessions } from "./js/responseOverrides";
+import { loadPinnedFields } from "./pinnedFields";
 import { watchProfiledSessions } from "./js/profile";
 import { loadSpecialBreakpoints, moveSpecial } from "./breakpoints/special";
 import { breakpointGutter } from "./editor/breakpointGutter";
@@ -89,6 +90,7 @@ export function activate(): () => void {
     View: lazyComponent(() => import("./ui/DebugToolWindow").then((m) => m.DebugServiceView)),
   });
   loadWatches(useProject.getState().project?.root ?? null);
+  loadPinnedFields(useProject.getState().project?.root ?? null);
   publishContext();
   loadBreakpoints(useProject.getState().project?.root ?? null);
   loadExceptionBreakpoints(useProject.getState().project?.root ?? null);
@@ -199,6 +201,7 @@ export function activate(): () => void {
         useOverlays.setState({ attach: null, markObject: null });
         resetSessions();
         loadWatches(root);
+        loadPinnedFields(root);
         loadBreakpoints(root);
         loadExceptionBreakpoints(root);
         loadExceptionClasses(root);
