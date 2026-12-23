@@ -259,6 +259,9 @@ describe("docker run targets", () => {
     expect(isDockerfile("/p/Dockerfile.dev")).toBe(true);
     expect(isDockerfile("/p/api.dockerfile")).toBe(true);
     expect(isDockerfile("/p/Dockerfiles.md")).toBe(false);
+    expect(isDockerfile("/p/Dockerfile.dockerignore")).toBe(false);
+    expect(isDockerfile("/p/Containerfile.dev.containerignore")).toBe(false);
+    expect(isDockerfile("/p/Dockerfile.ignore")).toBe(true);
     expect(isComposeFile("/p/docker-compose.yml")).toBe(true);
     expect(isComposeFile("/p/compose.override.yaml")).toBe(true);
     expect(isComposeFile("/p/values.yaml")).toBe(false);

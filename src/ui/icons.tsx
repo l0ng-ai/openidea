@@ -1482,6 +1482,7 @@ const FILE_NAMES = table({
 
 /** Name patterns, tried in order (lower-case names). */
 const NAME_PATTERNS: readonly (readonly [RegExp, IconName])[] = [
+  [/\.(dockerignore|containerignore)$/, "file-ignored"],
   [/^(dockerfile|containerfile)[.-]/, "file-docker"],
   [/^.*compose.*\.ya?ml$/, "file-docker"],
   [/^\.env(\.|$)/, "file-dotenv"],
