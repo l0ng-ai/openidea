@@ -677,6 +677,16 @@ describe("C++ gutter icons after a run", () => {
     });
   });
 
+  it("does not take a Catch2 or doctest test for another whose name differs in parentheses", () => {
+    const source = ['TEST_CASE("sizes") {}', 'TEST_CASE("sizes (big)") {}', 'TEST_CASE("sizes [1]") {}'];
+    const expected = { sizes: "passed", "sizes (big)": "failed", "sizes [1]": "passed" };
+    const output = [...catch2("sizes"), ...catch2("sizes (big)", true), ...catch2("sizes |[1|]")];
+    expect(icons("catch2", source, output)).toEqual(expected);
+    clearTestStates();
+    const printed = [...doctest("sizes"), ...doctest("sizes (big)", true), ...doctest("sizes [1]"), "=".repeat(79)];
+    expect(icons("doctest", source, printed)).toEqual(expected);
+  });
+
   it("shows the result of doctest's template tests, in a suite or not", () => {
     const source = [
       'TEST_CASE_TEMPLATE("sizes", T, int, char) {}',

@@ -83,6 +83,94 @@ describe("test states for the run gutter", () => {
     expect(testState({ path: ["adds"], file: "src/tally/main.zig" })).toBeNull();
   });
 
+  it("tells apart titles that differ in their parentheses, brackets or text before a dot", () => {
+    run([
+      { type: "result", path: ["src/a.test.ts", "parse (a)"], status: "failed" },
+      { type: "result", path: ["src/a.test.ts", "parse (b)"], status: "passed" },
+      { type: "result", path: ["src/a.test.ts", "at [0]"], status: "failed" },
+      { type: "result", path: ["src/a.test.ts", "at [1]"], status: "passed" },
+      { type: "result", path: ["src/a.test.ts", "reads config.json"], status: "failed" },
+      { type: "result", path: ["src/a.test.ts", "json"], status: "passed" },
+      { type: "result", path: ["src/a.test.ts", "Cart (guest)", "adds"], status: "failed" },
+      { type: "result", path: ["src/a.test.ts", "Cart (user)", "adds"], status: "passed" },
+    ]);
+    const state = (...path: string[]) => testState({ path, file: "/work/app/src/a.test.ts", titles: true });
+    expect(state("parse (a)")).toBe("failed");
+    expect(state("parse (b)")).toBe("passed");
+    expect(state("parse")).toBeNull();
+    expect(state("at [0]")).toBe("failed");
+    expect(state("at [1]")).toBe("passed");
+    expect(state("reads config.json")).toBe("failed");
+    expect(state("json")).toBe("passed");
+    expect(state("Cart (guest)")).toBe("failed");
+    expect(state("Cart (user)")).toBe("passed");
+    expect(state("Cart (user)", "adds")).toBe("passed");
+  });
+
+  it("matches a title filled in from a table or a template to every test it names", () => {
+    run([
+      { type: "result", path: ["src/a.test.ts", "adds (1, 2)"], status: "passed" },
+      { type: "result", path: ["src/a.test.ts", "adds (2, 2)"], status: "failed" },
+      { type: "result", path: ["src/a.test.ts", "subs [1]"], status: "passed" },
+    ]);
+    const state = (title: string) => testState({ path: [title], file: "/work/app/src/a.test.ts", titles: true });
+    expect(state("adds (%i, %i)")).toBe("failed");
+    expect(state("adds ($a, $b.c)")).toBe("failed");
+    expect(state("adds (${a}, ${b})")).toBe("failed");
+    expect(state("subs [%#]")).toBe("passed");
+    expect(state("adds (n)")).toBeNull();
+  });
+
+  it("tells apart titles with a dollar or percent sign that is no placeholder", () => {
+    run([
+      { type: "result", path: ["src/a.test.ts", "refunds $5 (card)"], status: "failed" },
+      { type: "result", path: ["src/a.test.ts", "refunds $5 (cash)"], status: "passed" },
+    ]);
+    const query = { path: ["refunds $5 (cash)"], file: "/work/app/src/a.test.ts", titles: true };
+    expect(testState(query)).toBe("passed");
+  });
+
+  it("matches a title with what the reporter printed after it, or took for a duration", () => {
+    run([
+      { type: "result", path: ["src/a.test.ts", "flaky (slow) (retry x2)"], status: "passed" },
+      { type: "result", path: ["src/a.test.ts", "again (b) 2ms (repeat x3)"], status: "failed" },
+      { type: "result", path: ["src/a.test.ts", "cart (2)", "adds"], status: "passed" },
+      { type: "result", path: ["src/a.test.ts", "waits"], status: "passed" },
+      { type: "result", path: ["src/a.test.ts", "case (1)"], status: "failed" },
+    ]);
+    const state = (...path: string[]) => testState({ path, file: "/work/app/src/a.test.ts", titles: true });
+    expect(state("flaky (slow)")).toBe("passed");
+    expect(state("again (b)")).toBe("failed");
+    expect(state("again (a)")).toBeNull();
+    expect(state("cart")).toBe("passed");
+    expect(state("waits (500 ms)")).toBe("passed");
+    expect(state("case (%$)")).toBe("failed");
+    expect(state("case ($#)")).toBe("failed");
+  });
+
+  it("matches a name CTest qualified, unless the test has a result of its own", () => {
+    run([
+      { type: "result", path: ["unit.sizes (big)"], status: "failed" },
+      { type: "result", path: ["sorts [asan]"], status: "failed" },
+    ]);
+    expect(testState({ path: ["sizes (big)"], titles: true })).toBe("failed");
+    expect(testState({ path: ["sorts"], titles: true })).toBe("failed");
+    expect(testState({ path: ["sorts [tsan]"], titles: true })).toBeNull();
+    run([
+      { type: "result", path: ["unit.finds [asan]"], status: "failed" },
+      { type: "result", path: ["adds [1] [asan]"], status: "failed" },
+      { type: "result", path: ["adds [2] [asan]"], status: "passed" },
+    ]);
+    expect(testState({ path: ["finds"], titles: true })).toBe("failed");
+    expect(testState({ path: ["adds [1]"], titles: true })).toBe("failed");
+    expect(testState({ path: ["adds [2]"], titles: true })).toBe("passed");
+    // A pass of the executable run directly doesn't hide CTest's failure.
+    run([{ type: "result", path: ["sizes (big)"], status: "passed" }]);
+    expect(testState({ path: ["sizes (big)"], titles: true })).toBe("failed");
+    run([{ type: "result", path: ["sorts"], status: "passed" }]);
+    expect(testState({ path: ["sorts"], titles: true })).toBe("passed");
+  });
+
   it("newer runs win and listeners hear about changes", () => {
     const listener = vi.fn();
     const off = onTestStatesChanged(listener);
