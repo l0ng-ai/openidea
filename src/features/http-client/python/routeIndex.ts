@@ -7,7 +7,7 @@ import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { deletedDrafts, fileChanges, type FileChange } from "../fileChanges";
-import { missingModules, parsePython, routesOf, type PythonFile, type PythonRoute } from "./routes";
+import { MAX_HOPS, missingModules, parsePython, routesOf, type PythonFile, type PythonRoute } from "./routes";
 
 export const PYTHON_ENDPOINTS = "http.python";
 
@@ -20,7 +20,7 @@ interface Index {
   /** Includes the extra modules that supply route prefixes, even during the first read. */
   updated?: Promise<Map<string, PythonFile>>;
   routes: EndpointEntry[] | null;
-  /** Paths tried for a module that a prefix names a value from, found or not. */
+  /** Paths tried for a module that a prefix names a value from or a router is imported through, found or not. */
   tried: Set<string>;
 }
 
@@ -73,10 +73,10 @@ export async function pythonEndpointsOf(root: string, path: string, text: string
   const files = new Map(await updated(current(root), root));
   const source = sourceAt(root, ipcPath(path), text);
   if (!source) return [];
-  files.set(source.path, parsePython({ ...source, path }));
+  files.set(source.path, parsePython(source));
   return routesOf([...files.values()])
-    .filter((r) => r.path === path)
-    .map(entry);
+    .filter((r) => r.path === source.path)
+    .map((r) => entry({ ...r, path }));
 }
 
 function current(root: string): Index {
@@ -98,7 +98,7 @@ const projectOf = (root: string): ProjectInfo | null => {
   return project?.root === root ? project : null;
 };
 
-/** The index's files, with the changed ones read again and the modules their prefixes name added. */
+/** The index's files, with the changed ones read again and the modules `missingModules` names added. */
 function updated(index: Index, root: string): Promise<Map<string, PythonFile>> {
   if (index.updated && !pending.size) return index.updated;
   const changes = pending;
@@ -126,10 +126,16 @@ async function update(index: Index, root: string, changes: Map<string, FileChang
 const readText = (path: string) => call(commands.fsReadText(path)).catch(() => null);
 
 /**
- * Reads the modules a prefix names a value from (a settings module), from the folders above the
- * file that imports them: `app.core.config` next to `app/main.py` is `app/core/config.py` there.
+ * Reads the modules a prefix names a value from (a settings module) or a router is imported through
+ * (a package's `__init__.py`), from the folders above the file that imports them: `app.core.config`
+ * next to `app/main.py` is `app/core/config.py` there.
  */
-async function addNamedModules(index: Index, files: Map<string, PythonFile>, root: string, hops = 2): Promise<void> {
+async function addNamedModules(
+  index: Index,
+  files: Map<string, PythonFile>,
+  root: string,
+  hops = MAX_HOPS,
+): Promise<void> {
   const wanted = missingModules([...files.values()]).flatMap(({ file, module }) => {
     const tail = module.replace(/\./g, "/");
     // The file's folder and each one above it, up to its project folder.
@@ -146,7 +152,8 @@ async function addNamedModules(index: Index, files: Map<string, PythonFile>, roo
     const source = texts[i] && !deleted.has(path) ? sourceAt(root, path, texts[i]!) : null;
     if (source) files.set(path, parsePython(source));
   });
-  // A module read now may name a value from one more (a settings module importing its defaults).
+  // A module read now may name a value from one more (a settings module importing its defaults),
+  // or import the router from one more.
   if (hops > 1) await addNamedModules(index, files, root, hops - 1);
 }
 
