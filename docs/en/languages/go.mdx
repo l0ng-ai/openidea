@@ -15,15 +15,42 @@ If gopls is missing, OpenIDEA shows a **gopls is not installed** notification wi
 
 ### Go SDK
 
-**Settings › Languages & Frameworks › Go** has three settings:
+Configure the SDK, hot reload and formatting in **Settings › Languages & Frameworks › Go**.
 
 - **GOROOT** selects the Go SDK for gopls, builds, runs, tests and local debugging. **Default** respects mise and asdf pins and otherwise uses `go` on `PATH`.
 - **Project GOPATH**: empty uses `go env GOPATH`.
+- **Air mode** controls when Air rebuilds and restarts Go programs after file changes. Defaults to **Auto**.
 - **Format with gofumpt**: gopls formats with [gofumpt](https://github.com/mvdan/gofumpt), a stricter gofmt, when you reformat code (gopls `gofumpt` setting). Off by default.
 
 The GOROOT list shows the SDKs the IDE finds: the `go` on `PATH`, `/usr/local/go`, Homebrew and `/usr/lib/go` installs, SDKs in `~/sdk` (installed with `golang.org/dl`), toolchains Go downloaded itself (`~/go/pkg/mod/golang.org/toolchain@…`), and mise and asdf installs.
 
 In a run, build, test or local debug session, Go downloads and uses the version a module needs when the selected SDK is older. With `GOTOOLCHAIN=local` it can't, so OpenIDEA checks the SDK against the `go` directive in the active `go.work` or, outside a workspace, the nearest `go.mod`. If the SDK is too old, the launch stops and shows the selected and required versions. If Delve rejects the Go version, the IDE shows Delve’s own error. Choose **Go Settings…** to select a compatible SDK, then try again.
+
+### Air hot reload
+
+Choose **Air mode** in **Settings › Languages & Frameworks › Go**. Select **This project** to override the global mode for the current project.
+
+If a run needs Air and it is missing, choose **Install and Run** to install it in the IDE's tools directory with `go install` and start hot reload. Choose **Run without Air** or press Escape to use the original Go configuration for this run. Cancelling the installation or an installation failure has the same effect. Your Air mode stays unchanged. You can also [install Air manually](https://github.com/air-verse/air#installation).
+
+Select **Don't ask again for this project** to skip future installation prompts on this machine. If you install Air later, OpenIDEA will still detect it. To restore the prompt, open the project's Go settings and select **Ask to install Air when missing**.
+
+- **Auto** checks for `.air.toml` in the current Go module directory or the open project's root on each run. A `.config/air.toml` file or a custom path alone won't enable Air.
+- **Always on** runs Air even without a configuration file.
+- **Always off** keeps Air disabled across restarts, even if you add `.air.toml`. Switch back to **Auto** to resume detection.
+
+Air watches files during local `go run` and Go Build with **Run after build** selected. Click **Stop** to stop watching. Closing the project or revoking trust also stops Air and the service it started.
+
+Dry runs (`-n`), runs with input redirected from a file, before-launch tasks and background checks use Go directly and skip the Air installation prompt. Tests, debugging and build-only configurations are unaffected.
+
+When Air is enabled, OpenIDEA checks the current Go module directory first, then the root of the project that owns the run configuration. Each project in a workspace uses its own configuration. In each directory OpenIDEA looks for `.air.toml` before `.config/air.toml`. On the first match, it starts Air in that module or project root and uses the file's build command.
+
+In **Always on** mode, **Configuration file** supplies a fallback if neither directory has an Air configuration. Leave it empty to build the selected entry point, such as `./cmd/server`. Leave **Air executable** empty to let the IDE find `air`. Both fields accept absolute paths or paths relative to the Go module directory.
+
+#### Projects with multiple applications
+
+In **Run › Edit Configurations**, select a local Go application. **Air mode** defaults to **Inherit project settings**. The preview shows whether the application will run with Air and which file it will use. You can also hover over the selected configuration in the toolbar to see this information. Choose **Always off** to run this application directly, or **Always on** to optionally specify an **Air configuration file** for this application only. An explicit file here takes priority over auto-detected files. Relative paths start at the Go module directory.
+
+If a shared configuration builds `./cmd/api` and you run `./cmd/worker`, OpenIDEA detects the conflicting targets in a simple `go build` command and runs the worker directly with Go. For custom scripts whose target cannot be inferred, Air follows the script. Select a separate file for each application when using such scripts.
 
 ### Build tags
 

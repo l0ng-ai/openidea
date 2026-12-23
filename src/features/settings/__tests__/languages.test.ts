@@ -16,6 +16,27 @@ import { tildify } from "../languages/components";
 import { validateSettings } from "../model/schema";
 
 describe("languages settings", () => {
+  it("defaults Air to auto and preserves explicit modes over legacy boolean choices", () => {
+    const defaults = { airMode: "auto", airPath: "", airConfig: "" };
+    expect(validateLanguages({ go: { goroot: "/go" } }).go).toMatchObject(defaults);
+    expect(validateLanguages({ go: { airEnabled: "true", airPath: 1, airConfig: false } }).go).toMatchObject(defaults);
+    expect(validateLanguages({ go: { airEnabled: true } }).go.airMode).toBe("always");
+    expect(validateLanguages({ go: { airEnabled: false } }).go.airMode).toBe("off");
+    expect(validateLanguages({ go: { airMode: "auto", airEnabled: false } }).go.airMode).toBe("auto");
+    expect(validateLanguages({ go: { airMode: "off", airEnabled: true } }).go.airMode).toBe("off");
+    expect(validateLanguages({ go: { airMode: "unknown" } }).go.airMode).toBe("auto");
+  });
+
+  it("preserves the Air mode and custom paths through settings normalization", () => {
+    const go = { airMode: "always", airPath: " /Go Tools/air ", airConfig: " config/air.dev.toml " };
+    const settings = validateSettings({ languages: { go } });
+    expect(validateSettings(settings).languages.go).toMatchObject({
+      airMode: "always",
+      airPath: "/Go Tools/air",
+      airConfig: "config/air.dev.toml",
+    });
+  });
+
   it("refreshes Unity by default for existing settings and keeps an explicit opt-out", () => {
     expect(validateSettings({ languages: { swift: { xcode: "" } } }).languages.unity.refreshOnSave).toBe(true);
     expect(validateSettings({ languages: { unity: { refreshOnSave: false } } }).languages.unity.refreshOnSave).toBe(

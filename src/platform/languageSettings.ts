@@ -4,6 +4,7 @@
  */
 import { useMemo } from "react";
 import type {
+  GoAirMode,
   MarkdownDefaultViewMode,
   MarkdownPreviewLayout,
   MarkdownSoftLineBreaks,
@@ -246,6 +247,9 @@ export interface LanguagesValid {
     goroot: string;
     gopath: string;
     gofumpt: boolean;
+    airMode: GoAirMode;
+    airPath: string;
+    airConfig: string;
     buildTags: GoBuildTags;
     modules: { env: Record<string, string>; autoVendor: boolean };
   };
@@ -397,6 +401,9 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     goroot: "",
     gopath: "",
     gofumpt: false,
+    airMode: "auto",
+    airPath: "",
+    airConfig: "",
     buildTags: DEFAULT_GO_BUILD_TAGS,
     modules: { env: {}, autoVendor: true },
   },
@@ -478,6 +485,11 @@ const markdownSoftLineBreaks = (v: unknown): MarkdownSoftLineBreaks =>
   oneOf(v, ["standard", "break"], DEFAULT_LANGUAGES.markdown.softLineBreaks);
 const mdxExecutionPolicy = (v: unknown): MdxExecutionPolicy =>
   oneOf(v, ["ask", "trusted", "off"], DEFAULT_LANGUAGES.markdown.mdxExecution);
+
+function goAirMode(go: Obj): GoAirMode {
+  if (!("airMode" in go) && typeof go.airEnabled === "boolean") return go.airEnabled ? "always" : "off";
+  return oneOf(go.airMode, ["auto", "always", "off"], DEFAULT_LANGUAGES.go.airMode);
+}
 
 /** Project-relative folder: `/`-separated, no leading `./` or `/`, no trailing `/`. */
 export function normalizeFolder(path: string): string {
@@ -647,6 +659,9 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       goroot: text(go.goroot, d.go.goroot),
       gopath: text(go.gopath, d.go.gopath),
       gofumpt: bool(go.gofumpt, d.go.gofumpt),
+      airMode: goAirMode(go),
+      airPath: text(go.airPath, d.go.airPath),
+      airConfig: text(go.airConfig, d.go.airConfig),
       buildTags: Object.fromEntries(
         Object.entries(DEFAULT_GO_BUILD_TAGS).map(([key, value]) => [key, text(tags[key], value)]),
       ) as unknown as GoBuildTags,

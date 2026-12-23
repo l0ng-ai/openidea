@@ -255,6 +255,18 @@ fn normalize_navigation_bar(mut layer: Json) -> Json {
     layer
 }
 
+/// Migrate each layer before merging so a project's old switch still overrides a global mode.
+fn normalize_legacy_settings(layer: Json) -> Json {
+    let mut layer = normalize_navigation_bar(layer);
+    if let Some(go) = layer.pointer_mut("/languages/go").and_then(Json::as_object_mut)
+        && let Some(Json::Bool(enabled)) = go.remove("airEnabled")
+        && !go.contains_key("airMode")
+    {
+        go.insert("airMode".into(), Json::String(if enabled { "always" } else { "off" }.into()));
+    }
+    layer
+}
+
 /// Reads one layer; `None` when missing or invalid (logged).
 fn read_layer(file: &Path) -> Option<Json> {
     parse_layer_text(file, &read_layer_text(file)?)
@@ -298,7 +310,7 @@ fn removed_theme_in(file: &Path) -> Option<String> {
 
 /// Merges `layer` onto `merged` if the result still deserializes, into the returned settings.
 fn try_merge(merged: &mut Json, layer: Json) -> Result<Settings, String> {
-    let (candidate, settings) = merged_onto(merged, &normalize_navigation_bar(layer))?;
+    let (candidate, settings) = merged_onto(merged, &normalize_legacy_settings(layer))?;
     *merged = candidate;
     Ok(settings)
 }
@@ -385,7 +397,7 @@ fn remove_nested(node: &mut Json, path: &[String]) {
 /// Reuse the successful merge on the normal path. Only probe individual settings on failure.
 /// If removing the identifiable bad values isn't sufficient, ignore the entire layer.
 fn sanitize_layer(below: &Json, layer: Json) -> (Option<(Json, Settings)>, Vec<InvalidSetting>) {
-    let mut layer = normalize_navigation_bar(layer);
+    let mut layer = normalize_legacy_settings(layer);
     let mut invalid = Vec::new();
     let mut result = merged_onto(below, &layer);
     if result.is_err() {
@@ -2562,6 +2574,50 @@ mod tests {
         let s = store.set(SettingsScope::Global, "appearance.showStatusBar", json!(false)).unwrap();
         assert!(!s.appearance.show_status_bar);
         assert!(!store.reload().appearance.show_main_toolbar);
+    }
+
+    #[test]
+    fn go_air_migrates_legacy_switches_before_merging_settings_layers() {
+        use ide_core::settings::GoAirMode::{Always, Auto, Off};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        let file = project.join(".openidea/settings.toml");
+        std::fs::write(tmp.path().join("settings.toml"), "[languages.go]\nairMode = \"always\"\n").unwrap();
+        let store = SettingsStore::load(tmp.path(), Some(&project));
+        for (preferences, expected) in [
+            ("airEnabled = false", Off),
+            ("airEnabled = true", Always),
+            ("airEnabled = false\nairMode = \"auto\"", Auto),
+            ("airEnabled = \"false\"", Always),
+        ] {
+            let layer = format!("[languages.go]\n{preferences}\n");
+            std::fs::write(&file, &layer).unwrap();
+            assert_eq!(store.reload().languages.go.air_mode, expected);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), layer);
+        }
+    }
+
+    #[test]
+    fn go_air_project_mode_survives_reopening_and_can_override_global_off() {
+        use ide_core::settings::GoAirMode::{Always, Auto, Off};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(tmp.path().join("settings.toml"), "[languages.go]\nairEnabled = true\n").unwrap();
+        let load = || SettingsStore::load(tmp.path(), Some(&project));
+        let store = load();
+        let key = "languages.go.airMode";
+        assert_eq!(store.effective().languages.go.air_mode, Always);
+        store.set(SettingsScope::Project, key, json!("off")).unwrap();
+        assert_eq!(load().effective().languages.go.air_mode, Off);
+        store.set(SettingsScope::Global, key, json!("off")).unwrap();
+        store.set(SettingsScope::Project, key, json!("auto")).unwrap();
+        assert_eq!(load().effective().languages.go.air_mode, Auto);
+        store.set(SettingsScope::Project, key, Json::Null).unwrap();
+        assert_eq!(load().effective().languages.go.air_mode, Off);
     }
 
     #[test]

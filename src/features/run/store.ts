@@ -95,6 +95,7 @@ import {
 } from "./cmake";
 import { compoundChildren, uniqueName } from "./configs";
 import { remoteLabel, startWithRemedies } from "./remote";
+import { startGoWithAir } from "./goAir";
 import { TerminalOutput } from "./terminalOutput";
 import { typeFor, typeForConfig } from "./types";
 import { agentName } from "./agentConfig";
@@ -1148,6 +1149,8 @@ interface StartRunOptions {
   typePrepared?: boolean;
   /** Configurations whose launch led to this one (before launch tasks, compounds): breaks cycles. */
   chain?: readonly string[];
+  /** A before launch task needs its process to exit. */
+  oneShot?: boolean;
   /** Runs before the stop signal when the user stops this run (run executors). */
   beforeStop?: (runId: RunId) => Promise<void>;
   check?: { signal: AbortSignal; own: (sessionId: string) => void };
@@ -1532,8 +1535,7 @@ async function startRunIn(
   }
 
   rt.onDecodedStderr = !check && config.showOnStderr ? () => revealSession(sessionId) : undefined;
-  const channel = new Channel<OutputChunk>();
-  channel.onmessage = (chunk) => {
+  const onOutput = (chunk: OutputChunk) => {
     if (runtimes.get(sessionId)?.generation !== generation) return;
     enqueue(sessionId, chunk);
     if (
@@ -1650,13 +1652,34 @@ async function startRunIn(
     if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
       return getSession(sessionId) ?? null;
     if (agentNote) enqueue(sessionId, { kind: "system", text: agentNote });
+    const localGo = started.kind === "go" && !started.isTest && !started.target;
+    const oneShot = options.oneShot || !!check;
+    if (localGo && oneShot) started = { ...started, params: { ...started.params, __airLaunch: "skip" } };
     const processStarted = performance.now();
     const request = { id: nextRequestId(), controller: new AbortController() };
     rt.resolveRequest = request;
-    const info = await startWithRemedies(started, () => {
+    const start = (run = started) => {
       request.controller.signal.throwIfAborted();
-      return call(commands.runStart(started, channel, request.id));
-    }).finally(() => {
+      const channel = new Channel<OutputChunk>();
+      channel.onmessage = onOutput;
+      return call(commands.runStart(run, channel, request.id));
+    };
+    const interactiveGo =
+      localGo &&
+      !oneShot &&
+      !options.launch &&
+      !options.unattended &&
+      !options.chain?.length &&
+      !Object.keys(started.params ?? {}).some((key) => key.startsWith("mcp.") || key.startsWith("plugin."));
+    const pending = interactiveGo
+      ? startGoWithAir(
+          started,
+          start,
+          request.controller.signal,
+          () => runtimes.get(sessionId)?.generation === generation,
+        )
+      : startWithRemedies(started, start);
+    const info = await pending.finally(() => {
       if (rt.resolveRequest === request) delete rt.resolveRequest;
     });
     // Stopped, closed or started again meanwhile: nothing would own this process.

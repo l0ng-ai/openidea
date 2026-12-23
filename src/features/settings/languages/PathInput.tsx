@@ -27,7 +27,11 @@ export function PathField({ k, placeholder, title, id, file, ...aria }: PathFiel
         className={styles.pathInput}
         value={value}
         placeholder={placeholder}
-        onChange={(e) => set(e.target.value.trim())}
+        onChange={(e) => set(e.target.value.trimStart())}
+        onBlur={(e) => {
+          const trimmed = e.target.value.trimEnd();
+          if (trimmed !== e.target.value) set(trimmed);
+        }}
         aria-label={aria["aria-label"]}
       />
       <IconButton

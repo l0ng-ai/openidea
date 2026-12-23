@@ -4,6 +4,7 @@
  * use (applied by `ide-sdk` when language servers start and when run configurations load).
  */
 import { useProject } from "@/platform/project";
+import { airPromptEnabled, airPromptKey, setAirPromptEnabled } from "@/platform/goAirPrompt";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { tx } from "@/platform/i18n";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
@@ -12,6 +13,7 @@ import {
   commands,
   type ContainerPhp,
   type FlutterVersion,
+  type GoAirMode,
   type PhpFormatterChoice,
   type Sdk,
 } from "@/platform/ipc";
@@ -19,7 +21,7 @@ import { inContainer } from "@/platform/remoteSettings";
 import { IconButton, Input, type SelectOption, T } from "@/ui";
 import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSettings";
 import { FormGroup, GlobListEditor, Row, Section, Select, Toggle, type RowProps } from "../components/Form";
-import { usePageContext, useSetting } from "../components/context";
+import { usePageContext, useSetting, useSettingsFormFor } from "../components/context";
 import { PageLink } from "../pages/workflowControls";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
 import { isMavenThreadCount } from "./mavenThreads";
@@ -461,7 +463,36 @@ export function RustPage() {
 // ---------------------------------------------------------------------------
 // Go
 
+const AIR_MODE_OPTIONS: SelectOption<GoAirMode>[] = [
+  { value: "auto", label: "Auto" },
+  { value: "always", label: "Always on" },
+  { value: "off", label: "Always off" },
+];
+
+function AirPromptOption({ root, workspace }: { root: string; workspace: boolean }) {
+  const { pageId, scope } = usePageContext();
+  const form = useSettingsFormFor(pageId, scope);
+  const key = airPromptKey(root);
+  const prompt = form.useExternal(key, airPromptEnabled(key), async (enabled) => {
+    setAirPromptEnabled(key, enabled);
+    return enabled;
+  });
+  // In workspaces, only list members whose reminders have been muted.
+  if (workspace && prompt.current) return null;
+  return (
+    <Toggle
+      label="Ask to install Air when missing"
+      checked={prompt.value}
+      onChange={prompt.set}
+      hint={workspace ? root : undefined}
+    />
+  );
+}
+
 export function GoPage() {
+  const { scope } = usePageContext();
+  const project = useProject((s) => s.project);
+  const [airMode, setAirMode] = useSetting<GoAirMode>("languages.go.airMode");
   const [gofumpt, setGofumpt] = useSetting<boolean>("languages.go.gofumpt");
   const { list } = useDetected("go");
   const defaultGopath = list.find((s) => s.extra)?.extra;
@@ -487,6 +518,44 @@ export function GoPage() {
           placeholder={defaultGopath ? tildify(defaultGopath) : "go env GOPATH"}
           title="Select GOPATH"
         />
+      </Section>
+      <Section title="Air hot reload" stackFields>
+        <FieldRow
+          label="Air mode"
+          hint={
+            airMode === "auto"
+              ? "Air runs only when the Go module or project root contains .air.toml."
+              : airMode === "off"
+                ? "Air stays off even if you add .air.toml. Select Auto to resume detection."
+                : "Air rebuilds and restarts the program when files change. Tests and debugging are unaffected."
+          }
+        >
+          <Select value={airMode} options={AIR_MODE_OPTIONS} onChange={setAirMode} aria-label="Air mode" />
+        </FieldRow>
+        {airMode !== "off" && (
+          <PathInput
+            k="languages.go.airPath"
+            label="Air executable"
+            placeholder="Auto"
+            title="Select Air Executable"
+            file
+          />
+        )}
+        {airMode === "always" && (
+          <PathInput
+            k="languages.go.airConfig"
+            label="Configuration file"
+            placeholder="Optional"
+            title="Select Air Configuration File"
+            hint="Relative paths start at the Go module directory. The IDE checks the module, then the project root, before using this file."
+            file
+          />
+        )}
+        {scope === "project" &&
+          project &&
+          [...new Set([project.root, ...(project.workspace?.projects ?? [])])].map((root) => (
+            <AirPromptOption key={root} root={root} workspace={!!project.workspace} />
+          ))}
       </Section>
       <Section title="Formatting" stackFields>
         <Toggle

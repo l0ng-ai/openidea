@@ -104,8 +104,9 @@ async function runToEnd(
   show?: boolean,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  if (signal) {
-    const results = await runConfigurationToCompletion(config, signal, chain);
+  // A compound has no session of its own. Wait for its members' exit codes.
+  if (signal || config.kind === "compound") {
+    const results = await runConfigurationToCompletion(config, signal ?? new AbortController().signal, chain);
     return results.every((result) => result.exitCode === 0 && !result.failedTests);
   }
   let done!: (ok: boolean) => void;
@@ -113,6 +114,7 @@ async function runToEnd(
   const session = await startRun(config, undefined, undefined, {
     chain,
     show,
+    oneShot: true,
     noDevice: true,
     onExit: (code, stopped) => done(code === 0 && !stopped),
   });

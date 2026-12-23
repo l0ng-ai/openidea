@@ -5,8 +5,11 @@ import { executeAction } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
+import { withRunTarget } from "@/platform/runTargetSelection";
 import { runExecutors, useRunExecutors, useDebugRunSessions } from "@/workbench/contributions";
 import { configIcon } from "./configs";
+import { useGoAirPreview } from "./GoAirPreview";
+import { canConfigureAir } from "./goTypes";
 import { cmakeConfigName, cmakeDebugUnavailable } from "./cmake";
 import { AndroidVariantChooser } from "./AndroidVariantChooser";
 import { currentFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
@@ -32,6 +35,12 @@ export function RunWidget() {
   const sessions = useRun((s) => s.sessions);
   const chooserOpen = useRun((s) => s.chooserOpen);
   const selected = configs.find((c) => c.id === selectedId);
+  const [inspect, setInspect] = useState(false);
+  const air = useGoAirPreview(
+    inspect && selected && canConfigureAir(selected) && !withRunTarget(selected).target ? selected : undefined,
+  );
+  const chooserTitle = tx("Run/Debug Configurations");
+  const airHint = air ? [air.label, air.file].filter(Boolean).join(" ") : undefined;
   const selectedName = selected ? cmakeConfigName(selected, tx) : "";
   const debugUnavailable = !!selected && cmakeDebugUnavailable(selected);
   const currentFile = selectedId === CURRENT_FILE;
@@ -90,7 +99,12 @@ export function RunWidget() {
       <BarButton
         variant="title"
         className={styles.widgetChooser}
-        tooltip={tx("Run/Debug Configurations")}
+        tooltip={airHint ? `${chooserTitle}\n${airHint}` : chooserTitle}
+        aria-description={airHint}
+        onPointerEnter={() => setInspect(true)}
+        onPointerLeave={() => setInspect(false)}
+        onFocus={() => setInspect(true)}
+        onBlur={() => setInspect(false)}
         shortcut={shortcutLabel("run.chooseConfig")}
         aria-haspopup="listbox"
         aria-expanded={chooserOpen}

@@ -8,6 +8,7 @@ import type { RunConfig } from "@/platform/ipc";
 import { validateLanguages, type PythonTestRunner } from "@/platform/languageSettings";
 import { isAbsolutePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
+import { withRunTarget } from "@/platform/runTargetSelection";
 import { jvmModuleDir } from "@/platform/javaLaunch";
 import { djangoLabel, djangoTestsOf, hasDjangoTests } from "./djangoTypes";
 import { androidFileTest, androidTestUnavailable, inGradleModule } from "./gradleModuleTests";
@@ -19,8 +20,8 @@ import { pytestSelection } from "./testing/pytest";
 import { unittestSelection } from "./testing/pythonUnittest";
 import { rspecSelection } from "./rubyTypes";
 import { frameworkFor } from "./testing";
-import { goTestParts } from "./goArguments";
-import { goBuildType } from "./goTypes";
+import { goRunTargets, goTestParts } from "./goArguments";
+import { canConfigureAir, goBuildType } from "./goTypes";
 import { isWindows } from "./jvmTypes";
 import { withMavenTests } from "./mavenTests";
 import { typeFor } from "./types";
@@ -485,11 +486,38 @@ export function mainConfigFor(relPath: string, configs: RunConfig[]): RunConfig 
     // The module containing the file (nested modules run from their own directory).
     const base = runs[0] ?? gos[0];
     if (!base) return null;
-    const dir = dirOf(relToCwd(relPath, base));
+    const file = relToCwd(relPath, base);
+    const dir = dirOf(file);
     const target = dir ? `./${dir}` : ".";
+    const root = useProject.getState().project?.root;
+    const absolute = isAbsolutePath(relPath) ? relPath : root && `${root}/${relPath}`;
+    const matches = runs.filter((c) => {
+      const p = c.params?.goKind === "build" ? c.params : undefined;
+      if (p && (c.args[0] !== "build" || p.runAfterBuild !== "true")) return false;
+      return goRunTargets(c.args).some((value) => {
+        const path = value.replace(/\\/g, "/");
+        if (p?.scope !== "directory" && path.endsWith(".go"))
+          return path.replace(/^\.\//, "") === file || path === absolute;
+        if (p?.scope === "file") return false;
+        const pkg = path.replace(/\/+$/, "");
+        if (isAbsolutePath(path)) return absolute && pkg === dirOf(absolute);
+        return pkg === target || (p?.scope === "directory" && pkg === dir);
+      });
+    });
+    // Detection precedes saved configurations. Workspace members mark both as detected.
+    const hit =
+      matches.find(
+        (c) =>
+          (c.params?.airMode === "off" || c.params?.airMode === "always") &&
+          canConfigureAir(c) &&
+          !withRunTarget(c).target,
+      ) ?? matches[0];
+    if (hit) return hit;
+    // Derive the module's defaults, but never borrow a sibling entry point's Air configuration.
+    const { airMode: _mode, airConfig: _file, ...defaults } = base.params ?? {};
     if (base.params?.goKind === "build") {
       const params = {
-        ...base.params,
+        ...defaults,
         goKind: "build",
         scope: "package",
         target,
@@ -502,12 +530,11 @@ export function mainConfigFor(relPath: string, configs: RunConfig[]): RunConfig 
         isTest: false,
       });
     }
-    const hit = runs.find((c) => configScope(c) === configScope(base) && c.args[1] === target);
-    if (hit) return hit;
     return derived(base, relPath, {
       args: ["run", target],
       name: `go run ${target}`,
       isTest: false,
+      params: base.params && defaults,
       ...(base.params?.goKind === "test" ? { params: undefined, cwd: base.params.module ?? base.cwd } : {}),
     });
   }

@@ -1,5 +1,6 @@
 import type { RunConfig } from "@/platform/ipc";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
+import { commandName } from "./commandName";
 import { parseArgs } from "./configs";
 
 const scopes = ["Directory", "File", "Package"].map((label) => ({ value: label.toLowerCase(), label }));
@@ -69,13 +70,23 @@ function paramsFrom(c: RunConfig): Record<string, string> | null {
   // Old arbitrary command lines remain available in the shared command form.
   if (!["run", "build", "test"].includes(op ?? "") || args.length !== 1 || args[0]!.startsWith("-")) return null;
   return {
+    ...c.params,
     goKind: op === "test" ? "test" : "build",
     scope: "package",
     target: args[0]!,
     runAfterBuild: op === "run" ? "true" : "false",
-    module: c.cwd ?? "",
+    module: c.params?.module ?? c.cwd ?? "",
     executable: c.command,
   };
+}
+
+export function canConfigureAir(config: RunConfig): boolean {
+  if (config.kind !== "go" || config.isTest || config.stdinFile || commandName(config.command) !== "go") return false;
+  if (/^(?:workspace:[^:]+:)?plugin:/.test(config.id)) return false;
+  return (
+    (config.args[0] === "run" && config.params?.goKind === undefined) ||
+    (config.args[0] === "build" && config.params?.goKind === "build" && config.params.runAfterBuild === "true")
+  );
 }
 
 export const goBuildType: RunConfigTypeContribution = {

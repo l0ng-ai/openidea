@@ -110,9 +110,11 @@ export function TooltipHost() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let lastHidden = 0;
     let visible = false;
+    let updates: MutationObserver | undefined;
 
     const hide = () => {
       clearTimeout(timer);
+      updates?.disconnect();
       if (visible) lastHidden = performance.now();
       visible = false;
       anchorRef.current = null;
@@ -121,7 +123,11 @@ export function TooltipHost() {
 
     const show = (el: HTMLElement, cut: HTMLElement | null, owner: HTMLElement | null) => {
       const shows = el.isConnected ? tooltipText(el, cut, owner) : undefined;
-      if (!shows) return;
+      if (!shows) return hide();
+      // A preview can finish after the tooltip opens, especially when moving between buttons.
+      updates?.disconnect();
+      updates = new MutationObserver(() => show(el, cut, owner));
+      updates.observe(el, { attributes: true, attributeFilter: ["data-tooltip"] });
       visible = true;
       anchorRef.current = el;
       const stripe = el.dataset.tooltipStripe;
@@ -174,6 +180,7 @@ export function TooltipHost() {
     window.addEventListener("blur", hide);
     return () => {
       clearTimeout(timer);
+      updates?.disconnect();
       document.removeEventListener("pointerover", onOver);
       document.removeEventListener("pointerout", onOut);
       document.removeEventListener("pointerdown", hide, true);

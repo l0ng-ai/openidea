@@ -133,6 +133,84 @@ async fn workspace_cmake_before_launch_tasks_resolve_in_the_member() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn go_air_uses_the_member_root_for_a_nested_module() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
+    let workspace = root.join("workspace");
+    let member = root.join("service");
+    let module = member.join("api");
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(module.join("go.mod"), "module example.com/api\n").unwrap();
+    std::fs::write(module.join("main.go"), "package main\nfunc main() {}\n").unwrap();
+    ide_workspace::workspace::Workspace::save(&workspace, "Services", vec![member.clone()], true).unwrap();
+    for dir in [&workspace, &member] {
+        std::fs::write(dir.join(".air.toml"), "[build]\ncmd = 'go build ./api'").unwrap();
+    }
+    let host = host(&root.join("app"));
+    host.trust.decide(&workspace, true, false).unwrap();
+    host.trust.decide(&member, true, false).unwrap();
+    host.open_project("main", &workspace).unwrap();
+    ops::project::set_settings(
+        &host,
+        "main",
+        ide_workspace::settings::SettingsScope::Global,
+        "languages.go.airPath",
+        r#""/bin/echo""#,
+    )
+    .unwrap();
+    let config = ops::run::configs(&host, "main").unwrap().into_iter().find(|c| c.id.ends_with(":go:run:api")).unwrap();
+    let preview = ops::run::run_go_air_preview(&host, "main", config.clone()).await.unwrap();
+    assert_eq!(preview.status, ide_sdk::go::GoAirStatus::Active);
+    assert_eq!(preview.config_file, Some(ide_core::ipc_path::to_ipc(&member.join(".air.toml"))));
+    let mut saved = config.clone();
+    saved.detected = false;
+    saved.extras.params.insert("airMode".into(), "off".into());
+    ops::run::save_configs(&host, "main", &[saved], &[]).unwrap();
+    let reloaded = ops::run::configs(&host, "main").unwrap().into_iter().find(|c| c.id == config.id).unwrap();
+    let off = ops::run::run_go_air_preview(&host, "main", reloaded).await.unwrap();
+    assert_eq!(off.status, ide_sdk::go::GoAirStatus::Off);
+    let info = ops::run::run_start(&host, "main", config, ops::Channel::new(|_| {}), None).await.unwrap();
+    let launch = host.processes.reattach(info.id, Arc::new(|_: ide_core::IdeEvent| {}), Box::new(|_| {})).unwrap();
+    assert_eq!(launch.config.cwd.as_deref(), Some(member.as_path()));
+    assert_eq!(launch.config.args, ["-c", &member.join(".air.toml").to_string_lossy()]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn go_air_checks_the_local_sdk_before_replacing_the_go_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
+    std::fs::write(root.join("go.mod"), "module example.com/api\ngo 1.25\n").unwrap();
+    std::fs::write(root.join("main.go"), "package main\nfunc main() {}\n").unwrap();
+    std::fs::write(root.join(".air.toml"), "[build]\ncmd = 'go build .'").unwrap();
+    let bin = root.join("sdk/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(root.join("sdk/VERSION"), "go1.24.9\n").unwrap();
+    for name in ["go", "air"] {
+        let path = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&path, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let host = host(&root.join("app"));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    let mut config = ops::run::configs(&host, "main").unwrap().into_iter().find(|c| c.id == "go:run").unwrap();
+    config.env.insert("PATH".into(), bin.to_string_lossy().into_owned());
+    config.env.insert("GOTOOLCHAIN".into(), "local".into());
+    config.env.insert("GOWORK".into(), "off".into());
+    config.env.insert("GO111MODULE".into(), "on".into());
+    let preview = ops::run::run_go_air_preview(&host, "main", config.clone()).await.unwrap();
+    assert_eq!(preview.status, ide_sdk::go::GoAirStatus::Active);
+    let err = ops::run::run_start(&host, "main", config, ops::Channel::new(|_| {}), None).await.unwrap_err();
+    assert!(err.message.contains("1.24.9") && err.message.contains("1.25") && err.message.contains("go.mod"), "{err}");
+    assert!(host.processes.list().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gradle_init_scripts_are_written_by_the_host_that_runs_the_build() {
     let text = "allprojects { }\n".to_string();

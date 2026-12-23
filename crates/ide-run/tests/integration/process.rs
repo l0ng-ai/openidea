@@ -773,6 +773,55 @@ fn ruby_test_runs_load_the_reporter_and_other_runs_do_not() {
     }
 }
 
+fn start_watcher(h: &Harness, script: &str) -> (RunId, Chunks) {
+    let config = cfg("air", "python3", &["-c", script]);
+    let chunks: Chunks = Arc::default();
+    let sink = chunks.clone();
+    let options = StartOptions { own_session: true, ..Default::default() };
+    let info =
+        h.pm.start(h.root.path(), &config, &options, h.sink.clone(), Box::new(move |c| sink.lock().push(c))).unwrap();
+    (info.id, chunks)
+}
+
+#[test]
+fn first_stop_interrupts_air_application_in_its_own_process_group() {
+    let h = harness();
+    // The watcher waits for the application without forwarding the interrupt.
+    let script = r#"
+import os, signal, sys, time
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+if os.fork():
+    sys.exit(os.wait()[1] != 0)
+os.setpgid(0, 0)
+signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+print("ready", flush=True)
+time.sleep(5)
+sys.exit(1)
+"#;
+    let (id, chunks) = start_watcher(&h, script);
+    wait_for(&chunks, "ready");
+    h.pm.stop(id).unwrap();
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(0));
+}
+
+#[test]
+fn closing_a_project_stops_air_children_in_separate_process_groups() {
+    let h = harness();
+    // Like Air, give the application its own process group, distinct from the watcher's.
+    let script =
+        "import os, time\nif not os.fork():\n os.setpgid(0, 0)\n print(os.getpid(), flush=True)\ntime.sleep(15)";
+    let (id, chunks) = start_watcher(&h, script);
+    let pid: i32 = wait_for(&chunks, "\n").trim().parse().unwrap();
+    assert!(alive(pid));
+    h.pm.kill_project(h.root.path());
+    wait_exit(&h, id, Duration::from_secs(5));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid) {
+        assert!(Instant::now() < deadline, "Air's application survived project close");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn revoking_one_project_stops_only_its_runs() {
     let h = harness();
@@ -879,6 +928,12 @@ fn go_build_runs_with_separate_arguments_environment_and_working_directory() {
     assert!(output.contains(r#"["-tags" "two words"] configured"#), "{output}");
     assert!(output.contains(&h.root.path().display().to_string()), "{output}");
     assert!(std::fs::read_dir(h.root.path().join("bin with spaces")).unwrap().next().is_some());
+
+    c.args.insert(1, "-n".into());
+    let (id, out) = start_short(&h, &c);
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(60)), Some(0), "{}", text(&out, stderr));
+    assert!(text(&out, stdout).is_empty(), "a dry run must never launch the previous binary");
+    c.args.remove(1);
 
     c.extras.params.insert("runAfterBuild".into(), "false".into());
     let (id, out) = start(&h, &c);

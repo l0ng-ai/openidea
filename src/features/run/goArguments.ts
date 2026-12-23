@@ -22,6 +22,23 @@ const BOOLEAN_FLAGS = new Set([
   "-buildvcs",
 ]);
 
+/** go run accepts one package or consecutive source files, then the program's own arguments. */
+export function goRunTargets(args: readonly string[]): string[] {
+  let i = 1;
+  while (args[i]?.startsWith("-")) {
+    const arg = args[i++]!;
+    if (arg === "--") break;
+    const flag = arg.replace(/^--/, "-");
+    if (flag === "-C" || flag.startsWith("-C=")) return []; // Changes the base directory.
+    if (!flag.includes("=") && !BOOLEAN_FLAGS.has(flag)) i++;
+  }
+  if (i >= args.length) return [];
+  if (!args[i]!.endsWith(".go")) return [args[i]!];
+  const start = i;
+  while (args[i]?.endsWith(".go")) i++;
+  return args.slice(start, i);
+}
+
 export function goTestParts(args: readonly string[]) {
   const flags: string[] = [];
   const targets: string[] = [];

@@ -1451,6 +1451,9 @@ esac
         let info = tools.install(spec.name, &langs(), &CancellationToken::new(), &|_| {}).unwrap();
         assert_eq!(info.status, ToolStatus::Installed, "{}", spec.name);
         assert_eq!(info.version.as_deref(), Some("1.2.3"));
+        let bin = env.root.join(spec.name).join("bin");
+        assert!(tools_bin_dirs(env.root.parent().unwrap()).contains(&bin));
+        assert_eq!(info.path.as_deref(), Some(bin.join(spec.commands[0]).as_path()));
         let log = fs::read_to_string(log).unwrap();
         assert!(log.contains("install -v ") && log.contains("version -m"), "{log}");
         tools.uninstall(spec.name, &langs()).unwrap();
@@ -1784,6 +1787,27 @@ fn managed_gh_is_detected_on_tools_bin_dirs_and_available_to_http() {
 
     let http = env.tools().http().unwrap();
     assert_eq!(http.gh_path(), Some(gh_bin.join("gh").as_path()));
+}
+
+#[test]
+fn air_is_an_installable_go_cli_and_detects_an_existing_executable() {
+    let env = Env::new();
+    let tools = env.tools();
+    assert!(!tools.info("air", &[]).unwrap().can_install);
+    env.script(&env.sys, "go", "exit 0");
+    let tool = tools.info("air", &[]).unwrap();
+    assert_eq!((tool.kind, tool.status, tool.can_install), (ToolKind::Cli, ToolStatus::Missing, true));
+    assert_eq!(tool.languages, ["Go"]);
+    assert!(matches!(registry::find("air").unwrap().method, Method::Go { module: "github.com/air-verse/air@latest" }));
+
+    env.script(
+        &env.sys,
+        "air",
+        if cfg!(windows) { "if \"%~1\"==\"-v\" echo air v1.65.3" } else { "[ \"$1\" = -v ] && echo air v1.65.3" },
+    );
+    let found = tools.info("air", &[]).unwrap();
+    assert_eq!(found.status, ToolStatus::OnPath);
+    assert_eq!(found.version.as_deref(), Some("1.65.3"));
 }
 
 #[test]

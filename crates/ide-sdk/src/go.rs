@@ -1,5 +1,7 @@
 //! Go build constraints shared by language services and command execution.
+mod air;
 mod toolchain;
+pub use air::{GoAirPreview, GoAirStatus, prepare_air, preview_air};
 pub use toolchain::check_run_sdk;
 
 use ide_core::settings::GoBuildTags;

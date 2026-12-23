@@ -65,6 +65,27 @@ describe("TooltipHost", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
+  it("refreshes an already visible tooltip when an asynchronous preview arrives", async () => {
+    const view = (text: string) => (
+      <>
+        <TooltipHost />
+        <button type="button" {...tooltipAttrs(text)}>
+          Run
+        </button>
+      </>
+    );
+    const { rerender } = render(view("Checking…"));
+    const button = screen.getByRole("button");
+    fireEvent.pointerOver(button);
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Checking…");
+    await act(async () => rerender(view("Air is enabled. worker.toml")));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Air is enabled. worker.toml");
+    fireEvent.pointerOut(button);
+    await act(async () => rerender(view("Checking…")));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it.each(["left", "right", undefined, "invalid"])("keeps dismissal behavior for %s tooltips", (stripe) => {
     render(
       <>
