@@ -43,6 +43,11 @@ html[data-os="windows"] {
   --ui-platform-fonts:
     "Windows UI Kana", "Windows UI Bopomofo", "Microsoft YaHei UI", "Microsoft YaHei", "Microsoft JhengHei UI",
     "Microsoft JhengHei", "Yu Gothic UI", Meiryo, "Malgun Gothic", var(--ui-system-fonts);
+  /* On Chinese Windows `monospace` is NSimSun, whose bitmap glyphs look ragged in italic comments.
+     Consolas first: the CJK faces have proportional Latin letters. */
+  --font-mono:
+    "JetBrains Mono", "JetBrains Mono Variable", Consolas, "Windows UI Kana", "Windows UI Bopomofo", "Microsoft YaHei",
+    "Microsoft JhengHei", "Yu Gothic UI", Meiryo, "Malgun Gothic", monospace;
 }
 :root {
   /* Appearance › Glass. Solidity 0 is translucent, 1 is opaque. */

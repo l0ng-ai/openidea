@@ -77,7 +77,7 @@ import {
 import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
 import { textDrag } from "./textDrag";
-import { stringClipboard } from "./stringClipboard";
+import { splitStringPaste, stringClipboard } from "./stringClipboard";
 import { filterCopiedText } from "./clipboard";
 import { clipboardHistoryExtension } from "../clipboardHistory";
 import { hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
@@ -393,7 +393,7 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
   return [
     explicitZeroIndentLine,
     EditorState.transactionFilter.of((tr: Transaction) => {
-      if (!tr.isUserEvent("input.paste") || !tr.docChanged) return tr;
+      if (!tr.isUserEvent("input.paste") || !tr.docChanged || tr.annotation(splitStringPaste)) return tr;
       const start = tr.startState;
       const changes: Array<{ from: number; to: number; text: string }> = [];
       tr.changes.iterChanges((from, to, _fb, _tb, inserted) => changes.push({ from, to, text: inserted.toString() }));
@@ -774,17 +774,25 @@ const surroundWithAngles = EditorView.inputHandler.of((view, from, to, text) => 
 });
 
 /**
- * Languages whose outer parser is `@lezer/html`, plus JSX / TSX, where
- * simultaneous `<tag></tag>` editing works from the syntax tree. Angular
- * templates carry the `html` backend id (the Angular mode is picked per
- * project), `erb` is a token-based mode without a syntax tree and stays out.
+ * Languages whose parser builds `@lezer/html`, `@lezer/xml`, or JSX / TSX
+ * tag trees, where simultaneous `<tag></tag>` editing works from the syntax
+ * tree without a language server. Angular and Thymeleaf templates carry the
+ * `html` backend id; token-based modes (`erb`, `blade`) have no syntax tree
+ * and stay out.
  */
 const LINKED_TAG_LANGUAGES = new Set([
   "html",
+  "xml",
+  "axaml",
+  "uxml",
   "vue",
+  "svelte",
   "jsp",
   "django-html",
   "jinja-html",
+  "twig",
+  "freemarker",
+  "php",
   "astro",
   "razor",
   "typescriptreact",
@@ -1072,10 +1080,10 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
   if (k.tabOutOfPair) out.push(tabOut);
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));
-  // Simultaneous `<tag></tag>` editing, from the syntax tree: every mode whose outer
-  // parser is `@lezer/html` — plain HTML plus the HTML-based modes (Vue SFCs, Angular
-  // templates, JSP, Django, Razor and Astro; Angular templates carry the `html` backend id),
-  // and JSX / TSX. ERB is token-based (no syntax tree), so it stays out.
+  // Simultaneous `<tag></tag>` editing, from the syntax tree: every mode backed by
+  // `@lezer/html` or `@lezer/xml` (HTML, XML, Avalonia XAML, UXML, Vue, Svelte, Angular,
+  // Thymeleaf, JSP, Django, Jinja, Twig, FreeMarker, PHP, Razor, Astro), and JSX / TSX.
+  // Token-based modes (ERB, Blade) have no syntax tree, so they stay out.
   if (!o.readOnly && k.simultaneousTagEditing && LINKED_TAG_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
   if (!o.readOnly && k.reformatBlockOnTypingBrace) {
     const cs = prefs.codeStyle;

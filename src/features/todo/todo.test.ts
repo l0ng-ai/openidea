@@ -36,6 +36,18 @@ describe("comment markers", () => {
     "x = 1; // TODO", // marker after whitespace, not just line start
     "x (* TODO *)", // OCaml trailing comment
     "x {- TODO -}", // Haskell trailing comment
+    // Right after code, with no space between:
+    "{/* TODO */}", // JSX
+    "foo();//TODO",
+    "foo()//TODO",
+    "if (a) {// TODO",
+    "}//TODO",
+    "f(a,/*TODO*/ b)",
+    "f(/*TODO*/)",
+    "[/* TODO */]",
+    "{{/* TODO */}}", // Go template
+    "f(/* a */ b, /* TODO */ c)", // after a closed comment
+    "</div><!-- TODO -->",
     // IDEA's default pattern matches anywhere inside a comment, so mentions count too:
     "/** 业务类别：WORK_NOTICE 工作通知，TODO 待办。 */", // documents an enum value
     "// fixed the TODO bug",
@@ -48,6 +60,20 @@ describe("comment markers", () => {
     'let s = "a#b"; TODO', // # inside a string, no preceding space
     "x = a--b; TODO", // -- with no preceding space
     "see http://example.com TODO", // // inside a URL
+    'get("https://example.com"); TODO',
+    'glob("src/**/*.ts"); TODO', // /* inside a glob
+    'glob("{src,test}/**/*.ts"); TODO',
+    'out=("${lines[@]//TODO/DONE}")', // shell substitution
+    "setState(/*status=*/Status.TODO)", // the comment is closed
+    "{/* label */}<Tab>TODO</Tab>",
+    "<p><!--label--><b>TODO</b></p>",
+    "new URL(`${scheme}//${host}/TODO`)",
+    "url(//cdn.example.com/TODO.png)",
+    "grep -E '(//|#)TODO'",
+    "/[/*#]+TODO/",
+    "n = len(rows)//2 if kind == 'TODO' else 0", // Python floor division
+    'html.startsWith("<!-- TODO")', // <!-- in a string
+    "color(#fff); TODO", // # after a bracket
     '"//"; TODO', // // inside a string
     "f(*) TODO", // OCaml-style wildcard
     "a * b; TODO", // infix multiplication
@@ -97,6 +123,11 @@ describe("matches → items", () => {
       { path: "/p/src/a.ts", line: 9, col: 24, keyword: "FIXME", text: "FIXME later" },
       { path: "/p/src/a.ts", line: 20, col: 105, keyword: "HACK", text: "HACK around" },
     ]);
+  });
+
+  it("drops the end of a block comment and the brackets after it from the text", () => {
+    const text = "{/* TODO: a */}\n{{/* TODO: b */}}\nf(/* TODO: c */);\n// TODO: d(e)";
+    expect(scanText("/p/a.tsx", text, S).map((i) => i.text)).toEqual(["TODO: a", "TODO: b", "TODO: c", "TODO: d(e)"]);
   });
 
   it("includes non-comment matches when configured", () => {
