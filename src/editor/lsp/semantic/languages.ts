@@ -122,8 +122,10 @@ const modules = {
   kotlin: () => import("./kotlin"),
   markdown: () => import("./markdown"),
   php: () => import("./php"),
+  properties: () => import("./properties"),
   python: () => import("./python"),
   razor: () => import("./razor"),
+  ruby: () => import("./ruby"),
   rust: () => import("./rust"),
   scala: () => import("./scala"),
 };
@@ -145,8 +147,10 @@ const loaders: Record<string, keyof typeof modules> = {
   kotlin: "kotlin",
   markdown: "markdown",
   php: "php",
+  properties: "properties",
   python: "python",
   razor: "razor",
+  ruby: "ruby",
   rust: "rust",
   scala: "scala",
 };

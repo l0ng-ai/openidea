@@ -303,6 +303,15 @@ const MEM_LANGUAGES: LanguageInfo[] = [
     indent: null,
   },
   {
+    id: "go",
+    name: "Go",
+    extensions: ["go"],
+    uiMode: "Go",
+    lineComment: "//",
+    blockComment: ["/*", "*/"],
+    indent: { tabSize: 4, insertSpaces: false },
+  },
+  {
     id: "gdscript",
     name: "GDScript",
     extensions: ["gd"],

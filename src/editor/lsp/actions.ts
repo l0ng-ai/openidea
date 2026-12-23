@@ -36,6 +36,7 @@ import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from 
 import { alsoInDiff, docOf, lspRequest, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
 import type { GenerateEntry } from "./semantic/languages";
+import { openTypeFromJson } from "./semantic/go/generateFromJson";
 import { caretAnchor, openPopup } from "./popupStore";
 import { workflowSettings, type ActionsOnSaveValid } from "@/platform/workflowSettings";
 import { startRename } from "./rename";
@@ -653,6 +654,9 @@ export function registerLspActions(): () => void {
         }),
       { keyWhen: GENERATE_KEY_WHEN },
     ),
+    editorAction("code.generateGoTypeFromJson", "Generate Go Type from JSON…", "Code", openTypeFromJson, {
+      when: `${EDITOR_WHEN} && editorLangId == go && !editorReadOnly`,
+    }),
     editorAction("refactor.inline", "Inline…", "Refactor", (v) => runRefactoring(v, "inline")),
     editorAction("refactor.pullMembersUp", "Pull Members Up…", "Refactor", (v) =>
       startHierarchyRefactoring(v, "pullUp"),

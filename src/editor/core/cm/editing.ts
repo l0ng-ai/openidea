@@ -4,6 +4,7 @@
 import {
   CharCategory,
   EditorSelection,
+  Facet,
   StateEffect,
   StateField,
   countColumn,
@@ -42,6 +43,7 @@ import { SearchCursor } from "@codemirror/search";
 import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
+import { isYamlEntry, planYamlMove } from "./yamlMove";
 import { charAround } from "@/platform/codePoints";
 import type { WordMoveStops } from "@/platform/editorSettings";
 
@@ -644,6 +646,7 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
   const cur = statementAround(state, head);
   if (!cur) return "line";
   if (CASE_LABEL.test(cur.type.name) && cur.parent) return planCaseMove(state, cur, up);
+  if (isYamlEntry(cur)) return planYamlMove(state, cur, up);
   const doc = state.doc;
   if (/^[{}]$/.test(cur.type.name)) {
     for (let g: Node | null = cur.parent; g; g = g.parent)
@@ -1436,6 +1439,9 @@ export { commentBlock, commentLine } from "./comments";
 
 // --- smart keys ------------------------------------------------------------------
 
+/** What Start New Line inserts instead of an empty line at a single caret, null for the usual line. */
+export const newLineOverride = Facet.define<(state: EditorState) => TransactionSpec | null>();
+
 function newLineCommand(before: boolean): Command {
   return (view) => {
     const { state } = view;
@@ -1457,6 +1463,14 @@ function newLineCommand(before: boolean): Command {
       });
       view.dispatch(state.update(tr, { scrollIntoView: true, userEvent: "input" }));
       return true;
+    }
+    if (state.selection.ranges.length === 1) {
+      for (const override of state.facet(newLineOverride)) {
+        const spec = override(state);
+        if (!spec) continue;
+        view.dispatch({ ...spec, scrollIntoView: true, userEvent: "input" });
+        return true;
+      }
     }
     // Put each caret at the end of its line, then break and indent there.
     const atEnd = state.update({

@@ -45,6 +45,7 @@ import {
   JSON_FLAGS,
   REFORMAT_ON_PASTE,
   SMART_BACKSPACE,
+  YAML_FLAGS,
 } from "./jetbrainsOptions";
 
 export interface JetBrainsImportPlan {
@@ -371,6 +372,7 @@ export async function planJetBrainsImport(
     [ed, EDITOR_FLAGS, EDITOR_NUMBERS],
     [insight, CODE_INSIGHT_FLAGS, CODE_INSIGHT_NUMBERS],
     [options(bundle.files["options/editor.xml"], "JsonEditorOptions"), JSON_FLAGS, {}],
+    [options(bundle.files["options/editor.xml"], "YamlEditorOptions"), YAML_FLAGS, {}],
   ] as const) {
     for (const [name, [key, label]] of Object.entries(flags)) add(key, bool(source.get(name)), tx(label));
     for (const [name, [key, label]] of Object.entries(numbers)) add(key, num(source.get(name)), tx(label));

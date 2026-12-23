@@ -28,6 +28,7 @@ mod distribution;
 #[cfg(unix)]
 mod docker_run_targets_real;
 mod external_log;
+mod file_language;
 mod gradle_linkage;
 mod groovy_excluded_classpath;
 mod ij_svn_roots;

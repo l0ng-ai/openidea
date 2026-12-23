@@ -70,6 +70,30 @@ function press(view: EditorView, key: string, init: KeyboardEventInit = {}) {
   view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
 }
 
+const composition = (view: EditorView, type: string, data = "") =>
+  view.contentDOM.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+
+/** Text composed by an input method: each preedit replaces the one before; the last is committed. */
+async function compose(view: EditorView, ...preedits: string[]) {
+  composition(view, "compositionstart");
+  const { from } = view.state.selection.main;
+  let { to } = view.state.selection.main;
+  for (const text of preedits) {
+    composition(view, "compositionupdate", text);
+    const insert = () =>
+      view.state.update({
+        changes: { from, to, insert: text },
+        selection: { anchor: from + text.length },
+        userEvent: "input.type.compose",
+      });
+    if (!view.state.facet(EditorView.inputHandler).some((h) => h(view, from, to, text, insert)))
+      view.dispatch(insert());
+    to = from + text.length;
+  }
+  composition(view, "compositionend", preedits.at(-1));
+  await Promise.resolve();
+}
+
 const content = (view: EditorView) => {
   const { head } = view.state.selection.main;
   const doc = view.state.doc.toString();
@@ -163,6 +187,136 @@ describe("recording what the editor handles itself", () => {
     type(view, "(");
     expect(view.state.doc.toString()).toBe("(abc)");
     expect(stopRecording()).toEqual([{ kind: "text", text: "(" }]);
+  });
+});
+
+describe("text composed by an input method", () => {
+  const recordedAfter = async (act: () => Promise<void>) => {
+    startRecording();
+    await act();
+    return stopRecording();
+  };
+
+  it("records what is committed, not the letters typed on the way", async () => {
+    const view = open("x|");
+    const steps = await recordedAfter(async () => {
+      type(view, "a");
+      await compose(view, "n", "ni", "ni h", "你好");
+      type(view, "b");
+    });
+    expect(content(view)).toBe("xa你好b|");
+    const replayed = open("x|");
+    await playMacro(steps);
+    expect(content(replayed)).toBe("xa你好b|");
+  });
+
+  it("keeps the order of compositions, keys and text that follow each other at once", async () => {
+    const view = open("|");
+    const steps = await recordedAfter(async () => {
+      await compose(view, "ㅎ", "하", "한");
+      await compose(view, "ㄱ", "그", "글");
+      // WebKit reports the committing key after the commit.
+      press(view, "Enter", { keyCode: 229 });
+      press(view, "ArrowLeft");
+      type(view, "-");
+    });
+    expect(steps).toEqual([
+      { kind: "text", text: "한글" },
+      { kind: "key", key: "ArrowLeft" },
+      { kind: "text", text: "-" },
+    ]);
+    expect(content(view)).toBe("한-|글");
+  });
+
+  it("records nothing for a cancelled composition", async () => {
+    const view = open("ab|c");
+    expect(await recordedAfter(() => compose(view, "n", "ni", ""))).toEqual([]);
+    view.dispatch({ selection: { anchor: 0, head: 2 } });
+    expect(await recordedAfter(() => compose(view))).toEqual([]);
+    expect(view.state.doc.toString()).toBe("abc");
+  });
+
+  it("records the text that replaces a selection", async () => {
+    const view = open("|abc");
+    view.dispatch({ selection: { anchor: 2, head: 0 } });
+    expect(await recordedAfter(() => compose(view, "n", "你"))).toEqual([{ kind: "text", text: "你" }]);
+    expect(content(view)).toBe("你|c");
+  });
+
+  it("records the letters without the spaces an input method shows between syllables", async () => {
+    const view = open("|");
+    const steps = await recordedAfter(async () => {
+      view.contentDOM.addEventListener("compositionupdate", () => press(view, "o", { isComposing: true }), {
+        once: true,
+      });
+      await compose(view, "ni", "ni hao");
+    });
+    await vi.waitFor(() => expect(content(view)).toBe("nihao|"));
+    expect(steps).toEqual([{ kind: "text", text: "nihao", whole: true }]);
+  });
+
+  it("records once in overwrite mode", async () => {
+    const view = open("|abc");
+    view.dispatch({ effects: setOverwrite.of(true) });
+    const steps = await recordedAfter(() => compose(view, "n", "ni", "你"));
+    expect(steps).toEqual([{ kind: "text", text: "你" }]);
+  });
+
+  it("leaves out what is composed in Vim's Normal mode, also when it enters Insert mode", async () => {
+    const view = open("|", {
+      extensions: EditorView.editorAttributes.of({ "data-openidea-vim": "true" }),
+    });
+    view.dom.setAttribute("data-vim-mode", "normal");
+    const steps = await recordedAfter(async () => {
+      await compose(view, "o");
+      view.dom.setAttribute("data-vim-mode", "insert");
+    });
+    expect(steps).toEqual([]);
+  });
+
+  it("records a commit that a key or a click follows at once", async () => {
+    const view = open("|", { extensions: EditorView.editorAttributes.of({ "data-openidea-vim": "true" }) });
+    view.dom.setAttribute("data-vim-mode", "insert");
+    const steps = await recordedAfter(async () => {
+      await compose(view, "ㅎ", "하", "한글");
+      view.dispatch({ selection: { anchor: 1 } });
+      view.dom.setAttribute("data-vim-mode", "normal");
+    });
+    expect(steps).toEqual([{ kind: "text", text: "한글", whole: true }]);
+  });
+
+  it("records a closing bracket the editor steps over", async () => {
+    const view = open("(a|)");
+    const steps = await recordedAfter(() => compose(view, ")"));
+    expect(steps).toEqual([{ kind: "text", text: ")" }]);
+  });
+
+  it("does not record the commit again when the editor reads it after the composition", async () => {
+    const view = open("|");
+    startRecording();
+    const composed = compose(view, "n", "你");
+    enter(view, "你");
+    await composed;
+    enter(view, "b");
+    expect(stopRecording()).toEqual([{ kind: "text", text: "你b" }]);
+  });
+
+  it("records text entered directly once, though a compositionend follows", async () => {
+    const view = open("|");
+    const steps = await recordedAfter(async () => {
+      enter(view, "，");
+      composition(view, "compositionend", "，");
+    });
+    expect(steps).toEqual([{ kind: "text", text: "，" }]);
+  });
+
+  it("records nothing composed in a read-only file", async () => {
+    const view = open("a|", { extensions: EditorState.readOnly.of(true) });
+    const steps = await recordedAfter(async () => {
+      composition(view, "compositionstart");
+      composition(view, "compositionend", "你");
+    });
+    expect(steps).toEqual([]);
   });
 });
 

@@ -1,5 +1,5 @@
 //! Web framework routes, source side: the project's files that could declare a route
-//! (Spring's Java and Kotlin, Flask's and FastAPI's Python, Laravel's and Symfony's PHP
+//! (Spring's Java and Kotlin, Flask's, FastAPI's and Django's Python, Laravel's and Symfony's PHP
 //! and YAML, ASP.NET Core's C# and Razor Pages, and Node.js's JS/TS), with their text.
 //! The UI owns the parsers and the index they feed, so this side stays a cheap scan.
 
@@ -79,10 +79,14 @@ pub(crate) const SPRING: RouteFiles = RouteFiles {
     generated: &["target/generated-sources", "build/generated"],
 };
 /// Flask and FastAPI routes: Python sources that import either (blueprints, routers and the
-/// modules registering them all do).
+/// modules registering them all do). Django routes: the URLconfs, the lists of patterns they
+/// include and the settings that name the root one.
 pub(crate) const PYTHON: RouteFiles = RouteFiles {
     extensions: &["py"],
-    rules: &[RouteRule { words: &["flask", "fastapi"], owners: &[] }],
+    rules: &[RouteRule {
+        words: &["flask", "fastapi", "urlpatterns", "django.urls", "django.conf.urls", "ROOT_URLCONF"],
+        owners: &[],
+    }],
     skipped: PACKAGES,
     generated: &[],
 };
@@ -277,7 +281,7 @@ pub async fn spring_route_sources(host: &Host, window: &str) -> IdeResult<Vec<Ro
     route_sources(host, window, SPRING, "spring").await
 }
 
-/// Every Flask / FastAPI source of the project, for the request-path index.
+/// Every Flask / FastAPI / Django route source of the project, for the request-path index.
 #[command(trust = trusted)]
 pub async fn python_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
     route_sources(host, window, PYTHON, "python").await
@@ -380,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn python_sources_that_import_flask_or_fastapi_are_read_outside_installed_packages() {
+    fn python_route_sources_are_read_outside_installed_packages() {
         let tmp = tempfile::tempdir().unwrap();
         let write = |rel: &str, text: &str| {
             let path = tmp.path().join(rel);
@@ -389,12 +393,17 @@ mod tests {
         };
         write("app.py", "from flask import Flask\n");
         write("api/routers/items.py", "from fastapi import APIRouter\n");
+        write("shop/models.py", "from django.db import models\n");
+        write("shop/settings.py", "ROOT_URLCONF = \"shop.urls\"\n");
+        write("shop/urls.py", "from django.urls import path\nurlpatterns = []\n");
         write("util.py", "import os\n");
         write("venv/lib/python3.12/site-packages/flask/app.py", "import flask\n");
         let files = sources_in(tmp.path(), &[], PYTHON);
-        assert_eq!(files.len(), 2, "{:?}", files.iter().map(|f| &f.path).collect::<Vec<_>>());
-        assert!(files[0].path.ends_with("api/routers/items.py"), "{:?}", files[0].path);
-        assert!(files[1].path.ends_with("app.py"), "{:?}", files[1].path);
+        let names: Vec<_> = files
+            .iter()
+            .map(|f| f.path.0.strip_prefix(tmp.path()).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(names, ["api/routers/items.py", "app.py", "shop/settings.py", "shop/urls.py"]);
     }
 
     #[test]

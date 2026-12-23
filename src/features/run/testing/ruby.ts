@@ -27,8 +27,8 @@ const SPEC_STARTED_RE = /^((?:(?! = ).)+?)#(test_\d{4,}_.*?) = (.*)$/;
  * spec has ` = ` in its name; after another test it starts what the test printed.
  */
 const TEST_ID_RES = [/^(.+?)#(test_\d{4,}_.*)$/, /^(.+?)#(test_(?:(?! = ).)+)$/, /^(.+?)#(\S+)$/];
-/** The result of a test that printed output first. */
-const LATE_RESULT_RE = /^([\d.]+ s) = ([.FES])$/;
+/** The result of a test that printed output first, right after that output when it had no newline (`abc0.00 s = .`). */
+const LATE_RESULT_RE = /^(.*?)(\d{1,6}\.\d\d s) = ([.FES])$/;
 const SECTION_RE = /^\s*\d+\) (Failure|Error|Skipped):$/;
 /** Where a failure is, after the test's name in the header of its section. */
 const SECTION_PLACE_RE = / \[(.+):(\d+)\]$/;
@@ -172,6 +172,8 @@ export function rubyParser(): TestOutputParser {
   };
   /** A test whose result line has not been printed yet: its own output came first. */
   let pending: string[] | null = null;
+  /** `pending` has a result, but text before it: the test may have printed that line, with its real result to come. */
+  let unsure = false;
   let section: { path: string[] | null; located: boolean; expectTest: boolean } | null = null;
   let finished: number | undefined;
 
@@ -248,18 +250,23 @@ export function rubyParser(): TestOutputParser {
         pending = null;
         return events;
       }
-      if (pending && (m = LATE_RESULT_RE.exec(line))) {
-        events.push({ type: "result", path: pending, status: STATUS[m[2]!]!, durationMs: parseDuration(m[1]) });
-        pending = null;
-        return events;
-      }
+      let printed: string | null = line;
       if ((m = SPEC_STARTED_RE.exec(line) ?? STARTED_RE.exec(line)) && /^(test|\w*_\d+)/.test(m[2]!)) {
         pending = [m[1]!, m[2]!];
+        unsure = false;
         events.push({ type: "start", path: pending }, ...locate(pending));
-        if (m[3]) events.push({ type: "output", path: pending, line: m[3] });
+        printed = m[3] || null;
+      }
+      if (!pending || printed === null) return events;
+      if ((m = LATE_RESULT_RE.exec(printed))) {
+        if (m[1]) events.push({ type: "output", path: pending, line: m[1] });
+        events.push({ type: "result", path: pending, status: STATUS[m[3]!]!, durationMs: parseDuration(m[2]) });
+        unsure = m[1] !== "";
+        if (!unsure) pending = null;
         return events;
       }
-      if (pending) events.push({ type: "output", path: pending, line });
+      // The blank line before the summary is not the last test's.
+      if (printed || !unsure) events.push({ type: "output", path: pending, line: printed });
       return events;
     },
   };

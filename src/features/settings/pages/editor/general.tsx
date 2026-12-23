@@ -1032,7 +1032,14 @@ const SMART_KEYS = editorPage({
     },
     {
       title: "Python",
-      items: [{ t: "check", key: `${P}.smartKeys.insertPythonSelf`, label: "Insert 'self' when defining a method" }],
+      items: [
+        { t: "check", key: `${P}.smartKeys.insertPythonSelf`, label: "Insert 'self' when defining a method" },
+        {
+          t: "check",
+          key: `${P}.smartKeys.parenthesizePythonOnEnter`,
+          label: "Use parentheses instead of backslashes for breaking lines",
+        },
+      ],
     },
     {
       title: "Markdown",
@@ -1042,6 +1049,12 @@ const SMART_KEYS = editorPage({
           key: `${P}.smartKeys.markdownTableNavigation`,
           label: "Use Tab/Shift+Tab to navigate table cells",
         },
+      ],
+    },
+    {
+      title: "YAML",
+      items: [
+        { t: "check", key: `${P}.smartKeys.yamlExpandKeysOnPaste`, label: "Auto expand key sequences upon paste" },
       ],
     },
     {
