@@ -4051,6 +4051,8 @@
   "Edit Configuration…": "编辑配置…",
   "Edit Connection…": "编辑连接…",
   "Edit Data": "编辑数据",
+  "Edit Description": "编辑描述",
+  "Edit Description…": "编辑描述…",
   "Edit Docker Connection": "编辑 Docker 连接",
   "Edit Docker Registry": "编辑 Docker 注册表",
   "Edit Environment Variables": "编辑环境变量",
