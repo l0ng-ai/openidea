@@ -258,6 +258,10 @@ export const HTTP_JSON_BODY_INSPECTION = "builtin:http-json-body";
 export const CUCUMBER_UNDEFINED_STEP_PRODUCER = "cucumber-undefined-step";
 export const CUCUMBER_UNDEFINED_STEP_INSPECTION = "builtin:cucumber-undefined-step";
 
+/** `needs:` of a GitHub workflow's jobs (`features/github-workflows`). */
+export const WORKFLOW_UNDEFINED_NEEDS_PRODUCER = "github-workflow-undefined-needs";
+export const WORKFLOW_CYCLIC_NEEDS_PRODUCER = "github-workflow-cyclic-needs";
+
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
 export const PYTHON_CIRCULAR_BASES_INSPECTION = "builtin:python-circular-bases";
@@ -384,6 +388,24 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports steps of a .feature file that no step definition of the project matches (Cucumber expressions and regular expressions, in JavaScript, TypeScript, Java and Kotlin files). Projects without step definitions in those files are not checked. Alt+Enter creates the definition.",
     defaultLevel: "warning",
+  },
+  {
+    id: "builtin:github-workflow-undefined-needs",
+    producer: WORKFLOW_UNDEFINED_NEEDS_PRODUCER,
+    name: "Undefined job dependency",
+    group: "GitHub Actions",
+    description:
+      "Reports names in the 'needs' of a GitHub workflow job that no job of the workflow has. GitHub does not run such a workflow.",
+    defaultLevel: "error",
+  },
+  {
+    id: "builtin:github-workflow-cyclic-needs",
+    producer: WORKFLOW_CYCLIC_NEEDS_PRODUCER,
+    name: "Cyclic job dependency",
+    group: "GitHub Actions",
+    description:
+      "Reports 'needs' of a GitHub workflow job that make the job wait for itself, directly or through other jobs. GitHub does not run such a workflow.",
+    defaultLevel: "error",
   },
   {
     id: PYTHON_CIRCULAR_BASES_INSPECTION,
