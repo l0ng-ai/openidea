@@ -31,25 +31,20 @@ import { commands, nextRequestId, type RequestId, type SemanticTokens } from "@/
 import { editorPrefs } from "@/platform/editorSettings";
 import { debounce, docOf, isUnavailable, lspRequest } from "../lsp";
 import { featureBackoff, onLspRefresh, onServerSettled } from "../availability";
-import { languageSemantics, type LanguageSemantics, type SemanticRange, type SemanticToken } from "./languages";
+import {
+  ensureLanguageSemantics,
+  languageSemantics,
+  onLanguageSemanticsChanged,
+  type LanguageSemantics,
+  type SemanticRange,
+  type SemanticToken,
+} from "./languages";
 import { previewHighlights } from "@/editor/core/cm/renderLineContent";
 import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/localAppearance";
 
-// Language folders register their semantics by importing this module; lookups
-// elsewhere go through the re-exported `languageSemantics`.
+// Language folders register their semantics on first use; lookups elsewhere go
+// through the re-exported `languageSemantics`, which loads the language's module.
 export { languageSemantics } from "./languages";
-// Registers each language's semantics (highlighting hooks, construct docs).
-import "./kotlin";
-import "./python";
-import "./php";
-import "./go";
-import "./java";
-import "./javascript";
-import "./cpp";
-import "./razor";
-import "./csharp";
-import "./rust";
-import "./scala";
 
 const semanticBackoff = featureBackoff();
 
@@ -322,6 +317,7 @@ const semanticPlugin = ViewPlugin.fromClass(
     private unsettled = false;
     private offReady: () => void;
     private offSettled: () => void;
+    private offSemantics: () => void;
     private rainbow = editorPrefs().semanticHighlighting;
     private dimInactive = editorPrefs().dimInactiveCode;
     private docstringFormat = editorPrefs().docstringFormat;
@@ -350,6 +346,17 @@ const semanticPlugin = ViewPlugin.fromClass(
       // `workspace/semanticTokens/refresh` when the load ends; ask once its
       // long busy spell settles, like the other background features do.
       this.offSettled = onServerSettled(() => this.refresh());
+      // The language's parse-tree rules may arrive after this view opened (its module is lazy).
+      this.offSemantics = onLanguageSemanticsChanged(() => {
+        if (this.destroyed) return;
+        const semantics = languageSemantics(docOf(this.view)?.language);
+        if (semantics === this.semantics) return;
+        this.semantics = semantics;
+        if (!semantics) return;
+        const last = this.last;
+        if (last && last.doc === this.view.state.doc) this.decorate(last.doc, last.tokens);
+        else this.refreshSyntax(this.view.state.doc);
+      });
       // Requests semantic tokens while the view opens.
       // Later refreshes still use the debounced `refresh`.
       void this.run();
@@ -646,11 +653,13 @@ const semanticPlugin = ViewPlugin.fromClass(
       this.settle.cancel();
       this.offReady();
       this.offSettled();
+      this.offSemantics();
     }
   },
 );
 
-export function semanticExtension(ctx?: Pick<EditorDocContext, "large">): Extension {
+export function semanticExtension(ctx?: Partial<Pick<EditorDocContext, "large" | "language">>): Extension {
+  if (ctx?.language) void ensureLanguageSemantics(ctx.language);
   if (ctx?.large) return [];
   // Higher-precedence decoration sources create the *inner* DOM nodes, so this
   // must outrank Lezer's highlighter for Color Scheme attributes to win.

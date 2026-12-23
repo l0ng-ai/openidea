@@ -51,7 +51,7 @@ export function MessageText({ message }: { message: string }) {
     e.preventDefault();
     if (e.type === "click" && window.getSelection()?.toString()) return;
     if (link.kind === "url") {
-      void openUrl(link.url);
+      void openUrl(link.url, true);
       return;
     }
     const rect = e.currentTarget.getBoundingClientRect();

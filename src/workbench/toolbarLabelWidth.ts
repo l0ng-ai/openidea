@@ -101,7 +101,9 @@ export function useToolbarLabelWidth(toolbar: HTMLElement | null) {
     });
     observeEntries();
     content.observe(toolbar, { childList: true, characterData: true, subtree: true });
-    measureLabelWidth(toolbar);
+    // Measure after the first paint: the initial widths can wait one frame, and skipping
+    // the synchronous read avoids laying out the whole workbench during start-up.
+    schedule();
     return () => {
       sizes.disconnect();
       content.disconnect();

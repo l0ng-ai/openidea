@@ -1,16 +1,49 @@
 /** Per-run handle passed to scenarios: page, CDP session and interaction helpers. */
 import type { CDPSession, Page } from "@playwright/test";
 import type { InPage } from "./inpage.ts";
-import { median } from "./stats.ts";
+import { median, totalBlockingTime } from "./stats.ts";
+import { sampleProcessTree, type ProcessTreeSample } from "./resources.ts";
 import { assertTypedKey, openFileMeasured, readEditable, type EditableRange, type EditorProbe } from "./editing.ts";
 
 export type Metrics = Record<string, number>;
+
+export interface RendererResources {
+  heapMb: number;
+  domNodes: number;
+  listeners: number;
+  documents: number;
+  frames: number;
+  activeTimers: number;
+  activeIntervals: number;
+  activeRafs: number;
+  timerWakes: number;
+  rafWakes: number;
+}
+
+export interface IdleSample {
+  wallMs: number;
+  cpuPct: number;
+  taskMs: number;
+  scriptMs: number;
+  styleLayoutMs: number;
+  timerWakes: number;
+  rafWakes: number;
+  activeTimers: number;
+  activeIntervals: number;
+  activeRafs: number;
+  heapGrowthMb: number;
+  domNodes: number;
+  listeners: number;
+  tbtMs: number;
+}
 
 export interface Scenario {
   id: string;
   title: string;
   /** Runner leaves the page blank (the scenario navigates itself), e.g. for start-up. */
   blank?: boolean;
+  /** Counts app timers / animation frames; installs the wrappers before the app loads. */
+  activity?: boolean;
   run(h: Harness): Promise<Metrics>;
 }
 
@@ -20,10 +53,12 @@ export class Harness {
   // Plain fields: Node's type stripping does not support parameter properties.
   readonly page: Page;
   readonly cdp: CDPSession;
+  readonly browserPid: number | null;
 
-  constructor(page: Page, cdp: CDPSession) {
+  constructor(page: Page, cdp: CDPSession, browserPid: number | null = null) {
     this.page = page;
     this.cdp = cdp;
+    this.browserPid = browserPid;
   }
 
   /**
@@ -284,6 +319,66 @@ export class Harness {
   async heapMb(): Promise<number> {
     const { usedSize } = (await this.cdp.send("Runtime.getHeapUsage")) as { usedSize: number };
     return usedSize / 2 ** 20;
+  }
+
+  /** Renderer-side resource snapshot: heap, DOM, listeners and live timers / animation frames. */
+  async resources(): Promise<RendererResources> {
+    const c = await this.counters();
+    const activity = await this.inPage((p) => p.activity());
+    return {
+      heapMb: await this.heapMb(),
+      domNodes: c.Nodes ?? NaN,
+      listeners: c.JSEventListeners ?? NaN,
+      documents: c.Documents ?? NaN,
+      frames: c.Frames ?? NaN,
+      activeTimers: activity.activeTimers,
+      activeIntervals: activity.activeIntervals,
+      activeRafs: activity.activeRafs,
+      timerWakes: activity.timerWakes,
+      rafWakes: activity.rafWakes,
+    };
+  }
+
+  /** Samples the browser's process tree (RSS / cumulative CPU time); null when unavailable. */
+  processSample(): ProcessTreeSample | null {
+    return sampleProcessTree(this.browserPid);
+  }
+
+  /**
+   * Observes an idle window with no user input: main-thread CPU share (`TaskDuration / wall`),
+   * timer / rAF wakeups, heap growth, DOM size and long tasks.
+   */
+  async idleSample(durationMs: number): Promise<IdleSample> {
+    await this.gc();
+    const heapBefore = await this.heapMb();
+    const before = await this.counters();
+    const t0 = await this.now();
+    await this.inPage((p) => p.resetActivity());
+    // Wait on Node's clock so a busy renderer timer cannot delay the sample end.
+    await new Promise((resolve) => setTimeout(resolve, durationMs));
+    const t1 = await this.now();
+    const after = await this.counters();
+    const resources = await this.resources();
+    await this.gc();
+    const heapAfter = await this.heapMb();
+    const work = Harness.delta(before, after);
+    const wallMs = t1 - t0;
+    return {
+      wallMs,
+      cpuPct: wallMs > 0 ? (work.taskMs / wallMs) * 100 : NaN,
+      taskMs: work.taskMs,
+      scriptMs: work.scriptMs,
+      styleLayoutMs: work.styleLayoutMs,
+      timerWakes: resources.timerWakes,
+      rafWakes: resources.rafWakes,
+      activeTimers: resources.activeTimers,
+      activeIntervals: resources.activeIntervals,
+      activeRafs: resources.activeRafs,
+      heapGrowthMb: heapAfter - heapBefore,
+      domNodes: resources.domNodes,
+      listeners: resources.listeners,
+      tbtMs: totalBlockingTime(await this.longTasksSince(t0)),
+    };
   }
 
   async longTasksSince(t: number) {

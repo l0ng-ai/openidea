@@ -477,3 +477,66 @@ async fn automatic_upload_does_nothing_without_a_default_server() {
     }
     assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
 }
+
+/// Always uploads what other programs change, but neither the IDE's own saves nor what it downloaded.
+#[tokio::test]
+async fn external_changes_are_uploaded_only_with_always() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let target = tmp.path().join("mounted");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("private")).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let mut settings = settings(&target);
+    let service = service(tmp.path());
+    let file = root.join("src/a.txt");
+    let secret = root.join("private/key");
+    let remote = target.join("app/src/a.txt");
+    std::fs::write(&file, "v1").unwrap();
+    std::fs::write(&secret, "s").unwrap();
+    let batch = [file.clone(), secret, root.join("src"), root.join("gone.txt"), tmp.path().join("outside.txt")];
+
+    for mode in [AutoUpload::Never, AutoUpload::OnExplicitSave] {
+        settings.deployment.auto_upload = mode;
+        assert!(service.on_external(&settings, &root, &batch).await.is_none(), "{mode:?}");
+    }
+    settings.deployment.auto_upload = AutoUpload::Always;
+    let report = service.on_external(&settings, &root, &batch).await.unwrap().unwrap();
+    assert_eq!((report.files, report.errors.len()), (1, 0), "{report:?}");
+    assert_eq!(std::fs::read_to_string(&remote).unwrap(), "v1");
+    assert!(!target.join("app/private").exists());
+
+    // The watcher reports the IDE's own save, possibly more than once.
+    std::fs::write(&file, "saved").unwrap();
+    service.note_saved(&file);
+    for _ in 0..2 {
+        assert!(service.on_external(&settings, &root, std::slice::from_ref(&file)).await.is_none());
+    }
+    std::fs::write(&file, "changed by a tool").unwrap();
+    assert!(service.on_external(&settings, &root, std::slice::from_ref(&file)).await.is_some());
+    assert_eq!(std::fs::read_to_string(&remote).unwrap(), "changed by a tool");
+
+    std::fs::write(&remote, "from the server").unwrap();
+    let paths = [file.clone()];
+    service.download(&settings, &root, None, &paths, CancellationToken::new(), &mut |_, _, _| {}).await.unwrap();
+    assert!(service.on_external(&settings, &root, &paths).await.is_none(), "a download is not sent back");
+    let partial = root.join("src/.openidea-download-x1");
+    std::fs::write(&partial, "half").unwrap();
+    assert!(service.on_external(&settings, &root, &[partial]).await.is_none());
+}
+
+/// A deployment folder inside the project would otherwise receive its own uploads again and again.
+#[tokio::test]
+async fn external_changes_in_a_deployment_folder_inside_the_project_are_left_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let target = root.join("out");
+    std::fs::create_dir_all(&target).unwrap();
+    let settings = settings(&target);
+    let service = service(tmp.path());
+    std::fs::write(root.join("a.txt"), "v1").unwrap();
+    assert!(service.on_external(&settings, &root, &[root.join("a.txt")]).await.is_some());
+    let uploaded = target.join("app/a.txt");
+    assert!(uploaded.is_file());
+    assert!(service.on_external(&settings, &root, &[uploaded]).await.is_none());
+}

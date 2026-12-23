@@ -15,6 +15,10 @@ use crate::body::BodyChunk;
 /// body are read by their path, relative to the request file. `--insecure` without `verify_certificate`.
 pub fn to_curl(req: &PreparedRequest, verify_certificate: bool) -> String {
     let mut parts = vec![format!("curl -X {} {}", req.method, quote(&req.url))];
+    // cURL takes `[1-3]` and `{a,b}` in a URL as patterns for several URLs.
+    if req.url.contains(['[', ']', '{', '}']) {
+        parts.push("--globoff".to_owned());
+    }
     if !verify_certificate {
         parts.push("--insecure".to_owned());
     }
@@ -63,6 +67,18 @@ mod tests {
         let req =
             PreparedRequest { name: None, method: "GET".into(), url: "https://h/".into(), headers: vec![], body: None };
         assert_eq!(to_curl(&req, false), "curl -X GET 'https://h/' \\\n  --insecure");
+    }
+
+    #[test]
+    fn brackets_in_a_url_are_not_patterns_in_curl() {
+        for url in ["https://h/?filter[id]=1", "https://h/?id={1,2}"] {
+            let req =
+                PreparedRequest { name: None, method: "GET".into(), url: url.into(), headers: vec![], body: None };
+            let curl = to_curl(&req, true);
+            assert_eq!(curl, format!("curl -X GET '{url}' \\\n  --globoff"));
+            // And back.
+            assert_eq!(from_curl(&curl).unwrap(), format!("GET {url}\n"));
+        }
     }
 
     #[test]

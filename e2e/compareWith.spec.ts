@@ -123,8 +123,7 @@ for (const fragment of [false, true]) {
     await expect(caption).toBeVisible();
     expect((await caption.boundingBox())!.x).toBeLessThan((await clipboard.boundingBox())!.x);
     await expect(sides.last()).toContainText(fragment ? "const estimate = 4;" : "const estimate = 3;");
-    await toolbar.getByRole("button", { name: "Settings", exact: true }).click();
-    await page.getByRole("menuitemcheckbox", { name: "Unified Viewer", exact: true }).click();
+    await toolbar.getByRole("button", { name: "Unified Viewer", exact: true }).click();
     await expect(viewer.getByTitle(`${file} src → From Clipboard`, { exact: true })).toBeVisible();
   });
 }

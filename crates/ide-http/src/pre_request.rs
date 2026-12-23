@@ -3,11 +3,12 @@
 //! timeout or out-of-memory error still includes the lines recorded before it.
 
 use crate::budget::Budget;
+use crate::cookies::{CookieJar, HttpCookie, RequestCookies};
 use crate::exec::{BodyFiles, preview_header, preview_substituted_body, preview_url};
 use crate::parse::BodyPart;
 use ide_core::CancellationToken;
 use rquickjs::{Context, Ctx, Exception, Function, Runtime, Value, promise::PromiseState};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,6 +32,8 @@ pub(crate) struct PreRequestInput<'a> {
     pub files: &'a BodyFiles,
     /// `run` overrides. Visible to `tryGetSubstituted`, not to `request.environment.get`.
     pub overrides: &'a [(String, String)],
+    /// Where `request.cookiesByName` reads from.
+    pub cookies: Option<&'a Arc<CookieJar>>,
     pub budget: Rc<Budget>,
 }
 
@@ -39,6 +42,9 @@ pub(crate) struct PreRequestOutcome {
     pub request_vars: HashMap<String, String>,
     pub globals: HashMap<String, String>,
     pub logs: Vec<String>,
+    /// Saved cookies the scripts got. A script can change the URL after reading them: the caller
+    /// checks that they belong to the URL the request is sent to.
+    pub cookies_read: Vec<HttpCookie>,
 }
 
 #[derive(Debug)]
@@ -51,6 +57,7 @@ struct Live {
     request_vars: HashMap<String, String>,
     globals: HashMap<String, String>,
     logs: Vec<String>,
+    cookies_read: Vec<HttpCookie>,
     budget: Rc<Budget>,
 }
 
@@ -92,6 +99,30 @@ struct Snap {
     url: String,
     headers: Vec<(String, String)>,
     body: Vec<BodyPart>,
+    jar: Option<Arc<CookieJar>>,
+    /// The jar as first read, the same for every script of the request.
+    saved: OnceCell<RequestCookies>,
+}
+
+impl Snap {
+    /// The saved cookies `name` that go to `url`, as JSON.
+    fn cookies_by_name(&self, name: &str, url: &str) -> String {
+        let found: Vec<HttpCookie> = match (&self.jar, url.parse()) {
+            (Some(jar), Ok(url)) => {
+                let saved = self.saved.get_or_init(|| jar.for_request());
+                saved.matching(&url).into_iter().filter(|c| c.name == name).cloned().collect()
+            }
+            _ => Vec::new(),
+        };
+        let json = serde_json::Value::from_iter(found.iter().map(HttpCookie::for_script)).to_string();
+        let read = &mut self.live.borrow_mut().cookies_read;
+        for cookie in found {
+            if !read.contains(&cookie) {
+                read.push(cookie);
+            }
+        }
+        json
+    }
 }
 
 pub(crate) fn run_pre_request(input: &PreRequestInput<'_>) -> Result<PreRequestOutcome, PreRequestError> {
@@ -122,6 +153,7 @@ pub(crate) fn run_pre_request(input: &PreRequestInput<'_>) -> Result<PreRequestO
             request_vars: HashMap::new(),
             globals: input.globals.clone(),
             logs: Vec::new(),
+            cookies_read: Vec::new(),
             budget: Rc::clone(&input.budget),
         })),
         file_vars: input.file_vars.to_vec(),
@@ -134,6 +166,8 @@ pub(crate) fn run_pre_request(input: &PreRequestInput<'_>) -> Result<PreRequestO
         url: input.url.to_owned(),
         headers: input.headers.to_vec(),
         body: input.body.to_vec(),
+        jar: input.cookies.cloned(),
+        saved: OnceCell::new(),
     });
     for source in input.scripts {
         if input.budget.cancel.is_cancelled() {
@@ -149,6 +183,7 @@ pub(crate) fn run_pre_request(input: &PreRequestInput<'_>) -> Result<PreRequestO
         request_vars: std::mem::take(&mut live.request_vars),
         globals: std::mem::take(&mut live.globals),
         logs: std::mem::take(&mut live.logs),
+        cookies_read: std::mem::take(&mut live.cookies_read),
     })
 }
 
@@ -195,6 +230,7 @@ pub(crate) fn run_http_pre_request(
         dynamic: &dynamic,
         files: &BodyFiles::new(base_dir, None),
         overrides: &[],
+        cookies: None,
         budget: Rc::new(Budget::new(cancel)),
     })
 }
@@ -238,7 +274,8 @@ fn eval_script(
         let program = program_js(snap, source);
         ctx.store_userdata(Rejections::default()).unwrap();
         let evaled = ctx.eval::<Value, _>(program.as_str());
-        while evaled.is_ok() && !interrupted() && ctx.execute_pending_job() {}
+        // A failed job stops the drain; the ones after it still run.
+        while evaled.is_ok() && !interrupted() && ctx.drain_jobs().is_err() {}
         let rejections = ctx.remove_userdata::<Rejections>().unwrap().unwrap();
         // Checked again here: the interrupt handler does not run inside a native call.
         if cancel.is_cancelled() {
@@ -416,6 +453,13 @@ fn bind_natives(ctx: &Ctx<'_>, snap: &Rc<Snap>, flags: &Arc<Flags>) -> Result<()
     let (snap_url, f) = (Rc::clone(snap), flags.clone());
     native(ctx, "__subUrl", move |ctx: Ctx| -> rquickjs::Result<String> {
         with_resolver(&ctx, &snap_url, &f, |resolver| preview_url(&snap_url.url, &snap_url.headers, resolver))
+    })?;
+    let (snap_cookies, f) = (Rc::clone(snap), flags.clone());
+    native(ctx, "__cookiesByName", move |ctx: Ctx, name: String| -> rquickjs::Result<String> {
+        let url = with_resolver(&ctx, &snap_cookies, &f, |resolver| {
+            preview_url(&snap_cookies.url, &snap_cookies.headers, resolver)
+        })?;
+        Ok(snap_cookies.cookies_by_name(&name, &url))
     })?;
     let budget = Rc::clone(&snap.live.borrow().budget);
     let f = flags.clone();
@@ -603,6 +647,7 @@ var request = {
     getRaw: function() { return __request.body; },
     tryGetSubstituted: function() { return __subBody(); }
   },
+  cookiesByName: function(name) { return JSON.parse(__cookiesByName(String(name))); },
   environment: {
     get: function(name) {
       var v = __envGet(String(name));
@@ -778,6 +823,7 @@ fn previews_and_digests_release_temporary_space() {
         dynamic: &Default::default(),
         files: &BodyFiles::new(None, None),
         overrides: &[],
+        cookies: None,
         budget,
     })
     .unwrap();

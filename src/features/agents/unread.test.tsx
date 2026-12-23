@@ -429,6 +429,19 @@ describe("agent unread activity", () => {
     }
   });
 
+  it("leaves a swarm member's finished turn to its coordinator, but asks and failures still notify", () => {
+    const member = { ...task("member", "ready"), swarm: { swarmId: "s1", member: "reviewer" } };
+    emit({ type: "task", task: member });
+    emit({ type: "attention", task: "member", eventId: "member:finished:1", reason: "finished" });
+    expect(backend.notify).not.toHaveBeenCalled();
+    expect(useAgents.getState().unread.has("member")).toBe(true);
+    for (const reason of ["input", "failed"] as const) {
+      emit({ type: "attention", task: "member", eventId: `member:${reason}:1`, reason });
+      expect(backend.notify).toHaveBeenCalled();
+      backend.notify.mockClear();
+    }
+  });
+
   it("does not notify from status alone once Attention exists", () => {
     emit({ type: "task", task: task("one", "ready") });
     expect(backend.notify).not.toHaveBeenCalled();

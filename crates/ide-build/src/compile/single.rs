@@ -501,6 +501,7 @@ fn run_probe(
     // Each module writes its own result. Concurrent probes for different scopes need distinct files.
     let probe = format!("target/ide-{scope}-cp.txt");
     let mut args = vec!["-B", "-Dstyle.color=never", maven::LOCAL_REPO_TRACKING_ARG];
+    args.extend(top.pom_args().into_iter().flatten());
     args.extend(top.options.iter().map(String::as_str));
     // The reactor root among them builds every module.
     let selection = if targets.iter().any(|t| t.pl.is_empty()) {
@@ -733,7 +734,7 @@ pub fn gradle_compile_file_plan(
         if per_project {
             args.push(crate::gradle::ISOLATED_PROJECTS_ARG.into());
         } else {
-            args.push("-Dorg.gradle.configuration-cache=false".into());
+            args.extend(crate::gradle::NO_CONFIGURATION_CACHE.map(String::from));
             args.extend(crate::gradle::no_isolated_projects(&gradle_dir, &gradle.env));
         }
         args.extend([
@@ -1536,6 +1537,7 @@ done
             "--console=plain",
             "-q",
             "-Dorg.gradle.configuration-cache=false",
+            "-Dorg.gradle.unsafe.configuration-cache=off",
             "--init-script",
             script.as_str(),
             "-Popenidea.target=:app",

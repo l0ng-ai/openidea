@@ -1306,7 +1306,9 @@ export function handlePluginRequest(e: PluginEvent): boolean {
 
 /** A remote window's plugin code runs on its server: what it opens here, the user confirms first. */
 async function openRemoteUrl(pluginId: string, url: string) {
-  if (isOpenable(url) && (await confirmRemoteOpen(pluginId, url))) await openExternalUrl(url);
+  if (isOpenable(url) && (await confirmRemoteOpen(pluginId, url))) {
+    await openExternalUrl(url);
+  }
 }
 
 /** A remote window's plugin code runs on its server: what it copies here, the user confirms first. */

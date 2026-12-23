@@ -8,6 +8,7 @@ pub mod deploy;
 pub mod devcontainer;
 pub mod docker;
 pub mod import;
+pub mod local_writes;
 pub mod mapping;
 pub mod service;
 pub mod target;

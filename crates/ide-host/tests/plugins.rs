@@ -1777,6 +1777,31 @@ async fn granted_agents_start_task_fork_reuses_fork_validation() {
     host.close_project_detached("main");
 }
 
+/// API 1.26: up to 8 actions on a card (those past 3 go to its More Actions menu). A plugin for
+/// an older API keeps the limit of 4.
+#[test]
+fn api26_allows_eight_actions_per_decoration() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("decorations-old");
+    copy_dir(&sample("decorations"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let old = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
+    assert_ne!(old, text);
+    std::fs::write(&manifest, old).unwrap();
+    f.install(&pkg);
+    let err = f.run("decorations", "actionable-bad", Some("5 src/notes.txt")).unwrap_err();
+    assert!(err.contains("more than 4 actions per decoration is new in plugin API 1.26"), "{err}");
+    assert!(f.host.decoration_sets().get("decorations").is_none_or(|s| s.is_empty()), "nothing is stored");
+
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    f.run("decorations", "actionable-bad", Some("8 src/notes.txt")).unwrap();
+    let sets = f.host.decoration_sets();
+    let labels: Vec<_> = sets["decorations"][0].items[0].actions.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(labels, ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"]);
+}
+
 /// API 1.21: a pre-1.21 `engines.openidea` is refused by `require_api`, not trapped.
 #[test]
 fn agents_start_task_requires_api_1_21() {
@@ -8800,7 +8825,7 @@ fn actionable_decoration_bounds_are_enforced() {
     let f = fixture(Limits::default());
     f.install(&sample("decorations"));
     for (mode, needle) in [
-        ("five", "4 actions"),
+        ("9", "at most 8 actions"),
         ("empty-label", "label"),
         ("big-label", "label"),
         ("control-label", "label"),
@@ -8957,19 +8982,29 @@ struct GroupFixture {
 
 impl GroupFixture {
     fn new() -> Self {
+        Self::with(false)
+    }
+
+    /// `alpha` opened as a project with `beta` attached to it: `root` is `alpha`.
+    fn attached() -> Self {
+        Self::with(true)
+    }
+
+    fn with(attached: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let base = ide_core::canonicalize(tmp.path()).unwrap();
-        let (root, alpha, beta) = (base.join("workspace"), base.join("alpha"), base.join("beta"));
+        let (alpha, beta) = (base.join("alpha"), base.join("beta"));
+        let root = if attached { alpha.clone() } else { base.join("workspace") };
         let inner = alpha.join("inner");
         for dir in [alpha.join("src"), inner.join("mappers"), beta.join("src")] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        ide_workspace::workspace::Workspace::save(
-            &root,
-            "Group",
-            vec![alpha.clone(), inner.clone(), beta.clone()],
-            true,
-        )
+        if attached {
+            ide_workspace::workspace::Workspace::attach(&root, "Alpha", vec![alpha.clone(), beta.clone()])
+        } else {
+            let members = vec![alpha.clone(), inner.clone(), beta.clone()];
+            ide_workspace::workspace::Workspace::save(&root, "Group", members, true)
+        }
         .unwrap();
         std::fs::write(alpha.join("src/needle.php"), "alpha needle\n").unwrap();
         std::fs::write(inner.join("mappers/route.idx"), "def route:item\nref route:item\n").unwrap();
@@ -9121,6 +9156,35 @@ fn project_search_reaches_workspace_members() {
     assert!(!own.contains("needle.php"), "{own}");
     // What is outside every root is never found.
     assert!(!search(&f.root, "top secret").contains("secret.txt"));
+}
+
+/// The same holds for projects attached to an open one, whose own root comes first in
+/// the workspace.
+#[test]
+fn attached_projects_are_reached_like_workspace_members() {
+    let f = GroupFixture::attached();
+    let host = HostWorkspace(Arc::downgrade(&f.host));
+    assert_eq!(f.listed_roots(), [f.alpha.clone(), f.beta.clone()]);
+    assert_eq!(host.member_roots(&f.root), std::slice::from_ref(&f.beta));
+
+    f.install(&sample("path-events"));
+    let notes = f.beta.join("src/Notes.txt");
+    let project =
+        |path: &Path| f.run("test.path-events", "project", Some(path.to_str().unwrap()), None).unwrap().unwrap();
+    assert_eq!(project(&f.alpha.join("src/needle.php")), to_ipc(&f.alpha));
+    assert_eq!(project(&notes), to_ipc(&f.beta));
+
+    f.install(&misbehave_pkg());
+    assert_eq!(f.run("misbehave", "read", Some(notes.to_str().unwrap()), None).unwrap().unwrap(), "beta needle\n");
+    let outside = f.base.join("secret.txt");
+    let err = f.run("misbehave", "read", Some(outside.to_str().unwrap()), None).unwrap_err();
+    assert!(err.contains("outside the project root"), "{err}");
+
+    f.install(&sample("api14"));
+    let search = |root: &Path| f.run("api14", "search-text", Some("needle"), Some(root)).unwrap().unwrap();
+    let all = search(&f.root);
+    assert!(all.contains("needle.php") && all.contains("Notes.txt"), "{all}");
+    assert!(!search(&f.beta).contains("needle.php"));
 }
 
 /// The document-indexer covers member files: discovery offers them, indexing

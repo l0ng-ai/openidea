@@ -83,6 +83,11 @@ export interface EmbeddedTerminalOptions {
   onResize(cols: number, rows: number): void;
   /** Directory relative file links resolve against. */
   cwd?: string;
+  /**
+   * Allow clicked web links to be claimed by consented in-IDE URL handlers.
+   * Defaults to `false` so sign-in terminals (`CliSignInDialog`) always open links in the browser.
+   */
+  allowUrlHandlers?: boolean;
   "aria-label"?: string;
 }
 

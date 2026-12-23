@@ -13,6 +13,7 @@ import { docBackend, type MemoryBackend } from "@/editor/core/backend";
 import { subscribeDiagnostics } from "@/editor/lsp/diagnostics";
 import type { Commit, CompletionItem, CompletionKind, LogQuery } from "@/bindings";
 import { openProject, useProject } from "@/platform/project";
+import { isTauri } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
 import { editorService } from "./contributions";
 
@@ -195,6 +196,11 @@ function requireView() {
 }
 
 export function installPerfProbe(): () => void {
+  if (!isTauri()) {
+    // The plain-browser perf build has no backend: answer `close_project` so closing a project
+    // runs the same frontend cleanup as the desktop app.
+    setRoute("perfCloseProject", (cmd) => (cmd === "close_project" ? Promise.resolve(undefined) : null));
+  }
   let diagnosticGeneration = 0;
   let diagnosticOpening: { generation: number; path: string; doc: number | null; published: boolean } | null = null;
   let stopDiagnostics: (() => void) | null = null;

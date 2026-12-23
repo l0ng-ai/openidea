@@ -9,10 +9,14 @@ import {
   resolveFileEditor,
   setTextEditorWrapperOverride,
   textEditorWrapperFor,
+  useContributions,
   useTextEditorWrappers,
 } from "@/workbench/contributions";
 import { activate as activateViewers } from "./index";
 import {
+  BINARY_KIND,
+  IMAGE_KIND,
+  MEDIA_KIND,
   associatedApplication,
   binaryInput,
   formatDuration,
@@ -318,4 +322,15 @@ describe("image zoom", () => {
     expect(wheelZoomFactor(-4, PIXEL)).toBeCloseTo(Math.exp(0.006));
     expect(wheelZoomFactor(0, PIXEL)).toBe(1);
   });
+});
+
+it("reopens image, media and hex tabs with the project", () => {
+  const off = activateViewers();
+  try {
+    const { editorKinds } = useContributions.getState();
+    for (const kind of [IMAGE_KIND, MEDIA_KIND, BINARY_KIND])
+      expect(editorKinds.get(kind)?.restorable, kind).toBe(true);
+  } finally {
+    off();
+  }
 });

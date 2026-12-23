@@ -8,6 +8,7 @@ import { findLanguageDescription, loadSupport } from "../../core/cm/languages";
 import type { SemanticTokens } from "@/platform/ipc";
 import type { EditorDocContext } from "@/editor/api";
 import { lspDoc } from "../lsp";
+import "./java";
 import { languageSemantics, semanticExtension, semanticHighlights } from "./index";
 
 const server = vi.hoisted(() => ({ tokens: null as SemanticTokens | null }));

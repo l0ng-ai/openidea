@@ -270,6 +270,7 @@ pub(super) fn maven_step(
         &["-B", "-Dstyle.color=never", maven::LOCAL_REPO_TRACKING_ARG],
         &subdir(root, &top.dir),
     );
+    step.args.extend(top.pom_args().into_iter().flatten().map(str::to_owned));
     step.args.extend(top.options.iter().cloned());
     step.args.push(format!("-Dmaven.ext.class.path={}", jar.display()));
     step.args.push(format!("-Dopenidea.build.output={}", output_root.display()));
@@ -303,10 +304,11 @@ pub(super) fn gradle_step(
     model_file: Option<&Path>,
     tasks: &[String],
 ) -> BuildStep {
+    let [no_cache, no_unsafe_cache] = crate::gradle::NO_CONFIGURATION_CACHE;
     let mut step = gradle_build_step(
         &g.command,
         // The init script configures the evaluated projects, which a configuration cache skips.
-        &["--console=plain", "--no-configuration-cache"],
+        &["--console=plain", no_cache, no_unsafe_cache],
         &subdir(root, &g.dir),
     );
     step.args.extend(crate::gradle::no_isolated_projects(&step.cwd, &g.env));

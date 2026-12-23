@@ -211,7 +211,7 @@ export function MarkdownCell({ source, attachments, path }: { source: string; at
           })
           .catch((error) => notifications().notify({ level: "error", title: String(error) }));
       else if (link?.kind === "external")
-        void openExternalUrl(link.url).catch((error) =>
+        void openExternalUrl(link.url, { allowHandlers: true }).catch((error) =>
           notifications().notify({ level: "error", title: String(error) }),
         );
     } catch {

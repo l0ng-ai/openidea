@@ -51,7 +51,12 @@ export const tauriFs: ProjectFs = {
   delete: async (path, permanently) => {
     const undo = await call(commands.fsDeleteWithUndo(path, permanently ?? null));
     notifyFileOperation({ kind: "deleted", paths: [path] });
-    return () => call(commands.fsUndoDelete(undo));
+    return async () => {
+      const skipped = await call(commands.fsUndoDelete(undo));
+      // Not everything is watched, and a "created" operation would offer the file to version control again.
+      if (!skipped.includes(path)) emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [], removed: [] });
+      return skipped;
+    };
   },
   copy: async (from, to) => {
     await call(commands.fsCopy(from, to));
