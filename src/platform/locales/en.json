@@ -444,6 +444,7 @@
   "menu.db.showToolWindow": "Database",
   "menu.db.newDataSource": "New Data Source…",
   "menu.db.openConsole": "Open Query Console",
+  "menu.java.jshellConsole": "JShell Console",
   "menu.vim.toggle": "Vim",
   "menu.window.new": "New Window",
   "menu.window.next": "Next Project Window",

@@ -544,6 +544,7 @@ java_build_workspace                         trusted            project_host bin
 java_class_file                              trusted            project_host bindings async
 java_debug_adapter                           trusted            project_host bindings async
 java_debug_server                            trusted            project_host bindings async
+java_jshell                                  trusted            project_host bindings async
 java_junit_runner                            trusted            project_host bindings async
 java_library_constants                       trusted            project_host bindings async
 java_project_name                            trusted            project_host bindings async

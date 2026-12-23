@@ -118,6 +118,7 @@ const deferred: Feature[] = [
   { name: "aspnet", load: () => import("./aspnet") },
   { name: "thymeleaf", load: () => import("./thymeleaf") },
   { name: "jni", load: () => import("./jni") },
+  { name: "jshell", load: () => import("./jshell") },
   { name: "xml-java", load: () => import("./xml-java") },
   { name: "database", load: () => import("./database") },
   { name: "graphql", load: () => import("./graphql") },
