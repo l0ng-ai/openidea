@@ -442,7 +442,7 @@ describe("Delete to Word Start", () => {
 describe('in Different "CamelHumps" Mode', () => {
   function run(text: string, op: Parameters<typeof inDifferentHumpsMode>[0], camelHumps: boolean, times = 1) {
     const v = make(text);
-    for (let i = 0; i < times; i++) inDifferentHumpsMode(op, camelHumps)(v);
+    for (let i = 0; i < times; i++) inDifferentHumpsMode(op, { camelHumps, stops: "current" })(v);
     return show(v);
   }
 
@@ -483,8 +483,8 @@ describe('in Different "CamelHumps" Mode', () => {
   it("does not delete in a read-only editor", () => {
     for (const camelHumps of [false, true]) {
       const v = make("foo|Bar", EditorState.readOnly.of(true));
-      expect(inDifferentHumpsMode("deleteToStart", camelHumps)(v)).toBe(false);
-      expect(inDifferentHumpsMode("deleteToEnd", camelHumps)(v)).toBe(false);
+      expect(inDifferentHumpsMode("deleteToStart", { camelHumps, stops: "current" })(v)).toBe(false);
+      expect(inDifferentHumpsMode("deleteToEnd", { camelHumps, stops: "current" })(v)).toBe(false);
       expect(show(v)).toBe("foo|Bar");
     }
   });

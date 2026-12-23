@@ -165,6 +165,7 @@ struct FakeAgent {
     /// Omits `_meta.openidea.rollback` when true.
     no_native_rollback: bool,
     fails_rollback: bool,
+    rollback_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     observe_file_on_stop: Option<PathBuf>,
     /// Advertises `sessionCapabilities.close` / `session.close` when true.
     advertise_close: bool,
@@ -540,6 +541,11 @@ impl Handler for FakeAgent {
             "_openidea/rollback" | "_openidea/steer" => {
                 let detail = params.get("turns").cloned().unwrap_or_else(|| params["prompt"][0]["text"].clone());
                 self.calls.lock().push(format!("{method} {detail}"));
+                if method == "_openidea/rollback"
+                    && let Some(gate) = self.rollback_gate.lock().take()
+                {
+                    gate.recv_timeout(Duration::from_secs(10)).map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+                }
                 if method == "_openidea/rollback" {
                     self.rollbacks.lock().push(params.clone());
                     if self.fails_rollback {
@@ -5701,6 +5707,143 @@ async fn native_codex_rollback_keeps_the_subagent_and_its_request() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_native_rollback_closes_nothing() {
     check_rollback_keeps_work("claude", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_tells_a_waiting_subagent_from_a_waiting_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::default());
+    let _down = ShutDown(&mgr);
+    let created =
+        mgr.create(NewAgentTask { provider: "codex".into(), prompt: text("ask"), ..Default::default() }).await.unwrap();
+    let task = mgr.task(&created.id).unwrap();
+    let id = &task.id;
+    let snapshot = || serde_json::to_value(task.state.lock().snapshot()).unwrap();
+    let request = open_requests(&mgr, id, 1).await[0];
+    wait_for(&mgr, id, AgentStatus::NeedsInput).await;
+    assert!(snapshot().get("turnEnded").is_none());
+    mgr.respond(id, request, Some("yes".into())).unwrap();
+    wait_for(&mgr, id, AgentStatus::Ready).await;
+    assert!(snapshot().get("turnEnded").is_none());
+
+    task.on_update(
+        None,
+        &json!({"sessionUpdate": "subagent_update", "sessionId": "worker", "state": {"state": "running"}}),
+    );
+    let answer = rollback_permission(&task, "worker");
+    let request = open_requests(&mgr, id, 1).await[0];
+    wait_for(&mgr, id, AgentStatus::NeedsInput).await;
+    let waiting = snapshot();
+    let file: Value = {
+        let _saved = task.file.lock();
+        serde_json::from_slice(&std::fs::read(task_file(tmp.path(), id)).unwrap()).unwrap()
+    };
+    mgr.respond(id, request, Some("yes".into())).unwrap();
+    assert_eq!(answer.await.unwrap()["outcome"]["optionId"], "yes");
+    assert_eq!(file["task"]["status"], "needsInput");
+    assert!(file["task"].get("turnEnded").is_none());
+    assert_eq!(waiting["turnEnded"], true);
+}
+
+async fn two_completed_turns(mgr: &AgentManager) -> Arc<Task> {
+    let (task, request, answer) = two_turns_with_subagents(mgr, "codex").await;
+    mgr.respond(&task.id, request, Some("yes".into())).unwrap();
+    assert_eq!(answer.await.unwrap()["outcome"]["optionId"], "yes");
+    task
+}
+
+fn held_rollback(fails_rollback: bool) -> (Arc<FakeAgent>, std::sync::mpsc::Sender<()>) {
+    let (release, gate) = std::sync::mpsc::channel();
+    (Arc::new(FakeAgent { rollback_gate: Mutex::new(Some(gate)), fails_rollback, ..Default::default() }), release)
+}
+
+async fn rollback_started(agent: &FakeAgent) {
+    let started = || agent.calls.lock().iter().any(|call| call == "_openidea/rollback 1");
+    until(started).await;
+    assert!(started());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_during_a_rollback_leaves_the_task_ready() {
+    let mut statuses = Vec::new();
+    for fails_rollback in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (agent, release) = held_rollback(fails_rollback);
+        let mgr = manager(tmp.path(), agent.clone());
+        let _down = ShutDown(&mgr);
+        let task = two_completed_turns(&mgr).await;
+        let id = &task.id;
+        let answer = rollback_permission(&task, "worker");
+        let request = open_requests(&mgr, id, 1).await[0];
+        let (result, ()) = tokio::join!(mgr.rollback(id, 1, false), async {
+            rollback_started(&agent).await;
+            mgr.respond(id, request, Some("yes".into())).unwrap();
+            assert_eq!(answer.await.unwrap()["outcome"]["optionId"], "yes");
+            release.send(()).unwrap();
+        });
+        if fails_rollback {
+            assert!(result.unwrap_err().to_string().contains("rollback failed"));
+        } else {
+            assert!(result.unwrap().is_some());
+        }
+        statuses.push(task.state.lock().task.status);
+    }
+    assert_eq!(statuses, [AgentStatus::Ready; 2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_rollback_reports_a_request_that_came_meanwhile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (agent, release) = held_rollback(true);
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let task = two_completed_turns(&mgr).await;
+    let id = &task.id;
+    let latest = Arc::new(Mutex::new(Value::Null));
+    let sink = latest.clone();
+    mgr.subscribe_as(
+        "",
+        Arc::new(move |event| {
+            if let AgentEvent::Task { task } = event {
+                *sink.lock() = serde_json::to_value(task).unwrap();
+            }
+        }),
+    );
+    let (result, (request, answer)) = tokio::join!(mgr.rollback(id, 1, false), async {
+        rollback_started(&agent).await;
+        let answer = rollback_permission(&task, "worker");
+        let request = open_requests(&mgr, id, 1).await[0];
+        until(|| latest.lock()["status"] == "needsInput").await;
+        assert_eq!(latest.lock()["status"], "needsInput");
+        release.send(()).unwrap();
+        (request, answer)
+    });
+    assert!(result.unwrap_err().to_string().contains("rollback failed"));
+    let event = latest.lock().clone();
+    mgr.respond(id, request, Some("yes".into())).unwrap();
+    assert_eq!(answer.await.unwrap()["outcome"]["optionId"], "yes");
+    assert_eq!(event["turnEnded"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_subagents_request_stays_answerable_after_a_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::default());
+    let _down = ShutDown(&mgr);
+    let task = two_completed_turns(&mgr).await;
+    let id = &task.id;
+    let answer = rollback_permission(&task, "worker");
+    let request = open_requests(&mgr, id, 1).await[0];
+    let before = mgr.entries(id, None).unwrap();
+    let cut = turn_starts(&before)[1];
+    mgr.rollback(id, 1, false).await.unwrap();
+    let after = mgr.entries(id, None).unwrap();
+    assert_eq!(&after[..cut], &before[..cut]);
+    assert!(matches!(&after[cut..], [AgentEntry::Permission { id, chosen: None, .. }] if *id == request));
+    mgr.respond(id, request, Some("yes".into())).unwrap();
+    assert_eq!(answer.await.unwrap()["outcome"]["optionId"], "yes");
+    assert_eq!(chosen(&mgr, id, request).as_deref(), Some("Allow"));
+    assert_eq!(task.state.lock().task.status, AgentStatus::Ready);
 }
 
 #[tokio::test(flavor = "multi_thread")]

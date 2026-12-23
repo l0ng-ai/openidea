@@ -133,6 +133,9 @@ export function lineCommentStyleFor(
 export const MAX_CODE_INSIGHT_FILE_SIZE_MB = 50;
 export const MAX_VERTICAL_SCROLL_OFFSET = 100;
 
+const WORD_MOVE_STOPS = ["current", "neighbor", "start", "end", "both"] as const;
+export type WordMoveStops = (typeof WORD_MOVE_STOPS)[number];
+
 export const EDITOR_EXTRA_DEFAULTS = {
   maxCodeInsightFileSizeMb: 5,
   customSchemes: {} as CustomColorSchemes,
@@ -165,6 +168,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     caretScroll: "minimize",
     /** Lines kept visible above and below the caret when it is scrolled into view. */
     verticalScrollOffset: 0,
+    /** Caret Movement › When moving by words: the word boundaries ⌥← / ⌥→ (Ctrl+← / Ctrl+→) stop at. */
+    wordMoveStops: "current" as WordMoveStops,
     softWrapFiles: "*.md; *.txt; *.rst; *.adoc",
     softWrapIndent: true,
     scrollPastEnd: false,
@@ -265,6 +270,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     escapeOnPaste: true,
     smartIndent: true,
     insertDocStub: true,
+    closeJavadocTags: true,
     backspaceUnindent: "autoindent",
     /** The styles Cycle Identifier Case goes through. */
     cycleCase: { snake: true, screaming: true, kebab: true, camel: true, pascal: true },
@@ -433,6 +439,7 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
     MAX_VERTICAL_SCROLL_OFFSET,
     Math.max(0, Math.round(out.general.verticalScrollOffset)),
   );
+  if (!WORD_MOVE_STOPS.includes(out.general.wordMoveStops)) out.general.wordMoveStops = "current";
   if (!["ask", "always", "never"].includes(out.autoImport.importsOnPaste)) out.autoImport.importsOnPaste = "ask";
   if (!["above", "caret", "trim"].includes(out.smartKeys.linePasteMode)) out.smartKeys.linePasteMode = "above";
   if (!["hover", "always"].includes(out.folding.outlineVisibility)) out.folding.outlineVisibility = "hover";
@@ -476,6 +483,11 @@ export function editorPrefs(settings: unknown = useProject.getState().settings):
   const value = powerSave ? powerSaveExtras(valid) : valid;
   cache = { raw, powerSave, value };
   return value;
+}
+
+/** How the caret moves by word: by hump or whole word, and the boundaries it stops at. */
+export function wordMoveMode(prefs = editorPrefs()): { camelHumps: boolean; stops: WordMoveStops } {
+  return { camelHumps: prefs.smartKeys.camelHumps, stops: prefs.general.wordMoveStops };
 }
 
 /** Reactive variant of `editorPrefs`. */

@@ -298,6 +298,7 @@ describe("planJetBrainsImport", () => {
       component("CodeInsightSettings", {
         AUTOINSERT_PAIR_QUOTE: "false",
         REFORMAT_BLOCK_ON_RBRACE: "false",
+        JAVADOC_GENERATE_CLOSING_TAG: "false",
         REFORMAT_ON_PASTE: "2",
         SMART_BACKSPACE: "1",
         PARAMETER_INFO_DELAY: "500",
@@ -314,6 +315,7 @@ describe("planJetBrainsImport", () => {
       "editor.appearance.caretBlinkPeriod": 700,
       "editor.smartKeys.pairQuotes": false,
       "editor.smartKeys.reformatBlockOnTypingBrace": false,
+      "editor.smartKeys.closeJavadocTags": false,
       "editor.completion.parameterInfoDelay": 500,
       "editor.smartKeys.reformatOnPaste": "indentBlock",
       "editor.smartKeys.backspaceUnindent": "nearest",

@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { expect, openFromTree, test } from "./fixtures";
 
 async function openGeneral(page: Page) {
   await page.keyboard.press("Meta+,");
@@ -85,4 +85,28 @@ test("Editor General keeps wheel and wrap dependencies and saves the selected va
   await expect(all).toBeChecked();
   await expect(wrap).toBeChecked();
   await expect(patterns).toHaveValue("*.md; *.notes");
+});
+
+test("Editor General chooses where the caret stops when moving by words", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  const settings = await openGeneral(page);
+  const caret = settings.getByRole("region", { name: "Caret Movement", exact: true });
+  const stops = caret.getByRole("button", { name: "When moving by words", exact: true });
+  await expect(stops).toContainText("Jump to the current word boundaries");
+  await page.setViewportSize({ width: 520, height: 850 });
+  await stops.scrollIntoViewIfNeeded();
+  await expect(stops).toBeInViewport({ ratio: 0.99 });
+  await stops.click();
+  await page.getByRole("option", { name: "Always jump to the word start", exact: true }).click();
+  await settings.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(settings).toBeHidden();
+
+  const content = editor.locator(".cm-content");
+  await content.click();
+  await page.keyboard.press("Meta+a");
+  await page.keyboard.type("foo bar baz");
+  await page.keyboard.press("Meta+ArrowLeft");
+  await page.keyboard.press("Alt+ArrowRight");
+  await page.keyboard.type("X");
+  await expect(content).toHaveText("foo Xbar baz");
 });
