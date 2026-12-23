@@ -28,7 +28,9 @@ const location = (path: string[], at: { path: string; line: number }): TestEvent
 
 // ----------------------------------------------------------------- GoogleTest
 
-const GTEST_RUN = /^\[ RUN {6}\] (.+)$/;
+const GTEST_RUN = /\[ RUN {6}\] (.+)$/;
+/** Before a suite's tests; the line after them ends in a time instead. */
+const GTEST_SUITE = /^\[-{10}\] \d+ tests? from ([^\s,]+)(?:, where .*)?$/;
 /** Around a suite's tests, and at the end of the run. */
 const GTEST_RULE = /^\[(?:-{10}|={10})\] /;
 const GTEST_VERDICT = /\[(?: {7}OK| {2}FAILED | {2}SKIPPED) \] /g;
@@ -59,6 +61,15 @@ export function gtestParser(): TestOutputParser {
   let pending: TestEvent | null = null;
   // Tests with such a verdict: `[  FAILED  ]` after it, at the latest in the summary, still fails them.
   const unsure = new Map<string, string[]>();
+  // The suite whose first test comes next.
+  let suite: string | null = null;
+  /** The test that starts in `line`: after other text only one of `suite`, whose set-up printed without a newline. */
+  const started = (line: string): { name: string; path: string[] } | null => {
+    const run = GTEST_RUN.exec(line);
+    if (!run) return null;
+    const path = gtestPath(run[1]!);
+    return run.index === 0 || (!current && path[0] === suite) ? { name: run[1]!, path } : null;
+  };
   const settle = (): TestEvent[] => {
     if (!pending) return [];
     const result = pending;
@@ -67,13 +78,17 @@ export function gtestParser(): TestOutputParser {
   };
   return {
     feed(line) {
-      const run = GTEST_RUN.exec(line);
+      const run = started(line);
       if (run) {
         const settled = settle();
-        current = { name: run[1]!, path: gtestPath(run[1]!), located: false };
+        current = { ...run, located: false };
+        suite = null;
         return [...settled, { type: "start", path: current.path }];
       }
-      if (pending && GTEST_RULE.test(line)) return settle();
+      if ((pending || !current) && GTEST_RULE.test(line)) {
+        suite = GTEST_SUITE.exec(line)?.[1] ?? null;
+        return settle();
+      }
       if (!current) {
         const late = GTEST_DONE.exec(line);
         const failed = late?.[1] === "FAILED" ? unsure.get(late[2]!) : undefined;
