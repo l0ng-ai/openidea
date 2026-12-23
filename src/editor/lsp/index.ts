@@ -46,7 +46,8 @@ import { formatBlockRange } from "./format";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
 import { installAvailabilityEvents } from "./availability";
-import { registerActionsOnSave, registerFormatOnSave, registerLspActions } from "./actions";
+import { registerAction } from "@/platform/actions";
+import { implementationAction, registerActionsOnSave, registerFormatOnSave, registerLspActions } from "./actions";
 import { lspTheme } from "./theme";
 import { inspectionWidgetExtension } from "./inspectionWidget";
 import { unresolvedReferences } from "./fileReferences";
@@ -182,6 +183,7 @@ function findPreviewLspExtensions(ctx: EditorDocContext): Extension {
 export function activateDiffLsp(): () => void {
   const disposers = [
     installAvailabilityEvents(),
+    registerAction(implementationAction()),
     // These windows have no editor tabs, so only the diff panes get extensions.
     registerEditorContribution({
       id: "lsp",
@@ -189,6 +191,7 @@ export function activateDiffLsp(): () => void {
       extensions: () => [],
       diffExtensions: diffLspExtensions,
       diffEditExtensions: editableDiffLspExtensions,
+      revisionExtensions: revisionLspExtensions,
     }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
   ];

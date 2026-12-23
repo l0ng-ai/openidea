@@ -52,6 +52,7 @@ import {
 } from "@/platform/ipc";
 import {
   CONTRIBUTED_DEFINITION,
+  CONTRIBUTED_IMPLEMENTATION,
   contributedAtAll,
   activeEditor,
   whenSynced,
@@ -526,8 +527,6 @@ export function startGesture(view: EditorView): () => boolean {
 }
 
 export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number): Promise<void> {
-  if (!docOf(view) && view.state.facet(workingCopyTarget))
-    return viaWorkingCopy(view, at ?? view.state.selection.main.head, (v) => gotoTargets(v, kind));
   // Navigating closes the hover popups (quick documentation, problems), as IntelliJ hides its
   // hints: a diff's popups live under `document.body` and would stay over the target's tab.
   if (hasHoverTooltips(view.state)) view.dispatch({ effects: closeHoverTooltips });
@@ -936,17 +935,19 @@ async function gotoResolved(
   superseded: () => boolean,
   done: () => void,
 ) {
+  // Providers share a file type (e.g. MyBatis and Maven XML) and decline positions they don't own.
+  const key = kind === "implementation" ? CONTRIBUTED_IMPLEMENTATION : CONTRIBUTED_DEFINITION;
+  const providers = kind === "typeDefinition" ? [] : contributedAtAll<ContributedDefinition>(view.state, key, offset);
+  const anyHandled = async (index: number, target?: Location): Promise<boolean> => {
+    const provider = providers[index];
+    if (!provider) return false;
+    const handled = target ? provider.onTarget?.(view, offset, target, superseded) : provider(view, offset, superseded);
+    return (await handled) || superseded() || anyHandled(index + 1, target);
+  };
+  if (providers.length && (await anyHandled(0))) return;
+  if (!docOf(view) && view.state.facet(workingCopyTarget))
+    return viaWorkingCopy(view, offset, (v) => gotoTargets(v, kind));
   if (kind === "definition" || kind === "declaration") {
-    // More than one feature can attach a definition provider to the same file (the
-    // MyBatis SQL support and the Maven POM navigator both see XML). Providers decline
-    // positions they do not own, so try every one instead of letting the first false
-    // result hide the real target.
-    const own = contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, offset);
-    const anyHandled = async (index: number): Promise<boolean> => {
-      if (index >= own.length) return false;
-      return (await own[index]!(view, offset, superseded)) || (!superseded() && anyHandled(index + 1));
-    };
-    if (await anyHandled(0)) return;
     if (showPhpConstructDocumentation(view, offset)) return;
     const before = view.state.doc;
     const plugin = await contributedNavigation(view, offset).catch(() => null);
@@ -1237,6 +1238,7 @@ async function gotoResolved(
     return;
   }
   if (locs.length === 1) {
+    if (providers.some((provider) => provider.onTarget) && (await anyHandled(0, locs[0]!))) return;
     await navigateTo(locs[0]!);
     // After the editor applied the navigation's selection (which dismisses hints).
     if (fromSyntax)
