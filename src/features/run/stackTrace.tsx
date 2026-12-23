@@ -142,7 +142,14 @@ export function updateThreadDump(id: string, update: (tab: ThreadDumpTab) => Thr
 }
 
 export function closeStackTrace(id: string) {
-  useStackTraces.setState((s) => ({ tabs: s.tabs.filter((t) => t.id !== id) }));
+  const { tabs } = useStackTraces.getState();
+  const index = tabs.findIndex((tab) => tab.id === id);
+  if (index === -1) return;
+
+  // Run sessions sit to the left of the diagnostic tabs in the strip.
+  const neighbor = tabs[index + 1]?.id ?? tabs[index - 1]?.id;
+  useRun.setState((s) => (s.activeSession === id ? { activeSession: neighbor ?? s.sessions.at(-1)?.id ?? null } : s));
+  useStackTraces.setState({ tabs: tabs.filter((tab) => tab.id !== id) });
 }
 
 async function openDialog() {

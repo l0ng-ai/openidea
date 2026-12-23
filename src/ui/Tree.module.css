@@ -16,6 +16,13 @@
   --tree-inset-end: var(--tree-inset, 12px);
   padding: 0 var(--tree-inset-end) 0 var(--tree-inset, 12px);
 }
+/* IDEA's Commit view rows run to the pane border, so overflowing rows are clipped 2px short of it. */
+.wrap[data-row-flush] .tree {
+  clip-path: inset(0 2px 0 0);
+}
+.wrap[data-row-flush] .tree[data-scrollbar-shown] {
+  clip-path: inset(0 8px 0 0);
+}
 /* The thumb is translucent, so rows, including rows wider than the tree, must end where it is
    painted: the 10px track minus the thumb's 2px border (Scrollbar.module.css). */
 .tree[data-scrollbar-shown] {
@@ -81,6 +88,41 @@
   width: max-content;
   min-width: 100%;
 }
+/* IDEA's Commit view rows keep the inset rounded left edge and run to the right border, so
+   row-end actions sit inside the selection instead of hanging past its edge. */
+.wrap[data-row-flush] .row {
+  padding-right: var(--tree-inset-end, 12px);
+}
+.wrap[data-row-flush] .row:not(.popout) {
+  /* The sizer is the tree's content box; reach across its right padding, leaving a 2px gap
+     to the pane border (the scrollbar clip takes over while the vertical bar shows). */
+  width: calc(100% + var(--tree-inset-end, 12px) - 2px);
+  /* Rounded on the inset left edge only; the right end is square at the pane border. */
+  border-radius: var(--radius-selection) 0 0 var(--radius-selection);
+}
+.wrap[data-row-flush] .wideRow:not(.popout) {
+  width: max-content;
+  min-width: calc(100% + var(--tree-inset-end, 12px) - 2px);
+}
+/* A row cut off by the pane's right edge breaks out past it while hovered: fixed to the
+   viewport so the scroller and its clip cannot cut it off, sized to show the whole content. */
+.popout {
+  position: fixed;
+  z-index: var(--z-popup);
+  width: max-content;
+  min-width: 0;
+  border-radius: var(--radius-selection);
+  box-shadow: var(--shadow-popup);
+}
+/* The wrapper rises above the neighbouring panes the popped row reaches over, while the
+   tree itself stops clipping at the pane edge. */
+.wrap[data-row-popout] {
+  z-index: var(--z-popup);
+}
+.wrap[data-row-popout] .tree,
+.wrap[data-row-flush] .tree[data-row-popout] {
+  clip-path: none;
+}
 .contentWidth {
   position: absolute;
   top: 0;
@@ -90,6 +132,11 @@
 }
 .row:hover {
   background: var(--bg-tree-hover, color-mix(in srgb, var(--fg-strong) 4%, transparent));
+}
+/* The row now sits on top of the neighbouring pane, so its hover surface must be opaque. */
+.popout,
+.popout:hover {
+  background: color-mix(in srgb, var(--fg-strong) 4%, var(--bg-island));
 }
 /* File Colors: a full-width band under the row, so runs of tinted rows read as one block;
    hover and selection stay rounded on top of it. */
