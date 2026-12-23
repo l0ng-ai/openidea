@@ -26,7 +26,8 @@ function mount(marked: string, readOnly = false, jsx = true) {
     extensions: [lspDoc.of(ctx), javascript({ typescript: true, jsx })],
   });
   ensureSyntaxTree(state, state.doc.length, 5000);
-  const view = new EditorView({ state });
+  // An update takes over the finished tree, whatever the time limit of the first parse left out.
+  const view = new EditorView({ state: state.update({}).state });
   views.push(view);
   return view;
 }
