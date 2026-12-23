@@ -3,7 +3,7 @@
  * a WHERE filter, and pending cell edits / added / deleted rows submitted
  * together in one transaction. Tables without a primary key are read-only.
  */
-import { canModifyTable } from "./objects";
+import { canModifyTable, columnReference } from "./objects";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import clsx from "clsx";
 import {
@@ -746,6 +746,9 @@ export function TableEditor({ input }: { input: EditorInput }) {
             onPanelChange={setPanel}
             onSelectedRowsChange={onSelectedRowsChange}
             copyFormat={copyFormatOf(extractor)}
+            columnReference={(column) =>
+              columnReference(source?.driver ?? "sqlite", ref.schema, ref.table, column, ref.catalog)
+            }
             extractor={{
               value: extractor,
               onChange: setExtractor,
