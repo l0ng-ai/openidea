@@ -8,6 +8,7 @@ use ide_core::{IdeError, IdeResult, RequestId};
 use ide_sdk::dotnet::DotnetStatus;
 use ide_sdk::python::PythonPackage;
 use ide_sdk::{Sdk, SdkKind};
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -175,7 +176,8 @@ pub async fn sdk_python_sys_path(
     host.require_trust_if_project(window)?;
     let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
-        let paths = ide_sdk::libraries::python_sys_path(&python, &cancel);
+        let paths = ide_sdk::libraries::python_sys_path(&python, &cancel)
+            .map(|paths| append_pythonpath(paths, std::env::var_os("PYTHONPATH").as_deref()));
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -190,6 +192,32 @@ pub async fn sdk_python_sys_path(
     .await;
     host.end_request(request);
     result
+}
+
+fn append_pythonpath(mut paths: Vec<PathBuf>, pythonpath: Option<&OsStr>) -> Vec<PathBuf> {
+    if let Some(pythonpath) = pythonpath {
+        for path in std::env::split_paths(pythonpath) {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+
+#[cfg(test)]
+mod pythonpath_tests {
+    use super::append_pythonpath;
+    use std::path::PathBuf;
+
+    #[test]
+    fn inherited_pythonpath_is_added_once() {
+        let root = PathBuf::from(if cfg!(windows) { r"E:\ProjectPY\kcs" } else { "/project/kcs" });
+        let lib = root.join("lib");
+        let pythonpath = std::env::join_paths([root.as_path(), lib.as_path(), root.as_path()]).unwrap();
+
+        assert_eq!(append_pythonpath(Vec::new(), Some(&pythonpath)), [root, lib]);
+    }
 }
 
 /// For each folder added to an interpreter's paths, why it stays off the import path

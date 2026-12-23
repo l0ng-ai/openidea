@@ -78,6 +78,7 @@ import { completionLabelOffset } from "./theme";
 import { expectedFromSignature, expectedFromText, mentionedNames, smartItems } from "./smartCompletion";
 import { pythonInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
 import { charAround } from "@/platform/codePoints";
+import { python23CompletionSource } from "./python23Completion";
 
 interface RequestContext {
   doc: number;
@@ -808,6 +809,10 @@ function inVarCall(ctx: CompletionContext): boolean {
 /** Language-data completion sources (keywords etc.), used when no server answers. */
 async function fallback(ctx: CompletionContext): Promise<CompletionResult | null> {
   if (inVarCall(ctx)) return null;
+  if (ctx.state.facet(lspDoc)?.language === "python") {
+    const legacy = await python23CompletionSource(ctx);
+    if (legacy) return legacy;
+  }
   const sources = ctx.state.languageDataAt<CompletionSource | readonly (string | Completion)[]>(
     "autocomplete",
     ctx.pos,
@@ -891,6 +896,10 @@ const completionBackoff = featureBackoff();
 async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionResult | null> {
   const doc = ctx.state.facet(lspDoc);
   if (!doc || doc.readOnly) return null;
+  if (doc.language === "python") {
+    const legacy = await python23CompletionSource(ctx);
+    if (legacy) return legacy;
+  }
   const word = ctx.matchBefore(WORD_BEFORE);
   const trigger = triggerCharacter(ctx.state.sliceDoc(Math.max(0, ctx.pos - 128), ctx.pos), doc.language);
   if (!ctx.explicit && !word && !trigger) return null;
