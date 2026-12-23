@@ -9,9 +9,11 @@ import { useProject } from "@/platform/project";
 import { registerOverlay, registerRunExecutor, registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import { CoverageHeaderActions, CoverageTabs, CoverageView } from "./CoverageView";
 import { coverageExecutor } from "./executor";
+import { GenerateReportOverlay, closeGenerateReport, openGenerateReport } from "./GenerateReportDialog";
 import { coverageGutter } from "./gutter";
 import { ManageReportsOverlay, closeManageReports, importReport, openManageReports } from "./reports";
 import { resetCoverage, setCoverageVisible, syncCoverageViews, useCoverage } from "./store";
+import { useCoverageHeaderMenu } from "./viewOptions";
 
 export function activate(): () => void {
   const disposers: Array<() => void> = [
@@ -26,10 +28,12 @@ export function activate(): () => void {
       component: CoverageView,
       headerContent: CoverageTabs,
       headerActions: CoverageHeaderActions,
+      headerMenu: useCoverageHeaderMenu,
     }),
     registerEditorContribution({ id: "coverage.gutter", order: 65, extensions: coverageGutter }),
     syncCoverageViews(),
     registerOverlay({ id: "coverage.manageReports", component: ManageReportsOverlay }),
+    registerOverlay({ id: "coverage.generateReport", component: GenerateReportOverlay }),
     registerActions([
       {
         id: "run.coverage",
@@ -74,6 +78,16 @@ export function activate(): () => void {
         run: () => openManageReports(),
       },
       {
+        id: "coverage.generateReport",
+        title: "Generate Coverage Report…",
+        description: "Save the selected coverage suite as an HTML report",
+        category: "Run",
+        icon: "export",
+        when: "coverageSuites",
+        keywords: ["coverage", "html", "export"],
+        run: () => openGenerateReport(),
+      },
+      {
         id: "coverage.hide",
         title: "Hide Coverage",
         description: "Remove coverage highlighting from editors and the project view",
@@ -99,12 +113,14 @@ export function activate(): () => void {
       if (s.project?.root !== prev.project?.root) {
         resetCoverage();
         closeManageReports();
+        closeGenerateReport();
       }
     }),
   ];
   return () => {
     disposers.reverse().forEach((d) => d());
     closeManageReports();
+    closeGenerateReport();
     if (useCoverage.getState().suites.length) resetCoverage();
   };
 }

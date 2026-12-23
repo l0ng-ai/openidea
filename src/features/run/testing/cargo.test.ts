@@ -361,3 +361,85 @@ TIMEOUT-PASS [   1.017s] (12/13) app tests::time_pass
     ]);
   });
 });
+
+/** `cargo bench --workspace --no-fail-fast`, cargo 1.93 (shortened). */
+const BENCH = `     Running unittests src/lib.rs (target/release/deps/a-300010c2bc30a84b)
+
+running 6 tests
+test tests::plain ... ignored
+test tests::boom    ... FAILED
+test tests::bytes   ... bench:         290.56 ns/iter (+/- 565.60) = 3448 MB/s
+test tests::large   ... bench:     170,994.06 ns/iter (+/- 210,985.47)
+test tests::skipped ... ignored, slow
+test tests::small   ... bench:         209 ns/iter (+/- 27)
+
+failures:
+
+---- tests::boom stdout ----
+
+thread 'main' (16509679) panicked at a/src/lib.rs:14:41:
+no
+
+failures:
+    tests::boom
+
+test result: FAILED. 0 passed; 1 failed; 2 ignored; 3 measured; 0 filtered out; finished in 12.03s
+
+error: bench failed, to rerun pass \`-p a --lib\`
+     Running benches/speed.rs (target/release/deps/speed-9976b20a5538e6cc)
+
+running 1 test
+test outer ... bench:           2.20 ns/iter (+/- 2.70)
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 1 measured; 0 filtered out; finished in 0.56s
+`;
+
+describe("cargo bench", () => {
+  const lib = "src/lib.rs (-p a --lib)";
+
+  it("lists the benchmarks with their measurements", () => {
+    const r = results(BENCH);
+    expect(r.roots.map((n) => n.name)).toEqual([lib, "benches/speed.rs (speed)"]);
+    expect(at(r, lib, "tests")?.children.map((n) => [n.name, n.own])).toEqual([
+      ["plain", "skipped"],
+      ["boom", "failed"],
+      ["bytes", "passed"],
+      ["large", "passed"],
+      ["skipped", "skipped"],
+      ["small", "passed"],
+    ]);
+    expect(at(r, lib, "tests", "large")?.output).toEqual([
+      "test tests::large   ... bench:     170,994.06 ns/iter (+/- 210,985.47)",
+    ]);
+    expect(at(r, "benches/speed.rs (speed)", "outer")?.own).toBe("passed");
+    expect(r.counts()).toMatchObject({ passed: 4, failed: 1, skipped: 2, total: 7 });
+  });
+
+  it("keeps the failure of a benchmark with its result and reruns it by name", () => {
+    const r = results(BENCH);
+    expect(at(r, lib, "tests", "boom")?.location).toMatchObject({ path: "a/src/lib.rs", line: 14, col: 41 });
+    expect(rerun(["bench", "--workspace"], failedTestPaths(r))).toEqual([
+      ["bench", "-p", "a", "--lib", "--", "tests::boom", "--exact"],
+    ]);
+  });
+
+  it("reads the padded name of a benchmark that should panic", () => {
+    const r = results(`test tests::p       - should panic ... FAILED
+test tests::skipped ... bench:           0.23 ns/iter (+/- 0.01)
+
+failures:
+
+---- tests::p stdout ----
+note: test did not panic as expected at src/lib.rs:16:33
+`);
+    expect(at(r, "tests")?.children.map((n) => [n.name, n.own])).toEqual([
+      ["p", "failed"],
+      ["skipped", "passed"],
+    ]);
+    expect(at(r, "tests", "p")?.output.join()).toContain("did not panic as expected");
+  });
+
+  it("does not take a benchmark without a measurement for a result", () => {
+    expect(results("test fast ... bench\ntest fast ... bench:\ntest fast ... benchmarked").roots).toEqual([]);
+  });
+});

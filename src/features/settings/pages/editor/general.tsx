@@ -884,6 +884,7 @@ const SMART_KEYS = editorPage({
     "brackets",
     "quotes",
     "home",
+    "end",
     "camel humps",
     "copy",
     "cut",
@@ -903,6 +904,7 @@ const SMART_KEYS = editorPage({
     {
       items: [
         { t: "check", key: `${P}.smartKeys.smartHome`, label: "Home moves caret to first non-whitespace character" },
+        { t: "check", key: `${P}.smartKeys.endOnBlankLine`, label: "End on blank line moves caret to indent position" },
         {
           t: "check",
           key: `${P}.smartKeys.pairBrackets`,
@@ -996,6 +998,64 @@ const SMART_KEYS = editorPage({
     {
       title: "JavaDoc",
       items: [{ t: "check", key: `${P}.smartKeys.closeJavadocTags`, label: "Automatically insert closing tag" }],
+    },
+    {
+      title: "JSON",
+      items: [
+        { t: "check", key: `${P}.smartKeys.jsonCommaOnEnter`, label: "Insert missing comma on Enter" },
+        {
+          t: "check",
+          key: `${P}.smartKeys.jsonQuoteNames`,
+          label: "Automatically add quotes to property names when typing ':'",
+        },
+      ],
+    },
+    {
+      title: "Ruby",
+      items: [
+        {
+          t: "check",
+          key: `${P}.smartKeys.rubyInterpolationOnHash`,
+          label: "Start Ruby interpolation in strings on '#'",
+        },
+      ],
+    },
+    {
+      title: "JavaScript",
+      items: [
+        {
+          t: "check",
+          key: `${P}.smartKeys.templateStringOnBrace`,
+          label: "Automatically replace string literal with template string on typing '${'",
+        },
+      ],
+    },
+    {
+      title: "Python",
+      items: [
+        { t: "check", key: `${P}.smartKeys.insertPythonSelf`, label: "Insert 'self' when defining a method" },
+        {
+          t: "check",
+          key: `${P}.smartKeys.parenthesizePythonOnEnter`,
+          label: "Use parentheses instead of backslashes for breaking lines",
+        },
+      ],
+    },
+    {
+      title: "Markdown",
+      items: [
+        {
+          t: "check",
+          key: `${P}.smartKeys.markdownTableNavigation`,
+          label: "Use Tab/Shift+Tab to navigate table cells",
+        },
+      ],
+    },
+    {
+      title: "YAML",
+      items: [
+        { t: "check", key: `${P}.smartKeys.yamlExpandKeysOnPaste`, label: "Auto expand key sequences upon paste" },
+      ],
     },
     {
       title: "Cycle Identifier Case",

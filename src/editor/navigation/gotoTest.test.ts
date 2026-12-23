@@ -185,6 +185,74 @@ describe("Go to Test / Test Subject", () => {
     });
   });
 
+  it.each([
+    ["header-only library", "/p/include/foo.h", "/p/test/foo_test.cc"],
+    ["C++ header", "/p/include/foo.hpp", "/p/test/test_foo.cpp"],
+    ["Chromium-style name", "/p/base/foo.h", "/p/base/foo_unittest.cc"],
+    ["C source tested from C++", "/p/src/foo.c", "/p/test/foo_test.cc"],
+    ["TSX component with a .ts test", "/p/src/Button.tsx", "/p/src/Button.test.ts"],
+    ["CommonJS module with an .mjs test", "/p/src/load.cjs", "/p/src/load.test.mjs"],
+  ])("finds a test with another extension and goes back: %s", async (_case, subject, test) => {
+    const d = deps([subject, test], []);
+    await gotoTestOrSubject(subject, "", d);
+    expect(d.open).toHaveBeenLastCalledWith(test);
+    await gotoTestOrSubject(test, "", d);
+    expect(d.open).toHaveBeenLastCalledWith(subject);
+    expect(d.chosen).toEqual([]);
+  });
+
+  it("C++: goes from the test to the source file, not to a choice of source and header", async () => {
+    const d = deps(["/p/src/foo.h", "/p/src/foo.cc", "/p/src/foo_test.cc"], []);
+    await gotoTestOrSubject("/p/src/foo.h", "", d);
+    expect(d.open).toHaveBeenLastCalledWith("/p/src/foo_test.cc");
+    await gotoTestOrSubject("/p/src/foo_test.cc", "", d);
+    expect(d.open).toHaveBeenLastCalledWith("/p/src/foo.cc");
+    expect(d.chosen).toEqual([]);
+  });
+
+  it("keeps to the test with the same extension when there is one", async () => {
+    const d = deps(["/p/src/foo.ts", "/p/src/foo.test.ts", "/p/dist/foo.test.js"], []);
+    await gotoTestOrSubject("/p/src/foo.ts", "", d);
+    expect(d.open).toHaveBeenLastCalledWith("/p/src/foo.test.ts");
+    expect(d.chosen).toEqual([]);
+  });
+
+  it("prefers the file next to the current one to a namesake with the usual extension elsewhere", async () => {
+    const d = deps(
+      [
+        "/p/liba/utils.h",
+        "/p/liba/utils_test.cc",
+        "/p/libb/utils.cpp",
+        "/p/a/Button.tsx",
+        "/p/a/Button.test.ts",
+        "/p/b/Button.test.tsx",
+      ],
+      [],
+    );
+    await gotoTestOrSubject("/p/liba/utils_test.cc", "", d);
+    expect(d.open).toHaveBeenLastCalledWith("/p/liba/utils.h");
+    await gotoTestOrSubject("/p/a/Button.tsx", "", d);
+    expect(d.open).toHaveBeenLastCalledWith("/p/a/Button.test.ts");
+    expect(d.chosen).toEqual([]);
+  });
+
+  it("prefers the mirrored folder of the test root", async () => {
+    const d = deps(["/p/src/x/foo.c", "/p/tests/x/foo_test.cc", "/p/other/foo_test.c"], PY_ROOTS);
+    await gotoTestOrSubject("/p/src/x/foo.c", "", d);
+    expect(d.open).toHaveBeenLastCalledWith("/p/tests/x/foo_test.cc");
+  });
+
+  it("C++: Create New Test… on a header asks for a source file", async () => {
+    const d = deps(["/p/src/foo.h"], []);
+    await createTestFor("/p/src/foo.h", d);
+    expect(d.createTest).toHaveBeenCalledWith({
+      directory: "/p/src",
+      name: "foo_test",
+      extension: "cpp",
+      subject: "foo.h",
+    });
+  });
+
   it("Rust: the in-file test module and integration tests", async () => {
     const text = "pub fn lex() {}\n#[cfg(test)]\nmod tests {}\n";
     const d = deps(["/p/src/lexer.rs", "/p/tests/lexer.rs"], []);

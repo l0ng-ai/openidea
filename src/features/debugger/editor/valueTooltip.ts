@@ -18,6 +18,7 @@ import {
 import { hideHint, showHint } from "@/editor/lsp/hint";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { navigationModifierHeld } from "@/platform/navigationModifier";
+import { placeAt } from "../inlineWatches";
 import { activeSession, evaluate, rootOf, useDebug } from "../state";
 import { isJvmDebugAdapter, markForValue, useObjectMarks } from "../objectMarks";
 import { inlineValue, shownValue } from "../values";
@@ -182,7 +183,8 @@ export function valueHint(
   value: Variable,
   session: DebugSessionId,
   max: number | null = 400,
-  opts: { expanded?: boolean; pin?: () => void } = {},
+  /** `pos`: what the hint is for; Add as Inline Watch uses its line. */
+  opts: { expanded?: boolean; pin?: () => void; pos?: number } = {},
 ): { dom: HTMLElement; destroy: () => void; readonly resize?: boolean; positioned?: (space: Rect) => void } {
   const dom = document.createElement("div");
   dom.className = `${styles.valueTooltip} ${selectableText}`;
@@ -285,7 +287,13 @@ export function valueHint(
     const body = document.createElement("div");
     body.className = styles.valueTooltipTreeBody!;
     dom.append(body);
-    tree = mountValueTree(body, expression, value, session);
+    tree = mountValueTree(
+      body,
+      expression,
+      value,
+      session,
+      opts.pos === undefined ? undefined : placeAt(view, opts.pos),
+    );
 
     const saved = loadValueTreeSize();
     if (saved) {
@@ -465,7 +473,7 @@ export function showQuickValue(
   session: DebugSessionId,
 ) {
   if (value.variablesReference > 0) showValueTree(view, pos, expression, value, session);
-  else showHint(view, () => valueHint(view, expression, value, session), { pos, timeout: 60_000 });
+  else showHint(view, () => valueHint(view, expression, value, session, 400, { pos }), { pos, timeout: 60_000 });
 }
 
 export function valueTooltip(): Extension {
@@ -493,6 +501,7 @@ export function valueTooltip(): Extension {
         above: true,
         create: (view) =>
           valueHint(view, expr.text, value, session.id, 400, {
+            pos: expr.from,
             // The tree outgrows the hint and may move to the other side of the line, away from the
             // mouse, which closed the hover tooltip before it could be reached. Like IDEA's value
             // popup it stays until Escape, a click in the editor or the next step.
@@ -506,16 +515,16 @@ export function valueTooltip(): Extension {
 
 function showValueTree(view: EditorView, pos: number, expression: string, value: Variable, session: DebugSessionId) {
   view.dispatch({ effects: closeHoverTooltips });
-  showHint(view, () => pinnedTree(view, expression, value, session), { pos, timeout: null });
+  showHint(view, () => pinnedTree(view, pos, expression, value, session), { pos, timeout: null });
 }
 
 /** An expanded value tree, closed when its session leaves the stop it was evaluated in. */
-function pinnedTree(view: EditorView, expression: string, value: Variable, session: DebugSessionId) {
+function pinnedTree(view: EditorView, pos: number, expression: string, value: Variable, session: DebugSessionId) {
   const stop = useDebug.getState().stopSeq;
   const unsubscribe = useDebug.subscribe((s) => {
     if (s.stopSeq !== stop || s.sessions[session]?.status !== "paused") hideHint(view);
   });
-  const hint = valueHint(view, expression, value, session, 400, { expanded: true });
+  const hint = valueHint(view, expression, value, session, 400, { expanded: true, pos });
   // The tree has the focus, so the editor's Escape doesn't reach the hint.
   hint.dom.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented) return;
@@ -582,7 +591,7 @@ export function selectionValueTooltip(): Extension {
         }
         // The selection moved on while evaluating.
         if (seq !== this.seq) return;
-        showHint(this.view, () => valueHint(this.view, expr.text, value, session.id), {
+        showHint(this.view, () => valueHint(this.view, expr.text, value, session.id, 400, { pos: expr.from }), {
           pos: expr.from,
           timeout: 60_000,
         });

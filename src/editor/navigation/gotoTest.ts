@@ -13,6 +13,8 @@ import type { RootFolder } from "@/platform/languageSettings";
 import type { OutlineItem, Pos, Range } from "@/platform/ipc";
 import { declaredName } from "@/editor/core/copyReference";
 import {
+  fallbackSubjectNamesFor,
+  fallbackTestNamesFor,
   isTestName,
   newTestName,
   rankCandidates,
@@ -184,9 +186,30 @@ export function testDirectoryFor(path: string, projectRoot: string | null, roots
   return relDir ? `${base}/${relDir}` : base;
 }
 
-async function findAll(names: readonly string[], self: string, deps: TestNavDeps): Promise<string[]> {
-  const found = await Promise.all(names.map((n) => deps.findByName(n).catch(() => [] as string[])));
-  return [...new Set(found.flat())].filter((p) => p !== self);
+/**
+ * Files `accept`ed under the names of the first group with one in the folder of `from` or its
+ * mirrored package, else of the first group that has any.
+ */
+async function findInGroups(
+  from: string,
+  groups: readonly (readonly string[])[],
+  accept: (path: string) => boolean,
+  relBelowRoot: (path: string) => string | null,
+  deps: TestNavDeps,
+): Promise<string[]> {
+  const found = await Promise.all(
+    groups.map(async (names) => {
+      const paths = await Promise.all(names.map((n) => deps.findByName(n).catch(() => [] as string[])));
+      return [...new Set(paths.flat())].filter((p) => p !== from && accept(p));
+    }),
+  );
+  const packageOf = (path: string) => {
+    const rel = relBelowRoot(path);
+    return rel === null ? null : dirname(`/${rel}`);
+  };
+  const own = packageOf(from);
+  const isNear = (p: string) => dirname(p) === dirname(from) || (own !== null && packageOf(p) === own);
+  return found.find((paths) => paths.some(isNear)) ?? found.find((paths) => paths.length) ?? [];
 }
 
 function relLabel(root: string | null, path: string) {
@@ -198,11 +221,13 @@ export async function gotoTestOrSubject(path: string, text: string, deps: TestNa
   const root = deps.projectRoot();
   const name = await subjectFileName(path, deps);
   const { stem } = splitName(name);
-  const rank = (paths: string[]) => rankCandidates(path, paths, belowRoot(root, roots));
+  const below = belowRoot(root, roots);
   const method = await caretMethodOf(path, deps);
 
   if (isTestSide(path, roots)) {
-    const subjects = rank((await findAll(subjectNamesFor(name), path, deps)).filter((p) => !isTestSide(p, roots)));
+    const groups = [subjectNamesFor(name), ...fallbackSubjectNamesFor(name)];
+    const found = await findInGroups(path, groups, (p) => !isTestSide(p, roots), below, deps);
+    const subjects = rankCandidates(path, found, below);
     const names = method ? subjectMethodNamesFor(method.name) : [];
     const classes = method?.className ? subjectClassNamesFor(method.className) : [];
     if (subjects.length === 1) return openMethod(subjects[0]!, names, classes, deps);
@@ -243,8 +268,10 @@ export async function gotoTestOrSubject(path: string, text: string, deps: TestNa
 /** Tests of the subject file `path`, best first (none on the test side). */
 async function testsOf(path: string, name: string, deps: TestNavDeps): Promise<string[]> {
   const roots = deps.roots();
-  const found = (await findAll(testNamesFor(name), path, deps)).filter((p) => isTestSide(p, roots));
-  return rankCandidates(path, found, belowRoot(deps.projectRoot(), roots));
+  const below = belowRoot(deps.projectRoot(), roots);
+  const groups = [testNamesFor(name), ...fallbackTestNamesFor(name)];
+  const found = await findInGroups(path, groups, (p) => isTestSide(p, roots), below, deps);
+  return rankCandidates(path, found, below);
 }
 
 function createItem(path: string, name: string, tests: readonly string[], deps: TestNavDeps): ChooserItem {

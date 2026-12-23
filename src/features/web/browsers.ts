@@ -9,8 +9,8 @@ import { useProject } from "@/platform/project";
 import { hasIcon } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 
-/** Django and Jinja2 templates are HTML files retyped (by the banner, or in `templates`): they keep the preview. */
-const HTML_LANGUAGES = ["html", "django-html", "jinja-html"];
+/** Django, Jinja2 and Go templates are HTML files retyped (by the banner, or in `templates`): they keep the preview. */
+const HTML_LANGUAGES = ["html", "django-html", "jinja-html", "gohtml"];
 const HTML_EXTENSIONS = new Set(["html", "htm", "xhtml", "shtml"]);
 
 /** Files that get the browser bar and the built-in preview: HTML by Settings › File Types. */

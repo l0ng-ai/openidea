@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { useContextKeys } from "@/platform/context";
 import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { useProject } from "@/platform/project";
+import { executeAction } from "@/platform/actions";
 import { registerEditorActions } from "./actions";
 import { editorController, useTabs } from "./controller";
 import { initialTabsState } from "./model/tabs";
@@ -87,4 +89,20 @@ it("still splits the line with Ctrl+Enter in the focused editor (Windows keymap)
   const { event } = ctrlEnter(editor.contentDOM);
   expect(event.defaultPrevented).toBe(true);
   await expect.poll(() => editor.state.doc.toString()).not.toBe("selected code");
+});
+
+it("leaves the blank line of the editor behind a focused composer alone on Move Caret to Line End", async () => {
+  const { settings } = useProject.getState();
+  useProject.setState({ settings: { ...settings, editor: { smartKeys: { endOnBlankLine: true } } } });
+  cleanup.push(() => useProject.setState({ settings }));
+  const editor = await openEditor();
+  const doc = "function f() {\n\n}";
+  editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: doc }, selection: { anchor: 15 } });
+  const composer = new EditorView({ doc: "explain this", parent: host() });
+  cleanup.push(() => composer.destroy());
+  composer.focus();
+  useContextKeys.setState({ editorTextFocus: true, textEditorActive: true, editorFocus: true });
+
+  await executeAction("editor.lineEnd");
+  expect(editor.state.doc.toString()).toBe(doc);
 });

@@ -54,8 +54,7 @@ async function applicationConfig(resources: string): Promise<ApplicationConfig> 
 /** The definitions of `key` in the message bundles next to the templates `root`. */
 async function messageTargets(root: string, key: string): Promise<Array<Location & { name?: string }>> {
   const resources = root.slice(0, root.lastIndexOf("/"));
-  const { properties, yaml } = await applicationConfig(resources);
-  const bases = messageBasenames([properties, ...yaml].join("\n"));
+  const bases = messageBasenames(await applicationConfig(resources));
   const listings = await Promise.all(
     bases.map((base) =>
       call(

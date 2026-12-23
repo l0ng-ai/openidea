@@ -13,6 +13,8 @@ rust-analyzer 加载项目期间暂时无法回答跳转请求。OpenIDEA 会等
 
 诊断来自 rust-analyzer 自身的分析，以及每次保存后运行的 `cargo check`（或 Clippy）。
 
+在 `Cargo.toml` 中，把光标放在 `serde = "1.0"` 这样的依赖上，**显示上下文操作**（`⌥↵` / `Alt+Enter`）会提供 **展开依赖声明**，将其写成 `serde = { version = "1.0" }`，方便继续添加 features 等键。**简化依赖声明** 则把只含 `version` 的表还原为字符串。
+
 ### 安装 rust-analyzer
 
 缺少 rust-analyzer 时，OpenIDEA 会弹出 **rust-analyzer 未安装** 通知，点 **安装** 即可。也可以在 **设置 › 语言和框架 › 语言服务器** 中安装，或指定你自己的可执行文件。

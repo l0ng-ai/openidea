@@ -35,7 +35,8 @@ export interface CommentHost {
   own?: (id: string) => Parser | null;
 }
 
-const COMMENTS = new Set(["LineComment", "BlockComment", "Comment"]);
+// `comment` is the node of the modes that only have a tokenizer (Kotlin).
+const COMMENTS = new Set(["LineComment", "BlockComment", "Comment", "comment"]);
 
 const LANGUAGE_COMMENT = /^(?:\/\/|\/\*+|#)\s*language\s*=\s*([\w.+#-]+)/;
 
@@ -48,6 +49,11 @@ const IDEA_IDS: Record<string, string> = {
   oracle: "PLSQL",
   shellscript: "Shell",
 };
+
+/** The mode a comment's language id names. */
+export function commentMode(id: string, resolve: LanguageResolver): Language | LanguageDescription | null {
+  return resolve(IDEA_IDS[id.toLowerCase()] ?? id);
+}
 
 /** The ids completed after `language=`. */
 export const LANGUAGE_IDS = [
@@ -156,10 +162,9 @@ export function commentInjection(host: CommentHost, resolve: LanguageResolver) {
     const { id } = fragment;
     const overlay = fragment.literals.flatMap((l) => host.content(l, input));
     if (!overlay.length) return null;
-    const lower = id.toLowerCase();
-    const own = host.own?.(lower);
+    const own = host.own?.(id.toLowerCase());
     if (own) return { parser: own, overlay };
-    const mode = resolve(IDEA_IDS[lower] ?? id);
+    const mode = commentMode(id, resolve);
     return mode ? { parser: modeParser(mode), overlay } : null;
   };
 }

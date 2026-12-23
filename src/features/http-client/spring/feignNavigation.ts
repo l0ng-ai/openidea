@@ -25,7 +25,7 @@ import {
   type RequestId,
   type SearchQuery,
 } from "@/platform/ipc";
-import { isSameOrInside } from "@/platform/paths";
+import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { cancelRequest, streamSearch } from "@/platform/textSearch";
 import { gutterIconMarkup, type MenuItem } from "@/ui";
@@ -34,13 +34,26 @@ import {
   callsEndpoint,
   controllerMethods,
   feignMethods,
+  inheritedMethods,
+  interfacesIn,
   MAX_NAVIGATION_SOURCE,
   type HttpShape,
   type MappedMethod,
+  type MappingInterface,
 } from "./feign";
 import { restCalls, type RestCall } from "./restCalls";
 import { allClasses, parseSource } from "./source";
-import { clearRouteIndex, controllerIndex, feignClientIndex, isRouteSource, routeSourceTouched } from "./routeIndex";
+import {
+  clearRouteIndex,
+  controllerIndex,
+  feignClientIndex,
+  inheritedControllers,
+  inheritedIndex,
+  isRouteSource,
+  isSpringCandidate,
+  routeSourceTouched,
+  type InheritedIndex,
+} from "./routeIndex";
 import { isServiceConfiguration, loadServiceName, sourceModule } from "./serviceIdentity";
 import styles from "../HttpClient.module.css";
 
@@ -110,6 +123,7 @@ function lookupScope(source: string, superseded: () => boolean = () => false) {
     incomplete: false,
     /** Sources read in this lookup, so one checked again for another call is read once. */
     texts: new Map<string, Promise<string | null>>(),
+    inherited: null as Promise<InheritedIndex> | null,
     stale: () => superseded() || started !== epoch || key !== projectKey(useProject.getState().project),
   };
 }
@@ -121,37 +135,68 @@ function controllerService(project: ProjectInfo, path: string): Promise<string |
   return module && folder && isSameOrInside(module, folder.root) ? named(module) : Promise.resolve(null);
 }
 
+function textIn(scope: Scope, path: string): Promise<string | null> {
+  let pending = scope.texts.get(path);
+  if (!pending) scope.texts.set(path, (pending = read(path).catch(() => null)));
+  return pending;
+}
+
+/** Open and recently edited sources, which may say something else than the disk index. */
+function overlaidSources(scope: Scope): string[] {
+  const paths = [...changedSources, ...[...useEditorRegistry.getState().editors].map((e) => e.ctx.path)];
+  return [...new Set(paths)].filter((p) => isRouteSource(p) && inside(scope.project, p)).slice(0, TARGET_LIMIT);
+}
+
+/** The inherited mappings of the disk index, with the interfaces edited since put in place. */
+async function currentInherited(scope: Scope): Promise<InheritedIndex> {
+  const index = await inheritedIndex(scope.project.root);
+  const edited = new Map<string, MappingInterface[]>();
+  let moved = false;
+  for (const path of overlaidSources(scope)) {
+    // oxlint-disable-next-line no-await-in-loop -- the lookup reads the same files one at a time, and once
+    const text = await textIn(scope, path);
+    if (scope.stale()) return index;
+    const key = ipcPath(path);
+    const known = index.sources.get(key);
+    if (text === null || text === known?.text) continue;
+    const parsed = text.length <= MAX_NAVIGATION_SOURCE && isSpringCandidate(text) ? parseSource(text) : null;
+    const interfaces = parsed ? interfacesIn(key, parsed) : [];
+    edited.set(key, interfaces);
+    moved ||= interfaces.length > 0 || (!!known?.file && interfacesIn(key, known.file).length > 0);
+  }
+  if (!moved) return index;
+  const named = (name: string) => [
+    ...index.named(name).filter((i) => !edited.has(i.path)),
+    ...[...edited.values()].flat().filter((i) => i.cls.name === name),
+  ];
+  return { ...index, named, controllers: inheritedControllers(index.sources, named) };
+}
+
 /** The disk index narrows the search. Open and recently edited files may contain new
  * mappings, and the current source supplies the identifier range we actually open. */
 async function* currentMappings<T>(
   scope: Scope,
   indexedPaths: string[],
-  parse: (text: string) => T[],
+  parse: (text: string, path: string) => T[],
   matches: (method: T) => boolean,
   limit = TARGET_LIMIT,
 ) {
   const unique = [...new Set(indexedPaths)];
-  const overlays = [
-    ...new Set([...changedSources, ...[...useEditorRegistry.getState().editors].map((e) => e.ctx.path)]),
-  ];
-  const open = overlays.filter((p) => isRouteSource(p) && inside(scope.project, p));
   if (unique.length > limit) scope.incomplete = true;
   const named = new Set(unique.slice(0, limit));
   const paths = new Set(named);
-  for (const path of open.slice(0, TARGET_LIMIT)) paths.add(path);
+  for (const path of overlaidSources(scope)) paths.add(path);
   for (const path of [...paths].sort()) {
     if (scope.stale()) return;
-    let pending = scope.texts.get(path);
-    if (!pending) scope.texts.set(path, (pending = read(path).catch(() => null)));
     // oxlint-disable-next-line no-await-in-loop -- yields one parsed file at a time; staleness is checked before and after the read
-    const text = await pending;
+    const text = await textIn(scope, path);
     if (scope.stale()) return;
     if (text === null || text.length > MAX_NAVIGATION_SOURCE) {
       // Open files are only rechecked: one unrelated to this lookup leaves it complete.
       if (named.has(path)) scope.incomplete = true;
       continue;
     }
-    const methods = parse(text).filter(matches);
+    const methods = parse(text, path).filter(matches);
     if (methods.length) yield { path, doc: Text.of(text.split("\n")), methods };
   }
 }
@@ -165,16 +210,26 @@ export async function feignTargets(
 }
 
 async function targetsIn(scope: Scope, client: HttpShape & { service: string | null }): Promise<FeignLocation[]> {
-  const indexed = await controllerIndex(scope.project.root);
+  const [indexed, inherited] = await Promise.all([
+    controllerIndex(scope.project.root),
+    (scope.inherited ??= currentInherited(scope)),
+  ]);
   if (scope.stale()) return [];
   const matches = (method: HttpShape) => callsEndpoint(client, method);
-  const paths = indexed
-    .filter(matches)
-    .map((entry) => entry.path)
-    .sort();
+  const pathsOf = (entries: typeof indexed) =>
+    entries
+      .filter(matches)
+      .map((entry) => entry.path)
+      .sort();
+  // Controllers with mappings of their own come first when the candidate limit is reached.
+  const paths = [...pathsOf(indexed), ...pathsOf(inherited.controllers)];
+  const endpoints = (text: string, path: string) => [
+    ...controllerMethods(text),
+    ...inheritedMethods(ipcPath(path), text, inherited.named),
+  ];
   const result: FeignLocation[] = [];
   // One past the limit tells a cut list from a full one.
-  for await (const { path, doc, methods } of currentMappings(scope, paths, controllerMethods, matches)) {
+  for await (const { path, doc, methods } of currentMappings(scope, paths, endpoints, matches)) {
     const service = client.service && (await controllerService(scope.project, path));
     if (service && service !== client.service) continue;
     for (const method of methods) {

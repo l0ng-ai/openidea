@@ -404,4 +404,33 @@ describe("joinPath", () => {
     expect(joinPath("/p/app", "/abs/x.py")).toBe("/abs/x.py");
     expect(joinPath("/p/app/", "file:///abs/y.js")).toBe("/abs/y.js");
   });
+
+  // The host hands out a share's paths as `//?/UNC/server/share/…`, the dialogs as `//server/share/…`.
+  it.each(["//nas/work", "//?/UNC/nas/work"])("keeps the share of a project on %s", (share) => {
+    const base = `${share}/app`;
+    expect(joinPath(base, "src/main.rs")).toBe(`${share}/app/src/main.rs`);
+    expect(joinPath(base, "../lib/./a.rs")).toBe(`${share}/lib/a.rs`);
+    expect(joinPath(base, "")).toBe(base);
+    expect(joinPath(share, "a.rs")).toBe(`${share}/a.rs`);
+    // `..` stops at the share.
+    expect(joinPath(base, "../../../evil/share/a.rs")).toBe(`${share}/evil/share/a.rs`);
+    // An absolute path of the same share, however it is spelled, gets the project's spelling.
+    for (const path of [String.raw`\\nas\work\lib\a.rs`, "//NAS/Work/lib/a.rs", "//?/UNC/nas/work/lib/a.rs"])
+      expect(joinPath(base, path), path).toBe(`${share}/lib/a.rs`);
+    expect(joinPath(base, "C:/lib/a.rs")).toBe("C:/lib/a.rs");
+  });
+
+  // On Windows, opening `//server/share` signs in to that server with the user's credentials.
+  it("leads to no share but the base's own", () => {
+    for (const base of ["/p/app", "C:/p/app", "//nas/work/app", "//?/UNC/nas/work/app"]) {
+      for (const path of [
+        "//evil/share/a.rs",
+        String.raw`\\evil\share\a.rs`,
+        "file:////evil/share/a.rs",
+        "//?/UNC/evil/share/a.rs",
+        "//nas/private/../../evil/share/a.rs",
+      ])
+        expect(joinPath(base, path), `${path} from ${base}`).toMatch(/^\/[^/]/);
+    }
+  });
 });

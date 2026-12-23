@@ -19,6 +19,9 @@ const MODES: Record<string, string> = {
   java: "Java",
   kotlin: "Kotlin",
   csharp: "C#",
+  c: "C",
+  cpp: "C++",
+  "objective-c": "Objective-C",
 };
 
 async function target(language: string, doc: string) {
@@ -53,6 +56,10 @@ describe("expression scanning", () => {
     expect(isCompound("Foo::new()")).toBe(false);
     expect(isCompound("user?.name")).toBe(false);
     expect(isCompound("rows?[0]")).toBe(false);
+    expect(isCompound("p->next")).toBe(false);
+    expect(isCompound("(Foo &)x")).toBe(true);
+    expect(isCompound("(*f)(x)")).toBe(false);
+    expect(isCompound("p-- > 0")).toBe(true);
     expect(isCompound("x > 0")).toBe(true);
   });
 });
@@ -149,6 +156,135 @@ describe("postfix target", () => {
     expect(await widestCsharp(code)).toBeNull();
   });
 
+  const cppTexts = async (code: string, key = "par") =>
+    (await target("cpp", `void f() {\n  ${code}.${key}`))?.candidates.map((c) => c.text) ?? null;
+
+  it.each([
+    "p->next->value",
+    "std::vector<int>",
+    "std::map<std::string, std::vector<int *>>",
+    "std::function<void(int)>",
+    "std::make_unique<Foo>(1)",
+    "::getpid()",
+    "Point{1, 2}",
+    "std::vector<int>{1, 2}.size()",
+    "[&](int a) { return a; }(3)",
+    "[] { return 1; }()",
+    "new Foo(1)",
+    "builder\n    .name(x)\n    ->build()",
+    "builder.\n    build()",
+    'L"wide"',
+    'u8"text"',
+    '"text"sv',
+    "'c'",
+    "1.5f",
+    "(*it).first",
+    "this->items_[i]",
+    "static_cast<int>(x)",
+    "parser.template Take<int>(10)",
+    "[](int a) -> int { return a; }(3)",
+    "std::get<N - 1>(t)",
+    "Foo<N + 1>::value",
+    "Foo<decltype(a->b)>::value",
+    "sleep(1'000)",
+    "1'000u",
+    "1e-5f",
+    'f("//x").\n    b()',
+    "builder->\n    build()",
+    "unsigned int",
+    "typename T::type",
+    "名1.size()",
+  ])("C++: takes %s as a whole", async (code) => {
+    expect((await cppTexts(code))?.[0]).toBe(code);
+  });
+
+  it.each([
+    "if (a) { }",
+    "else { }",
+    "return {1, 2}",
+    "x = {1, 2}",
+    "a() /* c */->b()",
+    "a()\n    // go.\n    .b()",
+    "[](int a) mutable { return a; }(3)",
+    'R"(say "hi")"',
+    "return .5f",
+    "a // first\n    .b()",
+    "i++",
+  ])("C++: offers nothing for a part of %s", async (code) => {
+    expect((await cppTexts(code))?.filter((t) => t !== code) ?? []).toEqual([]);
+  });
+
+  it("C++: widens to operators, and not into the text around the expression", async () => {
+    expect(await cppTexts("// It is open.\n  open()")).toEqual(["open()"]);
+    expect(await cppTexts("return ::getpid()")).toEqual(["::getpid()"]);
+    expect(await cppTexts("*it")).toEqual(["it", "*it"]);
+    expect(await cppTexts("auto z = a + b")).toEqual(["b", "a + b"]);
+  });
+
+  const cppReturn = async (code: string) => (await target("cpp", `void f() {\n  ${code}.return`))!.candidates;
+
+  it.each(["!ok", "a == b", "a < b", "i < n && ok", "*p", "-x", "~x", "foo * bar", "a ? b : c"])(
+    "C++: takes %s before a key that is a keyword",
+    async (code) => {
+      expect((await cppReturn(code)).at(-1)).toMatchObject({ text: code, statement: true });
+    },
+  );
+
+  it.each([
+    "return a == b",
+    "int y = a < b",
+    "if (a) b",
+    "else b",
+    "f(a, b",
+    "auto x = b",
+    "int t = a\n    - b",
+    "int x = a &&\n    b == c",
+    "int x = a &&\n    b",
+    "FILE *f = fopen(a, b)",
+    "Foo &r = get()",
+    "std::vector<Foo> v = make()",
+    "int t = foo(x)\n    - b",
+    "int v = a ? b :\n    c",
+    "int a[] = {\n    x",
+    "enum Kind {\n    x",
+  ])("C++: no statement starts inside %s", async (code) => {
+    expect((await cppReturn(code)).some((c) => c.statement)).toBe(false);
+  });
+
+  it.each([
+    "g(); // go\n  // and",
+    "if (a)",
+    "if (a) b(); else",
+    "#ifdef DEBUG",
+    "case 1:",
+    "case '?':",
+    "{",
+    "/* a */",
+  ])("C++: a statement starts after %s", async (before) => {
+    expect((await cppReturn(`${before}\n  *p`)).at(-1)).toMatchObject({ text: "*p", statement: true });
+  });
+
+  it("C++: works without a loaded language", () => {
+    const doc = "return x.par";
+    expect(findPostfixTarget(EditorState.create({ doc }), doc.length, "cpp")!.candidates).toHaveLength(1);
+  });
+
+  it("Objective-C: message sends, literals and negation", async () => {
+    const texts = async (code: string) =>
+      (await target("objective-c", `void f() {\n  ${code}.if`))?.candidates.map((c) => c.text) ?? null;
+    expect(await texts("[list containsObject:x]")).toEqual(["[list containsObject:x]"]);
+    expect(await texts("![list containsObject:x]")).toEqual(["[list containsObject:x]", "![list containsObject:x]"]);
+    expect(await target("objective-c", "#import <Foundation/Foundation.")).toBeNull();
+    const literals = ['@"text"', "@[a, b]", "@selector(foo)", "@(1)"];
+    expect(await Promise.all(literals.map(texts))).toEqual(literals.map((code) => [code]));
+  });
+
+  it("C#: follows a chain wrapped after a line with // in a string", async () => {
+    expect(await widestCsharp('f("//x").\n    b()')).toBe('f("//x").\n    b()');
+    expect(await widestCsharp('x.A(@"\\\\srv//\\").\n    Foo()')).toBe('x.A(@"\\\\srv//\\").\n    Foo()');
+    expect(await widestCsharp("// It is open.\n    Open()")).toBe("Open()");
+  });
+
   it("returns null without a key position or expression", async () => {
     expect(await target("typescript", "foo")).toBeNull();
     expect(await target("typescript", "  .if")).toBeNull();
@@ -175,7 +311,20 @@ describe("postfix target", () => {
   });
 
   it("every language has the core keys", () => {
-    for (const lang of ["typescript", "rust", "python", "go", "zig", "java", "kotlin", "csharp"]) {
+    for (const lang of [
+      "typescript",
+      "rust",
+      "python",
+      "go",
+      "zig",
+      "java",
+      "kotlin",
+      "csharp",
+      "c",
+      "cpp",
+      "objective-c",
+      "objective-cpp",
+    ]) {
       const keys = postfixTemplatesFor(lang).map((t) => t.key);
       for (const k of ["if", "not", "return", "par", "nn"].filter((k) => !(lang === "rust" && k === "nn")))
         expect(keys).toContain(k);

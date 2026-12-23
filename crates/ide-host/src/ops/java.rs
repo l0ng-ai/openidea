@@ -425,6 +425,7 @@ impl ServiceBuild<'_> {
             local_repo: ide_sdk::apply::maven_local_repository(root, settings),
             ignored_maven_compile_goals: &settings.languages.java.maven.ignored_compile_goals,
             javac_heap_mb: settings.build.javac_heap_mb,
+            javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
             service: self.service,
             jdk: &jdk,
             fallback_encoding: Some(&fallback_encoding),
@@ -1166,6 +1167,57 @@ pub async fn java_build_workspace(
     result
 }
 
+/// How to start a JShell console: see [`java_jshell`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct JshellLaunch {
+    pub program: String,
+    /// The `--class-path` value; empty when no entry exists.
+    pub class_path: String,
+}
+
+/// The `jshell` of the JDK whose launcher is `java` and its `--class-path` for the resolved
+/// `class_paths`, or `None` when that JDK has none (JDK 8, a JRE).
+#[command(trust = trusted)]
+pub async fn java_jshell(
+    host: &Host,
+    window: &str,
+    java: PathBuf,
+    class_paths: Vec<String>,
+) -> IdeResult<Option<JshellLaunch>> {
+    host.require_trust(window)?;
+    host.blocking(move || {
+        let temp_dir = ide_run::java_cmdline::default_temp_dir()?;
+        Ok(jshell_launch(&java, class_paths, cfg!(windows), &temp_dir)?)
+    })
+    .await
+}
+
+fn jshell_launch(
+    java: &Path,
+    mut class_paths: Vec<String>,
+    windows: bool,
+    temp_dir: &Path,
+) -> std::io::Result<Option<JshellLaunch>> {
+    let program = java.with_file_name(format!("jshell{}", std::env::consts::EXE_SUFFIX));
+    if !java.is_absolute() || !program.is_file() {
+        return Ok(None);
+    }
+    // Unlike `java`, jshell exits when an entry doesn't exist or is a file not named `*.jar`.
+    class_paths.retain(|entry| {
+        let path = Path::new(entry);
+        path.is_dir() || (entry.ends_with(".jar") && path.is_file())
+    });
+    // jshell reads no `@argfile`, which leaves the pathing jar.
+    let class_path = if ide_run::java_cmdline::classpath_too_long(&program, &class_paths, &[], 0, windows) {
+        let jar = ide_run::java_cmdline::pathing_jar(&class_paths, Path::new(""), windows, temp_dir)?;
+        jar.to_string_lossy().into_owned()
+    } else {
+        class_paths.join(if windows { ";" } else { ":" })
+    };
+    Ok(Some(JshellLaunch { program: program.to_string_lossy().into_owned(), class_path }))
+}
+
 /// The JVM of OpenIDEA's JUnit runner for the module at `module`, given its resolved test classpath:
 /// the classpath with the runner and `junit-platform-launcher` of the engine's version (unless the
 /// classpath has one, or has JUnit 4 alone; from the engine's repository, else downloaded once from
@@ -1326,6 +1378,36 @@ fn drop_processor_recreate_errors(info: &mut JavaLaunchInfo) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn jshell_gets_only_the_entries_it_accepts() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("jdk/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let java = bin.join(format!("java{}", std::env::consts::EXE_SUFFIX));
+        let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let launch = |java: &Path, entries: &[&str], windows: bool| {
+            jshell_launch(java, entries.iter().map(|e| at(e)).collect(), windows, &dir.path().join("tmp")).unwrap()
+        };
+        assert_eq!(launch(&java, &[], false), None, "JDK 8 has no jshell");
+        assert_eq!(launch(Path::new("java"), &[], false), None, "no JDK was found");
+
+        let jshell = bin.join(format!("jshell{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&jshell, "").unwrap();
+        std::fs::create_dir(dir.path().join("classes")).unwrap();
+        for file in ["a.jar", "native.zip"] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        let found = launch(&java, &["classes", "a.jar", "native.zip", "gone.jar", "gone"], false).unwrap();
+        assert_eq!(Path::new(&found.program), jshell);
+        assert_eq!(found.class_path, format!("{}:{}", at("classes"), at("a.jar")));
+        assert_eq!(launch(&java, &["gone"], false).unwrap().class_path, "");
+
+        // Too long for a Windows command line.
+        let long = vec!["a.jar"; 40_000 / at("a.jar").len()];
+        let jar = launch(&java, &long, true).unwrap().class_path;
+        assert!(jar.ends_with(".jar") && Path::new(&jar).is_file(), "{jar}");
+    }
+
     #[test]
     fn library_constants_read_back_as_source() {
         use ide_build::jbuild::ConstantValue as V;
@@ -2193,4 +2275,4 @@ fn java_string_literal(s: &str) -> String {
     out
 }
 
-ide_command::domain!(java: java_build_workspace, java_debug_adapter, java_debug_server, java_junit_runner, java_library_constants, java_project_name, java_resolve_launch);
+ide_command::domain!(java: java_build_workspace, java_debug_adapter, java_debug_server, java_jshell, java_junit_runner, java_library_constants, java_project_name, java_resolve_launch);

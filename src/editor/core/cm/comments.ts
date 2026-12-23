@@ -461,6 +461,12 @@ function commentEachLine(view: EditorView): boolean {
   return true;
 }
 
+/** The comments of HTML and of Go's HTML templates. */
+const MARKUP_COMMENTS = new Map([
+  ["<!--", "-->"],
+  ["{{/*", "*/}}"],
+]);
+
 /** Markup comments cannot nest. Keep existing blocks intact when wrapping live lines. */
 function toggleMarkupLines(view: EditorView, ranges: { from: number; to: number }[]): boolean {
   const { state } = view;
@@ -469,7 +475,7 @@ function toggleMarkupLines(view: EditorView, ranges: { from: number; to: number 
   const wrap: ChangeSpec[] = [];
   for (const { from, to } of ranges) {
     const pair = commentPairs(state, from)[0];
-    if (pair?.open !== "<!--" || pair.close !== "-->") return false;
+    if (!pair || MARKUP_COMMENTS.get(pair.open) !== pair.close) return false;
     const text = doc.sliceString(from, to);
     const last = doc.lineAt(to).number;
     for (let n = doc.lineAt(from).number; n <= last; n++) {
@@ -478,7 +484,10 @@ function toggleMarkupLines(view: EditorView, ranges: { from: number; to: number 
       const start = line.from + leadingWs(line.text);
       if (!text.startsWith(pair.open, start - from)) {
         if (line.text.includes(pair.open) || line.text.includes(pair.close)) return false;
-        wrap.push({ from: start, insert: "<!-- " }, { from: line.from + line.text.trimEnd().length, insert: " -->" });
+        wrap.push(
+          { from: start, insert: `${pair.open} ` },
+          { from: line.from + line.text.trimEnd().length, insert: ` ${pair.close}` },
+        );
         continue;
       }
       const inner = start - from + pair.open.length;
@@ -544,12 +553,12 @@ function lineCommentStart(state: EditorState, pos: number, token: string): numbe
 }
 
 /** Languages whose `///` (and Rust's `//!`) line comments are documentation. */
-const DOC_LINE_COMMENT_LANGS = new Set(["rust", "csharp", "dart", "swift", "fsharp", "fsharp.signature"]);
+const DOC_LINE_COMMENT_LANGS = new Set(["rust", "csharp", "java", "dart", "swift", "fsharp", "fsharp.signature"]);
 
 /**
  * Enter at the end of a `///` / `//!` documentation line continues the documentation on the
- * next line (`/// |`), as RustRover and Rider do; plain `//` comments end there. In C# the text
- * after the caret goes along, so a split `<summary></summary>` stays documentation.
+ * next line (`/// |`), as RustRover and Rider do; plain `//` comments end there. In C# and
+ * Java the text after the caret goes along, so a split `<summary></summary>` stays documentation.
  */
 export function enterAfterDocLineComment(language: string): Command {
   return (view) => {
@@ -561,7 +570,9 @@ export function enterAfterDocLineComment(language: string): Command {
     const rest = state.sliceDoc(pos, line.to);
     const m = /^([ \t]*)(\/\/\/|\/\/!)(?!\/)/.exec(line.text);
     if (!m || (m[2] === "//!" && language !== "rust")) return false;
-    if (rest.trim() && (language !== "csharp" || pos < line.from + m[0].length)) return false;
+    if (rest.trim() && ((language !== "csharp" && language !== "java") || pos < line.from + m[0].length)) return false;
+    // The lines of a text block can start with `///` too.
+    if (language === "java" && lineCommentStart(state, pos, "///") < 0) return false;
     const insert = `${state.lineBreak}${m[1]}${m[2]} `;
     view.dispatch({
       changes: { from: pos, to: rest.trim() ? pos + leadingWs(rest) : line.to, insert },

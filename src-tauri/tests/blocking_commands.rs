@@ -73,6 +73,7 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "php_route_sources",
     "aspnet_route_sources",
     "node_route_sources",
+    "go_route_sources",
     "cucumber_sources",
     "cucumber_sources_for",
     "ssh_set_secret",

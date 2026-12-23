@@ -77,6 +77,8 @@ export const visualStudioMacos: Record<string, string[]> = {
   "editor.rightWithSelection": ["Shift+Right", "Ctrl+Shift+Right"],
   "editor.toggleLocalWhitespaces": ["Meta+R W", "Meta+R Meta+W"],
   "file.openFile": ["Meta+O"],
+  // Its key is Save here.
+  "markdown.toggleStrikethrough": [],
   "file.save": ["Shift+Meta+S"],
   "file.saveAs": [],
   "find.highlightUsages": ["Alt+Shift+F11"],
@@ -87,6 +89,7 @@ export const visualStudioMacos: Record<string, string[]> = {
   "find.replaceInPath": ["Shift+Meta+H"],
   "find.showUsages": ["Alt+Shift+F12"],
   "find.usages": ["Shift+F12"],
+  "find.usagesInFile": [],
   "find.wordAtCaret": ["Meta+F3"],
   "layout.restoreCurrent": [],
   "localHistory.recentChanges": [],
