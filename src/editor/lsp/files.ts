@@ -102,9 +102,40 @@ export function targetLabel(line: string, col: number): string | null {
 /** PHPantom points at the type keyword. Keep that position for navigation and index lookups. */
 export function phpTypeName(path: string, line: string, col: number): string | null {
   if (!/\.(?:php[345st]?|phtml)$/i.test(path)) return null;
-  if (!/^\s*(?:<\?php\s+)?(?:(?:abstract|final|readonly)\s+)*$/i.test(line.slice(0, col))) return null;
+  if (!/^\s*(?:<\?php\s+)?(?:(?:abstract|final|readonly)\s+)*$/i.test(withoutPhpAttributes(line.slice(0, col))))
+    return null;
   const name = /^(?:class|interface|trait|enum)\s+([\p{L}_][\p{L}\p{N}_]*)/iu.exec(line.slice(col))?.[1];
   return name && !/^(?:extends|implements)$/i.test(name) ? name : null;
+}
+
+/** Text before a declaration keyword without its PHP attributes (`#[Route('/x')]`), quotes and nested brackets kept. */
+function withoutPhpAttributes(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length;) {
+    if (text[i] !== "#" || text[i + 1] !== "[") {
+      out += text[i++];
+      continue;
+    }
+    let depth = 0;
+    let quote: string | null = null;
+    let j = i + 1;
+    for (; j < text.length; j++) {
+      const c = text[j]!;
+      if (quote) {
+        if (c === "\\") j++;
+        else if (c === quote) quote = null;
+      } else if (c === "'" || c === '"') quote = c;
+      else if (c === "[") depth++;
+      else if (c === "]" && --depth === 0) {
+        j++;
+        break;
+      }
+    }
+    if (depth !== 0) return text;
+    out += " ";
+    i = j;
+  }
+  return out;
 }
 
 /** The identifier at (or starting right after) `col` of `line`; null when there is none. */
