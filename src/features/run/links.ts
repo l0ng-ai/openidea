@@ -3,7 +3,7 @@
  * common toolchains, plus URLs. Positions are 1-based as printed; consumers
  * convert to the IDE's 0-based lines.
  */
-import { CJK_PUNCTUATION } from "@/platform/urlText";
+import { CJK_PUNCTUATION, fileUrlTarget } from "@/platform/urlText";
 
 export interface FileTarget {
   /** As printed (relative, absolute or a bare file name). */
@@ -54,6 +54,12 @@ const num = (s: string | undefined) => (s ? Number(s) : undefined);
 // All link matchers anchor on a fixed delimiter or bounded suffix so scanning
 // stays strictly linear even on multi-kilobyte lines with no matches.
 const URL_RE = new RegExp(`\\bhttps?:\\/\\/[^\\s<>"'\`${CJK_PUNCTUATION}]+`, "g");
+// Node prints ES modules this way, with spaces and other characters percent-encoded.
+// A name's own `?` and `#` are encoded too: a bare one starts a query or a hash, not part of the file.
+const FILE_URL_RE = new RegExp(
+  `\\bfile:\\/\\/\\/(?:[A-Za-z]:\\/)?[^\\s:?#<>"'\`${CJK_PUNCTUATION}]+:\\d+(?::\\d+)?(?![\\w/])`,
+  "g",
+);
 const PYTHON_RE = /File "([^"]+)", line (\d+)/g;
 const JVM_FRAME_RE = /\(([\p{L}\p{M}\w$.-]+\.(?:java|kt|kts|scala|groovy|clj)):(\d+)\)/gu;
 const NODE_SUFFIX_RE = /(\.[A-Za-z]\w{0,9}):(\d+):(\d+)/g;
@@ -289,6 +295,19 @@ export function findOutputLinks(text: string): OutputLink[] {
       const url = trimUrl(m[0]);
       links.push({ kind: "url", start: m.index, end: m.index + url.length, url });
     }
+  }
+
+  if (hasColon && text.includes("file:///")) {
+    const free = makeOverlapFilter(links);
+    const added: OutputLink[] = [];
+    FILE_URL_RE.lastIndex = 0;
+    for (let m = FILE_URL_RE.exec(text); m; m = FILE_URL_RE.exec(text)) {
+      const start = m.index;
+      const end = start + m[0].length;
+      const target = fileUrlTarget(m[0]);
+      if (target && free(start, end)) added.push({ kind: "file", start, end, target: { ...target, resolve: "path" } });
+    }
+    links = mergeLinks(links, added);
   }
 
   if (hasPython) {
