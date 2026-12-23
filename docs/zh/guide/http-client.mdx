@@ -10,6 +10,7 @@ HTTP 客户端运行写在 `.http` 和 `.rest` 文件里的请求，格式与 In
 - **工具 › 新建 HTTP 请求** 会在 IDE 的草稿目录中创建草稿文件 `requests.http`（已存在时依次为 `requests_2.http` 等）。
 - 在项目工具窗口中，**新建 › HTTP 请求** 会在所选文件夹中创建 `.http` 文件。
 - 任何以 `.http` 或 `.rest` 结尾的文件都可以。
+- 在字符串字面量中，或在 JSON、YAML、TOML、`.properties`、`.env` 文件中的 `http://` 或 `https://` URL 上按 `Alt+Enter`，会提供 **在 HTTP 客户端中生成请求**：向该 URL 的 `GET` 请求会追加到草稿文件 `generated-requests.http` 并打开它。插值的名称会变成变量（`${id}` 写成 `{{id}}`）。
 
 ## 语法
 

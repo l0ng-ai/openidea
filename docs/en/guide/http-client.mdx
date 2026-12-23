@@ -10,6 +10,7 @@ The HTTP client runs requests written in `.http` and `.rest` files, in the same 
 - **Tools › New HTTP Request** creates a scratch file `requests.http` (then `requests_2.http`, and so on) in the IDE's scratch folder.
 - In the Project tool window, **New › HTTP Request** creates a `.http` file in the selected folder.
 - Any file ending in `.http` or `.rest` works.
+- `Alt+Enter` on an `http://` or `https://` URL in a string literal, or in a JSON, YAML, TOML, `.properties` or `.env` file, offers **Generate Request in HTTP Client**: a `GET` request to the URL is added to the scratch file `generated-requests.http`, which opens. Interpolated names become variables (`${id}` is written as `{{id}}`).
 
 ## Syntax
 
