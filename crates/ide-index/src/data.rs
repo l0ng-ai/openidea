@@ -492,18 +492,39 @@ impl SymTable {
         self.extras.binary_search_by_key(&i, |e| e.sym).ok().map(|k| &self.extras[k])
     }
 
+    /// The entries of the symbols from `start` on.
+    fn extras_from(&self, start: u32) -> &[SymExtra] {
+        &self.extras[self.extras.partition_point(|e| e.sym < start)..]
+    }
+
     /// The symbol's base names joined with `'\0'`; empty when it has none.
     #[inline]
     pub(crate) fn bases(&self, i: u32) -> &str {
-        match self.extra(i) {
+        self.base_names(self.extra(i))
+    }
+
+    fn base_names(&self, extra: Option<&SymExtra>) -> &str {
+        match extra {
             Some(e) if e.bases != Span::NONE => e.bases.get(&self.text),
             _ => "",
         }
     }
 
-    /// The base names of row `i`, split out of the interned string.
-    pub(crate) fn base_list(&self, i: u32) -> Vec<&str> {
-        self.bases(i).split('\0').filter(|b| !b.is_empty()).collect()
+    /// The symbols of a contiguous range, reading their extra entries in one pass.
+    fn symbols(&self, start: u32, len: u32) -> impl Iterator<Item = SymRef<'_>> {
+        let mut extras = self.extras_from(start).iter().peekable();
+        (start..start + len).map(move |i| {
+            let extra = extras.next_if(|e| e.sym == i);
+            SymRef {
+                name: self.name(i),
+                kind: self.kind(i),
+                container: self.container(i),
+                range: self.range(i),
+                definition: self.definition(i),
+                bases: self.base_names(extra),
+                flavor: extra.and_then(|e| e.flavor),
+            }
+        })
     }
 
     /// The mask + name rows of a file's contiguous symbol range.
@@ -603,15 +624,14 @@ impl SymTable {
     /// Whether `symbols` would flatten to exactly the range at `start`.
     fn same(&self, start: u32, len: u32, symbols: &[StoredSymbol]) -> bool {
         len as usize == symbols.len()
-            && symbols.iter().enumerate().all(|(k, s)| {
-                let i = start + k as u32;
-                self.name(i) == s.name
-                    && self.container(i) == s.container.as_deref()
-                    && self.kind(i) == s.kind
-                    && self.range(i) == s.range
-                    && self.definition(i) == s.definition
-                    && self.flavor(i) == s.flavor
-                    && self.base_list(i) == s.bases.iter().map(String::as_str).collect::<Vec<_>>()
+            && self.symbols(start, len).zip(symbols).all(|(old, s)| {
+                old.name == s.name
+                    && old.container == s.container.as_deref()
+                    && old.kind == s.kind
+                    && old.range == s.range
+                    && old.definition == s.definition
+                    && old.flavor == s.flavor
+                    && old.bases.split('\0').filter(|b| !b.is_empty()).eq(s.bases.iter().map(String::as_str))
             })
     }
 
@@ -644,6 +664,8 @@ impl SymTable {
                 e.sym_start = live;
             }
             containers.clear();
+            // Per file: a replaced file's rows lie after those of later slots.
+            let mut file_extras = self.extras_from(start).iter().peekable();
             for i in start..end {
                 let name_span = self.head[i as usize].name;
                 let name = name_span.get(&self.text);
@@ -663,7 +685,7 @@ impl SymTable {
                 kind.push(self.kind[i as usize]);
                 range.push(self.range[i as usize]);
                 definition.push(self.definition[i as usize]);
-                if let Some(&extra) = self.extra(i) {
+                if let Some(&extra) = file_extras.next_if(|e| e.sym == i) {
                     let bases = if extra.bases == Span::NONE {
                         Span::NONE
                     } else {
@@ -870,16 +892,7 @@ impl IndexData {
 
     /// The symbols of one file, in declaration order.
     pub(crate) fn symbols_of<'a>(&'a self, e: &'a FileEntry) -> impl Iterator<Item = SymRef<'a>> + 'a {
-        let syms = &self.syms;
-        (e.sym_start..e.sym_start + e.sym_len).map(move |i| SymRef {
-            name: syms.name(i),
-            kind: syms.kind(i),
-            container: syms.container(i),
-            range: syms.range(i),
-            definition: syms.definition(i),
-            bases: syms.bases(i),
-            flavor: syms.flavor(i),
-        })
+        self.syms.symbols(e.sym_start, e.sym_len)
     }
 
     /// Adds or replaces a file. A file whose text doesn't fit an arena is left out, along
