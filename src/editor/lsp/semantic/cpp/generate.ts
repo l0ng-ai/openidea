@@ -113,7 +113,7 @@ const ANGLE_OPERATOR = /\boperator\s*(?:<=>|<<?=?|>>?=?|->\*?)/y;
 
 /**
  * Index of the first `ch` outside the brackets of `s`, or -1. `<` and `>` inside `()` or `[]`, and
- * in the name of an operator function, are not brackets.
+ * in the name of an operator function, are not brackets, nor is the shift in `1 << 4`.
  */
 function topLevel(s: string, ch: string): number {
   const open: string[] = [];
@@ -123,7 +123,8 @@ function topLevel(s: string, ch: string): number {
     const c = s[i]!;
     if (c === ch && !open.length) return i;
     const inside = open.at(-1);
-    if (c === "<") {
+    if (c === "<" && s[i + 1] === "<") i++;
+    else if (c === "<") {
       if (inside !== "(" && inside !== "[") open.push(c);
     } else if (c === ">") {
       if (inside === "<") open.pop();
@@ -148,6 +149,12 @@ function splitTopLevel(s: string, ch: string): string[] {
 }
 
 /**
+ * What follows a `}` that doesn't end a declaration: another initializer or the body (`,`, `{`), `;`,
+ * or the rest of an expression (`f({}) {`, `T{}.x`). No declaration starts with these.
+ */
+const AFTER_INITIALIZER = /\s*(?:[{,;.()\]<>=!?|&^+\-*/%]|:(?!:)|\[(?!\[))/y;
+
+/**
  * The statements directly in the body of `rec` (nested bodies left out) with the access each one
  * has, and the access in effect at the end of the body.
  */
@@ -168,12 +175,11 @@ function bodyStatements(
     }
     if (c === "}") {
       depth--;
-      // A function body (or a constructor's) ends its declaration without `;`. A brace initializer
-      // of a constructor's member list (`: x_{x}, y_{y} {}`) is followed by `,` or the body.
+      // A function body (or a constructor's) ends its declaration without `;`, a brace initializer
+      // (`: x_{x}, y_{y} {}`, `Options o = {}`) doesn't.
       if (depth === 0 && topLevel(current, "(") >= 0) {
-        let next = i + 1;
-        while (next < rec.close && /\s/.test(masked[next]!)) next++;
-        if (!"{,;".includes(masked[next] ?? "")) current = "";
+        AFTER_INITIALIZER.lastIndex = i + 1;
+        if (!AFTER_INITIALIZER.test(masked)) current = "";
       }
       continue;
     }
@@ -222,7 +228,7 @@ export function recordFields(masked: string, rec: CppRecord): CppField[] {
       if (!m) break;
       const type: string | null = k === 0 ? m[1]!.trim() : baseType;
       if (!type || /^(return|delete|default)$/.test(type)) break;
-      // A function whose parameter list was taken for a template argument (`std::array<int, 1 << 4> f() const`).
+      // A function whose parameter list was taken for a template argument (`Table<N < 4> f() const`).
       if (/\)$/.test(type) || /^(const|noexcept|override|final)$/.test(m[3]!)) break;
       if (type.includes("(") && !isStdType(type)) break;
       if (k === 0) baseType = type;
