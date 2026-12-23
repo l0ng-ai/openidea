@@ -4,11 +4,13 @@ import type { MarketPlugin } from "@/bindings";
 const SUGGESTED_MAX = 5;
 const FEATURED_MAX = 6;
 
+export type MarketSort = "relevance" | "downloads" | "name" | "rating" | "updatedAt" | "publishedAt";
+
 export interface MarketGroups {
   /** Not installed, and the project has a file the plugin is suggested for. */
   suggested: MarketPlugin[];
   featured: MarketPlugin[];
-  /** Every plugin shown, most downloaded first (best match first when searching). */
+  /** Every plugin shown, in the selected order. */
   community: MarketPlugin[];
 }
 
@@ -23,18 +25,37 @@ function rank(m: MarketPlugin, q: string): number {
 
 /**
  * Splits the shown plugins: suggestions and picks only while browsing (no query,
- * no category).
+ * no category) in the default order. Explicit sorts show each result once.
  */
 export function groupMarket(
   shown: readonly MarketPlugin[],
   query: string,
   browsing: boolean,
   suggestedFor: ReadonlyMap<string, string>,
+  sort: MarketSort = "relevance",
 ): MarketGroups {
   const q = query.trim().toLowerCase();
-  const order = q ? (a: MarketPlugin, b: MarketPlugin) => rank(a, q) - rank(b, q) || byPopularity(a, b) : byPopularity;
-  const community = [...shown].sort(order);
-  if (!browsing) return { suggested: [], featured: [], community };
+  const community = [...shown].sort((a, b) => {
+    switch (sort) {
+      case "name":
+        return a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+      case "rating":
+        return (
+          (b.rating?.average ?? 0) - (a.rating?.average ?? 0) ||
+          (b.rating?.count ?? 0) - (a.rating?.count ?? 0) ||
+          byPopularity(a, b)
+        );
+      case "updatedAt":
+      case "publishedAt":
+        return (b[sort] ?? -1) - (a[sort] ?? -1) || byPopularity(a, b);
+      case "relevance":
+        if (q) return rank(a, q) - rank(b, q) || byPopularity(a, b);
+        return byPopularity(a, b);
+      case "downloads":
+        return byPopularity(a, b);
+    }
+  });
+  if (!browsing || sort !== "relevance") return { suggested: [], featured: [], community };
   return {
     suggested: community.filter((m) => !m.installed && suggestedFor.has(m.id)).slice(0, SUGGESTED_MAX),
     featured: community.filter((m) => m.featured).slice(0, FEATURED_MAX),

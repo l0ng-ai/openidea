@@ -14544,6 +14544,10 @@ export type IndexEntry_Deserialize = {
 	rating?: IndexRating | null,
 	/**  The manifest's `[[screenshots]]`, in a file of their own. */
 	screenshots?: ScreenshotBundle_Deserialize | null,
+	/**  First listing of this plugin in the registry, in Unix seconds. */
+	publishedAt?: number | null,
+	/**  First listing of this particular version, in Unix seconds. */
+	updatedAt?: number | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured?: boolean,
 	/**
@@ -14594,6 +14598,10 @@ export type IndexEntry_Serialize = {
 	rating?: IndexRating | null,
 	/**  The manifest's `[[screenshots]]`, in a file of their own. */
 	screenshots?: ScreenshotBundle_Serialize | null,
+	/**  First listing of this plugin in the registry, in Unix seconds. */
+	publishedAt?: number | null,
+	/**  First listing of this particular version, in Unix seconds. */
+	updatedAt?: number | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured: boolean,
 	/**
