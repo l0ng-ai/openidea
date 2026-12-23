@@ -51,7 +51,7 @@ mod worktree;
 pub use automation::*;
 pub use catalogs::AgentCatalogs;
 pub use cli_update::{AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult};
-pub use external::{ExternalSession, SessionScope};
+pub use external::{ExternalSession, SessionScope, SessionWorktree};
 pub use mcp_registry::{
     DEFAULT_MCP_REGISTRY_URL, McpRegistryInputField, McpRegistryInputKind, McpRegistryInstallOption, McpRegistryPage,
     McpRegistryServer, OFFICIAL_MCP_REGISTRY_URL,
@@ -248,6 +248,8 @@ pub(crate) const LIMITS_UPDATE: &str = "openidea_limits";
 /// A native agent's own update: the background tasks its session runs
 /// (see [`TaskState::background_tasks`]).
 pub(crate) const BACKGROUND_TASKS_UPDATE: &str = "openidea_background_tasks";
+/// A native agent's own update: the `tokens` (see [`AgentTokens`]) used since its last one.
+pub(crate) const TOKENS_UPDATE: &str = "openidea_tokens";
 /// A turn the agent started on its own (for example, on a background wake) began or ended.
 pub(crate) const SESSION_STATE_UPDATE: &str = "openidea_session_state";
 /// A native agent's diagnostic, including warnings emitted before a session exists.
@@ -2700,11 +2702,12 @@ impl AgentManager {
 
     /// Sessions on this machine that no task holds yet, newest first. Reads transcripts from
     /// disk: call it off the UI and command threads. [`SessionScope::Project`] keeps the ones that
-    /// ran in the open project; [`SessionScope::All`] lists every project on the machine.
-    pub fn external_sessions(&self, scope: SessionScope) -> Vec<ExternalSession> {
+    /// ran in the open project, [`SessionScope::Repository`] those of every worktree of its
+    /// repository; [`SessionScope::All`] lists every project on the machine.
+    pub fn external_sessions(&self, scope: SessionScope) -> IdeResult<Vec<ExternalSession>> {
         let mut out = Vec::new();
-        let roots: Option<Vec<PathBuf>> =
-            (scope == SessionScope::Project).then(|| vec![self.shared.paths.project_root.clone()]);
+        let folders = session_folders(&self.shared, scope)?;
+        let roots: Option<Vec<PathBuf>> = folders.as_ref().map(|f| f.iter().map(|f| f.path.clone()).collect());
         let roots = roots.as_deref();
         if let Some(spec) = self.shared.spec("claude")
             && let Some(dir) = native::claude::cli::config_dir(&spec.env)
@@ -2723,13 +2726,16 @@ impl AgentManager {
         if let Some(home) = home.as_deref() {
             out.extend(external::jcode_sessions(&home.join(".jcode"), roots));
         }
+        if let Some(folders) = folders.filter(|_| scope == SessionScope::Repository) {
+            external::place_sessions(&mut out, &folders);
+        }
         let known = self.imported_session_ids();
         out.retain(|s| {
             !known.contains(&s.session_id)
                 && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
         });
         out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
-        out
+        Ok(out)
     }
 
     /// The external session `provider` and `session_id` name, listed by the ACP agents that
@@ -2740,16 +2746,22 @@ impl AgentManager {
         if listed {
             return self.shared.listed_sessions.lock().iter().find(|s| named(s)).cloned();
         }
-        self.external_sessions(SessionScope::All).into_iter().find(|s| named(s))
+        self.external_sessions(SessionScope::All).ok()?.into_iter().find(|s| named(s))
     }
 
     /// Sessions that ACP agents list themselves (`session/list`) and can load again
     /// (`session/load`), for the agents the transcript scanners of [`Self::external_sessions`]
     /// don't cover; none a task holds yet. Starts each such agent for its listing.
-    pub async fn listed_sessions(&self, scope: SessionScope) -> Vec<ExternalSession> {
+    pub async fn listed_sessions(&self, scope: SessionScope) -> IdeResult<Vec<ExternalSession>> {
         let mut out = Vec::new();
+        let shared = self.shared.clone();
+        let folders = blocking(move || session_folders(&shared, scope)).await?;
+        let roots: Option<Vec<PathBuf>> = folders.as_ref().map(|f| f.iter().map(|f| f.path.clone()).collect());
         for spec in self.session_list_agents() {
-            out.extend(self.list_agent_sessions(&spec, scope).await);
+            out.extend(self.list_agent_sessions(&spec, roots.as_deref()).await);
+        }
+        if let Some(folders) = folders.filter(|_| scope == SessionScope::Repository) {
+            external::place_sessions(&mut out, &folders);
         }
         let known = self.imported_session_ids();
         out.retain(|s| {
@@ -2757,7 +2769,7 @@ impl AgentManager {
                 && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
         });
         self.shared.listed_sessions.lock().clone_from(&out);
-        out
+        Ok(out)
     }
 
     /// The ACP agents [`Self::listed_sessions`] asks: installed, not covered by a transcript
@@ -2787,7 +2799,11 @@ impl AgentManager {
             .collect()
     }
 
-    async fn list_agent_sessions(&self, spec: &provider::ProviderSpec, scope: SessionScope) -> Vec<ExternalSession> {
+    async fn list_agent_sessions(
+        &self,
+        spec: &provider::ProviderSpec,
+        roots: Option<&[PathBuf]>,
+    ) -> Vec<ExternalSession> {
         let root = self.shared.paths.project_root.clone();
         let launch = {
             let (spec, cwd) = (spec.clone(), root.clone());
@@ -2803,7 +2819,7 @@ impl AgentManager {
                 return Vec::new();
             }
         };
-        let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, &root, scope)).await;
+        let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, roots)).await;
         peer.kill();
         match listed {
             Ok(Ok(Some(sessions))) => sessions,
@@ -6340,6 +6356,7 @@ impl AgentManager {
     /// Drops the records of the turns from `turn` on and applies any restamps to `before`.
     fn finish_rewind(s: &mut TaskState, turn: usize, restamped: Vec<(String, worktree::Stamp)>) {
         s.history.turns.truncate(turn);
+        s.task.stats.tokens = s.history.conversation.main.last_turn_tokens();
         if let Some(expired) = &mut s.task.expired_checkpoints {
             expired.turns = expired.turns.min(turn as u32);
         }
@@ -9642,6 +9659,7 @@ impl Task {
             let mut s = self.state.lock();
             // A new turn measures afresh: the previous turn's samples are not its speed.
             s.turn_stats.values_mut().for_each(turn_stats::TurnStats::reset);
+            s.task.stats.tokens = None;
             s.task.resets_ms = None;
             s.idle_since = None;
         }
@@ -11090,6 +11108,22 @@ impl Task {
                 if self.set_background_tasks(tasks) {
                     self.release_when_idle();
                 }
+            }
+            return;
+        }
+        if kind == TOKENS_UPDATE {
+            if !self.replaying.load(Ordering::Acquire)
+                && let Ok(used) = AgentTokens::deserialize(&update["tokens"])
+            {
+                let index = {
+                    let mut s = self.state.lock();
+                    let Some((index, turn)) = s.history.conversation.main.add_turn_tokens(&used) else { return };
+                    s.task.stats.tokens = Some(turn);
+                    index
+                };
+                self.mark_dirty([(None, index)]);
+                self.persist_soon_for_epoch(epoch);
+                self.emit_task();
             }
             return;
         }
@@ -13913,42 +13947,46 @@ async fn read_changes<T: Send + 'static>(
 }
 
 /// The sessions `peer` lists (`session/list`, following its cursor), or `None` when the agent
-/// can't list sessions or load one again. [`SessionScope::Project`] asks for `root` and keeps the
-/// sessions that ran in it; [`SessionScope::All`] asks for every session the agent has.
+/// can't list sessions or load one again. Asks for each of `roots` and keeps the sessions that ran in
+/// it; `None` asks for every session the agent has.
 async fn list_sessions(
     peer: &Peer,
     provider: &str,
-    root: &Path,
-    scope: SessionScope,
+    roots: Option<&[PathBuf]>,
 ) -> Result<Option<Vec<ExternalSession>>, RpcError> {
     let reply = peer.request::<_, Value>("initialize", acp::initialize_params(&client_info()), None).await?;
     let init = acp::Negotiated::from_initialize(&reply);
     if !init.session("list") || !init.load_session() {
         return Ok(None);
     }
-    // Agents may match `cwd` as a string: pass the project root as it is spelled.
-    let project = (scope == SessionScope::Project).then(|| root.to_string_lossy().into_owned());
-    let mut out = Vec::new();
-    let mut cursor: Option<String> = None;
-    for _ in 0..SESSION_LIST_PAGES {
-        let mut params = json!({});
-        if let Some(cwd) = &project {
-            params["cwd"] = json!(cwd);
-        }
-        if let Some(c) = &cursor {
-            params["cursor"] = json!(c);
-        }
-        let page = peer.request::<_, Value>("session/list", params, None).await?;
-        out.extend(
-            page.get("sessions")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|s| listed_session(provider, project.is_some().then_some(root), s)),
-        );
-        cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
-        if cursor.is_none() {
-            break;
+    let roots = roots.map_or_else(|| vec![None], |roots| roots.iter().map(|r| Some(r.as_path())).collect());
+    let mut out: Vec<ExternalSession> = Vec::new();
+    let mut seen = HashSet::new();
+    for root in roots {
+        // Agents may match `cwd` as a string: pass the project root as it is spelled.
+        let project = root.map(Path::to_string_lossy);
+        let mut cursor: Option<String> = None;
+        for _ in 0..SESSION_LIST_PAGES {
+            let mut params = json!({});
+            if let Some(cwd) = &project {
+                params["cwd"] = json!(cwd);
+            }
+            if let Some(c) = &cursor {
+                params["cursor"] = json!(c);
+            }
+            let page = peer.request::<_, Value>("session/list", params, None).await?;
+            out.extend(
+                page.get("sessions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| listed_session(provider, root, s))
+                    .filter(|s| seen.insert(s.session_id.clone())),
+            );
+            cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
         }
     }
     Ok(Some(out))
@@ -13982,7 +14020,31 @@ fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Optio
         created_ms,
         in_use: false,
         forkable: false,
+        worktree: None,
     })
+}
+
+/// The folders whose sessions `scope` lists, or `None` for every folder on the machine.
+fn session_folders(shared: &Shared, scope: SessionScope) -> IdeResult<Option<Vec<external::SessionFolder>>> {
+    let root = &shared.paths.project_root;
+    match scope {
+        SessionScope::Project => Ok(Some(vec![external::SessionFolder { path: root.clone(), worktree: None }])),
+        SessionScope::Repository => {
+            if !git_enabled(shared) {
+                return Err(IdeError::unavailable("Git integration is disabled"));
+            }
+            let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+            ide_vcs::with_git_executable(git.as_deref(), || {
+                // Several when they lie below the project's folder.
+                let repos = match known_repos(shared, root) {
+                    Some((_, repos)) => repos.all().to_vec(),
+                    None => Repo::discover(root)?.map(Arc::new).into_iter().collect(),
+                };
+                external::repository_folders(root, &repos).map(Some)
+            })
+        }
+        SessionScope::All => Ok(None),
+    }
 }
 
 #[cfg(test)]

@@ -10,6 +10,20 @@ The HTTP client runs requests written in `.http` and `.rest` files, in the same 
 - **Tools › New HTTP Request** creates a scratch file `requests.http` (then `requests_2.http`, and so on) in the IDE's scratch folder.
 - In the Project tool window, **New › HTTP Request** creates a `.http` file in the selected folder.
 - Any file ending in `.http` or `.rest` works.
+- `Alt+Enter` on an `http://` or `https://` URL in a string literal, or in a JSON, YAML, TOML, `.properties` or `.env` file, offers **Generate Request in HTTP Client**: a `GET` request to the URL is added to the scratch file `generated-requests.http`, which opens. Interpolated names become variables (`${id}` is written as `{{id}}`).
+
+On a line where a request can start, a [live template](/en/guide/templates#live-templates) writes one. Type its abbreviation and press `⇥` / `Tab`:
+
+| Abbreviation | Request                                  |
+| ------------ | ---------------------------------------- |
+| `gtr`        | `GET`                                    |
+| `gtrp`       | `GET` with query parameters              |
+| `ptr`        | `POST` with a JSON body                  |
+| `ptrp`       | `POST` with form parameters              |
+| `fptr`       | `POST` with the body from a file         |
+| `mptr`       | `POST` with a `multipart/form-data` body |
+
+Below another request, type `###` on its own line first: until then the line belongs to that request.
 
 ## Syntax
 
@@ -40,11 +54,18 @@ Content-Type: application/json
 | Name          | `# @name createUser` or `// @name createUser` (overrides the separator text).                                                                                                         |
 | Comments      | Lines starting with `#` or `//` before the request line and among the headers. Lines in the body are sent as written.                                                                 |
 | Request line  | `METHOD URL [HTTP/version]`, or just a URL for `GET`. Methods: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `TRACE`, `CONNECT`.                                        |
-| Long URLs     | Indented lines starting with `?`, `&` or `/` continue the URL.                                                                                                                        |
+| Long URLs     | Indented lines starting with `?`, `&` or `/` continue the URL, and so does any indented line after one that ends in `?` or `&`.                                                       |
 | Relative URLs | `GET /path` needs a `Host:` header. A URL without a scheme gets `http://`.                                                                                                            |
 | Headers       | `Name: value` lines up to the first blank line. `Authorization: Basic user password` is sent Base64-encoded.                                                                          |
 | Body          | Everything after the blank line, except a `< {% … %}` block, which is not part of the body and is not run. `< ./file` sends a file's bytes as they are, relative to the `.http` file. |
 | Multipart     | With a `multipart/*` `Content-Type`, body lines are joined with CRLF. Write the boundaries yourself.                                                                                  |
+
+To break a long query or form body into lines, press <kbd>Alt</kbd>+<kbd>Enter</kbd> in it:
+
+- **Put query parameters on separate lines** in the query of a URL. The lines are indented as the file is.
+- **Put form-urlencoded parameters on separate lines** in the body of a request with the `Content-Type` `application/x-www-form-urlencoded`.
+
+The request that is sent stays the same.
 
 ## Variables
 
@@ -173,6 +194,17 @@ JAX-RS (`jakarta.ws.rs` and `javax.ws.rs`) resources in Java and Kotlin are inde
 - Regex path templates such as `{id: \d+}` are normalized to `{id}`, and `@Consumes` / `@Produces`, `@QueryParam` / `@HeaderParam` / `@DefaultValue` and entity body types feed generated requests (using `quarkus.http.port` / `quarkus.http.root-path` or `server.port` when configured).
 - The routes appear in the **Endpoints** tool window (under the **JAX-RS** framework filter) and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get gutter icons and **Actions for URL** on `@Path` literals.
 
+### Micronaut
+
+Micronaut controllers in Java and Kotlin are indexed next to Spring:
+
+- The methods of `@Controller` classes annotated with `@Get`, `@Post`, `@Put`, `@Delete`, `@Patch`, `@Head`, `@Options`, `@Trace` or `@CustomHttpMethod`, including ones inherited from an interface or a base class. Every path in `uris` is listed.
+- URI templates are simplified: `{id:[0-9]+}` and `{+id}` become `{id}`, `{/id}` becomes `/{id}`, and the variables of `{?max,offset}` become query parameters of the generated request. A placeholder such as `${api.path:/v1}` is replaced by its default.
+- Generated requests take `@QueryValue`, `@Header`, `@Body` and the media types from the method, and `micronaut.server.port`, `micronaut.server.context-path` and TLS from `application.properties` or `application.yml`.
+- The routes appear under the **Micronaut** framework filter in the **Endpoints** tool window and in Search Everywhere, complete and navigate in `.http` files, and get gutter icons and **Actions for URL**.
+
+The `HEAD` route Micronaut adds for each `@Get`, management endpoints (`@Endpoint`), routes built in code and Groovy controllers aren't listed. An inherited method is missed when a class between it and the controller doesn't import `io.micronaut.http.annotation`.
+
 ### Flask and FastAPI
 
 Flask and FastAPI routes are indexed too, from the Python files that import either framework (virtualenvs and excluded folders are skipped):
@@ -250,6 +282,8 @@ Plugins can contribute endpoints of other frameworks; they get an **Open in HTTP
 In Java and Kotlin `@FeignClient` interfaces, click the **Go to Feign Endpoint** gutter arrow or use the same action from the editor menu or Find Action. On a literal mapping path such as `@GetMapping("/users/{id}")`, modifier-click or Go to Declaration also opens matching controller methods. Multiple matches use the existing declaration chooser; method declarations keep their usual Find Usages behavior.
 
 The built-in index matches HTTP methods and literal paths, including whole `{variable}` segments. A literal Feign `name` or `value` narrows candidates against an unambiguous `spring.application.name` in the destination module's `src/main/resources/application.properties`, `.yml` or `.yaml` (also under `resources/config`). Configuration is never inherited from a parent module or test sources. Conflicting profile names, dynamic or missing identities, and clients with explicit/dynamic `url` retain method/path candidates. No HTTP request is sent.
+
+A controller that leaves the mappings on an interface it implements (`class UserController implements UserApi`) is found too, and its implementing method opens. The interface must be a source of the project. The class-level `@RequestMapping` is the controller's own, or else the interface's.
 
 To see what calls a Spring endpoint, open the endpoint’s gutter menu and choose **Find Clients**. You can also invoke the action from the editor menu or Find Action with the caret in the controller method. The chooser lists Feign interface methods together with `RestTemplate`, `WebClient` and `RestClient` calls whose URL is a single string literal, each call named after the method that makes it. The project is searched for those calls only when you run the action. A single service match opens directly. When a file could not be read, the search stopped early or more than 256 clients were found, a warning says the results may be incomplete and the chooser is shown instead; **Go to Feign Endpoint** does the same. Clients whose service cannot be established, such as a call to `localhost` or to a path without a host, appear below known matches as **Possible match**, even when only one is found. A client known to target another service is excluded.
 
@@ -384,6 +418,16 @@ The gutter button and `⌘Enter` (`Ctrl+Enter`) on a `run` line run it. `⌘Ente
 A `run` after the request line, in the same block, is body text. Several `run` lines in a row are separate entries. A pre-request script in a block belongs to that block's request, not to a `run` above it. Each request `run` sends is its own history row, recorded with the file it was written in. Run All expands a `run` in place and then continues with the next entry. A failure while preparing a step stops the rest; a network error is recorded and the next step runs. Stop also works during Run All preparation and file expansion. It cancels the step in progress and skips the remaining steps. Expansion stops before sending if it exceeds 1,000 requests and run lines combined or 64 MB of text. This counts text held at the same time, including the starting file, intermediate files, imports, copies retained by individual steps and overrides.
 
 The HTTP client tool for agents lists each entry's `kind` (`request` or `run`). It will not run a `run` entry: run the requests it points to, one by one.
+
+## Move requests to another file
+
+**Move…** (`F6`) in a request file, or **Move HTTP Requests…** in `⌥Enter` (`Alt+Enter`) on a request, moves requests to another `.http` or `.rest` file. The dialog lists the requests and `run` blocks of the file, with the ones at the caret or in the selection checked. In **To file**, choose a request file of the project or type a path, relative to the project or absolute; a file that does not exist yet is created. The requests are added at the end of that file, and the move is one undo step.
+
+- `@name = value` lines and `import` lines stay in the file. The variables the moved requests read are also added to the destination, unless it defines them.
+- Relative paths after `<`, `>`, `>>` and `run` are rewritten when the destination is in another folder. Paths inside scripts are not.
+- **Problems Detected** lists what would change, for you to confirm: a variable with another value in the destination, a variable that one file's requests would now read from the other's `@name` line, a `run` that would no longer find its request or would find another one, a path starting with a variable, a request name the destination already has, and an error in the destination. Only these two files are checked, not other files that import them.
+
+Environment files are looked up from the destination's folder, so requests moved to another folder may use a different `http-client.env.json`.
 
 ## Not supported
 

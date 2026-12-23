@@ -1287,11 +1287,10 @@ pub async fn remote_connect(
             (peer, None, distro.clone(), format!("WSL: {distro}"))
         }
         RemoteTarget::DevContainer { folder, config } => {
-            let (peer, root, run) =
+            let (peer, root, run, hold) =
                 crate::remote_container::connect(&state, folder, config, replace, handler, &tail, &progress).await?;
             path = root;
-            // The MCP tools leave this container alone while a window is open in it.
-            attached = Some(state.host.dev_containers_attached.hold(run.container()));
+            attached = Some(hold);
             exec = Some(Arc::new(run));
             let name = std::path::Path::new(folder)
                 .file_name()
@@ -1701,6 +1700,60 @@ pub async fn remote_devcontainer_check_requirements(
             std::path::Path::new(&folder),
             &config,
             &ide_docker::DockerEndpoint::Default,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// The dev container of a local folder when its configuration changed since the IDE built it:
+/// opening the folder starts the old container as it is.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_config_change(
+    state: State<'_, AppState>,
+    folder: String,
+    config: String,
+) -> IdeResult<Option<ide_host::devcontainer_built::DevContainerConfigChange>> {
+    let data_dir = state.host.local_data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        ide_host::devcontainer_built::config_change(
+            &data_dir,
+            &ide_docker::DockerEndpoint::Default,
+            std::path::Path::new(&folder),
+            &config,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// Removes `container`, the dev container of a local folder, so that opening the folder builds
+/// a new one. Refused while a window is open in it.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_remove(
+    state: State<'_, AppState>,
+    folder: String,
+    config: String,
+    container: String,
+) -> IdeResult<()> {
+    let (data_dir, folder) = (state.host.local_data_dir.clone(), std::path::PathBuf::from(folder));
+    if !state.host.trust.trusted(&folder).unwrap_or(false) {
+        return Err(IdeError::unavailable(format!("Trust {} before rebuilding its container.", folder.display())));
+    }
+    if state.host.dev_containers_attached.contains(&container) {
+        return Err(IdeError::unavailable("The dev container is open in a window. Close that window to rebuild it."));
+    }
+    tokio::task::spawn_blocking(move || {
+        ide_host::devcontainer_built::remove_container(
+            &data_dir,
+            &ide_docker::DockerEndpoint::Default,
+            &folder,
+            &config,
+            &container,
         )
     })
     .await
@@ -3234,6 +3287,8 @@ ide_command::desktop_domain!(
     remote_connect,
     remote_current,
     remote_devcontainer_check_requirements,
+    remote_devcontainer_config_change,
+    remote_devcontainer_remove,
     remote_devcontainer_resources,
     remote_devcontainer_set_limits,
     remote_disconnect,

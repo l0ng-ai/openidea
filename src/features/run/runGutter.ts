@@ -161,11 +161,15 @@ function showTargetMenu(view: EditorView, target: RunTarget, path: string, at: {
 /** Results of frameworks that root their test tree at the file (jest/vitest, pytest, Zig's module) also match by file. */
 const fileRootedResults = (path: string) => /\.(py|[cm]?[jt]sx?|zig)$/.test(path);
 
+/** Languages whose tests are named by text: Jest and the like, Zig, Minitest's `test "…"`, Catch2 and doctest. */
+const titledTests = (path: string) => /\.([cm]?[jt]sx?|zig|rb|c|cc|cpp|cxx)$/.test(path);
+
 /** Last test result of a gutter target (IDEA: green / red run icons after a test run). */
 const stateQuery = (target: RunTarget, path: string): StateQuery => ({
   path: target.path,
   file: fileRootedResults(path) ? path : undefined,
   jvm: targetLanguage(path) === "jvm",
+  titles: target.pest || titledTests(path),
   spec: target.rubySpec
     ? { names: new RegExp(target.rubySpec, "u"), file: path }
     : target.rubyTest

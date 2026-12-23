@@ -69,6 +69,8 @@ In the editor, **Move…** on a symbol runs the server's move refactoring, where
 
 In Python, **Move…** (`F6`) in a `.py` file moves top-level functions, classes and variables to another module. The dialog lists them (the one at the caret is checked) and takes the destination **To file**, a `.py` path inside the project that may not exist yet. Decorators and the comments above move along, both modules get the imports they need, and `from … import` statements and `module.name` uses across the project, unsaved editors included, point to the new module. A name already defined at the destination is refused; import cycles, `import *`, strings naming the old module and similar cases are listed in a confirmation first. Class methods are not moved. It runs with the Python of **pylsp-rope (Python refactorings)**.
 
+In a `.http` file, **Move…** (`F6`) moves requests to [another request file](/en/guide/http-client#move-requests-to-another-file).
+
 ## Safe Delete
 
 <Steps>

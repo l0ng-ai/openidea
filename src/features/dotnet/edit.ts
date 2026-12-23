@@ -6,14 +6,16 @@
  * surfaces as a notification.
  */
 import { dotnet, dotnetAbsolutePath } from "@/platform/dotnet";
-import { IpcError } from "@/platform/ipc";
+import { executeAction } from "@/platform/actions";
+import { call, commands, IpcError, isCancelled } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { choosePaths } from "@/platform/choosePath";
 import { basename, dirname, useProject } from "@/platform/project";
+import { confirmProjectTrust } from "@/platform/projectTrust";
 import type { MenuItem } from "@/ui/Menu";
 import { notifications } from "@/workbench/contributions";
 import { reloadDotnet, useDotnet } from "./store";
-import { isDotnetSolutionPath } from "./target";
+import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 
 let queue: Promise<unknown> = Promise.resolve();
 /** Edits that are queued or running: Cancel aborts all of them. */
@@ -22,12 +24,19 @@ const pending = new Set<AbortController>();
 export const cancelDotnetEdit = () => pending.forEach((c) => c.abort());
 
 /** The CLI arguments of an edit; `solution` and `project` are absolute paths. */
-export const slnArgs = (op: "add" | "remove", solution: string, projects: string[]) => [
+export const slnArgs = (op: "add" | "remove", solution: string, projects: string[], folder?: string[]) => [
   "sln",
   solution,
   op,
+  ...placement(folder),
   ...projects,
 ];
+/**
+ * The solution folder a project goes to, `[]` being the solution's top level. Without either
+ * option the CLI makes solution folders out of the project's path.
+ */
+const placement = (folder?: string[]) =>
+  !folder ? [] : folder.length ? ["--solution-folder", folder.join("/")] : ["--in-root"];
 export const referenceArgs = (op: "add" | "remove", project: string, references: string[]) => [
   op,
   project,
@@ -105,7 +114,7 @@ function run(
 
 const PROJECT_FILTER = [{ name: ".NET project", extensions: ["csproj", "fsproj", "vbproj"] }];
 
-export async function addProjectsToSolution(solution: string, projects?: string[]) {
+export async function addProjectsToSolution(solution: string, projects?: string[], folder?: string[]) {
   const root = useProject.getState().project?.root;
   const picked =
     projects ??
@@ -118,10 +127,57 @@ export async function addProjectsToSolution(solution: string, projects?: string[
   if (!picked.length || useProject.getState().project?.root !== root) return;
   return run(
     tx("Could not add the project to the solution"),
-    slnArgs("add", solution, picked),
+    slnArgs("add", solution, picked, folder),
     dirname(solution),
     (signal) => warnIfNotAdded(solution, picked, signal),
   );
+}
+
+const BUILD_DIRS = new Set(["bin", "obj", "node_modules"]);
+
+/** The solution and project files `dotnet new` made in `dir`, at any depth. */
+async function createdFiles(dir: string): Promise<string[]> {
+  const entries = await call(commands.fsReadDir(dir));
+  const nested = await Promise.all(
+    entries.filter((e) => e.kind === "dir" && !BUILD_DIRS.has(e.name)).map((e) => createdFiles(e.path)),
+  );
+  const own = entries.map((e) => e.path).filter((path) => isDotnetProjectPath(path) || isDotnetSolutionPath(path));
+  return [...own, ...nested.flat()];
+}
+
+/** The SDK `global.json` selects, so the form offers its templates; empty without a pin. */
+async function pinnedSdk(): Promise<string> {
+  const status = await call(commands.sdkDotnetStatus()).catch(() => null);
+  return status?.globalJson?.version ? (status.effective ?? "") : "";
+}
+
+/** Rider's Add › New Project: the .NET templates of New Project, beside the solution and added to it. */
+export async function newSolutionProject(solution: string, folder: string[] = []) {
+  const root = useProject.getState().project?.root;
+  if (!root) return;
+  const isCurrent = () => useProject.getState().project?.root === root;
+  try {
+    // `dotnet new` restores inside the solution's folder, which runs the MSBuild files there.
+    await confirmProjectTrust(root, "current", true, isCurrent);
+  } catch (e) {
+    if (isCancelled(e)) return;
+    throw e;
+  }
+  const sdk = await pinnedSdk();
+  if (!isCurrent()) return;
+  await executeAction("project.newModule", {
+    directory: dirname(solution),
+    preset: { title: "Add New Project", generator: "dotnet", values: { solution: "existing", sdk } },
+    onCreated: async (dir: string) => {
+      const files = await createdFiles(dir);
+      const projects = files.filter(isDotnetProjectPath);
+      if (!projects.length) throw new Error(tx("The template created no project to add to the solution"));
+      // Blazor with a client project brings a solution of its own, which would show beside this one.
+      await Promise.all(files.filter(isDotnetSolutionPath).map((own) => commands.fsDelete(own, true).catch(() => {})));
+      // Not awaited: the dialog closes, and the edit reports its own failure.
+      void addProjectsToSolution(solution, projects, folder);
+    },
+  });
 }
 
 export function removeProjectFromSolution(solution: string, project: string) {
@@ -158,11 +214,20 @@ export function removeProjectReference(project: string, reference: string) {
 /** #7421: the solution / reference edits of a solution or project node. */
 const solutionName = (path: string) => basename(path).replace(/\.slnx?$/i, "");
 
+/** Add New Project of a solution, or of its solution folder `folder`. */
+export const newProjectItem = (solution: string, folder: string[] = []): MenuItem => ({
+  kind: "action",
+  action: "dotnet.solution.newProject",
+  arg: { solution, folder },
+  label: "Add New Project…",
+});
+
 export function editItems(path: string): MenuItem[] {
   const { model } = useDotnet.getState();
   if (isDotnetSolutionPath(path))
     return [
       { kind: "separator" },
+      newProjectItem(path),
       { kind: "action", action: "dotnet.solution.addProject", arg: { solution: path }, label: "Add Existing Project…" },
     ];
   const solutions = model.solutions.filter((s) => s.projects.includes(path));

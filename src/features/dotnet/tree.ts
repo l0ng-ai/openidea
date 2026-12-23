@@ -21,6 +21,7 @@ import {
   type ProjectViewRootContribution,
   type ProjectViewRootEntry,
 } from "@/workbench/contributions";
+import { newProjectItem } from "./edit";
 import { ensureDotnetModel, useDotnet } from "./store";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 
@@ -198,7 +199,13 @@ export function solutionChildren(
       if (!children) {
         children = [];
         foldersByPath.set(id, children);
-        const node: ProjectViewRootEntry = { id: `folder:${id}`, label: name, icon: SOLUTION_FOLDER_ICON, children };
+        const node: ProjectViewRootEntry = {
+          id: `folder:${id}`,
+          label: name,
+          icon: SOLUTION_FOLDER_ICON,
+          children,
+          menuItems: [newProjectItem(solution.path, folder.path.slice(0, index + 1))],
+        };
         siblings.push(node);
         counted.set(id, { node, projects: new Set() });
       }

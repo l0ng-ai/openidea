@@ -46,6 +46,7 @@ mod maven_reload_all;
 mod mcp;
 mod mcp_secrets;
 mod nav_inheritance;
+mod nav_string_keys;
 #[cfg(windows)]
 mod network_images;
 mod open_project;
@@ -120,6 +121,7 @@ mod svn;
 // Runs the machine's commands with `sh`.
 #[cfg(unix)]
 mod swarm_machines;
+mod syntax_functions;
 #[cfg(any(unix, windows))]
 mod terminal_images;
 mod trust;

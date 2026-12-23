@@ -16,6 +16,7 @@ const LANGUAGES = new Set([
   "uxml",
   "vue",
   "jsp",
+  "gsp",
   "django-html",
   "jinja-html",
   "gohtml",
