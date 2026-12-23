@@ -3109,10 +3109,21 @@ function targetCandidatesAt(analysis: Analysis, from: number, to: number): Targe
   const seenCandidateIds = new Set<string>();
   const pushUnique = (spec: TargetSpec) => {
     let id: string;
-    if (spec.kind === "function" || spec.kind === "method") id = `${spec.kind}:${spec.fn.key}`;
-    else if (spec.kind === "parameter") id = `parameter:${spec.binding.key}`;
-    else if (spec.kind === "variable") id = `variable:${spec.binding.key}`;
-    else id = attributeCandidateId(spec.attr);
+    switch (spec.kind) {
+      case "function":
+      case "method":
+        id = `${spec.kind}:${spec.fn.key}`;
+        break;
+      case "parameter":
+        id = `parameter:${spec.binding.key}`;
+        break;
+      case "variable":
+        id = `variable:${spec.binding.key}`;
+        break;
+      case "attribute":
+        id = attributeCandidateId(spec.attr);
+        break;
+    }
     if (!seenCandidateIds.has(id)) {
       seenCandidateIds.add(id);
       out.push(spec);
