@@ -576,7 +576,7 @@ describe("Invert Boolean command", () => {
     );
     showHint.mockReset();
 
-    const selected = mount("x = 1\n");
+    const selected = mount("x = |1\n");
     selected.dispatch({ selection: { anchor: 0, head: 5 } });
     await invertBoolean(selected);
     expect(showHint).toHaveBeenCalledWith(

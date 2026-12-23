@@ -365,7 +365,7 @@ function splitTopLevel(state: EditorState, from: number, to: number): Range[] {
       ch === "l" &&
       text.startsWith("lambda", i) &&
       !isIdentifierChar(text[i - 1]) &&
-      !isIdentifierChar(text[i + 5])
+      !isIdentifierChar(text[i + 6])
     ) {
       lambdaDepths.push(depth);
       i += 6;
@@ -425,8 +425,7 @@ function parseAnnotation(state: EditorState, typeDef: SyntaxNode | null): { bool
 }
 
 function ownerScopeOf(node: SyntaxNode): SyntaxNode | null {
-  let child: SyntaxNode = node;
-  for (let parent = node.parent; parent; child = parent, parent = parent.parent) {
+  for (let parent = node.parent; parent; parent = parent.parent) {
     if (parent.name === "Script") return parent;
     if (parent.name === "FunctionDefinition" || parent.name === "ClassDefinition") {
       const body = directChild(parent, "Body");
@@ -933,7 +932,6 @@ function receiverMatchKey(
   receiverText: string,
   classNode: SyntaxNode | null,
 ): string {
-  const state = analysis.state;
   if (receiver.name === "VariableName") {
     if (receiverText === "self" || receiverText === "cls") {
       const cls = classNode ?? enclosingClass(receiver);
@@ -3151,14 +3149,11 @@ function targetCandidatesAt(analysis: Analysis, from: number, to: number): Targe
   const out: TargetSpec[] = [];
   const seenCandidateIds = new Set<string>();
   const pushUnique = (spec: TargetSpec) => {
-    const id =
-      spec.kind === "function" || spec.kind === "method"
-        ? `${spec.kind}:${spec.fn.key}`
-        : spec.kind === "parameter"
-          ? `parameter:${spec.binding.key}`
-          : spec.kind === "variable"
-            ? `variable:${spec.binding.key}`
-            : attributeCandidateId(spec.attr);
+    let id: string;
+    if (spec.kind === "function" || spec.kind === "method") id = `${spec.kind}:${spec.fn.key}`;
+    else if (spec.kind === "parameter") id = `parameter:${spec.binding.key}`;
+    else if (spec.kind === "variable") id = `variable:${spec.binding.key}`;
+    else id = attributeCandidateId(spec.attr);
     if (!seenCandidateIds.has(id)) {
       seenCandidateIds.add(id);
       out.push(spec);
