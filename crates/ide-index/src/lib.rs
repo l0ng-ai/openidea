@@ -901,6 +901,20 @@ pub mod bench_support {
             matching::find_symbols(&self.data, &matching::Recents::new(&self.recent), query, filter, limit)
         }
 
+        pub fn symbols_named_within(
+            &self,
+            name: &str,
+            kind: Option<SymbolKind>,
+            roots: &[PathBuf],
+            limit: usize,
+        ) -> Vec<SymbolMatch> {
+            matching::symbols_named_within(&self.data, name, kind, roots, limit)
+        }
+
+        pub fn symbols_named_any(&self, names: &[String], root: &Path, limit: usize) -> Vec<SymbolMatch> {
+            matching::symbols_named_any(&self.data, names, root, limit)
+        }
+
         pub fn inheritance(&self) -> Vec<ClassDecl> {
             matching::class_decls(&self.data)
         }
