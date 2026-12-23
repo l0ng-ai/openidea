@@ -27,7 +27,11 @@ import { tx } from "@/platform/i18n";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
 import { addFileIconProvider, bumpFileIconRevision, registerExternalIcons, type MenuItem } from "@/ui";
 import {
+  buildNodesArg,
+  buildNodeWhenContext,
+  registerBuildNodeMenuProvider,
   registerDatabaseColumnMenuProvider,
+  type BuildNodeContext,
   registerDatabaseSchemaMenuProvider,
   registerDatabaseSourceMenuProvider,
   registerDatabaseTableMenuProvider,
@@ -163,7 +167,11 @@ interface MenuDecl {
     | "openIn"
     | "runConsole.toolbar"
     | "customEditor.toolbar"
-    | "renderedDoc.context";
+    | "renderedDoc.context"
+    | "maven.context"
+    | "maven.toolbar"
+    | "gradle.context"
+    | "gradle.toolbar";
   view?: string | null;
   command: string;
   projectViewContext?: boolean;
@@ -448,6 +456,28 @@ export function pluginDatabaseColumnMenuItems(columns: readonly DatabaseColumnCo
 
 registerDatabaseColumnMenuProvider(pluginDatabaseColumnMenuItems);
 
+/** Maven / Gradle tool window context menu commands (API 1.26). */
+export function pluginBuildNodeMenuItems(
+  tool: BuildNodeContext["tool"],
+  nodes: readonly BuildNodeContext[],
+): MenuItem[] {
+  if (!nodes.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = buildNodesArg(nodes);
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== `${tool}.context`) continue;
+    const holds = (node: BuildNodeContext) =>
+      evaluateWhen(decl.when ?? undefined, { ...getContext(), ...buildNodeWhenContext(node, nodes.length) });
+    if (!nodes.every(holds)) continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerBuildNodeMenuProvider(pluginBuildNodeMenuItems);
+
 /** The when keys of one selected service. */
 export function serviceWhenContext(service: ServiceContext, count: number) {
   return {
@@ -541,7 +571,9 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
     decl.menu === "commit.message" ||
     decl.menu === "editor.title" ||
     decl.menu === "mainToolbar" ||
-    decl.menu === "runConsole.toolbar"
+    decl.menu === "runConsole.toolbar" ||
+    decl.menu === "maven.toolbar" ||
+    decl.menu === "gradle.toolbar"
   ) {
     const action = pluginActionId(pluginId, decl.command);
     const label = getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;

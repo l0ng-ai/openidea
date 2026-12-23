@@ -158,6 +158,27 @@ describe("Diff toolbar", () => {
     }
   });
 
+  it("opens the diff viewer documentation from Help", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      render(
+        <>
+          <DiffEditor input={input} />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Diff Options" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Help" }));
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        "https://openidea.sh/en/guide/vcs#diff-viewer",
+        "_blank",
+        "noopener",
+      );
+    } finally {
+      open.mockRestore();
+    }
+  });
+
   it("keeps options another viewer saved after this one opened when changing its own", async () => {
     localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split" }));
     const mounted = render(<DiffEditor input={input} />);

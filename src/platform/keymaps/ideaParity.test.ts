@@ -123,6 +123,8 @@ describe("IDEA keymap parity", () => {
     // CopyAsPlainText / CopyAsRichText have no shortcut.
     ["code.copyAsPlainText", [], []],
     ["code.copyAsRichText", [], []],
+    // ExportToHTML has no shortcut.
+    ["file.exportToHtml", [], []],
     // ToggleZenMode has no shortcut.
     ["view.toggleZenMode", [], []],
     ["navigate.nextOccurrence", ["Meta+Alt+Down"], ["Ctrl+Alt+Down"]],
