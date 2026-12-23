@@ -847,7 +847,7 @@ const rubyLoadPath = (
 
 const hasGoMain = (content?: string) => content === undefined || /^\s*package\s+main\b/m.test(content);
 const hasRustMain = (content?: string) =>
-  content === undefined || /^(?:#\[.*\]\s*)?(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(/m.test(content);
+  content === undefined || /^(?:(?:#\[.*|\))\]\s*)?(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(/m.test(content);
 const hasCMain = (content?: string) => content === undefined || /^\s*(?:int|void)\s+main\s*\(/m.test(content);
 /** A top-level `fun main` (with or without `args`, `suspend` allowed). */
 const hasKotlinMain = (content?: string) => content === undefined || /^(?:suspend\s+)?fun\s+main\s*\(/m.test(content);

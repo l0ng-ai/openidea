@@ -14,6 +14,7 @@ import { dedupeLocations, locationItems, navigateTo } from "@/editor/lsp/navigat
 import { showHint } from "@/editor/lsp/hint";
 import { registerActions, executeAction, type Action } from "@/platform/actions";
 import { call, commands, isCancelled, nextRequestId, type Location, type OutlineItem, type Pos } from "@/platform/ipc";
+import { hostSupports } from "@/platform/hostCommands";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -149,8 +150,11 @@ function testDeps(view: EditorView, ctx: EditorDocContext): TestNavDeps {
   return {
     projectRoot: () => useProject.getState().project?.root ?? null,
     roots: () => currentRoots(),
+    // Older remote servers only have the fuzzy search.
     findByName: async (name) =>
-      (await call(commands.findFiles(name, 50))).filter((m) => basename(m.path) === name).map((m) => m.path),
+      hostSupports("find_files_named")
+        ? findFilesNamed(name)
+        : (await call(commands.findFiles(name, 50))).filter((m) => basename(m.path) === name).map((m) => m.path),
     open: async (path, target) => {
       const selection =
         typeof target === "number" ? (path === ctx.path ? offsetToPos(view.state.doc, target) : undefined) : target;

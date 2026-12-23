@@ -411,8 +411,8 @@ const zig = group(
  * C / C++ (CLion's set plus common C++ idioms). The C group also applies to
  * C++ and Objective-C(++), since they accept the same statements.
  */
-const C_LANGS = ["c", "cpp", "objective-c", "objective-cpp"];
-const CPP_LANGS = ["cpp", "objective-cpp"];
+export const C_LANGS = ["c", "cpp", "objective-c", "objective-cpp"];
+export const CPP_LANGS = ["cpp", "objective-cpp"];
 const guard = v("GUARD", "capitalizeAndUnderscore(fileName())", '"HEADER_H"', true);
 const cFamily = group("C / C++", "c", C_LANGS, [
   { abbrev: "main", description: "main function", body: "int main(int argc, char *argv[]) {\n\t$END$\n\treturn 0;\n}" },
@@ -842,7 +842,7 @@ const surround = [
   ...group(
     "Surround",
     "surround.html",
-    ["html", "jinja-html", "xml", "axaml", "vue", "svelte", "markdown", "mdx"],
+    ["html", "jinja-html", "gohtml", "xml", "axaml", "vue", "svelte", "markdown", "mdx"],
     [
       {
         abbrev: "T",

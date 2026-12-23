@@ -110,8 +110,11 @@ function rustModulePrefix(relPath: string): string[] {
 }
 
 const RUST_TEST_ATTR = /^#\[(?:(?:[\w:]+::)?(?:test|rstest)|test_case(?:::\w+)?)\s*[\](]/;
-/** A whole `#[…]` attribute, with one level of brackets inside. */
-const RUST_ATTR = /^#\[(?:[^[\]]|\[[^[\]]*\])*\]\s*/;
+const RUST_FN = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/;
+/** The start of an item, which no line inside an attribute's arguments looks like. */
+const RUST_ITEM =
+  /^(?:pub\b|impl\b|(?:async|unsafe)\s+(?:extern|fn|unsafe)\b|(?:const|enum|extern|fn|mod|static|struct|trait|type|use)\s+[\w$":])/;
+const RUST_MOD = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{/;
 
 function rustTargets(
   lines: string[],
@@ -130,21 +133,30 @@ function rustTargets(
   let depth = 0;
   let pendingTest = false;
   let pendingCfgTest = false;
+  /** Unclosed `[` of an attribute that spans lines. */
+  let brackets = 0;
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]!;
     const line = codeOnly(raw);
     const trimmed = line.trim();
+    // The attribute above was never closed.
+    if (trimmed.startsWith("#[") || RUST_ITEM.test(trimmed)) brackets = 0;
     /** The line after its leading attributes. */
     let item = trimmed;
-    for (;;) {
-      if (RUST_TEST_ATTR.test(item)) pendingTest = true;
-      if (/^#\[cfg\(test\)\]/.test(item)) pendingCfgTest = true;
-      const attr = RUST_ATTR.exec(item);
-      if (!attr) break;
-      item = item.slice(attr[0].length);
+    while (brackets > 0 || item.startsWith("#[")) {
+      if (!brackets && RUST_TEST_ATTR.test(item)) pendingTest = true;
+      if (!brackets && /^#\[cfg\(test\)\]/.test(item)) pendingCfgTest = true;
+      let end = 0;
+      while (end < item.length) {
+        const ch = item[end++];
+        if (ch === "[") brackets++;
+        else if (ch === "]" && --brackets === 0) break;
+      }
+      item = item.slice(end).trimStart();
+      if (!item) break;
     }
-    const fn = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/.exec(item);
-    const mod = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{/.exec(item);
+    const fn = RUST_FN.exec(item);
+    const mod = RUST_MOD.exec(item);
     if (fn) {
       const modPath = [...prefix, ...mods.map((m) => m.name)];
       if (pendingTest) out.push({ line: i, kind: "test", name: fn[1]!, path: [...modPath, fn[1]!] });
@@ -157,9 +169,9 @@ function rustTargets(
       mods.push({ name: mod[1]!, depth });
       pendingTest = false;
       pendingCfgTest = false;
-    } else if (trimmed && !trimmed.startsWith("#[") && !trimmed.startsWith("//") && !trimmed.startsWith("///")) {
+    } else if (RUST_ITEM.test(item) || (item && item === trimmed && !item.startsWith("//"))) {
       pendingTest = false;
-      if (!/^#/.test(trimmed)) pendingCfgTest = false;
+      if (!/^#/.test(item)) pendingCfgTest = false;
     }
     for (const ch of line) {
       if (ch === "{") depth++;
@@ -529,6 +541,8 @@ function scalaTargets(lines: string[]): RunTarget[] {
   let pendingTest = false;
   let depth = 0;
   let bodyDepth = 0;
+  /** Lines before this offset are the rest of a suite's heading, or a class nested in an indented body. */
+  let skipTo = 0;
   for (let i = 0; i < code.length; i++) {
     const line = code[i]!;
     const start = offset;
@@ -542,14 +556,26 @@ function scalaTargets(lines: string[]): RunTarget[] {
       if (part) pkg += part[1] + ".";
       if (trimmed.startsWith("import ")) imports += trimmed + "\n";
     }
+    if (start < skipTo) continue;
     if (suite && (before < bodyDepth || (!bodyDepth && indentOf(line) <= indentOf(code[suite.line]!))))
       suite = undefined;
-    const decl = /^(?:(?:final|sealed|private|open)\s+)*(?:class|object)\s+(\w+)\b/.exec(trimmed);
+    const decl =
+      /^(?:@[\w.]+(?:\[[^[\]]*\])?(?:\((?:[^()]|\([^()]*\))*\))?\s+)*(?:(?:final|sealed|private|open)\s+)*(?:class|object)\s+(\w+)\b/.exec(
+        trimmed,
+      );
     if (decl && before === 0) {
+      const heading = start + line.search(/\S/);
+      const body = scalaClassBody(masked, heading);
+      if (suite) {
+        skipTo = body?.end ?? 0;
+        continue;
+      }
       const name = decl[1]!;
-      bodyDepth = depth;
+      const bodyStart = body?.start ?? 0;
+      skipTo = bodyStart;
+      bodyDepth = bodyStart < offset ? depth : masked[bodyStart - 1] === "{" ? 1 : 0;
       pendingTest = false;
-      const base = /\bextends\s+([\w.]+)/.exec(trimmed)?.[1] ?? "";
+      const base = /\bextends\s+([\w.]+)/.exec(masked.slice(heading, Math.max(bodyStart, offset)))?.[1] ?? "";
       const scalaFramework =
         base.startsWith("munit.") || (base === "FunSuite" && /^import munit\./m.test(imports))
           ? "munit"
@@ -557,8 +583,7 @@ function scalaTargets(lines: string[]): RunTarget[] {
             ? "scalatest"
             : undefined;
       suite = { line: i, kind: "suite", name, path: [name], className: pkg + name, scalaFramework };
-      const body = scalaFramework === "scalatest" && scalaClassBody(masked, start + line.search(/\S/));
-      const specs = body ? scalaSpecs(text, masked, body.start, body.end) : [];
+      const specs = body && scalaFramework === "scalatest" ? scalaSpecs(text, masked, body.start, body.end) : [];
       if (specs.length) out.push(suite);
       let at = start;
       let specLine = i;
@@ -754,12 +779,12 @@ export function detectRunTargets(
   }
 }
 
-/** Jest / Vitest `-t` pattern for a test (full name = describe chain + name, space separated). */
-export function jsNamePattern(target: RunTarget): string {
-  const full = target.path.join(" ");
-  let pattern = escapeRegExp(full);
-  // `test.each` placeholders (%s, $name, $user.name, ${…}) match anything.
-  pattern = pattern.replace(/%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\\\$\w+(?:\\\.\w+)*/g, ".*");
+/** Name pattern for a test's full name: the describe chain and the name, joined by `separator` (a pattern). */
+export function jsNamePattern(target: RunTarget, separator = " "): string {
+  const pattern = target.path
+    // `test.each` placeholders (%s, $name, $user.name, ${…}) match anything.
+    .map((name) => escapeRegExp(name).replace(/%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\\\$\w+(?:\\\.\w+)*/g, ".*"))
+    .join(separator);
   return target.kind === "suite" ? `^${pattern}` : `^${pattern}$`;
 }
 
@@ -892,7 +917,8 @@ export function targetConfig(
     case "bun":
     case "deno":
     case "node":
-      return named([...file.args, "-t", jsNamePattern(target)]);
+      // Vitest 5 joins the names by " > ", the other runners by a space.
+      return named([...file.args, "-t", jsNamePattern(target, " (?:> )?")]);
     case "pytest":
     case "python": {
       const args = withLast(file.args, (f) => `${f}::${target.path.join("::")}`);

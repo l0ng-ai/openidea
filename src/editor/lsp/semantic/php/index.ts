@@ -2,6 +2,7 @@ import type { Text } from "@codemirror/state";
 import type { Tree } from "@lezer/common";
 import type { LanguageSemantics, SemanticRange } from "../languages";
 import { registerLanguageSemantics } from "../languages";
+import { phpArrowFunctionIntentions } from "./arrowFunction";
 import { phpConstructAt, phpConstructDocumentation } from "./constructs";
 import { phpGenerateEntries } from "./generate";
 import { phpHighlight } from "./highlighting";
@@ -88,7 +89,11 @@ const phpSemantics: LanguageSemantics = {
     )
       token.local = false;
   },
-  intentions: (view) => [...phpReplaceQuotesIntentions(view), ...phpShortArrayIntentions(view)],
+  intentions: (view) => [
+    ...phpReplaceQuotesIntentions(view),
+    ...phpShortArrayIntentions(view),
+    ...phpArrowFunctionIntentions(view),
+  ],
   generate: phpGenerateEntries,
 };
 

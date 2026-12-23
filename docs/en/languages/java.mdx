@@ -159,6 +159,12 @@ See [Debugging](/en/guide/debugging).
 
 Navigation between MyBatis mapper interfaces and their XML statements is not part of the IDE itself; a plugin can provide it.
 
+## Resource bundles
+
+**New › Resource Bundle** in the Project tool window creates the `.properties` files of a bundle together. Enter the **Base name** (`i18n/messages` puts them in a subfolder) and the locales, for example `en, de, pt_BR`. This creates `messages.properties` for the default locale and one `messages_<locale>.properties` for each of the others. Locales that other bundles in the project use are offered below the field. **Use XML-based properties files** creates `.xml` files instead.
+
+To add locales to a bundle, enter its base name and the new locales. Files that already exist are not changed. Select the XML option for a bundle of XML files.
+
 ## Limitations
 
 - One jdtls runs per project window. With several large projects open at once, memory adds up. Lower `-Xmx` in **JVM options** or close windows you are not using. **Share JDT LS across builds** helps only within one window.

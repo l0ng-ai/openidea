@@ -11,6 +11,7 @@ import { validateEditorExtras } from "@/platform/editorSettings";
 import { angular } from "./angular";
 import { django } from "./django";
 import { freemarker } from "./freemarker";
+import { goHtml } from "./gohtml";
 import { jinjaHtml } from "./jinja";
 import { jsp } from "./jsp";
 import { prefsExtension } from "./prefs";
@@ -33,6 +34,7 @@ const GRAMMARS: Record<string, Extension> = {
   svelte: svelte(),
   "django-html": django(),
   "jinja-html": jinjaHtml(),
+  gohtml: goHtml(),
   twig: twig(),
   freemarker: freemarker(),
   jsp: jsp(),

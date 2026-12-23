@@ -1290,6 +1290,11 @@ export const commands = {
 	 */
 	fsImageSize: (path: string) => typedError<[number, number] | null, IdeError>(__TAURI_INVOKE("fs_image_size", { path })),
 	/**
+	 *  The language an editor of `path` would use: the user's file types, the name, then the start of
+	 *  the first line. Reads the file's head only.
+	 */
+	fsLanguage: (path: string) => typedError<LanguageId, IdeError>(__TAURI_INVOKE("fs_language", { path })),
+	/**
 	 *  Opens a project file with its default application (Office, PDF readers). The checks run here,
 	 *  in the backend, instead of widening the webview's opener permissions: the window must be a
 	 *  trusted local project and the file must lie inside it.
@@ -1368,6 +1373,11 @@ export const commands = {
 	gitCredentialForget: (key: string) => __TAURI_INVOKE<void>("git_credential_forget", { key }),
 	/**  Settings › Git › Saved credentials: `scheme://host` of every saved entry. */
 	gitCredentials: () => __TAURI_INVOKE<string[]>("git_credentials"),
+	/**
+	 *  Uploads `text` as a snippet to the Go Playground, where anyone with the link can read it,
+	 *  and returns the snippet's page.
+	 */
+	goPlaygroundShare: (text: string) => typedError<string, IdeError>(__TAURI_INVOKE("go_playground_share", { text })),
 	/**  The resolved dependency tree of a Gradle project for one configuration (Dependency Analyzer). */
 	gradleDependencies: (gradlePath: string, configuration: string, offline: boolean, request: RequestId, buildDir: string | null) => typedError<GradleDependency[], IdeError>(__TAURI_INVOKE("gradle_dependencies", { gradlePath, configuration, offline, request, buildDir })),
 	gradleLinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_link_projects", { paths })),
@@ -2579,7 +2589,7 @@ export const commands = {
 	/**  Lines every install from this manifest starts with (its indexes, constraints, hash mode). */
 	options: string[],
 } | null, IdeError>(__TAURI_INVOKE("python_requirements", { doc, request })),
-	/**  Every Flask / FastAPI source of the project, for the request-path index. */
+	/**  Every Flask / FastAPI / Django route source of the project, for the request-path index. */
 	pythonRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("python_route_sources")),
 	/**  Recently opened files, most recent first (⌘E). */
 	recentFiles: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("recent_files")),
@@ -3361,6 +3371,18 @@ export const commands = {
 	/**  Parent first, the root last. */
 	ancestors: SyntaxNode[],
 } | null, IdeError>(__TAURI_INVOKE("syntax_node_at", { doc, range, request })),
+	/**
+	 *  The statement at `pos` written with the opposite keyword where that reads better (Ruby's
+	 *  `if !a` as `unless a`), or nothing.
+	 */
+	syntaxRewriteAt: (doc: DocId, pos: Pos, request: number | null) => typedError<{
+	/**  The keyword now, e.g. `if`. */
+	from: string,
+	/**  The keyword after `edits`, e.g. `unless`. */
+	to: string,
+	/**  Edits of the document that do not overlap, the keyword's first. */
+	edits: TextEdit[],
+} | null, IdeError>(__TAURI_INVOKE("syntax_rewrite_at", { doc, pos, request })),
 	/**
 	 *  Extend Selection chain plus statement / declaration ranges at `pos`
 	 *  (Move Statement, Complete Statement for languages without a Lezer grammar).
@@ -4740,7 +4762,9 @@ turnDiffs?: AgentToolDiff[];
  *  What the turn this message started changed; recorded when it ended, `None` when
  *  it touched no files (and in tasks saved before this was kept).
  */
-turnSummary?: AgentTurnSummary | null } | { type: "agent"; text: string } | 
+turnSummary?: AgentTurnSummary | null } | { type: "agent"; text: string; 
+/**  When the agent started this message (ms since the epoch); `None` in tasks saved before or replayed history. */
+sentMs?: number | null } | 
 /**  A question that can be answered while the agent keeps working, or after the turn ends. */
 { type: "question"; id: string; title: string; questions: AgentQuestion[]; 
 /**  The submitted answers, or `Skipped`; `None` while unanswered. */
@@ -22017,6 +22041,10 @@ export type SmartKeysSettings = {
 	insertPythonSelf?: boolean,
 	/**  Markdown › Use Tab/Shift+Tab to navigate table cells. */
 	markdownTableNavigation?: boolean,
+	/**  YAML › Auto expand key sequences upon paste: `a.b.c` becomes nested keys. */
+	yamlExpandKeysOnPaste?: boolean,
+	/**  Python › Use parentheses instead of backslashes for breaking lines: Enter inside an expression parenthesizes it. */
+	parenthesizePythonOnEnter?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */
 	backspaceUnindent?: string,
 	/**  The styles Cycle Identifier Case goes through. */
@@ -23168,6 +23196,16 @@ export type SyntaxNodeSnapshot = {
 	name: string,
 	range: Range,
 	parent: number | null,
+};
+
+/**  A statement written with another keyword (`rewrite_at`), the meaning unchanged. */
+export type SyntaxRewrite = {
+	/**  The keyword now, e.g. `if`. */
+	from: string,
+	/**  The keyword after `edits`, e.g. `unless`. */
+	to: string,
+	/**  Edits of the document that do not overlap, the keyword's first. */
+	edits: TextEdit[],
 };
 
 /**  Trailing status dot tone shown on a plugin web tab (API 1.23). */

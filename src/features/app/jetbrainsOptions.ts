@@ -82,6 +82,11 @@ export const JSON_FLAGS: Record<string, Mapped> = {
   ],
 };
 
+/** `<component name="YamlEditorOptions">`: on/off options. */
+export const YAML_FLAGS: Record<string, Mapped> = {
+  useSmartPaste: ["editor.smartKeys.yamlExpandKeysOnPaste", "Auto expand key sequences upon paste"],
+};
+
 /** `<component name="CodeInsightSettings">`: numbers. */
 export const CODE_INSIGHT_NUMBERS: Record<string, Mapped> = {
   JAVADOC_INFO_DELAY: ["editor.completion.documentationDelay", "Show the documentation popup in"],
