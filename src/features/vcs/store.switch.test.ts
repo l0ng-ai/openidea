@@ -7,9 +7,12 @@ import { deferred } from "@/test/deferred";
 import { getFileDecoration } from "@/workbench/contributions";
 import {
   applyStatus,
+  branchLines,
   discoverRoots,
   freezeLocalChanges,
   installVcsStore,
+  loadBranches,
+  loadStashes,
   onConflictsChanged,
   onConflictsCleared,
   refreshNow,
@@ -120,6 +123,101 @@ it("keeps listing the local changes while an update shelves them, then refreshes
   thaw();
   await vi.waitFor(() => expect(useVcs.getState().status).toEqual([modified]));
   expect(commands.vcsStatus).toHaveBeenCalledTimes(reads + 1);
+});
+
+const main: Branch = {
+  name: "main",
+  current: true,
+  remote: false,
+  upstream: null,
+  ahead: 0,
+  behind: 0,
+  lastCommitMs: null,
+};
+const stash = { index: 0, id: "stash", message: "wip", base: null, timeMs: 0 };
+
+it("preserves lists first opened during a status scan and refreshes them on the next scan", async () => {
+  useProject.setState({ project: git });
+  await refreshNow();
+  const scan = deferred<Ok<FileStatus[]>>();
+  vi.mocked(commands.vcsStatus).mockReturnValueOnce(scan.promise);
+  const branches = [main];
+  const stashes = [stash];
+  vi.spyOn(commands, "vcsBranches").mockResolvedValueOnce(ok(branches)).mockResolvedValue(ok([]));
+  vi.spyOn(commands, "vcsStashes").mockResolvedValueOnce(ok(stashes)).mockResolvedValue(ok([]));
+  const refresh = refreshNow();
+  await Promise.all([loadBranches(false), loadStashes()]);
+  scan.resolve(ok([modified]));
+  await refresh;
+  expect(useVcs.getState()).toMatchObject({ branches, stashes, status: [modified] });
+  await refreshNow();
+  expect(useVcs.getState()).toMatchObject({ branches: [], stashes: [], status });
+});
+
+it("discards lists from the previous repository when switching while branches are loading", async () => {
+  const other = { ...roots[0]!, root: "/b", branchRoot: "/b", operation: null };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([...roots, other]));
+  useProject.setState({ project: git });
+  await refreshNow();
+  useVcs.setState({ branchesLoaded: true, stashesLoaded: true });
+  const pending = deferred<Ok<Branch[]>>();
+  const list = vi.spyOn(commands, "vcsBranches").mockReturnValueOnce(pending.promise);
+  vi.spyOn(commands, "vcsStashes").mockResolvedValue(ok([stash]));
+  const scan = refreshNow();
+  await vi.waitFor(() => expect(list).toHaveBeenCalledWith(git.root));
+  const switching = selectRepo(other.root);
+  pending.resolve(ok([main]));
+  await Promise.all([scan, switching]);
+  expect(useVcs.getState()).toMatchObject({ repo: other.root, branches: [], stashes: [] });
+});
+
+it.each(["/a", "/b"])("updates cached branches opened in %s during a scan that discovers new refs", async (root) => {
+  const first = { ...roots[0]!, refsVersion: 1 };
+  const other = { ...first, root: "/b", branchRoot: "/b", operation: null };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([first, other]));
+  useProject.setState({ project: git });
+  await refreshNow();
+  const updated = [main, { ...main, name: "release", current: false }];
+  vi.spyOn(commands, "vcsBranches")
+    .mockResolvedValueOnce(ok([main]))
+    .mockResolvedValue(ok(updated));
+  await branchLines(root);
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([first, other].map((r) => ({ ...r, refsVersion: 2 }))));
+  const scan = deferred<Ok<FileStatus[]>>();
+  const followUp = deferred<Ok<FileStatus[]>>();
+  vi.mocked(commands.vcsStatus).mockReturnValueOnce(scan.promise).mockReturnValueOnce(followUp.promise);
+  const refresh = refreshNow();
+  const selection = selectRepo(root);
+  await loadBranches(false);
+  expect(useVcs.getState().branches).toEqual([main]);
+  scan.resolve(ok(status));
+  await refresh;
+  // The log can warm the new cache before a queued refresh finishes.
+  await branchLines(root);
+  followUp.resolve(ok(status));
+  await selection;
+  expect(useVcs.getState().branches).toEqual(updated);
+});
+
+it("clears the previous lists when a new merge selects another repository", async () => {
+  const first = { ...roots[0]!, operation: null };
+  const other = { ...first, root: "/b", branchRoot: "/b" };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([first, other]));
+  useProject.setState({ project: git });
+  await refreshNow();
+  useVcs.setState({ branchesLoaded: true, branches: [main], stashesLoaded: true, stashes: [stash] });
+  vi.spyOn(commands, "vcsStashes").mockResolvedValue(ok([stash]));
+  vi.spyOn(commands, "vcsBranches").mockResolvedValue(ok([]));
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([first, { ...other, operation: "merge" }]));
+  await refreshNow();
+  await vi.waitFor(() => expect(useVcs.getState().branchRoot).toBe(other.root));
+  expect(useVcs.getState()).toMatchObject({
+    repo: other.root,
+    branches: [],
+    stashes: [],
+    branchesLoaded: false,
+    stashesLoaded: false,
+  });
 });
 
 it("uses one status read for a batch delete, its watcher events and the removal confirmation", async () => {

@@ -64,6 +64,13 @@ export const commands = {
 "lastTurn" | null) => typedError<AgentChange[], IdeError>(__TAURI_INVOKE("agent_changes", { task, view })),
 	/**  Checks out (or creates and checks out) a Git branch in an idle task's working directory. */
 	agentCheckoutBranch: (task: string, branch: string, create: boolean) => typedError<CheckoutOutcome, IdeError>(__TAURI_INVOKE("agent_checkout_branch", { task, branch, create })),
+	/**  The account Claude Code agent `id` is signed in to; `None` when unknown. */
+	agentClaudeAuthStatus: (id: string) => typedError<{
+	signedIn: boolean,
+	/**  Absent when signed in with an API key or a cloud provider. */
+	email: string | null,
+	organization: string | null,
+} | null, IdeError>(__TAURI_INVOKE("agent_claude_auth_status", { id })),
 	/**  Installs a missing built-in CLI on the project host using the command shown in Agent Setup. */
 	agentCliInstall: (provider: string, approvedCommand: string, request: RequestId) => typedError<AgentCliInstallResult, IdeError>(__TAURI_INVOKE("agent_cli_install", { provider, approvedCommand, request })),
 	/**  Removes the IDE-managed CLI prefix for a built-in agent so it falls back to PATH. */
@@ -1079,6 +1086,11 @@ export const commands = {
 	 */
 	docSaveAs: (doc: DocId, path: string) => typedError<DocumentInfo, IdeError>(__TAURI_INVOKE("doc_save_as", { doc, path })),
 	/**
+	 *  `[from, to]` UTF-16 offset pairs, flattened, of the parts of a document written in a script
+	 *  language inside another (CFScript in a CFML page); empty for every other document.
+	 */
+	docScriptRanges: (doc: DocId) => typedError<number[], IdeError>(__TAURI_INVOKE("doc_script_ranges", { doc })),
+	/**
 	 *  Extend Selection (⌥↑): syntax ranges around `offset`, innermost first.
 	 *  Large documents fall back to word / line / document ranges.
 	 */
@@ -1364,6 +1376,11 @@ export const commands = {
 	 *  `include_processes` is true, the process breakdown of OpenIDEA and top host processes.
 	 */
 	hostMetrics: (includeProcesses: boolean) => typedError<HostMetrics_Serialize, IdeError>(__TAURI_INVOKE("host_metrics", { includeProcesses })),
+	/**  Deletes the cookie `name` of `domain` and `path` from the project's cookie jar. */
+	httpCookieDelete: (name: string, domain: string, path: string) => typedError<null, IdeError>(__TAURI_INVOKE("http_cookie_delete", { name, domain, path })),
+	/**  The project's cookie jar: cookies kept between requests, oldest first. */
+	httpCookies: () => typedError<HttpCookie[], IdeError>(__TAURI_INVOKE("http_cookies")),
+	httpCookiesClear: () => typedError<null, IdeError>(__TAURI_INVOKE("http_cookies_clear")),
 	/**
 	 *  Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
 	 *  the variables of `env` substituted, as a cURL command.
@@ -3688,12 +3705,6 @@ export const commands = {
 	author?: string | null,
 	authorDate?: string | null,
 } | null, IdeError>(__TAURI_INVOKE("vcs_review_apply_commit", { repo, request })),
-	/**  Page through a pinned first-parent range, oldest first. */
-	vcsReviewCommits: (repo: string, range: ReviewRange, offset: number, request: RequestId) => typedError<ReviewPage, IdeError>(__TAURI_INVOKE("vcs_review_commits", { repo, range, offset, request })),
-	/**  Line counts and review fingerprints for up to 100 files from a summary. */
-	vcsReviewDetails: (repo: string, endpoints: ReviewEndpoints, paths: ChangedFile[], request: RequestId) => typedError<ReviewFileDetail[], IdeError>(__TAURI_INVOKE("vcs_review_details", { repo, endpoints, paths, request })),
-	/**  Resolve the review base and count changes, optionally returning their paths. */
-	vcsReviewSummary: (repo: string, target: BranchReviewTarget, detail: ReviewDetail, request: RequestId) => typedError<ReviewSummary, IdeError>(__TAURI_INVOKE("vcs_review_summary", { repo, target, detail, request })),
 	vcsRevisionChildren: (repo: string | null, revision: string, directory: string) => typedError<string[], IdeError>(__TAURI_INVOKE("vcs_revision_children", { repo, revision, directory })),
 	vcsRevisionFiles: (repo: string | null, revision: string) => typedError<string[], IdeError>(__TAURI_INVOKE("vcs_revision_files", { repo, revision })),
 	/**
@@ -4703,7 +4714,9 @@ cancellable: boolean } |
  *  The shell command the request asks to run, from its structured input; `None` for
  *  any other request, whatever its title says.
  */
-command?: string | null; options: AgentPermissionOption[]; 
+command?: string | null; 
+/**  Why the user's own agent settings ask about this one, as their hook words it. */
+reason?: string | null; options: AgentPermissionOption[]; 
 /**
  *  Set when the request asks `AskUserQuestion`'s questions; answered with a JSON object
  *  of question to answer instead of an option.
@@ -7919,12 +7932,6 @@ export type BranchRebasePlan = {
 	onto: string,
 };
 
-/**
- *  A range compares the first parent of its oldest commit to the newest
- *  commit, or to the working tree when it includes Uncommitted.
- */
-export type BranchReviewTarget = { kind: "all"; base: string | null } | { kind: "uncommitted" } | { kind: "range"; oldest: string; newest: string | null };
-
 export type BranchUpdate = BranchUpdate_Serialize | BranchUpdate_Deserialize;
 
 /**  What Update Selected did to one local branch. */
@@ -8513,6 +8520,14 @@ export type ClassifiedReference = {
 	kind: ReferenceKind,
 	/**  The usage's line, when the server has it at hand (a library class's). */
 	text?: string | null,
+};
+
+/**  The account Claude Code is signed in to. Not `Debug`, so account details stay out of logs. */
+export type ClaudeAuthStatus = {
+	signedIn: boolean,
+	/**  Absent when signed in with an API key or a cloud provider. */
+	email: string | null,
+	organization: string | null,
 };
 
 export type ClearCachesResult = {
@@ -9879,6 +9894,11 @@ export type DbForeignKey = {
 	refSchema: string,
 	refTable: string,
 	refColumns: string[],
+	/**  The constraint's name. Only table details read it, and SQLite's keys have none. */
+	name?: string | null,
+	/**  Only table details read the actions; `None` there means the engine doesn't report one. */
+	onDelete?: DbReferentialAction | null,
+	onUpdate?: DbReferentialAction | null,
 };
 
 export type DbHistoryEntry = {
@@ -10100,6 +10120,9 @@ export type DbQueryResult = {
 	/**  Cells of `rows` cut short by [`QueryResult::cap_cells`], in row order. */
 	truncated: DbTruncatedCell[],
 };
+
+/**  What a foreign key does to the referencing rows when the referenced row is deleted or updated. */
+export type DbReferentialAction = "noAction" | "restrict" | "cascade" | "setNull" | "setDefault";
 
 export type DbResultColumn = {
 	name: string,
@@ -10570,6 +10593,57 @@ export type DecorationColors = {
 	background: string | null,
 };
 
+/**
+ *  Typography override of an editor decoration (API 1.26). Unset dimensions
+ *  keep the decoration's normal styling.
+ */
+export type DecorationFont = DecorationFont_Serialize | DecorationFont_Deserialize;
+
+/**  Font family of a decoration (API 1.26). */
+export type DecorationFontFamily = 
+/**  The editor's configured font family. */
+"editor" | 
+/**  The monospace font family. */
+"monospace" | 
+/**  The UI font family. */
+"ui";
+
+/**  Font style of a decoration (API 1.26). */
+export type DecorationFontStyle = "normal" | "italic";
+
+/**  Font weight of a decoration (API 1.26). */
+export type DecorationFontWeight = "normal" | "medium" | "semibold" | "bold";
+
+/**
+ *  Typography override of an editor decoration (API 1.26). Unset dimensions
+ *  keep the decoration's normal styling.
+ */
+export type DecorationFont_Deserialize = {
+	/**  Font family; `None` keeps the editor font. */
+	family?: DecorationFontFamily | null,
+	/**  Font size as a percentage of the editor font size, 50-200. */
+	sizePercent?: number | null,
+	/**  Font weight. */
+	weight?: DecorationFontWeight | null,
+	/**  Font style. */
+	style?: DecorationFontStyle | null,
+};
+
+/**
+ *  Typography override of an editor decoration (API 1.26). Unset dimensions
+ *  keep the decoration's normal styling.
+ */
+export type DecorationFont_Serialize = {
+	/**  Font family; `None` keeps the editor font. */
+	family?: DecorationFontFamily | null,
+	/**  Font size as a percentage of the editor font size, 50-200. */
+	sizePercent?: number | null,
+	/**  Font weight. */
+	weight?: DecorationFontWeight | null,
+	/**  Font style. */
+	style?: DecorationFontStyle | null,
+};
+
 /**  A plugin-owned editor or project-tree decoration set for one file. */
 export type DecorationSet = DecorationSet_Serialize | DecorationSet_Deserialize;
 
@@ -10616,6 +10690,8 @@ export type Decoration_Deserialize = {
 	 *  (an empty range) instead of marking it.
 	 */
 	label?: string | null,
+	/**  Typography override for the decoration (API 1.26 `set-fonts` / `set-label-fonts`). */
+	font?: DecorationFont_Deserialize | null,
 };
 
 /**  An editor decoration. */
@@ -10641,6 +10717,8 @@ export type Decoration_Serialize = {
 	 *  (an empty range) instead of marking it.
 	 */
 	label?: string | null,
+	/**  Typography override for the decoration (API 1.26 `set-fonts` / `set-label-fonts`). */
+	font?: DecorationFont_Serialize | null,
 };
 
 export type DefaultPushTarget = {
@@ -13736,6 +13814,20 @@ export type HoverAction = {
 	argument: string | null,
 };
 
+export type HttpCookie = {
+	name: string,
+	value: string,
+	/**  Lower case, without a leading dot. */
+	domain: string,
+	/**  Sent to `domain` only, not to its subdomains (no `Domain` attribute). */
+	hostOnly: boolean,
+	path: string,
+	secure: boolean,
+	httpOnly: boolean,
+	/**  Unix epoch, ms. `None` for a session cookie: kept until it is cleared. */
+	expiresMs: number | null,
+};
+
 /**  Payload delivered to `http-environment-changed` event subscribers. */
 export type HttpEnvironmentChangedEvent = {
 	path: string,
@@ -15310,6 +15402,11 @@ export type LanguageCodeStyle_Deserialize = {
 	keywordCase?: string | null,
 	/**  SQL › Case › Identifiers (unquoted names): `upper` | `lower` | `keep`. */
 	identifierCase?: string | null,
+	/**  SQL › Wrapping: preserve existing breaks and wrap INSERT lists at the margin. */
+	keepExistingLineBreaks?: boolean | null,
+	wrapColumns?: boolean | null,
+	wrapValues?: boolean | null,
+	alignColumns?: boolean | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
@@ -15363,6 +15460,11 @@ export type LanguageCodeStyle_Serialize = {
 	keywordCase?: string | null,
 	/**  SQL › Case › Identifiers (unquoted names): `upper` | `lower` | `keep`. */
 	identifierCase?: string | null,
+	/**  SQL › Wrapping: preserve existing breaks and wrap INSERT lists at the margin. */
+	keepExistingLineBreaks?: boolean | null,
+	wrapColumns?: boolean | null,
+	wrapValues?: boolean | null,
+	alignColumns?: boolean | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
@@ -19092,6 +19194,11 @@ export type ProjectRoots = {
 	roots: SourceFolder[],
 	/**  Every auto-detected root, including ones the user overrode or unmarked. */
 	detected: SourceFolder[],
+	/**
+	 *  Folders of the Maven modules linked from outside the project (absolute), whose roots are in
+	 *  `detected` too. Only the `project_roots` command fills them in.
+	 */
+	linkedModules: IpcPath[],
 };
 
 export type ProjectStructureSettings = ProjectStructureSettings_Serialize | ProjectStructureSettings_Deserialize;
@@ -20173,33 +20280,10 @@ export type ReviewComment = {
 	date: string,
 };
 
-export type ReviewCommit = {
-	id: string,
-	parents: string[],
-	subject: string,
-};
-
-export type ReviewDetail = "count" | "files";
-
-/**  A missing left side is the empty tree. A missing right side is the worktree. */
-export type ReviewEndpoints = {
-	from: string | null,
-	to: string | null,
-};
-
 export type ReviewFile = {
 	name: string,
 	comparisonKey: string,
 	status: ReviewStatus,
-};
-
-export type ReviewFileDetail = {
-	path: string,
-	added: number | null,
-	removed: number | null,
-	/**  Missing for files that could not be fully read within the preview limits. */
-	viewed: string | null,
-	snapshot: string | null,
 };
 
 export type ReviewModel = {
@@ -20208,22 +20292,6 @@ export type ReviewModel = {
 	toolbar: ViewButton[],
 	status: string | null,
 };
-
-export type ReviewPage = {
-	total: number,
-	commits: ReviewCommit[],
-};
-
-/**
- *  A first-parent walk. For parent N of a merge, exclude the preceding parents
- *  as well as everything already excluded by the enclosing walk.
- */
-export type ReviewRange = {
-	tip: string,
-	exclude: string[],
-};
-
-export type ReviewReason = "unborn" | "detached" | "onBase" | "missingBase" | "noCommonAncestor";
 
 export type ReviewReply = { kind: "mounted"; value: string } | { kind: "fallback" } | { kind: "model"; value: ReviewModel } | { kind: "message"; value: string } | { kind: "diff"; value: FileDiff } | { kind: "opened"; value: {
 	diff: FileDiff,
@@ -20246,17 +20314,6 @@ export type ReviewRow = {
 export type ReviewSide = "left" | "right";
 
 export type ReviewStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted" | "typeChanged";
-
-export type ReviewSummary = {
-	head: string | null,
-	branch: string | null,
-	base: string | null,
-	mergeBase: string | null,
-	reason: ReviewReason | null,
-	endpoints: ReviewEndpoints,
-	total: number,
-	files: ChangedFile[] | null,
-};
 
 export type ReviewTarget = {
 	rowKey: string,
@@ -23415,6 +23472,14 @@ export type Toolchain = {
 	 *  variables it sets reach CMake, the build, and the programs it runs. Empty = none.
 	 */
 	environmentFile?: string,
+	/**  The image a Docker toolchain's CMake, compilers and make are in (`ubuntu:24.04`). */
+	image?: string,
+	/**  A Docker connection (Services tool window) by id; empty = the CLI's daemon. */
+	dockerConnection?: string,
+	/**  Extra `docker run` options (`--network host`, `-e CCACHE_DIR=/ccache`). */
+	runOptions?: string,
+	/**  Run as the image's user rather than the project folder's owner (Linux only). */
+	imageUser?: boolean,
 };
 
 export type ToolchainKind = 
@@ -23429,7 +23494,13 @@ export type ToolchainKind =
  *  A Visual Studio installation: configure, build and run get the environment its
  *  `vcvarsall.bat` sets up (Windows only).
  */
-"visualStudio";
+"visualStudio" | 
+/**
+ *  A container of a Docker image: its CMake configures and builds the project folder,
+ *  mounted at the path it has here, so the recorded build directory and
+ *  `compile_commands.json` are the ones this machine reads.
+ */
+"docker";
 
 /**  Something the user must know to read the trace correctly. */
 export type TraceBanner = { kind: "truncated"; dropped: number } | 
@@ -23892,7 +23963,10 @@ export type UnityTestSummary = {
 
 /**  A located engine, shown so a project without run configurations says why. */
 export type UnrealEngine = {
-	/**  `5.8` for a launcher install, or the registry key a source build registered under. */
+	/**
+	 *  `5.8` for a launcher install or an engine the project lies in, or the registry key a source
+	 *  build registered under.
+	 */
 	id: string,
 	/**  Absolute engine root. */
 	root: string,

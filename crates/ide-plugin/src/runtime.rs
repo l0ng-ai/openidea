@@ -283,6 +283,10 @@ pub trait HostApi: Send + Sync {
     fn set_project_structure(&self, _root: &Path, _structure: crate::StructureContribution) -> Result<(), HostError> {
         Err(HostError::Failed("Project Structure contributions are unavailable on this host".into()))
     }
+    /// Replaces the plugin's script libraries for `root` and applies them (API 1.26).
+    fn set_script_libraries(&self, _root: &Path, _libraries: crate::ScriptLibraries) -> Result<(), HostError> {
+        Err(HostError::Failed("Script libraries are unavailable on this host".into()))
+    }
     /// Maven modules of `root`, from POMs and last sync (API 1.23).
     fn build_maven_projects(&self, _root: &Path) -> Result<Vec<crate::MavenProjectInfo>, HostError> {
         Err(HostError::Failed("Maven project inspection is unavailable on this host".into()))
@@ -705,6 +709,14 @@ pub trait HostApi: Send + Sync {
     ) -> Result<(Vec<u8>, bool), HostError>;
     /// Closes an owned stream, including when its resource is dropped.
     fn http_stream_close(&self, id: u64);
+    /// Starts `request` (its host is granted) without waiting for it (API 1.26) and
+    /// returns its id; `request.timeout` bounds the whole request. Once it finishes,
+    /// the plugin's timer `timer` (if any) fires in window `client`.
+    fn fetch_start(&self, request: HttpRequest, client: Option<&str>, timer: Option<String>) -> Result<u64, HostError>;
+    /// `None` while request `id` is in flight; then its outcome, once, which frees it.
+    fn fetch_poll(&self, id: u64) -> Result<Option<Result<HttpResponse, HostError>>, HostError>;
+    /// Cancels request `id` and frees it, including when its resource is dropped.
+    fn fetch_cancel(&self, id: u64);
 
     fn websocket_connect(
         &self,

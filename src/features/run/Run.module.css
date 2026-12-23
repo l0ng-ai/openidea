@@ -569,6 +569,7 @@
   max-width: 35%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--fg-faint);
   font-size: var(--fs-small);
 }

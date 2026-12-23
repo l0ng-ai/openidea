@@ -126,6 +126,18 @@ struct Editor {
 
 type DatabaseSchemaKey = (String, String, Option<String>, String, String);
 
+/// A [`crate::host::start_fetch`] request in the mock.
+enum StartedFetch {
+    /// Answered at start; the outcome waits for [`MockHost::finish_fetches`].
+    Running {
+        outcome: Result<HttpResponse, Error>,
+        timer: Option<String>,
+    },
+    Finished(Result<HttpResponse, Error>),
+    /// Taken or cancelled: what later polls return.
+    Gone(Error),
+}
+
 #[derive(Default)]
 struct State {
     capabilities: Vec<String>,
@@ -160,6 +172,9 @@ struct State {
     /// Open `fetch_stream` bodies, read in pieces of at most the asked size.
     streams: BTreeMap<u64, VecDeque<u8>>,
     next_stream: u64,
+    /// [`crate::host::start_fetch`] requests by id, until their handle is dropped.
+    started: BTreeMap<u64, StartedFetch>,
+    next_started: u64,
     loopbacks: BTreeSet<u64>,
     next_loopback: u64,
     output: BTreeMap<String, String>,
@@ -214,6 +229,7 @@ struct State {
     maven_reloads: u32,
     maven_runs: Vec<MavenRunRequest>,
     project_structure: Option<ProjectStructure>,
+    script_libraries: Option<ScriptLibraries>,
     sdks: Vec<SdkInfo>,
     artifacts: Vec<ArtifactInfo>,
     blame: BTreeMap<String, Vec<BlameLine>>,
@@ -224,6 +240,8 @@ struct State {
     styled_decorations: BTreeMap<(String, String), Vec<StyledDecoration>>,
     actionable_decorations: BTreeMap<(String, String), Vec<ActionableDecoration>>,
     inline_labels: BTreeMap<(String, String), Vec<InlineLabel>>,
+    font_decorations: BTreeMap<(String, String), Vec<FontDecoration>>,
+    font_labels: BTreeMap<(String, String), Vec<FontInlineLabel>>,
     file_decorations: BTreeMap<(String, String), FileDecoration>,
     file_notes: BTreeMap<(String, String), (String, Option<String>)>,
     file_icons: BTreeMap<(String, String), (String, Option<String>)>,
@@ -500,6 +518,11 @@ impl MockHost {
     pub fn project_structure(&self) -> Option<ProjectStructure> {
         self.state.borrow().project_structure.clone()
     }
+    /// The script libraries last set with [`crate::Project::set_script_libraries`]; `None` before
+    /// the first call or after an empty one.
+    pub fn script_libraries(&self) -> Option<ScriptLibraries> {
+        self.state.borrow().script_libraries.clone()
+    }
     /// Simulates Restricted Mode for new VCS read APIs.
     pub fn set_restricted(&self, restricted: bool) {
         self.state.borrow_mut().restricted = restricted;
@@ -521,6 +544,14 @@ impl MockHost {
     }
     pub fn actionable_decorations(&self) -> BTreeMap<(String, String), Vec<ActionableDecoration>> {
         self.state.borrow().actionable_decorations.clone()
+    }
+    /// Font decoration snapshots (API 1.26) keyed by (set id, absolute path).
+    pub fn font_decorations(&self) -> BTreeMap<(String, String), Vec<FontDecoration>> {
+        self.state.borrow().font_decorations.clone()
+    }
+    /// Font inline label snapshots (API 1.26) keyed by (set id, absolute path).
+    pub fn font_labels(&self) -> BTreeMap<(String, String), Vec<FontInlineLabel>> {
+        self.state.borrow().font_labels.clone()
     }
     /// Tree decoration snapshots keyed by (set id, absolute path).
     pub fn file_decorations(&self) -> BTreeMap<(String, String), FileDecoration> {
@@ -792,6 +823,21 @@ impl MockHost {
     /// The pending [`crate::host::schedule`] timers: id → the delay they were set with.
     pub fn timers(&self) -> BTreeMap<String, u32> {
         self.state.borrow().timers.clone()
+    }
+
+    /// Finishes every request started with [`crate::host::start_fetch`] (the `on_fetch`
+    /// handler answered it when it started) and returns the completion timer events to
+    /// hand to the plugin's handler, as the IDE fires them.
+    pub fn finish_fetches(&self) -> Vec<crate::Event> {
+        let mut s = self.state.borrow_mut();
+        let mut events = Vec::new();
+        for started in s.started.values_mut() {
+            if let StartedFetch::Running { outcome, timer } = started {
+                events.extend(timer.take().map(crate::Event::Timer));
+                *started = StartedFetch::Finished(outcome.clone());
+            }
+        }
+        events
     }
 
     /// Fires timer `id` as the IDE would: it is no longer pending, and the event to hand
@@ -2499,18 +2545,24 @@ pub mod current {
             s.styled_decorations.clone(),
             s.actionable_decorations.clone(),
             s.inline_labels.clone(),
+            s.font_decorations.clone(),
+            s.font_labels.clone(),
         );
         s.decorations.remove(&key);
         s.markdown_decorations.remove(&key);
         s.styled_decorations.remove(&key);
         s.actionable_decorations.remove(&key);
         s.inline_labels.remove(&key);
+        s.font_decorations.remove(&key);
+        s.font_labels.remove(&key);
         insert(s, key);
         let names = (s.decorations.keys())
             .chain(s.markdown_decorations.keys())
             .chain(s.styled_decorations.keys())
             .chain(s.actionable_decorations.keys())
             .chain(s.inline_labels.keys())
+            .chain(s.font_decorations.keys())
+            .chain(s.font_labels.keys())
             .map(|(set, _)| set)
             .collect::<BTreeSet<_>>()
             .len();
@@ -2518,10 +2570,19 @@ pub mod current {
             + per_file(&s.markdown_decorations, path)
             + per_file(&s.styled_decorations, path)
             + per_file(&s.actionable_decorations, path)
-            + per_file(&s.inline_labels, path);
+            + per_file(&s.inline_labels, path)
+            + per_file(&s.font_decorations, path)
+            + per_file(&s.font_labels, path);
         if set.is_empty() || set.len() > 128 || names > 50 || count > 10_000 {
-            (s.decorations, s.markdown_decorations, s.styled_decorations, s.actionable_decorations, s.inline_labels) =
-                saved;
+            (
+                s.decorations,
+                s.markdown_decorations,
+                s.styled_decorations,
+                s.actionable_decorations,
+                s.inline_labels,
+                s.font_decorations,
+                s.font_labels,
+            ) = saved;
             return Err(Error::Invalid("decoration limit".into()));
         }
         Ok(())
@@ -2626,9 +2687,72 @@ pub mod current {
             })
         })
     }
+    fn font(font: &mut Option<DecorationFont>) -> Result<(), Error> {
+        if let Some(f) = font {
+            if let Some(size) = f.size_percent
+                && !(50..=200).contains(&size)
+            {
+                return Err(Error::Invalid("decoration font size must be 50-200 percent".into()));
+            }
+            if f.family.is_none() && f.size_percent.is_none() && f.weight.is_none() && f.style.is_none() {
+                *font = None;
+            }
+        }
+        Ok(())
+    }
+    pub fn set_font_decorations(path: &str, set: &str, items: &[FontDecoration]) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            let path = decoration_path(s, path)?;
+            let mut kept = Vec::new();
+            for item in items {
+                let mut item = item.clone();
+                if let Some(c) = &mut item.colors {
+                    c.foreground = c.foreground.as_deref().map(color).transpose()?;
+                    c.background = c.background.as_deref().map(color).transpose()?;
+                }
+                item.colors = item.colors.filter(|c| c.foreground.is_some() || c.background.is_some());
+                check_card_actions(&item.actions)?;
+                font(&mut item.font)?;
+                if style(&item.style) || (item.style.is_empty() && (item.colors.is_some() || item.font.is_some())) {
+                    kept.push(item);
+                }
+            }
+            replace_decorations(s, set, &path, |s, key| {
+                s.font_decorations.insert(key, kept);
+            })
+        })
+    }
+    pub fn set_font_labels(path: &str, set: &str, items: &[FontInlineLabel]) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            let path = decoration_path(s, path)?;
+            let mut kept = Vec::new();
+            for item in items {
+                let mut item = item.clone();
+                let n = item.text.chars().count();
+                if !(1..=8).contains(&n)
+                    || item.text.trim().is_empty()
+                    || item.text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
+                    return Err(Error::Invalid("a label is 1-8 characters on one line".into()));
+                }
+                if let Some(c) = &mut item.colors {
+                    c.foreground = c.foreground.as_deref().map(color).transpose()?;
+                    c.background = c.background.as_deref().map(color).transpose()?;
+                }
+                item.colors = item.colors.filter(|c| c.foreground.is_some() || c.background.is_some());
+                font(&mut item.font)?;
+                kept.push(item);
+            }
+            replace_decorations(s, set, &path, |s, key| {
+                s.font_labels.insert(key, kept);
+            })
+        })
+    }
     fn check_card_actions(actions: &[CardAction]) -> Result<(), Error> {
-        if actions.len() > 4 {
-            return Err(Error::Invalid("at most 4 actions per decoration".into()));
+        if actions.len() > 8 {
+            return Err(Error::Invalid("at most 8 actions per decoration".into()));
         }
         for a in actions {
             if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
@@ -2651,6 +2775,8 @@ pub mod current {
             s.styled_decorations.retain(|(id, _), _| id != set);
             s.actionable_decorations.retain(|(id, _), _| id != set);
             s.inline_labels.retain(|(id, _), _| id != set);
+            s.font_decorations.retain(|(id, _), _| id != set);
+            s.font_labels.retain(|(id, _), _| id != set);
             Ok(())
         })
     }
@@ -3270,6 +3396,71 @@ pub mod current {
             }
             Ok(response)
         })
+    }
+
+    pub struct PendingResponseRes {
+        id: u64,
+        owner: Rc<RefCell<State>>,
+    }
+    impl Drop for PendingResponseRes {
+        fn drop(&mut self) {
+            self.owner.borrow_mut().started.remove(&self.id);
+        }
+    }
+    /// Checked and answered like `fetch` when it starts; the outcome waits for
+    /// `MockHost::finish_fetches`.
+    pub fn start_fetch(req: &HttpRequest, timer: Option<&str>) -> Result<PendingResponseRes, Error> {
+        let pending = with(|s| s.started.values().filter(|f| !matches!(f, StartedFetch::Gone(_))).count());
+        if pending >= 8 {
+            return Err(Error::Invalid(
+                "at most eight started requests may be pending per plugin: poll or cancel one first".into(),
+            ));
+        }
+        if timer.is_some_and(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control)) {
+            return Err(Error::Invalid("timer id must be 1-128 bytes without control characters".into()));
+        }
+        let sent = with(|s| s.requests.len());
+        let outcome = fetch(req);
+        // Refused before anything was sent: fails at start, like the IDE.
+        if with(|s| s.requests.len()) == sent
+            && let Err(error) = outcome
+        {
+            return Err(error);
+        }
+        with(|s| {
+            s.next_started += 1;
+            let id = s.next_started;
+            s.started.insert(id, StartedFetch::Running { outcome, timer: timer.map(str::to_owned) });
+            let owner = CURRENT.with(|c| c.borrow().as_ref().unwrap().clone());
+            Ok(PendingResponseRes { id, owner })
+        })
+    }
+    pub fn pending_response_id(p: &PendingResponseRes) -> u64 {
+        p.id
+    }
+    pub fn pending_response_poll(p: &PendingResponseRes) -> Option<Result<HttpResponse, Error>> {
+        let mut s = p.owner.borrow_mut();
+        let started = s.started.get_mut(&p.id)?;
+        match started {
+            StartedFetch::Running { .. } => None,
+            StartedFetch::Finished(_) => {
+                let StartedFetch::Finished(outcome) = std::mem::replace(
+                    started,
+                    StartedFetch::Gone(Error::Invalid("the outcome of this request was already taken".into())),
+                ) else {
+                    unreachable!()
+                };
+                Some(outcome)
+            }
+            StartedFetch::Gone(error) => Some(Err(error.clone())),
+        }
+    }
+    pub fn pending_response_cancel(p: &PendingResponseRes) {
+        if let Some(started @ (StartedFetch::Running { .. } | StartedFetch::Finished(_))) =
+            p.owner.borrow_mut().started.get_mut(&p.id)
+        {
+            *started = StartedFetch::Gone(Error::Cancelled);
+        }
     }
 
     pub struct ResponseStreamRes {
@@ -3900,6 +4091,23 @@ pub mod current {
                 return Err(Error::Denied("project is not trusted".into()));
             }
             s.project_structure = (*structure != ProjectStructure::default()).then(|| structure.clone());
+            Ok(())
+        })
+    }
+    /// Checks the names only: the host also refuses files that are missing or not readable.
+    pub fn set_script_libraries(_project: &ProjectRes, libraries: &ScriptLibraries) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.structure")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            for file in &libraries.files {
+                check_absolute(file)?;
+                if !(file.ends_with(".d.ts") || file.ends_with(".js")) {
+                    return Err(Error::Invalid(format!("{file}: not a .d.ts or .js file")));
+                }
+            }
+            s.script_libraries = (*libraries != ScriptLibraries::default()).then(|| libraries.clone());
             Ok(())
         })
     }
@@ -5546,6 +5754,28 @@ mod project_ui_tests {
         assert_eq!(mock.project_structure(), Some(structure));
         proj.set_structure(&Default::default()).unwrap();
         assert_eq!(mock.project_structure(), None);
+    }
+
+    #[test]
+    fn script_libraries_are_recorded_and_need_their_capability() {
+        let libraries = crate::ScriptLibraries {
+            files: vec!["/types/host.d.ts".into()],
+            lib: vec!["ES2020".into()],
+            shared_globals: true,
+        };
+        let mock = MockHost::install().with_capabilities(&["project.read"]);
+        let proj = mock.invocation().project().unwrap();
+        assert!(matches!(proj.set_script_libraries(&libraries), Err(Error::Denied(c)) if c == "project.structure"));
+        let mock = MockHost::install().with_capabilities(&["project.structure"]);
+        let proj = mock.invocation().project().unwrap();
+        for file in ["types/host.d.ts", "/types/host.css"] {
+            let bad = crate::ScriptLibraries { files: vec![file.into()], ..Default::default() };
+            assert!(matches!(proj.set_script_libraries(&bad), Err(Error::Invalid(_))), "{file}");
+        }
+        proj.set_script_libraries(&libraries).unwrap();
+        assert_eq!(mock.script_libraries(), Some(libraries));
+        proj.set_script_libraries(&Default::default()).unwrap();
+        assert_eq!(mock.script_libraries(), None);
     }
 
     #[test]

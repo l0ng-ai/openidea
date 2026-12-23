@@ -28,6 +28,7 @@ pub(crate) mod bindings {
             "openidea:plugin/ipc.connection": super::ConnectionRes,
             "openidea:plugin/net.websocket": super::WebSocketRes,
             "openidea:plugin/net.response-stream": super::ResponseStreamRes,
+            "openidea:plugin/net.pending-response": super::PendingResponseRes,
             "openidea:plugin/auth.loopback": super::LoopbackRes,
         },
     });
@@ -415,6 +416,29 @@ impl Drop for ResponseStreamRes {
     }
 }
 
+/// A request started with `net.start`, owned by this plugin instance.
+/// Releasing the component resource cancels it while it is in flight.
+pub struct PendingResponseRes {
+    id: u64,
+    state: PendingState,
+    host: std::sync::Arc<dyn crate::HostApi>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingState {
+    Running,
+    Taken,
+    Cancelled,
+}
+
+impl Drop for PendingResponseRes {
+    fn drop(&mut self) {
+        if self.state == PendingState::Running {
+            self.host.fetch_cancel(self.id);
+        }
+    }
+}
+
 impl Drop for ChildRes {
     fn drop(&mut self) {
         self.host.release_process(self.id);
@@ -446,6 +470,8 @@ impl Drop for TaskRes {
 const MAX_EDITS: usize = 10_000;
 const MAX_DIAGNOSTICS: usize = 5_000;
 const MAX_REQUEST_BODY: usize = 8 << 20;
+/// Upper bound for a whole `net.start` request, which outlives the call that started it.
+const MAX_STARTED_REQUEST: Duration = Duration::from_secs(120);
 /// Upper bound for a WebSocket handshake; the call's remaining time can make it shorter.
 const WEBSOCKET_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_FIND: u32 = 10_000;
@@ -524,6 +550,36 @@ impl StoreData {
         let mut granted = self.granted.clone();
         granted.extend(self.builtin_read_roots());
         sandbox::resolve_granted(&granted, path).map_err(Into::into)
+    }
+
+    /// The real path of a script library: a file `fs` lets the plugin read, or one in the
+    /// project at `root` under `project.read`.
+    fn library_file(&self, root: &Path, path: &str) -> Result<PathBuf, wit::Error> {
+        if !Path::new(path).is_absolute() {
+            return Err(wit::Error::Invalid(format!("{path:?} is not an absolute path")));
+        }
+        let real = match self.granted_file(path) {
+            Ok(real) => real,
+            Err(denied) => match self.resolve_in_project(root, path) {
+                Ok(real) => {
+                    self.require(Capability::ProjectRead)?;
+                    real
+                }
+                Err(e) if e.ends_with("no such file") => {
+                    self.require(Capability::ProjectRead)?;
+                    return Err(wit::Error::NotFound(e));
+                }
+                Err(_) => return Err(denied),
+            },
+        };
+        match std::fs::metadata(&real) {
+            Ok(meta) if meta.is_file() => Ok(real),
+            Ok(_) => Err(wit::Error::Invalid(format!("{path}: not a file"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(wit::Error::NotFound(format!("{path}: no such file")))
+            }
+            Err(e) => Err(wit::Error::Failed(format!("{path}: {e}"))),
+        }
     }
 
     /// The same for `fs.write:…`: a file that does not exist yet is resolved
@@ -2640,8 +2696,9 @@ fn body_contains_secret_placeholder(body: Option<&[u8]>) -> bool {
 
 impl StoreData {
     /// The host request for `req` once its grants (asking under `net:ask`),
-    /// secrets and body size are checked: shared by `fetch` and `fetch-stream`.
-    fn net_request(&mut self, req: net::Request) -> Result<HttpRequest, wit::Error> {
+    /// secrets and body size are checked: shared by `fetch`, `fetch-stream` and
+    /// `start`. Its timeout is at most `cap`, or the call's remaining budget.
+    fn net_request(&mut self, req: net::Request, cap: Option<Duration>) -> Result<HttpRequest, wit::Error> {
         let capability = net_capability(&req.url).map_err(wit::Error::Invalid)?;
         let mut grants = self.granted.clone();
         if let Err(e) = self.require(capability.clone()) {
@@ -2675,7 +2732,7 @@ impl StoreData {
             url: req.url,
             headers: req.headers.into_iter().map(|h| (h.name, h.value)).collect(),
             body: req.body,
-            timeout: wanted.min(self.io_timeout()),
+            timeout: wanted.min(cap.unwrap_or_else(|| self.io_timeout())),
             grants,
         })
     }
@@ -2683,7 +2740,7 @@ impl StoreData {
 
 impl net::Host for StoreData {
     fn fetch(&mut self, req: net::Request) -> Fallible<net::Response> {
-        let request = match self.net_request(req) {
+        let request = match self.net_request(req, None) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
@@ -2692,17 +2749,11 @@ impl net::Host for StoreData {
         if outcome.is_err() {
             self.grant_io_error_grace();
         }
-        Ok(outcome
-            .map(|r| net::Response {
-                status: r.status,
-                headers: r.headers.into_iter().map(|(name, value)| net::Header { name, value }).collect(),
-                body: r.body,
-            })
-            .map_err(to_wit))
+        Ok(outcome.map(wit_response).map_err(to_wit))
     }
 
     fn fetch_stream(&mut self, req: net::Request) -> Fallible<Resource<ResponseStreamRes>> {
-        let request = match self.net_request(req) {
+        let request = match self.net_request(req, None) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
@@ -2720,6 +2771,26 @@ impl net::Host for StoreData {
                 self.grant_io_error_grace();
                 Ok(Err(to_wit(e)))
             }
+        }
+    }
+
+    fn start(&mut self, req: net::Request, timer: Option<String>) -> Fallible<Resource<PendingResponseRes>> {
+        if let Err(e) = self.host.require_api("net.start", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        if timer.as_ref().is_some_and(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control)) {
+            return Ok(Err(wit::Error::Invalid("timer id must be 1-128 bytes without control characters".into())));
+        }
+        let request = match self.net_request(req, Some(MAX_STARTED_REQUEST)) {
+            Ok(request) => request,
+            Err(e) => return Ok(Err(e)),
+        };
+        let client = self.client().map(str::to_owned);
+        match self.host.fetch_start(request, client.as_deref(), timer) {
+            Ok(id) => {
+                self.push(PendingResponseRes { id, state: PendingState::Running, host: self.host.clone() }).map(Ok)
+            }
+            Err(e) => Ok(Err(to_wit(e))),
         }
     }
 
@@ -2834,6 +2905,52 @@ impl net::HostResponseStream for StoreData {
     fn drop(&mut self, this: Resource<ResponseStreamRes>) -> wasmtime::Result<()> {
         self.table.delete(this)?;
         Ok(())
+    }
+}
+
+impl net::HostPendingResponse for StoreData {
+    fn id(&mut self, this: Resource<PendingResponseRes>) -> wasmtime::Result<u64> {
+        Ok(self.table.get(&this)?.id)
+    }
+
+    fn poll(
+        &mut self,
+        this: Resource<PendingResponseRes>,
+    ) -> wasmtime::Result<Option<Result<net::Response, wit::Error>>> {
+        let pending = self.table.get_mut(&this)?;
+        match pending.state {
+            PendingState::Taken => {
+                return Ok(Some(Err(wit::Error::Invalid("the outcome of this request was already taken".into()))));
+            }
+            PendingState::Cancelled => return Ok(Some(Err(wit::Error::Cancelled))),
+            PendingState::Running => {}
+        }
+        // An error of its own: the host no longer has the request.
+        let Some(outcome) = pending.host.fetch_poll(pending.id).transpose() else { return Ok(None) };
+        pending.state = PendingState::Taken;
+        Ok(Some(outcome.and_then(|r| r).map(wit_response).map_err(to_wit)))
+    }
+
+    fn cancel(&mut self, this: Resource<PendingResponseRes>) -> wasmtime::Result<()> {
+        let pending = self.table.get_mut(&this)?;
+        if pending.state == PendingState::Running {
+            pending.host.fetch_cancel(pending.id);
+            pending.state = PendingState::Cancelled;
+        }
+        Ok(())
+    }
+
+    fn drop(&mut self, this: Resource<PendingResponseRes>) -> wasmtime::Result<()> {
+        self.table.delete(this)?;
+        Ok(())
+    }
+}
+
+fn wit_response(r: crate::HttpResponse) -> net::Response {
+    net::Response {
+        status: r.status,
+        headers: r.headers.into_iter().map(|(name, value)| net::Header { name, value }).collect(),
+        body: r.body,
     }
 }
 
@@ -4691,6 +4808,28 @@ impl StoreData {
     }
 }
 
+fn decoration_font(font: bindings::openidea::plugin::decorations::DecorationFont) -> crate::DecorationFont {
+    use bindings::openidea::plugin::decorations as w;
+    crate::DecorationFont {
+        family: font.family.map(|f| match f {
+            w::DecorationFontFamily::Editor => crate::DecorationFontFamily::Editor,
+            w::DecorationFontFamily::Monospace => crate::DecorationFontFamily::Monospace,
+            w::DecorationFontFamily::Ui => crate::DecorationFontFamily::Ui,
+        }),
+        size_percent: font.size_percent,
+        weight: font.weight.map(|weight| match weight {
+            w::DecorationFontWeight::Normal => crate::DecorationFontWeight::Normal,
+            w::DecorationFontWeight::Medium => crate::DecorationFontWeight::Medium,
+            w::DecorationFontWeight::Semibold => crate::DecorationFontWeight::Semibold,
+            w::DecorationFontWeight::Bold => crate::DecorationFontWeight::Bold,
+        }),
+        style: font.style.map(|style| match style {
+            w::DecorationFontStyle::Normal => crate::DecorationFontStyle::Normal,
+            w::DecorationFontStyle::Italic => crate::DecorationFontStyle::Italic,
+        }),
+    }
+}
+
 impl bindings::openidea::plugin::decorations::Host for StoreData {
     fn set(
         &mut self,
@@ -4709,6 +4848,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 colors: None,
                 actions: vec![],
                 label: None,
+                font: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4730,6 +4870,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 colors: None,
                 actions: vec![],
                 label: None,
+                font: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4753,6 +4894,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
                 actions: vec![],
                 label: None,
+                font: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4789,6 +4931,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                     })
                     .collect(),
                 label: None,
+                font: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4817,6 +4960,74 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                         .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
                     actions: vec![],
                     label: Some(d.text),
+                    font: None,
+                }
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_fonts(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::FontDecoration>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-fonts", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| crate::Decoration {
+                range: core_range(d.range),
+                style: d.style,
+                hover: d.hover,
+                after: d.after,
+                markdown_hover: d.markdown_hover,
+                colors: d
+                    .colors
+                    .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                actions: d
+                    .actions
+                    .into_iter()
+                    .map(|a| crate::CardAction {
+                        icon: a.icon,
+                        label: a.label,
+                        tooltip: a.tooltip,
+                        command: a.command,
+                        argument: a.argument,
+                    })
+                    .collect(),
+                label: None,
+                font: d.font.map(decoration_font),
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_label_fonts(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::FontInlineLabel>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-label-fonts", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| {
+                let at = pos(d.position);
+                crate::Decoration {
+                    range: ide_core::Range::new(at, at),
+                    style: String::new(),
+                    hover: None,
+                    after: None,
+                    markdown_hover: None,
+                    colors: d
+                        .colors
+                        .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                    actions: vec![],
+                    label: Some(d.text),
+                    font: d.font.map(decoration_font),
                 }
             })
             .collect();
@@ -5385,6 +5596,9 @@ impl bindings::openidea::plugin::language_servers::Host for StoreData {
     }
 }
 
+/// The most files in one plugin's script libraries for a project.
+const MAX_SCRIPT_LIBRARIES: usize = 1_000;
+
 impl bindings::openidea::plugin::project_structure::Host for StoreData {
     fn set(
         &mut self,
@@ -5433,6 +5647,29 @@ impl bindings::openidea::plugin::project_structure::Host for StoreData {
                 .collect(),
         };
         Ok(self.host.set_project_structure(&root, structure).map_err(to_wit))
+    }
+
+    fn set_script_libraries(
+        &mut self,
+        project: Resource<ProjectRes>,
+        libraries: bindings::openidea::plugin::project_structure::ScriptLibraries,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("project-structure.set-script-libraries", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require(Capability::ProjectStructure) {
+            return Ok(Err(e));
+        }
+        if libraries.files.len() > MAX_SCRIPT_LIBRARIES {
+            return Ok(Err(wit::Error::Invalid(format!("at most {MAX_SCRIPT_LIBRARIES} script library files"))));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let files = match libraries.files.iter().map(|path| self.library_file(&root, path)).collect() {
+            Ok(files) => files,
+            Err(e) => return Ok(Err(e)),
+        };
+        let libraries = crate::ScriptLibraries { files, lib: libraries.lib, shared_globals: libraries.shared_globals };
+        Ok(self.host.set_script_libraries(&root, libraries).map_err(to_wit))
     }
 }
 

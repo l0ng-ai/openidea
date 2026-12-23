@@ -1138,7 +1138,8 @@ export async function disconnect(id: string): Promise<void> {
 
 /** Disconnects targets idle past their data source's Auto-disconnect; returns the stopper. */
 export function watchIdleConnections(everyMs = 5000): () => void {
-  const timer = setInterval(() => {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const tick = () => {
     const s = useDatabase.getState();
     const running = new Set(Object.keys(s.running).map(consoleSource));
     const pending = new Set([...s.consolePendingTx].map((key) => consoleScopes.get(key)?.id));
@@ -1147,8 +1148,23 @@ export function watchIdleConnections(everyMs = 5000): () => void {
       lastUsed.delete(t);
       void disconnect(t).then(() => log("info", `${targetLabel(t)}: disconnected after being idle`));
     }
-  }, everyMs);
-  return () => clearInterval(timer);
+  };
+  // Only run the timer while a connection exists: most windows have none. It goes on in a hidden
+  // window, where a connection is most likely to be idle.
+  const sync = () => {
+    const run = useDatabase.getState().connected.size > 0;
+    if (run && timer === undefined) timer = setInterval(tick, everyMs);
+    if (!run && timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  };
+  const unsubscribe = useDatabase.subscribe(sync);
+  sync();
+  return () => {
+    unsubscribe();
+    if (timer !== undefined) clearInterval(timer);
+  };
 }
 
 /** Managed consoles show their source in the tab. Ordinary SQL files can also inherit a source tint. */

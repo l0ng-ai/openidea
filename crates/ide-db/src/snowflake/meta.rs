@@ -174,6 +174,9 @@ fn foreign_keys(shown: &Shown) -> Vec<ForeignKey> {
                     ref_schema: r.text("pk_schema_name"),
                     ref_table: r.text("pk_table_name"),
                     ref_columns: Vec::new(),
+                    name: None,
+                    on_delete: None,
+                    on_update: None,
                 },
             ));
         }

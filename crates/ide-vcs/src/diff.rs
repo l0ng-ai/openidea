@@ -17,7 +17,7 @@ fn split_lines(text: &str) -> Vec<&str> {
 }
 
 /// Raw hunks (`before` = old line range, `after` = new line range) between two texts.
-pub(crate) fn raw_hunks(old: &[&str], new: &[&str]) -> Vec<(Range<u32>, Range<u32>)> {
+fn raw_hunks(old: &[&str], new: &[&str]) -> Vec<(Range<u32>, Range<u32>)> {
     let mut input: InternedInput<&str> = InternedInput::default();
     input.reserve(old.len() as u32, new.len() as u32);
     input.update_before(old.iter().copied());
@@ -25,12 +25,6 @@ pub(crate) fn raw_hunks(old: &[&str], new: &[&str]) -> Vec<(Range<u32>, Range<u3
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);
     diff.hunks().map(|h| (h.before, h.after)).collect()
-}
-
-/// A file full of newlines alone can cost hundreds of megabytes in line
-/// slices even within the byte cap. Check before building the diff inputs.
-pub(crate) fn too_many_comparison_lines(old: &[u8], new: &[u8]) -> bool {
-    old.iter().chain(new).filter(|&&byte| byte == b'\n').nth(250_000).is_some()
 }
 
 /// Lines added and removed from `old` to `new`, like `git diff --numstat`; binary content counts 0.

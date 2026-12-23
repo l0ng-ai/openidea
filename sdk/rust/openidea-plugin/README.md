@@ -52,6 +52,17 @@ call `host::problems(None)`; this also covers bursts above the bound, paths
 outside the project, posts without a window, and legacy frontend events. The
 payload-less `EventKind::ProblemsChanged` remains available; the host turns
 either kind into the other for subscribers that want only one. Requires
+
+## Typography overrides (API 1.26)
+
+`host::set_font_decorations(path, set, &[FontDecoration])` and
+`host::set_font_labels(path, set, &[FontInlineLabel])` publish editor
+decorations and inline labels with a `DecorationFont { family, size_percent,
+weight, style }`. `family` is `Editor`, `Monospace` or `Ui`; `size_percent` is
+50–200; `weight` is `Normal`, `Medium`, `Semibold` or `Bold`; `style` is
+`Normal` or `Italic`. Unset dimensions keep normal styling, empty overrides are
+dropped, and a size outside 50–200 fails the call. Set ids and limits are
+shared with the other decoration functions. Requires `project.read` and
 `engines.openidea = "^1.26"`.
 
 ## Background document edits

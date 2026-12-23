@@ -30,6 +30,7 @@ import {
   lineNumberMarkers,
   lineNumberWidgetMarker,
   lineNumbers,
+  showPanel,
   tooltips,
   WidgetType,
   type DecorationSet,
@@ -51,7 +52,9 @@ import { growToLineBoxes, rowBoxes } from "@/editor/core/cm/selectionLayer";
 import { caretExtension, fontZoom as fontZoomField, richTextCopyExtension } from "@/editor/core/cm/prefs";
 import { braceMatching, effectiveIndent, fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { tabKeymap } from "@/editor/core/cm/smartKeys";
-import { useDocMeta } from "@/editor/core/model/document";
+import { useDocMeta, useOutline } from "@/editor/core/model/document";
+import { symbolChain } from "@/editor/core/view/outline";
+import { tx } from "@/platform/i18n";
 import {
   bracketStyles,
   caretStyles,
@@ -714,6 +717,48 @@ export function viewerBase(opts: {
     // Non-editable revision panes still need keyboard selection and copy.
     opts.readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
   ];
+}
+
+/** A pane's own enclosing symbols, using its revision or working-copy outline. */
+export function diffBreadcrumbs(path: string | undefined, placement: "top" | "bottom" | "hidden"): Extension {
+  if (!path || placement === "hidden") return [];
+  return showPanel.of((view) => {
+    const owner = view.dom.ownerDocument;
+    const dom = owner.createElement("nav");
+    dom.className = "cm-diffBreadcrumbs";
+    dom.setAttribute("aria-label", tx("Code breadcrumbs"));
+    let previous = "";
+    const update = () => {
+      const head = view.state.selection.main.head;
+      const line = view.state.doc.lineAt(head);
+      const chain = symbolChain(useOutline.getState()[path] ?? [], line.number - 1, head - line.from);
+      const key = JSON.stringify(chain.map((item) => [item.name, item.selection_range.start]));
+      if (key === previous) return;
+      previous = key;
+      dom.replaceChildren(
+        ...chain.map((item) => {
+          const button = owner.createElement("button");
+          button.type = "button";
+          button.textContent = item.name;
+          button.title = item.detail ?? item.name;
+          button.onclick = () => {
+            const { line: row, col } = item.selection_range.start;
+            if (row >= view.state.doc.lines) return;
+            const source = view.state.doc.line(row + 1);
+            const anchor = Math.min(source.to, source.from + col);
+            view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
+            view.focus();
+          };
+          return button;
+        }),
+      );
+    };
+    const unsubscribe = useOutline.subscribe((state, before) => {
+      if (state[path] !== before[path]) update();
+    });
+    update();
+    return { dom, top: placement === "top", update, destroy: unsubscribe };
+  });
 }
 
 /**

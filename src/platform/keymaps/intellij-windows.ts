@@ -87,6 +87,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Code
   "code.completion": ["Ctrl+Space"],
   "code.smartTypeCompletion": ["Ctrl+Shift+Space"],
+  "editor.chooseLookupItemReplace": ["Tab"],
   "editor.inlineCompletion.trigger": ["Alt+\\"],
   "editor.inlineCompletion.accept": ["Tab"],
   "editor.inlineCompletion.acceptWord": ["Ctrl+Right"],
@@ -412,7 +413,6 @@ export const intellijWindows: Record<string, string[]> = {
   // VCS
   "vcs.operations": ["Alt+`"],
   "vcs.commit": ["Ctrl+K"],
-  "vcs.reviewChanges": ["Ctrl+Alt+Shift+D"],
   "vcs.push": ["Ctrl+Shift+K"],
   "vcs.commitAndPush": ["Ctrl+Alt+K"],
   "vcs.toggleAmend": ["Alt+M"],
@@ -537,6 +537,7 @@ export const intellijWindows: Record<string, string[]> = {
   "db.nextPage": ["Ctrl+Alt+Down"],
   "db.lastPage": [],
   "db.addRow": ["Alt+Insert"],
+  "db.duplicateRows": ["Ctrl+D"],
   "db.deleteRows": ["Ctrl+Y", "Alt+Delete"],
   "db.restoreRows": [],
   // Revert Selected takes ⌥⌘Z while the selected rows have changes; Revert (everything) otherwise.

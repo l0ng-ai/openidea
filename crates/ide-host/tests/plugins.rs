@@ -1481,6 +1481,9 @@ fn private_uninstall_retains_failed_secret_cleanup_for_retry() {
         fn set(&self, _: &str, _: &str, _: Option<&str>) -> Result<(), String> {
             Err("keychain locked".into())
         }
+        fn names(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
     }
     let f = fixture(Limits::default());
     let id = "test.private-dir";
@@ -1573,6 +1576,9 @@ fn private_uninstall_blocks_inactive_reactivation_during_cleanup() {
             self.entered.wait();
             self.release.wait();
             Ok(())
+        }
+        fn names(&self, _: &str) -> Vec<String> {
+            Vec::new()
         }
     }
     let f = fixture(Limits::default());
@@ -1769,6 +1775,31 @@ async fn granted_agents_start_task_fork_reuses_fork_validation() {
     let err = f.run("misbehave", "start-task", Some(&arg)).unwrap_err();
     assert!(err.contains("unknown claude session"), "{err}");
     host.close_project_detached("main");
+}
+
+/// API 1.26: up to 8 actions on a card (those past 3 go to its More Actions menu). A plugin for
+/// an older API keeps the limit of 4.
+#[test]
+fn api26_allows_eight_actions_per_decoration() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("decorations-old");
+    copy_dir(&sample("decorations"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let old = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
+    assert_ne!(old, text);
+    std::fs::write(&manifest, old).unwrap();
+    f.install(&pkg);
+    let err = f.run("decorations", "actionable-bad", Some("5 src/notes.txt")).unwrap_err();
+    assert!(err.contains("more than 4 actions per decoration is new in plugin API 1.26"), "{err}");
+    assert!(f.host.decoration_sets().get("decorations").is_none_or(|s| s.is_empty()), "nothing is stored");
+
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    f.run("decorations", "actionable-bad", Some("8 src/notes.txt")).unwrap();
+    let sets = f.host.decoration_sets();
+    let labels: Vec<_> = sets["decorations"][0].items[0].actions.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(labels, ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"]);
 }
 
 /// API 1.21: a pre-1.21 `engines.openidea` is refused by `require_api`, not trapped.
@@ -4745,6 +4776,26 @@ path = "templates/new.draw"
 }
 
 #[test]
+fn a_caret_effect_is_served_only_while_enabled() {
+    let f = fixture(Limits::default());
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/caret-effect");
+    let info = f.install(&package);
+    assert_eq!(info.status, PluginStatus::Static, "{:?}", info.error);
+    assert!(info.capabilities.is_empty());
+    let items = f.host.ui_items("caretEffects");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "probe");
+    let page = f.host.web_page("caret-effect", "probe").unwrap();
+    let path = page.path.strip_prefix("caret-effect/").unwrap();
+    let file = f.host.web_file("caret-effect", path).unwrap();
+    assert!(file.mime.starts_with("text/html"));
+    assert!(std::str::from_utf8(&file.bytes).unwrap().contains("openidea.caret"));
+    f.host.set_enabled("caret-effect", false).unwrap();
+    assert!(f.host.ui_items("caretEffects").is_empty());
+    assert!(f.host.web_page("caret-effect", "probe").is_err());
+}
+
+#[test]
 fn a_progress_skin_is_projected_and_served_without_a_capability() {
     let f = fixture(Limits::default());
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/progress-bar");
@@ -5205,6 +5256,9 @@ fn uninstalling_deletes_the_plugins_secrets() {
             };
             Ok(())
         }
+        fn names(&self, plugin: &str) -> Vec<String> {
+            self.0.lock().keys().filter(|(p, _)| p == plugin).map(|(_, n)| n.clone()).collect()
+        }
     }
     let f = fixture(Limits::default());
     let keychain = Arc::new(Keychain::default());
@@ -5214,6 +5268,90 @@ fn uninstalling_deletes_the_plugins_secrets() {
     assert!(keychain.get("test.ai-completion", "api-key").is_some());
     f.host.uninstall("test.ai-completion").unwrap();
     assert!(keychain.0.lock().is_empty(), "{:?}", keychain.0.lock().keys().collect::<Vec<_>>());
+}
+
+/// A declared secret group takes runtime entries: `group/id` names are stored,
+/// listed by `secrets`, refused when the group or the entry is not declared,
+/// and removed with the plugin.
+#[test]
+fn secret_groups_store_list_and_clean_up() {
+    #[derive(Default)]
+    struct Keychain(Mutex<std::collections::HashMap<(String, String), String>>);
+
+    impl SecretStore for Keychain {
+        fn get(&self, plugin: &str, name: &str) -> Option<String> {
+            self.0.lock().get(&(plugin.into(), name.into())).cloned()
+        }
+        fn set(&self, plugin: &str, name: &str, value: Option<&str>) -> Result<(), String> {
+            let key = (plugin.to_owned(), name.to_owned());
+            match value {
+                Some(v) => self.0.lock().insert(key, v.into()),
+                None => self.0.lock().remove(&key),
+            };
+            Ok(())
+        }
+        fn names(&self, plugin: &str) -> Vec<String> {
+            self.0.lock().keys().filter(|(p, _)| p == plugin).map(|(_, n)| n.clone()).collect()
+        }
+    }
+
+    let f = fixture(Limits::default());
+    let keychain = Arc::new(Keychain::default());
+    f.host.set_secret_store(keychain.clone());
+    let pkg = f._tmp.path().join("grouped");
+    copy_dir(&sample("ai-completion"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        manifest,
+        format!("{text}\n[[contributes.secretGroups]]\nname = \"credential\"\nlabel = \"Connection passwords\"\n"),
+    )
+    .unwrap();
+    let old = f._tmp.path().join("grouped-old");
+    copy_dir(&pkg, &old);
+    let gated = std::fs::read_to_string(old.join("plugin.toml")).unwrap().replace("^1.26", "^1.25");
+    std::fs::write(old.join("plugin.toml"), gated).unwrap();
+    let refused = f.host.install_from_dir(&old, &Consent::default());
+    assert!(format!("{refused:?}").contains("new in plugin API 1.26"), "{refused:?}");
+    f.install(&pkg);
+    let id = "test.ai-completion";
+    f.host.set_secret(id, "credential/one", Some("pw-1")).unwrap();
+    f.host.set_secret(id, "credential/two", Some("pw-2")).unwrap();
+    assert!(f.host.set_secret(id, "other/one", Some("x")).is_err(), "undeclared group");
+    assert!(f.host.set_secret(id, "credential/", Some("x")).is_err(), "empty entry");
+    assert!(f.host.set_secret(id, "credential/a/b", Some("x")).is_err(), "nested entry");
+    assert!(f.host.set_secret(id, "nope", Some("x")).is_err(), "undeclared secret");
+    let list = f.host.secrets(id).unwrap();
+    assert!(list.contains(&("credential/one".to_owned(), true)));
+    assert!(list.contains(&("credential/two".to_owned(), true)));
+    assert!(list.contains(&("api-key".to_owned(), false)));
+    f.host.set_secret(id, "credential/one", None).unwrap();
+    assert!(!f.host.secrets(id).unwrap().iter().any(|(n, _)| n == "credential/one"));
+    f.host.uninstall(id).unwrap();
+    assert!(keychain.0.lock().is_empty(), "entries outlive the plugin: {:?}", keychain.0.lock());
+}
+
+/// One plugin stores at most `MAX_SECRETS_PER_PLUGIN` secrets, group entries
+/// included; a new entry past the ceiling is refused, an overwrite still works.
+#[test]
+fn secret_groups_are_capped_per_plugin() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("capped");
+    copy_dir(&sample("ai-completion"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        manifest,
+        format!("{text}\n[[contributes.secretGroups]]\nname = \"credential\"\nlabel = \"Connection passwords\"\n"),
+    )
+    .unwrap();
+    f.install(&pkg);
+    let id = "test.ai-completion";
+    for i in 0..MAX_SECRETS_PER_PLUGIN {
+        f.host.set_secret(id, &format!("credential/{i}"), Some("x")).unwrap();
+    }
+    assert!(f.host.set_secret(id, "credential/over", Some("x")).is_err(), "ceiling not enforced");
+    f.host.set_secret(id, &format!("credential/{}", MAX_SECRETS_PER_PLUGIN - 1), Some("y")).unwrap();
 }
 
 /// Plugin API 1.0 leaves room to grow: event kinds are names, and the editor
@@ -8687,7 +8825,7 @@ fn actionable_decoration_bounds_are_enforced() {
     let f = fixture(Limits::default());
     f.install(&sample("decorations"));
     for (mode, needle) in [
-        ("five", "4 actions"),
+        ("9", "at most 8 actions"),
         ("empty-label", "label"),
         ("big-label", "label"),
         ("control-label", "label"),
@@ -8718,6 +8856,111 @@ fn actionable_decoration_requires_api_1_21() {
     assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
 }
 
+/// API 1.26: font decorations carry typography overrides; unset dimensions stay
+/// unset, an empty override is dropped, and a style may be empty when font is set.
+#[test]
+fn font_decorations_carry_typography_and_partial_overrides() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    f.take_events();
+    f.run("decorations", "fonts", Some("src/notes.txt")).unwrap();
+    let sets = f.host.decoration_sets();
+    let set = &sets["decorations"][0];
+    assert_eq!((set.set_id.as_str(), set.tree), ("example", false));
+    assert_eq!(set.items.len(), 3);
+    let full = ide_plugin::DecorationFont {
+        family: Some(ide_plugin::DecorationFontFamily::Editor),
+        size_percent: Some(150),
+        weight: Some(ide_plugin::DecorationFontWeight::Bold),
+        style: Some(ide_plugin::DecorationFontStyle::Italic),
+    };
+    assert_eq!(set.items[0].font, Some(full.clone()));
+    assert_eq!(set.items[1].style, "", "an empty style is allowed when the item carries a font");
+    assert_eq!(
+        set.items[1].font,
+        Some(ide_plugin::DecorationFont {
+            weight: Some(ide_plugin::DecorationFontWeight::Semibold),
+            ..Default::default()
+        })
+    );
+    assert_eq!(set.items[2].font, None, "an empty font override is dropped");
+    let carried = f
+        .take_events()
+        .into_iter()
+        .find_map(|(_, e)| match e {
+            PluginEvent::DecorationsChanged { plugin_id, sets } if plugin_id == "decorations" => Some(sets),
+            _ => None,
+        })
+        .expect("DecorationsChanged emitted");
+    assert_eq!(carried[0].items[0].font, Some(full));
+    f.run("decorations", "clear", None).unwrap();
+    assert!(f.host.decoration_sets()["decorations"].is_empty());
+}
+
+/// API 1.26: inline labels carry typography overrides and their colors normalize as usual.
+#[test]
+fn label_fonts_carry_typography_and_colors() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    f.run("decorations", "label-fonts", Some("src/notes.txt")).unwrap();
+    let sets = f.host.decoration_sets();
+    let set = &sets["decorations"][0];
+    assert_eq!(set.items.len(), 2);
+    assert_eq!(set.items[0].label.as_deref(), Some("a"));
+    assert_eq!(set.items[0].range.start, ide_core::Pos { line: 0, col: 0 });
+    assert_eq!(set.items[0].range.start, set.items[0].range.end);
+    assert_eq!(
+        set.items[0].colors,
+        Some(ide_plugin::DecorationColors { foreground: Some("#101010".into()), background: Some("#fafafa".into()) })
+    );
+    assert_eq!(
+        set.items[0].font,
+        Some(ide_plugin::DecorationFont {
+            family: Some(ide_plugin::DecorationFontFamily::Ui),
+            size_percent: Some(80),
+            weight: Some(ide_plugin::DecorationFontWeight::Medium),
+            style: Some(ide_plugin::DecorationFontStyle::Normal),
+        })
+    );
+    assert_eq!(set.items[1].label.as_deref(), Some("s"));
+    assert_eq!(set.items[1].range.start, ide_core::Pos { line: 0, col: 4 });
+    assert_eq!(set.items[1].colors, None);
+    assert_eq!(
+        set.items[1].font,
+        Some(ide_plugin::DecorationFont { style: Some(ide_plugin::DecorationFontStyle::Italic), ..Default::default() })
+    );
+}
+
+/// API 1.26: a font size outside 50-200% fails the whole call and stores nothing.
+#[test]
+fn font_decoration_size_bounds_are_enforced() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    for mode in ["small", "large"] {
+        let err = f.run("decorations", "fonts-bad", Some(&format!("{mode} src/notes.txt"))).unwrap_err();
+        assert!(err.contains("50-200"), "{mode}: {err}");
+        assert!(f.host.decoration_sets().get("decorations").is_none_or(|s| s.is_empty()), "{mode}: nothing is stored");
+    }
+}
+
+/// API 1.26: a pre-1.26 `engines.openidea` is refused by `require_api` for font calls, not trapped.
+#[test]
+fn font_decorations_require_api_1_26() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("decorations-125");
+    copy_dir(&sample("decorations"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
+    std::fs::write(&manifest, text).unwrap();
+    f.install(&pkg);
+    let err = f.run("decorations", "fonts", Some("src/notes.txt")).unwrap_err();
+    assert!(err.contains("set engines.openidea"), "{err}");
+    assert!(err.contains("1.26"), "{err}");
+    let info = f.host.info_of("decorations").unwrap();
+    assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
+}
+
 // ─── Project window groups ────────────────────────────────────────────────────
 // A group's container root holds only `.openidea` metadata; the files live in
 // the member projects. The plugin surface reaches them like the editor and the
@@ -8739,19 +8982,29 @@ struct GroupFixture {
 
 impl GroupFixture {
     fn new() -> Self {
+        Self::with(false)
+    }
+
+    /// `alpha` opened as a project with `beta` attached to it: `root` is `alpha`.
+    fn attached() -> Self {
+        Self::with(true)
+    }
+
+    fn with(attached: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let base = ide_core::canonicalize(tmp.path()).unwrap();
-        let (root, alpha, beta) = (base.join("workspace"), base.join("alpha"), base.join("beta"));
+        let (alpha, beta) = (base.join("alpha"), base.join("beta"));
+        let root = if attached { alpha.clone() } else { base.join("workspace") };
         let inner = alpha.join("inner");
         for dir in [alpha.join("src"), inner.join("mappers"), beta.join("src")] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        ide_workspace::workspace::Workspace::save(
-            &root,
-            "Group",
-            vec![alpha.clone(), inner.clone(), beta.clone()],
-            true,
-        )
+        if attached {
+            ide_workspace::workspace::Workspace::attach(&root, "Alpha", vec![alpha.clone(), beta.clone()])
+        } else {
+            let members = vec![alpha.clone(), inner.clone(), beta.clone()];
+            ide_workspace::workspace::Workspace::save(&root, "Group", members, true)
+        }
         .unwrap();
         std::fs::write(alpha.join("src/needle.php"), "alpha needle\n").unwrap();
         std::fs::write(inner.join("mappers/route.idx"), "def route:item\nref route:item\n").unwrap();
@@ -8903,6 +9156,35 @@ fn project_search_reaches_workspace_members() {
     assert!(!own.contains("needle.php"), "{own}");
     // What is outside every root is never found.
     assert!(!search(&f.root, "top secret").contains("secret.txt"));
+}
+
+/// The same holds for projects attached to an open one, whose own root comes first in
+/// the workspace.
+#[test]
+fn attached_projects_are_reached_like_workspace_members() {
+    let f = GroupFixture::attached();
+    let host = HostWorkspace(Arc::downgrade(&f.host));
+    assert_eq!(f.listed_roots(), [f.alpha.clone(), f.beta.clone()]);
+    assert_eq!(host.member_roots(&f.root), std::slice::from_ref(&f.beta));
+
+    f.install(&sample("path-events"));
+    let notes = f.beta.join("src/Notes.txt");
+    let project =
+        |path: &Path| f.run("test.path-events", "project", Some(path.to_str().unwrap()), None).unwrap().unwrap();
+    assert_eq!(project(&f.alpha.join("src/needle.php")), to_ipc(&f.alpha));
+    assert_eq!(project(&notes), to_ipc(&f.beta));
+
+    f.install(&misbehave_pkg());
+    assert_eq!(f.run("misbehave", "read", Some(notes.to_str().unwrap()), None).unwrap().unwrap(), "beta needle\n");
+    let outside = f.base.join("secret.txt");
+    let err = f.run("misbehave", "read", Some(outside.to_str().unwrap()), None).unwrap_err();
+    assert!(err.contains("outside the project root"), "{err}");
+
+    f.install(&sample("api14"));
+    let search = |root: &Path| f.run("api14", "search-text", Some("needle"), Some(root)).unwrap().unwrap();
+    let all = search(&f.root);
+    assert!(all.contains("needle.php") && all.contains("Notes.txt"), "{all}");
+    assert!(!search(&f.beta).contains("needle.php"));
 }
 
 /// The document-indexer covers member files: discovery offers them, indexing

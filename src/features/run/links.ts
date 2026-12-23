@@ -3,6 +3,7 @@
  * common toolchains, plus URLs. Positions are 1-based as printed; consumers
  * convert to the IDE's 0-based lines.
  */
+import { CJK_PUNCTUATION } from "@/platform/urlText";
 
 export interface FileTarget {
   /** As printed (relative, absolute or a bare file name). */
@@ -52,7 +53,7 @@ const num = (s: string | undefined) => (s ? Number(s) : undefined);
 
 // All link matchers anchor on a fixed delimiter or bounded suffix so scanning
 // stays strictly linear even on multi-kilobyte lines with no matches.
-const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/g;
+const URL_RE = new RegExp(`\\bhttps?:\\/\\/[^\\s<>"'\`${CJK_PUNCTUATION}]+`, "g");
 const PYTHON_RE = /File "([^"]+)", line (\d+)/g;
 const JVM_FRAME_RE = /\(([\p{L}\p{M}\w$.-]+\.(?:java|kt|kts|scala|groovy|clj)):(\d+)\)/gu;
 const NODE_SUFFIX_RE = /(\.[A-Za-z]\w{0,9}):(\d+):(\d+)/g;

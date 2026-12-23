@@ -7,6 +7,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -40,6 +41,7 @@ import {
   opensExternally,
   menuGroupItems,
   prepareMenuGroups,
+  usePaneShown,
   documentLabel,
   useDocumentLabels,
   useFileDecoration,
@@ -1062,8 +1064,11 @@ export function ProjectView() {
   const tabPath = useSyncExternalStore(subscribeActiveTab, activeTabPath);
   const tabDoc = useDocMeta((s) => (tabPath ? s[tabPath]?.doc : undefined));
   const activePath = tabDoc != null && tabDoc === editorDoc ? tabPath : editorPath;
+  const paneShown = usePaneShown();
+  // An explicit navigation may itself open Project. Finishing it must not trigger another reveal.
+  const hasExplicitTarget = useEffectEvent(() => editing || revealRequest?.focus || revealRequest?.explain);
   useEffect(() => {
-    if (!options.autoscrollFromSource || !activePath) return;
+    if (!paneShown || !options.autoscrollFromSource || !activePath || hasExplicitTarget()) return;
     const tree = useProjectTree.getState();
     const parent = parentOf(activePath);
     const entries = tree.listings.get(parent);
@@ -1083,7 +1088,7 @@ export function ProjectView() {
       };
     }
     revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
-  }, [activePath, options.autoscrollFromSource]);
+  }, [activePath, options.autoscrollFromSource, paneShown]);
 
   const isExpandable = useCallback(
     (n: ProjectNode) =>

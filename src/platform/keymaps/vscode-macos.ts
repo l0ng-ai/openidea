@@ -34,6 +34,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.nextPage": [],
   "db.lastPage": [],
   "db.addRow": [],
+  "db.duplicateRows": [],
   "db.deleteRows": [],
   "db.restoreRows": [],
   "db.revertSelected": ["Meta+Alt+Z"],
@@ -139,6 +140,7 @@ export const vscodeMacos: Record<string, string[]> = {
   // Code
   "code.completion": ["Ctrl+Space"],
   "code.smartTypeCompletion": [],
+  "editor.chooseLookupItemReplace": ["Tab"],
   "editor.inlineCompletion.trigger": ["Alt+\\"],
   "editor.inlineCompletion.accept": ["Tab"],
   "editor.inlineCompletion.acceptWord": ["Meta+Right"],
@@ -447,7 +449,6 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.rollback": [],
   "vcs.addToVcs": [],
   "vcs.showDiff": [],
-  "vcs.reviewChanges": [],
   "vcs.log.changes.showDiff": [],
   "vcs.log.changes.createPatch": [],
   "vcs.log.changes.copyPatch": [],

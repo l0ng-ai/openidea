@@ -3,6 +3,7 @@ import type { Tree } from "@lezer/common";
 import type { LanguageSemantics, SemanticRange } from "../languages";
 import { registerLanguageSemantics } from "../languages";
 import { phpConstructAt, phpConstructDocumentation } from "./constructs";
+import { phpGenerateEntries } from "./generate";
 import { phpHighlight } from "./highlighting";
 import { phpLocalName } from "./locals";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
@@ -87,6 +88,7 @@ const phpSemantics: LanguageSemantics = {
       token.local = false;
   },
   intentions: phpReplaceQuotesIntentions,
+  generate: phpGenerateEntries,
 };
 
 registerLanguageSemantics("php", phpSemantics);

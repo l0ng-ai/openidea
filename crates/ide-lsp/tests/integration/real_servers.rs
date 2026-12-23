@@ -58,6 +58,7 @@ fn lang(id: &str, ext: &str, server: LanguageServerConfig) -> LanguageConfig {
         framework_files: Vec::new(),
         formatter: None,
         scratch_template: None,
+        injections: false,
         rainbow_brackets: Default::default(),
         editing: Default::default(),
         tree_sitter: None,
@@ -939,7 +940,12 @@ fn svelte_server(tools: &Path) -> LanguageServerConfig {
 fn npm_server(tools: &Path, name: &str, bin: &str, init: Option<serde_json::Value>) -> LanguageServerConfig {
     LanguageServerConfig {
         name: name.into(),
-        command: tools.join("node_modules/.bin").join(bin).to_string_lossy().into_owned(),
+        // npm's extensionless scripts are for POSIX shells.
+        command: tools
+            .join("node_modules/.bin")
+            .join(if cfg!(windows) { format!("{bin}.cmd") } else { bin.to_owned() })
+            .to_string_lossy()
+            .into_owned(),
         args: vec!["--stdio".into()],
         env: Default::default(),
         requires_env: Vec::new(),
@@ -1266,6 +1272,71 @@ async fn vtsls_parameter_hints_follow_webstorm() {
         [(2, "count:".into()), (2, "task:".into()), (3, "label:".into()), (3, "task:".into()), (4, ": number".into()),],
         "{hints:?}"
     );
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
+/// Script libraries in a JavaScript project without a config file: a contributed `.d.ts` declares
+/// a global, files share theirs on request, an edited library is read again, and clearing takes
+/// everything back. Set `OPENIDEA_TEST_NPM_TOOLS` to a dir with
+/// `npm i @vtsls/language-server@0.3.0 typescript@6`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires @vtsls/language-server and typescript@6 (OPENIDEA_TEST_NPM_TOOLS)"]
+async fn vtsls_script_libraries_reach_configless_projects() {
+    let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
+    let dir = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
+    let (root, library) = (base.join("project"), base.join("types/host.d.ts"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+    std::fs::write(&library, "declare const HostApp: { start(): number };\n").unwrap();
+    std::fs::write(root.join("util.js"), "function sharedHelper() { return 1; }\n").unwrap();
+    let text = "HostApp;\nsharedHelper;\ndocument;\n";
+    std::fs::write(root.join("main.js"), text).unwrap();
+    let bundled = LanguageRegistry::load(None).unwrap();
+    let bundled = bundled.get(&LanguageId::new("javascript")).unwrap().language_servers;
+    let bundled = bundled.iter().find(|s| s.name == "vtsls").unwrap();
+    let mut server = npm_server(&tools, "vtsls", "vtsls", None);
+    server.initialization_options = bundled.initialization_options.clone();
+    server.tsserver_project = true;
+    let (mgr, _events) = manager(&root, LanguageRegistry::from_configs(vec![lang("javascript", "js", server)]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &root.join("main.js"), &LanguageId::new("javascript"), 1, text);
+    let hover = |line: u32| {
+        let mgr = mgr.clone();
+        async move {
+            let hover = mgr.hover(doc, Pos::new(line, 2), Default::default()).await.ok()??;
+            // An unknown name is `any`.
+            Some(format!("{hover:?}")).filter(|h| !h.contains("typescript\\nany\\n"))
+        }
+    };
+    let wait = Duration::from_secs(60);
+    let absent =
+        |line: u32| retry("no declaration", wait, move || async move { hover(line).await.is_none().then_some(()) });
+    retry("the DOM of a plain project", wait, || hover(2)).await;
+    absent(0).await;
+    absent(1).await;
+
+    let libraries = ide_lsp::ScriptLibraries {
+        files: vec![library.clone()],
+        lib: vec![ide_lsp::script_lib_file("ES2020").unwrap()],
+        shared_globals: true,
+    };
+    mgr.set_script_libraries("test", libraries);
+    let shown = retry("the library's global", wait, || hover(0)).await;
+    assert!(shown.contains("start(): number"), "{shown}");
+    retry("another file's global", wait, || hover(1)).await;
+    absent(2).await;
+
+    // Replaced in one step, as plugins write files; tsserver watches its root files itself.
+    let edited = library.with_extension("tmp");
+    std::fs::write(&edited, "declare const HostApp: { restart(): string };\n").unwrap();
+    std::fs::rename(&edited, &library).unwrap();
+    retry("the edited library", wait, || async { hover(0).await.filter(|h| h.contains("restart(): string")) }).await;
+
+    mgr.set_script_libraries("test", Default::default());
+    retry("the DOM again", wait, || hover(2)).await;
+    absent(0).await;
+    absent(1).await;
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
 }
 

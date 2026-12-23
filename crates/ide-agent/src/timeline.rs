@@ -379,8 +379,8 @@ impl Timeline {
     }
 
     /// Adds or updates the card of subagent `id` from its `subagent_update`; returns the
-    /// card's index and whether the subagent just stopped working.
-    pub fn subagent(&mut self, id: &str, update: &Value, now: f64) -> (usize, bool) {
+    /// card's index and whether the subagent stopped or resumed working, respectively.
+    pub fn subagent(&mut self, id: &str, update: &Value, now: f64) -> (usize, bool, bool) {
         let existing = self.cards.get(id).copied();
         let announce = is_announcement(update);
         let index = match existing {
@@ -421,7 +421,7 @@ impl Timeline {
         let AgentEntry::Subagent { title, description, status, error, ended_ms, cancellable, .. } =
             &mut self.entries[index]
         else {
-            return (index, false);
+            return (index, false, false);
         };
         // A replayed announcement may supply missing details after the child has stopped.
         if announce && existing.is_some() {
@@ -432,7 +432,7 @@ impl Timeline {
                     *field = Some(value.to_owned());
                 }
             }
-            return (index, false);
+            return (index, false, false);
         }
         // Patch semantics: an omitted field is unchanged, `null` clears it.
         if let Some(v) = update.get("title") {
@@ -445,14 +445,16 @@ impl Timeline {
             *cancellable = v.get("cancel").is_some_and(Value::is_object);
         }
         let mut stopped = false;
+        let mut resumed = false;
         if let Some((next, message)) = update.get("state").and_then(subagent_status) {
             let working = matches!(next, AgentSubagentStatus::Running | AgentSubagentStatus::NeedsInput);
+            resumed = working && ended_ms.is_some();
             stopped = !working && ended_ms.is_none();
             *ended_ms = if working { None } else { ended_ms.or(Some(now)) };
             *status = next;
             *error = message;
         }
-        (index, stopped)
+        (index, stopped, resumed)
     }
 
     /// Sets (or with `append`, extends) what subagent `id` was asked or answered, on its card.
@@ -1136,6 +1138,7 @@ mod tests {
             id,
             title: "Run?".into(),
             command: None,
+            reason: None,
             options: vec![],
             questions: vec![],
             form: None,

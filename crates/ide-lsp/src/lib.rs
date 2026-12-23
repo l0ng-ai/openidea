@@ -15,6 +15,7 @@ mod closing_labels;
 mod compose;
 mod convert;
 mod doc_selectors;
+mod dockerfile;
 mod external_project;
 mod file_ops;
 mod file_watch;
@@ -70,6 +71,7 @@ mod watched_hold;
 mod xml_catalog;
 mod xml_comment;
 
+pub use external_project::{LIBRARY_SCRIPT_BYTES_LIMIT, ScriptLibraries, script_lib_file};
 pub use injections::{InjectedRange, InjectionProvider, MAX_INJECTED_DOCUMENT_BYTES};
 pub use inspect::{CheckedServer, DocumentCheck, FileInspection, InspectHost, InspectOptions};
 pub use java_build_coordinator::JavaBuildCoordinator;
@@ -440,6 +442,11 @@ struct JdtlsWorkspace {
     transitioning: bool,
 }
 
+/// The linked builds one java-analyzer serves: a single one keeps its own server.
+fn shared_builds(linked: &[PathBuf]) -> &[PathBuf] {
+    if linked.len() >= 2 { linked } else { &[] }
+}
+
 fn is_local_jdtls(config: &LanguageServerConfig) -> bool {
     config.name == "jdtls"
 }
@@ -472,6 +479,8 @@ pub struct LspManager {
     /// independent builds share one java-analyzer at the opened
     /// root, so navigation between them reaches workspace sources, not library copies.
     linked_build_roots: RwLock<Vec<PathBuf>>,
+    /// Set but not applied yet ([`Self::apply_linked_build_roots`]).
+    next_linked_build_roots: Mutex<Option<Vec<PathBuf>>>,
     java_build_exclusions: RwLock<ide_vfs::ExcludeMatcher>,
     /// The projects of a workspace window, as a container or attached to the opened one.
     java_workspace_projects: RwLock<Vec<PathBuf>>,
@@ -505,6 +514,8 @@ pub struct LspManager {
     servers_hook: RwLock<Option<Arc<ServersFn>>>,
     candidates_hook: RwLock<Option<Arc<CandidateFn>>>,
     excludes_hook: RwLock<Option<Arc<external_project::ExcludesFn>>>,
+    /// Script libraries by contributor ([`Self::set_script_libraries`]).
+    script_libraries: Mutex<BTreeMap<String, ScriptLibraries>>,
     watch_roots_hook: RwLock<Option<Arc<WatchRootsFn>>>,
     jdtls_shared_hook: RwLock<Option<Arc<JdtlsSharedFn>>>,
     locale_hook: RwLock<Option<Arc<LocaleFn>>>,
@@ -801,6 +812,9 @@ const JAVA_IMPLEMENTATIONS: &str = "openidea.java.implementations";
 /// with it, for implementation classes in dependencies: its standard request puts those at the
 /// start of the decompiled class instead of at the method.
 const JAVA_IMPLEMENTATION_LOCATIONS: &str = "openidea.java.implementationLocations";
+/// jdtls command (`java/java-usages`): the implementations of several types and methods of a
+/// library class. The standard request searches the JDK too, for one of them at a time.
+const JAVA_IMPLEMENTATION_MARKERS: &str = "openidea.java.implementationMarkers";
 
 /// The answer of [`JAVA_IMPLEMENTATIONS`]: `complete` when the type is declared in the
 /// sources, so no dependency can implement it.
@@ -858,6 +872,7 @@ impl LspManager {
             content_roots: RwLock::new(Vec::new()),
             jdtls_import_roots: RwLock::new(Vec::new()),
             linked_build_roots: RwLock::new(Vec::new()),
+            next_linked_build_roots: Mutex::new(None),
             java_build_exclusions: RwLock::new(ide_vfs::ExcludeMatcher::new(&[])),
             java_workspace_projects: RwLock::new(Vec::new()),
             java_workspace_members: RwLock::new(Vec::new()),
@@ -889,6 +904,7 @@ impl LspManager {
             servers_hook: RwLock::new(None),
             candidates_hook: RwLock::new(None),
             excludes_hook: RwLock::new(None),
+            script_libraries: Mutex::default(),
             watch_roots_hook: RwLock::new(None),
             jdtls_shared_hook: RwLock::new(None),
             locale_hook: RwLock::new(None),
@@ -969,15 +985,61 @@ impl LspManager {
     pub fn set_linked_build_roots(&self, mut roots: Vec<PathBuf>) {
         roots.sort();
         roots.dedup();
+        // Running java-analyzers change routes in `reconfigure`, which moves the open files with them.
         let changed = {
+            let servers = self.servers.lock();
             let mut current = self.linked_build_roots.write();
             let changed = *current != roots;
-            *current = roots;
+            if servers.iter().any(|s| s.name == "java-analyzer") {
+                *self.next_linked_build_roots.lock() = Some(roots);
+            } else {
+                *self.next_linked_build_roots.lock() = None;
+                *current = roots;
+            }
             changed
         };
         if changed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
         }
+    }
+
+    /// Applies the last [`Self::set_linked_build_roots`]: the own server of a build that now shares
+    /// one stops, and so does a shared server no build shares any more. Runs under `reconfigure_lock`.
+    async fn apply_linked_build_roots(&self) {
+        let (roots, left) = {
+            let mut current = self.linked_build_roots.write();
+            let Some(roots) = self.next_linked_build_roots.lock().take() else { return };
+            let mut left = shared_builds(&current).to_vec();
+            left.retain(|build| !shared_builds(&roots).contains(build));
+            *current = roots.clone();
+            (roots, left)
+        };
+        // A server with only library sources open has no project file that says where they go.
+        let library_only: Vec<ide_core::ServerId> = {
+            let docs = self.docs.lock();
+            let ids = |library| {
+                let docs = docs.values().filter(move |d| self.is_library(&d.path) == library);
+                docs.flat_map(|d| d.servers.iter().map(|a| a.server.id)).collect::<Vec<_>>()
+            };
+            let project = ids(false);
+            ids(true).into_iter().filter(|id| !project.contains(id)).collect()
+        };
+        self.replace_java_analyzers(|s| {
+            s.java_workspace_folders.is_none()
+                && !library_only.contains(&s.id)
+                && ide_core::canonicalize(&s.root).is_ok_and(|root| {
+                    // An opened folder that is a project itself serves every file in it either way.
+                    let shared = shared_builds(&roots).iter().any(|build| s.root == self.project_root_for(build));
+                    !shared
+                        && left.iter().any(|build| {
+                            *build != root
+                                && s.root == self.project_root_for(build)
+                                && launch::marked_root(&s.root, &s.root, &s.config.root_markers).is_none()
+                        })
+                        || (shared_builds(&roots).contains(&root) && s.root != self.project_root_for(&root))
+                })
+        })
+        .await;
     }
 
     /// The projects of the workspace window ([`Self::java_workspace_projects`]). Their folders are
@@ -1044,22 +1106,38 @@ impl LspManager {
         }
     }
 
-    /// Stops every java-analyzer and attaches the open files to the servers they get now.
     async fn restart_java_analyzer(&self) {
-        // Like `reconfigure`: no start races a reconfiguration, and none follows a shutdown.
         let _reconfigure = self.reconfigure_lock.lock().await;
+        self.replace_java_analyzers(|_| true).await;
+    }
+
+    /// Stops the `stale` java-analyzers and attaches the open files to the servers they get now.
+    async fn replace_java_analyzers(&self, stale: impl Fn(&Server) -> bool) {
+        // Like `reconfigure`, under its lock: no start races a reconfiguration, and none follows a shutdown.
         if self.shutting_down.load(Ordering::Acquire) || !self.execution_allowed.load(Ordering::Acquire) {
             return;
         }
-        let retired = {
+        let (retired, libraries) = {
             let _gate = self.injections.gate.lock();
             let mut servers = self.servers.lock();
-            let retired: Vec<_> = servers.iter().filter(|s| s.name == "java-analyzer").cloned().collect();
-            servers.retain(|s| s.name != "java-analyzer");
-            for doc in self.docs.lock().values_mut() {
-                doc.servers.retain(|a| a.server.name != "java-analyzer");
+            let retired: Vec<_> = servers.iter().filter(|s| s.name == "java-analyzer" && stale(s)).cloned().collect();
+            let gone = |s: &Arc<Server>| retired.iter().any(|r| r.id == s.id);
+            servers.retain(|s| !gone(s));
+            let mut docs = self.docs.lock();
+            // Library sources follow a project file of the server they were on.
+            let mut libraries: Vec<(DocId, LanguageId, PathBuf)> = Vec::new();
+            for (id, d) in docs.iter().filter(|(_, d)| self.is_library(&d.path)) {
+                let Some(server) = d.servers.iter().map(|a| &a.server).find(|s| gone(s)) else { continue };
+                let on_it =
+                    |p: &&DocState| p.servers.iter().any(|a| a.server.id == server.id) && !self.is_library(&p.path);
+                if let Some(project) = docs.values().find(on_it) {
+                    libraries.push((*id, project.language.clone(), project.path.clone()));
+                }
             }
-            retired
+            for doc in docs.values_mut() {
+                doc.servers.retain(|a| !gone(&a.server));
+            }
+            (retired, libraries)
         };
         if retired.is_empty() {
             return;
@@ -1068,10 +1146,26 @@ impl LspManager {
             self.stop_instance(server, true).await;
         }
         self.forget(&retired);
-        self.attach_fallbacks();
-        let pending: Vec<_> = self.servers.lock().iter().filter(|s| s.name == "java-analyzer").cloned().collect();
-        for server in pending {
+        for (id, language, path) in libraries {
+            let _gate = self.injections.gate.lock();
+            let Some(server) = self.servers_for(&language, &path).into_iter().find(|s| s.name == "java-analyzer")
+            else {
+                continue;
+            };
+            if let Some(d) = self.docs.lock().get_mut(&id)
+                && !d.servers.iter().any(|a| a.server.name == server.name)
+            {
+                let mut attached = Attached { server: server.clone(), opened_gen: None };
+                self.open_attachment(d, &mut attached);
+                d.servers.push(attached);
+            }
             self.ensure_started(&server);
+        }
+        self.attach_fallbacks();
+        // Stopping cleared the diagnostics of files that may be open on another java-analyzer by now.
+        let running: Vec<_> = self.servers.lock().iter().filter(|s| s.name == "java-analyzer").cloned().collect();
+        for server in running {
+            self.resend_server_diagnostics(&server);
         }
     }
 
@@ -1107,7 +1201,7 @@ impl LspManager {
             }
         }
         let linked = self.linked_build_roots.read();
-        (if linked.len() >= 2 && linked.contains(&marked) { project.to_path_buf() } else { root }, None)
+        (if shared_builds(&linked).contains(&marked) { project.to_path_buf() } else { root }, None)
     }
 
     pub fn jdtls_import_roots(&self) -> Vec<PathBuf> {
@@ -1226,6 +1320,12 @@ impl LspManager {
     /// `path` as the project's roots spell it ([`ide_language::project_spelling`]).
     fn in_project_spelling<'a>(&self, path: &'a Path) -> std::borrow::Cow<'a, Path> {
         ide_language::project_spelling(path, |p| p.starts_with(self.project_root_for(p)))
+    }
+
+    /// Whether `path` is outside the project: a library source, served by some project's server.
+    fn is_library(&self, path: &Path) -> bool {
+        let path = self.in_project_spelling(path);
+        !path.starts_with(self.project_root_for(&path))
     }
 
     fn server_for(&self, cfg: &LanguageServerConfig, language: &LanguageId, path: &Path) -> Arc<Server> {
@@ -1425,8 +1525,16 @@ impl LspManager {
             let mut docs = self.docs.lock();
             for (id, servers) in wanted {
                 let Some(d) = docs.get_mut(&id) else { continue };
+                let library = self.is_library(&d.path);
                 for server in &servers {
-                    if d.servers.iter().any(|a| a.server.id == server.id) {
+                    if d.servers.iter().any(|a| {
+                        a.server.id == server.id
+                            // A library source has no server of its own: it stays on the one it has.
+                            || (library
+                                && server.name == "java-analyzer"
+                                && a.server.name == server.name
+                                && (a.server.is_starting() || a.server.running().is_some()))
+                    }) {
                         continue;
                     }
                     let mut attached = Attached { server: server.clone(), opened_gen: None };
@@ -3156,6 +3264,49 @@ impl LspManager {
         self.goto_each(GotoKind::Implementation, doc, positions, cancel).await
     }
 
+    /// [`Self::implementations`] in a library class jdtls opened, in one request.
+    async fn java_library_implementations(
+        &self,
+        doc: DocId,
+        positions: &[Pos],
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<Vec<Location>>> {
+        let (_, cap, feature) = goto_method(GotoKind::Implementation);
+        let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
+        let supported = |t: &&Target| {
+            t.server.name == jdtls::SERVER && t.caps().commands().iter().any(|c| c == JAVA_IMPLEMENTATION_MARKERS)
+        };
+        let Some(t) = targets.iter().find(supported) else {
+            return Err(IdeError::unavailable("the language server lists no implementations for library classes"));
+        };
+        let at: Vec<_> = positions
+            .iter()
+            .map(|pos| {
+                let position = &snap.pos_params(t, *pos)["position"];
+                json!([position["line"], position["character"]])
+            })
+            .collect();
+        let uri = snap.pos_params(t, Pos::default())["textDocument"]["uri"].clone();
+        let found: Vec<Vec<lsp::Location>> = self
+            .call(
+                t,
+                "workspace/executeCommand",
+                json!({ "command": JAVA_IMPLEMENTATION_MARKERS, "arguments": [uri, at] }),
+                Some(&cancel),
+                LONG_TIMEOUT,
+            )
+            .await?;
+        let mut out = Vec::with_capacity(positions.len());
+        for locations in found {
+            let mut locs = convert::goto_response(&self.conv(t.enc()), lsp::GotoDefinitionResponse::Array(locations));
+            locs.iter_mut().for_each(|l| self.use_open_jdt_source(&snap, l));
+            self.note_virtual(&t.server, locs.iter().map(|l| l.uri.as_deref()));
+            out.push(locs);
+        }
+        out.resize_with(positions.len(), Vec::new);
+        Ok(out)
+    }
+
     /// The same `kind` of go-to request at each of `positions`, with the answers of
     /// [`Self::implementations`] (the ↑ gutter markers of languages without a type hierarchy).
     pub async fn goto_each(
@@ -3165,6 +3316,11 @@ impl LspManager {
         positions: &[Pos],
         cancel: CancellationToken,
     ) -> IdeResult<Vec<Vec<Location>>> {
+        if matches!(kind, GotoKind::Implementation)
+            && self.snapshot(doc).is_ok_and(|snap| virtual_doc::scheme(snap.uri.as_str()) == "jdt")
+        {
+            return self.java_library_implementations(doc, positions, cancel).await;
+        }
         let (method, cap, feature) = goto_method(kind);
         let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
         let requests = positions.iter().copied().map(|pos| {
@@ -6420,6 +6576,7 @@ impl LspManager {
             return;
         }
         let existing: Vec<ide_core::ServerId> = self.servers.lock().iter().map(|s| s.id).collect();
+        self.apply_linked_build_roots().await;
         self.reconfigure_jdtls_workspace().await;
         self.stop_unlisted().await;
         let Some(me) = self.me.upgrade() else { return };
@@ -6662,12 +6819,16 @@ impl LspManager {
     pub fn resend_diagnostics(&self) {
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
         for server in servers {
-            let encoding = server.running().map(|r| r.caps.read().encoding).unwrap_or_default();
-            for (path, items) in server.diagnostics_by_path() {
-                self.emit_diagnostics(&server, path, items, encoding);
-            }
+            self.resend_server_diagnostics(&server);
         }
         self.resend_asmdef_diagnostics();
+    }
+
+    fn resend_server_diagnostics(&self, server: &Arc<Server>) {
+        let encoding = server.running().map(|r| r.caps.read().encoding).unwrap_or_default();
+        for (path, items) in server.diagnostics_by_path() {
+            self.emit_diagnostics(server, path, items, encoding);
+        }
     }
 
     /// Delay notifications of `server`'s current generation until the returned hold is opened.
@@ -6728,6 +6889,8 @@ impl LspManager {
             Some(_) => Ok(()),
             // Still importing the project: the restart worked, the server is just not ready yet.
             None if s.is_starting() => Ok(()),
+            // Linking its project replaced it meanwhile.
+            None if s.root.is_dir() && !self.servers.lock().iter().any(|r| r.id == s.id) => Ok(()),
             None => {
                 Err(IdeError::unavailable(s.status_message().unwrap_or_else(|| format!("{} failed to start", s.name))))
             }

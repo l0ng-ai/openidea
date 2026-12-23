@@ -74,8 +74,6 @@ export interface VcsState {
   stashesLoaded: boolean;
   /** Bumped after each refresh; gutters re-query hunks when it changes. */
   version: number;
-  /** Roots covered by this version, even when rewriting a modified file left its status unchanged. */
-  refreshedRoots: string[];
   /** Git metadata changed, or the user requested fresh Log refs. */
   refsVersion: number;
   /** Per-repository ref version: advances only for repositories whose refs changed (or on manual refresh). */
@@ -113,7 +111,6 @@ const initial: VcsState = {
   stashes: [],
   stashesLoaded: false,
   version: 0,
-  refreshedRoots: [],
   refsVersion: 0,
   repoRefsVersion: {},
   serverRefsKeys: {},
@@ -504,13 +501,9 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
     useVcs.setState({ loading: true });
     try {
       const s = useVcs.getState();
-      // Git's branches are local refs. Another system's lines are on its server: they are read
-      // when the branches popup opens (`loadBranches`), never in a background refresh, so an
-      // offline server or a login prompt cannot hold up the Changes view.
-      const remoteLines = kindOf(s, s.repo ?? s.roots[0]) !== "git";
       const scoped = Promise.all([
         call(commands.vcsBranchInfo(s.repo)),
-        s.stashesLoaded ? call(commands.vcsStashes(s.repo)) : Promise.resolve(s.stashes),
+        s.stashesLoaded ? call(commands.vcsStashes(s.repo)) : null,
       ]).then(
         (values) => ({ values }),
         (error: unknown) => ({ error }),
@@ -654,7 +647,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       const [branch, stashes] = selected.values;
       const operations = Object.fromEntries(activeRoots.filter((r) => r.operation).map((r) => [r.root, r.operation!]));
       // `null` (before the first refresh) is the primary repository, listed first.
-      const shown = s.repo && roots.includes(s.repo) ? s.repo : (roots[0] ?? null);
+      const shown = currentState.repo && roots.includes(currentState.repo) ? currentState.repo : roots[0]!;
       const repo = attentionRepo(shown, s.operations, operations) ?? shown;
       const heads = Object.fromEntries(
         activeRoots.map((r) => [
@@ -672,11 +665,14 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       const resolvedConflicts = new Set(activeRoots.flatMap((r) => r.resolvedConflicts ?? []));
       useVcs.setState({
         ...ownership,
+        ...(!sameRoots && { roots }),
         operations,
         heads,
         resolvedConflicts,
       });
-      if (repo !== s.repo || !sameRoots) useVcs.setState({ roots: sameRoots ? s.roots : roots, repo });
+      // A new operation can switch repositories just like a selection in the branch popup.
+      if (repo !== shown) void selectRepo(repo);
+      else if (repo !== currentState.repo) useVcs.setState({ repo });
       // The root selected now: another may have been selected while this refresh ran.
       setContext("vcsKind", kindOf({ kinds }, useVcs.getState().repo ?? repo));
       setContext(
@@ -705,29 +701,27 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       applyStatus(nextStatus, branch, s.repo ?? roots[0] ?? null);
       const liveState = useVcs.getState();
       const selectedRepo = liveState.repo ?? roots[0] ?? null;
+      // Git's branches are local refs. Another system's lines are on its server: they are read
+      // when the branches popup opens (`loadBranches`), never in a background refresh, so an
+      // offline server or a login prompt cannot hold up the Changes view.
       const needBranches =
         liveState.branchesLoaded &&
-        !remoteLines &&
         selectedRepo !== null &&
-        (changedSet.has(selectedRepo) ||
-          nextServerRefsKeys[selectedRepo] === undefined ||
-          cachedGitBranches(selectedRepo) === undefined);
-      if (needBranches) {
-        const branches = await branchLines(selectedRepo, false);
-        if (generation !== projectGeneration) return;
-        useVcs.setState({
-          branches: sameBranches(useVcs.getState().branches, branches) ? useVcs.getState().branches : branches,
-          stashes,
-          error: null,
-        });
-      } else {
-        useVcs.setState({ stashes, error: null });
-      }
-      // Branch info and branches above are of another repository: load the selected one's.
-      if (repo !== shown || (s.repo && repo !== s.repo)) {
-        useVcs.setState({ branchesLoaded: false, stashesLoaded: false });
-        void refreshNow();
-      }
+        kindOf(liveState, selectedRepo) === "git" &&
+        // Without a refs token, don't repeat a lookup first made during this scan.
+        (nextServerRefsKeys[selectedRepo] === undefined
+          ? selectedRepo === queriedRepo && s.branchesLoaded
+          : changedSet.has(selectedRepo) || cachedGitBranches(selectedRepo) === undefined);
+      const branches = needBranches ? await branchLines(selectedRepo, false) : null;
+      if (generation !== projectGeneration) return;
+      // Stashes were requested before the status scan, branches after it. Each needs its own root check.
+      const current = currentRepoRoot();
+      useVcs.setState((state) => ({
+        ...(current === selectedRepo &&
+          branches && { branches: sameBranches(state.branches, branches) ? state.branches : branches }),
+        ...(current === queriedRepo && stashes && { stashes }),
+        error: null,
+      }));
     } catch (e) {
       if (generation === projectGeneration) {
         useVcs.setState({ error: e instanceof Error ? e.message : String(e) });
@@ -737,7 +731,6 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         useVcs.setState((st) => ({
           loading: false,
           version: st.version + 1,
-          refreshedRoots: scopedList ? [...new Set([...scopedList, ...changedRefRepos])] : st.roots,
           refsVersion: bumpRefsVersion ? st.refsVersion + 1 : st.refsVersion,
         }));
       }
@@ -783,14 +776,7 @@ export function refreshPathsNow(paths: readonly string[]): Promise<void> {
       const merged = current.statusLoaded ? mergeScoped(current.status, paths, fresh) : null;
       if (!merged) return false;
       applyStatus(merged, current.branch);
-      const refreshedRoots = new Set<string>();
-      for (const path of paths) {
-        const owner = repoOf(path);
-        if (owner) refreshedRoots.add(owner);
-        for (const root of current.roots)
-          if (root === path || root.startsWith(stripSlash(path) + "/")) refreshedRoots.add(root);
-      }
-      useVcs.setState((st) => ({ version: st.version + 1, refreshedRoots: [...refreshedRoots] }));
+      useVcs.setState((st) => ({ version: st.version + 1 }));
       return true;
     } catch {
       return false;
@@ -919,6 +905,28 @@ export function applyStatus(
   } else if (before.length !== conflicts.length || before.some((f, i) => f.path !== conflicts[i]?.path)) {
     conflictListener?.(conflicts);
   }
+}
+
+/**
+ * Takes `paths` out of the conflicted files once their conflicts are resolved. The refresh that
+ * follows reads the whole repository, which can take a while, and corrects their kind.
+ */
+export function markConflictsResolved(paths: readonly string[]) {
+  const s = useVcs.getState();
+  const done = new Set(paths.map(stripSlash));
+  const resolved = conflictedFiles(s.status).filter((f) => done.has(stripSlash(f.path)));
+  if (!resolved.length) return;
+  // Git keeps what is needed to reopen a conflict only during an operation such as a merge.
+  const reopenable = resolved.filter((f) => s.operations[repoOf(f.path, s.roots) ?? ""]);
+  if (reopenable.length)
+    useVcs.setState({
+      resolvedConflicts: new Set([...s.resolvedConflicts, ...reopenable.map((f) => stripSlash(f.path))]),
+    });
+  const rows = new Set(resolved);
+  applyStatus(
+    s.status.map((f) => (rows.has(f) ? { ...f, staged: "modified" as const, unstaged: null } : f)),
+    s.branch,
+  );
 }
 
 /**

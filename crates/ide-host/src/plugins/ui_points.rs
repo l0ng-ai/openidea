@@ -23,6 +23,7 @@
 //! icon = "icons/branch.svg"        # API 1.21: built-in name or package SVG (`iconDark` for dark themes); optional if `text` is given
 //! text = "…"                       # optional when `icon` is given (API 1.21); code replaces it with `set-status-item("branch", …)`
 //! command = "show"
+//! when = "workspaceContains:pom.xml" # API 1.26: optional; while false the item is hidden
 //!
 //! [contributes.settings]
 //! schema = "settings.schema.json"  # {"properties": {"key": {"type": "boolean", "default": true, …}}}
@@ -97,7 +98,9 @@
 //! path = "templates/drawing.excalidraw"
 //! ```
 
-use ide_extension::{LOCALES_DIR, Package, UiDecl, decode, validate_item_id, validate_when};
+use ide_extension::{
+    Capability, LOCALES_DIR, Package, UiDecl, decode, valid_url_handler_host, validate_item_id, validate_when,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,6 +122,7 @@ pub const EDITOR_PANELS: &str = "editorPanels";
 pub const OVERLAYS: &str = "overlays";
 /// A web page that skins the status bar's background task progress indicator (API 1.23).
 pub const PROGRESS_BAR: &str = "progressBar";
+pub const CARET_EFFECTS: &str = "caretEffects";
 pub const DIALOGS: &str = "dialogs";
 pub const WEB_TABS: &str = "webTabs";
 pub const RUN_CONFIG_TYPES: &str = "runConfigTypes";
@@ -126,8 +130,18 @@ pub const RUN_ANYTHING: &str = "runAnything";
 /// Entries of the Clone Repository dialog's source list, each a web page.
 pub const CLONE_SOURCES: &str = "cloneSources";
 /// The points whose declarations can name a `web` page (served, messaged, sent view events).
-pub const WEB_POINTS: [&str; 9] =
-    [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, WEB_TABS, RUN_CONFIG_TYPES, CLONE_SOURCES, PROGRESS_BAR];
+pub const WEB_POINTS: [&str; 10] = [
+    VIEWS,
+    CUSTOM_EDITORS,
+    EDITOR_PANELS,
+    OVERLAYS,
+    DIALOGS,
+    WEB_TABS,
+    RUN_CONFIG_TYPES,
+    CLONE_SOURCES,
+    PROGRESS_BAR,
+    CARET_EFFECTS,
+];
 pub const FILE_ICONS: &str = "fileIcons";
 pub const MARKER_ICONS: &str = "markerIcons";
 pub const FILE_TEMPLATES: &str = "fileTemplates";
@@ -135,6 +149,8 @@ pub const COMMIT_CHECKS: &str = "commitChecks";
 pub const SERVER_COMMANDS: &str = "serverCommands";
 /// A merge editor the user can choose instead of the built-in one (API 1.26).
 pub const MERGE_EDITOR: &str = "mergeEditor";
+/// URL handlers letting an enabled plugin open matching `http:`/`https:` links inside the IDE (API 1.26).
+pub const URL_HANDLERS: &str = "urlHandlers";
 
 const VIEW_ITEM_MENU: &str = "viewItem.context";
 /// The toolbar above the commit message (Commit tool window and dialog).
@@ -515,6 +531,8 @@ struct StatusDecl {
     align: String,
     #[serde(default)]
     priority: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<String>,
 }
 
 fn right() -> String {
@@ -546,6 +564,10 @@ pub(super) fn status_item(pkg: &Package, decl: toml::Value) -> Result<UiDecl, St
     }
     if let Some(c) = &d.command {
         declared_command(pkg, STATUS_BAR, c)?;
+    }
+    if let Some(when) = &d.when {
+        pkg.manifest.needs_api("contributes.statusBar.when", 26)?;
+        validate_when(when).map_err(|e| format!("contributes.statusBar: {e}"))?;
     }
     let mut files = Vec::new();
     let mut assets = Vec::new();
@@ -1611,6 +1633,50 @@ pub(super) fn overlay(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String
     Ok(out)
 }
 
+fn unique_web_id(pkg: &Package, own: &str, id: &str, what: &str) -> Result<(), String> {
+    for point in WEB_POINTS.into_iter().filter(|point| *point != own) {
+        if pkg.manifest.declarations(point).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(id)) {
+            return Err(format!("{what}: {point} already declares the same id"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CaretEffectDecl {
+    id: String,
+    web: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<String>,
+}
+
+/// `[[contributes.caretEffects]]` (API 1.26): a non-interactive page per text editor.
+pub(super) fn caret_effect(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: CaretEffectDecl = decode(CARET_EFFECTS, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{CARET_EFFECTS}"), 26)?;
+    validate_item_id(&d.id, "caret effect id")?;
+    let what = format!("caret effect {:?}", d.id);
+    if pkg
+        .manifest
+        .declarations(CARET_EFFECTS)
+        .iter()
+        .filter(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id))
+        .nth(1)
+        .is_some()
+    {
+        return Err(format!("{what}: duplicate caret effect id"));
+    }
+    unique_web_id(pkg, CARET_EFFECTS, &d.id, &what)?;
+    if let Some(when) = &d.when {
+        validate_when(when).map_err(|e| format!("{what}: {e}"))?;
+    }
+    let files = super::web::web_files(pkg, &d.web, &what)?;
+    let mut out = UiDecl::new(d.id.clone(), d.id.clone(), json(&d)?);
+    out.files = files;
+    Ok(out)
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum ProgressBarSurface {
@@ -1643,11 +1709,7 @@ pub(super) fn progress_bar(pkg: &Package, decl: toml::Value) -> Result<UiDecl, S
     if d.surfaces.as_ref().is_some_and(|surfaces| surfaces.len() != 1) {
         return Err(format!("{what}: `surfaces` must be [\"status-bar\"]"));
     }
-    for point in WEB_POINTS.into_iter().filter(|point| *point != PROGRESS_BAR) {
-        if pkg.manifest.declarations(point).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
-            return Err(format!("{what}: {point} already declares the same id"));
-        }
-    }
+    unique_web_id(pkg, PROGRESS_BAR, &d.id, &what)?;
     for (name, value, range) in [("width", d.width, PROGRESS_BAR_WIDTH), ("height", d.height, PROGRESS_BAR_HEIGHT)] {
         if !range.contains(&value) {
             return Err(format!("{what}: `{name}` is {}–{} pixels", range.start(), range.end()));
@@ -2318,6 +2380,85 @@ pub(super) fn merge_editor(pkg: &Package, decl: toml::Value) -> Result<UiDecl, S
         validate_when(when).map_err(|e| format!("contributes.{MERGE_EDITOR}: {e}"))?;
     }
     Ok(UiDecl::new(d.command.clone(), d.command.clone(), json(&d)?))
+}
+
+const MAX_URL_HANDLERS: usize = 16;
+const MAX_URL_HANDLER_HOSTS: usize = 32;
+const MAX_URL_HANDLER_PREFIXES: usize = 32;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UrlHandlerDecl {
+    /// Hostnames or leading-subdomain wildcards (`"slack.com"`, `"*.slack.com"`).
+    hosts: Vec<String>,
+    /// Optional URL path prefixes starting with `'/'` (`"/archives/"`, `"/docs/"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    path_prefixes: Vec<String>,
+    /// The plugin's command (`[[contributes.commands]]`); receives the clicked URL as its argument.
+    command: String,
+    /// Optional context-key guard evaluated before invoking `command`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<String>,
+}
+
+fn valid_url_handler_path_prefix(raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.len() > 256 {
+        return Err(format!("pathPrefix {raw:?} must be 1–256 bytes"));
+    }
+    if !raw.starts_with('/') {
+        return Err(format!("pathPrefix {raw:?} must start with '/'"));
+    }
+    if raw.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control() || b == b'?' || b == b'#') {
+        return Err(format!("pathPrefix {raw:?} must not contain whitespace, '?' or '#'"));
+    }
+    Ok(raw.to_owned())
+}
+
+/// `[[contributes.urlHandlers]]` (API 1.26): routes clicks on matching `http:`/`https:` URLs to
+/// one of the plugin's commands instead of launching the external browser. Returning `"unhandled"`
+/// (or failing) falls back to the browser.
+pub(super) fn url_handler(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let mut d: UrlHandlerDecl = decode(URL_HANDLERS, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{URL_HANDLERS}"), 26)?;
+    if pkg.manifest.declarations(URL_HANDLERS).len() > MAX_URL_HANDLERS {
+        return Err(format!("contributes.{URL_HANDLERS}: at most {MAX_URL_HANDLERS} URL handlers per plugin"));
+    }
+    if pkg.manifest.wasm.is_none() {
+        return Err(format!("contributes.{URL_HANDLERS}: needs `wasm` (the command runs in the plugin's code)"));
+    }
+    if d.hosts.is_empty() || d.hosts.len() > MAX_URL_HANDLER_HOSTS {
+        return Err(format!("contributes.{URL_HANDLERS}: expected 1–{MAX_URL_HANDLER_HOSTS} hosts"));
+    }
+    if d.path_prefixes.len() > MAX_URL_HANDLER_PREFIXES {
+        return Err(format!("contributes.{URL_HANDLERS}: at most {MAX_URL_HANDLER_PREFIXES} pathPrefixes"));
+    }
+    let mut normalized_hosts = Vec::with_capacity(d.hosts.len());
+    let mut seen_hosts = BTreeSet::new();
+    for raw in &d.hosts {
+        let host = valid_url_handler_host(raw).map_err(|e| format!("contributes.{URL_HANDLERS}: {e}"))?;
+        if seen_hosts.insert(host.clone()) {
+            normalized_hosts.push(host);
+        }
+    }
+    d.hosts = normalized_hosts;
+    let mut normalized_prefixes = Vec::with_capacity(d.path_prefixes.len());
+    let mut seen_prefixes = BTreeSet::new();
+    for raw in &d.path_prefixes {
+        let p = valid_url_handler_path_prefix(raw).map_err(|e| format!("contributes.{URL_HANDLERS}: {e}"))?;
+        if seen_prefixes.insert(p.clone()) {
+            normalized_prefixes.push(p);
+        }
+    }
+    d.path_prefixes = normalized_prefixes;
+    declared_command(pkg, URL_HANDLERS, &d.command)?;
+    if let Some(when) = &d.when {
+        validate_when(when).map_err(|e| format!("contributes.{URL_HANDLERS}: {e}"))?;
+    }
+    let label = d.hosts.join(", ");
+    let key = format!("{}:{}:{}", d.command, d.hosts.join(","), d.path_prefixes.join(","));
+    let mut out = UiDecl::new(key, label, json(&d)?);
+    out.capabilities = d.hosts.iter().cloned().map(Capability::UrlHandle).collect();
+    Ok(out)
 }
 
 const MAX_CATALOG_ENTRIES: usize = 20_000;
@@ -3303,6 +3444,38 @@ web = "web/view.html"
     }
 
     #[test]
+    fn caret_effects_require_a_unique_web_page_and_api_1_26() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/caret-effect");
+        let source = std::fs::read_to_string(root.join("plugin.toml")).unwrap();
+        let check = |source: &str| {
+            let manifest = ide_extension::Manifest::parse(source)?;
+            let decl = manifest.declarations(CARET_EFFECTS).into_iter().next().unwrap();
+            caret_effect(&Package::new(manifest, root.clone()), decl)
+        };
+        let valid = check(&source).unwrap();
+        assert_eq!(valid.key, "probe");
+        assert_eq!(valid.json, serde_json::json!({ "id": "probe", "web": "web/index.html" }));
+        assert_eq!(valid.files, [PathBuf::from("web/index.html")]);
+        let conditional = format!("{source}\nwhen = \"editorFocus\"");
+        assert_eq!(check(&conditional).unwrap().json["when"], "editorFocus");
+        let second = format!("{source}\n[[contributes.caretEffects]]\nid = \"other\"\nweb = \"web/index.html\"");
+        assert!(check(&second).is_ok());
+        for (bad, error) in [
+            (second.replace("\"other\"", "\"probe\""), "duplicate caret effect id"),
+            (source.replace("^1.26", "^1.25"), "new in plugin API 1.26"),
+            (source.replace("web/index.html", "web/missing.html"), "no such file"),
+            (source.replace(r#"id = "probe""#, r#"id = "Not valid""#), "id"),
+            (format!("{source}\nwhen = \"a &&\""), "when"),
+            (format!("{source}\ninteractive = true"), "interactive"),
+            (format!("{source}\n[[contributes.progressBar]]\nid = \"probe\""), "same id"),
+            (format!("{source}\n[[contributes.views]]\nid = \"probe\""), "same id"),
+        ] {
+            let err = check(&bad).unwrap_err();
+            assert!(err.contains(error), "{bad}\n→ {err}");
+        }
+    }
+
+    #[test]
     fn progress_bar_validates_api_size_when_page_and_surfaces() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/progress-bar");
         let source = std::fs::read_to_string(root.join("plugin.toml")).unwrap().replace("\r\n", "\n");
@@ -3368,6 +3541,87 @@ web = "web/view.html"
             (source.replace("command = \"open\"\n", "command = \"open\"\ntitle = \"Merge\"\n"), "title"),
             (source.replace("wasm = \"dist/plugin.wasm\"\n", ""), "needs `wasm`"),
             (format!("{source}{second}"), "one merge editor"),
+        ] {
+            let err = check(&bad).unwrap_err();
+            assert!(err.contains(error), "{bad}\n→ {err}");
+        }
+    }
+
+    #[test]
+    fn url_handlers_validate_api_hosts_path_prefixes_command_when_and_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = r#"id = "acme.links"
+name = "Acme Links"
+version = "0.1.0"
+engines.openidea = "^1.26"
+wasm = "dist/plugin.wasm"
+[[contributes.commands]]
+id = "open-url"
+title = "Open Link"
+hidden = true
+[[contributes.urlHandlers]]
+hosts = ["Slack.com", "*.slack.com", "files.slack.com"]
+pathPrefixes = ["/archives/", "/docs/", "/canvas/"]
+command = "open-url"
+"#;
+        let check = |source: &str| {
+            let manifest = ide_extension::Manifest::parse(source)?;
+            let decl = manifest.declarations(URL_HANDLERS).into_iter().next().unwrap();
+            url_handler(&Package::new(manifest, dir.path().to_path_buf()), decl)
+        };
+        let valid = check(base).unwrap();
+        assert_eq!(valid.label, "slack.com, *.slack.com, files.slack.com");
+        assert_eq!(valid.json["hosts"], serde_json::json!(["slack.com", "*.slack.com", "files.slack.com"]));
+        assert_eq!(valid.json["pathPrefixes"], serde_json::json!(["/archives/", "/docs/", "/canvas/"]));
+        assert_eq!(valid.json["command"], "open-url");
+        assert_eq!(
+            valid.capabilities,
+            vec![
+                Capability::UrlHandle("slack.com".into()),
+                Capability::UrlHandle("*.slack.com".into()),
+                Capability::UrlHandle("files.slack.com".into()),
+            ]
+        );
+
+        let with_when = format!("{base}when = \"plugin.acme.links.ready\"\n");
+        assert_eq!(check(&with_when).unwrap().json["when"], "plugin.acme.links.ready");
+
+        for (bad, error) in [
+            (base.replace("^1.26", "^1.25"), "1.26"),
+            (base.replace("wasm = \"dist/plugin.wasm\"\n", ""), "needs `wasm`"),
+            (base.replace("command = \"open-url\"", "command = \"missing\""), "\"missing\" is not declared"),
+            (base.replace(r#"hosts = ["Slack.com", "*.slack.com", "files.slack.com"]"#, "hosts = []"), "1–32 hosts"),
+            (
+                base.replace(r#"hosts = ["Slack.com", "*.slack.com", "files.slack.com"]"#, r#"hosts = ["*.com"]"#),
+                "wildcard host",
+            ),
+            (
+                base.replace(r#"hosts = ["Slack.com", "*.slack.com", "files.slack.com"]"#, r#"hosts = ["*"]"#),
+                "leading subdomain wildcard",
+            ),
+            (
+                base.replace(
+                    r#"hosts = ["Slack.com", "*.slack.com", "files.slack.com"]"#,
+                    r#"hosts = ["https://slack.com"]"#,
+                ),
+                "valid domain name",
+            ),
+            (
+                base.replace(
+                    r#"pathPrefixes = ["/archives/", "/docs/", "/canvas/"]"#,
+                    r#"pathPrefixes = ["archives/"]"#,
+                ),
+                "start with '/'",
+            ),
+            (
+                base.replace(
+                    r#"pathPrefixes = ["/archives/", "/docs/", "/canvas/"]"#,
+                    r#"pathPrefixes = ["/docs?a=1"]"#,
+                ),
+                "must not contain whitespace",
+            ),
+            (format!("{base}when = \"a &&\"\n"), "when"),
+            (format!("{base}extra = true\n"), "extra"),
         ] {
             let err = check(&bad).unwrap_err();
             assert!(err.contains(error), "{bad}\n→ {err}");
@@ -3712,6 +3966,17 @@ title = \"Prepare\"\n"
         let builtin_out = check(builtin).unwrap();
         assert_eq!(builtin_out.label, "s");
         assert!(builtin_out.assets.is_empty());
+
+        // API 1.26: `when` hides the declared item while the clause is false.
+        let gated = "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.26\"\n\n[[contributes.statusBar]]\nid = \"s\"\nicon = \"terminal\"\nwhen = \"workspaceContains:pom.xml\"\n";
+        let gated_out = check(gated).unwrap();
+        assert_eq!(gated_out.json["when"], "workspaceContains:pom.xml");
+        assert!(check(&gated.replace("^1.26", "^1.25")).unwrap_err().contains("new in plugin API 1.26"));
+        assert!(
+            check(&gated.replace("workspaceContains:pom.xml", "workspaceContains:../x"))
+                .unwrap_err()
+                .contains("workspaceContains")
+        );
 
         for (bad, error) in [
             (svg_only.replace("^1.21", "^1.20"), "1.21"),
