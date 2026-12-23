@@ -185,3 +185,39 @@ export function formatColor(rgba: Rgba, original: ColorMatch): string {
   if (commas) return `${name}(${parts.join(", ")}${withAlpha ? `, ${a}` : ""})`;
   return `${name}(${parts.join(" ")}${withAlpha ? ` / ${a}` : ""})`;
 }
+
+function hslToRgb([h, s, l]: readonly number[]): number[] {
+  const a = (s! / 100) * Math.min(l! / 100, 1 - l! / 100);
+  return [0, 8, 4].map((n) => {
+    const k = (n + h! / 30) % 12;
+    return (l! / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))) * 255;
+  });
+}
+
+/** Hue, saturation and lightness with the fewest decimals that still read back as the same color. */
+function shortHsl(rgba: Rgba): number[] {
+  const exact = toHsl(rgba);
+  for (let digits = 0; ; digits++) {
+    const hsl = exact.map((v) => Number(v.toFixed(digits)));
+    // Clear of .5, which readers round either way.
+    if (digits === 3 || hslToRgb(hsl).every((v, i) => Math.abs(v - rgba[i]!) < 0.49))
+      return [hsl[0]! % 360, hsl[1]!, hsl[2]!];
+  }
+}
+
+/** The formats a color can be converted to. */
+export const CONVERSIONS = ["hex", "rgb", "hsl"] as const;
+
+/**
+ * `rgba` written as `to`. A function keeps the original's separators; from a hex value or a name it
+ * gets commas, which every preprocessor reads.
+ */
+export function convertColor(rgba: Rgba, to: (typeof CONVERSIONS)[number], original: ColorMatch): string {
+  const alpha = rgba[3];
+  if (to === "hex") return toHex6(rgba) + (alpha < 1 ? hex2(alpha * 255) : "");
+  const rgb: Rgba = [Math.round(rgba[0]), Math.round(rgba[1]), Math.round(rgba[2]), alpha];
+  const parts = to === "rgb" ? rgb.slice(0, 3) : shortHsl(rgb).map((v, i) => (i ? `${v}%` : v));
+  if (original.text.includes("(") && !original.text.includes(","))
+    return `${to}(${parts.join(" ")}${alpha < 1 ? ` / ${alpha}` : ""})`;
+  return alpha < 1 ? `${to}a(${parts.join(", ")}, ${alpha})` : `${to}(${parts.join(", ")})`;
+}
