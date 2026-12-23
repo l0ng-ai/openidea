@@ -2,11 +2,13 @@
  * `~/.openideavimrc` / `~/.ideavimrc`: the safe subset IdeaVim users keep in
  * their rc file — `set` options, `map` variants, `let mapleader` / `maplocalleader` — plus
  * IdeaVim's `:action <id>` / `<Action>(id)` mappings, which run OpenIDEA
- * actions. `source` reads another file by the same rules. Everything else is
- * reported as ignored, never executed.
+ * actions. `source` reads another file by the same rules, and `if` picks the
+ * lines to read. Everything else is reported as ignored, never executed.
  */
 
 import { IDEA_ACTIONS } from "@/platform/ideaActions";
+import { usePlatform } from "@/platform/platformInfo";
+import { bareCommand, blockWord, evaluateCondition, heredocEnd, statementsOf } from "./rcScript";
 
 /** codemirror-vim mapping context; undefined = Normal, Visual and Operator-pending. */
 export type MapMode = "normal" | "insert" | "visual" | "operatorPending" | undefined;
@@ -163,44 +165,17 @@ function logicalLines(text: string): { line: number; text: string }[] {
     if (continued && last) last.text += continued[1]!;
     else if (!/^\s*"\\ /.test(raw)) lines.push({ line: i + 1, text: raw });
   });
-  return lines.map(({ line, text: joined }) => ({ line, text: joined.trim() }));
+  return lines.map(({ line, text: joined }) => ({ line, text: bareCommand(joined) }));
 }
 
 /** What `source` lines name, for reading them ahead of the synchronous parse. */
 export function sourcedPaths(text: string): string[] {
-  return logicalLines(text).flatMap((line) => {
-    const m = SOURCE_RE.exec(line.text);
-    return m ? [m[1]!.trim()] : [];
-  });
-}
-
-interface RcLine {
-  file?: string;
-  line: number;
-  text: string;
-}
-
-/** The rc file's lines with each readable `source` line replaced by that file's lines. */
-function expandSources(
-  text: string,
-  sources: ReadonlyMap<string, string | null> | undefined,
-  ignored: RcIgnored[],
-  file?: string,
-  active: readonly string[] = [],
-): RcLine[] {
-  const at = file === undefined ? {} : { file };
-  return logicalLines(text).flatMap(({ line: lineNumber, text: line }): RcLine[] => {
-    const m = SOURCE_RE.exec(line);
-    if (!m) return [{ ...at, line: lineNumber, text: line }];
-    const path = m[1]!.trim();
-    const sourced = sources?.get(path);
-    const reason = active.includes(path) ? "file sources itself" : typeof sourced !== "string" && "cannot read file";
-    if (reason) {
-      ignored.push({ ...at, line: lineNumber, text: line, reason });
-      return [];
-    }
-    return expandSources(sourced as string, sources, ignored, path, [...active, path]);
-  });
+  return logicalLines(text)
+    .flatMap((line) => statementsOf(line.text))
+    .flatMap((statement) => {
+      const m = SOURCE_RE.exec(statement);
+      return m ? [m[1]!.trim()] : [];
+    });
 }
 
 /** `sources` holds the text of sourced files by the path written in the rc file; null = unreadable. */
@@ -209,10 +184,9 @@ export function parseVimrc(text: string, sources?: ReadonlyMap<string, string | 
   const ignored: RcIgnored[] = [];
   let leader = "\\";
   let localLeader = "\\";
-  expandSources(text, sources, ignored).forEach(({ file, line: lineNumber, text: line }) => {
-    if (!line || line.startsWith('"')) return;
-    const ignore = (reason: string) =>
-      ignored.push({ ...(file === undefined ? {} : { file }), line: lineNumber, text: line, reason });
+  const assigned = new Set<string>();
+
+  const runCommand = (line: string, ignore: (reason: string) => void) => {
     // Flags may follow a map command without a space: `nmap<silent> gd x`.
     const word = /^(?:[a-z]+(?=<)|\S+)/.exec(line)![0];
     const rest = line.slice(word.length);
@@ -266,13 +240,96 @@ export function parseVimrc(text: string, sources?: ReadonlyMap<string, string | 
           mode,
           noremap: name.endsWith("noremap"),
           lhs,
-          rhs: normalizeVimKeys(rawRhs, true),
+          // Typed in Insert mode, `<Nop>` would be five characters.
+          rhs: /^<nop>$/i.test(rawRhs) ? "" : normalizeVimKeys(rawRhs, true),
         });
       return;
     }
 
     ignore(`unsupported command: ${word}`);
-  });
+  };
+
+  const runFile = (fileText: string, file?: string, active: readonly string[] = []) => {
+    /** The open `if`s: one waits for a branch to run, runs it, or is done with it. All branches of an unknown one run. */
+    const ifs: { state: "waiting" | "running" | "done" | "unknown"; ignore: (reason: string) => void }[] = [];
+    /** The function, loop or `catch` being skipped, with how many blocks deep the line is. */
+    let skipped: { depth: number; word: string; ignore: (reason: string) => void } | null = null;
+    /** The text in another language being skipped. */
+    let heredoc: { marker: string; ignore: (reason: string) => void } | null = null;
+
+    for (const { line, text: whole } of logicalLines(fileText)) {
+      if (heredoc) {
+        if (whole === heredoc.marker) heredoc = null;
+        continue;
+      }
+      if (!whole || whole.startsWith('"')) continue;
+      for (const statement of statementsOf(whole)) {
+        const ignore = (reason: string) => {
+          ignored.push({ ...(file === undefined ? {} : { file }), line, text: statement, reason });
+        };
+        const current = ifs.at(-1);
+        const running = !skipped && (!current || current.state === "running" || current.state === "unknown");
+        const block = blockWord(statement);
+        const word = block?.word;
+        const marker = heredocEnd(statement);
+        if (running && /^(?:let|cons|unl)/.test(statement))
+          for (const [name] of statement.matchAll(/\w+/g)) assigned.add(name);
+        if (marker !== null) {
+          if (running) ignore(`unsupported command: ${/^\w+/.exec(statement)![0]}`);
+          heredoc = { marker, ignore };
+        } else if (skipped) {
+          if (word === "function" || word === "loop" || word === "try") skipped.depth++;
+          else if (word === "end" || (word === "finally" && skipped.depth === 1)) skipped.depth--;
+          if (!skipped.depth) skipped = null;
+        } else if (word === "function" || word === "loop" || word === "catch") {
+          if (running) ignore(`unsupported command: ${/^\w+/.exec(statement)![0]}`);
+          skipped = { depth: 1, word, ignore };
+        } else if (word === "if" || word === "elseif") {
+          if (word === "elseif" && !current) {
+            ignore("elseif without if");
+            continue;
+          }
+          const evaluate = word === "if" ? running : current!.state === "waiting";
+          const value = evaluate && evaluateCondition(block!.rest, { os: usePlatform.getState().os, assigned });
+          if (value === undefined) ignore("condition not supported");
+          const state = !evaluate ? "done" : value === undefined ? "unknown" : value ? "running" : "waiting";
+          if (word === "if") ifs.push({ state, ignore });
+          else if (current!.state !== "unknown") current!.state = state;
+        } else if (word === "else") {
+          const trailing = !/^\s*(?:"|$)/.test(block!.rest);
+          if (!current) ignore("else without if");
+          else if (current.state === "running") current.state = "done";
+          else if (current.state === "waiting") {
+            // `else if x` is not `elseif x`: Vim rejects the line.
+            if (trailing) ignore("unexpected text after else");
+            current.state = trailing ? "done" : "running";
+          }
+        } else if (word === "endif") {
+          if (!ifs.pop()) ignore("endif without if");
+        } else if (!running) {
+          continue;
+        } else if (word === "finish") {
+          if (!ifs.some((open) => open.state === "unknown")) return;
+          ignore("finish under a condition that is not supported");
+        } else {
+          const path = SOURCE_RE.exec(statement)?.[1]!.trim();
+          if (path === undefined) {
+            runCommand(statement, ignore);
+            continue;
+          }
+          const sourced = sources?.get(path);
+          if (active.includes(path)) ignore("file sources itself");
+          else if (typeof sourced !== "string") ignore("cannot read file");
+          else runFile(sourced, path, [...active, path]);
+        }
+      }
+    }
+    if (heredoc) heredoc.ignore(`missing ${heredoc.marker}`);
+    else if (skipped) skipped.ignore(`missing end of ${skipped.word}`);
+    else for (const open of ifs) open.ignore("missing endif");
+  };
+
+  runFile(text);
   return { commands, ignored };
 }
 

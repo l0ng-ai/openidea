@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { PRESETS } from "@/platform/keymap";
 import { exOfRhs, parseVimrc, resolveActionId } from "../rc";
 import { IDEA_ACTIONS } from "@/platform/ideaActions";
+import { usePlatform } from "@/platform/platformInfo";
 import { readSourcedFiles } from "../rcFile";
 
 const RC = `
@@ -468,5 +469,255 @@ describe("source", () => {
       ["~other/x", null],
       ["/etc/extra", ""],
     ]);
+  });
+});
+
+describe("conditions", () => {
+  const { os } = usePlatform.getState();
+  afterEach(() => usePlatform.setState({ os }));
+
+  /** The left-hand sides `text` maps. */
+  const mapped = (text: string, sources?: Map<string, string>) =>
+    parseVimrc(text, sources).commands.flatMap((c) => (c.kind === "set" ? [] : [c.lhs]));
+  const reasons = (text: string) => parseVimrc(text).ignored.map((i) => `${i.line}:${i.reason}`);
+  const holds = (condition: string) => {
+    const text = `if ${condition}\nnmap yes x\nelse\nnmap no x\nendif`;
+    return [...mapped(text), ...reasons(text)].join(" ");
+  };
+
+  it("runs only the branch for IDEs of a file shared with Vim", () => {
+    const text = `
+set nu
+if has('ide')
+  map <leader>f <Action>(GotoFile)
+  if &ide =~? 'intellij idea'
+    map <leader>i <Action>(FindInPath)
+  elseif &ide =~? 'pycharm'
+    map <leader>p <Action>(FindInPath)
+  endif
+else
+  " some mappings for Vim/Neovim
+  nnoremap <leader>f <cmd>Telescope find_files<cr>
+endif
+nmap gd <Action>(GotoDeclaration)
+`;
+    expect(parseVimrc(text)).toEqual({
+      commands: [
+        { kind: "set", name: "nu", value: true },
+        { kind: "mapEx", mode: undefined, lhs: "\\f", ex: "action GotoFile" },
+        { kind: "mapEx", mode: "normal", lhs: "gd", ex: "action GotoDeclaration" },
+      ],
+      ignored: [],
+    });
+  });
+
+  it.each([
+    ["has('ide')", "yes"],
+    ["(has('ide'))", "yes"],
+    ["!has('ide')", "no"],
+    ["has('nvim')", "no"],
+    ["has('nvim') || has('gui_running') || has('ide')", "yes"],
+    ["has('ide') && !has('nvim')", "yes"],
+    ["has('nvim') && has('ide') || has('ide')", "yes"],
+    ["has('nvim') && (has('ide') || has('ide'))", "no"],
+    ["has('ide') == 1", "yes"],
+    ["exists('g:vscode')", "no"],
+    ['&ide == "OpenIDEA"', "yes"],
+    ["&ide ==? 'openidea'", "yes"],
+    ["&ide == 'openidea'", "no"],
+    ["&ide =~ 'openidea'", "no"],
+    ["&ide =~ '\\copenidea'", "yes"],
+    ["&ide =~? 'pycharm\\|openidea'", "yes"],
+    ["&ide !~? 'intellij.*ultimate'", "yes"],
+    ["1", "yes"],
+    ["0", "no"],
+    ["'text'", "no"],
+    ['has("ide") " in an IDE', "yes"],
+  ])("evaluates %s", (condition, branch) => expect(holds(condition)).toBe(branch));
+
+  it.each([
+    "empty(glob('~/.vim/autoload/plug.vim'))",
+    "v:version >= 800",
+    "&term == 'xterm'",
+    "exists(':Plug')",
+    "&ide =~ 'Open\\(IDEA\\)'",
+    "has('ide') && executable('rg')",
+    "has('ide') ? 1 : 0",
+    "has(",
+    "",
+    "has('patch-8.1.0360')",
+  ])("runs every branch when it can't tell, and says so: %s", (condition) =>
+    expect(holds(condition)).toBe("yes no 1:condition not supported"),
+  );
+
+  it("skips the side of && and || that can't matter", () => {
+    expect(holds("has('nvim') && v:version >= 800")).toBe("no");
+    expect(holds("has('ide') || executable('rg')")).toBe("yes");
+  });
+
+  it("knows the system the app runs on", () => {
+    usePlatform.setState({ os: "macos" });
+    expect([holds("has('mac')"), holds("has('unix')"), holds("has('win32')")]).toEqual(["yes", "yes", "no"]);
+    usePlatform.setState({ os: "windows" });
+    expect([holds("has('mac')"), holds("has('unix')"), holds("has('win32')")]).toEqual(["no", "no", "yes"]);
+    usePlatform.setState({ os: "linux" });
+    expect([holds("has('linux')"), holds("has('unix')"), holds("has('mac')")]).toEqual(["yes", "yes", "no"]);
+  });
+
+  it("runs the first branch that holds, once", () => {
+    const text = "if 0\nnmap a x\nelsei 1\nnmap b x\nelseif 1\nnmap c x\nel\nnmap d x\nen\nnmap e x";
+    expect(mapped(text)).toEqual(["b", "e"]);
+  });
+
+  it("does not look into the blocks of a branch it skips", () => {
+    const text = "if 0\nif executable('rg')\nnmap a x\nelse\nnmap b x\nendif\nset hlsearch\nelse\nnmap c x\nendif";
+    expect(mapped(text)).toEqual(["c"]);
+    expect(reasons(text)).toEqual([]);
+  });
+
+  it("reads a block written on one line", () => {
+    expect(mapped("if has('nvim') | nmap a x | else | nmap b x | endif\nnmap c x")).toEqual(["b", "c"]);
+    expect(mapped("if has('nvim') || 'a|b' == \"a|b\" | nmap a x | endif | nmap b x")).toEqual(["a", "b"]);
+    expect(mapped('if 1 | nmap a " | endif\nif 0 " it\'s | off\nnmap b x\nendif " done | here\nnmap c x')).toEqual([
+      "a",
+      "c",
+    ]);
+  });
+
+  it("keeps a bar in the mappings of ordinary lines", () => {
+    expect(parseVimrc("nmap a x|y").commands).toMatchObject([{ rhs: "x|y" }]);
+  });
+
+  it("stops at finish, in the file that has it", () => {
+    expect(mapped("nmap a x\nif has('ide')\nfinish\nendif\nnmap b x")).toEqual(["a"]);
+    expect(mapped("if !has('ide') | finish | endif\nnmap b x")).toEqual(["b"]);
+    expect(mapped("so v\nnmap c x", new Map([["v", "nmap a x\nfinish\nnmap b x"]]))).toEqual(["a", "c"]);
+  });
+
+  it("reads only the files a branch that runs sources", async () => {
+    const text = "if has('ide') | source a | else | source b | endif";
+    const sources = await readSourcedFiles(text, async (path) => `nmap ${path} x`, "/home/me");
+    expect([...sources.keys()]).toEqual(["a", "b"]);
+    expect(mapped(text, new Map([...sources] as [string, string][]))).toEqual(["a"]);
+    expect(reasons("if has('nvim')\nsource gone\nendif")).toEqual([]);
+  });
+
+  it("reports a block that is not closed or not opened", () => {
+    expect(reasons("if 1\nnmap a x")).toEqual(["1:missing endif"]);
+    expect(reasons("else\nelseif 1\nendif")).toEqual([
+      "1:else without if",
+      "2:elseif without if",
+      "3:endif without if",
+    ]);
+    // An `if` ends with its file.
+    expect(mapped("so v\nnmap a x", new Map([["v", "if 0"]]))).toEqual(["a"]);
+  });
+
+  it("does not run the lines of a function or of another language", () => {
+    const text =
+      "function! s:Toggle() abort\nif &rnu\nset nornu\nendif\nendfunction\nlua << EOF\nif x then\nset nu\nEOF\n" +
+      "let x =<< trim END\nset nu\nEND\nnmap a x";
+    expect(parseVimrc(text).commands).toMatchObject([{ kind: "map", lhs: "a" }]);
+    expect(reasons(text)).toEqual([
+      "1:unsupported command: function",
+      "6:unsupported command: lua",
+      "10:unsupported command: let",
+    ]);
+  });
+
+  it.each([
+    ["!has('ide') && empty($TMUX)", "no"],
+    ["has('ide') || $TERM == 'xterm'", "yes"],
+    ["has('nvim') && g:list[0] ==? ')' && 1 || has('ide')", "yes"],
+    ["(has('ide') || -1 > x) && has('nvim') \" it's (", "no"],
+    ["has('ide') || a \" note )", "yes"],
+    ["has('ide') || a ? 0 : 1", "yes no 1:condition not supported"],
+    ["$TMUX || has('ide')", "yes no 1:condition not supported"],
+  ])("leaves out an operand it can't read when it can't matter: %s", (condition, result) =>
+    expect(holds(condition)).toBe(result),
+  );
+
+  it("accepts any case in a feature's name, and knows the clipboard options work", () => {
+    expect([holds("has('IDE')"), holds("has('clipboard')"), holds("has('langmap')")]).toEqual(["yes", "yes", "yes"]);
+  });
+
+  it.each([
+    "let g:mine = 1",
+    "let g:mine = 1 | unlet g:mine",
+    "let [g:other, g:mine] = [1, 2]",
+    "let g:mine =<< END\nEND",
+  ])("does not guess whether a variable the file sets exists: %s", (text) => {
+    const guarded = `${text}\nif exists('g:mine')\nnmap a x\nendif`;
+    expect(mapped(guarded)).toEqual(["a"]);
+    expect(reasons(guarded).at(-1)).toMatch("condition not supported");
+    expect(mapped(`if has('nvim')\n${text}\nendif\nif !exists('g:mine')\nnmap a x\nendif`)).toEqual(["a"]);
+  });
+
+  it("skips the lines of a catch", () => {
+    const text = "try\nnmap a x\ncatch /E1/\nfinish\nfinally\nnmap b x\nendtry\nnmap c x";
+    expect(mapped(text)).toEqual(["a", "b", "c"]);
+  });
+
+  it("reports text that never ends", () => {
+    expect(reasons("lua << EOF\nx\nEOf\nnmap a x")).toEqual(["1:unsupported command: lua", "1:missing EOF"]);
+    expect(reasons("fu F()\nnmap a x")).toEqual(["1:unsupported command: fu", "1:missing end of function"]);
+  });
+
+  it("gives autocmd and command the rest of the line", () => {
+    const text = "if 0\nif 1 | au BufRead * if 1 | exe 'x' | endif\nendif\nnmap a x\nendif\nnmap b x";
+    expect(mapped(text)).toEqual(["b"]);
+    expect(reasons(text)).toEqual([]);
+  });
+
+  it("rejects a condition after else", () => {
+    const text = "if 0\nnmap a x\nelse if 0\nnmap b x\nelse\nnmap c x\nendif";
+    expect(mapped(text)).toEqual([]);
+    expect(reasons(text)).toEqual(["3:unexpected text after else"]);
+  });
+
+  it("accepts a colon before a command", () => {
+    expect(mapped(":if 0\n:nmap a x\n: else | :nmap b x\n:endif\n:nmap c x")).toEqual(["b", "c"]);
+  });
+
+  it("skips a function, a loop or a catch with the blocks inside it", () => {
+    const inner = "function! B()\nendfunction\ntry\ncatch\nendtry\nwhile 1\nendwhile\nset nu\nfinish";
+    for (const [start, end] of [
+      ["function! A()", "endfunction"],
+      ["for i in range(0)", "endfor"],
+      ["while 0", "endw"],
+      ["try\ncatch", "endtry"],
+    ])
+      expect(mapped(`${start}\n${inner}\n${end}\nnmap a x`)).toEqual(["a"]);
+    expect(mapped("try\nnmap a x\ncatch | endtry\nfor i in [1] | nmap b x | endfor\nnmap c x")).toEqual(["a", "c"]);
+  });
+
+  it("does not take a string or a comment for commands", () => {
+    expect(mapped("if 1 | echo 'a | finish' | endif\nnmap a x")).toEqual(["a"]);
+    const text = 'if 1 | set nu | " turn | on\nendif';
+    expect(parseVimrc(text)).toEqual({ commands: [{ kind: "set", name: "nu", value: true }], ignored: [] });
+  });
+
+  it("looks past silent", () => {
+    expect(mapped("silent! python3 << EOF\nif x: y()\nEOF\nsilent nmap a x")).toEqual(["a"]);
+    expect(mapped("if 0\nif 1 | silent! windo if 1 | endif\nendif\nnmap a x\nendif")).toEqual([]);
+  });
+
+  it("reads what stands under a condition it can't evaluate, up to its endif, and does not stop there", () => {
+    const text =
+      "if hostname() == 'x'\nlet mapleader = ','\nelseif has('nvim')\nfinish\nelse\nlet mapleader = ' '\nendif\n" +
+      "nmap <leader>a x\nif has('nvim')\nnmap b x\nendif";
+    expect(mapped(text)).toEqual(["<Space>a"]);
+    expect(reasons(text)).toEqual(["1:condition not supported", "4:finish under a condition that is not supported"]);
+  });
+
+  it("closes a block after another command", () => {
+    expect(mapped("if has('nvim')\ncall F('| endif') | endif\nnmap a x")).toEqual(["a"]);
+    expect(mapped("for i in x\nexe i | endfor\nnmap a x")).toEqual(["a"]);
+    expect(mapped("try | foo | catch /Can't/ | endtry\nnmap a x")).toEqual(["a"]);
+    expect(parseVimrc("nmap a :if b | c | endif<CR>").commands).toHaveLength(1);
+  });
+
+  it("does not take << in a string for a heredoc", () => {
+    expect(mapped("let g:sep = '=<<'\nnmap a x")).toEqual(["a"]);
   });
 });
