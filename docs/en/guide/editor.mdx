@@ -63,6 +63,8 @@ The editor follows IntelliJ IDEA's behaviour and default keymap. Shortcuts below
 
 **Edit › Sort Lines** and **Edit › Reverse Lines** reorder the selected lines (the whole file without a selection); they have no default shortcut. Sort Lines orders by character code, so uppercase letters come before lowercase ones. **Delete Duplicate Lines** works on the same lines and keeps only the first of each repeated line (the text must match exactly, whitespace included); run it from **Find Action** or assign a shortcut in **Settings › Keymap**.
 
+In a JSON file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Sort properties alphabetically** sorts the object at the caret. With a selection it also sorts the objects inside that the selection touches. Comments move with their property.
+
 **Cut up to Line End** cuts from each caret to the end of its line, together with the line break when only whitespace is left (or the caret is already at the line end), so pressing it again on the same caret cuts the next line too; those repeated cuts collect into one clipboard entry. **Delete to Line Start** and **Delete to Line End** delete the same way without copying (to the line start, or the line break before the caret at the line start), or delete the selection. They have no default shortcut except in the Eclipse keymaps (`⇧⌘⌦` / `Ctrl+Shift+Delete` for Delete to Line End).
 
 **Kill to Word Start** and **Kill to Word End** cut from each caret back to the start of the previous word or on to the end of the next one, together with the whitespace and line breaks in between; with **Settings › Editor › General › Smart Keys › Use "CamelHumps" words** on they stop at humps (`parse|HTML|Document`). A selection is ignored. Repeated cuts at the same caret, and Cut up to Line End there, collect into one clipboard entry, the ones to the word start in front. They have no default shortcut.
@@ -76,6 +78,8 @@ The editor follows IntelliJ IDEA's behaviour and default keymap. Shortcuts below
 **Convert Indents to Spaces** and **Convert Indents to Tabs** rewrite the leading whitespace of the selected lines (the whole file without a selection) using the editor's tab size; when converting to tabs, indentation that does not reach the next tab stop stays as spaces. They have no default shortcut; run them from **Find Action** or assign one in **Settings › Keymap**.
 
 On an attribute of an HTML, XML or JSX tag, **Show Context Actions** (`⌥↵` / `Alt+Enter`) offers **Put attributes on separate lines**, which lines the attributes up under the first one, and **Put attributes on one line**. It also works in templates and components such as Vue, Svelte and Twig files. **Put attributes on one line** is not offered when an attribute's value spans several lines, and neither is offered when the tag has a comment or a template tag among its attributes.
+
+On a number in Java, JavaScript or TypeScript, **Show Context Actions** (`⌥↵` / `Alt+Enter`) writes an integer in another base (**Convert to hex**, **binary**, **octal** or **decimal**) and adds or removes the underscores between digit groups (`1000000` ↔ `1_000_000`).
 
 Brackets and quotes are paired as you type, and typing a quote or bracket over a selection surrounds it. These and other typing aids (smart Home, Tab out of a closing bracket, a `;` typed before a closing `)` moving to the end of the statement, smart indent on Enter, documentation comment stubs, what Backspace does with indentation, reformat on paste) are under **Settings › Editor › General › Smart Keys**.
 
@@ -128,7 +132,7 @@ All folding commands are also in **Code › Folding**. Fold regions come from th
 
 **Reformat Code** formats the selection, or the whole file when nothing is selected, as one undo step. The formatting comes from the file's language server or from the formatter the language is configured with (for example Ruff for Python, Prettier, oxfmt or Biome for web languages, dprint in dprint projects; find their commands as **Reformat with …** in Find Action). **Reformat File…** also lets you choose the scope and optimize imports.
 
-Indentation and other style options are under **Settings › Editor › Code Style**, with a page per language. `.editorconfig` files in the project are read too.
+Indentation and other style options are under **Settings › Editor › Code Style**, with a page per language. `.editorconfig` files in the project are read too, and property names and their values complete while you edit one.
 
 Java has an **Imports** tab for IntelliSort-style options: **Class count to use import with '\*'** switches to a wildcard import once that many classes of one package are used, and **Names count to use static import with '\*'** does the same for statically imported names (999 keeps single imports). Both are passed through to the Java language server, whose defaults are 5 and 3, as in IDEA.
 

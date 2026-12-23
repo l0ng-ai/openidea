@@ -980,6 +980,8 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "navigate.methodHierarchy",
   "navigate.nextError",
   "navigate.prevError",
+  "emmet.nextEditPoint",
+  "emmet.previousEditPoint",
   "navigate.nextMethod",
   "navigate.previousMethod",
   "navigate.nextOccurrence",

@@ -705,6 +705,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("debug.stepOut", "Step Out"),
             act("debug.runToCursor", "Run to Cursor"),
             act("debug.forceRunToCursor", "Force Run to Cursor"),
+            act("debug.setNextStatement", "Set Next Statement"),
             act("debug.showExecutionPoint", "Show Execution Point"),
             act("debug.resetFrame", "Reset Frame"),
             act("debug.evaluate", "Evaluate Expression…"),

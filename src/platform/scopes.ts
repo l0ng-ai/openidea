@@ -6,12 +6,18 @@
  * A file pattern matches the project-relative path (folders end in `/`): `*` stands for
  * any characters, `**` and a trailing `*` for characters within one name, and `//` for
  * any folders in between. `file[module]:` also requires the file to be in a module of that name.
+ *
+ * `src:com.acme..*` and `test:com.acme..*` match the package and name of a file in a source or
+ * test root, with `.` for `/`. `$Name` stands for the scope of that name.
  */
 import { useMemo } from "react";
-import { normalizeFolder, type RootFolder } from "./languageSettings";
+import { effectiveRoots, isTestPath, normalizeFolder, rootFor, type RootFolder } from "./languageSettings";
 import { isArchiveEntryPath } from "./paths";
 import { useProject } from "./project";
 import {
+  attachedProjectOf,
+  currentDetectedRoots,
+  currentRoots,
   inFileSet,
   projectModules,
   projectRelative,
@@ -28,10 +34,21 @@ export interface NamedScope {
 /** Scopes every project has, by name. */
 export const BUILTIN_SCOPES = ["Project Files", "Production", "Tests", "Non-Project Files"] as const;
 
+/** A package pattern: `src:` or `test:`. */
+interface PackageTerm {
+  kind: "src" | "test";
+  module: RegExp | null;
+  pattern: RegExp;
+}
+
 type Node =
-  | { kind: "file"; module: RegExp | null; path: RegExp }
+  | { kind: "file"; module: RegExp | null; pattern: RegExp }
+  | PackageTerm
+  | { kind: "scope"; name: string; at: number }
   | { kind: "not"; of: Node }
   | { kind: "and" | "or"; left: Node; right: Node };
+
+const isBuiltinScope = (name: string) => (BUILTIN_SCOPES as readonly string[]).includes(name);
 
 export class ScopeSyntaxError extends Error {
   constructor(
@@ -42,14 +59,14 @@ export class ScopeSyntaxError extends Error {
   }
 }
 
-/** The regular expression of a file pattern, read the way the pattern syntax defines it. */
-export function filePatternRegExp(pattern: string): RegExp {
+/** The regular expression of a file pattern, or with `.` as the `separator` of a package pattern. */
+export function filePatternRegExp(pattern: string, separator: "/" | "." = "/"): RegExp {
   let out = "";
   let afterSlash = false;
   let afterStar = false;
   for (const c of pattern) {
-    if (c !== "/" && afterSlash) {
-      out += "\\/";
+    if (c !== separator && afterSlash) {
+      out += `\\${separator}`;
       afterSlash = false;
     }
     if (c !== "*" && afterStar) {
@@ -57,16 +74,16 @@ export function filePatternRegExp(pattern: string): RegExp {
       afterStar = false;
     }
     if (c === "*") {
-      if (afterStar) out += "[^/]*";
+      if (afterStar) out += `[^${separator}]*`;
       afterStar = !afterStar;
-    } else if (c === "/") {
-      if (afterSlash) out += "\\/(.*\\/)?";
+    } else if (c === separator) {
+      if (afterSlash) out += `\\${separator}(.*\\${separator})?`;
       afterSlash = !afterSlash;
     } else {
       out += c.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
     }
   }
-  if (afterStar) out += "[^/]*";
+  if (afterStar) out += `[^${separator}]*`;
   return new RegExp(`^${out}$`);
 }
 
@@ -108,8 +125,16 @@ export function parseScope(text: string): Node {
   const atom = (): Node => {
     ws();
     const start = i;
-    if (!text.startsWith("file", i)) throw new ScopeSyntaxError("'file:' expected", start);
-    i += 4;
+    if (text[i] === "$") {
+      // Only an operator can follow, so a name may have spaces.
+      while (i < text.length && !/[()|&!]/.test(text[i]!)) i++;
+      const name = text.slice(start + 1, i).trim();
+      if (!name) throw new ScopeSyntaxError("Scope name expected", start + 1);
+      return { kind: "scope", name, at: start };
+    }
+    const kind = /^(?:file|(?:src|test)(?=[[:]))/.exec(text.slice(i))?.[0] as "file" | "src" | "test" | undefined;
+    if (!kind) throw new ScopeSyntaxError("'file:' expected", start);
+    i += kind.length;
     let module: RegExp | null = null;
     if (text[i] === "[") {
       const close = text.indexOf("]", i);
@@ -120,10 +145,11 @@ export function parseScope(text: string): Node {
     if (text[i] !== ":") throw new ScopeSyntaxError("':' expected", i);
     i++;
     const from = i;
-    // A pattern runs to whitespace or an operator.
-    while (i < text.length && !/[\s()|&!]/.test(text[i]!)) i++;
+    // A pattern runs to whitespace or an operator; a package has no `/`.
+    const end = kind === "file" ? /[\s()|&!]/ : /[\s()|&!/]/;
+    while (i < text.length && !end.test(text[i]!)) i++;
     if (i === from) throw new ScopeSyntaxError("Pattern expected", i);
-    return { kind: "file", module, path: filePatternRegExp(text.slice(from, i)) };
+    return { kind, module, pattern: filePatternRegExp(text.slice(from, i), kind === "file" ? "/" : ".") };
   };
   const node = or();
   ws();
@@ -131,10 +157,47 @@ export function parseScope(text: string): Node {
   return node;
 }
 
-/** The problem with a scope pattern and its offset, or null when it parses. */
-export function scopeError(pattern: string): { message: string; at: number } | null {
+type Term = Extract<Node, { kind: "file" | "src" | "test" | "scope" }>;
+
+/** The file patterns, package patterns and references of an expression. */
+function terms(node: Node): Term[] {
+  switch (node.kind) {
+    case "not":
+      return terms(node.of);
+    case "and":
+    case "or":
+      return [...terms(node.left), ...terms(node.right)];
+    default:
+      return [node];
+  }
+}
+
+const scopeRefs = (node: Node) => terms(node).filter((t) => t.kind === "scope");
+
+/** Whether the scope `from` is `name` or refers to it, directly or through others. */
+function refersTo(from: string, name: string, scopes: readonly NamedScope[], seen = new Set<string>()): boolean {
+  if (from === name) return true;
+  if (seen.has(from)) return false;
+  seen.add(from);
+  const node = userScopeNode(from, scopes);
+  return !!node && scopeRefs(node).some((r) => refersTo(r.name, name, scopes, seen));
+}
+
+/**
+ * The problem with the pattern of a scope and its offset, or null when there is none: it doesn't
+ * parse, or refers to a scope that is not in `scopes`, has no valid pattern or leads back to it.
+ */
+export function scopeError(
+  { name, pattern }: NamedScope,
+  scopes: readonly NamedScope[],
+): { message: string; at: number } | null {
   try {
-    parseScope(pattern);
+    for (const ref of scopeRefs(parseScope(pattern))) {
+      if (isBuiltinScope(ref.name)) continue;
+      if (!scopes.some((s) => s.name === ref.name)) return { message: "Unknown scope", at: ref.at };
+      if (!userScopeNode(ref.name, scopes)) return { message: "The scope has no valid pattern", at: ref.at };
+      if (refersTo(ref.name, name, scopes)) return { message: "The scope refers to itself", at: ref.at };
+    }
     return null;
   } catch (e) {
     return e instanceof ScopeSyntaxError ? { message: e.message, at: e.at } : { message: String(e), at: 0 };
@@ -177,20 +240,60 @@ function scopeRelative(path: string, ctx: ScopeContext): string | null {
   return external ? normalizeFolder(path) : null;
 }
 
-function matches(node: Node, rel: string, path: string, dir: boolean, ctx: ScopeContext): boolean {
+/** The roots of the project holding `path`, and `path` relative to the folder they are relative to. */
+function rootsOf(path: string, ctx: ScopeContext): { rel: string; roots: readonly RootFolder[] } | null {
+  if (isArchiveEntryPath(path)) return null;
+  const attached = attachedProjectOf(path);
+  if (attached)
+    return {
+      rel: path.slice(attached.root.length + 1),
+      roots: effectiveRoots(attached.detected, attached.structure),
+    };
+  // The roots of a workspace's projects are relative to the workspace, not to the project.
+  const root = useProject.getState().project?.root;
+  const rel = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : scopeRelative(path, ctx);
+  return rel === null ? null : { rel, roots: ctx.roots };
+}
+
+/**
+ * Whether a package pattern matches the package and name of a file without its extension
+ * (`com.acme.App`), or the package of a folder with a `.` at the end.
+ */
+function matchesPackage(node: PackageTerm, path: string, dir: boolean, ctx: ScopeContext): boolean {
+  const at = rootsOf(path, ctx);
+  const root = at && rootFor(at.roots, at.rel);
+  if (!root || root.kind === "excluded" || isTestPath(at.roots, at.rel) !== (node.kind === "test")) return false;
+  const { rel } = at;
+  const inRoot = rel.slice(root.path ? root.path.length + 1 : 0);
+  const name = dir ? inRoot && `${inRoot}/` : inRoot.replace(/([^/])\.[^./]*$/, "$1");
+  return node.pattern.test(name.replaceAll("/", "."));
+}
+
+/** `rel` is null outside the project; `within` are the scopes whose patterns led here. */
+function matches(
+  node: Node,
+  rel: string | null,
+  path: string,
+  dir: boolean,
+  ctx: ScopeContext,
+  within: readonly string[],
+): boolean {
   switch (node.kind) {
     case "not":
-      return !matches(node.of, rel, path, dir, ctx);
+      return !matches(node.of, rel, path, dir, ctx, within);
     case "and":
-      return matches(node.left, rel, path, dir, ctx) && matches(node.right, rel, path, dir, ctx);
+      return matches(node.left, rel, path, dir, ctx, within) && matches(node.right, rel, path, dir, ctx, within);
     case "or":
-      return matches(node.left, rel, path, dir, ctx) || matches(node.right, rel, path, dir, ctx);
-    case "file": {
+      return matches(node.left, rel, path, dir, ctx, within) || matches(node.right, rel, path, dir, ctx, within);
+    case "scope":
+      return !within.includes(node.name) && inScope(node.name, path, ctx, dir, within);
+    default: {
       if (node.module) {
-        const m = moduleOf(rel, path, ctx.modules);
+        const m = moduleOf(rel ?? path, path, ctx.modules);
         if (!m || !node.module.test(m.name)) return false;
       }
-      return node.path.test(dir ? `${rel}/` : rel);
+      if (node.kind !== "file") return matchesPackage(node, path, dir, ctx);
+      return rel !== null && node.pattern.test(dir ? `${rel}/` : rel);
     }
   }
 }
@@ -210,8 +313,29 @@ function compiled(pattern: string): Node | null {
   return node;
 }
 
-/** Whether the absolute `path` is in the scope called `name` (built-in or user-defined). */
-export function inScope(name: string, path: string, ctx: ScopeContext, dir = false): boolean {
+/** Whether a pattern is made of file patterns alone: the backend knows neither roots nor other scopes. */
+export function onlyFilePatterns(pattern: string): boolean {
+  const node = compiled(pattern);
+  return !node || terms(node).every((t) => t.kind === "file");
+}
+
+/** The parsed pattern of the user scope called `name`; null when there is none or it doesn't parse. */
+function userScopeNode(name: string, scopes: readonly NamedScope[]): Node | null {
+  const scope = scopes.find((s) => s.name === name);
+  return scope ? compiled(scope.pattern) : null;
+}
+
+/**
+ * Whether the absolute `path` is in the scope called `name` (built-in or user-defined). `within`
+ * are the scopes that refer to it.
+ */
+export function inScope(
+  name: string,
+  path: string,
+  ctx: ScopeContext,
+  dir = false,
+  within: readonly string[] = [],
+): boolean {
   switch (name) {
     case "Project Files":
       return inFileSet("all", path, ctx.roots, scopeRelative(path, ctx));
@@ -222,10 +346,13 @@ export function inScope(name: string, path: string, ctx: ScopeContext, dir = fal
     case "Non-Project Files":
       return scopeRelative(path, ctx) === null && !ctx.ownFolders?.some((d) => path === d || path.startsWith(`${d}/`));
   }
-  const scope = ctx.scopes.find((s) => s.name === name);
-  const node = scope ? compiled(scope.pattern) : null;
+  const node = userScopeNode(name, ctx.scopes);
   const rel = projectRelative(path);
-  return !!node && rel !== null && rel !== "" && matches(node, rel, path, dir, ctx);
+  if (!node || rel === "") return false;
+  const holds = (n: Node) => matches(n, rel, path, dir, ctx, [...within, name]);
+  // Outside the project folder a file needs a term that matches it: `!$Tests` alone doesn't take in libraries.
+  if (rel === null && !terms(node).some(holds)) return false;
+  return holds(node);
 }
 
 /** User scopes from settings. */
@@ -255,6 +382,13 @@ function modulesOf(detected: readonly RootFolder[]): ProjectModule[] {
     ? project.workspace.projects.map((path) => ({ path, name: path.slice(path.lastIndexOf("/") + 1) }))
     : projectModules(detected, project?.name ?? "");
 }
+
+/** The scope context right now (non-reactive). */
+export const currentScopeContext = (): ScopeContext => ({
+  roots: currentRoots(),
+  modules: modulesOf(currentDetectedRoots()),
+  scopes: userScopes(),
+});
 
 /** The scope context, following roots and settings. */
 export function useScopeContext(): ScopeContext {

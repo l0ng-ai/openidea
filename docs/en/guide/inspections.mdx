@@ -27,6 +27,8 @@ The **Problems** tool window has two tabs: **File** (the current editor) and **P
 
 A light bulb appears on the caret line when something can be done there. **Show Context Actions** lists the quick fixes for problems at the caret first (the preferred one in bold), then intentions and refactorings the language server offers, and those contributed by plugins. Most entries show a preview of the change.
 
+`⌥⏎` / `Alt+Enter` on a color in CSS, Sass or Less code, including the styles of HTML, Vue and Svelte files, offers **Convert color to hex**, **Convert color to rgb()** and **Convert color to hsl()** (those it isn't already written in). The alpha is kept, and an `rgb()` or `hsl()` keeps its commas or spaces.
+
 **Apply Quick Fix** applies the preferred (or first) fix of the most severe problem at the caret or on the caret line, without opening the list.
 
 From the submenu of a problem's entry (`→`) you can also open the inspection's settings, disable the inspection, or change its severity. These changes are written to the inspection profile in effect.

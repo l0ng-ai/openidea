@@ -15,6 +15,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import clsx from "clsx";
 import { closeHoverTooltips, EditorView, hasHoverTooltips, keymap } from "@codemirror/view";
@@ -76,6 +77,7 @@ import {
 import {
   cachedLanguageFor,
   changedLineGutters,
+  chunkKind,
   diffOverview,
   diffBreadcrumbs,
   diffWords,
@@ -83,6 +85,7 @@ import {
   firstLineOf,
   languageFor,
   viewerBase,
+  type DiffKind,
 } from "./cm";
 import { collapsedDiffLines } from "./collapsedDiffLines";
 import {
@@ -459,6 +462,25 @@ export type DiffSidesCache = Map<
   { a: string | null; b: string | null; modeA: string | null; modeB: string | null; binary: boolean }
 >;
 
+export interface DiffBlockChunk {
+  index: number;
+  kind: DiffKind;
+  /** Vertical bounds [0..1] inside the diff body's document height. */
+  fromRatio: number;
+  toRatio: number;
+  posB: number;
+}
+
+export interface DiffBlockHandle {
+  /** Steps to the next (+1) or previous (-1) difference inside this block; false if none remain. */
+  step(dir: 1 | -1, opts?: { fromViewport?: boolean }): boolean;
+  /** Scrolls to a specific chunk index, or the first / last chunk of this block; false when unchanged. */
+  jumpToChunk(target: "first" | "last" | number, opts?: { focus?: boolean }): boolean;
+  hasFocus(): boolean;
+  isReady(): boolean;
+  chunkCount(): number;
+}
+
 export interface DiffEditorProps {
   input: EditorInput;
   documentOwner?: string;
@@ -491,6 +513,16 @@ export interface DiffEditorProps {
    * this, so the block comes back where it was left when scrolled away and back.
    */
   onFirstChangeShown?: () => void;
+  /** The host scroller when `fit` is true, so chunk navigation scrolls the combined view. */
+  fitScroller?: RefObject<HTMLElement | null>;
+  /** Registers imperative chunk navigation for a fitted block in `CombinedDiffView`. */
+  onBlockHandle?: (handle: DiffBlockHandle | null) => void;
+  /** Reports chunk positions, readiness, and whether the file is non-text (binary/image/error) for the shared overview. */
+  onChunksChange?: (chunks: readonly DiffBlockChunk[], ready: boolean, opaque?: boolean) => void;
+  /** Delegates Next / Previous Difference across blocks in `CombinedDiffView`. */
+  onStepDifference?: (dir: 1 | -1) => void;
+  /** Delegates Next / Previous File across blocks in `CombinedDiffView`. */
+  onStepFile?: (dir: 1 | -1) => void;
 }
 
 /** IntelliJ's files counter: the shown file's place in its chain. */
@@ -536,11 +568,19 @@ export function ResolvedDiffEditor({
   ) : (
     props.toolbarActions
   );
+  const activeText = !openedSource || showSource;
+  const textProps = activeText ? props : { ...props, onBlockHandle: undefined, onChunksChange: undefined };
   const text = data.middle ? (
-    <StagingDiff key={input.key} {...props} input={input} toolbarActions={toolbarActions} metadataLoading={loading} />
+    <StagingDiff
+      key={input.key}
+      {...textProps}
+      input={input}
+      toolbarActions={toolbarActions}
+      metadataLoading={loading}
+    />
   ) : (
     <TwoPaneDiff
-      {...props}
+      {...textProps}
       input={input}
       toolbarActions={toolbarActions}
       metadataLoading={loading}
@@ -577,6 +617,11 @@ function TwoPaneDiff({
   viewState,
   sidesCache,
   onFirstChangeShown,
+  fitScroller,
+  onBlockHandle,
+  onChunksChange,
+  onStepDifference,
+  onStepFile,
   gitModes,
   metadataLoading,
 }: DiffEditorProps & { gitModes?: [string | null, string | null]; metadataLoading: boolean }) {
@@ -868,23 +913,128 @@ function TwoPaneDiff({
     };
   }, [path, firstLine, gitlink]);
 
-  const updateChunkInfo = useCallback((docChanged = false) => {
-    const v = viewsRef.current?.b;
-    if (!v) return;
+  const onChunksChangeRef = useRef(onChunksChange);
+  onChunksChangeRef.current = onChunksChange;
+  const onStepDifferenceRef = useRef(onStepDifference);
+  onStepDifferenceRef.current = onStepDifference;
+  const onStepFileRef = useRef(onStepFile);
+  onStepFileRef.current = onStepFile;
+  const flippedKindsRef = useRef(false);
+  const chunkMeasureKey = useRef({});
+
+  const reportChunks = useCallback((v: EditorView) => {
+    const notify = onChunksChangeRef.current;
+    if (!notify) return;
     const chunks = getChunks(v.state)?.chunks ?? [];
-    const head = v.state.selection.main.head;
-    const current = chunks.findIndex((c) => c.fromB <= head && head <= Math.max(c.fromB, c.endB));
-    const { moves, whitespaceOnly } = getDiffInsights(chunks);
-    setChunkInfo((p) =>
-      !docChanged &&
-      p.count === chunks.length &&
-      p.current === current &&
-      p.moves === moves.length &&
-      p.whitespaceOnly === whitespaceOnly
-        ? p
-        : { count: chunks.length, current, moves: moves.length, whitespaceOnly },
-    );
+    const flipped = flippedKindsRef.current;
+    const kindOfChunk = (c: Chunk): DiffKind => {
+      const k = chunkKind(c);
+      if (!flipped) return k;
+      return k === "inserted" ? "deleted" : k === "deleted" ? "inserted" : k;
+    };
+    const buildByLines = (): DiffBlockChunk[] => {
+      const doc = v.state.doc;
+      const viewA = viewsRef.current?.a;
+      const lines = Math.max(doc.lines, viewA?.state.doc.lines ?? 0, 1);
+      return chunks.map((c, index) => {
+        const from = Math.min(Math.max(0, c.fromB), doc.length);
+        const to = Math.min(Math.max(from, c.endB), doc.length);
+        if (viewA && c.fromB === c.toB && c.fromA !== c.toA) {
+          const docA = viewA.state.doc;
+          const fromA = Math.min(Math.max(0, c.fromA), docA.length);
+          const toA = Math.min(Math.max(fromA, c.endA), docA.length);
+          return {
+            index,
+            kind: kindOfChunk(c),
+            fromRatio: (docA.lineAt(fromA).number - 1) / lines,
+            toRatio: docA.lineAt(toA).number / lines,
+            posB: from,
+          };
+        }
+        const fromLine = doc.lineAt(from).number;
+        const toLine = doc.lineAt(to).number;
+        return {
+          index,
+          kind: kindOfChunk(c),
+          fromRatio: (fromLine - 1) / lines,
+          toRatio: toLine / lines,
+          posB: from,
+        };
+      });
+    };
+    if (!chunks.length) {
+      notify([], true, false);
+      return;
+    }
+    v.requestMeasure({
+      key: chunkMeasureKey.current,
+      read: (view) => {
+        const doc = view.state.doc;
+        const len = doc.length;
+        const viewA = viewsRef.current?.a;
+        const lastB = view.lineBlockAt(len);
+        const lastA = viewA ? viewA.lineBlockAt(viewA.state.doc.length) : null;
+        if (lastB.bottom <= 1 || view.lineBlockAt(0).height <= 0) return buildByLines();
+        if (viewA && (lastA!.bottom <= 1 || viewA.lineBlockAt(0).height <= 0)) return buildByLines();
+        const total = Math.max(lastB.bottom, lastA?.bottom ?? 0);
+        const latest = getChunks(view.state)?.chunks ?? [];
+        return latest.map((c, index) => {
+          const from = Math.min(Math.max(0, c.fromB), len);
+          const to = Math.min(Math.max(from, c.endB), len);
+          // For pure deletions in split mode (especially reaching EOF, where @codemirror/merge adds no
+          // trailing spacer to `b`), measure against `a`'s line blocks so the mark covers the deleted span.
+          if (viewA && c.fromB === c.toB && c.fromA !== c.toA) {
+            const lenA = viewA.state.doc.length;
+            const fromA = Math.min(Math.max(0, c.fromA), lenA);
+            const toA = Math.min(Math.max(fromA, c.endA), lenA);
+            const a0 = viewA.lineBlockAt(fromA);
+            const a1 = toA === fromA ? a0 : viewA.lineBlockAt(toA);
+            return {
+              index,
+              kind: kindOfChunk(c),
+              fromRatio: Math.max(0, Math.min(1, a0.top / total)),
+              toRatio: Math.max(0, Math.min(1, a1.bottom / total)),
+              posB: from,
+            };
+          }
+          const a = view.lineBlockAt(from);
+          const b = to === from ? a : view.lineBlockAt(to);
+          return {
+            index,
+            kind: kindOfChunk(c),
+            fromRatio: Math.max(0, Math.min(1, a.top / total)),
+            toRatio: Math.max(0, Math.min(1, b.bottom / total)),
+            posB: from,
+          };
+        });
+      },
+      write: (measured) => {
+        queueMicrotask(() => onChunksChangeRef.current?.(measured, true, false));
+      },
+    });
   }, []);
+
+  const updateChunkInfo = useCallback(
+    (docChanged = false) => {
+      const v = viewsRef.current?.b;
+      if (!v) return;
+      const chunks = getChunks(v.state)?.chunks ?? [];
+      const head = v.state.selection.main.head;
+      const current = chunks.findIndex((c) => c.fromB <= head && head <= Math.max(c.fromB, c.endB));
+      const { moves, whitespaceOnly } = getDiffInsights(chunks);
+      setChunkInfo((p) =>
+        !docChanged &&
+        p.count === chunks.length &&
+        p.current === current &&
+        p.moves === moves.length &&
+        p.whitespaceOnly === whitespaceOnly
+          ? p
+          : { count: chunks.length, current, moves: moves.length, whitespaceOnly },
+      );
+      reportChunks(v);
+    },
+    [reportChunks],
+  );
 
   // A HEAD ↔ working file diff of a tracked change: blocks can be left out of the commit.
   const staging = useStagingArea();
@@ -901,6 +1051,7 @@ function TwoPaneDiff({
   const editableA = !binary && (indexSide === "a" ? indexReady : attached?.a ? !readOnlyA : isEditableText(left));
   const editableB = !binary && (indexSide === "b" ? indexReady : attached?.b ? !readOnlyB : isEditableText(right));
   const unifiedOnLeft = viewMode === "unified" && indexSide === "a" && editableA && !editableB;
+  flippedKindsRef.current = deletedOneSided || unifiedOnLeft;
   const canStageIndex = indexReady && !binary && indexSide === "a" && !!attached?.b;
   const canUnstage = indexReady && !binary && indexSide === "b" && left.type === "rev" && left.rev === "HEAD";
   const canReplaceA = !indexSide && editableA;
@@ -980,6 +1131,7 @@ function TwoPaneDiff({
     const listener = (side: Side, primary = true) =>
       EditorView.updateListener.of((u) => {
         if (primary && (u.selectionSet || u.docChanged)) updateChunkInfo(u.docChanged);
+        else if (primary && (u.heightChanged || u.geometryChanged)) reportChunks(u.view);
         else if (side === indexSide && u.docChanged) queueMicrotask(() => updateChunkInfo());
         if (u.selectionSet && u.view.hasFocus) {
           const head = u.state.selection.main.head;
@@ -1177,7 +1329,7 @@ function TwoPaneDiff({
           extensions: [
             side(attached.a, editableA, "left", "a"),
             colours,
-            // A fitted block keeps one stripe, on the right (as IDEA's shared scrollbar).
+            // A fitted block's shared overview lane lives on `CombinedDiffView`'s scroller.
             fit ? [] : diffOverview("split"),
             panes?.extension ?? [],
             focusTracker("a"),
@@ -1195,7 +1347,7 @@ function TwoPaneDiff({
             indexControls("b"),
             side(attached.b, editableB, "right", "b"),
             colours,
-            diffOverview("split"),
+            fit ? [] : diffOverview("split"),
             panes?.extension ?? [],
             listener("b"),
             focusTracker("b"),
@@ -1272,7 +1424,7 @@ function TwoPaneDiff({
             originOf(main, false),
             main,
           ),
-          diffOverview("unified", unifiedOnLeft),
+          fit ? [] : diffOverview("unified", unifiedOnLeft),
           listener(main),
           focusTracker(main),
           findWatch(main),
@@ -1558,6 +1710,194 @@ function TwoPaneDiff({
   const pendingFile = useRef<0 | 1 | -1>(0);
   /** Stops a Next / Previous Difference scroll of a single scroller that is still under way. */
   const stopJump = useRef(() => {});
+  const readyRef = useRef(false);
+  readyRef.current = (ready && !binary && !error && !!viewsRef.current) || !!binary || !!error;
+
+  useEffect(() => {
+    if (binary || error) onChunksChangeRef.current?.([], true, true);
+  }, [binary, error]);
+
+  const scrollFittedPos = useCallback(
+    (view: EditorView, pos: number) => {
+      const scroller = fitScroller?.current;
+      stopJump.current();
+      stopJump.current = () => {};
+      if (!scroller) {
+        view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: "center" }) });
+        return;
+      }
+      const aim = () => {
+        const scrollerRect = scroller.getBoundingClientRect();
+        if (scrollerRect.height <= 0) {
+          view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: "center" }) });
+          return;
+        }
+        const blockEl = view.dom.closest<HTMLElement>("[data-combined-block]");
+        const slotEl = view.dom.closest<HTMLElement>("[data-index]");
+        const headerH =
+          blockEl?.querySelector<HTMLElement>("[data-combined-header]")?.getBoundingClientRect().height ?? 0;
+        const clamped = Math.min(Math.max(0, pos), view.state.doc.length);
+        const coords = view.coordsAtPos(clamped);
+        const top = coords
+          ? coords.top - scrollerRect.top + scroller.scrollTop
+          : view.documentTop - scrollerRect.top + scroller.scrollTop + view.lineBlockAt(clamped).top;
+        const lineH = coords ? Math.max(coords.bottom - coords.top, view.defaultLineHeight) : view.defaultLineHeight;
+        const visibleH = Math.max(lineH, scroller.clientHeight - headerH);
+        const blockTop = slotEl ? Number.parseFloat(slotEl.style.top) || 0 : 0;
+        const centered = Math.round(top - headerH - visibleH / 2 + lineH / 2);
+        const targetTop = Math.max(blockTop, centered, 0);
+        scroller.scrollTo({ top: targetTop, behavior: "instant" });
+        scroller.dispatchEvent(new Event("scroll"));
+      };
+      aim();
+      let stopped = false;
+      let frame = 0;
+      const stopOnInput = () => {
+        stopped = true;
+        cancelAnimationFrame(frame);
+        for (const type of ["wheel", "pointerdown", "touchstart"] as const)
+          scroller.removeEventListener(type, stopOnInput);
+      };
+      for (const type of ["wheel", "pointerdown", "touchstart"] as const)
+        scroller.addEventListener(type, stopOnInput, { passive: true });
+      const settle = (tries: number) => {
+        frame = requestAnimationFrame(() => {
+          if (stopped || !view.dom.isConnected || tries <= 0) {
+            stopOnInput();
+            return;
+          }
+          const scrollerRect = scroller.getBoundingClientRect();
+          if (scrollerRect.height <= 0) {
+            stopOnInput();
+            return;
+          }
+          const blockEl = view.dom.closest<HTMLElement>("[data-combined-block]");
+          const headerH =
+            blockEl?.querySelector<HTMLElement>("[data-combined-header]")?.getBoundingClientRect().height ?? 0;
+          const clamped = Math.min(Math.max(0, pos), view.state.doc.length);
+          const coords = view.coordsAtPos(clamped);
+          if (coords && coords.top >= scrollerRect.top + headerH + 2 && coords.bottom <= scrollerRect.bottom - 2) {
+            stopOnInput();
+            return;
+          }
+          aim();
+          settle(tries - 1);
+        });
+      };
+      settle(6);
+      stopJump.current = stopOnInput;
+    },
+    [fitScroller],
+  );
+
+  const jumpToChunk = useCallback(
+    (target: "first" | "last" | number, opts?: { focus?: boolean }): boolean => {
+      const views = viewsRef.current;
+      if (!views) return false;
+      const v = views.b;
+      const chunks = getChunks(v.state)?.chunks ?? [];
+      if (!chunks.length) return false;
+      const index =
+        target === "first"
+          ? 0
+          : target === "last"
+            ? chunks.length - 1
+            : Math.min(chunks.length - 1, Math.max(0, target));
+      const chunk = chunks[index];
+      if (!chunk) return false;
+      const pos = Math.min(chunk.fromB, v.state.doc.length);
+      focusedSide.current = "b";
+      v.dispatch({ selection: { anchor: pos }, userEvent: "select.byChunk" });
+      if (views.a) {
+        views.a.dispatch({ selection: { anchor: Math.min(chunk.fromA, views.a.state.doc.length) } });
+      }
+      if (opts?.focus) v.contentDOM.focus({ preventScroll: true });
+      scrollFittedPos(v, pos);
+      updateChunkInfo();
+      return true;
+    },
+    [scrollFittedPos, updateChunkInfo],
+  );
+
+  const stepBlock = useCallback(
+    (dir: 1 | -1, opts?: { fromViewport?: boolean }): boolean => {
+      const views = viewsRef.current;
+      if (!views) return false;
+      const v = focusedSide.current === "a" && views.a ? views.a : views.b;
+      const onA = v !== views.b;
+      const chunks = getChunks(v.state)?.chunks ?? [];
+      if (!chunks.length) return false;
+      const start = (c: Chunk) => Math.min(onA ? c.fromA : c.fromB, v.state.doc.length);
+      let targetChunk: Chunk | undefined;
+      const scroller = fitScroller?.current;
+      if (opts?.fromViewport && scroller) {
+        const scrollerRect = scroller.getBoundingClientRect();
+        if (scrollerRect.height > 0) {
+          const blockEl = v.dom.closest<HTMLElement>("[data-combined-block]");
+          const headerH =
+            blockEl?.querySelector<HTMLElement>("[data-combined-header]")?.getBoundingClientRect().height ?? 0;
+          const chunkY = (c: Chunk) => {
+            const pos = start(c);
+            const coords = v.coordsAtPos(pos);
+            return coords ? coords.top : v.documentTop + v.lineBlockAt(pos).top;
+          };
+          if (dir === 1) {
+            targetChunk = chunks.find((c) => chunkY(c) >= scrollerRect.top + headerH + 4);
+          } else {
+            for (let i = chunks.length - 1; i >= 0; i--) {
+              if (chunkY(chunks[i]!) <= scrollerRect.bottom - 4) {
+                targetChunk = chunks[i]!;
+                break;
+              }
+            }
+          }
+        } else {
+          targetChunk = dir === 1 ? chunks[0] : chunks[chunks.length - 1];
+        }
+      } else {
+        const head = v.state.selection.main.head;
+        if (dir === 1) {
+          targetChunk = chunks.find((c) => start(c) > head);
+        } else {
+          for (let i = chunks.length - 1; i >= 0; i--) {
+            if (start(chunks[i]!) < head) {
+              targetChunk = chunks[i]!;
+              break;
+            }
+          }
+        }
+      }
+      if (!targetChunk) return false;
+      const pos = start(targetChunk);
+      v.dispatch({ selection: { anchor: pos }, userEvent: "select.byChunk" });
+      if (v !== views.b) {
+        views.b.dispatch({ selection: { anchor: Math.min(targetChunk.fromB, views.b.state.doc.length) } });
+      }
+      v.contentDOM.focus({ preventScroll: true });
+      scrollFittedPos(v, pos);
+      updateChunkInfo();
+      return true;
+    },
+    [fitScroller, scrollFittedPos, updateChunkInfo],
+  );
+
+  const blockHandleRef = useRef<DiffBlockHandle>({
+    step: (dir, opts) => stepBlock(dir, opts),
+    jumpToChunk: (target, opts) => jumpToChunk(target, opts),
+    hasFocus: () => !!viewsRef.current && (viewsRef.current.b.hasFocus || !!viewsRef.current.a?.hasFocus),
+    isReady: () => readyRef.current,
+    chunkCount: () => (viewsRef.current ? (getChunks(viewsRef.current.b.state)?.chunks.length ?? 0) : 0),
+  });
+  blockHandleRef.current.step = stepBlock;
+  blockHandleRef.current.jumpToChunk = jumpToChunk;
+
+  useLayoutEffect(() => {
+    if (!onBlockHandle) return;
+    onBlockHandle(blockHandleRef.current);
+    return () => onBlockHandle(null);
+  }, [onBlockHandle]);
+
+  useEffect(() => () => stopJump.current(), []);
   const navigation = useRef<object | null>(null);
   useEffect(
     () => () => {
@@ -2231,11 +2571,11 @@ function TwoPaneDiff({
   };
   const viewerOf = () => viewerRef.current;
   const nav = useRef<DiffNavigator>({
-    next: () => step(1),
-    prev: () => step(-1),
+    next: () => (onStepDifferenceRef.current ? onStepDifferenceRef.current(1) : step(1)),
+    prev: () => (onStepDifferenceRef.current ? onStepDifferenceRef.current(-1) : step(-1)),
     jumpToSource,
     applyChange,
-    file,
+    file: (dir) => (onStepFileRef.current ? onStepFileRef.current(dir) : file(dir)),
     showSettings,
     focusOpposite,
     close,
@@ -2248,11 +2588,11 @@ function TwoPaneDiff({
     // shortcut pressed as the toolbar updates (Jump to Source once the working copy is found) runs
     // the handlers that toolbar shows.
     Object.assign(nav.current, {
-      next: () => step(1),
-      prev: () => step(-1),
+      next: () => (onStepDifferenceRef.current ? onStepDifferenceRef.current(1) : step(1)),
+      prev: () => (onStepDifferenceRef.current ? onStepDifferenceRef.current(-1) : step(-1)),
       jumpToSource,
       applyChange,
-      file,
+      file: (dir: 1 | -1) => (onStepFileRef.current ? onStepFileRef.current(dir) : file(dir)),
       showSettings,
       focusOpposite,
       close,
