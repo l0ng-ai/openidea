@@ -124,6 +124,35 @@ function commentedMagicEnd(lines: string[], at: number): number {
   return end;
 }
 
+/**
+ * The Markdown or raw cell from line `at` on whose text is one triple-quoted string, as Jupytext and
+ * VS Code also accept; null if there is anything else in it. Like Jupytext, leaves escapes as written.
+ */
+function quotedCell(lines: string[], at: number): { source: string; end: number } | null {
+  while (at < lines.length && !lines[at]!.trim()) at++;
+  const open = /^[rR]?("""|''')/.exec(lines[at] ?? "");
+  if (!open) return null;
+  const quote = open[1]!;
+  const closeIn = (line: string) => {
+    for (const token of line.matchAll(/\\.|"""|'''/g)) if (token[0] === quote) return token.index;
+    return -1;
+  };
+  const text: string[] = [];
+  let line = lines[at]!.slice(open[0].length);
+  let close = closeIn(line);
+  while (close < 0) {
+    text.push(line);
+    if (++at >= lines.length) return null;
+    line = lines[at]!;
+    close = closeIn(line);
+  }
+  text.push(line.slice(0, close));
+  let end = at + 1;
+  while (end < lines.length && !lines[end]!.trim()) end++;
+  if (line.slice(close + quote.length).trim() || (end < lines.length && !MARKER.test(lines[end]!))) return null;
+  return { source: trimBlank(text), end };
+}
+
 export function scriptToCells(text: string): ScriptCell[] {
   const cells: ScriptCell[] = [];
   let type = "code";
@@ -151,7 +180,14 @@ export function scriptToCells(text: string): ScriptCell[] {
         ? "raw"
         : "code";
     lines = [];
-    marked = true;
+    // A marker inside the string is text, so the cell is read up to the closing quotes.
+    const quoted = type === "code" ? null : quotedCell(all, i + 1);
+    marked = !quoted;
+    if (quoted) {
+      cells.push({ cellType: type, source: quoted.source });
+      i = quoted.end - 1;
+      continue;
+    }
     // `# %%bash` right under a bare `# %%` is that cell's magic, not a marker.
     const end = rest ? -1 : commentedMagicEnd(all, i + 1);
     if (end >= 0) {

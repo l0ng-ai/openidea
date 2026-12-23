@@ -9,7 +9,7 @@ import {
   expression,
   importRoot,
   lineStarts,
-  moduleFile,
+  moduleFinder,
   normalizePath,
   position,
   statementEnd,
@@ -50,7 +50,8 @@ export function djangoRoutes(
   const including = new Set<PythonFile>();
   let computed = false;
 
-  const fileOf = (module: string, user: PythonFile) => moduleFile(files, module, user);
+  const modules = moduleFinder(files);
+  const fileOf = (module: string, user: PythonFile) => modules(module, user).files.at(0);
 
   /** What `name` is called where it is defined: `from django.urls import path as p`. */
   const original = (file: PythonFile, dotted: string) =>

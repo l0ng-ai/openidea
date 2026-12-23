@@ -156,6 +156,34 @@ const httpMethods = (arg: string | undefined): string[] =>
     (arg ?? "").replace(/::\s*METHOD_(HEAD|GET|POST|PUT|PATCH|DELETE|PURGE|OPTIONS|TRACE|CONNECT|QUERY)\b/g, "'$1'"),
   ).map((m) => m.toUpperCase());
 
+interface ArrayEntry {
+  /** The key, when it is a plain string. */
+  key: string | null;
+  value: string;
+  /** The offset of the entry in the argument. */
+  at: number;
+}
+
+/** The entries of an array literal, `['a' => 1]` or `array('a' => 1)`; none for anything else. */
+function arrayEntries(arg: string | undefined): ArrayEntry[] {
+  const start = /^\s*(?:\[|array\s*\()/i.exec(arg ?? "");
+  if (!arg || !start) return [];
+  const close = closing(arg, start[0].length - 1);
+  if (close < 0) return [];
+  const out: ArrayEntry[] = [];
+  let from = start[0].length;
+  for (const part of parts(arg, from, close)) {
+    const m = /^\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\s*=>/.exec(part);
+    out.push({
+      key: literal(m?.[1]),
+      value: m ? part.slice(m[0].length) : part,
+      at: from + part.search(/\S|$/),
+    });
+    from += part.length + 1;
+  }
+  return out;
+}
+
 /** `App\Http\Controllers\OrderController::class` as `OrderController`. */
 const className = (arg: string | undefined) => /([A-Za-z_]\w*)\s*::\s*class\b/.exec(arg ?? "")?.[1] ?? null;
 
@@ -187,7 +215,8 @@ interface Call {
 interface Group {
   from: number;
   to: number;
-  prefix: string;
+  /** Null when it is only known at runtime. */
+  prefix: string | null;
   controller: string | null;
 }
 
@@ -200,19 +229,37 @@ const VERBS: Record<string, string> = {
   options: "OPTIONS",
   any: "*",
   view: "GET",
+  redirect: "*",
+  permanentRedirect: "*",
+};
+/** The calls whose second argument is a view or a destination, not an action. */
+const WITHOUT_ACTION = new Set(["view", "redirect", "permanentRedirect"]);
+
+/** Method, the path after the resource's, whether it has an id, and whether `shallow` drops the resource's parents. */
+type Action = [method: string, tail: string, member: boolean, shallow: boolean];
+
+/** A resource controller's actions. */
+const RESOURCE: Record<string, Action> = {
+  index: ["GET", "", false, false],
+  create: ["GET", "create", false, false],
+  store: ["POST", "", false, false],
+  show: ["GET", "", true, true],
+  edit: ["GET", "edit", true, true],
+  update: ["PUT", "", true, true],
+  destroy: ["DELETE", "", true, true],
+};
+/** Those of a singleton's controller; the last three only when it is `creatable()`, or the last alone when `destroyable()`. */
+const SINGLETON: Record<string, Action> = {
+  show: ["GET", "", false, false],
+  edit: ["GET", "edit", false, true],
+  update: ["PUT", "", false, true],
+  create: ["GET", "create", false, false],
+  store: ["POST", "", false, false],
+  destroy: ["DELETE", "", false, true],
 };
 
-/** A resource controller's actions: method, the path after the resource's, and whether it has an id. */
-const RESOURCE: Record<string, [method: string, tail: string, member: boolean]> = {
-  index: ["GET", "", false],
-  create: ["GET", "create", false],
-  store: ["POST", "", false],
-  show: ["GET", "", true],
-  edit: ["GET", "edit", true],
-  update: ["PUT", "", true],
-  destroy: ["DELETE", "", true],
-};
-const API_ACTIONS = ["index", "store", "show", "update", "destroy"];
+/** `resource`, `apiResource`, `singleton`, `apiSingleton`, and their plurals, which take `[name => controller]`. */
+const RESOURCE_CALL = /^(?:(api)?(resource|singleton)(s)?|(softDeletableResources))$/i;
 
 /** `Route::a(…)->b(…)` starting at `at`, the offset of `Route`. */
 function chainAt(code: string, at: number): Call[] {
@@ -246,64 +293,141 @@ function laravelRoutes(source: PhpSource, code: string): PhpRoute[] {
     const group = calls.find((c) => c.name === "group");
     if (!group) continue;
     // `Route::group(['prefix' => 'admin'], function () { … })`, or the calls before `->group(…)`.
-    const options = group.args.length > 1 ? group.args[0]! : "";
-    const prefix = [
-      ...calls.filter((c) => c.name === "prefix").map((c) => literal(c.args[0]) ?? ""),
-      /['"]prefix['"]\s*=>\s*(?:'([^']*)'|"([^"$]*)")/
-        .exec(options)
-        ?.slice(1)
-        .find((v) => v !== undefined) ?? "",
-    ];
+    const options = group.args.length > 1 ? group.args[0]! : "[]";
+    const prefix = literalPath([...ownPrefixes(calls), ...optionPrefixes(options)]);
     const controller =
       className(calls.find((c) => c.name === "controller")?.args[0]) ??
       className(/['"]controller['"]\s*=>\s*([^,\]]+)/.exec(options)?.[1]);
-    groups.push({ from: group.from, to: group.to, prefix: joinPath(...prefix), controller });
+    groups.push({ from: group.from, to: group.to, prefix, controller });
   }
   // Laravel puts the routes of `routes/api.php` under `/api`.
   const filePrefix = /(^|\/)routes\/api\.php$/.test(source.rel) ? "api" : "";
   const out: PhpRoute[] = [];
   for (const { at, calls } of chains) {
     const around = groups.filter((g) => g.from < at && at < g.to).sort((a, b) => a.from - b.from);
-    const base = [filePrefix, ...around.map((g) => g.prefix)];
-    const own = calls.filter((c) => c.name === "prefix").map((c) => literal(c.args[0]) ?? "");
+    if (around.some((g) => g.prefix === null)) continue;
+    const base = [filePrefix, ...around.map((g) => g.prefix ?? "")];
     const groupController =
       className(calls.find((c) => c.name === "controller")?.args[0]) ??
       around.findLast((g) => g.controller)?.controller;
-    const where = { path: source.path, rel: source.rel, ...position(source.text, at) };
-    const add = (method: string, uri: string, controller: string, handler: string) =>
-      out.push({ framework: "Laravel", method, url: joinPath(...base, ...own, uri), controller, handler, ...where });
+    const add = (method: string, uri: string, controller: string, handler: string, from = at) =>
+      out.push({
+        framework: "Laravel",
+        method,
+        url: joinPath(...base, uri),
+        controller,
+        handler,
+        path: source.path,
+        rel: source.rel,
+        ...position(source.text, from),
+      });
     for (const call of calls) {
       const verb = call.name === "match" ? "match" : VERBS[call.name];
       if (verb) {
         const [uriArg, action] = call.name === "match" ? call.args.slice(1) : call.args;
-        const uri = literal(uriArg);
+        const uri = literalPath([...ownPrefixes(calls), uriArg]);
         if (uri === null) break;
-        const { controller, handler } = call.name === "view" ? NO_ACTION : actionOf(action, groupController ?? null);
+        const { controller, handler } = WITHOUT_ACTION.has(call.name)
+          ? NO_ACTION
+          : actionOf(action, groupController ?? null);
         const methods = call.name === "match" ? httpMethods(call.args[0]) : [verb];
         for (const method of methods) add(method, uri, controller, handler);
         break;
       }
-      if (call.name === "resource" || call.name === "apiResource") {
-        const name = literal(call.args[0]);
-        if (name === null) break;
-        const listed = (option: string) => {
-          const found = calls.find((c) => c.name === option);
-          return found ? literals(found.args.join(",")) : null;
-        };
-        const [only, except] = [listed("only"), listed("except")];
-        const actions = (call.name === "apiResource" ? API_ACTIONS : Object.keys(RESOURCE)).filter(
-          (a) => (!only || only.includes(a)) && !except?.includes(a),
-        );
-        const controller = className(call.args[1]) ?? "";
-        for (const action of actions) {
-          const [method, tail, member] = RESOURCE[action]!;
-          add(method, resourcePath(name, member, tail), controller, action);
+      // Laravel ignores a `Route::prefix(…)` chained right before these: only a group's counts.
+      const resource = RESOURCE_CALL.exec(call.name);
+      if (resource) {
+        const plural = Boolean(resource[3] ?? resource[4]);
+        const singleton = resource[2]?.toLowerCase() === "singleton";
+        const options = resourceOptions(plural ? call.args[1] : call.args[2], calls);
+        const actions = resourceActions(singleton, Boolean(resource[1]), options);
+        const declared: ArrayEntry[] = plural
+          ? arrayEntries(call.args[0]).map((e) => ({ ...e, at: call.from + e.at }))
+          : [{ key: literal(call.args[0]), value: call.args[1] ?? "", at }];
+        for (const { key, value, at: from } of declared) {
+          if (key === null) continue;
+          for (const [action, resourceAction] of actions)
+            add(resourceAction[0], resourcePath(key, resourceAction, options), className(value) ?? "", action, from);
         }
         break;
       }
     }
   }
   return out;
+}
+
+const ownPrefixes = (calls: Call[]) => calls.filter((c) => c.name === "prefix").map((c) => c.args[0]);
+
+/**
+ * The `prefix` in a group's options, none when they have none. Undefined, for a path not known, when
+ * something else than an array literal may add one; merged with others, the last plain one counts.
+ */
+function optionPrefixes(options: string): (string | undefined)[] {
+  const array = options.replace(/^\s*[A-Za-z_]\w*\s*:(?!:)/, "");
+  const entries = arrayEntries(array);
+  const found = entries.find((e) => e.key === "prefix")?.value;
+  if (found !== undefined) return /^\s*null\s*$/i.test(found) ? [] : [found];
+  const open = /^\s*(?:\[|array\s*\()/i.exec(array);
+  if (open) {
+    const rest = array.slice(closing(array, open[0].length - 1) + 1);
+    const known = !rest.trim() && !entries.some((e) => /^(?:\.\.\.|[\w$\\:]+\s*=>)/.test(e.value.trim()));
+    return known ? [] : [undefined];
+  }
+  return [[...array.matchAll(/['"]prefix['"]\s*=>\s*('[^']*'|"[^"$]*")\s*[,\])]/g)].at(-1)?.[1]];
+}
+
+/** The path of `segments`; null when one of them isn't a plain string. */
+function literalPath(segments: (string | undefined)[]): string | null {
+  const values = segments.map(literal);
+  return values.includes(null) ? null : joinPath(...values.map((v) => v ?? ""));
+}
+
+interface ResourceOptions {
+  only: string[] | null;
+  except: string[] | null;
+  creatable: boolean;
+  destroyable: boolean;
+  shallow: boolean;
+  /** Parameter names by the segment they follow. */
+  parameters: Map<string, string>;
+}
+
+/** A resource's options: the array given with it, and the calls chained after it. */
+function resourceOptions(array: string | undefined, calls: Call[]): ResourceOptions {
+  const entries = arrayEntries(array);
+  const value = (name: string) =>
+    calls.find((c) => c.name === name)?.args.join(",") ?? entries.find((e) => e.key === name)?.value;
+  // Actions given by a variable or a constant aren't known: as if there were none given.
+  const list = (name: string) => {
+    const found = value(name) ?? "";
+    const actions = literals(found);
+    return actions.length || /^\s*\[\s*\]\s*$/.test(found) ? actions : null;
+  };
+  const flag = (name: string) => !/^\s*(?:false|null)\s*$/i.test(value(name) ?? "false");
+  const parameters = new Map<string, string>();
+  const rename = (from: string | null, to: string | null) => {
+    if (from !== null && to !== null) parameters.set(from, to);
+  };
+  for (const { key, value: name } of arrayEntries(value("parameters"))) rename(key, literal(name));
+  for (const { name, args } of calls) if (name === "parameter") rename(literal(args[0]), literal(args[1]));
+  return {
+    only: list("only"),
+    except: list("except"),
+    creatable: flag("creatable"),
+    destroyable: flag("destroyable"),
+    shallow: flag("shallow"),
+    parameters,
+  };
+}
+
+function resourceActions(singleton: boolean, api: boolean, options: ResourceOptions) {
+  const { only, except, creatable, destroyable } = options;
+  return Object.entries(singleton ? SINGLETON : RESOURCE).filter(([action]) => {
+    if (api && !only && (action === "create" || action === "edit")) return false;
+    if (singleton && (action === "create" || action === "store") && !creatable) return false;
+    if (singleton && action === "destroy" && !creatable && !destroyable) return false;
+    return (!only || only.includes(action)) && !except?.includes(action);
+  });
 }
 
 const NO_ACTION = { controller: "", handler: "" };
@@ -321,17 +445,57 @@ function actionOf(action: string | undefined, groupController: string | null): {
   return name && groupController ? { controller: groupController, handler: name } : NO_ACTION;
 }
 
-/** `photos.comments` as `photos/{photo}/comments`, then `/{comment}` and the action's tail. */
-function resourcePath(name: string, member: boolean, tail: string): string {
-  const names = name.split(".");
-  const parameter = (segment: string) => {
-    const word = segment.split("/").pop()!.replace(/-/g, "_");
-    return `{${word.replace(/ies$/, "y").replace(/s$/, "")}}`;
-  };
+/**
+ * `photos.comments` as `photos/{photo}/comments`, then `/{comment}` and the action's tail. What is
+ * before the last `/` of the name is a prefix. The actions `shallow` applies to leave out the parents.
+ */
+function resourcePath(name: string, [, tail, member, shallow]: Action, options: ResourceOptions): string {
+  const slash = name.lastIndexOf("/") + 1;
+  const all = name.slice(slash).split(".");
+  const names = options.shallow && shallow ? all.slice(-1) : all;
+  const parameter = (segment: string) =>
+    `{${(options.parameters.get(segment) ?? singular(segment)).replace(/-/g, "_")}}`;
   const path = names.flatMap((segment, i) =>
     i < names.length - 1 || member ? [segment, parameter(segment)] : [segment],
   );
-  return [...path, tail].filter(Boolean).join("/");
+  return [name.slice(0, slash), ...path, tail].filter(Boolean).join("/");
+}
+
+/** The common plurals as Laravel's `Str::singular` reads them (`bases` is `basis`); the first match wins. */
+const SINGULARS: [plural: RegExp, singular: string][] = [
+  [/^nurseries$/, "nursery"],
+  [/(ss|status|campus|news|radius|series|species|^alias|^clothes|^data|^headquarters|^metadata|^sms|^trivia)$/, "$1"],
+  [/people$/, "person"],
+  [/men$/, "man"],
+  [/children$/, "child"],
+  [/criteria$/, "criterion"],
+  [/([ti])a$/, "$1um"],
+  [/(alumn|cact|foc|fung|nucle|radi|stimul|syllab)i$/, "$1us"],
+  [/matrices$/, "matrix"],
+  [/(vert|ind)ices$/, "$1ex"],
+  [/quizzes$/, "quiz"],
+  [
+    /^(abuse|avalanche|axe|brownie|cache|cafe|cave|cookie|curve|foe|genie|grave|move|niche|save|sieve|valve|wave|zombie)s$/,
+    "$1",
+  ],
+  [/movies$/, "movie"],
+  [/([^aeiouy]|qu)ies$/, "$1y"],
+  [/(alias|^atlas|^canvas|^gas|^iris|^lens)es$/, "$1"],
+  [/(analy|^ba|cri|diagno|the)ses$/, "$1sis"],
+  [/ouses$/, "ouse"],
+  [/([^a])uses$/, "$1us"],
+  [/shoes$/, "shoe"],
+  [/(ch|o|sh|ss|x)es$/, "$1"],
+  [/^(lea|loa|thie)ves$/, "$1f"],
+  [/(dive|drive|hive|olive|slave|tive)s$/, "$1"],
+  [/([lr])ves$/, "$1f"],
+  [/([^fo])ves$/, "$1fe"],
+  [/s$/, ""],
+];
+
+function singular(word: string): string {
+  const rule = SINGULARS.find(([plural]) => plural.test(word));
+  return rule ? word.replace(rule[0], rule[1]) : word;
 }
 
 // ------------------------------------------------------------------- Symfony

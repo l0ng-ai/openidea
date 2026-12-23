@@ -313,6 +313,7 @@ fn build_project_war(
             jdk,
             language_level: &settings.languages.java.language_level,
             javac_heap_mb: settings.build.javac_heap_mb,
+            javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
             cache,
             jar: &jar,
             service,

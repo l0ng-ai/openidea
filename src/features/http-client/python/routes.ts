@@ -213,7 +213,7 @@ function parseImports(code: string, module: string, isPackage: boolean): PythonF
   const absolute = (dots: string, name: string) => {
     if (!dots) return name;
     const base = pkg.slice(0, Math.max(0, pkg.length - (dots.length - 1)));
-    return [...base, ...(name ? [name] : [])].join(".");
+    return joinModule(...base, name);
   };
   for (const m of code.matchAll(/^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)/gm)) {
     const from = absolute(m[1]!, m[2]!);
@@ -239,23 +239,6 @@ function parseImports(code: string, module: string, isPackage: boolean): PythonF
 export function importRoot(file: PythonFile, module: string): string | null {
   const path = file.source.path.replace(/(?:\/__init__)?\.py$/, "");
   return path.endsWith(`/${module.replace(/\./g, "/")}`) ? path.slice(0, path.length - module.length) : null;
-}
-
-/**
- * The file of `files` for `module` as `user` imports it. Imports start from a folder above both, the
- * outermost one if several fit; without one, the nearest file is taken.
- */
-export function moduleFile(files: readonly PythonFile[], module: string, user: PythonFile): PythonFile | undefined {
-  let best: { file: PythonFile; rank: number } | undefined;
-  for (const file of files) {
-    const root = importRoot(file, module);
-    if (root === null) continue;
-    const rank = user.source.path.startsWith(root)
-      ? root.length
-      : Number.MAX_SAFE_INTEGER - [...root].findIndex((c, i) => c !== user.source.path[i]);
-    if (!best || rank < best.rank) best = { file, rank };
-  }
-  return best?.file;
 }
 
 /** End of the statement starting at `from`: the next newline outside brackets. */
@@ -397,16 +380,145 @@ export function pythonRoutes(sources: readonly PythonSource[]): PythonRoute[] {
   return routesOf(sources.map(parsePython));
 }
 
+/** Depth of lookups through other names and modules. */
+export const MAX_HOPS = 6;
+
+/** A module imported as `app.routers.items` may live at `src/app/routers/items.py`: match on the dotted suffix. */
+const sameModule = (actual: string, wanted: string) => actual === wanted || actual.endsWith(`.${wanted}`);
+
+const joinModule = (...parts: string[]) => parts.filter(Boolean).join(".");
+
+/** Number of leading folders two paths share. */
+function sharedFolders(a: string, b: string): number {
+  const [x, y] = [a.split("/"), b.split("/")];
+  let n = 0;
+  while (n < x.length - 1 && n < y.length - 1 && x[n] === y[n]) n++;
+  return n;
+}
+
+const projectOf = ({ source }: PythonFile) => source.path.slice(0, source.path.length - source.rel.length);
+
+interface ModuleFiles {
+  /** The files the module may be, the likeliest first. */
+  files: PythonFile[];
+  /** Whether the first one is found from a folder above the importing file. */
+  above: boolean;
+}
+type FindModule = (module: string, user: PythonFile) => ModuleFiles;
+
+/**
+ * Finds the files a module may be as `user` imports it: first those found from a folder above both
+ * (`one/app/api.py` for `app.api` in `one/app/main.py`), the outermost folder first, then any other
+ * (`src/app/api.py` for a test), the nearest first.
+ */
+export function moduleFinder(files: readonly PythonFile[]): FindModule {
+  const lastName = (module: string) => module.slice(module.lastIndexOf(".") + 1);
+  // The project folder may be a package itself, which imports name: `mysite.urls` in `mysite/settings.py`.
+  const paths = new Map<PythonFile, string>();
+  const pathOf = (file: PythonFile) => {
+    let path = paths.get(file);
+    if (path === undefined) {
+      path = joinModule(
+        projectOf(file)
+          .replace(/[/\\]+$/, "")
+          .replace(/[/\\]/g, "."),
+        file.module,
+      );
+      paths.set(file, path);
+    }
+    return path;
+  };
+  const byName = new Map<string, PythonFile[]>();
+  for (const file of files) {
+    const name = lastName(pathOf(file));
+    const same = byName.get(name);
+    if (same) same.push(file);
+    else byName.set(name, [file]);
+  }
+  const found = new Map<PythonFile, Map<string, ModuleFiles>>();
+  return (module, user) => {
+    const known = found.get(user) ?? new Map<string, ModuleFiles>();
+    found.set(user, known);
+    let result = known.get(module);
+    if (!result) {
+      const above: Array<{ file: PythonFile; rank: number }> = [];
+      const others: typeof above = [];
+      for (const file of byName.get(lastName(module)) ?? []) {
+        const path = pathOf(file);
+        if (!sameModule(path, module)) continue;
+        const root = path.slice(0, path.length - module.length);
+        if (projectOf(file) === projectOf(user) && `${pathOf(user)}.`.startsWith(root))
+          above.push({ file, rank: root.length });
+        else others.push({ file, rank: -sharedFolders(file.source.path, user.source.path) });
+      }
+      const ranked = [above, others].flatMap((list) => list.sort((a, b) => a.rank - b.rank));
+      result = { files: ranked.map(({ file }) => file), above: above.length > 0 };
+      known.set(module, result);
+    }
+    return result;
+  };
+}
+
+type Missing = { file: PythonFile; module: string };
+
+/**
+ * Finds the object a dotted name in a file refers to: one of its own, or one it imports, also through
+ * modules that only pass it on (`from .items import router as items_router` in `routers/__init__.py`).
+ * Modules looked for that aren't above the importing file are added to `missing`.
+ */
+function objectResolver(modules: FindModule, missing: Missing[] = []) {
+  type Seen = Map<PythonFile, Set<string>>;
+
+  const lookup = (
+    from: PythonFile,
+    module: string,
+    path: string[],
+    hops: number,
+    seen: Seen,
+  ): WebObject | undefined => {
+    const [head, ...rest] = path;
+    if (!head) return undefined;
+    // `from app.routers import items` then `items.router`: `items` may be a module or a name in `app.routers`.
+    const inner = rest.length ? lookup(from, joinModule(module, head), rest, hops, seen) : undefined;
+    if (inner) return inner;
+    const candidates = modules(module, from);
+    if (!candidates.above && module) missing.push({ file: from, module });
+    for (const file of candidates.files) {
+      const found =
+        (rest.length ? undefined : file.objects.find((o) => o.name === head)) ??
+        (hops < MAX_HOPS ? imported(file, path, hops + 1, seen) : undefined);
+      if (found) return found;
+    }
+    return undefined;
+  };
+
+  const imported = (file: PythonFile, path: string[], hops: number, seen: Seen): WebObject | undefined => {
+    const [head, ...rest] = path;
+    const bound = file.imports.get(head!);
+    if (!bound) return undefined;
+    // Modules may import a name from each other in a circle.
+    const names = seen.get(file) ?? new Set<string>();
+    if (names.has(path.join("."))) return undefined;
+    seen.set(file, names.add(path.join(".")));
+    return lookup(file, bound.module, bound.name ? [bound.name, ...rest] : rest, hops, seen);
+  };
+
+  return (file: PythonFile, dotted: string): WebObject | undefined =>
+    file.objects.find((o) => o.name === dotted) ?? imported(file, dotted.split("."), 0, new Map());
+}
+
 /**
  * Modules that a prefix, path or method list names a value from (`settings.API_V1_STR` after
- * `from app.core.config import settings`) and that `files` lacks: a settings module imports
- * neither framework, so the scan doesn't return it.
+ * `from app.core.config import settings`) and that `files` lacks, and those an app or
+ * router is imported through: a settings module or a package's `__init__.py` imports neither
+ * framework, so the scan doesn't return it.
  */
-export function missingModules(files: readonly PythonFile[]): Array<{ file: PythonFile; module: string }> {
-  const known = (module: string, user: PythonFile) =>
-    files.some((f) => user.source.path.startsWith(importRoot(f, module) ?? "\0"));
-  const out: Array<{ file: PythonFile; module: string }> = [];
+export function missingModules(files: readonly PythonFile[]): Missing[] {
+  const out: Missing[] = [];
+  const modules = moduleFinder(files);
+  const resolve = objectResolver(modules, out);
   for (const file of files) {
+    const known = (module: string) => modules(module, file).above;
     const spans = [
       ...file.objects.map((o) => o.prefix),
       ...file.registrations.map((r) => r.prefix),
@@ -418,42 +530,25 @@ export function missingModules(files: readonly PythonFile[]): Array<{ file: Pyth
       const bound = head ? file.imports.get(head) : undefined;
       if (!bound) continue;
       // `from a import b`: `b` is a name in module `a`, or the module `a.b`.
-      const candidates = bound.name ? [bound.module, `${bound.module}.${bound.name}`] : [bound.module];
-      if (candidates.some((module) => known(module, file))) continue;
-      for (const module of candidates) if (!out.some((m) => m.module === module)) out.push({ file, module });
+      const { module, name } = bound;
+      const candidates = name ? [module, joinModule(module, name)] : [module];
+      if (known(candidates.at(-1)!)) continue;
+      if (name && known(module) && modules(module, file).files[0]!.constants.has(name)) continue;
+      for (const m of candidates) if (m && !known(m)) out.push({ file, module: m });
     }
+    // A route's path starts with `/` or is empty: `@mock.patch("app.x")` is not one.
+    const routed = file.decorators.filter((d) => /^(\/|$)/.test(literal(file.code, file.strings, d.path) ?? ""));
+    const names = [...file.registrations.flatMap((r) => [r.parent, r.child]), ...routed.map((d) => d.receiver)];
+    for (const name of new Set(names)) resolve(file, name);
   }
   return out;
 }
 
-/** Depth of constant lookups through other names and modules. */
-const MAX_HOPS = 6;
-
 /** Every Flask, FastAPI and Django route of the parsed `files`. */
 export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
-  const objects = files.flatMap((f) => f.objects);
-  // A module imported as `app.routers.items` may live at `src/app/routers/items.py`: match on the dotted suffix.
-  const sameModule = (actual: string, wanted: string) => actual === wanted || actual.endsWith(`.${wanted}`);
-  const fileOf = (module: string, user: PythonFile) => moduleFile(files, module, user);
-  const find = (module: string, name: string) =>
-    objects.find((o) => o.name === name && sameModule(o.file.module, module));
-
-  /** The object a dotted name in `file` refers to: one of its own, or one it imports. */
-  const resolve = (file: PythonFile, dotted: string): WebObject | undefined => {
-    const [head, ...rest] = dotted.split(".");
-    if (!head) return undefined;
-    if (!rest.length) {
-      const own = file.objects.find((o) => o.name === head);
-      if (own) return own;
-    }
-    const bound = file.imports.get(head);
-    if (!bound) return undefined;
-    const path = [...(bound.name ? [bound.name] : []), ...rest];
-    const name = path.pop();
-    if (!name) return undefined;
-    // `from app.routers import items` then `items.router`: `items` may be a module or a name in `app.routers`.
-    return find([bound.module, ...path].join("."), name) ?? (path.length ? undefined : find(bound.module, name));
-  };
+  const modules = moduleFinder(files);
+  const resolve = objectResolver(modules);
+  const fileOf = (module: string, user: PythonFile) => modules(module, user).files.at(0);
 
   /** The strings a span evaluates to: a literal, a list or tuple of them, or a name for one; null when unknown. */
   const valueOf = (file: PythonFile, span: Span, hops = 0): string[] | null => {
@@ -490,7 +585,7 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
     // `from app.core.config import settings` then `settings.X`; or `from app import config` then `config.X`.
     const owner = fileOf(bound.module, file);
     if (owner?.instances.has(bound.name)) return classAttr(owner, owner.instances.get(bound.name)!, attr, hops);
-    const module = fileOf(`${bound.module}.${bound.name}`, file);
+    const module = fileOf(joinModule(bound.module, bound.name), file);
     return module ? named(module, attr, hops + 1) : null;
   };
 

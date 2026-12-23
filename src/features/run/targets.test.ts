@@ -74,6 +74,78 @@ describe("detectRunTargets", () => {
       expect(pick(detectRunTargets(`${attr}\nfn x() {}`, "src/lib.rs"))).toEqual([[1, "test", "x"]]);
   });
 
+  it("rust: attributes that span lines", () => {
+    const src = [
+      "#[tokio::main(", // 0
+      '    flavor = "current_thread"',
+      ")]",
+      "async fn main() {}", // 3
+      "#[cfg(test)]",
+      "#[allow(",
+      "    dead_code,",
+      ")]",
+      "mod checks {", // 8
+      "    #[tokio::test(",
+      '        flavor = "multi_thread",',
+      "        worker_threads = 4",
+      "    )]",
+      "    async fn a() {}", // 13
+      "    #[rstest]",
+      "    #[case(",
+      "        // ünïcode ]",
+      "        Point { x: 1 },",
+      "",
+      "        [[1, 2], [3, 4]],",
+      "    )] #[ignore]",
+      "    fn b(#[case] p: Point, #[case] v: [[u8; 2]; 2]) {}", // 21
+      "    #[test]",
+      "    #[should_panic(",
+      '        expected = "no"',
+      "    )] fn c() {}", // 25
+      "    #[allow(",
+      "        dead_code",
+      "    )]",
+      "    fn helper() {}",
+      "    #[test]",
+      "    const N: [u8; 2] = [",
+      "        1, 2",
+      "    ];",
+      "    fn not_a_test() {}",
+      "}",
+    ].join("\n");
+    expect(pick(detectRunTargets(src, "src/main.rs"))).toEqual([
+      [3, "main", ""],
+      [8, "suite", "checks"],
+      [13, "test", "checks/a"],
+      [21, "test", "checks/b"],
+      [25, "test", "checks/c"],
+    ]);
+  });
+
+  it("rust: only the function the attribute marks is a test", () => {
+    for (const src of [
+      "#[test]\n#[allow(\n    dead_code\n)] const N: u8 = 1;\nfn helper() {}",
+      "#[test] const N: u8 = 1;\nfn helper() {}",
+      "#[tokio::test(\nstruct Foo;\nfn helper() {}",
+      'm! { ($name:ident) => {\n#[test]\n#[ignore = "see https://a.dev/1"]\nfn $name() {}\n}}\nfn helper() {}',
+    ])
+      expect(detectRunTargets(src, "src/lib.rs"), src).toEqual([]);
+  });
+
+  it("rust: raw strings in attributes", () => {
+    const src = '#[rstest]\n#[case(r#"a "b"#, &["b"])]\nfn a() {}';
+    expect(pick(detectRunTargets(src, "src/lib.rs"))).toEqual([[2, "test", "a"]]);
+  });
+
+  it("rust: an attribute left unclosed doesn't hide the tests below", () => {
+    const src = "#[allow(\nfn a() {}\n#[derive(\n#[test]\nfn b() {}\n#[path(\nmod tests {\n#[test]\nfn c() {}\n}";
+    expect(pick(detectRunTargets(src, "src/lib.rs"))).toEqual([
+      [4, "test", "b"],
+      [6, "suite", "tests"],
+      [8, "test", "tests/c"],
+    ]);
+  });
+
   it("rust: attributes on the line of the item they mark", () => {
     const src = [
       "#[tokio::main] async fn main() {}", // 0
@@ -304,7 +376,7 @@ describe("targetConfig", () => {
       "test",
       "src/a.test.ts",
       "-t",
-      "^m adds$",
+      "^m (?:> )?adds$",
     ]);
     expect(first("class TestC:\n    def test_a(self): pass", "tests/test_c.py").args).toEqual([
       "tests/test_c.py::TestC::test_a",
@@ -1258,6 +1330,117 @@ describe("scala test targets", () => {
       [2, "suite", "MUnitTest"],
       [3, "test", "MUnitTest/adds numbers"],
     ]);
+  });
+
+  it("finds the tests of a suite whose heading spans lines", () => {
+    const src = [
+      "package com.acme", // 0
+      "import org.scalatest.funsuite.AnyFunSuite", // 1
+      "class CalcTest", // 2
+      "    extends AnyFunSuite", // 3
+      "    // Shared setup", // 4
+      "    with Matchers", // 5
+      "    with BeforeAndAfterEach {", // 6
+      '  test("adds") {', // 7
+      '    test("inner") {}', // 8
+      "  }", // 9
+      '  test("subs") {}', // 10
+      "}", // 11
+      'test("outside") {}', // 12
+      "class WiredTest(", // 13
+      "    port: Int = { 1 },", // 14
+      ") extends AnyFunSuite", // 15
+      "{", // 16
+      '  test("wired") {}', // 17
+      "}", // 18
+      "class Marker", // 19
+      "", // 20
+      "class IndentedTest", // 21
+      "    extends AnyFunSuite,", // 22
+      "      Matchers:", // 23
+      '  test("indented") {}', // 24
+      'test("dedented") {}', // 25
+    ];
+    const found = detectRunTargets(src.join("\n"), rel);
+    expect(pick(found)).toEqual([
+      [2, "suite", "CalcTest"],
+      [7, "test", "CalcTest/adds"],
+      [10, "test", "CalcTest/subs"],
+      [13, "suite", "WiredTest"],
+      [17, "test", "WiredTest/wired"],
+      [21, "suite", "IndentedTest"],
+      [24, "test", "IndentedTest/indented"],
+    ]);
+    expect(detectRunTargets(src.join("\r\n"), rel)).toEqual(found);
+  });
+
+  it("keeps an indented suite going past the classes nested in it", () => {
+    const src = [
+      "class CalcTest extends AnyFunSuite:", // 0
+      "  @nowarn class Fake extends Service", // 1
+      '  test("adds") {}', // 2
+      "  class Other", // 3
+      "      extends AnyFunSuite:", // 4
+      '    test("nested") {}', // 5
+      "  object Braces extends Service {", // 6
+      "    def run() = {}", // 7
+      "  }", // 8
+      '  test("subs") {}', // 9
+      "class NextTest extends AnyFunSuite:", // 10
+      '  test("next") {}', // 11
+    ].join("\n");
+    expect(pick(detectRunTargets(src, rel))).toEqual([
+      [0, "suite", "CalcTest"],
+      [2, "test", "CalcTest/adds"],
+      [9, "test", "CalcTest/subs"],
+      [10, "suite", "NextTest"],
+      [11, "test", "NextTest/next"],
+    ]);
+  });
+
+  it("reads the framework and JUnit tests of a suite whose heading spans lines", () => {
+    const munit = [
+      "package a",
+      "class WrapTest",
+      "  extends munit.FunSuite",
+      "  with Fixtures {",
+      '  test("x") {}',
+      "}",
+    ];
+    expect(detectRunTargets(munit.join("\n"), rel).map((t) => [t.line, t.scalaFramework])).toEqual([
+      [1, "munit"],
+      [4, "munit"],
+    ]);
+    const junit = [
+      "class WrapTest",
+      "    extends Base",
+      "    with Fixtures {",
+      "  @Test",
+      "  def adds(): Unit = {}",
+      "}",
+    ];
+    expect(detectRunTargets(junit.join("\n"), rel).map((t) => [t.line, t.junit])).toEqual([
+      [0, undefined],
+      [4, true],
+    ]);
+  });
+
+  it("finds suites with annotations on the class's line", () => {
+    for (const annotation of [
+      "@DoNotDiscover",
+      "@RunWith(classOf[JUnitRunner])",
+      '@org.scalatest.Ignore @Tagged("a (b", f(1)) final',
+    ])
+      expect(
+        pick(detectRunTargets(`${annotation} class CalcTest extends AnyFunSuite {\n  test("x") {}\n}`, rel)),
+      ).toEqual([
+        [0, "suite", "CalcTest"],
+        [1, "test", "CalcTest/x"],
+      ]);
+    // Not a suite of its own: only its subclasses run.
+    expect(
+      detectRunTargets('@DoNotDiscover abstract class Base extends AnyFunSuite {\n  test("x") {}\n}', rel),
+    ).toEqual([]);
   });
 
   it("finds JUnit @Test defs and marks them", () => {

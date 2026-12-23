@@ -70,10 +70,13 @@ fn rust_module_prefix(rel: &str) -> Vec<String> {
 }
 
 re!(RUST_TEST_ATTR, r"^#\[(?:(?:[\w:]+::)?(?:test|rstest)|test_case(?:::\w+)?)\s*[\](]");
-// A whole `#[…]` attribute, with one level of brackets inside.
-re!(RUST_ATTR, r"^#\[(?:[^\[\]]|\[[^\[\]]*\])*\]\s*");
 re!(RUST_CFG_TEST, r"^#\[cfg\(test\)\]");
 re!(RUST_FN, r"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)");
+// The start of an item, which no line inside an attribute's arguments looks like.
+re!(
+    RUST_ITEM,
+    r#"^(?:pub\b|impl\b|(?:async|unsafe)\s+(?:extern|fn|unsafe)\b|(?:const|enum|extern|fn|mod|static|struct|trait|type|use)\s+[\w$":])"#
+);
 re!(RUST_MOD, r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{");
 re!(RUST_MAIN_FILE, r"(?:^|/)(?:src/main|src/bin/[^/]+|examples/[^/]+)\.rs$");
 
@@ -84,16 +87,36 @@ fn rust_targets(lines: &[&str], rel: &str) -> Vec<Target> {
     let mut depth: i64 = 0;
     let mut pending_test = false;
     let mut pending_cfg_test = false;
+    // Unclosed `[` of an attribute that spans lines.
+    let mut brackets = 0usize;
     for (i, raw) in lines.iter().enumerate() {
         let line = code_only(raw);
         let trimmed = line.trim();
+        // The attribute above was never closed.
+        if trimmed.starts_with("#[") || RUST_ITEM.is_match(trimmed) {
+            brackets = 0;
+        }
         // The line after its leading attributes.
         let mut item = trimmed;
-        loop {
-            pending_test |= RUST_TEST_ATTR.is_match(item);
-            pending_cfg_test |= RUST_CFG_TEST.is_match(item);
-            let Some(attr) = RUST_ATTR.find(item) else { break };
-            item = &item[attr.end()..];
+        while brackets > 0 || item.starts_with("#[") {
+            pending_test |= brackets == 0 && RUST_TEST_ATTR.is_match(item);
+            pending_cfg_test |= brackets == 0 && RUST_CFG_TEST.is_match(item);
+            let mut end = item.len();
+            for (at, ch) in item.char_indices() {
+                match ch {
+                    '[' => brackets += 1,
+                    ']' => brackets -= 1,
+                    _ => continue,
+                }
+                if brackets == 0 {
+                    end = at + 1;
+                    break;
+                }
+            }
+            item = item[end..].trim_start();
+            if item.is_empty() {
+                break;
+            }
         }
         let mod_path = || prefix.iter().cloned().chain(mods.iter().map(|m| m.0.clone())).collect::<Vec<_>>();
         if let Some(f) = RUST_FN.captures(item) {
@@ -117,9 +140,9 @@ fn rust_targets(lines: &[&str], rel: &str) -> Vec<Target> {
             mods.push((name, depth));
             pending_test = false;
             pending_cfg_test = false;
-        } else if !trimmed.is_empty() && !trimmed.starts_with("#[") && !trimmed.starts_with("//") {
+        } else if RUST_ITEM.is_match(item) || !item.is_empty() && item == trimmed && !item.starts_with("//") {
             pending_test = false;
-            if !trimmed.starts_with('#') {
+            if !item.starts_with('#') {
                 pending_cfg_test = false;
             }
         }
@@ -207,9 +230,10 @@ fn escape_regexp(s: &str) -> String {
 
 re!(JS_PATTERN_PLACEHOLDER, r"%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\$\w+");
 
-/// Jest / Vitest `-t` pattern for a test (full name = describe chain + name, space separated).
+/// Jest / Vitest `-t` pattern for a test's full name: the describe chain and the name, which
+/// Vitest 5 joins by ` > `, the other runners by a space.
 fn js_name_pattern(target: &Target) -> String {
-    let pattern = escape_regexp(&target.path.join(" "));
+    let pattern = target.path.iter().map(|name| escape_regexp(name)).collect::<Vec<_>>().join(" (?:> )?");
     // `test.each` placeholders (%s, $name, ${…}) match anything.
     let pattern = JS_PATTERN_PLACEHOLDER.replace_all(&pattern, ".*");
     if target.kind == Kind::Suite { format!("^{pattern}") } else { format!("^{pattern}$") }
@@ -1298,6 +1322,86 @@ mod tests {
     }
 
     #[test]
+    fn rust_attributes_that_span_lines() {
+        let src = [
+            "#[tokio::main(",
+            "    flavor = \"current_thread\"",
+            ")]",
+            "async fn main() {}",
+            "#[cfg(test)]",
+            "#[allow(",
+            "    dead_code,",
+            ")]",
+            "mod checks {",
+            "    #[tokio::test(",
+            "        flavor = \"multi_thread\",",
+            "        worker_threads = 4",
+            "    )]",
+            "    async fn a() {}",
+            "    #[rstest]",
+            "    #[case(",
+            "        // ünïcode ]",
+            "        Point { x: 1 },",
+            "",
+            "        [[1, 2], [3, 4]],",
+            "    )] #[ignore]",
+            "    fn b(#[case] p: Point, #[case] v: [[u8; 2]; 2]) {}",
+            "    #[test]",
+            "    #[should_panic(",
+            "        expected = \"no\"",
+            "    )] fn c() {}",
+            "    #[allow(",
+            "        dead_code",
+            "    )]",
+            "    fn helper() {}",
+            "    #[test]",
+            "    const N: [u8; 2] = [",
+            "        1, 2",
+            "    ];",
+            "    fn not_a_test() {}",
+            "}",
+        ]
+        .join("\n");
+        assert_eq!(
+            pick(&detect(&src, "src/main.rs")),
+            [
+                (3, Kind::Main, String::new()),
+                (8, Kind::Suite, "checks".into()),
+                (13, Kind::Test, "checks/a".into()),
+                (21, Kind::Test, "checks/b".into()),
+                (25, Kind::Test, "checks/c".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn rust_only_the_marked_function_is_a_test() {
+        for src in [
+            "#[test]\n#[allow(\n    dead_code\n)] const N: u8 = 1;\nfn helper() {}",
+            "#[test] const N: u8 = 1;\nfn helper() {}",
+            "#[tokio::test(\nstruct Foo;\nfn helper() {}",
+            "m! { ($name:ident) => {\n#[test]\n#[ignore = \"see https://a.dev/1\"]\nfn $name() {}\n}}\nfn helper() {}",
+        ] {
+            assert!(detect(src, "src/lib.rs").is_empty(), "{src}");
+        }
+    }
+
+    #[test]
+    fn rust_raw_strings_in_attributes() {
+        let src = "#[rstest]\n#[case(r#\"a \"b\"#, &[\"b\"])]\nfn a() {}";
+        assert_eq!(pick(&detect(src, "src/lib.rs")), [(2, Kind::Test, "a".into())]);
+    }
+
+    #[test]
+    fn rust_unclosed_attribute_keeps_later_tests() {
+        let src = "#[allow(\nfn a() {}\n#[derive(\n#[test]\nfn b() {}\n#[path(\nmod tests {\n#[test]\nfn c() {}\n}";
+        assert_eq!(
+            pick(&detect(src, "src/lib.rs")),
+            [(4, Kind::Test, "b".into()), (6, Kind::Suite, "tests".into()), (8, Kind::Test, "tests/c".into())]
+        );
+    }
+
+    #[test]
     fn js_describe_chains() {
         let src = [
             "describe('math', () => {",
@@ -1323,8 +1427,8 @@ mod tests {
                 (8, Kind::Test, "top".into()),
             ]
         );
-        assert_eq!(js_name_pattern(&ts[1]), "^math adds$");
-        assert_eq!(js_name_pattern(&ts[3]), "^math nested n=.*$");
+        assert_eq!(js_name_pattern(&ts[1]), "^math (?:> )?adds$");
+        assert_eq!(js_name_pattern(&ts[3]), "^math (?:> )?nested (?:> )?n=.*$");
         assert_eq!(js_name_pattern(&ts[0]), "^math");
         assert!(detect("test('x', () => {})", "src/math.ts").is_empty());
     }

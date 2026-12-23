@@ -1290,6 +1290,11 @@ export const commands = {
 	 */
 	fsImageSize: (path: string) => typedError<[number, number] | null, IdeError>(__TAURI_INVOKE("fs_image_size", { path })),
 	/**
+	 *  The language an editor of `path` would use: the user's file types, the name, then the start of
+	 *  the first line. Reads the file's head only.
+	 */
+	fsLanguage: (path: string) => typedError<LanguageId, IdeError>(__TAURI_INVOKE("fs_language", { path })),
+	/**
 	 *  Opens a project file with its default application (Office, PDF readers). The checks run here,
 	 *  in the backend, instead of widening the webview's opener permissions: the window must be a
 	 *  trusted local project and the file must lie inside it.
@@ -8162,6 +8167,8 @@ export type BuildSettings = {
 	focusToolWindow?: string,
 	/**  Maximum heap (MB) for the IDE's resident javac server. Unset keeps the project's JVM options. */
 	javacHeapMb?: number | null,
+	/**  JVM options for the IDE's resident javac server, after the project's `.mvn/jvm.config`. */
+	javacVmOptions?: string,
 	/**
 	 *  Build an Xcode project in the background when xcode-build-server has no build log to read
 	 *  yet, so cross-file code insight works before the first Run.
@@ -14555,6 +14562,10 @@ export type IndexEntry_Deserialize = {
 	rating?: IndexRating | null,
 	/**  The manifest's `[[screenshots]]`, in a file of their own. */
 	screenshots?: ScreenshotBundle_Deserialize | null,
+	/**  First listing of this plugin in the registry, in Unix seconds. */
+	publishedAt?: number | null,
+	/**  First listing of this particular version, in Unix seconds. */
+	updatedAt?: number | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured?: boolean,
 	/**
@@ -14605,6 +14616,10 @@ export type IndexEntry_Serialize = {
 	rating?: IndexRating | null,
 	/**  The manifest's `[[screenshots]]`, in a file of their own. */
 	screenshots?: ScreenshotBundle_Serialize | null,
+	/**  First listing of this plugin in the registry, in Unix seconds. */
+	publishedAt?: number | null,
+	/**  First listing of this particular version, in Unix seconds. */
+	updatedAt?: number | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured: boolean,
 	/**
@@ -22005,6 +22020,8 @@ export type SmartKeysSettings = {
 	jsonQuoteNames?: boolean,
 	/**  Python › Insert 'self' when defining a method: `(` after a method's name adds `self` or `cls`. */
 	insertPythonSelf?: boolean,
+	/**  Markdown › Use Tab/Shift+Tab to navigate table cells. */
+	markdownTableNavigation?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */
 	backspaceUnindent?: string,
 	/**  The styles Cycle Identifier Case goes through. */

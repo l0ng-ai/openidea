@@ -677,6 +677,53 @@ describe("untouched blocks in Live Preview", () => {
     expect(view.state.doc.toString()).toBe(expected);
   });
 
+  it("keeps a list spaced out when an item is added to it", () => {
+    const { view } = mountBackedEditor("- one\n\n- two\n");
+    editBlock("two", (editor, _from, to) => editor.chain().setTextSelection(to).splitListItem("listItem").run());
+    append("", "three");
+    expect(view.state.doc.toString()).toBe("- one\n\n- two\n\n- three\n");
+  });
+
+  it("keeps the text of extra table cells when the table is edited", () => {
+    const { view } = mountBackedEditor("| a |\n| --- |\n| 1 | lost |\n");
+    append("1", "0");
+    expect(view.state.doc.toString()).toBe("| a |\n| --- |\n| 10 | lost |\n");
+    editBlock("10", (editor, _from, to) => editor.chain().setTextSelection(to).addRowAfter().run());
+    act(() => void richEditor().commands.addColumnAfter());
+    expect(view.state.doc.toString()).toBe("| a |  |\n| --- | --- |\n| 10 |  | lost |\n|  |  |\n");
+  });
+
+  it.each([
+    ["| 1 | lost |", "| --- | --- |"],
+    ["| 1 | | lost |", "| --- | --- | --- |"],
+  ])("keeps a table whose new header has extra cells: %s", (header, delimiters) => {
+    const { view } = mountBackedEditor(`| a |\n| --- |\n${header}\n| 2 |\n`);
+    editBlock("a", (editor, from) => {
+      const table = editor.state.doc.firstChild!;
+      editor.view.dispatch(editor.state.tr.delete(from - 3, from - 3 + table.firstChild!.nodeSize));
+    });
+    expect(view.state.doc.toString()).toBe(`${header}\n${delimiters}\n| 2 |\n`);
+  });
+
+  it("writes a link inline when deleting its definition would leave it to a repeated one", () => {
+    const { view } = mountBackedEditor("* A [link][ref]\n\n[ref]: a.md\n[ref]: b.md\n[ref]: c.md\n");
+    deleteBlocks(1, 3);
+    expect(view.state.doc.toString()).toBe("- A [link](a.md)\n\n[ref]: c.md\n");
+  });
+
+  it("escapes a typed footnote label but not one that was in the file", () => {
+    const { view } = mountBackedEditor("Text[^1]\n");
+    append("Text[^1]", "(aside) [^2]");
+    expect(view.state.doc.toString()).toBe("Text[^1]&#40;aside) \\[^2]\n");
+  });
+
+  it("keeps the rest of a file that defines a link twice", () => {
+    const source = "* A [link][ref]\n\nEdit me\n\n[ref]: a.md\n[ref]: b.md\n";
+    const { view } = mountBackedEditor(source);
+    append("Edit me", " now");
+    expect(view.state.doc.toString()).toBe(source.replace("Edit me", "Edit me now"));
+  });
+
   it("does not let a moved or added block absorb the code next to it", () => {
     const { view } = mountBackedEditor("1. a\n\n<!-- -->\n\n    code\n\n~~~\nopen");
     deleteBlocks(1, 2);

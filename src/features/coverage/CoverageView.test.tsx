@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CoverageSuite, FileCoverage } from "@/platform/ipc";
-import { CoverageHeaderActions, CoverageView } from "./CoverageView";
+import { CoverageHeaderActions, CoverageTabs, CoverageView } from "./CoverageView";
 import { setLocalChanges } from "@/workbench/contributions";
-import { addSuite, resetCoverage, setHideFullyCovered, setShowOnlyModified, useCoverage } from "./store";
+import { addSuite, resetCoverage, setHideFullyCovered, setShowOnlyModified, showSuites, useCoverage } from "./store";
 
 const file = (path: string, covered: number, total: number): FileCoverage => ({
   path,
@@ -131,5 +131,25 @@ describe("CoverageView", () => {
     act(() => setHideFullyCovered(true));
     expect(screen.getByText("All modified files are fully covered")).toBeVisible();
     expect(screen.queryByText("All files are fully covered")).toBeNull();
+  });
+
+  it("gives merged suites a tab of their own, with the suites' files in one tree", () => {
+    act(() => {
+      const unit = addSuite("unit", suite([file("/p/a.rs", 1, 2)]));
+      const e2e = addSuite("e2e", { ...suite([file("/p/b.rs", 1, 2)]), hasBranches: true });
+      showSuites([unit.id, e2e.id]);
+    });
+    render(<CoverageTabs />);
+    renderWindow();
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["e2e + unit", "e2e", "unit"]);
+    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("e2e + unit");
+    expect(screen.getByText("a.rs")).toBeVisible();
+    expect(screen.getByText("b.rs")).toBeVisible();
+    expect(screen.getByRole("columnheader", { name: "Branch, %" })).toBeVisible();
+
+    fireEvent.click(screen.getByRole("tab", { name: "unit" }));
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.queryByText("b.rs")).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "Branch, %" })).toBeNull();
   });
 });

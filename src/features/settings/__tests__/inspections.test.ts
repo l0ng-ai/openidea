@@ -108,6 +108,7 @@ describe("inspections tree", () => {
       "Cargo",
       "General",
       "Gherkin",
+      "GitHub Actions",
       "HTTP Client",
       "Java",
       "JavaScript",
