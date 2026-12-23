@@ -5952,6 +5952,7 @@
   "Invalidate Caches…": "清除缓存…",
   "Invalidate and Restart": "清除并重启",
   "Invert": "反选",
+  "Invert if statement": "反转 if 语句",
   "Invocations": "调用次数",
   "Is Android Studio installed? It could not open {dir}/android.": "Android Studio 是否已安装？它无法打开 {dir}/android。",
   "Is Xcode installed? It could not open {project}.": "Xcode 是否已安装？它无法打开 {project}。",
