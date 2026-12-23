@@ -107,15 +107,13 @@ function BookmarkGroupReporter({ group }: { group: BookmarkGroupContribution }) 
 }
 
 function convertGroupNodes(group: BookmarkGroupContribution, nodes: readonly BookmarkGroupNode[]): Node[] {
-  return nodes.map(
-    (node): Node => ({
-      kind: "groupNode",
-      key: node.key,
-      group,
-      node,
-      children: node.children?.length ? convertGroupNodes(group, node.children) : [],
-    }),
-  );
+  return nodes.map((node): Node => ({
+    kind: "groupNode",
+    key: node.key,
+    group,
+    node,
+    children: node.children?.length ? convertGroupNodes(group, node.children) : [],
+  }));
 }
 
 /** The bookmark tree, its nodes by key, and the keys of the nodes that expand. */
@@ -349,8 +347,7 @@ export function BookmarksView() {
     if (node?.kind === "mark" && !node.bookmark.path.startsWith("git-log:"))
       return { path: node.bookmark.path, line: node.bookmark.line };
     if (node?.kind === "file") return { path: node.path, line: 0 };
-    if (node?.kind === "groupNode" && node.node.path)
-      return { path: node.node.path, line: node.node.line ?? 0 };
+    if (node?.kind === "groupNode" && node.node.path) return { path: node.node.path, line: node.node.line ?? 0 };
     return null;
   }, [byKey, selected, missing]);
   const showPreviewPanel = showPreview && previewTarget !== null;
@@ -516,8 +513,7 @@ export function BookmarksView() {
                 const toggle = group.toggle?.(groupTargets) ?? null;
                 const remove = group.remove?.(groupTargets) ?? null;
                 const items: MenuItem[] = [];
-                if (group.open && node.node.path)
-                  items.push({ label: "Jump to Source", run: () => open(node) });
+                if (group.open && node.node.path) items.push({ label: "Jump to Source", run: () => open(node) });
                 if (toggle || remove) {
                   if (items.length) items.push({ kind: "separator" });
                   if (toggle) items.push({ label: toggle.label, run: () => toggle.run() });

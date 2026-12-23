@@ -43,9 +43,7 @@ function BreakpointRow({ path, breakpoint: bp, muted }: { path: string; breakpoi
   return (
     <span className={clsx(styles.row, look !== "enabled" && styles.inactive)}>
       <Icon
-        name={
-          look === "disabled" ? "breakpoint-disabled" : look === "muted" ? "breakpoint-muted" : "breakpoint"
-        }
+        name={look === "disabled" ? "breakpoint-disabled" : look === "muted" ? "breakpoint-muted" : "breakpoint"}
         size={16}
         className={styles.icon}
         label={state}

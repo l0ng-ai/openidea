@@ -3,11 +3,7 @@ import { act, cleanup, render, renderHook, within } from "@testing-library/react
 import type { ReactNode } from "react";
 import { useProject } from "@/platform/project";
 import { fileIconName } from "@/ui";
-import {
-  breakpointText,
-  breakpointsBookmarkGroup,
-  groupBreakpoints,
-} from "../breakpoints/bookmarks";
+import { breakpointText, breakpointsBookmarkGroup, groupBreakpoints } from "../breakpoints/bookmarks";
 import type { BreakpointEntry } from "../breakpoints/model";
 import { useBreakpoints } from "../breakpoints/store";
 
@@ -101,7 +97,9 @@ describe("Breakpoints bookmark group", () => {
     });
     const hook = renderHook(() => breakpointsBookmarkGroup.useNodes());
     const nodeAt = (id: string) =>
-      hook.result.current.nodes[0]!.children!.find((child) => child.key === `debugger.breakpoints:bp:/p/lib/x.ts:${id}`)!;
+      hook.result.current.nodes[0]!.children!.find(
+        (child) => child.key === `debugger.breakpoints:bp:/p/lib/x.ts:${id}`,
+      )!;
 
     const conditional = renderRow(nodeAt("one"));
     expect(nodeAt("one").label).toBe("i == 3");
