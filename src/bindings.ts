@@ -2579,7 +2579,7 @@ export const commands = {
 	/**  Lines every install from this manifest starts with (its indexes, constraints, hash mode). */
 	options: string[],
 } | null, IdeError>(__TAURI_INVOKE("python_requirements", { doc, request })),
-	/**  Every Flask / FastAPI source of the project, for the request-path index. */
+	/**  Every Flask / FastAPI / Django route source of the project, for the request-path index. */
 	pythonRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("python_route_sources")),
 	/**  Recently opened files, most recent first (⌘E). */
 	recentFiles: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("recent_files")),

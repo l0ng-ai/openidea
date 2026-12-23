@@ -36,7 +36,7 @@ const urls = async () => (await pythonRouteIndex("/p")).map((e) => `${e.method} 
 const changed = (kind: "created" | "modified" | "removed", path: string) =>
   emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [], [kind]: [ipcPath(path)] });
 
-describe("the Flask / FastAPI endpoint provider", () => {
+describe("the Flask / FastAPI / Django endpoint provider", () => {
   it("scans once, then reads only the changed files again", async () => {
     dispose = registerPythonEndpointProvider();
     scanSources.mockResolvedValue({
@@ -217,5 +217,64 @@ app.include_router(router, prefix=settings.API)`,
     expect(routes.map((e) => `${e.url} ${e.line}`)).toEqual(["/api/edited 5"]);
     // What is on disk is unchanged for everyone else.
     expect(await urls()).toEqual(["GET /api/items"]);
+  });
+
+  it("follows a Django project's URLconfs and the settings that name the root one", async () => {
+    dispose = registerPythonEndpointProvider();
+    const shop = `from django.urls import path\nurlpatterns = [path("items/<int:pk>/", item)]\n`;
+    const conf = (prefix: string) => `urlpatterns = [path("${prefix}/", include("shop.urls"))]\n`;
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: ipcPath("/p/config/settings.py"), text: `ROOT_URLCONF = "config.urls"\n` },
+        { path: ipcPath("/p/config/urls.py"), text: conf("shop") },
+        { path: ipcPath("/p/config/urls_v2.py"), text: conf("v2") },
+        { path: ipcPath("/p/shop/urls.py"), text: shop },
+      ],
+    });
+    expect(await urls()).toEqual(["* /shop/items/{pk}/"]);
+
+    readText.mockResolvedValue({ status: "ok", data: `ROOT_URLCONF = "config.urls_v2"\n` });
+    changed("modified", "/p/config/settings.py");
+    expect(await urls()).toEqual(["* /v2/items/{pk}/"]);
+
+    // A prefix from a module that the scan doesn't return.
+    readText.mockImplementation(async (path) => ({
+      status: "ok",
+      data: path.endsWith("consts.py")
+        ? `PREFIX = "api/"\n`
+        : `from config.consts import PREFIX\nurlpatterns = [path(PREFIX, include("shop.urls"))]\n`,
+    }));
+    changed("modified", "/p/config/urls_v2.py");
+    expect(await urls()).toEqual(["* /api/items/{pk}/"]);
+
+    const edited = await pythonEndpointsOf("/p", ipcPath("/p/shop/urls.py"), `\n${shop}`.replace("items", "things"));
+    expect(edited.map((e) => `${e.url} ${e.line}`)).toEqual(["/api/things/{pk}/ 2"]);
+  });
+
+  it("reads a Flask app's settings next to a Django project whose settings have the same module name", async () => {
+    dispose = registerPythonEndpointProvider();
+    const main = `from flask import Flask, Blueprint
+from config.settings import API_PREFIX
+app = Flask(__name__)
+bp = Blueprint("b", __name__, url_prefix=API_PREFIX)
+app.register_blueprint(bp)
+
+@bp.get("/x")
+def x(): ...
+`;
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: ipcPath("/p/admin/config/settings.py"), text: `ROOT_URLCONF = "config.urls"\n` },
+        { path: ipcPath("/p/api/main.py"), text: main },
+      ],
+    });
+    readText.mockImplementation(async (path) =>
+      path === "/p/api/config/settings.py"
+        ? { status: "ok", data: `API_PREFIX = "/v1"\n` }
+        : { status: "error", error: { kind: "notFound", message: path } as never },
+    );
+    expect(await urls()).toEqual(["GET /v1/x"]);
   });
 });
