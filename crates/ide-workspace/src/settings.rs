@@ -2124,6 +2124,7 @@ mod tests {
                 "optimizeImports": false,
                 "cleanup": false,
                 "fixOnCommit": false,
+                "goFix": false,
                 "blankLineAfterSubject": true,
                 "limitSubject": true,
                 "subjectLimit": 72,

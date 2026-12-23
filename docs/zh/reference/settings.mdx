@@ -221,7 +221,7 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 | `[agents]`                                       | 智能体任务标题栏显示哪些信息（工具 › 智能体 › 聊天）。                                                                          |
 | `[languages]`                                    | 各语言的解释器、SDK 和选项，例如 `[languages.java]`、`[languages.python]`、`[languages.go]`。                                   |
 | `[languages.ruff]`                               | Ruff 的 `path`、`configurationDirectory`、`languages`、`prefer`、格式化 `runOnSave`，以及安全修复 `fixOnSave`（默认 `false`）。 |
-| `[vcs.commit]`                                   | 提交前检查和修改，包括用于 Ruff 安全 lint 修复的 `fixOnCommit`（默认 `false`）。                                                |
+| `[vcs.commit]`                                   | 提交前检查和修改，包括用于 Ruff 安全 lint 修复的 `fixOnCommit` 和用于 `go fix` 的 `goFix`（均默认 `false`）。                   |
 | `[languageServers]`                              | 按名称配置各语言服务器的启动和协议选项，或在这里定义新的服务器。                                                                |
 | `[tools]`                                        | 放在自定义位置的语言服务器和调试适配器，按命令名配置。                                                                          |
 | `[vcs]`、`[console]`、`[debugger]`、`[run]`      | 版本控制、控制台、调试器和运行/调试页面。                                                                                       |

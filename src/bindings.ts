@@ -1373,6 +1373,8 @@ export const commands = {
 	gitCredentialForget: (key: string) => __TAURI_INVOKE<void>("git_credential_forget", { key }),
 	/**  Settings › Git › Saved credentials: `scheme://host` of every saved entry. */
 	gitCredentials: () => __TAURI_INVOKE<string[]>("git_credentials"),
+	/**  The edits `go fix` makes to a Go text snapshot, without writing the file. */
+	goFixText: (path: string, text: string, request: RequestId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("go_fix_text", { path, text, request })),
 	/**
 	 *  Uploads `text` as a snippet to the Go Playground, where anyone with the link can read it,
 	 *  and returns the snippet's page.
@@ -8977,6 +8979,8 @@ export type CommitSettings = {
 	cleanup?: boolean,
 	/**  Apply Ruff's safe lint fixes before composing the commit, independently of formatting. */
 	fixOnCommit?: boolean,
+	/**  Apply the fixes `go fix` suggests to Go files before composing the commit. */
+	goFix?: boolean,
 	blankLineAfterSubject?: boolean,
 	limitSubject?: boolean,
 	subjectLimit?: number,

@@ -37,6 +37,12 @@ Right-click a `go.mod` (in the Project view, an editor tab or the editor) for **
 
 GOROOT and the module cache appear under **External Libraries** in the Project view.
 
+### go fix before a commit
+
+**Run go fix** in the **Commit Options** of the Commit tool window (or **Settings › Version Control › Commit**) applies the fixes `go fix` suggests, such as `any` for `interface{}` or `slices.Sort` for `sort.Slice`, to the Go files of the commit. It is off by default and needs Go 1.26 or later. Fixes are applied before **Reformat code**, only to files in the commit, and only for features the `go` version in `go.mod` allows. Vendored and generated files are skipped, and so are fixes that have to change several files at once. If the package does not compile, go fix changes nothing and the reason is in the **Console** tab of the Git tool window.
+
+`go fix` runs once per file with the project's Go SDK, module settings and build tags. The rest of the package is read from the working tree, so with a partial commit it can include changes you left out.
+
 ## Generate a type from JSON
 
 **Type from JSON…** in **Generate…** (`⌘N` / `Alt+Insert`) turns a JSON object or array into a Go type with `json` tags. Find Action lists it as **Generate Go Type from JSON…**. Paste the JSON into the dialog, or select it in the editor first. The type goes after the declaration at the caret. JSON pasted straight into the code and selected is replaced by the type.
