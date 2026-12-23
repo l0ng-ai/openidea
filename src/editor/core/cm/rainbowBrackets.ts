@@ -122,7 +122,7 @@ interface CommentTokens {
 }
 
 const SKIP_NODE =
-  /string|comment|char|rune|regexp|textblock|docstring|heredoc|attributevalue|cdata|doctype|processinginst|^(FormatSpec|Text|JSXText)$/i;
+  /string|comment|char|rune|regexp|textblock|docstring|heredoc|attributevalue|cdata|doctype|processinginst|^(FormatSpec|Text|JSXText|VerbatimBody)$/i;
 const INTERPOLATION_NODE = /^(Interpolation|FormatReplacement)$/;
 const skipCache = new WeakMap<NodeType, boolean>();
 function skipsNode(type: NodeType): boolean {
