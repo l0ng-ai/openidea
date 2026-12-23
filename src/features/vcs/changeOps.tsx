@@ -7,6 +7,7 @@ import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@
 import { commandSession } from "@/platform/hostCommands";
 import { Button, Checkbox, Dialog, Input, Radio, T } from "@/ui";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { ask } from "@/workbench/messages";
 import { upsertTaskSoon } from "@/workbench/tasks";
 import { deleteNotice, deleteToTrash } from "@/workbench/trashDelete";
 import { groupOf, remainingOverrides, renamedFromPath } from "./changes";
@@ -15,6 +16,7 @@ import { commitTargetsGit, contributedCheckProblems, currentPlan, selectionOf } 
 import {
   captureCommitDraft,
   keepMessageAfterCommit,
+  otherAmendTargets,
   rememberMessage,
   sameCommitDraft,
   setAmend,
@@ -183,8 +185,12 @@ async function runCommitOperation(
   onEmpty?: () => void,
   requireSyncChecks = false,
 ): Promise<CommittedRepository[] | undefined> {
-  const { amend, amendPreview, operation: active } = useCommit.getState();
-  if (active || (amend && (amendPreview?.status === "loading" || !commitTargetsGit()))) return;
+  const { amend, amendLoading, amendPreview, operation: active } = useCommit.getState();
+  if (
+    active ||
+    (amend && ((amendLoading && operation === "commit") || amendPreview?.status === "loading" || !commitTargetsGit()))
+  )
+    return;
   useCommit.setState({ operation });
   // The checks, hooks and commit show as one background task in the status bar, as in IDEA.
   const task = operation === "commit" ? { id: `vcs.commit:${++commitTaskSeq}`, title: tx("Committing…") } : null;
@@ -221,11 +227,48 @@ export function hasSelectedApplyOperation(): boolean {
   return selectedApplyOperations(currentPlan().repositories).length > 0;
 }
 
+function warnAmendTargetChanged() {
+  notifications().notify({
+    group: "vcs",
+    level: "warning",
+    title: "The repository for the amend target has changed.",
+  });
+}
+
+/** Asks before the message loaded from `sources` amends the last commits of `targets`. */
+async function confirmAmendTargets({
+  sources,
+  targets,
+}: NonNullable<ReturnType<typeof otherAmendTargets>>): Promise<boolean> {
+  const { project } = useProject.getState();
+  const { message } = useCommit.getState();
+  const names = (repos: readonly (string | null)[]) => repos.map((repo) => repoName(repo ?? "")).join(", ");
+  const { button } = await ask({
+    title: "Commit Message from Another Repository",
+    body: `${tx`This commit message was loaded from ${names(sources)}. Amending with it replaces the last commit message in ${names(targets)}.`}\n\n${tx`To load the message of ${names(targets)} instead, cancel, then clear and select Amend again.`}`,
+    icon: "warning",
+    width: 480,
+    buttons: [
+      { id: "amend", label: "Amend Anyway" },
+      { id: "cancel", label: "Cancel", primary: true },
+    ],
+  });
+  if (button !== "amend" || useProject.getState().project !== project) return false;
+  // A refresh meanwhile may have ended Amend or shown another changelist's message.
+  const now = useCommit.getState();
+  if (now.amend && now.message === message) return true;
+  warnAmendTargetChanged();
+  return false;
+}
+
 async function prepareAndCommit(
   onlyChecks: boolean,
   onEmpty: (() => void) | undefined,
   requireSyncChecks: boolean,
 ): Promise<CommittedRepository[] | undefined> {
+  // Before anything is read: what is committed is what is there after the answer.
+  const other = onlyChecks || hasSelectedApplyOperation() ? null : otherAmendTargets();
+  if (other && !(await confirmAmendTargets(other))) return undefined;
   const draft = useCommit.getState();
   const messageDraft = captureCommitDraft();
   const commitSettings = workflowSettings().vcs.commit;
@@ -263,11 +306,7 @@ async function prepareAndCommit(
     return undefined;
   }
   if (amend && plan.repositories.length && !plan.repositories.some((repo) => vcsKindOf(repo) === "git")) {
-    notifications().notify({
-      group: "vcs",
-      level: "warning",
-      title: "The repository for the amend target has changed.",
-    });
+    warnAmendTargetChanged();
     return undefined;
   }
   const apply = onlyChecks ? [] : selectedApplyOperations(plan.repositories);
@@ -331,6 +370,10 @@ async function prepareAndCommit(
   // Concluding a merge needs no further changes (e.g. every conflict resolved as "yours").
   if (!plan.repositories.length || (!plan.included.length && !amend && !plan.concludesMerge)) {
     notifications().notify({ group: "vcs", level: "warning", title: "No changes selected for commit" });
+    return undefined;
+  }
+  if (!onlyChecks && otherAmendTargets(other?.targets)) {
+    warnAmendTargetChanged();
     return undefined;
   }
   // Git refuses to commit with any unresolved conflict in the repository, checked or not.

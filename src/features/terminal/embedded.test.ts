@@ -61,7 +61,13 @@ vi.mock("@xterm/xterm", () => ({
   },
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class {} }));
-vi.mock("./session", () => ({ fontFor: () => ({}), LINK_HANDLER: {}, openExternal: vi.fn(), openFileLink: vi.fn() }));
+vi.mock("./session", () => ({
+  fontFor: () => ({}),
+  LINK_HANDLER: {},
+  createLinkHandler: vi.fn(() => ({})),
+  openExternal: vi.fn(),
+  openFileLink: vi.fn(),
+}));
 vi.mock("./theme", () => ({
   readTerminalTheme: () => ({}),
   readLinkColor: () => "#000000",
@@ -223,5 +229,27 @@ it("sends Shift+Enter in embedded Run terminals as Esc+Return", () => {
     expect(terminal.input).toHaveBeenCalledOnce();
   } finally {
     term.dispose();
+  }
+});
+
+it("keeps embedded sign-in terminals out of URL handlers unless allowUrlHandlers is opted in", async () => {
+  const { createLinkHandler, LINK_HANDLER } = await import("./session");
+  const signIn = createEmbeddedTerminal(document.createElement("div"), { onData: vi.fn(), onResize: vi.fn() });
+  try {
+    expect(terminal.options.linkHandler).toBe(LINK_HANDLER);
+    expect(createLinkHandler).not.toHaveBeenCalled();
+  } finally {
+    signIn.dispose();
+  }
+
+  const consoleTerm = createEmbeddedTerminal(document.createElement("div"), {
+    onData: vi.fn(),
+    onResize: vi.fn(),
+    allowUrlHandlers: true,
+  });
+  try {
+    expect(createLinkHandler).toHaveBeenCalledWith(true);
+  } finally {
+    consoleTerm.dispose();
   }
 });
