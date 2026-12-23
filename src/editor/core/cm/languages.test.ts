@@ -376,6 +376,73 @@ describe("language modes", () => {
     ]);
   });
 
+  it("highlights the keys and the level of JSON log lines", async () => {
+    const support = await loadSupport(findLanguageDescription("Log", "/var/log/api.log")!);
+    const highlighter = tagHighlighter([
+      { tag: t.invalid, class: "error" },
+      { tag: logWarning, class: "warn" },
+      { tag: t.string, class: "info" },
+      { tag: t.comment, class: "dim" },
+      { tag: t.propertyName, class: "key" },
+      { tag: t.attributeValue, class: "text" },
+      { tag: t.bool, class: "bool" },
+    ]);
+    const tokens = (line: string) => {
+      const highlighted: [string, string][] = [];
+      highlightTree(support!.language.parser.parse(line), highlighter, (from, to, style) => {
+        highlighted.push([line.slice(from, to), style]);
+      });
+      return highlighted;
+    };
+
+    expect(tokens('{"level":"error","msg":"no \\"level\\": \\"info\\" here","ok":false}')).toEqual([
+      ['"level"', "key"],
+      ['"error"', "error"],
+      ['"msg"', "key"],
+      ['"no \\"level\\": \\"info\\" here"', "text"],
+      ['"ok"', "key"],
+      ["false", "bool"],
+    ]);
+    // The level after other fields, spaced, in any case, under the names the console knows.
+    expect(tokens('{ "msg": "slow, ERROR", "log.level" : "WARN" }')).toEqual([
+      ['"msg"', "key"],
+      ['"slow, ERROR"', "text"],
+      ['"log.level"', "key"],
+      ['"WARN"', "warn"],
+    ]);
+    expect(tokens('api-1 | {"@level":"Debug"}')).toEqual([
+      ['"@level"', "key"],
+      ['"Debug"', "dim"],
+    ]);
+    // One field per line, and a second level in a nested object.
+    expect(tokens('  "severity": "info",')).toEqual([
+      ['"severity"', "key"],
+      ['"info"', "info"],
+    ]);
+    expect(tokens('{"lvl":"info","cause":{"level":"fatal"}}')).toEqual([
+      ['"lvl"', "key"],
+      ['"info"', "info"],
+      ['"cause"', "key"],
+      ['"level"', "key"],
+      ['"fatal"', "error"],
+    ]);
+    // Other keys, values that only start like a level, and quoted text in prose are not levels.
+    expect(tokens('{"loglevel":"error","level":"errors","level":30,"tags":["level","error"]}')).toEqual([
+      ['"loglevel"', "key"],
+      ['"error"', "text"],
+      ['"level"', "key"],
+      ['"errors"', "text"],
+      ['"level"', "key"],
+      ['"tags"', "key"],
+      ['"level"', "text"],
+      ['"error"', "text"],
+    ]);
+    expect(tokens('cannot open "level": "error"')).toEqual([
+      ['"level"', "text"],
+      ['"error"', "text"],
+    ]);
+  });
+
   it("assigns highlight tags to AsciiDoc syntax", async () => {
     const support = await loadSupport(findLanguageDescription("AsciiDoc", "/docs/guide.adoc")!);
     const doc = [
