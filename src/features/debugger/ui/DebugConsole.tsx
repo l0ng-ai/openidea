@@ -51,8 +51,8 @@ import {
 } from "../state";
 import { pushHistory, readHistory, setConsoleHistoryBrowser } from "./expressionHistory";
 import { useExpressionCompletion } from "./ExpressionCompletion";
-import { findOutputLinks } from "@/features/run/links";
-import { debugConsoleUrl, openTarget, openUrl, runDirectory } from "@/features/run/navigate";
+import { findOutputLinks, type OutputLink } from "@/features/run/links";
+import { debugConsoleUrl, openTarget, openUrl, resolveJvmLoggerLinks, runDirectory } from "@/features/run/navigate";
 import { containerTarget } from "@/features/run/remote";
 import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "@/features/run/segments";
 import styles from "./DebugToolWindow.module.css";
@@ -107,8 +107,25 @@ const DebugLine = memo(
     /** The Docker / Compose run target the run is in: its absolute paths are the container's. */
     container?: string | null;
   }) {
+    const [loggerResult, setLoggerResult] = useState<{ key: string; links: OutputLink[] }>();
+    const loggerLookupStarted = useRef<string | null>(null);
+    const loggerHovered = useRef(false);
+    const loggerKey = `${module ?? ""}\u0000${line.text}`;
+    const resolveLoggerLinks = () => {
+      const text = line.text;
+      const key = loggerKey;
+      if (loggerLookupStarted.current === key) return;
+      loggerLookupStarted.current = key;
+      void resolveJvmLoggerLinks(text, module).then((links) => {
+        if (line.text === text) setLoggerResult({ key, links });
+      });
+    };
+    useEffect(() => {
+      if (loggerHovered.current) resolveLoggerLinks();
+    }, [line.text, module]);
+    const loggerLinks = loggerResult?.key === loggerKey ? loggerResult.links : [];
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
-    const links = line.category === "system" ? [] : mergeSegmentLinks(findOutputLinks(line.text), pluginLinks);
+    const links = line.category === "system" ? [] : mergeSegmentLinks([...findOutputLinks(line.text), ...loggerLinks], pluginLinks);
     const segments = segmentLine(spans, links, marks);
     const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
@@ -124,7 +141,15 @@ const DebugLine = memo(
     };
     if (segments.length === 0) return <>{"\u200B"}</>;
     return (
-      <>
+      <span
+        onMouseEnter={() => {
+          loggerHovered.current = true;
+          resolveLoggerLinks();
+        }}
+        onMouseLeave={() => {
+          loggerHovered.current = false;
+        }}
+      >
         {segments.map((seg, i) => {
           const base = seg.link?.kind === "plugin" && seg.link.style ? { ...seg.style, ...seg.link.style } : seg.style;
           const style = seg.mark
@@ -162,7 +187,7 @@ const DebugLine = memo(
             </span>
           );
         })}
-      </>
+      </span>
     );
   },
   (a, b) =>

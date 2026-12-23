@@ -8,7 +8,7 @@ import { hostSupports } from "@/platform/hostCommands";
 import { editorService, notifications } from "@/workbench/contributions";
 import { streamSearch } from "@/platform/textSearch";
 import { useBuildModel } from "@/platform/buildModel";
-import { joinPath, type FileTarget } from "./links";
+import { findJvmLoggerLinks, joinPath, type FileTarget, type OutputLink } from "./links";
 import { scopeToRunModule } from "./moduleScope";
 import { findRubyTest } from "./rubyTests";
 import { tx } from "@/platform/i18n";
@@ -84,6 +84,72 @@ export async function nameCandidates(target: FileTarget, module?: string | null)
   } catch {
     return [];
   }
+}
+
+/** Project source files for a JVM logger class, including package-abbreviated logger names. */
+export async function jvmClassCandidates(target: FileTarget, module?: string | null): Promise<string[]> {
+  if (!target.className) return [];
+  const outer = target.className.split("$")[0]!;
+  const parts = outer.split(".");
+  const simple = parts.pop()!;
+  const loggedPackage = parts;
+  try {
+    const paths = [...new Set((await Promise.all(
+      ["java", "kt", "kts", "scala", "groovy", "clj"].map((ext) => indexedNamedPaths(`${simple}.${ext}`, module)),
+    )).flat())];
+    const matches = await Promise.all(paths.map(async (path) => {
+      try {
+        const text = (await call(commands.fsReadText(path)))
+          .slice(0, 20_000)
+          .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+        const declared = /^\s*package\s+([\w.`]+)/m.exec(text)?.[1]?.replace(/`/g, "") ?? "";
+        const actualPackage = declared ? declared.split(".") : [];
+        return actualPackage.length === loggedPackage.length && loggedPackage.every((segment, i) =>
+          segment === actualPackage[i] || (segment.length === 1 && actualPackage[i]!.startsWith(segment)),
+        );
+      } catch {
+        return false;
+      }
+    }));
+    return paths.filter((_, i) => matches[i]);
+  } catch {
+    return [];
+  }
+}
+
+/** Resolve logger tokens after the console line is interacted with, not while output streams. */
+export async function resolveJvmLoggerLinks(text: string, module?: string | null): Promise<OutputLink[]> {
+  const links = findJvmLoggerLinks(text);
+  const resolved: OutputLink[] = [];
+  for (const link of links) {
+    if (link.kind !== "file") continue;
+    if ((await jvmClassCandidates(link.target, module)).length > 0) resolved.push(link);
+  }
+  return resolved;
+}
+
+async function openJvmClass(target: FileTarget, module?: string | null): Promise<void> {
+  const paths = await jvmClassCandidates(target, module);
+  if (paths.length === 0) return;
+  const line = Math.max(0, (target.line ?? 1) - 1);
+  if (paths.length === 1) {
+    await editorService().openFile(paths[0]!, { selection: { line, col: Math.max(0, (target.col ?? 1) - 1) } });
+    return;
+  }
+  const outer = target.className?.split("$")[0] ?? target.path;
+  const name = outer.slice(outer.lastIndexOf(".") + 1);
+  const { locationItems } = await import("@/editor/lsp/navigation");
+  const { openPopup } = await import("@/editor/lsp/popupStore");
+  const items = await locationItems(
+    paths.map((path) => ({
+      path,
+      range: { start: { line, col: 0 }, end: { line, col: 0 } },
+      name,
+      kind: "class" as const,
+      container: path.slice(0, path.lastIndexOf("/")),
+    })),
+  );
+  openPopup({ kind: "list", anchor: "center", targetKind: "targetFile", title: tx`Choose Target File`, items });
 }
 
 /** The best of `nameCandidates`, reading other files only when none is under the printed path. */
@@ -172,6 +238,7 @@ export async function resolveTarget(
   container?: string | null,
 ): Promise<string | null> {
   if (target.resolve === "pythonModule") return findPythonModule(target.path, cwd, module);
+  if (target.jvmClass) return (await jvmClassCandidates(target, module))[0] ?? null;
   // An absolute path a container printed: the project folder it mounts or the copy of its
   // libraries. A file of this machine or of the same name elsewhere would be another file.
   if (container && target.resolve === "path" && target.path.startsWith("/")) {
@@ -235,6 +302,10 @@ export async function openTarget(
   container?: string | null,
 ): Promise<void> {
   if (!isTauri()) return;
+  if (target.jvmClass) {
+    await openJvmClass(target, module);
+    return;
+  }
   if (target.resolve === "rubyTest") {
     const site = target.className
       ? await findRubyTest(searchRuby, (path) => call(commands.fsReadText(path)), target.className, target.path).catch(

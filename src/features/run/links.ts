@@ -24,6 +24,8 @@ export interface FileTarget {
   resolve: "path" | "name" | "rubyTest" | "pythonModule";
   /** JVM frames: the class's binary name (`com.acme.OrderController$Inner`). */
   className?: string;
+  /** A logger class rather than a stack-frame file: resolve the class itself, with a chooser. */
+  jvmClass?: boolean;
   /**
    * No line: the describe chain and name of a JS test (Cypress prints no line), or the class chain
    * and name of a Python test, found in the file.
@@ -63,6 +65,7 @@ const FILE_URL_RE = new RegExp(
 );
 const PYTHON_RE = /File "([^"]+)", line (\d+)/g;
 const JVM_FRAME_RE = /\(([\p{L}\p{M}\w$.-]+\.(?:java|kt|kts|scala|groovy|clj)):(\d+)\)/gu;
+const JVM_LOGGER_RE = /((?:[\p{L}_$][\p{L}\p{M}\p{N}_$]*\.)*[\p{Lu}_$][\p{L}\p{M}\p{N}_$]*)\.([\p{L}_$][\p{L}\p{M}\p{N}_$]*)(?=\(|\s+-|$)/gu;
 const NODE_SUFFIX_RE = /(\.[A-Za-z]\w{0,9}):(\d+):(\d+)/g;
 const GENERIC_SUFFIX_RE = /(\.[A-Za-z]\w{0,9})(?::\[?(\d+)(?::(\d+)|,(\d+)\])?|\((\d+)(?:,(\d+))?\))/g;
 
@@ -444,6 +447,43 @@ export function findOutputLinks(text: string): OutputLink[] {
   }
 
   return links;
+}
+
+/**
+ * Finds JVM logger class tokens without resolving them. Callers should invoke this only when the
+ * user hovers or clicks; console streaming must not perform source-index work for every line.
+ */
+export function findJvmLoggerLinks(text: string): OutputLink[] {
+  // Restrict this opt-in parser to conventional SLF4J/Logback/Log4j layouts. A random dotted
+  // sentence must remain selectable plain text until a real log-level record is present.
+  if (!text.includes(".") || !/[A-Z\p{Lu}]/u.test(text) || !/(?:^|[\s\[])(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)(?:[\s,\]])/i.test(text)) return [];
+  const links = findOutputLinks(text);
+  const free = makeOverlapFilter(links);
+  const added: OutputLink[] = [];
+  JVM_LOGGER_RE.lastIndex = 0;
+  for (let m = JVM_LOGGER_RE.exec(text); m; m = JVM_LOGGER_RE.exec(text)) {
+    const className = m[1]!;
+    const start = m.index;
+    const end = start + className.length;
+    if (!className.includes(".") || /(?:^|\\s)at\\s+$/u.test(text.slice(0, start)) || !free(start, end)) continue;
+    const frame = links.find(
+      (link): link is Extract<OutputLink, { kind: "file" }> =>
+        link.kind === "file" && link.target.resolve === "name" && link.target.className === className,
+    );
+    added.push({
+      kind: "file",
+      start,
+      end,
+      target: {
+        path: frame?.target.path ?? `${className.replace(/\\./g, "/")}.java`,
+        line: frame?.target.line,
+        resolve: "name",
+        className,
+        jvmClass: true,
+      },
+    });
+  }
+  return mergeLinks(links, added).filter((link) => link.kind === "file" && link.target.jvmClass);
 }
 
 /**

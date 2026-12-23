@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { findOutputLinks, jvmFrameTarget } from "./links";
+import { findJvmLoggerLinks, findOutputLinks, jvmFrameTarget } from "./links";
 import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
 import type { MavenModel, MavenProject } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
+
+const chooser = vi.hoisted(() => ({ openPopup: vi.fn() }));
+vi.mock("@/editor/lsp/navigation", () => ({ locationItems: async (items: unknown[]) => items }));
+vi.mock("@/editor/lsp/popupStore", () => ({ openPopup: chooser.openPopup }));
+vi.mock("@/editor/api", () => ({ openCodeLocation: vi.fn() }));
 
 const files: Record<string, string> = {
   "/p/src/main/java/com/acme/Util.java": "package com.acme;\nclass Util {}",
@@ -53,7 +58,7 @@ vi.mock("@/platform/ipc", () => ({
   },
 }));
 
-const { declarationLine, nameCandidates, resolveTarget } = await import("./navigate");
+const { declarationLine, jvmClassCandidates, nameCandidates, openTarget, resolveJvmLoggerLinks, resolveTarget } = await import("./navigate");
 
 describe("ambiguous paths in console output", () => {
   it("keeps the local name search when neither candidate exists", async () => {
@@ -74,21 +79,6 @@ describe("ambiguous paths in console output", () => {
       const [link] = findOutputLinks(text);
       if (link?.kind !== "file") throw new Error(text);
       expect(await resolveTarget(link.target, "/p")).toBe(expected);
-    } finally {
-      for (const path of paths) delete files[path];
-    }
-  });
-});
-
-describe("a project on a network share", () => {
-  it("opens the file the output names, not another of the same name", async () => {
-    const root = "//?/UNC/nas/work/app";
-    const paths = [`${root}/old/src/net.rs`, `${root}/src/net.rs`];
-    for (const path of paths) files[path] = "";
-    try {
-      const [link] = findOutputLinks("  --> src/net.rs:10:2");
-      if (link?.kind !== "file") throw new Error("missing link");
-      expect(await resolveTarget(link.target, root)).toBe(`${root}/src/net.rs`);
     } finally {
       for (const path of paths) delete files[path];
     }
@@ -136,6 +126,87 @@ describe("JVM frame candidates", () => {
       delete files[moved];
       delete files[commented];
       delete files[header];
+    }
+  });
+});
+
+describe("a project on a network share", () => {
+  it("opens the file the output names, not another of the same name", async () => {
+    const root = "//?/UNC/nas/work/app";
+    const paths = [`${root}/old/src/net.rs`, `${root}/src/net.rs`];
+    for (const path of paths) files[path] = "";
+    try {
+      const [link] = findOutputLinks("  --> src/net.rs:10:2");
+      if (link?.kind !== "file") throw new Error("missing link");
+      expect(await resolveTarget(link.target, root)).toBe(`${root}/src/net.rs`);
+    } finally {
+      for (const path of paths) delete files[path];
+    }
+  });
+});
+
+
+describe("JVM logger class candidates", () => {
+  it("matches full and package-abbreviated class names and keeps every match for a chooser", async () => {
+    const first = "/p/src/main/java/com/tencent/camera/module/misc/M.java";
+    const second = "/p/lib/src/main/java/com/thirdparty/camera/more/misc/M.java";
+    const service = "/p/src/main/kotlin/com/acme/OrderService.kt";
+    files[first] = "package com.tencent.camera.module.misc;\nclass M {}";
+    files[second] = "package com.thirdparty.camera.more.misc;\nclass M {}";
+    files[service] = "package com.acme\nclass OrderService";
+    try {
+      const short = findJvmLoggerLinks("c.t.c.m.m.M.selectDrawingFilesByMbNoList - [debug,143]").find(
+        (link) => link.kind === "file" && link.target.jvmClass,
+      );
+      const full = findJvmLoggerLinks("INFO com.acme.OrderService.save - started").find(
+        (link) => link.kind === "file" && link.target.jvmClass,
+      );
+      expect(short?.kind).toBe("file");
+      expect(full?.kind).toBe("file");
+      if (short?.kind !== "file" || full?.kind !== "file") throw new Error("missing JVM logger link");
+      expect(await jvmClassCandidates(short.target)).toEqual([first, second]);
+      expect(await jvmClassCandidates(full.target)).toEqual([service]);
+      expect(await resolveTarget(full.target, "/p")).toBe(service);
+      expect(await jvmClassCandidates({ ...short.target, className: "c.t.c.m.m.Unknown" })).toEqual([]);
+      expect(await resolveJvmLoggerLinks("INFO com.unknown.Missing.save - started")).toEqual([]);
+      expect(await resolveJvmLoggerLinks("INFO com.acme.OrderService.save - started")).toEqual([
+        expect.objectContaining({ target: expect.objectContaining({ className: "com.acme.OrderService" }) }),
+      ]);
+    } finally {
+      delete files[first];
+      delete files[second];
+      delete files[service];
+    }
+  });
+
+  it("opens the standard Choose Target File popup for ambiguous short names", async () => {
+    const first = "/p/a/src/main/java/com/acme/OrderService.java";
+    const second = "/p/b/src/main/java/com/acme/OrderService.java";
+    files[first] = "package com.acme;\nclass OrderService {}";
+    files[second] = "package com.acme;\nclass OrderService {}";
+    chooser.openPopup.mockClear();
+    try {
+      const target = findJvmLoggerLinks("INFO c.a.OrderService.save(OrderService.java:42) - started").find(
+        (link) => link.kind === "file" && link.target.jvmClass,
+      );
+      if (target?.kind !== "file") throw new Error("missing JVM logger link");
+      await openTarget(target.target, "/p");
+      expect(chooser.openPopup).toHaveBeenCalledTimes(1);
+      expect(chooser.openPopup).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "list",
+          anchor: "center",
+          targetKind: "targetFile",
+          title: "Choose Target File",
+          items: expect.arrayContaining([
+            expect.objectContaining({ path: first, range: { start: { line: 41, col: 0 }, end: { line: 41, col: 0 } }, kind: "class" }),
+            expect.objectContaining({ path: second, range: { start: { line: 41, col: 0 }, end: { line: 41, col: 0 } }, kind: "class" }),
+          ]),
+        }),
+      );
+    } finally {
+      delete files[first];
+      delete files[second];
     }
   });
 });
