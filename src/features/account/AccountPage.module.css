@@ -65,24 +65,6 @@
   white-space: nowrap;
 }
 
-.picture {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  overflow: hidden;
-  border-radius: 50%;
-  background: var(--bg-hover);
-  color: var(--fg);
-}
-
-.picture img {
-  width: 100%;
-  height: 100%;
-}
-
 .sessions {
   display: flex;
   flex-direction: column;

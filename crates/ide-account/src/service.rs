@@ -4,6 +4,7 @@ use ide_core::{IdeError, IdeResult, error::ErrorKind};
 use reqwest::{Method, Response};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -50,7 +51,7 @@ impl Service {
         method: Method,
         path: &str,
         token: Option<&str>,
-        body: Option<&serde_json::Value>,
+        body: Option<&Value>,
     ) -> Result<Response, Refusal> {
         let mut request =
             ide_http::client::shared_without_redirects()?.request(method, self.url(path)).timeout(TIMEOUT);
@@ -93,6 +94,33 @@ pub(crate) async fn json<T: DeserializeOwned>(mut response: Response) -> IdeResu
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes)
-        .map_err(|e| IdeError::new(ErrorKind::Protocol, format!("Unexpected answer of the OpenIDEA service: {e}")))
+    serde_json::from_slice(&bytes).map_err(|e| unexpected(&e))
+}
+
+pub(crate) fn unexpected(e: &serde_json::Error) -> IdeError {
+    IdeError::new(ErrorKind::Protocol, format!("Unexpected answer of the OpenIDEA service: {e}"))
+}
+
+/// The answer as a type of the UI, whose fields are the service's in camel case.
+pub(crate) async fn camel_case<T: DeserializeOwned>(response: Response) -> IdeResult<T> {
+    serde_json::from_value(camel_case_keys(json(response).await?)).map_err(|e| unexpected(&e))
+}
+
+fn camel_case_keys(value: Value) -> Value {
+    match value {
+        Value::Array(items) => items.into_iter().map(camel_case_keys).collect(),
+        Value::Object(fields) => {
+            Value::Object(fields.into_iter().map(|(key, value)| (camel(&key), camel_case_keys(value))).collect())
+        }
+        other => other,
+    }
+}
+
+fn camel(key: &str) -> String {
+    let mut words = key.split('_');
+    let first = words.next().unwrap_or_default().to_owned();
+    words.fold(first, |name, word| {
+        let mut letters = word.chars();
+        name + &letters.next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default() + letters.as_str()
+    })
 }

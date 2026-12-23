@@ -2265,6 +2265,14 @@ export const commands = {
 	 *  URL), validated with the manifest host rules; an error refuses the value.
 	 */
 	pluginNetSettingHost: (id: string, setting: string, value: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_net_setting_host", { id, setting, value })),
+	/**  The signed-in user's own review of a plugin; `None` when nobody is signed in. */
+	pluginOwnReview: (plugin: string) => typedError<{
+	review: PluginReview | null,
+	/**  Their review was taken down by a moderator. */
+	hidden: boolean,
+	/**  They publish the plugin: they can reply to its reviews, but not write one. */
+	owner: boolean,
+} | null, IdeError>(__TAURI_INVOKE("plugin_own_review", { plugin })),
 	/**  Parses one batch of an owned test configuration's output. */
 	pluginParseTestResults: (config: string, chunk: string) => typedError<PluginTestEvent[] | null, IdeError>(__TAURI_INVOKE("plugin_parse_test_results", { config, chunk })),
 	/**  Search within an open picker, cancel a superseded query, or finish the session. */
@@ -2297,6 +2305,15 @@ export const commands = {
 	/**  Alternate rendered HTML for one doc comment, from plugin `rendered-doc` providers (API 1.25). */
 	pluginRenderedDoc: (path: string, language: string, style: string, start: number, end: number, text: string, html: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("plugin_rendered_doc", { path, language, style, start, end, text, html })),
 	pluginReview: (pluginId: string, view: string, mount: string, request: ReviewRequest) => typedError<ReviewReply, IdeError>(__TAURI_INVOKE("plugin_review", { pluginId, view, mount, request })),
+	pluginReviewDelete: (plugin: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_review_delete", { plugin })),
+	/**  Answers a review as the plugin's publisher; without a `body` the answer is deleted. */
+	pluginReviewReply: (review: string, body: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_review_reply", { review, body })),
+	/**  Reports a review, or the reply to it, to the moderators. */
+	pluginReviewReport: (review: string, target: ReportTarget, reason: ReportReason, details: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_review_report", { review, target, reason, details })),
+	/**  Writes or replaces the user's review; `version` is the plugin version they use. */
+	pluginReviewSave: (plugin: string, rating: number, body: string, version: string, language: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_review_save", { plugin, rating, body, version, language })),
+	/**  A page of a marketplace plugin's reviews; `cursor` continues after the page before. */
+	pluginReviews: (plugin: string, sort: ReviewSort, cursor: string | null) => typedError<ReviewPage, IdeError>(__TAURI_INVOKE("plugin_reviews", { plugin, sort, cursor })),
 	/**  Revokes one host remembered through net:ask. */
 	pluginRevokeNetHost: (id: string, host: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_revoke_net_host", { id, host })),
 	/**  Goes back to the version the last update of `id` replaced. */
@@ -4145,8 +4162,8 @@ export type AccountProfile = {
 export type AccountSession = {
 	id: string,
 	deviceName: string,
-	/**  Unix time, to the day. */
-	lastUsedMs: number,
+	/**  Unix milliseconds, to the day. */
+	lastUsedAt: number,
 	/**  This computer. */
 	current: boolean,
 };
@@ -14495,6 +14512,8 @@ export type IndexEntry_Deserialize = {
 	notesLocales?: { [key in string]: string },
 	/**  Downloads of the plugin's packages, as counted by whoever serves them. */
 	downloads?: number | null,
+	/**  What its reviews add up to, once there are enough of them. */
+	rating?: IndexRating | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured?: boolean,
 	/**
@@ -14541,6 +14560,8 @@ export type IndexEntry_Serialize = {
 	notesLocales?: { [key in string]: string },
 	/**  Downloads of the plugin's packages, as counted by whoever serves them. */
 	downloads: number | null,
+	/**  What its reviews add up to, once there are enough of them. */
+	rating?: IndexRating | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured: boolean,
 	/**
@@ -14549,6 +14570,12 @@ export type IndexEntry_Serialize = {
 	 *  in any folder (`*.pio`).
 	 */
 	suggest: string[],
+};
+
+/**  The average of a plugin's reviews (1–5 stars) and how many there are. */
+export type IndexRating = {
+	average: number,
+	count: number,
 };
 
 /**  The file-parsing pass that the user can pause or resume. */
@@ -17741,6 +17768,15 @@ export type OutputChunk = { kind: "stdout"; text: string } | { kind: "stderr"; t
 /**  System message from the IDE (command line echo, exit code). */
 { kind: "system"; text: string };
 
+/**  What the signed-in user is to a plugin. */
+export type OwnReview = {
+	review: PluginReview | null,
+	/**  Their review was taken down by a moderator. */
+	hidden: boolean,
+	/**  They publish the plugin: they can reply to its reviews, but not write one. */
+	owner: boolean,
+};
+
 /**  What `p4_integrate` does: `source` into `target` (depot or local file arguments). */
 export type P4Integration = {
 	kind: IntegrateKind,
@@ -18590,6 +18626,29 @@ export type PluginOutputLine = {
 	text: string,
 };
 
+/**  What a plugin's reviews add up to. */
+export type PluginRating = {
+	count: number,
+	/**  `None` while there are too few reviews for one. */
+	average: number | null,
+	/**  Reviews with 1, 2, 3, 4 and 5 stars. */
+	distribution: number[],
+};
+
+export type PluginReview = {
+	id: string,
+	rating: number,
+	/**  Plain text; empty for a rating alone. */
+	body: string,
+	/**  The plugin version it was written for. */
+	pluginVersion: string,
+	author: ReviewAuthor,
+	/**  Unix milliseconds. */
+	updatedAt: number,
+	/**  The publisher's answer. */
+	reply: PublisherReply | null,
+};
+
 /**  A plugin-owned argv wrapper for project runs (API 1.4). */
 export type PluginRunTarget = {
 	id: string,
@@ -19370,6 +19429,13 @@ export type PruneTarget = "containers" |
 "allImages" | "volumes" | "networks" | 
 /**  Stopped containers, unused networks, dangling images and build cache. */
 "system";
+
+export type PublisherReply = {
+	body: string,
+	author: ReviewAuthor,
+	/**  Unix milliseconds. */
+	updatedAt: number,
+};
 
 export type PullRequestSummary = {
 	number: number,
@@ -20221,6 +20287,11 @@ export type ReplaceTarget = {
 	skip?: Pos[] | null,
 };
 
+export type ReportReason = "spam" | "abuse" | "off-topic" | "other";
+
+/**  What is reported: the review, or the publisher's reply to it. */
+export type ReportTarget = "review" | "reply";
+
 export type RepositoryComparison = {
 	root: IpcPath,
 	/**  Resolved commit, so opening a diff later uses the same left side as the listing. */
@@ -20309,6 +20380,11 @@ export type ResumeInterruptedPolicy =
 /**  Settle quietly to Ready with no Interrupted markers or balloons. */
 "off";
 
+export type ReviewAuthor = {
+	displayName: string,
+	avatarUrl: string | null,
+};
+
 export type ReviewComment = {
 	author: string,
 	body: string,
@@ -20326,6 +20402,13 @@ export type ReviewModel = {
 	directory: boolean,
 	toolbar: ViewButton[],
 	status: string | null,
+};
+
+export type ReviewPage = {
+	rating: PluginRating,
+	reviews: PluginReview[],
+	/**  Continues the list. */
+	nextCursor: string | null,
 };
 
 export type ReviewReply = { kind: "mounted"; value: string } | { kind: "fallback" } | { kind: "model"; value: ReviewModel } | { kind: "message"; value: string } | { kind: "diff"; value: FileDiff } | { kind: "opened"; value: {
@@ -20347,6 +20430,8 @@ export type ReviewRow = {
 };
 
 export type ReviewSide = "left" | "right";
+
+export type ReviewSort = "newest" | "highest" | "lowest";
 
 export type ReviewStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted" | "typeChanged";
 
