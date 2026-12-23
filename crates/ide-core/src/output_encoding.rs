@@ -195,7 +195,8 @@ const MAVEN: &[&str] = &["mvn", "mvnw", "mvnd"];
 const GRADLE: &[&str] = &["gradle", "gradlew"];
 
 /// Gradle init script giving the `JavaExec` tasks (`bootRun`, `run`, custom ones) a UTF-8
-/// default charset before the build configures them, so the build can override it.
+/// default charset before the build configures them, so the build can override it, and keeping
+/// their UTF-8 output whole on its way through Gradle's JVM.
 /// Gradle's own JVM and the compiler's source encoding are untouched.
 pub const GRADLE_FILE_ENCODING_SCRIPT: &str = "\
 // Written by OpenIDEA: a UTF-8 default charset for applications run by Gradle, as the Run console decodes UTF-8.
@@ -219,7 +220,85 @@ if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
 } catch (Throwable ignored) {}
 def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
 eachProject { p ->
-    each(p.tasks.withType(JavaExec)) { t -> t.defaultCharacterEncoding = 'UTF-8' }
+    each(p.tasks.withType(JavaExec)) { t ->
+        t.defaultCharacterEncoding = 'UTF-8'
+        t.doFirst { OpenideaUtf8Output.attach(it) }
+    }
+}
+// Gradle passes on what an application writes as text in the default charset of its own JVM
+// (GBK on a Chinese Windows before JDK 18), which loses bytes of UTF-8. A line it would damage is
+// given to it in that charset instead: the Run console decodes lines that aren't UTF-8 with it.
+@groovy.transform.CompileStatic
+class OpenideaUtf8Output extends OutputStream {
+    private static final java.nio.charset.Charset UTF_8 = java.nio.charset.StandardCharsets.UTF_8
+    private final java.nio.charset.Charset charset = java.nio.charset.Charset.defaultCharset()
+    private final PrintStream out
+    private final ByteArrayOutputStream held = new ByteArrayOutputStream()
+    private boolean converting
+
+    OpenideaUtf8Output(PrintStream out) { this.out = out }
+
+    static void attach(JavaExec task) {
+        if (java.nio.charset.Charset.defaultCharset() == UTF_8) return
+        if (task.standardOutput == null) task.standardOutput = new OpenideaUtf8Output(System.out)
+        if (task.errorOutput == null) task.errorOutput = new OpenideaUtf8Output(System.err)
+    }
+
+    synchronized void write(int b) {
+        held.write(b)
+        if (b == 10) emit(false)
+    }
+
+    synchronized void write(byte[] bytes, int off, int len) {
+        for (int i = off; i < off + len; i++) write((int) bytes[i])
+    }
+
+    synchronized void flush() {
+        emit(false)
+        out.flush()
+    }
+
+    synchronized void close() {
+        emit(true)
+        out.flush()
+    }
+
+    private void emit(boolean all) {
+        byte[] bytes = held.toByteArray()
+        int end = all ? bytes.length : bytes.length - unfinished(bytes)
+        if (end == 0) return
+        held.reset()
+        held.write(bytes, end, bytes.length - end)
+        byte[] text = Arrays.copyOf(bytes, end)
+        boolean ends = bytes[end - 1] == (byte) 10
+        if (!converting && survives(text, UTF_8)) {
+            // The rest of an unfinished line may not survive, and a line has one charset.
+            converting = !survives(text, charset) ||
+                !ends && !ascii(text) && charset.newEncoder().canEncode(new String(text, UTF_8))
+        }
+        if (converting) text = new String(text, UTF_8).getBytes(charset)
+        if (ends) converting = false
+        out.write(text, 0, text.length)
+    }
+
+    private static boolean survives(byte[] bytes, java.nio.charset.Charset charset) {
+        Arrays.equals(new String(bytes, charset).getBytes(charset), bytes)
+    }
+
+    private static boolean ascii(byte[] bytes) {
+        for (byte b : bytes) if (b < 0) return false
+        return true
+    }
+
+    // The bytes at the end that start a character whose rest hasn't come yet.
+    private static int unfinished(byte[] bytes) {
+        for (int n = 1; n <= 3 && n <= bytes.length; n++) {
+            int b = bytes[bytes.length - n] & 0xff
+            if (b < 0x80) return 0
+            if (b >= 0xc0) return n < (b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : 2) ? n : 0
+        }
+        return 0
+    }
 }
 ";
 
@@ -750,7 +829,7 @@ mod tests {
         let s = GRADLE_FILE_ENCODING_SCRIPT;
         assert!(s.contains("each(p.tasks.withType(JavaExec))"), "{s}");
         assert!(s.contains("t.defaultCharacterEncoding = 'UTF-8'"), "{s}");
-        assert!(!s.contains("doFirst"), "the build must be able to override the default: {s}");
+        assert_eq!(s.matches("doFirst").count(), 1, "the build must be able to override the default: {s}");
         assert!(!s.contains("withType(Test)") && !s.contains("JavaCompile"), "{s}");
         // Gradle before 4.9 has no `configureEach` (#3864).
         assert!(s.contains("? tasks.configureEach(action) : tasks.all(action)"), "{s}");
