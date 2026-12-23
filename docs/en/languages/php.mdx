@@ -35,7 +35,7 @@ Those files keep their own language servers (the YAML, XML and TypeScript ones);
 
 DEVSENSE is usable without a licence for everyday code insight (completion, hover, go to definition, references, diagnostics, Laravel and Blade support); its refactorings and call/type hierarchy need a DEVSENSE licence.
 
-Intelephense checks code against the project's PHP version (see [Language level](#language-level)) and indexes the stubs and include paths you configure.
+Intelephense checks code against the project's PHP version (see [Language level](#language-level)) and indexes the stubs and include paths you configure. It suggests camelCase names for parameters and properties; for snake_case, add `{ "completion": { "parameterCase": "snake", "propertyCase": "snake" } }` in **Settings › Languages & Frameworks › Language Servers › Intelephense › Workspace Configuration**.
 
 ## Setup
 
