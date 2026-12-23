@@ -4490,6 +4490,7 @@ dependencies = [
  "dunce",
  "encoding_rs",
  "ide-core",
+ "rayon",
  "roxmltree",
  "serde",
  "serde_json",
