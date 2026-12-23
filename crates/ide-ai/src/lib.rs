@@ -6,6 +6,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashSet};
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 const STORE: &str = "model-services/v1";
 static EDIT: Mutex<()> = Mutex::new(());
@@ -91,6 +92,8 @@ impl std::fmt::Debug for ResolvedModel {
 }
 
 impl AiService {
+    /// The base address of `protocol`. The version segment that Anthropic and Gemini clients add
+    /// themselves is dropped: a base URL entered for OpenAI (`…/v1`) would repeat it.
     pub fn endpoint(&self, protocol: AiProtocol) -> String {
         use AiProtocol::*;
         let path = match protocol {
@@ -100,12 +103,18 @@ impl AiService {
         }
         .trim_matches('/');
         let base = self.base_url.trim_end_matches('/');
-        if path.is_empty() { base.to_owned() } else { format!("{base}/{path}") }
+        let url = if path.is_empty() { base.to_owned() } else { format!("{base}/{path}") };
+        let version = match protocol {
+            Anthropic | AnthropicBearer => "/v1",
+            Gemini => "/v1beta",
+            Responses | ChatCompletions => return url,
+        };
+        url.strip_suffix(version).map(|url| url.trim_end_matches('/').to_owned()).unwrap_or(url)
     }
 
     fn validate(&self) -> IdeResult<()> {
         let invalid =
-            || IdeError::invalid("Use an HTTPS base URL or local HTTP without credentials, query or fragment");
+            || IdeError::invalid("Use an HTTPS base URL or local/LAN HTTP without credentials, query or fragment");
         let url = reqwest::Url::parse(&self.base_url).map_err(|_| invalid())?;
         if !self.base_url.starts_with("https://") && !self.base_url.starts_with("http://")
             || !url.username().is_empty()
@@ -114,8 +123,7 @@ impl AiService {
             || url.fragment().is_some()
             || self.base_url.contains(['{', '}', '\\'])
             || self.base_url.chars().any(char::is_whitespace)
-            || !(url.scheme() == "https"
-                || (url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
+            || !(url.scheme() == "https" || (url.scheme() == "http" && url.host_str().is_some_and(is_local_http_host)))
         {
             return Err(invalid());
         }
@@ -135,6 +143,37 @@ impl AiService {
     fn enabled(&self, id: &str, protocol: AiProtocol) -> bool {
         self.models.iter().any(|m| m.enabled && m.id == id && m.protocol == protocol)
     }
+}
+
+fn is_local_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    ip.is_loopback() || ip.is_private() || (a == 100 && (64..=127).contains(&b))
+}
+
+fn is_local_ipv6(ip: Ipv6Addr) -> bool {
+    ip.is_loopback() || ip.is_unique_local() || ip.to_ipv4_mapped().is_some_and(is_local_ipv4)
+}
+
+fn is_local_http_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return is_local_ipv4(ip);
+    }
+    if let Some(ip) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return ip.parse::<Ipv6Addr>().is_ok_and(is_local_ipv6);
+    }
+    if host.is_empty() || host.starts_with('.') || host.contains("..") {
+        return false;
+    }
+    if !host.contains('.') {
+        return true;
+    }
+    let fqdn = host.strip_suffix('.').unwrap_or(&host);
+    !fqdn.ends_with('.')
+        && (fqdn == "localhost"
+            || [".localhost", ".local", ".home.arpa", ".internal", ".lan", ".localdomain"]
+                .iter()
+                .any(|suffix| fqdn.ends_with(suffix)))
 }
 
 fn valid_id(id: &str) -> bool {

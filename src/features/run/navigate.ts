@@ -87,7 +87,7 @@ export async function nameCandidates(target: FileTarget, module?: string | null)
 }
 
 /** The best of `nameCandidates`, reading other files only when none is under the printed path. */
-async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
+export async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
   try {
     const { exact, rest } = await namedHits(target, module);
     if (exact.length) return exact[0]!;
@@ -194,8 +194,8 @@ export async function resolveTarget(
   return (await findByName(target, module)) ?? (target.className ? findLibraryClass(target.className) : null);
 }
 
-/** Regular-expression search over the project's Ruby files (or the given ones). */
-async function searchRuby(pattern: string, files?: string[]) {
+/** Regular-expression search over the project's Ruby files. */
+async function searchRuby(pattern: string) {
   const out: import("@/platform/ipc").FileMatches[] = [];
   await streamSearch(
     nextRequestId(),
@@ -204,10 +204,10 @@ async function searchRuby(pattern: string, files?: string[]) {
       isRegex: true,
       caseSensitive: true,
       wholeWord: false,
-      include: files ? [] : ["*.rb"],
+      include: ["*.rb"],
       exclude: [],
-      scope: files ? { kind: "files", paths: files } : { kind: "project" },
-      maxMatches: 500,
+      scope: { kind: "project" },
+      maxMatches: 5000,
     },
     (f) => out.push(f),
   );
@@ -237,7 +237,9 @@ export async function openTarget(
   if (!isTauri()) return;
   if (target.resolve === "rubyTest") {
     const site = target.className
-      ? await findRubyTest(searchRuby, target.className, target.path).catch(() => null)
+      ? await findRubyTest(searchRuby, (path) => call(commands.fsReadText(path)), target.className, target.path).catch(
+          () => null,
+        )
       : null;
     if (!site) {
       notifications().notify({
@@ -292,9 +294,9 @@ export function debugConsoleUrl(e: { metaKey: boolean; ctrlKey: boolean; shiftKe
   return true;
 }
 
-export async function openUrl(url: string): Promise<void> {
+export async function openUrl(url: string, allowHandlers = false): Promise<void> {
   try {
-    await openExternalUrl(url);
+    await openExternalUrl(url, allowHandlers ? { allowHandlers: true } : undefined);
   } catch (e) {
     notifications().notify({ group: "run", level: "error", title: "Cannot open link", body: String(e) });
   }

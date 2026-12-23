@@ -180,6 +180,7 @@ fn fan_out<T: serde::Serialize>(
     mut send: impl FnMut(&str, String) -> tauri::Result<()>,
 ) -> tauri::Result<()> {
     let json = serde_json::to_string(event)?;
+    crate::ipc_trace::note_event(&json);
     for peer in peers {
         let _ = send(peer, json.clone());
     }

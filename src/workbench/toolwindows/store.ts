@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { parseRemoteLocation } from "@/platform/remote";
+import { featuresReady, featuresReadyNow } from "@/platform/startupReadiness";
 import {
   useContributions,
   type ToolWindowAnchor,
@@ -368,6 +369,8 @@ function withoutDetachedSessions(ids: readonly string[]) {
 }
 
 function persist() {
+  // Tool windows register with their features; saving before all are in could drop them.
+  if (!featuresReadyNow()) return;
   const {
     scope,
     visible: current,
@@ -593,8 +596,21 @@ export function installToolWindowLayoutSync(): () => void {
   };
 }
 
+let syncWhenReadyScheduled = false;
+
 /** Moves visible windows to their areas and drops stale state after registrations or Open In change. */
 function syncLayout() {
+  // A window not registered yet is not stale; wait for the features that register the rest.
+  if (!featuresReadyNow()) {
+    if (!syncWhenReadyScheduled) {
+      syncWhenReadyScheduled = true;
+      void featuresReady().then(() => {
+        syncWhenReadyScheduled = false;
+        syncLayout();
+      });
+    }
+    return;
+  }
   const c = useContributions.getState();
   const s = useToolWindowLayout.getState();
   const reconciled = reconcile(s.visible, s.placements);
@@ -855,16 +871,16 @@ export function hideAllToolWindows() {
 /**
  * Entering Distraction Free Mode: remembers the visible windows and hides
  * them. Windows can still be opened meanwhile (by shortcut); exiting
- * restores the remembered layout. No-op without a project layout loaded.
+ * restores the remembered layout, also when a second mode is entered meanwhile.
+ * No-op without a project layout loaded.
  */
 export function enterDistractionFreeLayout() {
   const s = useToolWindowLayout.getState();
-  if (!s.scope || s.distractionFreeStash) return;
+  if (!s.scope) return;
   const hadFocus = !!s.focused;
   update({
-    distractionFreeDetached: s.detached,
+    ...(!s.distractionFreeStash && { distractionFreeDetached: s.detached, distractionFreeStash: { ...s.visible } }),
     detached: [],
-    distractionFreeStash: { ...s.visible },
     visible: { ...NONE },
     maximized: null,
     stashed: null,
@@ -931,7 +947,8 @@ export function collapseSidesForNarrowWindow() {
 export function restoreSidesAfterNarrowWindow() {
   const s = useToolWindowLayout.getState();
   if (!s.narrowStash) return;
-  const visible = { ...s.visible };
+  // Distraction Free and Presentation Mode keep them hidden until the mode ends.
+  const visible = { ...(s.distractionFreeStash ?? s.visible) };
   const mounted = new Set(s.mounted);
   for (const slot of SIDE_SLOTS) {
     const id = s.narrowStash[slot];
@@ -939,7 +956,8 @@ export function restoreSidesAfterNarrowWindow() {
     visible[slot] = id;
     mounted.add(id);
   }
-  update({ visible: reconcile(visible, s.placements) ?? visible, mounted, narrowStash: null });
+  if (s.distractionFreeStash) update({ distractionFreeStash: visible, narrowStash: null });
+  else update({ visible: reconcile(visible, s.placements) ?? visible, mounted, narrowStash: null });
 }
 
 export function hideActiveToolWindow() {

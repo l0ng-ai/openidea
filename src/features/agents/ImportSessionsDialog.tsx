@@ -6,6 +6,8 @@ import {
   Icon,
   List,
   SearchField,
+  SegmentedControl,
+  Select,
   Spinner,
   T,
   listNavigate,
@@ -15,7 +17,8 @@ import {
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { hasPrimaryModifier } from "@/platform/keymap";
-import { relativePath, useProject } from "@/platform/project";
+import { basename, relativePath, samePath, useProject } from "@/platform/project";
+import { isSameOrInside } from "@/platform/paths";
 import { useTx } from "@/platform/i18n";
 import { age } from "./model";
 import {
@@ -27,6 +30,12 @@ import {
   refreshExternalSessions,
   useAgents,
 } from "./store";
+import {
+  setSessionListOptions,
+  useSessionListOptions,
+  type SessionScope,
+  type SessionSort,
+} from "./sessionListOptions";
 import styles from "./Agents.module.css";
 import { sessionTooltip } from "./sessionTooltip";
 
@@ -38,6 +47,7 @@ interface Row {
   sessionId: string;
   title: string;
   cwd: string | null;
+  /** Where it ran, shown as written when that is another project. */
   folder: string;
   updatedMs: number;
   createdMs: number | null;
@@ -58,10 +68,31 @@ export function ImportSessionsOverlay() {
   return open ? <ImportSessionsDialog /> : null;
 }
 
-/** `cwd` shown relative to the project; empty when it is the project root. */
-function folderOf(cwd: string | null, root: string | undefined): string {
-  if (!cwd || cwd === root) return "";
-  return root ? relativePath(root, cwd) : cwd;
+/** `cwd` shown relative to the project; another project's own folder name when it ran elsewhere. */
+function folderOf(cwd: string | null, root: string | undefined, scope: SessionScope): string {
+  if (!cwd || (root && samePath(cwd, root))) return "";
+  if (root && isSameOrInside(cwd, root)) return relativePath(root, cwd);
+  // All-projects rows name the project they belong to, not the whole path.
+  return scope === "all" ? basename(cwd) : cwd;
+}
+
+const SCOPE_OPTIONS: { value: SessionScope; label: string }[] = [
+  { value: "project", label: "This project" },
+  { value: "all", label: "All projects" },
+];
+
+const SORT_OPTIONS: { value: SessionSort; label: string }[] = [
+  { value: "newest", label: "Newest first" },
+  { value: "oldest", label: "Oldest first" },
+  { value: "inUse", label: "In use first" },
+];
+
+/** Orders the listed sessions by the chosen sort, newest activity first for the ties. */
+function sortedSessions(rows: readonly Row[], sort: SessionSort): Row[] {
+  const newest = (a: Row, b: Row) => b.updatedMs - a.updatedMs;
+  if (sort === "newest") return [...rows].sort(newest);
+  if (sort === "oldest") return [...rows].sort((a, b) => a.updatedMs - b.updatedMs);
+  return [...rows].sort((a, b) => Number(b.inUse === true) - Number(a.inUse === true) || newest(a, b));
 }
 
 function ImportSessionsDialog() {
@@ -73,16 +104,22 @@ function ImportSessionsDialog() {
   const externalError = useAgents((s) => s.externalError);
   const importing = useAgents((s) => s.importing);
   const providers = useAgents((s) => s.providers);
+  const scope = useSessionListOptions((s) => s.scope);
+  const sort = useSessionListOptions((s) => s.sort);
   // Scanned on every open, so sessions started meanwhile show up; no stale rows or "nothing found" first.
-  const [loading, setLoading] = useState(true);
+  const [scannedScope, setScannedScope] = useState<SessionScope | null>(null);
+  const loading = scannedScope !== scope;
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
-    void refreshExternalSessions().finally(() => live.current && setLoading(false));
     return () => {
       live.current = false;
     };
   }, []);
+  // A new scope lists again: the other project's transcripts were never read before.
+  useEffect(() => {
+    void refreshExternalSessions(scope).finally(() => live.current && setScannedScope(scope));
+  }, [scope]);
   const [query, setQuery] = useState("");
   // By key, so a filter or rescan never moves the selection onto another session.
   const [sel, setSel] = useState<Selection>({ leadKey: null, anchorKey: null, keys: null });
@@ -93,28 +130,31 @@ function ImportSessionsDialog() {
 
   const matched = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
-    return external
-      .map((s) => ({
-        key: externalKey(s.provider, s.sessionId),
-        provider: s.provider,
-        sessionId: s.sessionId,
-        title: s.title,
-        cwd: s.cwd ?? null,
-        folder: folderOf(s.cwd ?? null, root),
-        updatedMs: s.updatedMs ?? 0,
-        createdMs: s.createdMs ?? null,
-        inUse: s.inUse,
-        forkable: s.forkable,
-      }))
-      .filter((r) => !importing.has(r.key))
-      .filter(
-        (r) =>
-          !q ||
-          r.title.toLowerCase().includes(q) ||
-          r.folder.toLowerCase().includes(q) ||
-          r.sessionId.toLowerCase().includes(q),
-      );
-  }, [external, importing, query, root]);
+    return sortedSessions(
+      external
+        .map((s) => ({
+          key: externalKey(s.provider, s.sessionId),
+          provider: s.provider,
+          sessionId: s.sessionId,
+          title: s.title,
+          cwd: s.cwd ?? null,
+          folder: folderOf(s.cwd ?? null, root, scope),
+          updatedMs: s.updatedMs ?? 0,
+          createdMs: s.createdMs ?? null,
+          inUse: s.inUse,
+          forkable: s.forkable,
+        }))
+        .filter((r) => !importing.has(r.key))
+        .filter(
+          (r) =>
+            !q ||
+            r.title.toLowerCase().includes(q) ||
+            r.folder.toLowerCase().includes(q) ||
+            r.sessionId.toLowerCase().includes(q),
+        ),
+      sort,
+    );
+  }, [external, importing, query, root, scope, sort]);
   // Every match is listed: the list is virtual, so a long history costs only the rows on screen.
   const view = frozen ?? matched;
 
@@ -247,6 +287,20 @@ function ImportSessionsDialog() {
       ]}
     >
       <div className={styles.chooser}>
+        <div className={styles.chooserControls}>
+          <SegmentedControl
+            aria-label={tx("Sessions to list")}
+            value={scope}
+            options={SCOPE_OPTIONS}
+            onChange={(value) => setSessionListOptions({ scope: value })}
+          />
+          <Select
+            value={sort}
+            options={SORT_OPTIONS}
+            onChange={(value) => setSessionListOptions({ sort: value })}
+            aria-label={tx("Sort sessions")}
+          />
+        </div>
         <SearchField
           value={query}
           onChange={setQuery}
@@ -285,7 +339,13 @@ function ImportSessionsDialog() {
               aria-label={tx("Sessions from other apps")}
               empty={
                 <div className={styles.empty}>
-                  {query.trim() ? <T>No matching sessions</T> : <T>No sessions from other apps</T>}
+                  {query.trim() ? (
+                    <T>No matching sessions</T>
+                  ) : scope === "all" ? (
+                    <T>No sessions on this machine</T>
+                  ) : (
+                    <T>No sessions in this project</T>
+                  )}
                 </div>
               }
               renderItem={(r) => (

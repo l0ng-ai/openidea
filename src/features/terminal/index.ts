@@ -16,6 +16,7 @@ import {
   maybeEditorService,
   notifyTabTitlesChanged,
   provideEmbeddedTerminal,
+  provideTerminalAgents,
   registerAgentContextSource,
   registerEditorDropHandler,
   registerEditorKind,
@@ -24,6 +25,7 @@ import {
   toolWindowService,
 } from "@/workbench/contributions";
 import { lazyComponent } from "@/ui";
+import { terminalAgentService } from "./agentSessions";
 import {
   CLI_KIND,
   CliDoneMark,
@@ -287,9 +289,11 @@ export function activate(): () => void {
         when: "projectOpen",
         run: async ({ arg }) => {
           const rt = await loadTerminalRuntime();
-          await rt.pluginSession(arg as Parameters<typeof rt.pluginSession>[0]);
-          toolWindowService().show(WINDOW, true);
-          focusActiveSoon();
+          const host = await rt.pluginSession(arg as Parameters<typeof rt.pluginSession>[0]);
+          if (host === "terminal") {
+            toolWindowService().show(WINDOW, true);
+            focusActiveSoon();
+          }
         },
       },
       {
@@ -434,6 +438,9 @@ export function activate(): () => void {
         keywords: ["search", "scrollback"],
         run: () => {
           const rt = terminalRuntime();
+          // A focused terminal editor tab searches its own session.
+          const cli = rt?.cliSessionFromElement(document.activeElement);
+          if (cli) return rt?.openTerminalFind(cli);
           if (!rt?.activeSession()) return;
           toolWindowService().show(WINDOW);
           rt.openTerminalFind();
@@ -582,6 +589,8 @@ export function activate(): () => void {
 
   provideEmbeddedTerminal(async (host, options) => (await loadTerminalRuntime()).createEmbeddedTerminal(host, options));
   disposers.push(() => provideEmbeddedTerminal(undefined));
+  provideTerminalAgents(terminalAgentService);
+  disposers.push(() => provideTerminalAgents(undefined));
 
   return () => {
     disposers.reverse().forEach((d) => d());

@@ -55,6 +55,64 @@ extensions:
   it("reads lists of maps", () => {
     expect(parseYaml("items:\n  - name: a\n    url: x\n  - b\n")).toEqual({ items: [{ name: "a", url: "x" }, "b"] });
   });
+
+  it("reads lists whose dashes line up with their key", () => {
+    expect(
+      parseYaml(`schema:
+- a.graphql
+- 'https://api.dev/graphql':
+    headers:
+      X: y
+documents:
+-
+  name: q
+  files:
+  - q.graphql
+- excluded:
+  - old.graphql
+  last: z
+include: src
+`),
+    ).toEqual({
+      schema: ["a.graphql", { "https://api.dev/graphql": { headers: { X: "y" } } }],
+      documents: [
+        { name: "q", files: ["q.graphql"] },
+        { excluded: ["old.graphql"], last: "z" },
+      ],
+      include: "src",
+    });
+  });
+
+  it("reads an unquoted key that holds colons", () => {
+    expect(
+      parseYaml(`schema:
+  - https://api.dev:4000/graphql:
+      headers:
+        Authorization: Bearer x
+  - http://localhost:4000/graphql
+include: src
+`),
+    ).toEqual({
+      schema: [
+        { "https://api.dev:4000/graphql": { headers: { Authorization: "Bearer x" } } },
+        "http://localhost:4000/graphql",
+      ],
+      include: "src",
+    });
+    expect(parseYaml("a:b: http://c:1/d\n")).toEqual({ "a:b": "http://c:1/d" });
+  });
+
+  it("reads list items with more than one space after the dash", () => {
+    expect(parseYaml("items:\n-   name: a\n    url: x\n-   b\nlast: z\n")).toEqual({
+      items: [{ name: "a", url: "x" }, "b"],
+      last: "z",
+    });
+  });
+
+  it("does not take the next key or outer item as the value of an empty key", () => {
+    expect(parseYaml("- a:\n- b: x\n")).toEqual([{ a: "" }, { b: "x" }]);
+    expect(parseYaml("a:\nc: x\n")).toEqual({ a: "", c: "x" });
+  });
 });
 
 describe("parseConfig", () => {
@@ -74,6 +132,40 @@ describe("parseConfig", () => {
   it("reads JSON, a `.graphqlrc` holding JSON and the legacy schemaPath", () => {
     expect(parseConfig("graphql.config.json", '{"schema":["a.graphql"]}').schema).toEqual(["a.graphql"]);
     expect(parseConfig(".graphqlrc", '{ "schemaPath": "s.graphqls" }').schema).toEqual(["s.graphqls"]);
+  });
+
+  it("reads the endpoints after an unindented schema list", () => {
+    const text =
+      "schema:\n- a.graphql\n- types/*.graphql\nextensions:\n  endpoints:\n    dev: http://localhost/graphql\n";
+    expect(parseConfig(".graphqlrc.yml", text)).toMatchObject({
+      schema: ["a.graphql", "types/*.graphql"],
+      endpoints: [{ name: "dev", url: "http://localhost/graphql", headers: {} }],
+    });
+    expect(endpointLines(".graphqlrc.yml", text)).toEqual([{ endpoint: "dev", line: 5 }]);
+  });
+
+  it("reads a schema URL with headers and the endpoints after it", () => {
+    const text = `schema:
+  - https://api.dev/graphql:
+      headers:
+        Authorization: Bearer \${TOKEN}
+  - schema.graphql
+extensions:
+  endpoints:
+    dev: http://localhost/graphql
+`;
+    expect(parseConfig(".graphqlrc.yml", text)).toEqual({
+      schema: ["https://api.dev/graphql", "schema.graphql"],
+      endpoints: [{ name: "dev", url: "http://localhost/graphql", headers: {} }],
+      dynamic: false,
+      variables: ["TOKEN"],
+    });
+    expect(endpointLines(".graphqlrc.yml", text)).toEqual([{ endpoint: "dev", line: 7 }]);
+  });
+
+  it("does not take options lined up with a schema URL as pointers", () => {
+    const text = "schema:\n  - https://api.dev/graphql:\n    headers:\n      X: y\n    method: POST\n  - a.graphql\n";
+    expect(parseConfig(".graphqlrc.yml", text).schema).toEqual(["https://api.dev/graphql", "a.graphql"]);
   });
 
   it("takes the keys of a schema map as pointers", () => {
@@ -408,6 +500,16 @@ input Filter {
 });
 
 describe("endpointLines", () => {
+  it("tells an endpoint from one whose name goes on after a colon", () => {
+    const yaml = "extensions:\n  endpoints:\n    dev:eu: http://eu/g\n    dev: http://d/g\n";
+    expect(endpointLines(".graphqlrc.yml", yaml)).toEqual([
+      { endpoint: "dev:eu", line: 2 },
+      { endpoint: "dev", line: 3 },
+    ]);
+    const json = '{"extensions":{\n"endpoints":{\n"dev":"http://d/g"}}}';
+    expect(endpointLines(".graphqlrc.json", json)).toEqual([{ endpoint: "dev", line: 2 }]);
+  });
+
   it("finds each endpoint's line in YAML and JSON configs", () => {
     const yaml = `schema: s.graphql
 extensions:

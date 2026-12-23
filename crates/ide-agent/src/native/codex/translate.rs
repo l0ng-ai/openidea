@@ -1,5 +1,6 @@
 //! Pure translations between `codex app-server` (v2) messages and ACP.
 
+use super::powershell;
 use serde_json::{Map, Value, json};
 
 /// Tool output sent per update; longer output keeps its tail (the timeline keeps no more).
@@ -31,7 +32,7 @@ impl Mode {
     }
 
     /// The names IntelliJ IDEA gives Codex's modes.
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Mode::ReadOnly => "Read-only",
             Mode::Ask => "Ask",
@@ -106,6 +107,48 @@ impl Mode {
             }
             _ => Mode::Auto,
         }
+    }
+}
+
+/// What `configRequirements/read` allows: enterprise or locally managed requirements
+/// restricting the session's settings. `None` lists mean the dimension is unrestricted;
+/// a `Requirements` of `None` (the whole reply missing) means everything is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Requirements {
+    /// `SandboxMode` values (`Mode::sandbox_mode`), or all when `None`.
+    pub sandbox_modes: Option<Vec<String>>,
+    /// `AskForApproval` values (`Mode::approval_policy`), or all when `None`.
+    pub approval_policies: Option<Vec<String>>,
+}
+
+impl Requirements {
+    /// From a `configRequirements/read` result.
+    pub fn of(result: &Value) -> Requirements {
+        fn list(v: &Value, key: &str) -> Option<Vec<String>> {
+            let list = v.get(key)?.as_array()?;
+            Some(list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        }
+        let requirements = result.get("requirements").unwrap_or(&Value::Null);
+        Requirements {
+            sandbox_modes: list(requirements, "allowedSandboxModes"),
+            approval_policies: list(requirements, "allowedApprovalPolicies"),
+        }
+    }
+
+    /// Whether a mode's sandbox and approval are both allowed (an empty list allows nothing,
+    /// but filtering must never leave the picker without modes).
+    pub fn allows(&self, mode: Mode) -> bool {
+        let listed = |allowed: &Option<Vec<String>>, value: &str| {
+            allowed.as_ref().is_none_or(|list| list.iter().any(|a| a == value))
+        };
+        listed(&self.sandbox_modes, mode.sandbox_mode()) && listed(&self.approval_policies, mode.approval_policy())
+    }
+
+    /// The modes the requirements allow, in `Mode::ALL` order; when nothing is allowed, all
+    /// of them, so the picker is never left empty and a session keeps its mode.
+    pub fn allowed_modes(&self) -> Vec<Mode> {
+        let allowed: Vec<Mode> = Mode::ALL.iter().copied().filter(|m| self.allows(*m)).collect();
+        if allowed.is_empty() { Mode::ALL.to_vec() } else { allowed }
     }
 }
 
@@ -249,8 +292,15 @@ impl Settings {
         models.iter().find(|m| m.id == self.model).map_or_else(|| self.model.clone(), |m| m.model.clone())
     }
 
-    /// Applies `session/set_config_option`; `Err` names what is wrong.
-    pub fn set(&mut self, models: &[ModelInfo], option: &str, value: &str) -> Result<(), String> {
+    /// Applies `session/set_config_option`; `Err` names what is wrong. Modes
+    /// `requirements` does not allow are rejected.
+    pub fn set_allowed(
+        &mut self,
+        models: &[ModelInfo],
+        option: &str,
+        value: &str,
+        requirements: Option<&Requirements>,
+    ) -> Result<(), String> {
         match option {
             MODEL => {
                 if !models.iter().any(|m| m.id == value) && value != self.model {
@@ -276,7 +326,15 @@ impl Settings {
                     _ => return Err(format!("unknown Fast mode {value}")),
                 });
             }
-            MODE => self.mode = Mode::parse(value).ok_or_else(|| format!("unknown mode {value}"))?,
+            MODE => {
+                let mode = Mode::parse(value).ok_or_else(|| format!("unknown mode {value}"))?;
+                if let Some(r) = requirements
+                    && !r.allows(mode)
+                {
+                    return Err(format!("mode {value} is not allowed here"));
+                }
+                self.mode = mode;
+            }
             COLLABORATION_MODE => {
                 if !matches!(value, DEFAULT_COLLABORATION_MODE | PLAN_COLLABORATION_MODE) {
                     return Err(format!("unknown collaboration mode {value}"));
@@ -293,6 +351,21 @@ impl Settings {
     pub fn set_unlisted_model(&mut self, model: &str) {
         self.model = model.to_owned();
         self.effort = None;
+    }
+
+    /// Replaces a mode the requirements forbid with the closest allowed one: the most permissive
+    /// of the stricter modes, else the strictest of the more permissive ones. A fallback never
+    /// hands approvals to the reviewer agent. The mode stays when nothing is allowed at all
+    /// (an empty picker would be worse than a rejected turn).
+    pub fn fit_mode(&mut self, requirements: &Requirements) {
+        if requirements.allows(self.mode) {
+            return;
+        }
+        let at = Mode::ALL.iter().position(|m| *m == self.mode).unwrap_or(0);
+        let closest = Mode::ALL[..at].iter().rev().chain(&Mode::ALL[at + 1..]);
+        if let Some(mode) = closest.copied().find(|m| *m != Mode::AutoReview && requirements.allows(*m)) {
+            self.mode = mode;
+        }
     }
 
     /// `turn/start.serviceTier`: omission inherits; "default" explicitly resets Fast.
@@ -351,8 +424,9 @@ fn is_fast_tier(tier: &str) -> bool {
     matches!(tier, "fast" | "priority")
 }
 
-/// ACP `configOptions`: model, its supported settings and session modes.
-pub(super) fn config_options(models: &[ModelInfo], s: &Settings) -> Value {
+/// ACP `configOptions`: model, its supported settings and session modes. `requirements`
+/// drops modes the codex baseline forbids; without any allowed, all are offered.
+pub(super) fn config_options_allowed(models: &[ModelInfo], s: &Settings, requirements: Option<&Requirements>) -> Value {
     let mut model_values: Vec<Value> = models
         .iter()
         .filter(|m| !m.hidden || m.id == s.model)
@@ -388,9 +462,15 @@ pub(super) fn config_options(models: &[ModelInfo], s: &Settings) -> Value {
             "options": [select_value("false", "Standard", None), select_value("true", "Fast", None)],
         }));
     }
+    let modes: Vec<Value> = requirements
+        .map(|r| r.allowed_modes())
+        .unwrap_or_else(|| Mode::ALL.to_vec())
+        .into_iter()
+        .map(|m| select_value(m.id(), m.name(), Some(m.description())))
+        .collect();
     out.push(json!({
         "id": MODE, "name": "Mode", "category": "mode", "type": "select", "currentValue": s.mode.id(),
-        "options": Mode::ALL.iter().map(|m| select_value(m.id(), m.name(), Some(m.description()))).collect::<Vec<_>>(),
+        "options": modes,
     }));
     out.push(json!({
         "id": COLLABORATION_MODE,
@@ -484,8 +564,13 @@ pub(super) fn user_input(prompt: &Value) -> Vec<Value> {
             "resource" => {
                 let r = b.get("resource")?;
                 let path = crate::images::uri_path(r.get("uri").and_then(Value::as_str).unwrap_or_default());
-                let text = r.get("text").and_then(Value::as_str)?;
-                Some(json!({ "type": "text", "text": format!("<file path=\"{path}\">\n{text}\n</file>") }))
+                if let Some(text) = r.get("text").and_then(Value::as_str) {
+                    Some(json!({ "type": "text", "text": format!("<file path=\"{path}\">\n{text}\n</file>") }))
+                } else if !path.is_empty() {
+                    Some(json!({ "type": "text", "text": path }))
+                } else {
+                    None
+                }
             }
             "resource_link" => {
                 Some(json!({ "type": "text", "text": crate::images::uri_path(b.get("uri")?.as_str()?) }))
@@ -615,7 +700,9 @@ pub(super) fn tool_call(item: &Value, done: bool, cwd: Option<&str>, output: Opt
     call.insert("title".into(), json!(title));
     call.insert("kind".into(), json!(kind));
     call.insert("status".into(), json!(tool_status(item, done)));
-    if let Some(attribution) = codex_tool_attribution(ty, item) {
+    if ty == "contextCompaction" {
+        call.insert("_meta".into(), json!({ "openidea": { "compaction": {} } }));
+    } else if let Some(attribution) = codex_tool_attribution(ty, item) {
         call.insert("_meta".into(), json!({ "openidea": { "attribution": attribution } }));
     }
     Some(Value::Object(call))
@@ -671,6 +758,18 @@ fn generated_image(item: &Value) -> Option<crate::model::AgentImage> {
     crate::images::from_file(std::path::Path::new(item.get("savedPath")?.as_str()?))
 }
 
+/// Ends the compaction `id` left open by a turn that ended with `status` and maybe an `error`.
+pub(super) fn compaction_end(id: &str, status: Option<&str>, error: Option<&Value>) -> Value {
+    let stopped = status == Some("interrupted");
+    let ended = if status == Some("completed") && error.is_none() { "completed" } else { "failed" };
+    let mut update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": ended,
+        "_meta": { "openidea": { "compaction": { "stopped": stopped } } } });
+    if let Some(error) = error.filter(|_| !stopped) {
+        update["content"] = json!([text_content(&error_message(error))]);
+    }
+    update
+}
+
 /// The output of a running command, as a `tool_call_update`.
 pub(super) fn command_output(id: &str, output: &str) -> Value {
     json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "content": [text_content(&tail(output))] })
@@ -713,8 +812,15 @@ fn command_title(item: &Value, cwd: Option<&str>) -> (String, &'static str, Vec<
         [one] => one.get("command").and_then(Value::as_str),
         _ => None,
     };
-    let command = command.or_else(|| item.get("command").and_then(Value::as_str)).unwrap_or_default();
-    (command.to_owned(), "execute", Vec::new())
+    let line = item.get("command").and_then(Value::as_str).unwrap_or_default();
+    // Codex classifies few of the commands it runs in PowerShell.
+    if actions.iter().all(|a| ty(a) == "unknown")
+        && let Some(script) = crate::powershell_script(line)
+        && let Some(title) = powershell::title(&script, cwd)
+    {
+        return title;
+    }
+    (command.unwrap_or(line).to_owned(), "execute", Vec::new())
 }
 
 fn file_change_title(changes: &[Value], cwd: Option<&str>) -> (String, &'static str) {
@@ -845,6 +951,15 @@ pub(super) fn usage(params: &Value) -> Option<Value> {
     let used = usage.pointer("/last/totalTokens")?.as_u64()?;
     let size = usage.get("modelContextWindow")?.as_u64().filter(|s| *s > 0)?;
     Some(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }))
+}
+
+/// The `total` or `last` input, cached and output tokens of a `thread/tokenUsage/updated`.
+pub(super) fn token_counts(params: &Value, which: &str) -> Option<[u64; 3]> {
+    let counts = params.get("tokenUsage")?.get(which)?;
+    Some(
+        ["inputTokens", "cachedInputTokens", "outputTokens"]
+            .map(|k| counts.get(k).and_then(Value::as_u64).unwrap_or(0)),
+    )
 }
 
 /// A thread name from the model's reply to the naming prompt: its first line, without
@@ -1111,6 +1226,11 @@ pub(super) fn history(thread: &Value, cwd: Option<&str>) -> Vec<Value> {
                         out.push(chunk("agent_thought_chunk", &text));
                     }
                 }
+                // When it ran isn't kept: announced as already over, it shows no duration.
+                Some("contextCompaction") => out.extend(tool_call(item, true, cwd, None).map(|mut call| {
+                    call["sessionUpdate"] = json!("tool_call");
+                    call
+                })),
                 _ => {
                     if let Some(call) = tool_call(item, false, cwd, None) {
                         out.push(call);

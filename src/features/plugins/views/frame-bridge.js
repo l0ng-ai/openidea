@@ -18,14 +18,16 @@
  * `?openidea=dialog`) `openidea.dialog`, run-configuration forms
  * (`[[contributes.runConfigTypes]]`, `?openidea=run-config`) `openidea.runConfig`,
  * keyed web editor tabs (`[[contributes.webTabs]]`, `?openidea=web-tab`) `openidea.tab`,
- * and progress bar skins (`[[contributes.progressBar]]`, `?openidea=progress`)
- * `openidea.progress`.
+ * progress bar skins (`[[contributes.progressBar]]`, `?openidea=progress`)
+ * `openidea.progress`, and caret effects (`[[contributes.caretEffects]]`,
+ * `?openidea=caret`) `openidea.caret`.
  */
 (initialTheme) => {
   const TAG = "openidea-view";
   const listeners = [];
   const themeListeners = [];
   const documentListeners = [];
+  const outlineNavigateListeners = [];
   const runConfigListeners = [];
   const tabListeners = [];
   const progressListeners = [];
@@ -46,6 +48,7 @@
   const runConfigFrame = /(?:^|[?&])openidea=run-config(?:&|$)/.test(location.search.slice(1));
   const webTabFrame = /(?:^|[?&])openidea=web-tab(?:&|$)/.test(location.search.slice(1));
   const progressFrame = /(?:^|[?&])openidea=progress(?:&|$)/.test(location.search.slice(1));
+  const caretFrame = /(?:^|[?&])openidea=caret(?:&|$)/.test(location.search.slice(1));
   const pending = new Map();
   const root = document.documentElement;
   let theme = null;
@@ -103,6 +106,76 @@
   };
 
   if (initialTheme) applyTheme(initialTheme);
+
+  // A fresh port for each loaded document. The only reply is whether this
+  // document painted the current snapshot. The page gets no editor commands.
+  if (caretFrame) {
+    let port;
+    let latest;
+    let renderer;
+    let settings = Object.freeze(Object.create(null));
+    const paint = () => {
+      if (!port || !latest) return;
+      let ready = false;
+      try {
+        ready = renderer?.(latest.snapshot) === true;
+      } catch (err) {
+        console.error(err);
+      }
+      port.postMessage({ sequence: latest.sequence, ready });
+    };
+    const release = () => {
+      port?.postMessage(null);
+      port?.close();
+      port = latest = undefined;
+    };
+    window.addEventListener("pagehide", release);
+    window.addEventListener("error", release);
+    window.addEventListener("unhandledrejection", release);
+    window.addEventListener("message", (e) => {
+      if (e.source !== window.parent || e.data?.tag !== TAG) return;
+      if (e.data.theme) {
+        // Theme listeners can repaint immediately. Install the matching settings first.
+        settings = Object.freeze(Object.assign(Object.create(null), e.data.caretSettings));
+        applyTheme(e.data.theme);
+      }
+      if (e.data.caret !== true || !e.ports[0]) return;
+      release();
+      port = e.ports[0];
+      port.onmessage = ({ data }) => {
+        for (const rect of data.snapshot.carets) Object.freeze(rect);
+        Object.freeze(data.snapshot.carets);
+        Object.freeze(data.snapshot);
+        latest = data;
+        paint();
+      };
+    });
+    window.openidea = Object.freeze({
+      get theme() {
+        return theme;
+      },
+      onThemeChange: (fn) => {
+        if (typeof fn === "function") themeListeners.push(fn);
+      },
+      caret: Object.freeze({
+        get settings() {
+          return settings;
+        },
+        /** Draw the latest snapshot and each change. Return true only after painting all visible carets. */
+        render(fn) {
+          if (typeof fn !== "function") throw new TypeError("Expected a caret renderer");
+          renderer = fn;
+          paint();
+          return () => {
+            if (renderer !== fn) return;
+            renderer = undefined;
+            paint();
+          };
+        },
+      }),
+    });
+    return;
+  }
 
   const stepFrameFontZoom = (delta) => {
     const cur = Math.round((parseFloat(root.style.zoom || "1") || 1) * 100);
@@ -172,6 +245,8 @@
       const p = pending.get(m.reply);
       pending.delete(m.reply);
       if (p) "error" in m ? p.reject(new Error(String(m.error))) : p.resolve(m.value);
+    } else if (typeof m.outlineNavigate === "string") {
+      for (const l of outlineNavigateListeners) safely(l, m.outlineNavigate);
     } else if (m.document) {
       for (const l of documentListeners) safely(l, m.document);
     } else if (runConfigFrame && m.runConfig && typeof m.runConfig === "object") {
@@ -205,6 +280,12 @@
     bytes: () => call("document.bytes"),
     size: () => call("document.size"),
     readRange: (offset, length) => call("document.readRange", { offset, length }),
+    /** The id of the language the text editor would use for a binary custom editor's file. */
+    resolveLanguage: () => call("document.resolveLanguage"),
+    setOutline: (nodes) => call("document.setOutline", { nodes }),
+    onOutlineNavigate: (fn) => {
+      if (typeof fn === "function") outlineNavigateListeners.push(fn);
+    },
     /** Called with `{ version, text }` when the document changes other than through this frame. */
     onChange: (fn) => {
       if (typeof fn === "function") documentListeners.push(fn);
@@ -279,10 +360,78 @@
     onChange: listen(runConfigListeners),
   });
 
+  // The native review stays outside the sandbox. File contents never cross the frame boundary.
+  let detachReview;
+  const review = async (element, revision, initialComparisonKey) => {
+    if (element !== null && !(element instanceof Element)) throw new TypeError("expected a review element or null");
+    detachReview?.();
+    detachReview = undefined;
+    if (element === null) return call("tab.review", { revision: null });
+    let frame = 0;
+    let last;
+    const report = (comparisonKey) => {
+      frame = 0;
+      const rect = element.getBoundingClientRect();
+      let left = Math.max(0, rect.left);
+      let top = Math.max(0, rect.top);
+      let right = Math.min(innerWidth, rect.right);
+      let bottom = Math.min(innerHeight, rect.bottom);
+      // Keep the host surface inside scrolling containers, clear of fixed page controls.
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        const style = getComputedStyle(parent);
+        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+        const bounds = parent.getBoundingClientRect();
+        if (style.overflowX !== "visible") {
+          left = Math.max(left, bounds.left + parent.clientLeft);
+          right = Math.min(right, bounds.left + parent.clientLeft + parent.clientWidth);
+        }
+        if (style.overflowY !== "visible") {
+          top = Math.max(top, bounds.top + parent.clientTop);
+          bottom = Math.min(bottom, bounds.top + parent.clientTop + parent.clientHeight);
+        }
+      }
+      const hidden = !element.isConnected || getComputedStyle(element).visibility !== "visible";
+      const width = hidden ? 0 : Math.max(0, right - left);
+      const height = hidden ? 0 : Math.max(0, bottom - top);
+      const box = { revision, left: Math.min(left, innerWidth), top: Math.min(top, innerHeight), width, height };
+      const key = JSON.stringify(box);
+      if (key === last) return;
+      last = key;
+      return call("tab.review", { ...box, initialComparisonKey: comparisonKey });
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => report()?.catch(console.warn));
+    };
+    const resize = new ResizeObserver(schedule);
+    resize.observe(element);
+    const mutation = new MutationObserver(schedule);
+    mutation.observe(document.documentElement, { attributes: true, childList: true, subtree: true });
+    window.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+    const stop = () => {
+      resize.disconnect();
+      mutation.disconnect();
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+    };
+    detachReview = stop;
+    try {
+      return await report(initialComparisonKey);
+    } catch (error) {
+      if (detachReview === stop) {
+        stop();
+        detachReview = undefined;
+      }
+      throw error;
+    }
+  };
+
   /** The keyed web editor tab hosting this page (`[[contributes.webTabs]]`, API 1.23). */
   const tabApi = Object.freeze({
     /** `{ tabId, key, title, params, visible }` of this tab. */
     get: () => call("tab.get"),
+    ...(new URLSearchParams(location.search).get("review") === "1" ? { review } : {}),
     /** Called when `title`, `params`, or `visible` changes. */
     onChange: listen(tabListeners),
     /** Closes this tab. */

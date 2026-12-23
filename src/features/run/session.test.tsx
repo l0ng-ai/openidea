@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { setContext } from "@/platform/context";
-import type { RunConfig } from "@/platform/ipc";
+import { commands, type RunConfig } from "@/platform/ipc";
 import {
+  setConsoleLinks,
   useDebugRunSessions,
   providePluginTestSelector,
   provideNotificationService,
@@ -21,6 +22,9 @@ import { launchProduced } from "./contextRun";
 import {
   onRunExited,
   closeSessionTab,
+  clearConsole,
+  sendStdin,
+  setPendingInput,
   resetRuns,
   runtime,
   startRun,
@@ -393,6 +397,155 @@ describe("console input", () => {
     expect(input.onEof).toHaveBeenCalledOnce();
   });
 
+  it("takes text an input method composes in its textarea", () => {
+    const { input, log } = setup("ab");
+    const sink = screen.getByLabelText<HTMLTextAreaElement>("Console input");
+    fireEvent.focus(log);
+    expect(document.activeElement).toBe(sink);
+    fireEvent.compositionStart(sink);
+    fireEvent.compositionUpdate(sink, { data: "ni" });
+    sink.value = "ni";
+    fireEvent.input(sink);
+    expect(input.onChange).not.toHaveBeenCalled();
+    expect(log.textContent).toContain("ni");
+    sink.value = "你";
+    fireEvent.compositionEnd(sink, { data: "你" });
+    expect(input.onChange).toHaveBeenLastCalledWith("ab你");
+    expect(sink.value).toBe("");
+    // The Enter that picked the candidate (keyCode 229) does not send the line.
+    fireEvent.keyDown(sink, { key: "Enter", keyCode: 229 });
+    expect(input.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("keeps the focus in the console when the process stops taking input", () => {
+    const model = new ConsoleModel();
+    model.append({ kind: "stdout", text: "Name: " });
+    const input: ConsoleInput = { pending: "", onChange: vi.fn(), onSubmit: vi.fn(), onEof: vi.fn() };
+    const props = { model, version: 1, softWrap: false, follow: true, onFollowChange: () => undefined, cwd: "/p" };
+    const { rerender } = render(<ConsoleView {...props} input={input} />);
+    const log = screen.getByRole("log");
+    fireEvent.focus(log);
+    expect(document.activeElement).toBe(screen.getByLabelText("Console input"));
+    rerender(<ConsoleView {...props} />);
+    expect(document.activeElement).toBe(log);
+  });
+
+  it("takes a commit that arrives without a composition", () => {
+    const { input } = setup("");
+    const sink = screen.getByLabelText<HTMLTextAreaElement>("Console input");
+    sink.value = "好";
+    fireEvent.input(sink);
+    expect(input.onChange).toHaveBeenLastCalledWith("好");
+    expect(sink.value).toBe("");
+  });
+
+  it("sends pasted logs to stdin and applies stdout filters to the echo", async () => {
+    const app = config("app");
+    const session = (await startRun(app))!;
+    useRun.setState({ sessions: [running(session.id, app, 12)] });
+    const rt = runtime(session.id)!;
+    const stdin = vi.spyOn(commands, "runStdin").mockResolvedValue({ status: "ok", data: null });
+    const lookup = vi
+      .spyOn(navigate, "findByName")
+      .mockImplementation(async (target) =>
+        target.className === "com.example.Foo" ? "/p/com/example/Foo.java" : null,
+      );
+    setConsoleLinks("mybatis", [
+      {
+        pattern: "Preparing: SELECT",
+        command: "sql",
+        enabled: true,
+        ignoreCase: false,
+        argument: null,
+        tooltip: "Open SQL",
+        foreground: null,
+        styles: [],
+      },
+    ]);
+    try {
+      const props = {
+        model: rt.console,
+        softWrap: false,
+        follow: true,
+        onFollowChange: vi.fn(),
+        cwd: "/p",
+        module: "app",
+        input: {
+          pending: "",
+          onChange: (s: string) => setPendingInput(session.id, s),
+          onSubmit: (s: string) => void sendStdin(session.id, s),
+          onEof: vi.fn(),
+        },
+      };
+      const { rerender, unmount } = render(<ConsoleView {...props} version={1} />);
+      const lines = [
+        "Preparing: SELECT ?",
+        "Parameters: 1(Integer)",
+        " at com.example.Foo.run(Foo.java:42)",
+        " at org.lib.Bar.call(Bar.java:9)",
+        " at org.lib.Bar.run(Bar.java:10)",
+        "https://example.com/docs",
+      ];
+      fireEvent.paste(screen.getByLabelText("Console input"), {
+        clipboardData: { getData: () => [...lines, "draft"].join("\r\n") },
+      });
+      expect(stdin.mock.calls).toEqual(lines.map((line) => [12, line + "\n"]));
+      expect(rt.input).toBe("draft");
+      await waitFor(() => expect(rt.console.text()).toContain(lines.join("\n")));
+      rerender(<ConsoleView {...props} version={2} />);
+      expect(screen.getByTitle("Open SQL")).toHaveTextContent("Preparing: SELECT");
+      expect(screen.getByRole("link", { name: /example.com\/docs/ })).toHaveAttribute(
+        "href",
+        "https://example.com/docs",
+      );
+      await waitFor(() => expect(screen.getByRole("link", { name: /Bar.java:9/ }).style.color).toBe("var(--fg-muted)"));
+      expect(screen.getByRole("link", { name: /Foo.java:42/ }).style.color).toBe("var(--link)");
+      rt.console.append({ kind: "stderr", text: " at org.lib.Bar.run(Bar.java:11)\n" });
+      rerender(<ConsoleView {...props} version={3} />);
+      expect(screen.getByRole("link", { name: /Bar.java:11/ }).style.color).toBe("var(--fg-muted)");
+      expect(lookup).toHaveBeenCalledTimes(2);
+      rerender(<ConsoleView {...props} module="other" version={4} />);
+      await waitFor(() => expect(lookup).toHaveBeenCalledTimes(4));
+      expect(lookup).toHaveBeenLastCalledWith(expect.anything(), "other");
+      unmount();
+      await sendStdin(session.id, "queued");
+      clearConsole(session.id);
+      expect(rt.input).toBe("");
+      expect(rt.console.text()).toBe("");
+      expect(rt.queue).toHaveLength(0);
+    } finally {
+      stdin.mockRestore();
+      lookup.mockRestore();
+      setConsoleLinks("mybatis", []);
+    }
+  });
+
+  it("limits project lookups to one batch while a stack trace streams in", async () => {
+    const model = new ConsoleModel();
+    for (let i = 0; i < 10; i++) model.append({ kind: "stdout", text: ` at example.Type${i}.run(Type${i}.java:1)\n` });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const lookup = vi.spyOn(navigate, "findByName").mockImplementation(async () => {
+      await gate;
+      return null;
+    });
+    try {
+      const props = { model, softWrap: false, follow: true, onFollowChange: vi.fn(), cwd: "/p" };
+      const { rerender } = render(<ConsoleView {...props} version={1} />);
+      await waitFor(() => expect(lookup).toHaveBeenCalledTimes(8));
+      model.append({ kind: "stdout", text: " at example.Type0.again(Type0.java:2)\n" });
+      rerender(<ConsoleView {...props} version={2} />);
+      expect(lookup).toHaveBeenCalledTimes(8);
+      release();
+      await waitFor(() => expect(lookup).toHaveBeenCalledTimes(10));
+    } finally {
+      release();
+      lookup.mockRestore();
+    }
+  });
+
   it("sends the complete lines of a paste and keeps the rest pending", () => {
     const { input, log } = setup("x");
     fireEvent.paste(log, { clipboardData: { getData: () => "1\r\n2\n3" } });
@@ -449,6 +602,25 @@ describe("plugin test selection launches", () => {
 });
 
 describe("Go SDK recovery", () => {
+  it("offers settings when the project needs a newer SDK before the process starts", async () => {
+    const notify = vi.fn();
+    provideNotificationService({ notify });
+    const message = "go.mod requires Go 1.25.1, but the selected SDK is Go 1.24.0";
+    vi.stubGlobal("__TAURI_INTERNALS__", { transformCallback: () => 1 });
+    const start = vi.spyOn(commands, "runStart").mockResolvedValue({
+      status: "error",
+      error: { kind: "invalidInput", message, data: { type: "tool", tool: "go", missing: false } },
+    });
+    try {
+      const session = await startRun(config("go", { kind: "go", command: "go", args: ["run", "."] }));
+      expect(session?.status).toBe("failed");
+      expect(notify.mock.calls[0]![0]).toMatchObject({ body: message, actions: [{ label: "Go Settings…" }] });
+    } finally {
+      start.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     ["mise ERROR No version is set for shim: go", "go", 1, true],
     ["No version is set for shim: go", "shell", 1, false],

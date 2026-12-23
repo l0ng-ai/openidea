@@ -60,11 +60,23 @@ export function selectionActions(
   providers: readonly ServiceProviderContribution[],
 ): ServiceItemAction[] {
   const groups = selection.map(({ item, provider }) => providers.find((p) => p.id === provider)?.actions?.(item) ?? []);
-  const own = (groups[0] ?? []).flatMap((action) => {
+  const merged = (groups[0] ?? []).flatMap((action) => {
     const matches = groups.flatMap((group) => group.filter((a) => a.id === action.id));
     return matches.length === groups.length ? [batch(matches)] : [];
   });
+  const batched = soleProvider(selection, providers)?.batchActions?.(selection.map((s) => s.item)) ?? [];
+  const own = merged.map((action) => batched.find((a) => a.id === action.id) ?? action);
   return [...own, ...contributed(selection, providers, (c, services) => c.actions?.(services))];
+}
+
+/** The provider of every node of a selection of several, when they share one. */
+function soleProvider(
+  selection: Located[],
+  providers: readonly ServiceProviderContribution[],
+): ServiceProviderContribution | undefined {
+  if (selection.length < 2) return undefined;
+  const id = selection[0]!.provider;
+  return selection.every((s) => s.provider === id) ? providers.find((p) => p.id === id) : undefined;
 }
 
 function menuKey(item: MenuItem): string | undefined {
@@ -102,7 +114,14 @@ function commonMenu(groups: MenuItem[][]): MenuItem[] {
 
 export function selectionMenu(selection: Located[], providers: readonly ServiceProviderContribution[]): MenuItem[] {
   const groups = selection.map(({ item, provider }) => providers.find((p) => p.id === provider)?.menu?.(item) ?? []);
-  const own = groups.length === 1 ? groups[0]! : commonMenu(groups);
+  const batched = soleProvider(selection, providers)?.batchMenu?.(selection.map((s) => s.item)) ?? [];
+  const own =
+    groups.length === 1
+      ? groups[0]!
+      : commonMenu(groups).map((item) => {
+          const key = menuKey(item);
+          return (key && batched.find((entry) => menuKey(entry) === key)) || item;
+        });
   const extra = contributed(selection, providers, (c, services) => c.menu?.(services));
   return extra.length ? [...own, ...(own.length ? [{ kind: "separator" } as const] : []), ...extra] : own;
 }

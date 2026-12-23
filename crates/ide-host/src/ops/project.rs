@@ -53,15 +53,27 @@ pub fn own_name(root: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+fn primary_name(root: &Path, project_name: &str) -> String {
+    let custom = project_name.trim();
+    if custom.is_empty() {
+        root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    } else {
+        custom.to_owned()
+    }
+}
+
+/// The project title shown in window tabs and OS title bars, without running Unity/Unreal root
+/// directory scans or cloning the full settings tree.
+pub fn display_name(project: &Project) -> String {
+    let primary = project.settings.read_effective(|s| primary_name(&project.root, &s.general.project_name));
+    let workspace = ide_workspace::workspace::Workspace::load(&project.root).ok().flatten();
+    workspace.as_ref().map(|w| w.display_name(&project.root, &primary, own_name)).unwrap_or(primary)
+}
+
 pub fn info(project: &Project) -> ProjectInfo {
     // What plugins contribute stays out of what the window shows and writes back.
     let settings = project.settings.own();
-    let custom = settings.general.project_name.trim();
-    let primary = if custom.is_empty() {
-        project.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-    } else {
-        custom.to_owned()
-    };
+    let primary = primary_name(&project.root, &settings.general.project_name);
     let workspace = ide_workspace::workspace::Workspace::load(&project.root).ok().flatten();
     ProjectInfo {
         trusted: project.is_trusted(),
@@ -146,6 +158,23 @@ pub async fn settings_get_global(host: &Arc<Host>) -> Settings {
         .spawn_blocking(move || h.with_settings_sync_password(h.with_proxy_password(h.global_settings.effective())))
         .await
         .expect("settings_get_global worker")
+}
+
+/// The blocked agent commands the project's own settings file adds, without the user's and the
+/// built-in ones it is merged with. Fails when the file can't be read, so that an unknown list
+/// is never edited as an empty one.
+#[command(trust = always)]
+pub async fn settings_project_blocked_commands(host: &Arc<Host>, window: &str) -> IdeResult<Vec<String>> {
+    let project = host.project(window)?;
+    host.blocking(move || project.settings.project_blocked_commands()).await
+}
+
+/// Whether the project's own settings file sets `key`, also to the value the user's settings
+/// have: the effective settings can't tell that from a project without its own.
+#[command(trust = always)]
+pub async fn settings_project_has(host: &Arc<Host>, window: &str, key: String) -> IdeResult<bool> {
+    let project = host.project(window)?;
+    host.blocking(move || project.settings.project_has(&key)).await
 }
 
 /// Read the same host-wide value for the close dialog and the idle timer: another project's
@@ -238,7 +267,10 @@ pub async fn settings_set(
 /// Off the UI thread: Gradle source roots may walk the project for builds, slow on a share.
 #[command(trust = always, desktop_body = spawn)]
 pub fn project_roots(host: &Host, window: &str) -> IdeResult<ide_workspace::ProjectRoots> {
-    Ok(host.project(window)?.roots())
+    let project = host.project(window)?;
+    let mut roots = project.roots();
+    roots.linked_modules = project.linked_modules().into_iter().map(ide_core::IpcPath::from).collect();
+    Ok(roots)
 }
 
 /// A project attached to the window's project, with its own Project Structure.
@@ -356,6 +388,18 @@ pub async fn project_trust_remove_location(host: &Host, path: PathBuf) -> IdeRes
     host.refresh_project_trust().await
 }
 
+/// Whether file `path`, open without a project, may use language servers and external formatters.
+#[command(trust = always)]
+pub fn file_trust_status(host: &Host, path: PathBuf) -> bool {
+    host.trust.file_trusted(&path)
+}
+
+/// Trusts file `path` (with `folder`, its whole folder) or takes that trust back.
+#[command(trust = always)]
+pub async fn file_trust_set(host: &Host, path: PathBuf, trusted: bool, folder: bool) -> IdeResult<()> {
+    host.set_file_trust(&path, trusted, folder).await
+}
+
 pub fn save_workspace(host: &Host, window: &str, name: &str, paths: Vec<std::path::PathBuf>) -> IdeResult<ProjectInfo> {
     let project = host.project(window)?;
     let previous = ide_workspace::workspace::Workspace::load(&project.root)?
@@ -385,7 +429,7 @@ fn create_workspace(
     replace: bool,
 ) -> IdeResult<WorkspaceCreated> {
     // `save` reports a relative location; looking it up here would use the working directory.
-    let root = if path.is_absolute() && path.exists() { Some(dunce::canonicalize(path)?) } else { None };
+    let root = if path.is_absolute() && path.exists() { Some(ide_core::canonicalize(path)?) } else { None };
     // A window opening the folder meanwhile is seen below, or opens what is written here.
     let opening = root.as_ref().map(|root| host.opening(&format!("root:{}", root.display())));
     let _opening = opening.as_ref().map(|lock| lock.lock());
@@ -401,7 +445,7 @@ fn create_workspace(
         require_attachment_trust(host, project)?;
     }
     ide_workspace::workspace::Workspace::save(path, name, projects, existing.is_none())?;
-    let root = dunce::canonicalize(path)?;
+    let root = ide_core::canonicalize(path)?;
     // An agent or a phone can have it loaded without a window, or an agent's call be loading it.
     host.mcp_background.wait_for_open();
     for project in host.projects().iter().filter(|p| p.root == root) {
@@ -482,7 +526,7 @@ pub fn rename(host: &Host, window: &str, name: &str) -> IdeResult<Arc<Project>> 
 /// Attaches a trusted folder without replacing the current project.
 pub fn attach_workspace(host: &Host, window: &str, path: &Path) -> IdeResult<ide_core::IpcPath> {
     let project = host.project(window)?;
-    let path = dunce::canonicalize(path)?;
+    let path = ide_core::canonicalize(path)?;
     if project.light {
         return Err(ide_core::IdeError::invalid("Open a project before attaching a folder"));
     }
@@ -977,6 +1021,8 @@ ide_command::domain!(
     cancel_request,
     cancel_task,
     close_project,
+    file_trust_set,
+    file_trust_status,
     gh_project_account_status,
     gh_set_project_account,
     open_project,
@@ -992,6 +1038,8 @@ ide_command::domain!(
     remote_idle_timeout_minutes,
     settings_get,
     settings_get_global,
+    settings_project_blocked_commands,
+    settings_project_has,
     settings_removed_theme,
     settings_set,
     settings_take_warnings,

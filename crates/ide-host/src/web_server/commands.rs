@@ -12,7 +12,7 @@ use crate::ops::project::{LightEditInfo, ProjectInfo};
 use crate::rpc::Dispatcher;
 use ide_core::{IdeError, IpcPath};
 use ide_language::LanguageInfo;
-use ide_workspace::{RecentProject, RecentProjectGroup, RecentProjects};
+use ide_workspace::{RecentProjectGroup, RecentProjects};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -132,13 +132,6 @@ struct LocalDataInfo {
 struct LogLocation {
     dir: IpcPath,
     file: Option<IpcPath>,
-}
-
-/// The menu bar the browser draws: the desktop spec as on Windows and Linux, without the
-/// update check (updates are managed with the server).
-fn web_menu_model(recent: &[RecentProject]) -> Vec<menu::MenuNode> {
-    let spec = menu::without_action(menu::spec(menu::Os::Linux), "app.checkForUpdates");
-    menu::model(&spec, &menu::recent_items(recent, &[], dirs::home_dir().as_deref()), &menu::MenuConfig::default())
 }
 
 #[derive(Deserialize)]
@@ -383,7 +376,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
     let s = shell.clone();
     dispatcher.add("menu_model", TrustClass::Always, move |_| {
         let s = s.clone();
-        async move { Ok(web_menu_model(&s.recent.list())) }
+        async move { Ok(menu::served_model(&s.recent.list(), &[])) }
     });
 
     // Empty desktop-only collections so UI components render cleanly without errors.
@@ -429,12 +422,6 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
 
     dispatcher.add("caches_schedule_invalidation", TrustClass::Always, |_| async move { Ok(Value::Null) });
 
-    dispatcher.add("lsp_restart_named", TrustClass::Trusted, |c| async move {
-        let name: String = c.arg("name")?;
-        crate::ops::lsp::lsp_restart_named(&c.host, &name).await?;
-        Ok(Value::Null)
-    });
-
     dispatcher.add("web_serves_page", TrustClass::Trusted, |c| async move {
         let url: String = c.arg("url")?;
         Ok(crate::ops::web::serves_page(&url).await)
@@ -469,16 +456,6 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
             }
             Ok(root)
         }
-    });
-
-    dispatcher.add("http_requests", TrustClass::Trusted, |c| async move {
-        let text: String = c.arg("text")?;
-        ide_http::parse::requests(&text)
-    });
-
-    dispatcher.add("http_from_curl", TrustClass::Trusted, |c| async move {
-        let command: String = c.arg("command")?;
-        Ok(ide_http::curl::from_curl(&command))
     });
 
     dispatcher.add("ssh_askpass_answer", TrustClass::Always, |_| async move { Ok(Value::Null) });

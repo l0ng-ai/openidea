@@ -4,6 +4,7 @@
 //! menu's current labels and recent lists and needs no refresh. Its items act without a page: the
 //! app may have no window, or only windows that are minimized, hidden or on another Space.
 use crate::{
+    macos::on_active_space,
     menu::{self, MenuState, RenderedItem},
     state::AppState,
     windows,
@@ -14,7 +15,7 @@ use objc2::{
     runtime::{AnyClass, AnyObject, Imp, Sel},
     sel,
 };
-use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem, NSWindow};
+use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
 use objc2_foundation::{NSString, ns_string};
 use std::{
     ffi::CStr,
@@ -65,8 +66,28 @@ fn current_items(app: &AppHandle) -> Option<Vec<RenderedItem>> {
     let state = app.try_state::<AppState>()?;
     let menu_state = app.try_state::<MenuState>()?;
     let home = dirs::home_dir();
-    let recent = menu::recent_items(&state.recent.list(), &menu_state.remote_recent.lock(), home.as_deref());
+    let recent =
+        menu::dock_recent(&state.recent.list(), &menu_state.remote_recent.lock(), &open_projects(app), home.as_deref());
     Some(menu::dock_items(&menu_state.config.lock(), &recent))
+}
+
+/// The project path of every open project window: the project it has open, or the one it is still
+/// opening. Settings windows, Welcome windows and LightEdit windows hold no project.
+fn open_projects(app: &AppHandle) -> Vec<PathBuf> {
+    let windows_state = app.state::<windows::WindowsState>();
+    app.webview_windows()
+        .into_keys()
+        .filter(|label| windows::auxiliary_parent(label).is_none())
+        .filter_map(|label| {
+            windows::window_project_path(app, &label).or_else(|| {
+                let launch = windows_state.pending(&label)?;
+                match launch.remote {
+                    Some(remote) => Some(crate::remote_dev::remote_location(&remote.target, &remote.path).into()),
+                    None => launch.project.map(Into::into),
+                }
+            })
+        })
+        .collect()
 }
 
 fn build(mtm: MainThreadMarker, items: &[RenderedItem], target: &AnyObject) -> Retained<NSMenu> {
@@ -124,9 +145,4 @@ fn open_recent(app: &AppHandle, path: PathBuf) {
             tracing::warn!("cannot open the project chosen in the Dock menu: {}", e.message);
         }
     });
-}
-
-fn on_active_space(window: &tauri::WebviewWindow) -> bool {
-    // SAFETY: the pointer is the window's live NSWindow, used on the main thread.
-    window.ns_window().is_ok_and(|w| unsafe { (*w.cast::<NSWindow>()).isOnActiveSpace() })
 }

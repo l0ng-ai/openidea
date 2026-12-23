@@ -56,6 +56,21 @@ fn legacy_services_can_share_a_key_with_independent_model_choices() {
 }
 
 #[test]
+fn a_version_segment_the_client_adds_itself_is_not_repeated() {
+    let mut service = AiCatalog::read(&legacy()).unwrap().services.remove(0);
+    service.base_url = "http://localhost:8080/v1/".into();
+    assert_eq!(service.endpoint(Responses), "http://localhost:8080/v1");
+    assert_eq!(service.endpoint(ChatCompletions), "http://localhost:8080/v1");
+    assert_eq!(service.endpoint(Anthropic), "http://localhost:8080");
+    assert_eq!(service.endpoint(AnthropicBearer), "http://localhost:8080");
+    service.base_url = "https://example.org".into();
+    service.anthropic_path = "/anthropic/v1".into();
+    service.gemini_path = "/v1beta".into();
+    assert_eq!(service.endpoint(Anthropic), "https://example.org/anthropic");
+    assert_eq!(service.endpoint(Gemini), "https://example.org");
+}
+
+#[test]
 fn saved_keys_are_scoped_to_the_original_endpoint() {
     let saved = AiCatalog::read(&legacy()).unwrap();
     let mut service = AiCatalog::read(&legacy()).unwrap().redacted().services.remove(0);
@@ -79,6 +94,79 @@ fn saved_keys_are_scoped_to_the_original_endpoint() {
     assert_eq!(service.endpoint(Anthropic), "https://example.org/new");
     service.anthropic_path = "../other".into();
     assert!(saved.prepare(&mut service).is_err());
+}
+
+#[test]
+fn plain_http_is_allowed_for_loopback_and_lan_hosts_only() {
+    let saved = AiCatalog::default();
+    let check = |url: &str| {
+        let mut service = AiCatalog::read(&legacy()).unwrap().services.remove(0);
+        service.id = "lan".into();
+        service.api_key = None;
+        service.has_key = false;
+        service.base_url = url.into();
+        saved.prepare(&mut service)
+    };
+    for url in [
+        "http://localhost:11434/v1",
+        "http://LOCALHOST:11434/v1",
+        "http://localhost.:11434/v1",
+        "http://ollama.localhost:11434/v1",
+        "http://127.0.0.1:8000/v1",
+        "http://127.0.1.1:8000/v1",
+        "http://10.0.0.5:8000/v1",
+        "http://172.16.0.1:8000/v1",
+        "http://172.31.255.254:8000/v1",
+        "http://192.168.1.100:8000/v1",
+        "http://100.64.0.1:8000/v1",
+        "http://100.127.255.254:8000/v1",
+        "http://[::1]:8000/v1",
+        "http://[fc00::1]:8000/v1",
+        "http://[fd12:3456::1]:8000/v1",
+        "http://[::ffff:127.0.0.1]:8000/v1",
+        "http://[::ffff:192.168.1.100]:8000/v1",
+        "http://[::ffff:100.64.1.2]:8000/v1",
+        "http://mac-studio.local:11434/v1",
+        "http://mac-studio.local.:11434/v1",
+        "http://host.docker.internal:11434/v1",
+        "http://gpu.home.arpa:8000/v1",
+        "http://gpu.lan:8000/v1",
+        "http://server.localdomain:8000/v1",
+        "http://ollama:11434/v1",
+        "http://gpu-server:8000/v1",
+    ] {
+        assert!(check(url).is_ok(), "expected LAN/local HTTP to be accepted: {url}");
+    }
+    for url in [
+        "http://external.example",
+        "http://localhost.example.com:8000/v1",
+        "http://192.168.1.100.nip.io:8000/v1",
+        "http://8.8.8.8:8000/v1",
+        "http://0.0.0.0:8000/v1",
+        "http://169.254.169.254/latest",
+        "http://172.15.255.255:8000/v1",
+        "http://172.32.0.1:8000/v1",
+        "http://192.169.1.100:8000/v1",
+        "http://100.63.255.255:8000/v1",
+        "http://100.128.0.1:8000/v1",
+        "http://[::]:8000/v1",
+        "http://[fc::1]:8000/v1",
+        "http://[fe80::1]:8000/v1",
+        "http://[2001:db8::1]:8000/v1",
+        "http://[::ffff:8.8.8.8]:8000/v1",
+        "http://[::ffff:169.254.169.254]:8000/v1",
+        "http://[::ffff:0.0.0.0]:8000/v1",
+        "http://.:8000/v1",
+        "http://..:8000/v1",
+        "http://.local:8000/v1",
+        "http://a..local:8000/v1",
+        "http://com.:8000/v1",
+        "http://user:pass@192.168.1.100:8000/v1",
+        "http://192.168.1.100:8000/v1?x=1",
+        "http://192.168.1.100:8000/v1#frag",
+    ] {
+        assert!(check(url).is_err(), "expected HTTP URL to be rejected: {url}");
+    }
 }
 
 #[test]

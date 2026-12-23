@@ -15,6 +15,9 @@ import { ConsoleView } from "../ConsoleView";
 import { updateThreadDump } from "../stackTrace";
 import { threadLabel, type DeadlockLink, type DumpThread, type ThreadDump } from "./parse";
 import {
+  identicalThreads,
+  mergedStackText,
+  stackKey,
   stateCounts,
   threadRows,
   threadStackText,
@@ -108,19 +111,29 @@ function DeadlockBanner({ dump, onSelect }: { dump: ThreadDump; onSelect: (name:
 
 export function ThreadDumpPanel({ tab }: { tab: ThreadDumpTab }) {
   const root = useProject((s) => s.project?.root ?? "/");
-  const { dump, filter, hideJvm, selected, refresh } = tab;
+  const { dump, filter, hideJvm, mergeIdentical, selected, refresh } = tab;
   const shown = useMemo(() => visibleThreads(dump, filter, hideJvm), [dump, filter, hideJvm]);
   const counts = useMemo(() => stateCounts(dump.threads, shown), [dump, shown]);
-  const rows = useMemo(() => threadRows(dump.threads, shown), [dump, shown]);
-  const thread = selected === null ? undefined : dump.threads[selected];
+  const groups = useMemo(
+    () => (mergeIdentical ? identicalThreads(dump.threads, shown) : null),
+    [dump, shown, mergeIdentical],
+  );
+  const rows = useMemo(() => threadRows(dump.threads, shown, groups), [dump, shown, groups]);
+  // Looked up by stack, so the row stays selected when the filter drops the selected thread but not the row.
+  const group = selected === null ? undefined : groups?.get(stackKey(dump.threads, selected));
+  const selectedRow = group?.[0] ?? selected;
+  const thread = selectedRow === null ? undefined : dump.threads[selectedRow];
   const model = useMemo(() => {
     const m = new ConsoleModel();
-    if (thread) m.append({ kind: "stdout", text: threadStackText(thread) });
+    if (thread) {
+      const merged = group && group.length > 1 ? group.map((i) => dump.threads[i]!) : null;
+      m.append({ kind: "stdout", text: merged ? mergedStackText(merged) : threadStackText(thread) });
+    }
     m.flush();
     return m;
-  }, [thread]);
+  }, [dump, thread, group]);
   const [refreshing, setRefreshing] = useState(false);
-  const set = (patch: Partial<Pick<ThreadDumpTab, "selected" | "filter" | "hideJvm">>) =>
+  const set = (patch: Partial<Pick<ThreadDumpTab, "selected" | "filter" | "hideJvm" | "mergeIdentical">>) =>
     updateThreadDump(tab.id, (t) => ({ ...t, ...patch }));
   const selectNamed = (name: string) => {
     const i = dump.threads.findIndex((t) => threadLabel(t) === name);
@@ -183,6 +196,12 @@ export function ThreadDumpPanel({ tab }: { tab: ThreadDumpTab }) {
                 pressed={hideJvm}
                 onClick={() => set({ hideJvm: !hideJvm })}
               />
+              <IconButton
+                icon="collapse-all"
+                title="Merge identical stack traces"
+                pressed={mergeIdentical}
+                onClick={() => set({ mergeIdentical: !mergeIdentical })}
+              />
             </div>
             <div className={styles.counts} data-testid="thread-state-counts">
               {counts.map(([state, n]) => (
@@ -207,7 +226,7 @@ export function ThreadDumpPanel({ tab }: { tab: ThreadDumpTab }) {
                   <span className={row.section === "container" ? styles.container : undefined}>{sectionText(row)}</span>
                 )
               }
-              activeIndex={selected === null ? -1 : rows.indexOf(selected)}
+              activeIndex={selectedRow === null ? -1 : rows.indexOf(selectedRow)}
               onActiveChange={(i) => {
                 const row = rows[i];
                 set({ selected: typeof row === "number" ? row : null });
@@ -215,6 +234,7 @@ export function ThreadDumpPanel({ tab }: { tab: ThreadDumpTab }) {
               renderItem={(row) => {
                 if (isSection(row)) return null;
                 const t = dump.threads[row]!;
+                const similar = (groups?.get(stackKey(dump.threads, row))?.length ?? 1) - 1;
                 const state = t.state === "UNKNOWN" ? tx("State unknown") : t.state;
                 return (
                   <>
@@ -222,6 +242,7 @@ export function ThreadDumpPanel({ tab }: { tab: ThreadDumpTab }) {
                     <span className={styles.name} title={t.stateDetail ? `${state} (${t.stateDetail})` : state}>
                       {threadLabel(t)}
                     </span>
+                    {similar > 0 && <span className={styles.similar}>{tx`and ${similar} similar`}</span>}
                     {t.deadlocked && <span className={styles.deadlockMark} role="img" aria-label={tx("Deadlocked")} />}
                   </>
                 );
@@ -231,7 +252,7 @@ export function ThreadDumpPanel({ tab }: { tab: ThreadDumpTab }) {
           <SplitHandle />
           <SplitPanel id="stack" minSize="200px" className={styles.stack}>
             <ConsoleView
-              key={selected ?? -1}
+              key={selectedRow ?? -1}
               model={model}
               version={model.size}
               softWrap={false}

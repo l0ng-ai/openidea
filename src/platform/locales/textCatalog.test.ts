@@ -82,7 +82,10 @@ const UNCHECKED_FILES = new Set([
 ]);
 
 /** Entries for text the code assembles from parts, which no literal spells out. */
-const BUILT_AT_RUNTIME = new Set<string>([]);
+const BUILT_AT_RUNTIME = new Set<string>([
+  // crates/ide-tools/src/vue.rs, with the release of Vue 2 projects filled in.
+  "This project needs Vue Language Server 3.0.x. Install it from the project's Settings › Languages & Frameworks › Language Servers.",
+]);
 
 /** Text that stays as written in every locale: names, code, formats, shortcuts. */
 const UNTRANSLATED = new Set<string>([
@@ -94,6 +97,7 @@ const UNTRANSLATED = new Set<string>([
   "Cargo",
   "CMake",
   "Flutter",
+  "Go Playground",
   "Prettier",
   "oxfmt",
   "Biome",
@@ -108,6 +112,7 @@ const UNTRANSLATED = new Set<string>([
   "Laravel Pint",
   "Xdebug",
   "Zig",
+  "YAML",
   // Resource kinds of a browser's network panel
   "Fetch/XHR",
   "JS",

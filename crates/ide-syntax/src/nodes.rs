@@ -1,6 +1,6 @@
 //! Node lookup, expressions, statements and syntax errors.
 
-use crate::types::{ExpressionAt, NodeAt, StructuralRanges, SyntaxError, SyntaxErrorKind, SyntaxErrors};
+use crate::types::{ExpressionAt, NodeAt, StructuralRanges, SyntaxError, SyntaxErrorKind, SyntaxErrors, SyntaxNode};
 use crate::{Ctx, MAX_SYNTAX_ERRORS, StructureResult};
 use ide_core::{Pos, Range};
 use tree_sitter::Node;
@@ -174,7 +174,7 @@ fn statement_of<'t>(cx: &Ctx, node: Node<'t>) -> Option<Node<'t>> {
     statement_or_clause_of(cx, node, false)
 }
 
-/// Like [`statement_of`], but a `switch` / `when` branch reached from its header counts too.
+/// Like [`statement_of`], but a branch (`LangKinds::clauses`) reached from its header counts too.
 fn statement_or_clause_of<'t>(cx: &Ctx, node: Node<'t>, clauses: bool) -> Option<Node<'t>> {
     let mut cur = Some(node);
     while let Some(n) = cur {
@@ -187,10 +187,12 @@ fn statement_or_clause_of<'t>(cx: &Ctx, node: Node<'t>, clauses: bool) -> Option
     None
 }
 
-/// The neighbouring statement; a branch's neighbours are the other branches (not the `switch` subject).
+/// The neighbouring statement; a branch's neighbours are the other branches (not the `switch` subject),
+/// and a statement's never are (the `rescue` after the last statement of a `begin`).
 fn statement_sibling<'t>(cx: &Ctx, node: Node<'t>, next: bool) -> Option<Node<'t>> {
     let s = sibling(node, next)?;
-    (!cx.kinds.is_clause(&node) || cx.kinds.is_clause(&s)).then_some(s)
+    let fixed = cx.kinds.is_fixed_clause(&node) || cx.kinds.is_fixed_clause(&s);
+    (!fixed && cx.kinds.is_clause(&node) == cx.kinds.is_clause(&s)).then_some(s)
 }
 
 /// Nearest ancestor-or-self that is a direct named child of a class body or the file.
@@ -217,6 +219,94 @@ fn sibling<'t>(node: Node<'t>, next: bool) -> Option<Node<'t>> {
     None
 }
 
+/// The terminators of the Ruby heredocs opened on the last line of `node`.
+fn heredoc_terminators<'a>(text: &'a str, node: Node) -> Vec<&'a str> {
+    let row = node.end_position().row;
+    let mut out = Vec::new();
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "heredoc_beginning" && n.start_position().row == row {
+            let name = text[n.byte_range()].trim_start_matches("<<").trim_start_matches(['~', '-']);
+            out.push(name.trim_matches(['"', '\'', '`']));
+        } else if n.kind() != "heredoc_body" && n.end_position().row == row {
+            stack.extend((0..n.child_count()).rev().filter_map(|i| n.child(i)));
+        }
+    }
+    out
+}
+
+/// Whether `text` opens a heredoc with the terminator `name`.
+fn opens_heredoc(text: &str, name: &str) -> bool {
+    text.match_indices("<<").any(|(i, _)| {
+        let tag = text[i + 2..].trim_start_matches(['~', '-']).trim_start_matches(['"', '\'', '`']);
+        tag.strip_prefix(name).is_some_and(|rest| !rest.starts_with(is_word))
+    })
+}
+
+/// The texts of the Ruby heredocs opened on the last line of `node`: the grammar puts them after the
+/// statement. It has no error for a text without its terminator, which runs to the end of the file or to
+/// the terminator of a later heredoc: such a text is left out, like those after it.
+fn heredoc_texts<'t>(cx: &Ctx, node: Node<'t>) -> Vec<Node<'t>> {
+    let row = node.end_position().row;
+    let texts: Vec<Node> = std::iter::successors(node.next_named_sibling(), |n| n.next_named_sibling())
+        .take_while(Node::is_extra)
+        .filter(|n| n.kind() == "heredoc_body")
+        .collect();
+    // Most statements have none: don't look for openers then.
+    if texts.first().is_none_or(|t| t.start_position().row != row) {
+        return Vec::new();
+    }
+    // The first texts belong to the statements before it on the line.
+    let shared = std::iter::successors(node.prev_named_sibling(), |n| n.prev_named_sibling())
+        .take_while(|n| n.end_position().row == row)
+        .any(|n| !heredoc_terminators(cx.text(), n).is_empty());
+    if shared {
+        return Vec::new();
+    }
+    let closed = |(t, name): &(Node, &str)| {
+        let text = &cx.text()[t.byte_range()];
+        text.lines().last().is_some_and(|l| l.trim() == *name) && !opens_heredoc(text, name)
+    };
+    texts.into_iter().zip(heredoc_terminators(cx.text(), node)).take_while(closed).map(|(t, _)| t).collect()
+}
+
+/// For a `node` in a heredoc text that follows its statement, the first node on the line that opens the
+/// heredoc; otherwise, and in a statement inside the text (a block in `#{…}`), `node` itself.
+fn heredoc_opener<'t>(cx: &Ctx<'t>, node: Node<'t>) -> Node<'t> {
+    let mut cur = Some(node);
+    while let Some(n) = cur {
+        let parent = n.parent();
+        if n.is_named() && parent.is_some_and(|p| cx.kinds.is_block(&p)) {
+            let owner = if n.kind() == "heredoc_body" { sibling(n, false) } else { None };
+            return owner
+                .filter(|s| heredoc_texts(cx, *s).contains(&n))
+                .and_then(|s| {
+                    let line = cx.text()[..s.end_byte()].rfind('\n').map_or(0, |i| i + 1);
+                    leaf_at(cx, code_probe(cx.text(), line))
+                })
+                .unwrap_or(node);
+        }
+        cur = parent;
+    }
+    node
+}
+
+/// `node` up to the end of the heredoc texts it opens.
+fn with_heredocs(cx: &Ctx, node: Node) -> SyntaxNode {
+    let mut out = cx.node(&node);
+    for text in heredoc_texts(cx, node) {
+        out.range.end = cx.range(&text).end;
+        out.has_error |= text.has_error();
+    }
+    out
+}
+
+/// The smallest node over the character at `b`.
+fn leaf_at<'t>(cx: &Ctx<'t>, b: usize) -> Option<Node<'t>> {
+    let end = b + cx.text()[b..].chars().next().map_or(0, char::len_utf8);
+    cx.tree.root_node().descendant_for_byte_range(b, end)
+}
+
 /// The first code byte on the line at/after `b` (or before it at a line end).
 fn code_probe(text: &str, b: usize) -> usize {
     let rest = &text[b..];
@@ -232,22 +322,20 @@ fn code_probe(text: &str, b: usize) -> usize {
 }
 
 pub(crate) fn structural_ranges(cx: &Ctx, pos: Pos) -> StructuralRanges {
-    let text = cx.text();
-    let b = code_probe(text, cx.lines.byte(pos));
-    let root = cx.tree.root_node();
-    let end = (b + text[b..].chars().next().map_or(0, char::len_utf8)).min(text.len());
-    let Some(node) = root.descendant_for_byte_range(b, end) else { return StructuralRanges::default() };
+    let b = code_probe(cx.text(), cx.lines.byte(pos));
+    let Some(node) = leaf_at(cx, b) else { return StructuralRanges::default() };
+    let node = heredoc_opener(cx, node);
     let statement = statement_or_clause_of(cx, node, true);
     let declaration = declaration_of(cx, node);
     StructuralRanges {
         selection: Vec::new(),
-        prev_statement: statement.and_then(|s| statement_sibling(cx, s, false)).map(|n| cx.node(&n)),
-        next_statement: statement.and_then(|s| statement_sibling(cx, s, true)).map(|n| cx.node(&n)),
+        prev_statement: statement.and_then(|s| statement_sibling(cx, s, false)).map(|n| with_heredocs(cx, n)),
+        next_statement: statement.and_then(|s| statement_sibling(cx, s, true)).map(|n| with_heredocs(cx, n)),
         block: statement.and_then(|s| s.parent()).map(|n| cx.node(&n)),
-        statement: statement.map(|n| cx.node(&n)),
-        prev_declaration: declaration.and_then(|s| sibling(s, false)).map(|n| cx.node(&n)),
-        next_declaration: declaration.and_then(|s| sibling(s, true)).map(|n| cx.node(&n)),
-        declaration: declaration.map(|n| cx.node(&n)),
+        statement: statement.map(|n| with_heredocs(cx, n)),
+        prev_declaration: declaration.and_then(|s| sibling(s, false)).map(|n| with_heredocs(cx, n)),
+        next_declaration: declaration.and_then(|s| sibling(s, true)).map(|n| with_heredocs(cx, n)),
+        declaration: declaration.map(|n| with_heredocs(cx, n)),
     }
 }
 

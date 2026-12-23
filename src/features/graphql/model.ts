@@ -127,8 +127,9 @@ export function parseYaml(text: string): Value {
         out.push(block(indent + 1));
       } else if (keyOf(rest)) {
         // "- key: value" opens a map whose further keys are indented past the dash.
-        lines[i] = { indent: indent + 2, text: rest };
-        out.push(map(indent + 2));
+        const inner = indent + line.text.length - rest.length;
+        lines[i] = { indent: inner, text: rest };
+        out.push(map(inner));
       } else {
         i++;
         out.push(scalar(rest));
@@ -143,7 +144,10 @@ export function parseYaml(text: string): Value {
       const kv = keyOf(line.text);
       if (!kv) break;
       i++;
-      out[kv.key] = kv.value ? scalar(kv.value) : block(indent + 1);
+      const next = lines[i];
+      // The dashes of a key's list may line up with the key itself.
+      const aligned = next?.indent === indent && isItem(next.text);
+      out[kv.key] = kv.value ? scalar(kv.value) : aligned ? list(indent) : block(indent + 1);
     }
     return out;
   }
@@ -164,7 +168,8 @@ function stripComment(line: string): string {
 }
 
 function keyOf(text: string): { key: string; value: string } | null {
-  const m = /^("[^"]*"|'[^']*'|[^\s:'"][^:]*?)\s*:(?:\s+(.*))?$/.exec(text);
+  // Only a colon before a space or the line's end closes a plain key: `https://api.dev/graphql:`.
+  const m = /^("[^"]*"|'[^']*'|[^\s:'"](?:[^:]|:(?=\S))*?)\s*:(?:\s+(.*))?$/.exec(text);
   return m ? { key: unquote(m[1] ?? ""), value: m[2]?.trim() ?? "" } : null;
 }
 
@@ -184,7 +189,8 @@ function asStrings(v: unknown): string[] {
   if (typeof v === "string") return v ? [v] : [];
   if (Array.isArray(v)) return v.flatMap(asStrings);
   // `schema: { "https://api/graphql": { headers } }`: the pointer is the key.
-  if (v && typeof v === "object") return Object.keys(v);
+  // Bare words after it are its options, written level with it: `headers`.
+  if (v && typeof v === "object") return Object.keys(v).filter((key, i) => i === 0 || !/^\w+$/.test(key));
   return [];
 }
 
@@ -267,7 +273,8 @@ export function endpointLines(name: string, text: string): Array<{ endpoint: str
   if (section < 0) return [];
   const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return endpoints.flatMap(({ name: endpoint }) => {
-    const key = new RegExp(`^\\s*["']?${escape(endpoint)}["']?\\s*:`);
+    const plain = escape(endpoint);
+    const key = new RegExp(`^\\s*(?:(["'])${plain}\\1\\s*:|${plain}\\s*:(?=\\s|$))`);
     const at = lines.findIndex((l, i) => i > section && key.test(l));
     return at < 0 ? [] : [{ endpoint, line: at }];
   });

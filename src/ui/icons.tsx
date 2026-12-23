@@ -24,13 +24,43 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
+import coreRaw from "virtual:icons-core";
+import { useCustomAppIcon } from "@/platform/appIcon";
 import styles from "./icons.module.css";
 
-const RAW = import.meta.glob<string>(["./expui/**/*.svg", "./openidea/**/*.svg", "./brands/*.svg"], {
-  query: "?raw",
-  import: "default",
-  eager: true,
-});
+const RAW: Record<string, string> = { ...coreRaw };
+let restLoading: Promise<void> | null = null;
+
+/**
+ * Loads the icon set's non-core SVGs (agent logos, toolbars, file types…) after start-up.
+ * The core set is synchronous so the first frame has its folder, tool window and file icons.
+ */
+export function loadAllIcons(): Promise<void> {
+  if (restLoading) return restLoading;
+  restLoading = import("virtual:icons-rest")
+    .then(({ default: rest }) => {
+      Object.assign(RAW, rest);
+      prepared.clear();
+      useFileIconRevision.setState((n) => n + 1, true);
+    })
+    .catch((error: unknown) => {
+      restLoading = null;
+      console.error("could not load icons", error);
+    });
+  return restLoading;
+}
+
+// Let every window (including auxiliary windows that never activate the feature list)
+// fetch the remaining icons after its first paint. Development and tests include the
+// whole set in the core module already.
+if (
+  typeof window !== "undefined" &&
+  typeof window.setTimeout === "function" &&
+  import.meta.env.MODE !== "development" &&
+  import.meta.env.MODE !== "test"
+) {
+  window.setTimeout(() => void loadAllIcons(), 150);
+}
 
 const ICONS = {
   "openidea-mark": "openidea/general/openideaMark",
@@ -112,9 +142,9 @@ const ICONS = {
   "kotlin-interface": "kotlin/interfaceKotlin",
   "kotlin-enum": "kotlin/enumKotlin",
   "kotlin-annotation": "kotlin/annotationKotlin",
-  "spring-config": "openidea/runConfigurations/springBoot",
-  "spring-config-yaml": "openidea/runConfigurations/springBoot",
-  "spring-config-properties": "openidea/runConfigurations/springBoot",
+  "spring-config": "openidea/fileTypes/springConfig",
+  "spring-config-yaml": "openidea/fileTypes/springConfig",
+  "spring-config-properties": "openidea/fileTypes/springConfig",
   "gradle-project": "gradle/gradle",
   "gradle-module": "gradle/gradleSubproject",
   "spring-boot": "openidea/runConfigurations/springBoot",
@@ -131,6 +161,7 @@ const ICONS = {
   "file-pdf": "openidea/fileTypes/pdf",
   "file-image": "fileTypes/image",
   openidea: "openidea/general/openidea",
+  mention: "openidea/general/mention",
   paperclip: "openidea/general/paperclip",
   scale: "openidea/general/scale",
   image: "openidea/general/image",
@@ -156,6 +187,7 @@ const ICONS = {
   "file-razor": "openidea/fileTypes/razor",
   "file-freemarker": "openidea/fileTypes/freemarker",
   "file-t4": "openidea/fileTypes/t4",
+  "file-cfml": "openidea/fileTypes/cfml",
   "file-astro": "fileTypes/astro",
   "file-yaml": "fileTypes/yaml",
   "file-toml": "fileTypes/toml",
@@ -227,6 +259,7 @@ const ICONS = {
   "file-dart": "fileTypes/dart",
   "file-elixir": "openidea/fileTypes/elixir",
   "file-erlang": "openidea/fileTypes/erlang",
+  "file-gleam": "openidea/fileTypes/gleam",
   "file-haskell": "openidea/fileTypes/haskell",
   "file-ocaml": "openidea/fileTypes/ocaml",
   "file-clojure": "openidea/fileTypes/clojure",
@@ -435,6 +468,7 @@ const ICONS = {
   grid: "openidea/general/grid",
   eyedropper: "openidea/general/eyedropper",
   archive: "openidea/general/archive",
+  cookie: "openidea/general/cookie",
   minimize: "general/openInToolWindow",
   "main-menu": "openidea/general/mainMenu",
   "window-minimize": "openidea/general/windowMinimize",
@@ -498,6 +532,7 @@ const ICONS = {
   "db-key": "openidea/database/key",
   "db-foreign-key": "openidea/database/foreignKey",
   "db-index": "openidea/database/index",
+  "db-check": "openidea/database/check",
   "db-schema": "openidea/database/schema",
   "db-database": "openidea/database/database",
   "db-console": "openidea/database/console",
@@ -509,6 +544,7 @@ const ICONS = {
   "db-plan": "openidea/database/plan",
   "db-chart": "openidea/database/chart",
   "db-in-editor-results": "openidea/database/inEditorResults",
+  "db-table-coloring": "grid/tableHeatmap",
   "db-sort": "openidea/database/sort",
   "db-folder": "openidea/database/folder",
   "db-add": "openidea/database/addDropdown",
@@ -1156,7 +1192,29 @@ export interface IconProps {
   label?: string;
 }
 
+/** OpenIDEA's own brand icons follow Settings › Appearance › App icon, else the bundled mark. */
+const BRAND_ICONS: ReadonlySet<string> = new Set(["openidea", "openidea-mark"]);
+
+function AppIcon(props: IconProps) {
+  const custom = useCustomAppIcon();
+  if (!custom) return <SvgIcon {...props} />;
+  const { size = 16, className, style, label } = props;
+  return (
+    <img
+      className={clsx(styles.icon, styles.logo, className)}
+      style={style}
+      src={custom}
+      width={size}
+      height={size}
+      alt={label ?? ""}
+      aria-hidden={label ? undefined : true}
+      draggable={false}
+    />
+  );
+}
+
 export function Icon(props: IconProps) {
+  if (BRAND_ICONS.has(props.name)) return <AppIcon {...props} />;
   const logo = LOGOS.get(props.name);
   if (logo) return <LogoIcon {...props} logo={logo} />;
   return isImageIcon(props.name) ? <ImageIcon {...props} /> : <SvgIcon {...props} />;
@@ -1424,6 +1482,7 @@ const FILE_NAMES = table({
 
 /** Name patterns, tried in order (lower-case names). */
 const NAME_PATTERNS: readonly (readonly [RegExp, IconName])[] = [
+  [/\.(dockerignore|containerignore)$/, "file-ignored"],
   [/^(dockerfile|containerfile)[.-]/, "file-docker"],
   [/^.*compose.*\.ya?ml$/, "file-docker"],
   [/^\.env(\.|$)/, "file-dotenv"],
@@ -1449,6 +1508,7 @@ const EXT_ICONS = table({
   "file-razor": "cshtml razor",
   "file-freemarker": "ftl ftlh ftlx",
   "file-t4": "tt ttinclude",
+  "file-cfml": "cfc cfm cfs",
   "file-astro": "astro",
   "file-json":
     "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin xcstrings asmdef asmref",
@@ -1506,7 +1566,7 @@ const EXT_ICONS = table({
   "file-csharp": "cs csx",
   "file-fsharp": "fs fsi fsx",
   "file-swift": "swift swiftinterface",
-  "file-go": "go gotmpl tmpl",
+  "file-go": "go gotmpl tmpl gohtml",
   "file-rust": "rs",
   "file-ruby": "rb rake gemspec ru rbi jbuilder podspec erb rhtml",
   "file-lua": "lua luau rockspec",
@@ -1527,6 +1587,7 @@ const EXT_ICONS = table({
   "file-dart": "dart",
   "file-elixir": "ex exs",
   "file-erlang": "erl hrl escript app.src",
+  "file-gleam": "gleam",
   "file-haskell": "hs lhs hs-boot hsig",
   "file-ocaml": "ml mli mll mly",
   "file-clojure": "clj cljs cljc cljd edn bb",
@@ -1538,7 +1599,7 @@ const EXT_ICONS = table({
   "file-makefile": "mk mak make",
   "file-cmake": "cmake",
   "file-bazel": "bazel bzl",
-  "file-terraform": "tf tofu tfvars tftest.hcl",
+  "file-terraform": "tf tofu tfvars tfcomponent.hcl tfdeploy.hcl tftest.hcl tfmock.hcl tfquery.hcl",
   "file-hcl": "hcl nomad pkr.hcl",
   "file-http": "http rest",
   "file-regexp": "regexp",

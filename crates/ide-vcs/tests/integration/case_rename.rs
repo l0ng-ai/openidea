@@ -30,7 +30,7 @@ impl Fixture {
     /// `None`, with a message, where the temporary folder is on a case-sensitive disk.
     fn new(rename: &Rename) -> Option<Self> {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(base.join("probe"), "").unwrap();
         if !base.join("PROBE").exists() {
             eprintln!("the temporary folder is on a case-sensitive disk; skipping");

@@ -68,7 +68,7 @@ function updateInfoLabel(target: string): string {
 
 /**
  * In IntelliJ's order (`ChangesViewContentManager` weights): Local Changes, Incoming, Shelf,
- * Log, Console, Worktrees; Subversion's working copies after them.
+ * Log, Console, Worktrees; Subversion's working copies after them, then the tabs that can be closed.
  */
 export function gitTabs(input: GitTabsInput): ContentTab[] {
   return [
@@ -76,6 +76,9 @@ export function gitTabs(input: GitTabsInput): ContentTab[] {
     ...(input.hasSvn ? [{ id: "incoming", label: "Incoming" }] : []),
     ...(input.modal ? stashTabs(input) : []),
     { id: "log", label: "Log" },
+    { id: "console", label: "Console" },
+    ...(input.noGit ? [] : [{ id: "worktrees", label: "Worktrees" }]),
+    ...(input.workingCopies ? [{ id: "svnInfo", label: "Subversion Working Copies Information" }] : []),
     ...input.logTabs
       .filter((t) => t.location !== "editor")
       .map((t) => ({ id: t.id, label: logTabLabel(t), closable: true })),
@@ -84,9 +87,6 @@ export function gitTabs(input: GitTabsInput): ContentTab[] {
       label: updateInfoLabel(u.time),
       closable: true,
     })),
-    { id: "console", label: "Console" },
-    ...(input.noGit ? [] : [{ id: "worktrees", label: "Worktrees" }]),
-    ...(input.workingCopies ? [{ id: "svnInfo", label: "Subversion Working Copies Information" }] : []),
   ];
 }
 

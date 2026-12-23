@@ -39,6 +39,7 @@ import { EDITOR_WHEN } from "@/editor/lsp/actions";
 import { registerEditorContribution, setShownLine } from "@/editor/api";
 import { vimExtension } from "@/features/vim/engine";
 import { registerProjectActions } from "@/features/project-tree/actions";
+import { beginFeaturesReady, finishFeaturesReady } from "@/platform/startupReadiness";
 
 /** `isTauri` is a spy (File Color writes need it true); the settings commands stand in for the backend. */
 const ipc = vi.hoisted(() => ({
@@ -152,6 +153,50 @@ describe("restoring an editor session", () => {
     expect(openFilePaths(useTabs.getState())).toEqual([existing, unavailable]);
     expect(editor.activeInput()?.path).toBe(unavailable);
     expect(useTabErrors.getState()).toEqual({ [selected]: message });
+  });
+
+  it("waits for deferred features before restoring or saving tabs of their kinds", async () => {
+    const custom = { kind: "testTable", key: "table-1", data: { name: "orders" } };
+    storeSession(root, {
+      version: 1,
+      layout: {
+        kind: "pane",
+        tabs: [{ path: existing }, { input: custom }],
+        active: 1,
+      },
+      activePane: 0,
+      files: {},
+    });
+    beginFeaturesReady();
+    try {
+      controller = new EditorController(createMemoryBackend({ [existing]: text }));
+      controller.start();
+      const restoring = controller.restoreSession(root);
+      expect(openFilePaths(useTabs.getState())).toEqual([]);
+      expect(Object.values(useTabs.getState().panes).flatMap((p) => p.tabs)).toEqual([]);
+      // A save before the kinds register must not overwrite the saved session without their tabs.
+      controller.saveSession();
+      expect(JSON.parse(localStorage.getItem(`openidea.editorSession.v1:${root}`)!).layout.tabs).toHaveLength(2);
+
+      const dispose = registerEditorKind({
+        kind: "testTable",
+        component: () => null,
+        title: () => "Orders",
+        restorable: true,
+      });
+      try {
+        finishFeaturesReady();
+        await restoring;
+        const tabs = useTabs.getState().panes[Object.keys(useTabs.getState().panes)[0]!]!.tabs;
+        expect(tabs.map((t) => t.input)).toEqual([expect.objectContaining({ kind: "file", path: existing }), custom]);
+        controller.saveSession();
+        expect(JSON.parse(localStorage.getItem(`openidea.editorSession.v1:${root}`)!).layout.tabs).toHaveLength(2);
+      } finally {
+        dispose();
+      }
+    } finally {
+      finishFeaturesReady();
+    }
   });
 });
 
@@ -893,6 +938,8 @@ describe("EditorController", () => {
   });
 
   it("closes read-only tabs and keeps a preview tab open from the tab menu", async () => {
+    useProject.setState({ settings: { editor: { tabs: { previewTab: true } } } });
+    onTestFinished(() => useProject.setState({ project: null, settings: null }));
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "", "/p/b.ts": "", "/p/c.ts": "" }));
     ctrl.start();
     await ctrl.openFile("/p/a.ts", { focus: false });

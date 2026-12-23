@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HostMetrics, RemoteSession } from "@/platform/ipc";
@@ -72,6 +72,7 @@ const sshSession = (host = "me@devbox", commands = ["host_metrics", "host_end_pr
 });
 
 afterEach(() => {
+  localStorage.removeItem("openidea.remote.processSort");
   closeChangeLimitsDialog();
   disableRemote();
   useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false });
@@ -419,5 +420,213 @@ describe("remote resources widget and dashboard", () => {
       cpus: 4,
       memoryBytes: 8 * GB,
     });
+  });
+
+  it("sorts processes within each group, persists sort choice, and freezes row order while hovered", () => {
+    const busyMetrics: HostMetrics = {
+      ...sampleMetrics,
+      processes: [
+        { category: "app", label: "Backend", detail: null, pid: 100, processes: 1, bytes: 699 * MB, cpuPercent: 3 },
+        {
+          category: "process",
+          label: "bash",
+          detail: "Terminal",
+          pid: 301,
+          processes: 1,
+          bytes: 2 * MB,
+          cpuPercent: 0,
+        },
+        {
+          category: "process",
+          label: "bash",
+          detail: "Terminal",
+          pid: 302,
+          processes: 1,
+          bytes: 4 * MB,
+          cpuPercent: 0,
+        },
+        {
+          category: "process",
+          label: "cargo build",
+          detail: "Run",
+          pid: 303,
+          processes: 3,
+          bytes: 52 * MB,
+          cpuPercent: 300,
+        },
+        {
+          category: "process",
+          label: "vitest",
+          detail: "Run",
+          pid: 304,
+          processes: 2,
+          bytes: 180 * MB,
+          cpuPercent: 12,
+        },
+      ],
+      externalProcesses: [
+        { pid: 901, name: "systemd", cpuPercent: 0.5, memoryBytes: 40 * MB },
+        { pid: 902, name: "dockerd", cpuPercent: 8.2, memoryBytes: 320 * MB },
+        { pid: 903, name: "postgres", cpuPercent: 2.1, memoryBytes: 960 * MB },
+      ],
+    };
+
+    const pidsIn = (groupName: string) =>
+      Array.from(screen.getByRole("group", { name: groupName }).querySelectorAll("[data-tooltip^='PID']")).map((el) =>
+        el.getAttribute("data-tooltip"),
+      );
+
+    const { rerender, unmount } = render(
+      <RemoteResourcesDashboard hostLabel="P2P: deng-dell" metrics={busyMetrics} rttMs={29} history={[]} />,
+    );
+
+    // Defaults to CPU desc: 300% cargo build sits above vitest and idle bash terminals (tie-broken by Memory desc).
+    expect(screen.getByRole("columnheader", { name: "CPU" }).getAttribute("aria-sort")).toBe("descending");
+    expect(screen.getByRole("columnheader", { name: "Memory" }).getAttribute("aria-sort")).toBe("none");
+    expect(screen.getByRole("columnheader", { name: "Processes" }).getAttribute("aria-sort")).toBe("none");
+    expect(pidsIn("Debug adapters & processes")).toEqual([
+      "PID 303 · 3 processes",
+      "PID 304 · 2 processes",
+      "PID 302",
+      "PID 301",
+    ]);
+    expect(pidsIn("Other host processes")).toEqual(["PID 902", "PID 903", "PID 901"]);
+
+    // Clicking Memory sorts descending across all groups.
+    fireEvent.click(screen.getByRole("button", { name: "Memory" }));
+    expect(screen.getByRole("columnheader", { name: "Memory" }).getAttribute("aria-sort")).toBe("descending");
+    expect(pidsIn("Debug adapters & processes")).toEqual([
+      "PID 304 · 2 processes",
+      "PID 303 · 3 processes",
+      "PID 302",
+      "PID 301",
+    ]);
+    expect(pidsIn("Other host processes")).toEqual(["PID 903", "PID 902", "PID 901"]);
+
+    // Clicking Memory again toggles ascending.
+    fireEvent.click(screen.getByRole("button", { name: "Memory" }));
+    expect(screen.getByRole("columnheader", { name: "Memory" }).getAttribute("aria-sort")).toBe("ascending");
+    expect(pidsIn("Debug adapters & processes")).toEqual([
+      "PID 301",
+      "PID 302",
+      "PID 303 · 3 processes",
+      "PID 304 · 2 processes",
+    ]);
+
+    // Clicking Processes sorts ascending (A→Z), then descending.
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+    expect(screen.getByRole("columnheader", { name: "Processes" }).getAttribute("aria-sort")).toBe("ascending");
+    expect(pidsIn("Debug adapters & processes")).toEqual([
+      "PID 302",
+      "PID 301",
+      "PID 303 · 3 processes",
+      "PID 304 · 2 processes",
+    ]);
+    expect(pidsIn("Other host processes")).toEqual(["PID 902", "PID 903", "PID 901"]);
+
+    // Switch back to CPU desc and verify hover freezes row order during live polling.
+    fireEvent.click(screen.getByRole("button", { name: "CPU" }));
+    const processList = screen.getByRole("group", { name: "Debug adapters & processes" }).parentElement!;
+    fireEvent.mouseEnter(processList);
+
+    const nextTick: HostMetrics = {
+      ...busyMetrics,
+      processes: busyMetrics.processes.map((p) =>
+        p.pid === 303 ? { ...p, cpuPercent: 5 } : p.pid === 304 ? { ...p, cpuPercent: 250 } : p,
+      ),
+    };
+    rerender(<RemoteResourcesDashboard hostLabel="P2P: deng-dell" metrics={nextTick} rttMs={29} history={[]} />);
+    // Row order stays pinned while hovered, while displayed numbers update in place.
+    expect(pidsIn("Debug adapters & processes")).toEqual([
+      "PID 303 · 3 processes",
+      "PID 304 · 2 processes",
+      "PID 302",
+      "PID 301",
+    ]);
+    expect(within(screen.getByRole("group", { name: "Debug adapters & processes" })).getByText("250%")).toBeTruthy();
+
+    // Leaving hover releases the freeze and snaps to the live sorted order.
+    fireEvent.mouseLeave(processList);
+    expect(pidsIn("Debug adapters & processes")).toEqual([
+      "PID 304 · 2 processes",
+      "PID 303 · 3 processes",
+      "PID 302",
+      "PID 301",
+    ]);
+
+    // Persisted sort survives closing and reopening the popover.
+    fireEvent.click(screen.getByRole("button", { name: "Memory" }));
+    unmount();
+    render(<RemoteResourcesDashboard hostLabel="P2P: deng-dell" metrics={busyMetrics} rttMs={29} history={[]} />);
+    expect(screen.getByRole("columnheader", { name: "Memory" }).getAttribute("aria-sort")).toBe("descending");
+    expect(pidsIn("Debug adapters & processes")[0]).toBe("PID 304 · 2 processes");
+  });
+
+  it("expands multi-process agent rows and confirms ending an individual child process", async () => {
+    const remoteCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+    useProject.setState((s) => ({
+      project: s.project
+        ? { ...s.project, trusted: true }
+        : ({ name: "checkout-api", displayName: "checkout-api", root: "/work/checkout-api", trusted: true } as never),
+    }));
+    const withAgent: HostMetrics = {
+      ...sampleMetrics,
+      processes: [
+        ...sampleMetrics.processes,
+        {
+          category: "agent",
+          label: "GitHub Copilot",
+          detail: "Fix worker latency · checkout-api",
+          pid: 500,
+          processes: 3,
+          bytes: 3400 * MB,
+          cpuPercent: 129,
+          children: [
+            { pid: 502, label: "rustc", detail: "worker", bytes: 3200 * MB, cpuPercent: 128, isSelf: false },
+            { pid: 500, label: "copilot", detail: null, bytes: 140 * MB, cpuPercent: 0, isSelf: true },
+            { pid: 501, label: "openidea", detail: "MCP", bytes: 10 * MB, cpuPercent: 0, isSelf: false },
+          ],
+        },
+      ],
+    };
+    mockIPC((cmd, payload) => {
+      if (cmd === "remote_invoke") {
+        const p = payload as { cmd: string; args: string };
+        remoteCalls.push({ cmd: p.cmd, args: JSON.parse(p.args) as Record<string, unknown> });
+        if (p.cmd === "host_end_process") return JSON.stringify(true);
+        if (p.cmd === "host_metrics") return JSON.stringify(withAgent);
+      }
+      return null;
+    });
+    act(() => enableRemote(sshSession("dev@orbit-vm")));
+
+    render(
+      <RemoteResourcesDashboard
+        hostLabel="SSH: dev@orbit-vm"
+        metrics={withAgent}
+        rttMs={18}
+        history={[{ cpuPercent: 34, memoryPercent: 37.5, netBytesPerSec: 1000, diskBytesPerSec: null, rttMs: 18 }]}
+      />,
+    );
+
+    const agentsGroup = screen.getByRole("group", { name: "Agents" });
+    expect(agentsGroup.textContent).toContain("GitHub Copilot");
+    expect(agentsGroup.textContent).toContain("+2");
+    expect(screen.queryByText("rustc")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand GitHub Copilot" }));
+    expect(agentsGroup.textContent).toContain("rustc");
+    expect(agentsGroup.textContent).toContain("self");
+    expect(screen.queryByRole("button", { name: "End Process copilot" })).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "End Process rustc" }));
+    });
+    const confirm = screen.getByRole("dialog", { name: "End Remote Process" });
+    expect(confirm.textContent).toContain("End 'rustc' (PID 502) on the remote host?");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "End Process" }));
+    });
+    expect(remoteCalls).toContainEqual({ cmd: "host_end_process", args: { pid: 502 } });
   });
 });

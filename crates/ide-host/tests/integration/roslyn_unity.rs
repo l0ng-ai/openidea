@@ -49,7 +49,7 @@ async fn roslyn_loads_unity_generated_projects() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("unity-app");
     copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/unity-app"), &root);
     // The Unity install the generated projects point at.

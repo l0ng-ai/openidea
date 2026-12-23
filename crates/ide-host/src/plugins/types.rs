@@ -11,6 +11,15 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
 
+/// Only the window owning a search picker may drive its session.
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PickerAction {
+    Search { request: u32, text: String, cursor: Option<String> },
+    Cancel { request: u32 },
+    Finish { keys: Option<Vec<String>> },
+}
+
 /// A line a view's `process` body printed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -109,6 +118,9 @@ pub struct PluginInfo {
     #[serde(default)]
     pub change_notes_locales: BTreeMap<String, String>,
     pub icon: Option<PluginIcon>,
+    /// How many screenshots its package has.
+    #[serde(default)]
+    pub screenshots: usize,
     /// The Java agent this plugin declares, and whether it is still approved.
     pub java_agent: Option<PluginJavaAgent>,
     pub source: PluginSource,
@@ -293,6 +305,9 @@ pub enum PluginEvent {
         diff: ide_plugin::FileDiff,
         path: String,
         review: ide_plugin::DiffReview,
+        /// The line the viewer scrolls to (`open-review-diff-at`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<ide_plugin::DiffPosition>,
     },
 
     /// Plugins, their status or their contributions changed: re-fetch `plugin_list`.
@@ -321,6 +336,10 @@ pub enum PluginEvent {
     EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range>, as_text: bool },
     /// Change selection or scrolling only in this window's already open editor.
     EditorRanges { path: ide_core::IpcPath, ranges: Vec<ide_core::Range>, reveal: bool },
+    /// A plugin's merge editor marked `path` resolved (`vcs.mark-resolved`, API 1.26): refresh
+    /// and go back to the Conflicts dialog, as after the built-in merge editor's Apply.
+    #[serde(rename_all = "camelCase")]
+    ConflictResolved { plugin_id: String, path: ide_core::IpcPath },
     /// A bounded output channel snapshot, or withdrawal when the plugin stops.
     #[serde(rename_all = "camelCase")]
     OutputChanged { plugin_id: String, channel: String, text: Option<String> },
@@ -545,6 +564,7 @@ impl PluginEvent {
             | Self::ViewBadgeChanged { plugin_id, .. }
             | Self::OpenSettings { plugin_id, .. }
             | Self::CommitRequested { plugin_id, .. }
+            | Self::ConflictResolved { plugin_id, .. }
             | Self::ClipboardRequested { plugin_id, .. } => Some(plugin_id),
             Self::RunTargetsChanged
             | Self::CommandsChanged

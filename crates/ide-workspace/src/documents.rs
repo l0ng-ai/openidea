@@ -111,6 +111,15 @@ pub struct Documents {
     editorconfig: EditorConfig,
     /// Shared so readers get a cheap snapshot; writers copy it only when a reader still holds it.
     defaults: RwLock<Arc<FileDefaults>>,
+    /// Integration-test stall of the next save's disk write. Empty in production.
+    save_io_block: Mutex<Option<SaveIoBlock>>,
+}
+
+/// Holds the next [`Documents::save`] in its disk write until `release` delivers a message.
+#[doc(hidden)]
+pub struct SaveIoBlock {
+    pub entered: std::sync::mpsc::Sender<()>,
+    pub release: std::sync::mpsc::Receiver<()>,
 }
 
 /// Hook so other subsystems (LSP sync, local history) observe document life-cycle
@@ -118,7 +127,9 @@ pub struct Documents {
 ///
 /// Callbacks run synchronously while the document is locked (which keeps them
 /// in version order); they must be quick and must not call back into
-/// [`Documents`] for the same document. Binary and too-large documents are
+/// [`Documents`]: `saved` may run without the project-wide operations lock, and a
+/// thread holding that lock may be waiting for this document. Callbacks for
+/// different documents may run concurrently. Binary and too-large documents are
 /// not reported to observers.
 pub trait DocumentObserver: Send + Sync {
     fn opened(&self, _info: &DocumentInfo) {}
@@ -263,7 +274,7 @@ fn clean_snapshot(doc: &Document, source_bytes: u64) -> Option<Document> {
 
 fn keys_for(path: &Path) -> Vec<PathBuf> {
     let mut keys = vec![path.to_path_buf()];
-    if let Ok(canonical) = dunce::canonicalize(path)
+    if let Ok(canonical) = ide_core::canonicalize(path)
         && canonical != path
     {
         keys.push(canonical);
@@ -274,7 +285,7 @@ fn keys_for(path: &Path) -> Vec<PathBuf> {
 fn canonicalize_document_path(path: &Path) -> std::io::Result<PathBuf> {
     #[cfg(test)]
     tests::before_canonicalize(path);
-    dunce::canonicalize(path)
+    ide_core::canonicalize(path)
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -376,6 +387,21 @@ impl Documents {
             detect_ui_mode: Box::new(|_, _| None),
             editorconfig: EditorConfig::new(),
             defaults: RwLock::default(),
+            save_io_block: Mutex::new(None),
+        }
+    }
+
+    /// Stalls the next save's disk write. For integration tests only.
+    #[doc(hidden)]
+    pub fn test_block_save_io(&self, block: SaveIoBlock) {
+        *self.save_io_block.lock() = Some(block);
+    }
+
+    fn wait_save_io_block(&self) {
+        let block = self.save_io_block.lock().take();
+        if let Some(block) = block {
+            let _ = block.entered.send(());
+            let _ = block.release.recv();
         }
     }
 
@@ -1213,19 +1239,40 @@ impl Documents {
     /// Writes the document with its original encoding, BOM and line ending.
     /// A clean document is not rewritten.
     pub fn save(&self, doc: DocId) -> IdeResult<()> {
-        self.with_doc(doc, |st| self.write(doc, st)).map(|_| ())
+        self.save_document(doc, false).map(|_| ())
     }
 
     /// An automatic save (switching tabs, the window losing focus): `false` when the file changed
     /// on disk after this buffer was edited, which only an explicit save may overwrite.
     pub fn autosave(&self, doc: DocId) -> IdeResult<bool> {
-        self.with_doc(doc, |st| {
-            self.check_disk_conflict(doc, st);
-            if st.dirty && st.disk_conflict {
-                return Ok(false);
+        self.save_document(doc, true)
+    }
+
+    /// Checks under `operations`, then writes, records the save and notifies observers holding only
+    /// the document lock, so edits of other documents can proceed meanwhile.
+    fn save_document(&self, doc: DocId, autosave: bool) -> IdeResult<bool> {
+        let slot;
+        let mut st;
+        {
+            let _operation = self.operations.lock();
+            slot = self.slot(doc)?;
+            st = slot.lock();
+            if st.closed {
+                return Err(IdeError::not_found(format!("document {doc} is not open")));
             }
-            self.write(doc, st).map(|_| true)
-        })
+            if autosave {
+                self.check_disk_conflict(doc, &mut st);
+                if st.dirty && st.disk_conflict {
+                    return Ok(false);
+                }
+            }
+            if !st.dirty || st.uri.is_some() {
+                return Ok(true);
+            }
+        }
+        self.wait_save_io_block();
+        self.write(doc, &mut st)?;
+        Ok(true)
     }
 
     /// An unsaved buffer whose file another program wrote or deleted: the watcher event may not
@@ -2141,10 +2188,12 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     fn set_before_canonicalize(hook: impl FnMut(&Path) + 'static) {
         BEFORE_CANONICALIZE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
     }
 
+    #[cfg(unix)]
     fn clear_before_canonicalize() {
         BEFORE_CANONICALIZE.with(|slot| *slot.borrow_mut() = None);
     }

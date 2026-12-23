@@ -11,7 +11,12 @@ import { serverCodeLenses } from "./serverCodeLens";
  */
 import { historyGroupExtension } from "./historyGroup";
 import type { Extension } from "@codemirror/state";
-import { registerEditorContribution, type EditorDocContext, type WorkingCopyResolver } from "@/editor/api";
+import {
+  blockRangeFormatter,
+  registerEditorContribution,
+  type EditorDocContext,
+  type WorkingCopyResolver,
+} from "@/editor/api";
 import {
   registerEditorBanner,
   registerOverlay,
@@ -20,7 +25,8 @@ import {
 } from "@/workbench/contributions";
 import { lspDoc, workingCopyTarget } from "./lsp";
 import { hintExtension } from "./hint";
-import { completionExtension } from "./completion";
+import { registerKeyClaim } from "@/platform/keymap";
+import { completionExtension, lookupTabClaim } from "./completion";
 import { inplaceRenameExtension } from "./inplaceRename";
 import { diagnosticsExtension, installDiagnosticsEvents } from "./diagnostics";
 import { hoverExtension } from "./hover";
@@ -36,6 +42,7 @@ import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
 import { docCommentStubExtension } from "./docCommentStub";
+import { formatBlockRange } from "./format";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
 import { installAvailabilityEvents } from "./availability";
@@ -46,7 +53,9 @@ import { unresolvedReferences } from "./fileReferences";
 import { syntaxErrorsExtension } from "./syntaxErrors";
 import { spellingExtension } from "./spelling";
 import { DocumentationWindow, LspPopups, UsagesStatus } from "./Popups";
+import { lazyWhen } from "@/ui";
 import { MemberChooserDialog } from "./MemberChooserDialog";
+import { useTypeFromJson } from "./semantic/go/generateFromJson";
 import { DOCUMENTATION_WINDOW } from "./docs";
 import { prefetchMarkdown } from "./markdown";
 import { outsideProjectBanner } from "./outsideProject";
@@ -72,6 +81,8 @@ import {
 /** Languages clangd serves: their prototypes without a definition are greyed out. */
 const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
 
+const useTypeFromJsonOpen = () => useTypeFromJson((s) => s.request !== null);
+
 export function lspExtensions(ctx: EditorDocContext): Extension[] {
   return [
     lspDoc.of(ctx),
@@ -96,6 +107,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     autoImportExtension(),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
+    blockRangeFormatter.of(formatBlockRange),
     importsOnPasteExtension(),
     unresolvedReferences(),
     syntaxErrorsExtension(),
@@ -223,6 +235,12 @@ export function activate(): () => void {
     registerOverlay({ id: "editor-lsp.extractInterfaceDialog", component: ExtractInterfaceDialog }),
     registerOverlay({ id: "editor-lsp.pythonMoveDialog", component: PythonMoveDialog }),
     registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
+    registerOverlay({
+      id: "editor-lsp.goTypeFromJson",
+      component: lazyWhen(useTypeFromJsonOpen, () =>
+        import("./GoTypeFromJsonDialog").then((m) => m.GoTypeFromJsonDialog),
+      ),
+    }),
     registerClientCommand(JAVA_REFACTORING_COMMAND, runJavaRefactoringCommand),
     registerClientCommand(MOVE_TO_FILE_COMMAND, moveToFile),
     registerClientCommand(ROSLYN_NESTED_COMMAND, chooseRoslynAction),
@@ -240,6 +258,7 @@ export function activate(): () => void {
       component: DocumentationWindow,
     }),
     registerLspActions(),
+    registerKeyClaim(lookupTabClaim),
     registerImportsOnPasteActions(),
     registerInlineCompletionActions(),
     registerNavigationActions(),

@@ -301,6 +301,10 @@ pub struct FormatOptions {
     #[serde(default)]
     #[specta(optional)]
     pub tool: Option<ExternalFormatter>,
+    /// Run only the language server (skip external and plugin formatters), without waiting for startup.
+    #[serde(default)]
+    #[specta(optional)]
+    pub lsp_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -347,6 +351,10 @@ pub struct SemanticTokens {
     pub data: Vec<u32>,
     pub token_types: Vec<String>,
     pub token_modifiers: Vec<String>,
+    /// The server can't send the whole file's tokens (gopls refuses files over 100 KB): `data`
+    /// is empty, and the editor asks `lsp_semantic_tokens_range` for the lines it shows.
+    #[serde(default)]
+    pub by_range: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]

@@ -121,22 +121,88 @@
   text-overflow: ellipsis;
   user-select: none;
 }
+/* Table Color Mapping (IDEA's TableHeatmapColorLayer): a cell's wash, in the colour of the low or of the
+   high end of the scale. IDEA's sequential gradient fades its low colour from the lowest value; its
+   diverging one runs from the low colour through the background to the high colour. Each token is the
+   theme's strongest wash, and the cell takes the share of it set in --heat, from 0 to 1. The grid gives
+   no wash to a selected, matched or edited cell. */
+.cellHeatLow {
+  background-color: color-mix(in srgb, var(--db-heatmap-low) calc(var(--heat) * 100%), transparent);
+}
+.cellHeatHigh {
+  background-color: color-mix(in srgb, var(--db-heatmap-high) calc(var(--heat) * 100%), transparent);
+}
+/* Pending changes fill their cells, as IDEA's MutationsColorLayer does under its selection layer. The cell
+   selectors have the specificity of one class (:where() adds none), like .cellSelected and .cellMatch,
+   and come before them, so a selection or a search match paints over the fill; the row stripe is the
+   row's own background, under its cells. A deleted row's fill also wins over a changed cell in it, whose
+   edit is not submitted. The row number of an added or deleted row takes its row's fill, as IDEA's row
+   header does; a row with only changed cells keeps the gutter colour, because IDEA's row-level change type
+   is not in its open source. Text on a fill keeps the grid's text colour; NULL and the row number take it
+   too (the rule after .null). */
+/* IDEA TDIFF_MODIFIED (DIFF_MODIFIED) */
+.cellModified {
+  background-color: var(--diff-modified);
+}
+/* IDEA TDIFF_INSERTED (DIFF_INSERTED) */
+:where(.rowInserted) .cell {
+  background-color: var(--diff-inserted);
+}
+/* IDEA TDIFF_DELETED (DIFF_DELETED) */
+:where(.rowDeleted) .cell {
+  background-color: var(--diff-deleted);
+}
 .cellSelected {
   background: var(--bg-editor-selection);
 }
-.cellModified {
-  color: var(--gutter-modified);
+/* Alternate row colors. IDEA's GRID_STRIPE_COLOR: the Light scheme sets it to the caret row colour and
+   every other scheme falls back to that colour. A striped grid draws no horizontal lines, as in IDEA. */
+.rowStripe {
+  background: var(--bg-current-line);
 }
+.gridStriped .cell,
+.gridStriped .gridRow:not(.gridHeader) .rowNumber {
+  border-bottom-color: transparent;
+}
+/* Every row that holds a selected cell and its row number, as IDEA's SelectionColorLayer paints them
+   (getCellBackground, getRowHeaderBackground): GRID_CURRENT_ROW (the caret row colour) in a plain grid, and
+   Table.hoverBackground in a striped grid, whose stripes already use the caret row colour. Each rule is more
+   specific than the ones it overrides (.rowStripe, .rowNumber and the plain grid's rules here). Selected and
+   matched cells paint their own background above this. The header row is never a current row. */
+.rowCurrent,
+.rowCurrent .rowNumber {
+  background-color: var(--bg-current-line);
+}
+.gridStriped .rowCurrent,
+.gridStriped .rowCurrent .rowNumber {
+  background-color: var(--bg-grid-row-hover);
+}
+/* The row number of an added or deleted row keeps its fill on the current row too: IDEA's mutation layer
+   paints under its selection layer, which only softens a colour that is already there. */
+.gridRow.rowInserted .rowNumber {
+  background-color: var(--diff-inserted);
+}
+.gridRow.rowDeleted .rowNumber {
+  background-color: var(--diff-deleted);
+}
+/* IDEA draws no line-through. It is kept so a deleted row can be told from an added one without colour. */
 .rowDeleted .cell {
   text-decoration: line-through;
-  color: var(--fg-muted);
-}
-.rowInserted .cell {
-  color: var(--gutter-added);
 }
 .null {
   color: var(--fg-muted);
   font-style: italic;
+}
+/* On a pending-change fill the muted grey of NULL falls to about 2.4:1 (Islands Dark, changed cell), and
+   High Contrast's falls under the 7:1 it keeps for muted text; the gutter grey of a row number falls to
+   about 1.3:1. Both take the cells' text colour there, and NULL keeps its italic, which still sets it apart
+   from data. IDEA draws NULL in its comment grey on these fills (about 1.9:1 on a changed cell). */
+.cellModified .null,
+.rowInserted .null,
+.rowDeleted .null,
+.rowInserted .rowNumber,
+.rowDeleted .rowNumber {
+  color: inherit;
 }
 /* A value the page carries only the start of: tagged before its text, which a column clips on the right. */
 .cellCutMark {
@@ -986,6 +1052,19 @@
 }
 .dialogLead {
   line-height: 1.5;
+  max-height: 120px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.sqlFailure {
+  flex: none;
+  user-select: text;
+  font-size: var(--fs-small);
+  color: var(--danger);
+  line-height: 1.4;
+  max-height: 120px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 .formLabelLeft {
   color: var(--fg-secondary);
@@ -1092,6 +1171,17 @@
   cursor: default;
   white-space: nowrap;
 }
+/* The type or detail shortens, not the name (up to the row's width beside its icon). */
+.modifyItem .nodeLabel {
+  flex: none;
+  max-width: calc(100% - 16px - var(--space-1-5));
+}
+.modifyItem .treeType {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .modifyItem:hover {
   background: var(--bg-hover);
 }
@@ -1104,7 +1194,9 @@
 }
 .modifyProps {
   display: grid;
-  grid-template-columns: minmax(0, 27%) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+  /* The scrolling column list would otherwise collapse onto its neighbours in a short panel. */
+  grid-auto-rows: max-content;
   align-content: start;
   align-items: center;
   gap: var(--space-2) var(--space-3);
@@ -1362,19 +1454,6 @@
   padding: 8px;
   box-sizing: border-box;
 }
-.valueText {
-  flex: 1;
-  min-height: 120px;
-  resize: none;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--bg-input);
-  color: var(--fg-strong);
-  font-family: var(--openidea-editor-font, var(--font-mono));
-  font-size: var(--fs-code);
-}
-.valueText:focus,
 .recordText:focus {
   outline: none;
   border-color: var(--focus-ring);
@@ -1383,13 +1462,20 @@
 .valueEditor {
   flex: 1;
   min-height: 120px;
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--bg-input);
   color: var(--fg-strong);
   overflow: hidden;
 }
-.valueEditor > :global(.cm-editor) {
+/* The editor's find bar sits above the text. */
+.valueEditorView {
+  flex: 1;
+  min-height: 0;
+}
+.valueEditorView > :global(.cm-editor) {
   height: 100%;
   font-size: var(--fs-code);
 }
@@ -1971,6 +2057,78 @@
 .csvTabs {
   flex: none;
   border-top: 1px solid var(--border);
+}
+.csvPreviewBanner {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-height: 36px;
+  padding: var(--space-1) var(--space-3);
+  background: var(--bg-editor-banner, color-mix(in srgb, var(--accent) 7%, var(--bg-editor, var(--bg-elev))));
+  border-bottom: 1px solid var(--border-editor-tabs, var(--border));
+  font-size: var(--fs-small);
+  color: var(--fg);
+}
+:global(:root[data-compact]) .csvPreviewBanner {
+  min-height: 30px;
+  padding-block: var(--space-0-5);
+}
+.csvPreviewNotice {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.csvPreviewIcon {
+  flex: none;
+  color: var(--fg-secondary);
+}
+.csvPreviewActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+.csvPreviewLink {
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: none;
+  border-radius: var(--radius-toolbar-button);
+  background: transparent;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+.csvPreviewLink:not(:disabled):hover {
+  background: var(--bg-hover);
+}
+.csvPreviewLink:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.csvPreviewLink:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.csvPreviewError {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-3);
+  background: var(--bg-feedback-error, var(--bg-hover));
+  border-bottom: 1px solid var(--border-feedback-error, var(--border));
+  font-size: var(--fs-small);
+  color: var(--danger);
+}
+.modifyProps .modifyHeading {
+  grid-column: 1 / -1;
 }
 .modifyKeyColumns {
   display: flex;

@@ -6,6 +6,8 @@ cd "$OPENIDEA_GRADLE_ROOT"
 if [ -n "${OPENIDEA_GRADLE_JAVA_HOME:-}" ]; then
     export JAVA_HOME="$OPENIDEA_GRADLE_JAVA_HOME"
 fi
-"$OPENIDEA_GRADLE" -q --console=plain --no-configuration-cache \
+# Not --no-configuration-cache: Gradle before 6.6 stops on it, and 6.5 takes "off" but not "false".
+"$OPENIDEA_GRADLE" -q --console=plain \
+    -Dorg.gradle.configuration-cache=false -Dorg.gradle.unsafe.configuration-cache=off \
     -I "$(dirname "$0")/classpath.gradle" :openIdeaKotlinAndroidClasspath |
     sed -n 's/^openidea-classpath //p'

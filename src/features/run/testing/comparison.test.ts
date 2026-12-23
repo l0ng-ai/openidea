@@ -25,6 +25,55 @@ describe("parseComparison", () => {
     });
   });
 
+  it("keeps brackets inside the actual value", () => {
+    const junit = (expected: string, actual: string, ...after: string[]) =>
+      parseComparison([...`AssertionFailedError: expected: <${expected}> but was: <${actual}>`.split("\n"), ...after]);
+    const frame = "\tat com.acme.Box.<init>(Box.java:3)";
+    for (const [expected, actual] of [
+      ["List<String>", "List<Integer>"],
+      ["<b>one</b>", "<b>two</b>"],
+      ["<ul>\n<li>1</li>\n</ul>", "<ul>\n<li>2</li>\n</ul>"],
+      ["a -> b", "a -> c"],
+      ["x < y", "x < z"],
+      ["x > y", "x > z"],
+      ["YQ==", "Yg=="],
+      ["<!-- a -->\n<r>1</r>", "<!-- a -->\n<r>\n<!-- b -->\n</r>"],
+      ["", "[]"],
+    ] as const) {
+      expect(junit(expected, actual)).toEqual({ expected, actual });
+      expect(junit(expected, actual, frame, "> Task :test FAILED", "<done>>")).toEqual({ expected, actual });
+      expect(junit(expected, actual, "log: 5 > 3")).toEqual({ expected, actual });
+    }
+    expect(parseComparison(["Expected <Box<A>>, actual <Box<B>>."])).toEqual({ expected: "Box<A>", actual: "Box<B>" });
+    expect(parseComparison(["expected [[1, 2]] but found [[1, 3]]", "\tat a.B.c(B.java:3)"])).toEqual({
+      expected: "[1, 2]",
+      actual: "[1, 3]",
+    });
+  });
+
+  it("ends the actual value before the next failure or trailing text", () => {
+    expect(parseComparison(["\tA: expected: <1> but was: <2>", "\tA: expected: <List<A>> but was: <List<B>>"])).toEqual(
+      { expected: "1", actual: "2" },
+    );
+    expect(parseComparison(["expected: <1> but was: <2> (retry)", "log <3>"])).toEqual({ expected: "1", actual: "2" });
+    expect(parseComparison(["expected: <q> but was: <x < y> (check)", "expected: <1> but was: <2>"])).toEqual({
+      expected: "q",
+      actual: "x < y",
+    });
+    expect(parseComparison(["expected [a] but found [x[]", "  1] foo"])).toEqual({ expected: "a", actual: "x[" });
+    expect(parseComparison(["\tA: expected: <1> but was: <a < c>", "\tB: expected: <1> but was: <x > y>"])).toEqual({
+      expected: "1",
+      actual: "a < c",
+    });
+    expect(parseComparison(["expected [200] but found [500] [id=1]"])).toEqual({ expected: "200", actual: "500" });
+    expect(parseComparison(["expected [x] but found [E: boom", "\tat a.B.c(B.java:3)", "]"])).toEqual({
+      expected: "x",
+      actual: "E: boom\n\tat a.B.c(B.java:3)\n",
+    });
+    expect(parseComparison(["Expected <1>, actual <2"])).toBeNull();
+    expect(parseComparison(["expected [1] but found [2"])).toBeNull();
+  });
+
   it("jest / vitest", () => {
     expect(
       parseComparison([

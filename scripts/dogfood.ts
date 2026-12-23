@@ -151,6 +151,7 @@ export function dogfoodBuildEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJ
     ...baseEnv,
     CARGO_PROFILE_RELEASE_LTO: baseEnv.CARGO_PROFILE_RELEASE_LTO ?? "off",
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS: baseEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS ?? "16",
+    CARGO_PROFILE_RELEASE_INCREMENTAL: baseEnv.CARGO_PROFILE_RELEASE_INCREMENTAL ?? "true",
   };
 }
 

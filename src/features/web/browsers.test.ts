@@ -1,11 +1,29 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { _setActiveEditor, type TextEditorHandle } from "@/editor/api";
 import { getAction } from "@/platform/actions";
 import * as ipc from "@/platform/ipc";
 import type { ProjectInfo, Settings } from "@/platform/ipc";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { useProject } from "@/platform/project";
-import { menuGroupItems, textEditorWrapperFor, useTextEditorWrappers } from "@/workbench/contributions";
-import { isHtmlPath, isWebPagePath, isWebPath, isWebResource, loadBrowsers } from "./browsers";
+import {
+  clearTextEditorWrapperOverrides,
+  menuGroupItems,
+  registerTextEditorWrapper,
+  setTextEditorWrapperOverride,
+  textEditorWrapperFor,
+  useTextEditorWrappers,
+} from "@/workbench/contributions";
+import {
+  clearPendingPreviews,
+  isHtmlPath,
+  isWebPagePath,
+  isWebPath,
+  isWebResource,
+  loadBrowsers,
+  requestPreviewOnMount,
+  usePendingWebPreview,
+  useWebPreview,
+} from "./browsers";
 import { activate } from "./index";
 import { DEFAULT_WEB_SETTINGS, updateWebSettings, useWebSettings, WEB_SETTINGS_KEY } from "./settings";
 
@@ -16,7 +34,11 @@ const toFoo = { fileTypes: { html: types(["*.foo"]) } };
 const movedAway = { fileTypes: { html: types([], ["*.html"]), plaintext: types(["*.html"]) } };
 
 afterEach(() => {
+  _setActiveEditor(null);
   useProject.setState({ project: null, settings: null });
+  clearTextEditorWrapperOverrides();
+  clearPendingPreviews();
+  useWebPreview.setState({}, true);
   localStorage.clear();
   useWebSettings.setState(DEFAULT_WEB_SETTINGS, true);
 });
@@ -55,6 +77,7 @@ describe("HTML files follow File Types", () => {
     ["override to HTML", { fileTypeOverrides: { "docs/a.txt": "html" } }, "/p/docs/a.txt", true],
     ["override outside the project", { fileTypeOverrides: { "/x/a.txt": "html" } }, "/x/a.txt", true],
     ["override to Django Template", { fileTypeOverrides: { "a.html": "django-html" } }, "/p/a.html", true],
+    ["override to Go HTML Template", { fileTypeOverrides: { "a.html": "gohtml" } }, "/p/a.html", true],
     ["override away from HTML", { fileTypeOverrides: { "a.html": "plaintext" } }, "/p/a.html", false],
     ["override beats a pattern", { ...toFoo, fileTypeOverrides: { "a.foo": "plaintext" } }, "/p/a.foo", false],
   ])("%s", (_name, files, path, expected) => {
@@ -167,6 +190,66 @@ describe("HTML files follow File Types", () => {
       expect(textEditorWrapperFor(wrappers(), "/p/a.html")).toBeUndefined();
     } finally {
       off();
+    }
+  });
+
+  it("yields to a default-priority plugin split custom editor for HTML files", () => {
+    setFiles({});
+    const offWeb = activate();
+    const offPlugin = registerTextEditorWrapper({
+      id: "plugin.acme.html-inspector",
+      matches: (p) => p.endsWith(".html"),
+      component: () => null,
+    });
+    try {
+      const wrappers = useTextEditorWrappers.getState().wrappers;
+      expect(textEditorWrapperFor(wrappers, "/p/index.html")?.id).toBe("plugin.acme.html-inspector");
+      expect(textEditorWrapperFor(wrappers, "/p/other.htm")?.id).toBe("web.html");
+    } finally {
+      offPlugin();
+      offWeb();
+    }
+  });
+
+  it("switches back to web.html when Built-in Preview is toggled while a plugin wrapper is active", async () => {
+    setFiles({});
+    const offWeb = activate();
+    const offPlugin = registerTextEditorWrapper({
+      id: "plugin.acme.html-inspector",
+      matches: (p) => p.endsWith(".html"),
+      component: () => null,
+    });
+    _setActiveEditor({ tabId: "tab-html", ctx: { path: "/p/index.html" } } as unknown as TextEditorHandle);
+    try {
+      const action = getAction("web.togglePreview")!;
+      // Even if preview state was previously true for this tab, toggled is false while the plugin wrapper is active.
+      useWebPreview.setState({ "tab-html": true });
+      expect(action.toggled?.()).toBe(false);
+
+      // Running Built-in Preview switches the override to web.html and ensures preview stays on.
+      await action.run({ ctx: {} });
+      const { wrappers, overrides } = useTextEditorWrappers.getState();
+      expect(textEditorWrapperFor(wrappers, "/p/index.html", false, overrides)?.id).toBe("web.html");
+      expect(useWebPreview.getState()["tab-html"]).toBe(true);
+      expect(action.toggled?.()).toBe(true);
+
+      // Running it again while web.html is active toggles preview off.
+      await action.run({ ctx: {} });
+      expect(useWebPreview.getState()["tab-html"]).toBe(false);
+      expect(action.toggled?.()).toBe(false);
+
+      // Switching away from web.html or changing projects clears stale pending preview entries.
+      requestPreviewOnMount("/p/index.html");
+      expect(usePendingWebPreview.getState()["/p/index.html"]).toBe(true);
+      setTextEditorWrapperOverride("/p/index.html", "plugin.acme.html-inspector");
+      expect(usePendingWebPreview.getState()["/p/index.html"]).toBeUndefined();
+
+      requestPreviewOnMount("/p/other.html");
+      useProject.setState({ project: { root: "/other-project" } as ProjectInfo, settings: {} as Settings });
+      expect(usePendingWebPreview.getState()["/p/other.html"]).toBeUndefined();
+    } finally {
+      offPlugin();
+      offWeb();
     }
   });
 });

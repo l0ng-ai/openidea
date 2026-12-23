@@ -5,6 +5,7 @@
  * command (`mvn test`, `./gradlew build`, a run configuration's name).
  */
 import type { Extension } from "@codemirror/state";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import type { EditorDocContext } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
@@ -16,7 +17,8 @@ import { entryGutter, type ScriptEntry } from "./npmGutter";
 
 const SHELL = new Set(["sh", "bash", "zsh", "shell", "shellscript", "shell-script", "console"]);
 const POWERSHELL = new Set(["powershell", "pwsh", "ps1"]);
-const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
+/** The language of an info string: `bash`, `bash{1,3}`, or Pandoc's `{.bash .numberLines}`. */
+const LANGUAGE = /^\{(?:[^}]*?\s)??\.([^\s{}]+)|^([^\s{}]+)/;
 
 export interface CommandEntry extends ScriptEntry {
   kind: "block" | "line";
@@ -37,38 +39,124 @@ function stripComment(line: string): string {
   return line;
 }
 
-/** Shell lines without a leading `$` prompt or trailing comments; empty lines dropped. */
-export function trimPrompt(lines: readonly string[]): string[] {
-  return lines.map((line) => stripComment(line.startsWith("$") ? line.slice(1) : line).trim()).filter(Boolean);
+/** A `$` prompt; `$HOME`, `${x}` and `$(x)` start the command itself. */
+const PROMPT = /^\s*\$(?=\s|$)/;
+
+/** A here-document's redirection, `<<EOF`, `<<-EOF` or `<<'EOF'`; `<<<` is a here-string. */
+const HEREDOC = /(?:^|[^<])<<(-?)[ \t]*(["']?)([A-Za-z_][\w.-]*)\2/;
+
+/** The index of the line that ends the here-document `command` (at `index`) starts, or -1. */
+function heredocEnd(lines: readonly string[], index: number, command: string): number {
+  const [, dash, , word] = HEREDOC.exec(command) ?? [];
+  return word ? lines.findIndex((l, i) => i > index && (dash ? l.replace(/^\t+/, "") : l) === word) : -1;
 }
 
 /**
- * The runnable places of Markdown `text`: shell code blocks (on their opening fence)
- * and code block lines `accepts` recognizes as commands.
+ * Shell lines without a leading `$` prompt or trailing comments; empty lines dropped. The text of a
+ * here-document is input, not commands: it stays as written, except for leading tabs, which the
+ * terminal's shell would take for a completion request.
  */
-export function markdownCommands(text: string, accepts: (line: string) => boolean): CommandEntry[] {
-  const lines = text.split("\n");
-  const out: CommandEntry[] = [];
+export function trimPrompt(lines: readonly string[]): string[] {
+  const out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const open = FENCE.exec(lines[i]!);
-    if (!open) continue;
-    const marker = open[1]!;
-    const language = open[2]!.toLowerCase();
-    const close = new RegExp(`^ {0,3}${marker[0] === "`" ? "`" : "~"}{${marker.length},}\\s*$`);
-    let end = i + 1;
-    while (end < lines.length && !close.test(lines[end]!)) end++;
-    const body = lines.slice(i + 1, end).map((l) => l.replace(/\r$/, ""));
-    if (SHELL.has(language) || POWERSHELL.has(language)) {
-      const commands = POWERSHELL.has(language) ? body.filter((l) => l.trim()) : trimPrompt(body);
-      if (commands.length) out.push({ kind: "block", name: `block:${i}`, line: i, lines: commands });
-    }
-    body.forEach((raw, k) => {
-      const [command] = trimPrompt([raw]);
-      if (command && accepts(command))
-        out.push({ kind: "line", name: `line:${command}`, line: i + 1 + k, lines: [command] });
-    });
+    const command = stripComment(lines[i]!.replace(PROMPT, "")).trim();
+    if (!command) continue;
+    out.push(command);
+    const end = heredocEnd(lines, i, command);
+    if (end < 0) continue;
+    out.push(...lines.slice(i + 1, end + 1).map((l) => l.replace(/^\t+/, "")));
     i = end;
   }
+  return out;
+}
+
+/**
+ * The commands of a `console` block, a recorded session: where its commands have a `$` prompt, the
+ * other lines are what they printed. A command goes on after a trailing backslash (the next line may
+ * have the shell's `>` prompt) and through its here-document.
+ */
+function sessionCommands(lines: readonly string[]): readonly string[] {
+  if (!lines.some((l) => PROMPT.test(l))) return lines;
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!PROMPT.test(lines[i]!)) continue;
+    out.push(lines[i]!);
+    const end = heredocEnd(lines, i, stripComment(lines[i]!));
+    while (i < end) out.push(lines[++i]!);
+    while (end < 0 && lines[i]!.endsWith("\\") && i + 1 < lines.length) out.push(lines[++i]!.replace(/^> ?/, ""));
+  }
+  return out;
+}
+
+/** The column of `pos` within the innermost quote on its line; a tab goes to the next multiple of 4. */
+function columnOf(text: string, pos: number): number {
+  let column = 0;
+  let quote = 0;
+  for (let i = text.lastIndexOf("\n", pos - 1) + 1; i < pos; i++) {
+    column += text[i] === "\t" ? 4 - (column % 4) : 1;
+    // The space after a quote's marker belongs to the marker.
+    if (text[i] === ">") quote = column + (/[ \t]/.test(text[i + 1]!) ? 1 : 0);
+  }
+  return column - quote;
+}
+
+/**
+ * The lines of the fenced code block `block` without quote markers and what indents them up to the
+ * fence's column. A tab that goes past that column stays, as `<<-` here-documents need theirs.
+ */
+function fencedLines(text: string, block: SyntaxNode): string[] {
+  const fence = columnOf(text, block.from);
+  let code = "";
+  for (const part of block.getChildren("CodeText")) {
+    let at = part.from;
+    for (const line of text.slice(part.from, part.to).split("\n")) {
+      let from = at;
+      if (at > part.from) code += "\n";
+      if (line) {
+        while (/[ \t]/.test(text[from]!) && columnOf(text, from + 1) <= fence) from++;
+        // Around a tab that reaches the content of a list item, the parser leaves out more than the indentation.
+        while (/[ \t]/.test(text[from - 1] ?? "") && columnOf(text, from) > fence) from--;
+      }
+      code += text.slice(from, at + line.length);
+      at += line.length + 1;
+    }
+  }
+  return code.split("\n");
+}
+
+/**
+ * The runnable places of Markdown `text`, parsed as `tree`: shell code blocks (on their opening
+ * fence) and code block lines `accepts` recognizes as commands.
+ */
+export function markdownCommands(text: string, tree: Tree, accepts: (line: string) => boolean): CommandEntry[] {
+  const out: CommandEntry[] = [];
+  let line = 0;
+  let counted = 0;
+  tree.iterate({
+    enter: ({ name, node }) => {
+      if (name !== "FencedCode") return;
+      for (let at = text.indexOf("\n", counted); at >= 0 && at < node.from; at = text.indexOf("\n", counted)) {
+        line++;
+        counted = at + 1;
+      }
+      const info = node.getChild("CodeInfo");
+      const [, pandoc, plain] = (info && LANGUAGE.exec(text.slice(info.from, info.to))) ?? [];
+      const language = (pandoc ?? plain ?? "").toLowerCase();
+      const body = fencedLines(text, node);
+      if (SHELL.has(language) || POWERSHELL.has(language)) {
+        const commands = POWERSHELL.has(language)
+          ? body.filter((l) => l.trim())
+          : trimPrompt(language === "console" ? sessionCommands(body) : body);
+        if (commands.length) out.push({ kind: "block", name: `block:${line}`, line, lines: commands });
+      }
+      body.forEach((raw, k) => {
+        const [command] = trimPrompt([raw]);
+        if (command && accepts(command))
+          out.push({ kind: "line", name: `line:${command}`, line: line + 1 + k, lines: [command] });
+      });
+      return false;
+    },
+  });
   return out;
 }
 
@@ -125,7 +213,10 @@ export function markdownCommandGutter(ctx: EditorDocContext): Extension {
   return entryGutter(
     ctx,
     /\.(md|markdown)$/i,
-    (text) => markdownCommands(text, accepted),
+    async (text) => {
+      const { markdownLanguage } = await import("@codemirror/lang-markdown");
+      return markdownCommands(text, markdownLanguage.parser.parse(text), accepted);
+    },
     commandMenuItems,
     (entry) => {
       const command = entry as CommandEntry;

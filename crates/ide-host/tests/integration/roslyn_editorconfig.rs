@@ -52,7 +52,7 @@ impl Fixture {
     /// A console project below `app`, with a solution there or on its own.
     async fn new(solution: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("app");
         if solution {
             write(&root.join("App.slnx"), "<Solution><Project Path=\"App/App.csproj\" /></Solution>\n");

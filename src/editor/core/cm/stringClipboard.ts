@@ -1,15 +1,72 @@
-import { ChangeSet, EditorState, Prec, type Extension } from "@codemirror/state";
+import { Annotation, ChangeSet, EditorState, Prec, Text, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { ensureSyntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, getIndentUnit, indentString } from "@codemirror/language";
+import type { SyntaxNode } from "@lezer/common";
 
-const LANGUAGES = new Set(["java", "kotlin", "javascript", "typescript", "python", "rust", "go", "c", "cpp"]);
-const JS = new Set(["javascript", "typescript"]);
+/** Files where `name="…"` may be a JSX attribute, which has no escapes, even if the tree shows a string. */
+const JSX = new Set(["javascriptreact", "typescriptreact"]);
+const JS = new Set([...JSX, "javascript", "typescript"]);
+const LANGUAGES = new Set([...JS, "java", "kotlin", "python", "rust", "go", "c", "cpp"]);
 
 interface PlainString {
   quote: string;
   language: string;
   /** `\/` is an escape: a JavaScript string, not one of a language embedded in a template literal. */
   slash: boolean;
+  /** Indentation of the following lines when a multi-line paste becomes a `+` concatenation, else null. */
+  splitIndent: string | null;
+}
+
+/** Marks a paste whose lines are indented already, such as one split into a `+` concatenation. */
+export const indentedPaste = Annotation.define<boolean>();
+
+/**
+ * JavaScript nodes where `"a" + "b"` can stand for a string: anywhere in the node (""), or only
+ * after the given child (a property's value, not its name).
+ */
+const CONCAT_PARENTS: Record<string, string> = {
+  VariableDeclaration: "",
+  AssignmentExpression: "",
+  ArgList: "",
+  ArrayExpression: "",
+  ParenthesizedExpression: "",
+  ConditionalExpression: "",
+  SequenceExpression: "",
+  ArrowFunction: "",
+  ReturnStatement: "",
+  ThrowStatement: "",
+  YieldExpression: "",
+  CaseLabel: "",
+  ParamList: "",
+  ArrayPattern: "",
+  Interpolation: "",
+  JSXEscape: "",
+  Property: ":",
+  PropertyDeclaration: "Equals",
+  PatternProperty: "Equals",
+  MemberExpression: "[",
+  ExportDeclaration: "default",
+};
+
+/** Characters after a string that show how the expression goes on (`.split(…)`, `* 2`, `as const`). */
+const LOOKAHEAD = 1000;
+
+/** Whether a string can become `"a" + "b"` without parentheses and keep the meaning of the code. */
+function concatenable(state: EditorState, { from, to }: SyntaxNode): boolean {
+  // A tree parsed only up to the caret ends there, hiding what follows the string.
+  const tree = ensureSyntaxTree(state, Math.min(to + LOOKAHEAD, state.doc.length), 50);
+  let node = tree?.resolveInner(from, 1);
+  while (node && node.name !== "String") node = node.parent ?? undefined;
+  const parent = node?.from === from && node.to === to ? node.parent : null;
+  if (!parent) return false;
+  if (parent.name === "BinaryExpression") {
+    const op = parent.getChild("ArithOp");
+    return op ? state.sliceDoc(op.from, op.to) === "+" : !!(parent.getChild("CompareOp") ?? parent.getChild("LogicOp"));
+  }
+  const after = CONCAT_PARENTS[parent.name];
+  if (!after) return after === "";
+  const child = parent.getChild(after);
+  return !!child && child.from < from;
 }
 
 function readEscape(text: string, at: number, language: string, slash = false): { end: number; value: string } {
@@ -78,6 +135,8 @@ function plainStringAt(state: EditorState, from: number, to: number, language: s
         to > node.to - 1
       )
         return null;
+      // Markup without a closing tag yet, or with type arguments (`<Foo<T> name="…">`), parses as plain code.
+      if (JSX.has(language) && /[\w$:-]=$/.test(state.sliceDoc(Math.max(0, node.from - 2), node.from))) return null;
       // Stream modes may merge adjacent tokens. Only accept one complete literal,
       // and never split an existing escape sequence at either selection boundary.
       for (let i = 1; i < text.length - 1; i++) {
@@ -90,7 +149,12 @@ function plainStringAt(state: EditorState, from: number, to: number, language: s
       }
       let embedded = false;
       for (let n = node.parent; n; n = n.parent) if (n.type.isTop && n.parent) embedded = true;
-      return { quote, language, slash: JS.has(language) && !embedded };
+      const js = JS.has(language) && !embedded;
+      const splitIndent =
+        js && concatenable(state, node)
+          ? /^\s*/.exec(state.doc.lineAt(from).text)![0] + indentString(state, getIndentUnit(state))
+          : null;
+      return { quote, language, slash: js, splitIndent };
     }
     if (!node.parent) return null;
     node = node.parent;
@@ -112,6 +176,17 @@ function escapeText(text: string, literal: PlainString): string {
     }
     return ch;
   });
+}
+
+/** The escaped text; several lines are joined with `+` where the literal allows it, as in IDEA. */
+function pastedText(text: string, literal: PlainString): string {
+  const { quote, splitIndent } = literal;
+  if (splitIndent === null || !text) return escapeText(text, literal);
+  // A trailing line break stays in the last string instead of adding an empty one.
+  return text
+    .match(/[^\n]*\n|[^\n]+$/g)!
+    .map((line) => escapeText(line, literal))
+    .join(`${quote} +\n${splitIndent}${quote}`);
 }
 
 function unescapeText(text: string, literal: PlainString): string {
@@ -137,8 +212,9 @@ export function stringClipboard(language: string | undefined): Extension {
         const state = tr.startState;
         const literals = state.selection.ranges.map((r) => plainStringAt(state, r.from, r.to, language));
         if (literals.some((literal) => !literal)) return tr;
-        const corrections: { from: number; to: number; insert: string }[] = [];
+        const corrections: { from: number; to: number; insert: Text }[] = [];
         let valid = true;
+        let split = false;
         tr.changes.iterChanges((from, to, fromB, toB, inserted) => {
           const index = state.selection.ranges.findIndex((r) => r.from === from && r.to === to);
           if (index < 0) {
@@ -146,12 +222,15 @@ export function stringClipboard(language: string | undefined): Extension {
             return;
           }
           const text = inserted.toString();
-          const escaped = escapeText(text, literals[index]!);
-          if (escaped !== text) corrections.push({ from: fromB, to: toB, insert: escaped });
+          const escaped = pastedText(text, literals[index]!);
+          const insert = Text.of(escaped.split("\n"));
+          split ||= insert.lines > 1;
+          if (escaped !== text) corrections.push({ from: fromB, to: toB, insert });
         });
         if (!valid || !corrections.length) return tr;
-        const changes = ChangeSet.of(corrections, tr.newDoc.length, state.lineBreak);
-        return [tr, { changes, selection: tr.newSelection.map(changes, 1), sequential: true }];
+        const changes = ChangeSet.of(corrections, tr.newDoc.length);
+        const annotations = split ? indentedPaste.of(true) : undefined;
+        return [tr, { changes, selection: tr.newSelection.map(changes, 1), annotations, sequential: true }];
       }),
     ),
     EditorView.clipboardOutputFilter.of((text, state) => {

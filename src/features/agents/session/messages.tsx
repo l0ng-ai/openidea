@@ -1,11 +1,11 @@
-import type { AgentEntry, AgentImage } from "@/bindings";
+import type { AgentEntry, AgentImage, AgentTurnSummary } from "@/bindings";
 import { swarmNames, swarmNotice, useSwarm, useSwarms } from "../swarm";
 import { SwarmNotice } from "./SwarmNotice";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
 import { basename, useProject } from "@/platform/project";
-import { Button, copyText, fileIconName, Icon, IconButton, T } from "@/ui";
+import { Button, copyText, fileIconName, Icon, IconButton, T, tooltipAttrs } from "@/ui";
 import { notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import {
@@ -30,7 +30,14 @@ import { SubmitButton } from "../SubmitButton";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { canSend, messageTokens, parseMention, resolveTyped, toPrompt, type FileRef } from "../composerModel";
 import { prependImagePrompt } from "../composerImages";
-import { formatDuration, formatSentAt, userMessageText } from "../conversation";
+import {
+  formatClockTooltip,
+  formatDuration,
+  formatSentAt,
+  formatTimeRange,
+  isLongTurn,
+  userMessageText,
+} from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
 import {
   canForkAt,
@@ -57,6 +64,8 @@ import {
   useAgents,
 } from "../store";
 import { isHiddenPermission } from "../permission";
+import { openTaskChanges } from "./ChangesTab";
+import { setChangesOptions } from "../changesOptions";
 import { PermissionLine, QuestionForm, QuestionRecord, type QuestionAnswer } from "./QuestionForm";
 import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
 import { PlanEntry, SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
@@ -79,10 +88,14 @@ function MessageTime({
 }) {
   const shown = at === "done" ? doneMs : sentMs;
   if (shown == null) return null;
+  const elapsed = sentMs != null && doneMs != null ? Math.max(0, doneMs - sentMs) : null;
+  const showRange = at === "done" && sentMs != null && doneMs != null && isLongTurn(sentMs, doneMs);
+  const label = showRange ? formatTimeRange(sentMs, doneMs) : formatSentAt(shown);
+  const tooltip = showRange ? formatClockTooltip(sentMs, doneMs) : formatClockTooltip(shown);
   return (
-    <span className={styles.messageTime} title={new Date(shown).toLocaleString()}>
-      {formatSentAt(shown)}
-      {sentMs != null && doneMs != null && ` · ${formatDuration(Math.max(0, doneMs - sentMs))}`}
+    <span className={styles.messageTime} title={tooltip}>
+      {label}
+      {elapsed != null && ` · ${formatDuration(elapsed)}`}
     </span>
   );
 }
@@ -93,6 +106,7 @@ function AgentMessage({
   sessionKey,
   entryIndex,
   text,
+  sentMs,
   turnCount,
   reply,
   time,
@@ -103,6 +117,7 @@ function AgentMessage({
   sessionKey?: string;
   entryIndex?: number;
   text: string;
+  sentMs?: number | null;
   turnCount: number;
   reply?: ReplyTurn;
   time?: ReplyTimes | null;
@@ -112,19 +127,30 @@ function AgentMessage({
 }) {
   const { smoothText, readRepliesAloud } = useAgentSettings();
   const shown = useRevealedText(text, working && smoothText);
-  const paneShown = usePaneShown();
+  const watchReadAloud = readRepliesAloud && !!reply && reply.turn === turnCount - 1;
+  const paneShown = usePaneShown(watchReadAloud);
   // Settings › Agents › General › Read replies aloud: the turn this reply ends has finished.
   useReadAloudWhenFinished(
     !!reply && reply.turn === turnCount - 1 && task.status === "ready",
     text,
-    readRepliesAloud && paneShown,
+    watchReadAloud && paneShown,
   );
   // The revealed text grows the conversation between its renders: keep following the end.
   useLayoutEffect(() => {
     if (working) onDiagramDrawn();
   }, [shown, working, onDiagramDrawn]);
+  const showFinalFooter = !!reply && !(isBusy(task.status) && reply.turn === turnCount - 1);
   return (
     <div className={styles.agentMessage}>
+      {!showFinalFooter && sentMs != null && text.trim() && (
+        <time
+          className={styles.stepTime}
+          dateTime={new Date(sentMs).toISOString()}
+          {...tooltipAttrs(formatClockTooltip(sentMs), undefined, true)}
+        >
+          {formatSentAt(sentMs)}
+        </time>
+      )}
       <div className={styles.agentCard}>
         <AgentReply
           text={shown}
@@ -140,7 +166,7 @@ function AgentMessage({
         />
       </div>
       {/* Only a turn's final reply carries its time and actions, once the turn has ended. */}
-      {reply && !(isBusy(task.status) && reply.turn === turnCount - 1) && (
+      {showFinalFooter && (
         <div className={styles.messageFooter}>
           <MessageTime sentMs={time?.sentMs ?? null} doneMs={time?.doneMs ?? null} at="done" />
           <ReplyActions text={text} task={task} reply={reply} turnCount={turnCount} />
@@ -199,6 +225,7 @@ function EntryView({
           sessionKey={sessionKey}
           entryIndex={index}
           text={entry.text}
+          sentMs={entry.sentMs ?? null}
           turnCount={turnCount}
           reply={reply}
           time={time}
@@ -213,6 +240,7 @@ function EntryView({
           sessionKey={sessionKey}
           entryIndex={index}
           text={entry.text}
+          startedMs={entry.startedMs ?? null}
           took={thoughtMs ?? null}
           working={working}
           onDiagramDrawn={onDiagramDrawn}
@@ -285,6 +313,8 @@ function EntryView({
           </div>
         </div>
       );
+    case "notice":
+      return <NoticeEntry entry={entry} />;
     case "error":
       if (authorBase === "codex" && CODEX_APPROVED.test(entry.message)) {
         return (
@@ -304,6 +334,34 @@ function EntryView({
       }
       return <AgentErrorEntry task={task} message={entry.message} />;
   }
+}
+
+/** An agent's notice: the permission row's shape, its severity in the icon and feedback colours. */
+function NoticeEntry({ entry }: { entry: Extract<AgentEntry, { type: "notice" }> }) {
+  const tx = useTx();
+  const level = entry.severity === "warning" || entry.severity === "error" ? entry.severity : "info";
+  const label =
+    level === "error"
+      ? tx("Agent notice: error")
+      : level === "warning"
+        ? tx("Agent notice: warning")
+        : tx("Agent notice: information");
+  return (
+    <div
+      className={clsx(styles.permissionLine, styles[`notice${level[0]!.toUpperCase()}${level.slice(1)}`])}
+      role="status"
+    >
+      <Icon
+        name={level === "error" ? "error" : level === "warning" ? "warning" : "info"}
+        size={14}
+        aria-hidden="true"
+      />
+      <div className={styles.permissionBody} aria-label={label}>
+        <span className={styles.permissionTitle}>{entry.title}</span>
+        {entry.description && <span className={styles.noticeDescription}>{entry.description}</span>}
+      </div>
+    </div>
+  );
 }
 
 /** The reply and its times are rebuilt from the conversation with every chunk: what they say is what counts. */
@@ -553,6 +611,9 @@ export function UserMessage({
           )}
         </div>
       )}
+      {entry.doneMs != null && entry.turnSummary != null && (
+        <TurnDiff task={task} summary={entry.turnSummary} turn={turn} turnCount={turnCount} />
+      )}
     </div>
   );
 }
@@ -569,6 +630,42 @@ function mentionFilesOf(text: string, cwd: string): FileRef[] {
     out.push({ path: resolveTyped(cwd, mention.rel), rel: mention.rel });
   }
   return out;
+}
+
+/**
+ * What the finished turn changed, as a quiet line under the message: clicking it opens the
+ * task's Changes tab on the last turn's scope. Only that turn exists there, so the button is
+ * disabled on earlier turns: their counts stay, the wrong-diff action does not.
+ */
+function TurnDiff({
+  task,
+  summary,
+  turn,
+  turnCount,
+}: {
+  task: RowTask;
+  summary: AgentTurnSummary;
+  turn: number | null;
+  turnCount: number;
+}) {
+  const tx = useTx();
+  const last = turn != null && turn === turnCount - 1;
+  return (
+    <button
+      type="button"
+      className={styles.turnDiff}
+      disabled={!last}
+      aria-label={last ? tx("Open the changes of the last turn") : undefined}
+      onClick={() => {
+        setChangesOptions({ scope: "turn" });
+        openTaskChanges(task.id);
+      }}
+    >
+      {summary.files === 1 ? tx`${summary.files} file changed` : tx`${summary.files} files changed`}
+      <span className={styles.added}>+{summary.added}</span>
+      <span className={styles.removed}>−{summary.removed}</span>
+    </button>
+  );
 }
 
 /** An earlier message edited in place using the full Composer: sending runs the conversation again from it. */

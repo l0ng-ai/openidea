@@ -123,7 +123,7 @@ fn start_without_jdtls() -> Fixture {
 
 fn start_in(importing: bool, refused: &[usize], linked: &str) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("p");
     let reactor = root.join(linked);
     let kotlin = if linked.is_empty() {

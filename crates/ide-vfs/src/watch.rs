@@ -89,7 +89,7 @@ impl Watcher {
         on_change: OnChange,
         mode: WatchMode,
     ) -> IdeResult<Self> {
-        let root = dunce::canonicalize(root)?;
+        let root = ide_core::canonicalize(root)?;
         let filter = EventFilter::new(root.clone(), &excludes);
         let shared = filter.excludes.clone();
         let rules = filter.gitignore.clone();
@@ -185,6 +185,11 @@ impl Watcher {
     /// Repository enclosing the watched root, if any.
     pub fn repo_root(&self) -> Option<&Path> {
         self.rules.repo_root()
+    }
+
+    /// Shared ignore rules for the watched root (kept current by watcher events).
+    pub fn ignore_rules(&self) -> Arc<GitignoreStack> {
+        self.rules.clone()
     }
 
     /// [`crate::read_dir`] reusing this watcher's ignore rules for directories below its root.
@@ -307,7 +312,10 @@ impl Drop for Inner {
         let watcher = state.watcher.lock().take();
         drop(watcher);
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            // The callback can drop the last `Arc<Watcher>` on this thread.
+            if std::thread::current().id() != t.thread().id() {
+                let _ = t.join();
+            }
         }
     }
 }
@@ -1346,7 +1354,7 @@ mod tests {
     #[test]
     fn pending_keeps_different_spellings_of_the_same_path() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join("src")).unwrap();
         std::fs::write(root.join("src/a.rs"), "x").unwrap();
         let paths = [root.join("src/a.rs"), root.join("src/./a.rs"), root.join("src//a.rs")];
@@ -1380,7 +1388,7 @@ mod tests {
     #[test]
     fn pending_compaction_matches_uncompressed_change_sequences() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join(".git")).unwrap();
         std::fs::create_dir(root.join("excluded")).unwrap();
         std::fs::write(root.join(".gitignore"), "*.ignored\n").unwrap();
@@ -1435,7 +1443,7 @@ mod tests {
         let excludes = vec!["excluded".to_owned()];
         for rule in [".gitignore", ".ignore", ".git/info/exclude"] {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             std::fs::create_dir_all(root.join(".git/info")).unwrap();
             std::fs::create_dir(root.join("excluded")).unwrap();
             std::fs::write(root.join(rule), "").unwrap();
@@ -1477,7 +1485,7 @@ mod tests {
     #[test]
     fn dropped_events_still_reach_the_consumer() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let filter = EventFilter::new(root.clone(), &[]);
         let batch = filter.batch(&[dropped(&root)]);
         assert!(!batch.is_empty(), "nothing would re-read the files whose events were dropped");
@@ -1490,7 +1498,7 @@ mod tests {
     #[test]
     fn dropped_events_survive_the_debounce_queue() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let filter = EventFilter::new(root.clone(), &[]);
         let mut pending = PendingEvents::default();
         // Nothing but the flag: still something to deliver.
@@ -1550,7 +1558,7 @@ mod tests {
     fn debounce_preserves_transient_removals_and_atomic_replacements() {
         for mode in [WatchMode::Recursive, WatchMode::Flat, WatchMode::PerDirectory] {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             std::fs::write(root.join("kept.py"), "class Kept: pass\n").unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
             let emit: Emit = Arc::new(move |b| tx.send(b.clone()).unwrap());
@@ -1577,7 +1585,7 @@ mod tests {
     fn native_watch_reports_quickly_removed_files() {
         for mode in [WatchMode::Recursive, WatchMode::Flat, WatchMode::PerDirectory] {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             std::fs::create_dir_all(root.join("src/tasks")).unwrap();
             let batches: Arc<Mutex<Vec<FsBatch>>> = Arc::default();
             let watcher = {
@@ -1618,7 +1626,7 @@ mod tests {
     #[test]
     fn coalesces_and_filters() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join(".git/refs/heads")).unwrap();
         std::fs::create_dir_all(root.join("node_modules")).unwrap();
         std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
@@ -1657,7 +1665,7 @@ mod tests {
     #[test]
     fn fsevents_deletion_with_history_flags_is_a_removal() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let filter = EventFilter::new(root.clone(), &[]);
         let gone = root.join("src/Fresh.java");
         let batch = filter.batch(&[
@@ -1694,7 +1702,7 @@ mod tests {
     #[test]
     fn a_folder_modified_by_its_entries_is_not_reported() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".gitignore"), "/public/build\n").unwrap();
         let sessions = root.join("storage/framework/sessions");
@@ -1729,7 +1737,7 @@ mod tests {
     #[test]
     fn excluded_directories_are_pruned_and_ignored_contents_are_index_only() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".gitignore"), "dist\n*.log\n").unwrap();
         std::fs::create_dir_all(root.join("target/debug")).unwrap();
@@ -1787,7 +1795,7 @@ mod tests {
     #[test]
     fn generated_sources_in_build_output_are_reported_apart() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".gitignore"), "build/\n").unwrap();
         let api = root.join("target/generated-sources/openapi/src/main/java/api");
@@ -1865,7 +1873,7 @@ mod tests {
     #[test]
     fn fsmonitor_queries_in_linked_worktrees_do_not_refresh_vcs() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let filter = EventFilter::new(root.clone(), &[]);
         let git = root.join("repo/.git");
         let worktree = git.join("worktrees/topic");
@@ -1894,7 +1902,7 @@ mod tests {
     #[test]
     fn git_metadata_directory_touches_do_not_refresh_vcs() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let filter = EventFilter::new(root.clone(), &[]);
         let modify = EventKind::Modify(ModifyKind::Any);
         for (dir, lock) in
@@ -1931,7 +1939,7 @@ mod tests {
     #[test]
     fn nested_gitignore_and_rule_changes_in_one_batch() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::create_dir_all(root.join("pkg/gen")).unwrap();
         std::fs::write(root.join("pkg/.gitignore"), "gen/\n*.tmp\n").unwrap();
@@ -1969,7 +1977,7 @@ mod tests {
     #[test]
     fn only_rule_file_mutations_invalidate_subtrees() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join(".git/info")).unwrap();
         std::fs::create_dir(root.join("pkg")).unwrap();
         let filter = EventFilter::new(root.clone(), &[]);
@@ -2013,7 +2021,7 @@ mod tests {
         ] {
             for rel in [".git/info/exclude", ".gitignore", ".ignore", ".git/HEAD", "a.txt"] {
                 let tmp = tempfile::tempdir().unwrap();
-                let root = dunce::canonicalize(tmp.path()).unwrap();
+                let root = ide_core::canonicalize(tmp.path()).unwrap();
                 std::fs::create_dir_all(root.join(".git/info")).unwrap();
                 std::fs::create_dir(root.join("generated")).unwrap();
                 let path = root.join(rel);
@@ -2058,7 +2066,7 @@ mod tests {
     #[test]
     fn watch_dir_selection() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join(".gitignore"), "/build\n").unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
         let filter = EventFilter::new(root.clone(), &["**/node_modules".into()]);
@@ -2101,7 +2109,7 @@ mod tests {
     #[test]
     fn file_coverage_tracks_exclusions_and_watch_mode() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let sink: SharedSink = Arc::new(|_e: IdeEvent| {});
         let watcher =
             Watcher::start_with(&root, vec!["target".into()], sink.clone(), Box::new(|_| {}), WatchMode::Recursive)
@@ -2122,7 +2130,7 @@ mod tests {
     #[test]
     fn per_directory_mode_skips_excluded_dirs_and_follows_new_ones() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for d in ["src/a", "node_modules/x/y", "target/debug", ".git/refs/heads", ".git/objects/aa", "lib/out"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
@@ -2207,7 +2215,7 @@ mod tests {
     #[test]
     fn reported_changes_go_through_the_watcher_and_restore_lost_watches() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for d in ["src/service", "target"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
@@ -2230,6 +2238,12 @@ mod tests {
             )
             .unwrap()
         };
+        // FSEvents can report the folders created just before the watch started; a file created
+        // now is reported after them.
+        let started = root.join("started.txt");
+        std::fs::write(&started, "").unwrap();
+        assert!(wait_for(&batches, |b| all_paths(b).contains(&started)), "{:?}", batches.lock());
+        batches.lock().clear();
         // The OS drops the events of `src` (and the watches below it): nothing reports the changes.
         let state = watcher_state(&watcher);
         state.unwatch_tree(&root.join("src"));
@@ -2279,7 +2293,7 @@ mod tests {
     #[test]
     fn per_directory_mode_watches_the_rest_of_a_large_tree_after_start() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let dirs = SYNC_WATCH_BUDGET + 40;
         for i in 0..dirs {
             std::fs::create_dir_all(root.join(format!("d{i:03}"))).unwrap();
@@ -2315,7 +2329,7 @@ mod tests {
     #[test]
     fn per_directory_mode_follows_worktree_registrations() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for d in ["wt", ".git/refs/heads"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
@@ -2360,7 +2374,7 @@ mod tests {
     #[test]
     fn flat_mode_reports_the_roots_own_entries_only() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("sub")).unwrap();
         let batches: Arc<Mutex<Vec<FsBatch>>> = Arc::default();
         let sink: SharedSink = Arc::new(|_e: IdeEvent| {});
@@ -2423,7 +2437,7 @@ mod tests {
     #[test]
     fn removed_batch_scans_the_watches_once() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for module in 0..4 {
             for leaf in 0..5 {
                 let dir = root.join(format!("m{module}/s{leaf}"));
@@ -2481,7 +2495,7 @@ mod tests {
     fn removing_an_unwatched_directory_drops_the_watches_below_it() {
         for polled in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             for dir in ["sub/.git/refs/heads", "sub/src"] {
                 std::fs::create_dir_all(root.join(dir)).unwrap();
             }
@@ -2523,7 +2537,7 @@ mod tests {
     fn per_directory_and_polling_register_ignored_but_not_excluded_directories() {
         for polled in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             for dir in [".git/info", ".git/objects/aa", "local/deep", "pkg/gen/deep", "deps/dep"] {
                 std::fs::create_dir_all(root.join(dir)).unwrap();
             }
@@ -2557,7 +2571,7 @@ mod tests {
     fn ignored_subtree_arrivals_and_removals_stay_out_of_worktree_events() {
         for polled in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             for dir in [".git/info", "local", "pkg/gen"] {
                 std::fs::create_dir_all(root.join(dir)).unwrap();
             }
@@ -2624,7 +2638,7 @@ mod tests {
     #[test]
     fn new_directory_scan_keeps_nested_ignored_files_out_of_worktree_events() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let state = quiet_directory_state(&root, false);
         state.watch_tree(&root, false, &mut FsBatch::default());
         for dir in ["incoming/gen/deep", "incoming/deps/dep"] {
@@ -2668,7 +2682,7 @@ mod tests {
     #[test]
     fn a_watch_refused_for_the_limit_fails_the_start_with_a_hint() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for d in ["a/b", "c"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
@@ -2684,7 +2698,7 @@ mod tests {
     #[test]
     fn other_watch_errors_skip_only_that_directory() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for d in ["a/locked/x", "c"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
@@ -2696,7 +2710,7 @@ mod tests {
     #[test]
     fn a_watch_refused_for_the_limit_after_start_polls_the_whole_tree() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let dirs = SYNC_WATCH_BUDGET + 40;
         for i in 0..dirs {
             std::fs::create_dir_all(root.join(format!("d{i:03}"))).unwrap();
@@ -2719,7 +2733,7 @@ mod tests {
     #[test]
     fn a_new_directory_refused_for_the_limit_still_reports_its_contents() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for d in ["a", "c"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
@@ -2740,7 +2754,7 @@ mod tests {
     #[test]
     fn a_pathless_overflow_event_reaches_the_batch() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let batches: Arc<Mutex<Vec<FsBatch>>> = Arc::default();
         let inner = start_limited::<1>(&root, batches.clone()).unwrap();
         // inotify's Q_OVERFLOW: no path, only the flag.
@@ -2760,7 +2774,7 @@ mod tests {
     #[test]
     fn polling_skips_excluded_dirs_and_follows_new_ones() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for d in ["src/a", "node_modules/x"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
@@ -2822,7 +2836,7 @@ mod tests {
     #[test]
     fn unwatched_reason_reports_the_watch_limit() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         // Past startup: a limit hit while the project opens fails the start instead.
         for i in 0..SYNC_WATCH_BUDGET + 4 {
             std::fs::create_dir_all(root.join(format!("d{i:03}"))).unwrap();
@@ -2850,5 +2864,64 @@ mod tests {
         let reason = watcher.unwatched_reason().expect("watch limit must be reported");
         assert!(reason.contains("max_user_watches"), "{reason}");
         assert!(reason.contains("cannot watch"), "{reason}");
+    }
+
+    /// The project callback upgrades `Weak<Watcher>` on the debounce thread. If
+    /// that temporary `Arc` is the last strong ref, `Watcher` is dropped there
+    /// and `Drop for Inner` must not join the current thread.
+    #[test]
+    fn dropping_the_last_watcher_on_the_callback_thread_does_not_join_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("changed.rs"), "fn main() {}\n").unwrap();
+
+        let weak = Arc::new(std::sync::OnceLock::<Weak<Watcher>>::new());
+        let (holding_tx, holding_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let finished = Arc::new(AtomicBool::new(false));
+        let panicked = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(AtomicBool::new(false));
+
+        let watcher = {
+            let weak = weak.clone();
+            let finished = finished.clone();
+            let panicked = panicked.clone();
+            let entered = entered.clone();
+            Arc::new(
+                Watcher::start(
+                    &root,
+                    vec![],
+                    Arc::new(ide_core::NullSink),
+                    Box::new(move |_| {
+                        if entered.swap(true, Ordering::SeqCst) {
+                            return;
+                        }
+                        let held = weak.get().and_then(Weak::upgrade).expect("watcher still alive");
+                        holding_tx.send(()).expect("test waits for the callback");
+                        release_rx.lock().recv().expect("test drops the owner first");
+                        let drop_held = std::panic::AssertUnwindSafe(|| drop(held));
+                        if std::panic::catch_unwind(drop_held).is_err() {
+                            panicked.store(true, Ordering::SeqCst);
+                        }
+                        finished.store(true, Ordering::SeqCst);
+                    }),
+                )
+                .unwrap(),
+            )
+        };
+        weak.set(Arc::downgrade(&watcher)).unwrap();
+        watcher.report(&[], &[root.join("changed.rs")], &[]);
+
+        holding_rx.recv_timeout(Duration::from_secs(10)).expect("callback holds the upgraded Watcher");
+        drop(watcher);
+        release_tx.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !finished.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(finished.load(Ordering::SeqCst), "callback thread must finish after dropping the last Watcher");
+        assert!(!panicked.load(Ordering::SeqCst), "dropping Watcher on its own thread must not panic");
     }
 }

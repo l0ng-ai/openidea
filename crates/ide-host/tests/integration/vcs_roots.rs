@@ -13,7 +13,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn patches_read_and_write_the_requested_repository() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     let roots = [project_root.join("front"), project_root.join("back")];
     let mut revisions = Vec::new();
@@ -501,7 +501,7 @@ async fn patches_read_and_write_the_requested_repository() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn add_to_ignore_accepts_the_repositories_of_attached_projects() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     let attached_root = base.join("attached");
     for root in [&project_root, &attached_root] {
@@ -560,7 +560,7 @@ async fn add_to_ignore_accepts_the_repositories_of_attached_projects() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repository_created_in_the_project_is_known_when_init_returns() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     std::fs::create_dir_all(&project_root).unwrap();
     let host = Host::new(common::host_config(&base));
@@ -576,7 +576,7 @@ async fn a_repository_created_in_the_project_is_known_when_init_returns() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vcs_roots_reports_unavailable_root_until_it_returns() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     let external_main = base.join("external-main");
     let wt = project_root.join("wt");
@@ -640,7 +640,7 @@ async fn vcs_roots_reports_unavailable_root_until_it_returns() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repository_scoped_status_keeps_nested_repositories_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (root, library) = (base.join("project"), base.join("library"));
     for dir in [&root, &library] {
         std::fs::create_dir_all(dir).unwrap();
@@ -715,7 +715,7 @@ async fn a_repository_scoped_status_keeps_nested_repositories_changes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vcs_roots_refs_version_and_commit_refs_track_only_real_ref_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(&root).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
@@ -764,4 +764,51 @@ async fn vcs_roots_refs_version_and_commit_refs_track_only_real_ref_changes() {
     assert_eq!(only_first.len(), 1);
     assert_eq!(only_first.get(&first), Some(&vec!["tag: v1".to_string()]));
     host.close_project("main");
+}
+
+/// A merge leaves every file it changed in the status. Resolving one conflict keeps the text of
+/// that file in Local History, not of the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accepting_a_side_records_only_the_resolved_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-b", "main"]);
+    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+        git(&root, &["config", key, value]);
+    }
+    let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    let names: Vec<String> = (0..20).map(|i| format!("clean{i}.txt")).collect();
+    names.iter().for_each(|name| write(name, "old\n"));
+    write("conflict.txt", "old\n");
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "initial"]);
+    git(&root, &["switch", "-c", "topic"]);
+    names.iter().for_each(|name| write(name, "topic\n"));
+    write("conflict.txt", "topic\n");
+    git(&root, &["commit", "-am", "topic"]);
+    git(&root, &["switch", "main"]);
+    write("conflict.txt", "main\n");
+    git(&root, &["commit", "-am", "main"]);
+    assert!(!Command::new("git").current_dir(&root).args(["merge", "topic"]).output().unwrap().status.success());
+
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    let conflict = root.join("conflict.txt");
+    let marked = std::fs::read_to_string(&conflict).unwrap();
+    assert!(marked.contains("<<<<<<<"), "{marked}");
+    vcs::vcs_accept_conflict_side(&host, "main", vec![conflict.clone()], ide_vcs::ConflictSide::Theirs).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&conflict).unwrap(), "topic\n");
+    assert_eq!(git(&root, &["diff", "--name-only", "--diff-filter=U"]), "");
+
+    let kept = |path: &Path| -> Vec<String> {
+        let entries = project.history.list(path).unwrap();
+        entries.iter().filter_map(|entry| project.history.content(&entry.id).ok()).collect()
+    };
+    assert!(kept(&conflict).contains(&marked));
+    for name in &names {
+        assert_eq!(kept(&root.join(name)), Vec::<String>::new(), "{name}");
+    }
 }

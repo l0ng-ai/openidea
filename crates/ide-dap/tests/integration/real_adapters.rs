@@ -1,6 +1,6 @@
 //! Drives real debug adapters against tiny programs (one per language), checking the
 //! launch templates and the IDEA-parity features: line / method breakpoints, Smart Step
-//! Into, Reset Frame, Force Step Over, Force Run to Cursor, Set Value, the Memory View and the Disassembly view.
+//! Into, Reset Frame, Force Step Over, Force Run to Cursor, Set Next Statement, Set Value, the Memory View and the Disassembly view.
 //!
 //! Ignored by default (needs the adapters installed). Run with
 //! `OPENIDEA_DAP_FIXTURES=<dir> cargo test -p ide-dap --test real_adapters -- --ignored --nocapture`
@@ -260,8 +260,14 @@ async fn scenario(case: &Case) -> Result<Vec<String>, String> {
     let mut report = Vec::new();
     let run = Run::new();
     let m = &run.manager;
-    let line_bp =
-        Breakpoint { line: case.loop_line, condition: None, hit_condition: None, log_message: None, enabled: true };
+    let line_bp = Breakpoint {
+        line: case.loop_line,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        suspend_thread: false,
+        enabled: true,
+    };
     m.set_breakpoints("test", case.source.clone(), vec![line_bp]).await.map_err(|e| e.message)?;
 
     let seen = run.seen();
@@ -516,12 +522,32 @@ async fn scenario(case: &Case) -> Result<Vec<String>, String> {
     let f = run.top(s, t).await;
     report.push(format!("force run to cursor: {reason} at line {} (want {})", f.line + 1, case.after_loop + 1));
 
+    // Set Next Statement: back to the line of the loop's `for`.
+    if caps.goto_targets {
+        let seen = run.seen();
+        match m.set_next_statement(s, t, case.source.clone(), case.loop_line - 1).await {
+            Ok(()) => {
+                let (_, t, reason) = run.stopped_after(seen).await.ok_or("no stop after set next statement")?;
+                let f = run.top(s, t).await;
+                report.push(format!(
+                    "set next statement: {reason} at {}:{} (want {})",
+                    f.name,
+                    f.line + 1,
+                    case.loop_line
+                ));
+            }
+            Err(e) => report.push(format!("set next statement: FAILED {}", e.message)),
+        }
+    } else {
+        report.push("set next statement: not supported".into());
+    }
+
     m.stop(id).await.map_err(|e| e.message)?;
     Ok(report)
 }
 
 fn line_bp_at(line: u32) -> Breakpoint {
-    Breakpoint { line, condition: None, hit_condition: None, log_message: None, enabled: true }
+    Breakpoint { line, condition: None, hit_condition: None, log_message: None, suspend_thread: false, enabled: true }
 }
 
 #[tokio::test(flavor = "multi_thread")]

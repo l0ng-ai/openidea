@@ -10,6 +10,7 @@
  * variables and calls such as `className()`, `capitalize(fileNameWithoutExtension())`,
  * `date("yyyy-MM-dd")`, `suggestVariableName()` or `complete()`.
  */
+import { escapeFieldBraces } from "@/editor/core/cm/snippetBraces";
 
 export interface TemplateVariable {
   name: string;
@@ -148,12 +149,16 @@ export function parseExpression(src: string): Expr | null {
 /** Functions available to variable expressions; return `""` when unknown. */
 export type TemplateFunctions = Record<string, (...args: string[]) => string>;
 
+// Letters of any script are word characters: `战车DaPo` is `战车`, `Da`, `Po`.
 const words = (s: string): string[] =>
   s
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .split(/[^A-Za-z0-9]+/)
+    .replace(/([\p{Ll}\p{Lo}\p{N}])(\p{Lu})/gu, "$1 $2")
+    .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, "$1 $2")
+    .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
+
+/** Already a PascalCase name: starts with an upper-case or uncased letter (`APIClient`, `战车DaPo`), no separators. */
+export const isPascalName = (s: string) => /^[\p{Lu}\p{Lo}][\p{L}\p{N}]*$/u.test(s);
 
 export const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const decapitalize = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
@@ -164,7 +169,7 @@ export const camelCase = (s: string) =>
 export const pascalCase = (s: string) => capitalize(camelCase(s));
 /** A component / class name from a file name: kept when already PascalCase (`APIClient`), prefixed when it starts with a digit. */
 export const componentName = (s: string) => {
-  const name = /^[A-Z][A-Za-z0-9]*$/.test(s) ? s : pascalCase(s);
+  const name = isPascalName(s) ? s : pascalCase(s);
   return /^[0-9]/.test(name) ? `Component${name}` : name;
 };
 export const snakeCase = (s: string) =>
@@ -425,7 +430,7 @@ export interface ExpansionEnv {
 }
 
 export interface Expansion {
-  /** `@codemirror/autocomplete` snippet template. */
+  /** Snippet template for `applySnippet`. */
   snippet: string;
   /** Variable names of the editable fields, in tab order. */
   fields: string[];
@@ -438,10 +443,14 @@ export interface Expansion {
 }
 
 const escapeText = (s: string) => s.replace(/[{}]/g, (m) => `\\${m}`);
-/** Field defaults cannot contain braces or line breaks in CodeMirror snippets. */
-const fieldDefault = (s: string) => s.replace(/[{}]/g, "").replace(/\r?\n[\s\S]*$/, "");
+/** Field defaults cannot contain line breaks in CodeMirror snippets: the first line stays, without braces. */
+const fieldDefault = (s: string) => {
+  const line = s.replace(/\r?\n[\s\S]*$/, "");
+  return line === s ? escapeFieldBraces(s) : line.replace(/[{}]/g, "");
+};
 
-function dedentSelection(text: string, indent: string | undefined): string[] {
+/** The lines of `text` without the indentation they share, `indent` being the first line's. */
+export function dedentSelection(text: string, indent: string | undefined): string[] {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   if (lines.length > 1 && lines[lines.length - 1]!.trim() === "") lines.pop();
   const rest = lines.slice(1).filter((l) => l.trim());

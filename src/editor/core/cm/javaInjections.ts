@@ -19,7 +19,8 @@ import {
   type StringStream,
 } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
-import { java } from "@codemirror/lang-java";
+import { literalBounds } from "./javaLiterals";
+import { java, javaLanguage } from "@codemirror/lang-java";
 import {
   parseMixed,
   type Input,
@@ -116,14 +117,6 @@ function literals(value: SyntaxNode, out: SyntaxNode[] = []): SyntaxNode[] {
 }
 
 const ESCAPE = /\\(?:u+[0-9a-fA-F]{4}|[0-7]{1,3}|[\s\S])/g;
-
-/** Where the literal's text is, between its quotes. */
-function literalBounds(literal: SyntaxNode, input: Input): { from: number; to: number } {
-  const quote = literal.name === "TextBlock" ? 3 : 1;
-  const raw = input.read(literal.from, literal.to);
-  const closed = raw.length >= 2 * quote && raw.endsWith(quote === 3 ? '"""' : '"');
-  return { from: literal.from + quote, to: closed ? literal.to - quote : literal.to };
-}
 
 /** The literal's text between its quotes, without escape sequences. */
 function contentRanges(literal: SyntaxNode, input: Input, out: { from: number; to: number }[]) {
@@ -367,6 +360,9 @@ const JAVA_COMMENTS: CommentHost = {
   own: (id) => (OWN_IDS[id] ? embeddedParsers()[OWN_IDS[id]] : null),
 };
 
+/** `$` is a Java identifier character (`Outer$Inner`, generated names); `@codemirror/lang-java` doesn't declare it. */
+export const javaWordChars = javaLanguage.data.of({ wordChars: "$" });
+
 /** `java()` that also parses the embedded languages of Spring annotation strings and `language=` comments. */
 export function javaWithInjections(resolve: LanguageResolver = () => null): LanguageSupport {
   const base = java();
@@ -377,6 +373,7 @@ export function javaWithInjections(resolve: LanguageResolver = () => null): Lang
   });
   return new LanguageSupport(language, [
     base.support,
+    javaWordChars,
     language.data.of({ openideaCompletion: languageIdCompletion([...LANGUAGE_IDS, "JPAQL", "HQL", "SpEL"]) }),
   ]);
 }

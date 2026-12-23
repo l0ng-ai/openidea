@@ -18,17 +18,31 @@ export interface ColorMatch {
   to: number;
   text: string;
   format: ColorFormat;
-  /** A hex literal in a language that writes alpha first, including when adding alpha to an opaque color. */
+  /** A hex literal whose reader (a language or an Android call) takes alpha first, including when adding alpha to an opaque color. */
   argb?: boolean;
 }
 
 /** Style sheet languages: named colors and unquoted hex values are colors there. */
 export const STYLE_SHEETS = new Set(["css", "scss", "sass", "less", "stylus", "postcss"]);
 /** Markup that embeds style sheets (`<style>`, `style="…"`): unquoted hex values and names too. */
-const MARKUP = new Set(["html", "jinja-html", "vue", "svelte", "astro", "xml", "xhtml"]);
+const MARKUP = new Set(["html", "jinja-html", "gohtml", "vue", "svelte", "astro", "xml", "xhtml"]);
 export const isMarkupLanguage = (language: string): boolean => MARKUP.has(language);
 /** Languages whose hex colors put the alpha first: `#AARRGGBB` / `#ARGB` (XAML). */
 const ALPHA_FIRST = new Set(["axaml"]);
+/** Languages Android apps are written in: a string there is alpha-first when {@link isAndroidColor}. */
+const ANDROID = new Set(["java", "kotlin"]);
+
+/**
+ * Whether the string literal around `from..to` is read by Android as `#AARRGGBB`: the argument of
+ * `Color.parseColor("…")`, or the receiver of androidx.core's `"…".toColorInt()`. Any name ending in
+ * `Color` counts: next to Compose's `Color`, Android's is imported under an alias (`AndroidColor`).
+ */
+function isAndroidColor(line: string, from: number, to: number): boolean {
+  return (
+    /\b\w*Color\s*\.\s*parseColor\s*\(\s*"$/.test(line.slice(0, from)) ||
+    /^"\s*\.\s*toColorInt\s*\(/.test(line.slice(to))
+  );
+}
 
 /** The literal as CSS reads it: an alpha-first hex with its alpha moved to the end. */
 export function cssColor(color: ColorMatch): string {
@@ -74,7 +88,22 @@ function afterPropertyColon(line: string, from: number): boolean {
   const colon = line.lastIndexOf(":", from - 1);
   if (colon < 0) return false;
   const value = line.slice(colon + 1, from);
-  return !/[;{}]/.test(value) && /^\s*(?:\S+\s+)*$/.test(value);
+  return !/[;{}]/.test(value) && (/^\s*(?:\S+\s+)*$/.test(value) || atColorArgument(value));
+}
+
+/** CSS functions with color arguments, and Sass's `rgba(black, 0.5)`: not `url(red.png)`, `:is(mark)` or a design token's `palette(red)`. */
+const TAKES_COLORS =
+  /(?:^|[\s,()/])(?:(?:-\w+-)?(?:repeating-)?(?:linear|radial|conic)-gradient|drop-shadow|light-dark|contrast-color|var|rgba)$/i;
+
+/** Whether `value` ends right after the `(` or a `,` of a call that takes colors: `linear-gradient(`, `linear-gradient(red,`. */
+function atColorArgument(value: string): boolean {
+  if (!/[(,]$/.test(value)) return false;
+  let closed = 0;
+  for (let i = value.length - 1; i >= 0; i--) {
+    if (value[i] === ")") closed++;
+    else if (value[i] === "(" && closed-- === 0) return TAKES_COLORS.test(value.slice(0, i));
+  }
+  return false;
 }
 
 /** Global keywords and words that are valid colors but say nothing about one. */
@@ -112,7 +141,9 @@ export function findColors(line: string, language: string, isColorName: (word: s
         continue;
       if (!isColorName(text)) continue;
     } else if (format === "hex" && !looseHex && !/["'`]$/.test(line.slice(0, from))) continue;
-    const argb = format === "hex" && ALPHA_FIRST.has(language);
+    const argb =
+      format === "hex" &&
+      (ALPHA_FIRST.has(language) || (ANDROID.has(language) && isAndroidColor(line, from, from + text.length)));
     out.push(
       argb ? { from, to: from + text.length, text, format, argb } : { from, to: from + text.length, text, format },
     );
@@ -184,4 +215,40 @@ export function formatColor(rgba: Rgba, original: ColorMatch): string {
   const a = round(alpha);
   if (commas) return `${name}(${parts.join(", ")}${withAlpha ? `, ${a}` : ""})`;
   return `${name}(${parts.join(" ")}${withAlpha ? ` / ${a}` : ""})`;
+}
+
+function hslToRgb([h, s, l]: readonly number[]): number[] {
+  const a = (s! / 100) * Math.min(l! / 100, 1 - l! / 100);
+  return [0, 8, 4].map((n) => {
+    const k = (n + h! / 30) % 12;
+    return (l! / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))) * 255;
+  });
+}
+
+/** Hue, saturation and lightness with the fewest decimals that still read back as the same color. */
+function shortHsl(rgba: Rgba): number[] {
+  const exact = toHsl(rgba);
+  for (let digits = 0; ; digits++) {
+    const hsl = exact.map((v) => Number(v.toFixed(digits)));
+    // Clear of .5, which readers round either way.
+    if (digits === 3 || hslToRgb(hsl).every((v, i) => Math.abs(v - rgba[i]!) < 0.49))
+      return [hsl[0]! % 360, hsl[1]!, hsl[2]!];
+  }
+}
+
+/** The formats a color can be converted to. */
+export const CONVERSIONS = ["hex", "rgb", "hsl"] as const;
+
+/**
+ * `rgba` written as `to`. A function keeps the original's separators; from a hex value or a name it
+ * gets commas, which every preprocessor reads.
+ */
+export function convertColor(rgba: Rgba, to: (typeof CONVERSIONS)[number], original: ColorMatch): string {
+  const alpha = rgba[3];
+  if (to === "hex") return toHex6(rgba) + (alpha < 1 ? hex2(alpha * 255) : "");
+  const rgb: Rgba = [Math.round(rgba[0]), Math.round(rgba[1]), Math.round(rgba[2]), alpha];
+  const parts = to === "rgb" ? rgb.slice(0, 3) : shortHsl(rgb).map((v, i) => (i ? `${v}%` : v));
+  if (original.text.includes("(") && !original.text.includes(","))
+    return `${to}(${parts.join(" ")}${alpha < 1 ? ` / ${alpha}` : ""})`;
+  return alpha < 1 ? `${to}a(${parts.join(", ")}, ${alpha})` : `${to}(${parts.join(", ")})`;
 }

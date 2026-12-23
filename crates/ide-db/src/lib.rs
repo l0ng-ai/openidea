@@ -94,6 +94,15 @@ pub struct TriggerInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[serde(rename = "DbCheckInfo")]
+pub struct CheckInfo {
+    pub name: String,
+    /// The condition as the catalog prints it (`(qty > 0)`), with or without its parentheses.
+    pub expression: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 #[serde(rename = "DbRoutineInfo")]
 pub struct RoutineInfo {
     pub name: String,
@@ -255,6 +264,10 @@ pub struct TableDetails {
     pub indexes: Vec<IndexInfo>,
     pub foreign_keys: Vec<ForeignKey>,
     pub triggers: Vec<TriggerInfo>,
+    /// The check constraints; empty on the engines [`sql::checks`] doesn't cover.
+    #[serde(default)]
+    #[specta(optional)]
+    pub checks: Vec<CheckInfo>,
     /// The role owning the table (PostgreSQL); `None` where the schema owns its tables.
     #[serde(default)]
     #[specta(optional)]
@@ -353,6 +366,43 @@ pub struct ForeignKey {
     pub ref_schema: String,
     pub ref_table: String,
     pub ref_columns: Vec<String>,
+    /// The constraint's name. Only table details read it, and SQLite's keys have none.
+    #[serde(default)]
+    #[specta(optional)]
+    pub name: Option<String>,
+    /// Only table details read the actions; `None` there means the engine doesn't report one.
+    #[serde(default)]
+    #[specta(optional)]
+    pub on_delete: Option<DbReferentialAction>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub on_update: Option<DbReferentialAction>,
+}
+
+/// What a foreign key does to the referencing rows when the referenced row is deleted or updated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbReferentialAction {
+    NoAction,
+    Restrict,
+    Cascade,
+    SetNull,
+    SetDefault,
+}
+
+impl DbReferentialAction {
+    /// PostgreSQL's `pg_constraint` letters, and the rule names of the other catalogs
+    /// (`SET NULL`, SQL Server's `SET_NULL`).
+    fn from_catalog(v: Option<&str>) -> Option<Self> {
+        match v?.trim().to_ascii_uppercase().replace('_', " ").as_str() {
+            "A" | "NO ACTION" => Some(Self::NoAction),
+            "R" | "RESTRICT" => Some(Self::Restrict),
+            "C" | "CASCADE" => Some(Self::Cascade),
+            "N" | "SET NULL" => Some(Self::SetNull),
+            "D" | "SET DEFAULT" => Some(Self::SetDefault),
+            _ => None,
+        }
+    }
 }
 
 /// The schema model SQL completion and resolution work from.
@@ -515,7 +565,8 @@ fn flag(v: &Option<String>) -> bool {
 
 /// Groups [`sql::foreign_keys`] rows into keys; a missing ref column (SQLite's
 /// implicit primary key reference) takes the referenced table's primary key.
-fn group_foreign_keys(rows: Vec<Vec<Option<String>>>, tables: &[CompletionTable]) -> Vec<ForeignKey> {
+/// [`sql::table_foreign_keys`] rows add the actions, and `named` keeps the constraint name.
+fn group_foreign_keys(rows: Vec<Vec<Option<String>>>, tables: &[CompletionTable], named: bool) -> Vec<ForeignKey> {
     let mut out: Vec<(String, ForeignKey)> = Vec::new();
     for r in rows {
         let mut it = r.into_iter();
@@ -525,12 +576,23 @@ fn group_foreign_keys(rows: Vec<Vec<Option<String>>>, tables: &[CompletionTable]
         else {
             continue;
         };
+        let (on_delete, on_update) = (next(), next());
         let ref_schema = ref_schema.unwrap_or_else(|| schema.clone());
         let same = |(c, k): &(String, ForeignKey)| *c == constraint && k.schema == schema && k.table == table;
         if !out.last().is_some_and(same) {
             out.push((
                 constraint.clone(),
-                ForeignKey { schema, table, columns: Vec::new(), ref_schema, ref_table, ref_columns: Vec::new() },
+                ForeignKey {
+                    schema,
+                    table,
+                    columns: Vec::new(),
+                    ref_schema,
+                    ref_table,
+                    ref_columns: Vec::new(),
+                    name: named.then_some(constraint),
+                    on_delete: DbReferentialAction::from_catalog(on_delete.as_deref()),
+                    on_update: DbReferentialAction::from_catalog(on_update.as_deref()),
+                },
             ));
         }
         let key = &mut out.last_mut().expect("pushed above").1;
@@ -1562,7 +1624,7 @@ impl DbManager {
             sql::table_foreign_keys(driver, schema, table),
             sql::triggers(driver, schema, table),
         );
-        let (index_rows, fk_rows, trigger_rows, comment_rows, property_rows) = futures::join!(
+        let (index_rows, fk_rows, trigger_rows, check_rows, comment_rows, property_rows) = futures::join!(
             pool.rows(&index_q, MAX_META_ROWS),
             async {
                 if !keys {
@@ -1586,6 +1648,12 @@ impl DbManager {
                         tracing::warn!("triggers: {}", e.message);
                         Ok(Vec::new())
                     }
+                }
+            },
+            async {
+                match sql::checks(driver, schema, table) {
+                    Some(q) => pool.rows(&q, MAX_META_ROWS).await,
+                    None => Ok::<Rows, IdeError>(Vec::new()),
                 }
             },
             async {
@@ -1621,7 +1689,7 @@ impl DbManager {
             }
         }
         let fk_rows = fk_rows?;
-        let mut foreign_keys = group_foreign_keys(fk_rows, &[]);
+        let mut foreign_keys = group_foreign_keys(fk_rows, &[], driver != DbDriver::Sqlite);
         // SQLite keys that reference the primary key implicitly: look it up.
         for k in foreign_keys.iter_mut().filter(|k| k.ref_columns.is_empty()) {
             k.ref_columns = pool
@@ -1646,6 +1714,19 @@ impl DbManager {
                 Some(TriggerInfo { name, timing, events })
             })
             .collect();
+        // MySQL has no `check_constraints` before 8.0.16.
+        let checks = check_rows
+            .unwrap_or_else(|e| {
+                tracing::warn!("check constraints: {}", e.message);
+                Vec::new()
+            })
+            .into_iter()
+            .filter_map(|r| {
+                let mut it = r.into_iter();
+                let name = it.next().flatten()?;
+                Some(CheckInfo { name, expression: sql::check_expression(driver, &it.next().flatten()?)? })
+            })
+            .collect();
         let comment = comment_rows.map_or_else(
             |e| {
                 tracing::warn!("table comment: {}", e.message);
@@ -1653,7 +1734,8 @@ impl DbManager {
             },
             |rows| rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).filter(|c| !c.is_empty()),
         );
-        let mut details = TableDetails { comment, columns, indexes, foreign_keys, triggers, ..Default::default() };
+        let mut details =
+            TableDetails { comment, columns, indexes, foreign_keys, triggers, checks, ..Default::default() };
         match property_rows {
             Ok(rows) => {
                 if let Some(row) = rows.into_iter().next() {
@@ -2056,7 +2138,7 @@ impl DbManager {
                 Vec::new()
             })
         };
-        let foreign_keys = group_foreign_keys(fk_rows, &tables);
+        let foreign_keys = group_foreign_keys(fk_rows, &tables, false);
         Ok(CompletionModel { default_schema, tables, foreign_keys })
     }
 

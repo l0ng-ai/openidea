@@ -44,7 +44,7 @@ import { escapeRegExp } from "./testing/rerun";
 import { pytestSelection } from "./testing/pytest";
 import { unittestSelection } from "./testing/pythonUnittest";
 import { rspecSelection } from "./rubyTypes";
-import { CPP_FRAMEWORKS, cppTestDeclarations, cppTestFilter, type CppFramework } from "./testing/cpp";
+import { CPP_FRAMEWORKS, cppTestDeclarations, cppTestFilter, cppTestInstances, type CppFramework } from "./testing/cpp";
 import {
   detectRunTargets,
   goFuzzConfig,
@@ -760,8 +760,20 @@ function zigExecutable(rel: string, configs: readonly RunConfig[]): RunConfig | 
   return buildOwners(rel, configs, ["zig-application"]).find((c) => c.params?.source === relativeToCwd(rel, c));
 }
 
-const hasZigMain = (content?: string) => content === undefined || /^pub\s+fn\s+main\s*\(/m.test(content);
+const hasPubMain = (content?: string) => content === undefined || /^pub\s+fn\s+main\s*\(/m.test(content);
 const hasZigTests = (content?: string) => content !== undefined && /^\s*test\s+("|[A-Za-z_])/m.test(content);
+
+/**
+ * The configuration of the nearest `gleam.toml` project that runs the file: `gleam test` for any
+ * file under `test/`, `gleam run` for the main module.
+ */
+function gleamConfig(rel: string, configs: readonly RunConfig[], content?: string): RunConfig | undefined {
+  const owners = buildOwners(rel, configs, ["gleam"]);
+  return (
+    owners.find((c) => c.isTest && relativeToCwd(rel, c).startsWith("test/")) ??
+    (hasPubMain(content) ? owners.find((c) => c.params?.source === relativeToCwd(rel, c)) : undefined)
+  );
+}
 
 /**
  * A single Java file. The source launcher (`java Hi.java`, JEP 330) runs the file's first
@@ -835,7 +847,7 @@ const rubyLoadPath = (
 
 const hasGoMain = (content?: string) => content === undefined || /^\s*package\s+main\b/m.test(content);
 const hasRustMain = (content?: string) =>
-  content === undefined || /^(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(/m.test(content);
+  content === undefined || /^(?:(?:#\[.*|\))\]\s*)?(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(/m.test(content);
 const hasCMain = (content?: string) => content === undefined || /^\s*(?:int|void)\s+main\s*\(/m.test(content);
 /** A top-level `fun main` (with or without `args`, `suspend` allowed). */
 const hasKotlinMain = (content?: string) => content === undefined || /^(?:suspend\s+)?fun\s+main\s*\(/m.test(content);
@@ -996,10 +1008,15 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       const main = contextConfig(rel, configs, input.content);
       return main ? { name: main.name, scope: "file", config: main } : null;
     }
-    if (lang === "zig" && hasZigMain(input.content)) {
+    if (lang === "zig" && hasPubMain(input.content)) {
       // A `build.zig` executable built from this file: its installed binary, built first.
       const exe = zigExecutable(rel, configs);
       if (exe) return { name: exe.name, scope: "file", config: exe };
+    }
+    if (/\.gleam$/.test(rel)) {
+      // A test or main module of its `gleam.toml` project; any other Gleam file has nothing to run.
+      const gleam = gleamConfig(rel, configs, input.content);
+      if (gleam) return { name: gleam.name, scope: "file", config: gleam };
     }
     if (lang === "go" && hasBuildTool(rel, configs, ["go"])) {
       if (!hasGoMain(input.content)) return null;
@@ -1175,7 +1192,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
     case "cpp":
       return hasCMain(input.content) ? compiled(input, env, s, lang) : null;
     case "zig":
-      if (hasZigMain(input.content)) return zigFile(input, env, s);
+      if (hasPubMain(input.content)) return zigFile(input, env, s);
       // A file with tests only: run them all.
       return hasZigTests(input.content) ? zigFile(input, env, s, { name: s.file }) : null;
   }
@@ -1187,6 +1204,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
 
 /** Last line (0-based, inclusive) of the declaration starting at `target.line`. */
 export function targetEnd(lines: readonly string[], target: RunTarget, python: boolean): number {
+  if (target.endLine !== undefined) return target.endLine;
   const start = target.line;
   if (python) {
     const indent = /^\s*/.exec(lines[start] ?? "")![0].length;
@@ -1269,7 +1287,13 @@ export function fileTargets(
     const tests = s.inProject && cppTestExecutable(input) ? cppTestDeclarations(content) : [];
     return [
       ...standaloneTargets(content, input.path),
-      ...tests.map((t): RunTarget => ({ line: t.line, kind: "test", name: t.path.join("."), path: t.path })),
+      ...tests.map((t): RunTarget => ({
+        line: t.line,
+        kind: "test",
+        name: t.path.join("."),
+        path: t.path,
+        cppInstances: cppTestInstances(t),
+      })),
     ];
   }
   if (/\.zig$/.test(input.path)) return zigTargets(content);
@@ -1298,6 +1322,9 @@ export function fileTargets(
     cargoRoots(input.configs),
     metadata === undefined ? undefined : metadata.length > 0,
   );
+  // One ScalaTest spec runs only through sbt; Gradle and Maven run its class.
+  if (targets.some((t) => t.scalaTests) && testConfigFor(s.rel, [...input.configs], undefined, content)?.kind !== "sbt")
+    return targets.filter((t) => !t.scalaTests);
   // `src/bin/<name>/main.rs` runs only through its binary's configuration.
   if (
     rust &&
@@ -1363,7 +1390,7 @@ export function produceContext(input: ContextInput, env: ToolEnv): Produced | nu
     if (inner) {
       const p = elementProduction(input, env, inner);
       if (p) return p;
-      if (inner.kind === "test" && input.path.endsWith(".scala")) return null;
+      if ((inner.kind === "test" || inner.scalaTests) && input.path.endsWith(".scala")) return null;
     }
   }
   return produceFile(input, env);

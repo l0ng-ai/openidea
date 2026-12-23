@@ -60,10 +60,23 @@ pub fn profiles(root: &Path, settings: &CMakeSettings, toolchains: &[Toolchain])
     let recorded = enabled.iter().find_map(|profile| cmake_from_cache(root, profile));
     let fallback = recorded.clone().or_else(|| cmake_new_enough(root));
     for profile in &mut enabled {
-        if let Some(toolchain) = toolchain::find(toolchains, &profile.toolchain) {
+        // A preset file is shared, and names the toolchain of whoever wrote it: on a machine
+        // without one of that name the preset uses the default toolchain.
+        if profile.preset.is_some() && toolchain::missing(toolchains, &profile.toolchain) {
+            profile.toolchain.clear();
+        }
+        // A saved profile's name that no longer exists resolves to no toolchain at all, rather
+        // than to the default one: applying another toolchain's paths would be a build nobody
+        // asked for. The launch says so (`cmake_toolchain` in `ide-host`).
+        if let Some(toolchain) = toolchain::find(toolchains, &profile.toolchain)
+            .filter(|_| !toolchain::missing(toolchains, &profile.toolchain))
+        {
             toolchain::apply(profile, toolchain);
         }
-        if profile.preset.is_some()
+        // A container's `cmake` is the image's: a path from this machine's cache or `PATH`
+        // would name a different file there.
+        if !profile.container
+            && profile.preset.is_some()
             && profile.cmake_program.is_none()
             && let Some(cmake) = cmake_from_cache(root, profile).or_else(|| fallback.clone())
         {
@@ -274,6 +287,7 @@ pub fn load(root: &Path) -> Result<Vec<CMakeProfile>, String> {
             toolchain: preset.value["vendor"]["jetbrains.com/clion"]["toolchain"].as_str().unwrap_or_default().into(),
             cmake_program: None,
             debugger: None,
+            container: false,
             preset: Some(CMakePresetRef {
                 configure: name.clone(),
                 build: build_preset.map(|(name, _)| name),
@@ -301,7 +315,7 @@ fn collect(
     seen: &mut HashSet<PathBuf>,
     implicit: Option<PathBuf>,
 ) -> Result<(), String> {
-    let key = dunce::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let key = ide_core::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     if !seen.insert(key) {
         // CMake allows a file to be included from several places; its presets count once.
         return Ok(());
@@ -541,7 +555,7 @@ fn relative(root: &Path, dir: &str) -> String {
         return slash(inner);
     }
     // The build directory may not exist yet: resolve its deepest existing ancestor.
-    let canonical = |p: &Path| dunce::canonicalize(p).ok();
+    let canonical = |p: &Path| ide_core::canonicalize(p).ok();
     canonical(root)
         .and_then(|canonical_root| {
             let (existing, resolved) = normal.ancestors().find_map(|a| Some((a, canonical(a)?)))?;
@@ -741,6 +755,26 @@ mod tests {
         let one = used.iter().find(|p| p.name == "one").unwrap();
         assert!(one.cmake_args.iter().any(|a| a.starts_with("-DCMAKE_C_COMPILER=")), "{:?}", one.cmake_args);
         assert!(used[0].cmake_args.is_empty(), "the default System toolchain adds nothing");
+        // `one` names MinGW, which this machine does not have: a shared preset still builds, with
+        // the default toolchain. A saved profile's name that is gone is kept, for the launch to report.
+        settings.profiles.as_mut().unwrap()[0].toolchain = "gone".into();
+        let renamed = profiles(
+            root.path(),
+            &settings,
+            &[Toolchain {
+                name: "Ubuntu".into(),
+                kind: ide_core::settings::ToolchainKind::Docker,
+                image: "ubuntu:24.04".into(),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let one = renamed.iter().find(|p| p.name == "one").unwrap();
+        assert!(one.toolchain.is_empty() && one.container);
+        let mine = renamed.iter().find(|p| p.name == "Mine").unwrap();
+        assert!(mine.toolchain == "gone" && !mine.container && mine.cmake_args.is_empty(), "{mine:?}");
+        // The preset that names none still gets the default toolchain, here the Docker one.
+        assert!(renamed.iter().find(|p| p.name == "two").unwrap().container);
         settings.ignore_presets = true;
         assert_eq!(names(&profiles(root.path(), &settings, &[]).unwrap()), ["Mine"]);
         // Every saved profile disabled: nothing is built, no fallback to discovery.

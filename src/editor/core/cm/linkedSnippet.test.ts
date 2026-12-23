@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { hasNextSnippetField } from "@codemirror/autocomplete";
+import { history, isolateHistory, undo } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { applySnippet, hasLinkedSnippetField } from "./linkedSnippet";
+import { escapeFieldBraces } from "./snippetBraces";
 
 let view: EditorView;
 afterEach(() => view.destroy());
 
 function expand(snippet: string) {
   view = new EditorView({
-    state: EditorState.create({ extensions: [EditorState.allowMultipleSelections.of(true)] }),
+    state: EditorState.create({ extensions: [EditorState.allowMultipleSelections.of(true), history()] }),
     parent: document.body,
   });
   applySnippet(view, [{ from: 0, to: 0, snippet }]);
@@ -17,7 +20,8 @@ function expand(snippet: string) {
 const selected = () => view.state.selection.ranges.map(({ from, to }) => view.state.sliceDoc(from, to));
 const doc = () => view.state.doc.toString();
 const type = (text: string) => view.dispatch(view.state.replaceSelection(text));
-const press = (key: string) => runScopeHandlers(view, new KeyboardEvent("keydown", { key }), "editor");
+const press = (key: string, shiftKey = false) =>
+  runScopeHandlers(view, new KeyboardEvent("keydown", { key, shiftKey }), "editor");
 
 describe("linked snippets", () => {
   it("selects the first occurrence of each variable and mirrors edits within its group", () => {
@@ -78,5 +82,94 @@ describe("linked snippets", () => {
     expect(doc()).toBe(prefix + "call(value, value)");
     expect(press("Tab")).toBe(true);
     expect(view.state.selection.main.head).toBe(doc().length);
+  });
+
+  it("keeps typed text out of the stop that touches the field", () => {
+    expand("select *\nfrom ${1}${0};");
+    type("us");
+    type("ers");
+    expect(press("Tab")).toBe(true);
+    expect(selected()).toEqual([""]);
+    type(" u");
+    expect(doc()).toBe("select *\nfrom users u;");
+  });
+
+  it.each([
+    ["${1:a}${2:b}${0}", ["b", ""]],
+    ["${1:a}${2}${0}", ["", ""]],
+    ["${1}${2}${3:c}${0}", ["", "c", ""]],
+    ["${1:a}${2:b}${3}-${0}", ["b", "", ""]],
+  ])("keeps the default of every touching stop in %s", (snippet, defaults) => {
+    expand(snippet);
+    type("x");
+    type("y");
+    for (const text of defaults) {
+      expect(press("Tab")).toBe(true);
+      expect(selected()).toEqual([text]);
+    }
+    expect(doc()).toMatch(/^xy/);
+  });
+
+  it("keeps touching stops apart when their order differs from the text", () => {
+    expand("${2:b}${1:a}${0}");
+    expect(selected()).toEqual(["a"]);
+    type("x");
+    type("y");
+    expect(press("Tab")).toBe(true);
+    expect(selected()).toEqual(["b"]);
+    type("z");
+    type("w");
+    expect(press("Tab")).toBe(true);
+    expect(doc()).toBe("zwxy");
+    expect(view.state.selection.main.head).toBe(4);
+  });
+
+  it("goes back to exactly what was typed in the previous stop", () => {
+    expand("${1:a}${2:b}${0}");
+    type("x");
+    type("y");
+    press("Tab");
+    type("z");
+    type("w");
+    expect(press("Tab", true)).toBe(true);
+    expect(selected()).toEqual(["xy"]);
+    type("");
+    type("q");
+    press("Tab");
+    expect(selected()).toEqual(["zw"]);
+  });
+
+  it.each([
+    ["part", 2],
+    ["all", 0],
+  ])("gives %s of a stop's text back to it on undo", (_, from) => {
+    expand("${1:abc}${2:d}${0}");
+    view.dispatch({ selection: { anchor: 3 } });
+    view.dispatch({ changes: { from, to: 3 }, annotations: isolateHistory.of("full") });
+    press("Tab");
+    expect(undo(view)).toBe(true);
+    expect(press("Tab", true)).toBe(true);
+    expect(selected()).toEqual(["abc"]);
+  });
+
+  it.each(["{ a: 1 }", "{}", "}{", "\\{x\\}", "${2}"])("selects a default of %s and types over it", (value) => {
+    expand(`\\{ \${1:${escapeFieldBraces(value)}}, \${2:next} \\}\${0}`);
+    expect(doc()).toBe(`{ ${value}, next }`);
+    expect(selected()).toEqual([value]);
+    expect(hasNextSnippetField(view.state)).toBe(true);
+    type("x");
+    expect(press("Tab")).toBe(true);
+    expect(selected()).toEqual(["next"]);
+    expect(press("Tab")).toBe(true);
+    expect(doc()).toBe("{ x, next }");
+    expect(view.state.selection.main.head).toBe(doc().length);
+  });
+
+  it("mirrors a default with braces", () => {
+    expand(`\${1:${escapeFieldBraces("{a}")}}\n\t\${1:${escapeFieldBraces("{a}")}}\${0}`);
+    expect(doc()).toBe("{a}\n  {a}");
+    expect(selected()).toEqual(["{a}"]);
+    type("b");
+    expect(doc()).toBe("b\n  b");
   });
 });

@@ -236,3 +236,45 @@ it("hides language-server lenses while Code Vision is off and asks again when it
     useProject.setState({ settings: null });
   }
 });
+
+const mount = (parent: HTMLElement | null) => {
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: "class A {}",
+      extensions: serverCodeLenses({ doc: 1, path: "/p/A.java", language: "java", uiMode: null, readOnly: false }),
+    }),
+    ...(parent && { parent }),
+  });
+  views.push(view);
+  return view;
+};
+const refresh = () => emitLocalIdeEvent({ type: "lspRefresh", kind: "codeLens" } as never);
+
+it("asks once more after a slow answer, however many refreshes came meanwhile", async () => {
+  vi.useFakeTimers();
+  let answer = (_: unknown) => {};
+  ipc.lspCodeLens.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+  mount(document.body);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(ipc.lspCodeLens).toHaveBeenCalledTimes(1);
+  refresh();
+  await vi.advanceTimersByTimeAsync(1000);
+  refresh();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(ipc.lspCodeLens).toHaveBeenCalledTimes(1);
+  answer({ status: "ok", data: [] });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(ipc.lspCodeLens).toHaveBeenCalledTimes(2);
+  answer({ status: "ok", data: [] });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(ipc.lspCodeLens).toHaveBeenCalledTimes(2);
+});
+
+it("asks nothing for an editor that isn't shown", async () => {
+  vi.useFakeTimers();
+  mount(null);
+  await vi.advanceTimersByTimeAsync(400);
+  refresh();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(ipc.lspCodeLens).not.toHaveBeenCalled();
+});

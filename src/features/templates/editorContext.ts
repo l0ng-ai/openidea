@@ -3,8 +3,9 @@
  * class / function names, comment tokens, whether the caret is inside a
  * string or comment. Syntax tree first, text scanning as a fallback.
  */
-import { syntaxTree } from "@codemirror/language";
+import { language as languageFacet, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
+import { C_LANGS } from "./live/builtins";
 import { camelCase, decapitalize, snakeCase, type TemplateFunctions } from "./live/model";
 
 type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]>;
@@ -55,10 +56,13 @@ export function enclosingName(state: EditorState, pos: number, kind: "class" | "
 const COMMENT_OR_STRING = /Comment|String|Docstring|Template|Char(acter)?Literal|RawString/i;
 
 export function inCommentOrString(state: EditorState, pos: number): boolean {
+  const cpp = state.facet(languageFacet)?.name === "cpp";
   for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
     if (
       !n.type.isTop &&
       COMMENT_OR_STRING.test(n.name) &&
+      // `template <class T> …` and `a<b>`, not a template string.
+      !(cpp && n.name.startsWith("Template")) &&
       n.from < pos &&
       (n.to > pos || !/String|Literal/.test(n.name))
     ) {
@@ -102,6 +106,10 @@ const STOP_WORDS = new Set([
   "valueOf",
   "build",
   "of",
+  "static_cast",
+  "dynamic_cast",
+  "const_cast",
+  "reinterpret_cast",
 ]);
 
 /**
@@ -110,7 +118,12 @@ const STOP_WORDS = new Set([
  */
 export function suggestVariableName(expr: string, language: string, fallback = "value"): string {
   const snake = language === "rust" || language === "python";
-  const cleaned = expr
+  const cFamily = C_LANGS.includes(language);
+  // An initializer (C# `new Person { Name = n }`, C++ `Point{x, y}`) doesn't name the value.
+  let source = language === "csharp" || cFamily ? expr.replace(/\{[^]*\}/, "") : expr;
+  // `std::map<int, std::vector<int>>`
+  if (cFamily) while (/<[^<>]*>/.test(source)) source = source.replace(/<[^<>]*>/g, "");
+  const cleaned = source
     .replace(/<[^<>()]*>/g, "")
     .replace(/\((?:[^()]|\([^()]*\))*\)|\[(?:[^[\]])*\]/g, "")
     .replace(/[?!&*]/g, "");
@@ -121,9 +134,43 @@ export function suggestVariableName(expr: string, language: string, fallback = "
   if (m) word = m[2]!.replace(/^_/, "");
   if (STOP_WORDS.has(word)) word = parts[parts.length - 2] ?? "";
   if (!word || /^\d/.test(word)) return fallback;
-  const name = snake ? snakeCase(word) || fallback : decapitalize(/^[A-Z]/.test(word) ? word : camelCase(word) || word);
-  return KEYWORDS.has(name) ? `${name}Value` : name;
+  // C and C++ code uses either style: `get_name()` → `name`, `make_unique()` stays as it is.
+  const asSnake = snake || (cFamily && word.includes("_"));
+  const name = asSnake
+    ? snakeCase(word) || fallback
+    : decapitalize(/^[A-Z]/.test(word) ? word : camelCase(word) || word);
+  if (/^\d/.test(name)) return fallback;
+  // `auto user = user(id)`: in C and C++ the new name hides the function in its own initializer.
+  if (cFamily && new RegExp(`(?:^|[^\\w.:>])${name.replace(/\$/g, "\\$&")}\\b`).test(expr))
+    return asSnake ? `${name}_value` : `${name}Value`;
+  return KEYWORDS.has(name) || LANGUAGE_KEYWORDS[language]?.has(name) ? `${name}Value` : name;
 }
+
+/** Keywords that are ordinary names elsewhere (Go `db.Select()`, C# `args.Object`). */
+const LANGUAGE_KEYWORDS: Record<string, ReadonlySet<string>> = {
+  ...Object.fromEntries(
+    C_LANGS.map((l) => [
+      l,
+      new Set(
+        (
+          "alignas alignof and asm auto bool catch char concept consteval constexpr constinit decltype delete " +
+          "double explicit export extern float friend goto inline int long mutable namespace noexcept not nullptr " +
+          "operator or private protected public register requires restrict short signed sizeof static template " +
+          "throw typedef typeid typename union unsigned using virtual void volatile xor"
+        ).split(" "),
+      ),
+    ]),
+  ),
+  go: new Set(["chan", "defer", "fallthrough", "go", "goto", "interface", "map", "range", "select"]),
+  csharp: new Set(
+    (
+      "abstract base bool byte char checked decimal delegate double event explicit extern finally fixed float foreach " +
+      "goto implicit int interface internal lock long namespace object operator out override params private protected " +
+      "public readonly ref sbyte sealed short sizeof stackalloc static string throw typeof uint ulong unchecked unsafe " +
+      "ushort using virtual void volatile"
+    ).split(" "),
+  ),
+};
 
 const KEYWORDS = new Set([
   "if",

@@ -39,6 +39,7 @@ import { resharperWindows } from "./keymaps/resharper-windows";
 import { usePlatform } from "./platformInfo";
 import { tx } from "./i18n";
 import { isImeKey } from "./ime";
+import { FIELD_EDIT_EVENT, fieldEditChange } from "./fieldEdit";
 import { insertPastCmdGuard } from "./webkitCmdInput";
 import { isPageSwipe, PAGE_SWIPE_EVENT } from "./pageSwipe";
 
@@ -738,23 +739,27 @@ function moveFieldCaret(field: HTMLInputElement | HTMLTextAreaElement, key: stri
 /**
  * Runs an editor action's `fieldEdit` on a writable text field: on its selection, or on the
  * word at its caret. The new text is typed in, so the field's undo and change events see it.
+ * An editor-based field (`TextField`) gets it as an event and makes the change itself.
  * False when there is nothing to change.
  */
-function editField(target: EventTarget | null, { edit, word }: NonNullable<Action["fieldEdit"]>): boolean {
+function editField(target: EventTarget | null, fieldEdit: NonNullable<Action["fieldEdit"]>): boolean {
+  const editorField = target instanceof Element ? target.closest<HTMLElement>("[data-editor-text-field]") : null;
+  if (editorField) {
+    const event = new CustomEvent(FIELD_EDIT_EVENT, { detail: fieldEdit, cancelable: true });
+    const content = editorField.querySelector(".cm-content");
+    return !!content && !content.dispatchEvent(event);
+  }
   if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return false;
   if (target.readOnly || target.disabled) return false;
   if (target instanceof HTMLInputElement && !TEXT_INPUT_TYPES.has(target.type)) return false;
-  const value = target.value;
-  let from = target.selectionStart ?? 0;
-  let to = target.selectionEnd ?? from;
-  const isWord = (at: number) => at >= 0 && at < value.length && word.test(value[at]!);
-  if (from === to) {
-    while (isWord(from - 1)) from--;
-    while (isWord(to)) to++;
-  }
-  if (from === to) return false;
-  const text = edit(value.slice(from, to));
-  if (text === null || text === value.slice(from, to)) return false;
+  const change = fieldEditChange(
+    target.value,
+    target.selectionStart ?? 0,
+    target.selectionEnd ?? target.selectionStart ?? 0,
+    fieldEdit,
+  );
+  if (!change) return false;
+  const { from, to, text } = change;
   target.setSelectionRange(from, to);
   const typed =
     typeof document.execCommand === "function" &&
@@ -863,6 +868,16 @@ function isTextTarget(target: EventTarget | null): boolean {
 }
 
 /**
+ * Whether the key reports a character other than the one its stroke names: Ctrl+Alt+L on a
+ * layout with no AltGr character there still reports `l`, so that is a shortcut.
+ */
+function typesCharacter(
+  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+): boolean {
+  return event.key.length === 1 && event.key.toUpperCase() !== strokeOf(event)?.split("+").pop();
+}
+
+/**
  * AltGr (reported as Ctrl+Alt on Windows) typing a character into a text field
  * or editor, e.g. `}` on a German or `ł` on a Polish layout: the character wins
  * over a Ctrl+Alt shortcut on the same key, as in IDEA.
@@ -876,9 +891,23 @@ export function isAltGrTyping(
   if (isMacHost() || !e.getModifierState?.("AltGraph")) return false;
   if (e.key !== "Dead" && e.key.length !== 1) return false;
   if (!isTextTarget(e.composedPath?.()[0] ?? e.target)) return false;
-  // Ctrl+Alt+L on a layout with no AltGr character there still reports `l`: that is a shortcut.
-  const key = strokeOf(e)?.split("+").pop();
-  return e.key === "Dead" || e.key.toUpperCase() !== key;
+  return e.key === "Dead" || typesCharacter(e);
+}
+
+/**
+ * A character typed with ⌥ on macOS or AltGr elsewhere, e.g. `ą` on a Polish layout, wherever
+ * focus is (a speed search on a list row). Not a shortcut on that key, which types nothing.
+ */
+export function isModifiedCharacter(
+  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"> & {
+    getModifierState?: (key: string) => boolean;
+  },
+): boolean {
+  if (event.metaKey) {
+    return false;
+  }
+  const modifier = isMacHost() ? event.altKey && !event.ctrlKey : !!event.getModifierState?.("AltGraph");
+  return modifier && typesCharacter(event);
 }
 
 function runIfEnabled(id: string, binding: string): boolean {
@@ -951,6 +980,8 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "navigate.methodHierarchy",
   "navigate.nextError",
   "navigate.prevError",
+  "emmet.nextEditPoint",
+  "emmet.previousEditPoint",
   "navigate.nextMethod",
   "navigate.previousMethod",
   "navigate.nextOccurrence",
@@ -1225,7 +1256,7 @@ export function installKeyboardDispatcher(
         return;
       }
     }
-    if (!restricted && bindings.some(([b]) => b.startsWith(seq + " "))) {
+    if (!restricted && bindings.some(([b, id]) => b.startsWith(seq + " ") && !!getAction(id))) {
       e.preventDefault();
       e.stopPropagation();
       pending.push(stroke);

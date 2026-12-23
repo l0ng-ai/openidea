@@ -24,7 +24,7 @@ import {
   type MatchResult,
 } from "@codemirror/language";
 import { history, indentWithTab } from "@codemirror/commands";
-import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import { closeBrackets } from "@codemirror/autocomplete";
 import type { EditorConfigProps } from "@/bindings";
 import type { EditorSettings } from "@/platform/ipc";
 import { editorPrefs, lineCommentStyleFor, type EditorExtras } from "@/platform/editorSettings";
@@ -64,8 +64,10 @@ import { multiCaretMouse } from "./multiCaret";
 import { columnModeExtension } from "./columnMode";
 import { bracketBlockSelect } from "./bracketBlockSelect";
 import { visibleGoalColumns } from "./verticalMotion";
-import { tabKeymap } from "./smartKeys";
+import { deletePairBackward, tabKeymap } from "./smartKeys";
+import { joinBraceReformat } from "./reformatOnBrace";
 import { editorBaseKeymap } from "./baseKeymap";
+import { recordedInput } from "./inputRecorder";
 import { occurrenceSearch } from "./editing";
 import { gutterLineDrag } from "./gutterDrag";
 import { overwriteField } from "./overwrite";
@@ -420,6 +422,7 @@ const tooltipSpace = tooltips({
 
 export function baseExtensions(o: SetupOptions): Extension {
   return [
+    recordedInput,
     tooltipSpace,
     localAppearanceField,
     compartments.font.of(fontExtension(o.settings)),
@@ -433,7 +436,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     highlightActiveLineGutter(),
     highlightSpecialChars(),
     zeroWidthJoiners,
-    history(),
+    history({ joinToEvent: joinBraceReformat }),
     compartments.caret.of(caretFor(o.settings)),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
@@ -472,7 +475,7 @@ export function baseExtensions(o: SetupOptions): Extension {
       "aria-label": tx`Editor for ${o.ctx.path}`,
     }),
     tabKeymap,
-    keymap.of([...closeBracketsKeymap, ...editorBaseKeymap, indentWithTab]),
+    keymap.of([{ key: "Backspace", run: deletePairBackward }, ...editorBaseKeymap, indentWithTab]),
     compartments.language.of(o.language ?? []),
     compartments.comments.of(commentTokens(o.info, o.ctx.language, o.ctx.path)),
     compartments.indent.of(indentExtension(o.indent ?? effectiveIndent(o.settings, o.info), o.formatIndent)),

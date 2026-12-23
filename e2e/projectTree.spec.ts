@@ -180,13 +180,50 @@ test("type-ahead jumps to a matching node", async ({ workbench: page }) => {
   await expect(tree.locator('[role="treeitem"][aria-selected="true"]')).toHaveText("README.md");
 });
 
-test("a single click shows the file in the preview tab, which the next one reuses", async ({ workbench: page }) => {
+test("a single click stays selected by default, and reuses the preview tab when enabled", async ({
+  workbench: page,
+}) => {
   const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  await page.getByRole("treeitem", { name: "README.md", exact: true }).click();
+  await expect(tabs.getByRole("tab", { name: "README.md" })).toHaveCount(0);
+  await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectModule);
+    const settings = useProject.getState().settings;
+    useProject.setState({
+      settings: { ...settings, editor: { ...settings?.editor, tabs: { ...settings?.editor?.tabs, previewTab: true } } },
+    });
+  });
   await page.getByRole("treeitem", { name: "README.md", exact: true }).click();
   await expect(tabs.getByRole("tab", { name: "README.md" })).toBeVisible();
   await page.getByRole("treeitem", { name: "settings.gradle.kts", exact: true }).click();
   await expect(tabs.getByRole("tab", { name: "settings.gradle.kts" })).toBeVisible();
   await expect(tabs.getByRole("tab", { name: "README.md" })).toHaveCount(0);
+});
+
+test("⌘1 reveals the unchanged editor file when reopening Project with Always Select Opened File", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 440 });
+  const tree = page.getByRole("tree", { name: "Project" });
+  const file = tree.getByRole("treeitem", { name: "settings.gradle.kts", exact: true });
+  await file.dblclick();
+  await expect(page.getByRole("tab", { name: "settings.gradle.kts" })).toHaveAttribute("aria-selected", "true");
+  await page.evaluate(async () => {
+    const store = "/src/features/project-tree/store.ts";
+    const { expandAll, setViewOption } = await import(/* @vite-ignore */ store);
+    setViewOption("autoscrollFromSource", true);
+    await expandAll();
+  });
+  await tree.evaluate((el) => (el.scrollTop = 0));
+  await tree.getByRole("treeitem", { name: /acme-api/ }).click();
+  await expect(file).not.toBeInViewport();
+  await page.keyboard.press("Meta+1");
+  await expect(tree).toBeHidden();
+  await page.keyboard.press("Meta+1");
+  await expect(tree).toBeFocused();
+  await expect(file).toBeInViewport({ ratio: 1 });
+  await expect(file).toHaveAttribute("aria-selected", "true");
 });
 
 test("Always Select Opened File keeps the clicked row in place for the second click", async ({ workbench: page }) => {
@@ -195,7 +232,15 @@ test("Always Select Opened File keeps the clicked row in place for the second cl
   const tabs = page.getByRole("tablist", { name: "Editor tabs" });
   await page.evaluate(async () => {
     const storeModule = "/src/features/project-tree/store.ts";
-    const { expandAll, setViewOption } = await import(/* @vite-ignore */ storeModule);
+    const projectModule = "/src/platform/project.ts";
+    const [{ expandAll, setViewOption }, { useProject }] = await Promise.all([
+      import(/* @vite-ignore */ storeModule),
+      import(/* @vite-ignore */ projectModule),
+    ]);
+    const settings = useProject.getState().settings;
+    useProject.setState({
+      settings: { ...settings, editor: { ...settings?.editor, tabs: { ...settings?.editor?.tabs, previewTab: true } } },
+    });
     setViewOption("autoscrollFromSource", true);
     await expandAll();
   });

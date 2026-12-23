@@ -320,6 +320,7 @@ describe("contributed before-commit checks", () => {
     const committing = () => useTasks.getState().tasks.find((t) => t.title === "Committing…");
     const pending = commitChanges();
     await vi.waitFor(() => expect(committing()).toMatchObject({ done: false }), { timeout: 2000 });
+    expect(committing()?.cancel).toEqual(expect.any(Function));
     written.resolve({ status: "ok", data: "commit1" });
     expect(await pending).toEqual([{ repo: "/p", id: "commit1" }]);
     expect(committing()?.done ?? true).toBe(true);

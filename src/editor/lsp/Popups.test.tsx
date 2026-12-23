@@ -5,6 +5,7 @@ import { registerAction } from "@/platform/actions";
 import { useI18n } from "@/platform/i18n";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import * as openUrl from "@/platform/openUrl";
+import * as clipboard from "@/platform/clipboard";
 import { usePlatform } from "@/platform/platformInfo";
 import "./semantic/kotlin";
 
@@ -53,7 +54,10 @@ describe("imports on paste dialog", () => {
     const onApply = vi.fn();
     openPopup({
       kind: "importsOnPaste",
-      imports: ["Import java.util.List", "Import java.util.Map"],
+      imports: [
+        { title: "Import java.util.List", choice: null },
+        { title: "Import java.util.Map", choice: null },
+      ],
       onApply,
       onClose: vi.fn(),
     });
@@ -69,10 +73,40 @@ describe("imports on paste dialog", () => {
     dispose();
   });
 
+  it("leaves the candidates of an ambiguous name to the user, one at a time", () => {
+    const dispose = registerImportsOnPasteActions();
+    const onApply = vi.fn();
+    openPopup({
+      kind: "importsOnPaste",
+      imports: [
+        { title: "Import java.util.Map", choice: null },
+        { title: "Import java.awt.List", choice: 0 },
+        { title: "Import java.util.List", choice: 0 },
+      ],
+      onApply,
+      onClose: vi.fn(),
+    });
+    render(<LspPopups />);
+    const boxes = screen.getAllByRole("checkbox");
+    const checked = () => boxes.map((box) => (box as HTMLInputElement).checked);
+    expect(checked()).toEqual([true, false, false]);
+    fireEvent.click(boxes[1]!);
+    fireEvent.click(boxes[2]!);
+    expect(checked()).toEqual([true, false, true]);
+    fireEvent.click(screen.getByRole("button", { name: "Add Imports" }));
+    expect(onApply).toHaveBeenCalledWith([0, 2]);
+    dispose();
+  });
+
   it("Cancel dismisses the dialog without applying imports", () => {
     const onClose = vi.fn();
     const onApply = vi.fn();
-    openPopup({ kind: "importsOnPaste", imports: ["Import java.util.List"], onApply, onClose });
+    openPopup({
+      kind: "importsOnPaste",
+      imports: [{ title: "Import java.util.List", choice: null }],
+      onApply,
+      onClose,
+    });
     render(<LspPopups />);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledOnce();
@@ -952,6 +986,32 @@ describe("hover documentation", () => {
     view.destroy();
   });
 
+  it("shows and copies the import statement of the current entry only", async () => {
+    const copy = vi.spyOn(clipboard, "writeClipboardText").mockResolvedValue();
+    const statement = (value: string | null) => vi.fn(async () => value);
+    const first = { ...text("first"), importStatement: statement("from shop.pricing import total") };
+    const doc = hoverDoc(first, vi.fn());
+    doc.setState({ entries: [first, text("second"), { ...text("third"), importStatement: statement(null) }] });
+    const onResize = vi.fn();
+    const el = document.body.appendChild(document.createElement("div"));
+    await act(async () => void mountHoverDoc(el, doc, onResize));
+    expect(frame(el).textContent).toContain("from shop.pricing import total");
+    expect(onResize).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Copy Import Statement" }));
+    expect(copy).toHaveBeenCalledWith("from shop.pricing import total");
+    // The copy button is gone on the next page: the view keeps the keyboard.
+    screen.getByRole("button", { name: "Copy Import Statement" }).focus();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(frame(el)).toHaveFocus();
+    await act(async () => void fireEvent.keyDown(frame(el), { key: "ArrowLeft" }));
+    for (const next of ["second", "third"]) {
+      // oxlint-disable-next-line no-await-in-loop -- one history step after the other
+      await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Forward" })));
+      expect(frame(el).textContent).toContain(next);
+      expect(screen.queryByRole("button", { name: "Copy Import Statement" })).toBeNull();
+    }
+  });
+
   it("walks its history with ← / →; Edit Source closes the hover", async () => {
     const close = vi.fn();
     const source = vi.fn(async () => loc("/p/b.ts", 3));
@@ -1004,6 +1064,16 @@ describe("hover documentation", () => {
     expect(close).toHaveBeenCalled();
     expect(show).toHaveBeenCalledWith("documentation", true);
     expect(useDocWindow.getState().entries[0]?.markup.value).toBe("hovered");
+  });
+
+  it("keeps the hover's theme classes when moving to the Documentation tool window", async () => {
+    useDocWindow.setState({ entries: [], index: 0, themeClasses: "" });
+    const el = document.body.appendChild(document.createElement("div"));
+    await act(async () => void mountHoverDoc(el, hoverDoc(text("hovered"), vi.fn(), "cm-theme-hover")));
+    render(<DocumentationWindow />);
+    fireEvent.click(screen.getByRole("button", { name: "Show in Documentation Tool Window" }));
+    expect(useDocWindow.getState().themeClasses).toBe("cm-theme-hover");
+    expect(document.querySelector<HTMLElement>('[data-lsp-doc="window"]')!).toHaveClass("cm-theme-hover");
   });
 });
 

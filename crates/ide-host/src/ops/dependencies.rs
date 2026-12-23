@@ -397,7 +397,12 @@ impl DependencyVersionSource for GoModules {
 #[path = "dependencies/go_tests.rs"]
 mod go_tests;
 
-fn go_source(project: &crate::Project, config_dir: &Path, path: &Path) -> IdeResult<GoModules> {
+/// The workspace member `path` is in, else the project, with its settings.
+pub(crate) fn go_project(
+    project: &crate::Project,
+    config_dir: &Path,
+    path: &Path,
+) -> IdeResult<(PathBuf, ide_core::settings::Settings)> {
     let member = ide_workspace::workspace::Workspace::load(&project.root)?.and_then(|workspace| {
         workspace
             .projects
@@ -409,7 +414,11 @@ fn go_source(project: &crate::Project, config_dir: &Path, path: &Path) -> IdeRes
         Some(root) => ide_workspace::SettingsStore::load(config_dir, Some(root)).effective(),
         None => project.settings.effective(),
     };
-    let root = member.unwrap_or_else(|| project.root.clone());
+    Ok((member.unwrap_or_else(|| project.root.clone()), settings))
+}
+
+fn go_source(project: &crate::Project, config_dir: &Path, path: &Path) -> IdeResult<GoModules> {
+    let (root, settings) = go_project(project, config_dir, path)?;
     let mut env = BTreeMap::new();
     ide_sdk::go::configure_environment(&root, &settings, &mut env);
     Ok(GoModules { root, env })
@@ -645,7 +654,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn host_uses_synced_document_cache_and_cursor_filter_without_network() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let text = "# 中文 😀\n[dependencies]\ntokio = { version = \"0.2\", features = [\"full\"] }\nserde = \"1.0.100\"\nlocal = { path = \"../x\", version = \"0.2\" }\n";
@@ -685,7 +694,7 @@ mod tests {
             return;
         };
         let temp = tempfile::tempdir().unwrap();
-        let base_dir = dunce::canonicalize(temp.path()).unwrap();
+        let base_dir = ide_core::canonicalize(temp.path()).unwrap();
         let root = base_dir.join("project");
         std::fs::create_dir(&root).unwrap();
         let status = std::process::Command::new(base)
@@ -774,7 +783,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn gradle_catalog_checks_shared_versions_and_filters_the_cursor() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(root.join("gradle")).unwrap();
         std::fs::create_dir_all(base.join("config")).unwrap();
@@ -825,7 +834,7 @@ localRepository = "{}"
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn package_json_completes_the_version_at_the_cursor() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let text = "{\n  \"devDependencies\": { \"@types/node\": \"^20\" }\n}\n";

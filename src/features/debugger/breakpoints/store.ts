@@ -8,6 +8,7 @@ import { movedPath } from "@/platform/fileOps";
 import { useProject } from "@/platform/project";
 import { call, commands, isTauri, type FileMove } from "@/platform/ipc";
 import {
+  changesDebugger,
   makeBreakpoint,
   sameEntries,
   sortByLine,
@@ -66,7 +67,9 @@ function sanitize(raw: unknown): BreakpointEntry[] {
         ...(b.suspend === false || (b.suspend === undefined && typeof b.logMessage === "string" && b.logMessage.trim())
           ? { suspend: false }
           : {}),
+        ...(b.suspendPolicy === "thread" ? { suspendPolicy: "thread" as const } : {}),
         ...(b.logHit === true ? { logHit: true } : {}),
+        ...(typeof b.description === "string" && b.description ? { description: b.description } : {}),
       })),
   );
 }
@@ -203,7 +206,7 @@ export function resetStatuses() {
 
 // --- mutations ----------------------------------------------------------------
 
-function setFile(path: string, list: BreakpointEntry[]) {
+function setFile(path: string, list: BreakpointEntry[], sync = true) {
   const current = useBreakpoints.getState().byFile[path] ?? [];
   if (sameEntries(current, list)) return;
   useBreakpoints.setState((s) => {
@@ -213,7 +216,7 @@ function setFile(path: string, list: BreakpointEntry[]) {
     return { byFile };
   });
   persist();
-  scheduleSync(path);
+  if (sync) scheduleSync(path);
 }
 
 export function breakpointsOf(path: string): BreakpointEntry[] {
@@ -232,7 +235,11 @@ export function addBreakpoint(path: string, line: number, props: Partial<Omit<Br
 }
 
 export function updateBreakpoint(path: string, id: string, patch: Partial<Omit<BreakpointEntry, "id">>) {
-  setFile(path, sortByLine(breakpointsOf(path).map((b) => (b.id === id ? { ...b, ...patch } : b))));
+  setFile(
+    path,
+    sortByLine(breakpointsOf(path).map((b) => (b.id === id ? { ...b, ...patch } : b))),
+    changesDebugger(patch),
+  );
 }
 
 export function removeBreakpoint(path: string, id: string) {

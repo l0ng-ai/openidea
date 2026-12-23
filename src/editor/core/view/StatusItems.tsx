@@ -19,7 +19,7 @@ import {
   fileIconName,
   revealHorizontally,
 } from "@/ui";
-import { notifications, projectItemMenu, useProjectViewLead } from "@/workbench/contributions";
+import { notifications, projectItemMenu, useEditorNavigation, useProjectViewLead } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { ENCODING_CHOICES, useEditorPrefs } from "@/platform/editorSettings";
@@ -34,7 +34,7 @@ import {
   untitledTitle,
   virtualName,
 } from "@/platform/virtualDocs";
-import { editorController, isTextInput, useEditorStatus, useGotoLine, useTabs } from "../controller";
+import { editorController, useEditorStatus, useGotoLine, useTabs } from "../controller";
 import { useBreadcrumbOverrides } from "../breadcrumbs";
 import { setLineSeparators } from "../fileAttributes";
 import { languageInfo } from "../cm/languages";
@@ -59,11 +59,11 @@ const NO_SYMBOLS: OutlineItem[] = [];
  * editor slot reports a status. Switching to a file that is still loading (or
  * replacing a preview tab) would otherwise leave the bar without a path.
  */
-function useActiveTabPath(): string | null {
+function useActiveTabInput() {
   return useTabs((s) => {
     const pane = s.panes[s.activePane];
     const tab = pane?.tabs.find((t) => t.id === pane.active);
-    return tab && isTextInput(tab.input) ? tab.input.path : null;
+    return tab?.input ?? null;
   });
 }
 
@@ -147,22 +147,10 @@ function pathCrumbs(
     segments.push({ label, icon: "folder", title: target, nav: { kind: "dir", path: target, label } });
   }
   if (project && target !== project.root && target.startsWith(project.root + "/")) {
-    // Every directory from the root to the file, eliding the middle of deep paths.
-    const dirs = relativePath(project.root, target).split("/");
-    const shown = dirs.length > 4 ? [...dirs.slice(0, 1), "…", ...dirs.slice(-2)] : dirs;
-    let consumed = 0;
-    for (const label of shown) {
-      if (label === "…") {
-        consumed = dirs.length - 2;
-        segments.push({
-          label,
-          title: dirs.join("/"),
-          run: () => void executeAction("navigate.selectIn", { path: target }),
-        });
-        continue;
-      }
-      consumed += 1;
-      const at = `${project.root}/${dirs.slice(0, consumed).join("/")}`;
+    // Every directory from the root to the file; the strip scrolls when they don't fit.
+    let at = project.root;
+    for (const label of relativePath(project.root, target).split("/")) {
+      at = `${at}/${label}`;
       segments.push({
         label,
         icon: "folder",
@@ -346,11 +334,12 @@ function CrumbNav({
  */
 export function Breadcrumbs({ className, inStatusBar = false }: { className?: string; inStatusBar?: boolean }) {
   const statusPath = useEditorStatus((s) => s.status?.path ?? null);
-  const activeTabPath = useActiveTabPath();
+  const active = useActiveTabInput();
+  const trail = useEditorNavigation((s) => s.trail);
   // The project view's node wins while the tree is the user's context (IDEA's bar
   // follows it, e.g. a folder selected there), then the editor's file.
   const lead = useProjectViewLead((s) => s.lead);
-  const path = lead?.path ?? activeTabPath ?? statusPath;
+  const path = lead?.path ?? active?.path ?? statusPath;
   const currentProject = useProject((s) => s.project);
   const project = projectFolder(currentProject, path ?? "");
   const outline = useOutline((s) => (path ? s[path] : undefined));
@@ -368,7 +357,9 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const distractionFree = useDistractionFree((s) => s.active);
   if (!shown || distractionFree) return null;
   const segments: Crumb[] = [];
-  if (path) {
+  if (!lead && trail && trail.inputKey === active?.key) {
+    segments.push(...trail.segments.map((segment) => ({ ...segment, title: segment.label })));
+  } else if (path) {
     segments.push(...pathCrumbs(project, path, isDir, filePresentation.icon));
     const file = basename(path);
     const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;

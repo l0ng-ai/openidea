@@ -187,7 +187,8 @@ test("Git Log settings group display and column options with aligned checkboxes"
   const tagNames = view.getByRole("checkbox", { name: "Show tag names" });
   const hash = columns.getByRole("checkbox", { name: "Hash" });
   await expect(view.getByRole("checkbox")).toHaveCount(4);
-  await expect(columns.getByRole("checkbox")).toHaveCount(4);
+  // Author, Hash, Revision (Subversion), Date and GitHub Commit Checks.
+  await expect(columns.getByRole("checkbox")).toHaveCount(5);
 
   for (const width of [1000, 520]) {
     await page.setViewportSize({ width, height: 760 });

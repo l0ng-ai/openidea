@@ -4,6 +4,7 @@ import { usePlatform } from "@/platform/platformInfo";
 import { registerRunConfigType } from "@/workbench/contributions";
 import {
   categoryOf,
+  configIcon,
   kindLabel,
   commandLine,
   createdConfigs,
@@ -192,8 +193,17 @@ describe("argument parsing", () => {
     expect(parseArgs("  ")).toEqual([]);
   });
 
+  it("joins lines continued with a backslash", () => {
+    expect(parseArgs("--a 1 \\\n  --b 2 \\\n--c")).toEqual(["--a", "1", "--b", "2", "--c"]);
+    expect(parseArgs('--na\\\nme "two \\\nwords" \\\n')).toEqual(["--name", "two words"]);
+    // Not continuations: single quotes, an escaped backslash, a Windows path at the end of its line.
+    expect(parseArgs("'a\\\nb' c\\\\\nd")).toEqual(["a\\\nb", "c\\", "d"]);
+    expect(parseArgs("C:\\out\\\nnext", true)).toEqual(["C:\\out\\", "next"]);
+    expect(parseArgs("--a 1 \\\n  --b 2", true)).toEqual(["--a", "1", "--b", "2"]);
+  });
+
   it("round-trips through formatArgs", () => {
-    const args = ["test", "--", "it's here", "", "$HOME", "plain"];
+    const args = ["test", "--", "it's here", "", "$HOME", "plain", "line \\\nbreak"];
     expect(parseArgs(formatArgs(args))).toEqual(args);
     expect(commandLine({ command: "cargo", args: ["run", "--bin", "my app"] })).toBe("cargo run --bin 'my app'");
   });
@@ -639,6 +649,13 @@ describe("categoryOf", () => {
     });
     expect(categoryOf("fake-server")).toBe("Servers");
     dispose();
+  });
+});
+
+describe("configIcon", () => {
+  it("shows the Gleam icon for gleam run and the test icon for gleam test", () => {
+    expect(configIcon(cfg({ id: "gleam:run", kind: "gleam" }))).toBe("file-gleam");
+    expect(configIcon(cfg({ id: "gleam:test", kind: "gleam", isTest: true }))).toBe("check");
   });
 });
 

@@ -59,7 +59,7 @@ struct Fixture {
 /// folder), a trusted workspace of them all, and `settings` applied before it opens.
 fn fixture(wrappers: &[&str], settings: impl FnOnce(&Path)) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let members: Vec<_> = (0..wrappers.len()).map(|i| base.join(format!("m{i}"))).collect();
     for (i, (member, script)) in members.iter().zip(wrappers).enumerate() {
         fs::create_dir(member).unwrap();

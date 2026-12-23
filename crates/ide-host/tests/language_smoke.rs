@@ -12,7 +12,7 @@ mod common;
 
 use ide_core::{ChangeSet, DocId, IdeEvent, Pos, Range, RequestId, TextChange};
 use ide_host::{Host, HostConfig, ops};
-use ide_lsp::types::{FormatOptions, GotoKind};
+use ide_lsp::types::{FormatOptions, GotoKind, ReferenceAccess, References};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -216,7 +216,7 @@ impl Smoke {
         warm_up: Duration,
     ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join(fixture);
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join(fixture);
         copy_dir(&fixture_dir(fixture), &root);
         for (path, text) in files {
             let path = root.join(path);
@@ -407,6 +407,45 @@ impl Smoke {
         .await;
     }
 
+    async fn usage_access(&self, of: At, expected: &[(At, ReferenceAccess)]) {
+        let (doc, pos) = self.locate(of).await;
+        let mut want = Vec::new();
+        for (usage, access) in expected {
+            let (_, start) = self.locate(*usage).await;
+            want.push((self.path(usage.file), start, access));
+        }
+        self.retry("usage access", self.warm_up, || async {
+            let found = ops::lsp::lsp_references(
+                &self.host,
+                WINDOW,
+                RequestId(1),
+                doc,
+                pos,
+                true,
+                true,
+                false,
+                ops::Channel::new(|_| {}),
+            )
+            .await;
+            let matches = |refs: &References| {
+                want.iter().all(|(path, start, access)| {
+                    refs.classified.iter().any(|r| {
+                        *r.location.path == **path
+                            && r.location.range.start == *start
+                            && r.access
+                                .as_ref()
+                                .is_some_and(|a| std::mem::discriminant(a) == std::mem::discriminant(access))
+                    })
+                })
+            };
+            match &found {
+                Ok(refs) if matches(refs) => Ok(()),
+                _ => Err(found),
+            }
+        })
+        .await;
+    }
+
     async fn hover(&self, over: At, shows: &str) {
         let (doc, pos) = self.locate(over).await;
         self.retry("hover", self.warm_up, || async {
@@ -537,7 +576,7 @@ impl Smoke {
             Indent::Spaces(n) => (n, true),
             Indent::Tabs => (4, false),
         };
-        let options = FormatOptions { tab_size, insert_spaces, on_save: false, tool: None };
+        let options = FormatOptions { tab_size, insert_spaces, on_save: false, tool: None, lsp_only: false };
         let text = self
             .retry("format", self.warm_up, || async {
                 let edits = ops::lsp::lsp_format(&self.host, WINDOW, doc, None, options.clone()).await;
@@ -1340,6 +1379,19 @@ const GO: Checks = Checks {
 #[ignore = "language smoke: needs gopls"]
 async fn go() {
     smoke("go", GO).await;
+    // Find Usages tells the reads of a field from the writes.
+    let smoke = Smoke::start("go", &GO).await.named("go_usage_access");
+    let next_id = |line| at("internal/store/store.go", line, "nextID");
+    smoke
+        .usage_access(
+            next_id("nextID int"),
+            &[
+                (next_id("return &Store{nextID: 1"), ReferenceAccess::Write),
+                (next_id("n := &Note{ID: s.nextID"), ReferenceAccess::Read),
+                (next_id("s.nextID++"), ReferenceAccess::Write),
+            ],
+        )
+        .await;
 }
 
 const JAVA: Checks = Checks {

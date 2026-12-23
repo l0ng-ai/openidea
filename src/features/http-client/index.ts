@@ -59,7 +59,9 @@ import { moduleDir } from "./endpointsWindow/model";
 import { installEndpointsStore, refreshEndpoints } from "./endpointsWindow/store";
 import type { EndpointEntry } from "@/workbench/contributions";
 import { registerAspnetEndpointProvider } from "./aspnet/routeIndex";
+import { registerGoEndpointProvider } from "./go/routeIndex";
 import { registerJaxrsEndpointProvider } from "./jaxrs/routeIndex";
+import { registerNodeEndpointProvider } from "./node/routeIndex";
 import { registerPhpEndpointProvider } from "./php/routeIndex";
 import { registerPythonEndpointProvider } from "./python/routeIndex";
 import { registerSpringEndpointProvider } from "./spring/routeIndex";
@@ -178,6 +180,8 @@ export function activate(): () => void {
     registerPythonEndpointProvider(),
     registerPhpEndpointProvider(),
     registerAspnetEndpointProvider(),
+    registerNodeEndpointProvider(),
+    registerGoEndpointProvider(),
     registerFeignNavigation(),
     registerVariableNavigation(),
     registerUrlNavigation(),
@@ -230,10 +234,10 @@ export function activate(): () => void {
       },
       {
         id: FIND_FEIGN_CLIENTS,
-        title: "Find Feign Clients",
+        title: "Find Clients",
         category: "Navigate",
         icon: "search",
-        keywords: ["spring", "feign", "client", "endpoint", "caller"],
+        keywords: ["spring", "feign", "client", "endpoint", "caller", "resttemplate", "webclient", "restclient"],
         when: SPRING_WHEN,
         run: ({ arg }) => navigateFeign("clients", arg),
       },

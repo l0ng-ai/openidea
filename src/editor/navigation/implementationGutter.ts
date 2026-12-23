@@ -13,8 +13,9 @@
  * The cache outlives the editor view (switching tabs remounts it) until other
  * files change, a language server settles or its classpath changes: on some servers (jdtls) every
  * implementation search walks the whole workspace, so asking again is costly.
- * In library sources only java-analyzer answers automatic inheritor searches, for types
- * and for methods visible in the gutter. Explicit Go to Implementation still answers.
+ * In library sources automatic inheritor searches are answered for Java alone: java-analyzer
+ * has them indexed, and jdtls looks up the declarations visible in the gutter. Explicit Go to
+ * Implementation still answers everywhere.
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
@@ -84,6 +85,7 @@ const MAX_CACHED_DOCS = 32;
 
 export interface DocMarkers {
   doc: Text;
+  library: boolean;
   cache: MarkerCache;
   outline: { items: OutlineItem[]; candidates: MarkerCandidate[] } | null;
   /** `changes` when the cache was started. */
@@ -182,7 +184,10 @@ export function watchChanges() {
 /** The cache for `doc` at `path`: kept while its text and other files are unchanged. */
 export function markersOf(path: string, doc: Text): DocMarkers {
   let entry = docMarkers.get(path);
-  if (!entry || entry.doc !== doc) entry = { doc, cache: emptyCache(), outline: null, changes };
+  // A library source keeps fewer candidates, until its module is linked to the project.
+  const library = isLibrarySource({ path, virtual: false });
+  if (!entry || entry.doc !== doc || entry.library !== library)
+    entry = { doc, library, cache: emptyCache(), outline: null, changes };
   else if (entry.changes !== changes) entry = { ...entry, cache: emptyCache(), changes };
   docMarkers.delete(path);
   docMarkers.set(path, entry);
@@ -214,10 +219,15 @@ export async function outlinedMarkers(
       const library = isLibrarySource(ctx);
       const indexed = library && ctx.language === "java" && (await indexedLibrarySource(ctx.path));
       const indexedMethods = indexed && !stale() && (await usesJavaAnalyzer(ctx.doc));
+      const jdt = ctx.path.startsWith("jdt:");
       if (!stale()) {
         entry.outline = {
           items,
-          candidates: library ? libraryCandidates(candidates, indexed, indexedMethods) : candidates,
+          candidates: !library
+            ? candidates
+            : jdt
+              ? jdtLibraryCandidates(candidates)
+              : libraryCandidates(candidates, indexed, indexedMethods),
         };
       }
     }
@@ -360,7 +370,7 @@ export async function fillMarkers(
   if (subtypes) {
     await Promise.all(
       down.map(async (c, i) => {
-        if (c.method || known.has(c) || (implementations[i]?.length ?? 0)) return;
+        if (c.method || c.viewportInheritors || known.has(c) || (implementations[i]?.length ?? 0)) return;
         try {
           const found = await subtypes(path, { line: c.line, col: c.col });
           implementations[i] = found.map((s) => ({ path: s.path, range: s.selectionRange }));
@@ -1085,6 +1095,14 @@ export function libraryCandidates(
     implicit: false,
     superGoto: undefined,
   }));
+}
+
+/**
+ * jdtls's library classes: it answers the visible declarations in one request, from the project
+ * and its dependencies without the JDK. Its type hierarchy requests search the JDK too.
+ */
+export function jdtLibraryCandidates(candidates: readonly MarkerCandidate[]): MarkerCandidate[] {
+  return libraryCandidates(candidates, true).map((c) => ({ ...c, viewportInheritors: c.inheritable }));
 }
 
 /** Whether `path` is a library file java-analyzer materialized: it finds inheritors in its index, unlike jdtls. */

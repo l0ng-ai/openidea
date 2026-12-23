@@ -131,6 +131,50 @@ describe("bottom fold arrows", () => {
     }
   });
 
+  it("keeps a fold's arrows when an edit above only moves it, and they fold where it is now", () => {
+    const view = new EditorView({ doc: text, extensions: [braces, foldingExtension()], parent: document.body });
+    const opens = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldOpen")];
+    const bottoms = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldBottom")];
+    try {
+      const firstOpens = opens();
+      const firstBottoms = bottoms();
+      expect(firstOpens).toHaveLength(2);
+      expect(firstBottoms).toHaveLength(2);
+      // A keystroke above both folds: each moves one character to the right.
+      view.dispatch({ changes: { from: 0, insert: " " } });
+      expect(opens().length).toBe(2);
+      expect(bottoms().length).toBe(2);
+      for (const [i, arrow] of opens().entries()) expect(arrow).toBe(firstOpens[i]);
+      for (const [i, arrow] of bottoms().entries()) expect(arrow).toBe(firstBottoms[i]);
+      // The kept arrow still folds its own range, where that is now.
+      opens()[0]!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(1).to, text.lastIndexOf("}") + 1]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("drops the arrows of a fold an edit removes; the ones left fold where they are", () => {
+    const view = new EditorView({ doc: text, extensions: [braces, foldingExtension()], parent: document.body });
+    const opens = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldOpen")];
+    const bottoms = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldBottom")];
+    try {
+      expect(opens()).toHaveLength(2);
+      // The outer block's header no longer ends with `{`; only the inner block can fold.
+      view.dispatch({ changes: { from: 7, to: 8, insert: " " } });
+      expect(opens()).toHaveLength(1);
+      expect(bottoms()).toHaveLength(1);
+      const inner = view.state.doc.line(2);
+      const expected = foldable(view.state, inner.from, inner.to)!;
+      opens()[0]!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([expected.from, expected.to]);
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("omits the bottom arrow for a single-line custom range", () => {
     const single = foldService.of(() => ({ from: 2, to: 6 }));
     const view = new EditorView({ doc: "a(test)", extensions: [single, foldingExtension()] });
@@ -778,6 +822,29 @@ describe("foldChipWidth", () => {
     view.destroy();
   });
 
+  it("includes kept closing text rendered in flow after the folded chip", () => {
+    const view = editor("function f({\n  x\n}) {\n  console.log(1)\n}\n");
+    const realCreateRange = document.createRange.bind(document);
+    document.createRange = () =>
+      ({
+        selectNodeContents() {},
+        getBoundingClientRect: () => ({ width: 30 }) as DOMRect,
+      }) as unknown as Range;
+    try {
+      // Fold from the end of line 1 to the start of `}` on line 3, keeping `}) {` in flow.
+      view.dispatch({ effects: foldEffect.of({ from: view.state.doc.line(1).to, to: view.state.doc.line(3).from }) });
+      const chip = view.dom.querySelector(".cm-foldPlaceholder")!;
+      chip.getBoundingClientRect = () => ({ width: 18 }) as DOMRect;
+      const anchor = document.createElement("span");
+      chip.before(anchor);
+      expect(view.dom.querySelector(".cm-line")?.textContent).toContain("}) {");
+      expect(foldChipWidth(anchor)).toBe(48);
+    } finally {
+      document.createRange = realCreateRange;
+      view.destroy();
+    }
+  });
+
   it("is zero with no chip on the line, or when the chip precedes the anchor", () => {
     const view = editor("const a = 1\nconst b = 2");
     const other = document.createElement("span");
@@ -792,6 +859,27 @@ describe("foldChipWidth", () => {
     chip.after(anchor);
     expect(foldChipWidth(anchor)).toBe(0);
     view.destroy();
+  });
+
+  it("is zero when the chip precedes the anchor even with kept closing text after the chip", () => {
+    const view = editor("function f({\n  x\n}) {\n  console.log(1)\n}\n");
+    const realCreateRange = document.createRange.bind(document);
+    document.createRange = () =>
+      ({
+        selectNodeContents() {},
+        getBoundingClientRect: () => ({ width: 30 }) as DOMRect,
+      }) as unknown as Range;
+    try {
+      view.dispatch({ effects: foldEffect.of({ from: view.state.doc.line(1).to, to: view.state.doc.line(3).from }) });
+      const chip = view.dom.querySelector(".cm-foldPlaceholder")!;
+      chip.getBoundingClientRect = () => ({ width: 18 }) as DOMRect;
+      const anchor = document.createElement("span");
+      chip.after(anchor);
+      expect(foldChipWidth(anchor)).toBe(0);
+    } finally {
+      document.createRange = realCreateRange;
+      view.destroy();
+    }
   });
 });
 

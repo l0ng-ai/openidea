@@ -13,7 +13,7 @@ import { writeDesktopText } from "@/platform/desktopFiles";
 import { formatMessage, tx, useTx } from "@/platform/i18n";
 import { useEditorPrefs } from "@/platform/editorSettings";
 import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
-import { shortcutLabel } from "@/platform/keymap";
+import { formatBinding, shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, useProject } from "@/platform/project";
 import type { RootFolder } from "@/platform/languageSettings";
 import { currentRoots, useEffectiveRoots, type ProjectFileSet } from "@/platform/projectRoots";
@@ -311,7 +311,7 @@ export function UsagesView() {
   if (!search)
     return (
       <EmptyState>
-        <T>Use Find Usages (⌥F7) on a symbol to see its usages here</T>
+        {tx`Use Find Usages (${shortcutLabel("find.usages") ?? formatBinding("Alt+F7")}) on a symbol to see its usages here`}
       </EmptyState>
     );
   const total = usageCount(search.groups);
@@ -448,7 +448,7 @@ export function UsagesView() {
             )}
           </div>
         )}
-        <UsagesSplit preview={<UsagesPreview node={visibleLead} />}>
+        <UsagesSplit preview={<UsagesPreview node={visibleLead} files={files} />}>
           <Tree<Node>
             key={`${search.id}:${accessOptions.read}:${accessOptions.write}:${fileSet}`}
             aria-label="Usages"
@@ -594,9 +594,8 @@ function UsagesSplit({ preview, children }: { preview: ReactNode; children: Reac
   );
 }
 
-function UsagesPreview({ node }: { node: Node | null }) {
+function UsagesPreview({ node, files }: { node: Node | null; files: readonly Node[] }) {
   const usage = node?.kind === "usage" ? node.usage : node?.kind === "file" ? (node.group.usages[0] ?? null) : null;
-  const search = useUsages(activeUsageSearch);
   const settings = useProject((s) => s.settings?.editor);
   const { fallbackFont } = useEditorPrefs();
   const family = settings?.fontFamily;
@@ -605,9 +604,9 @@ function UsagesPreview({ node }: { node: Node | null }) {
       ? monoFontFamily(family, fallbackFont, "var(--font-mono)")
       : undefined;
   const highlights = useMemo(() => {
-    const group = usage && search?.groups.find((g) => g.path === usage.path);
-    return (group?.usages ?? []).map((u) => ({ line: u.line, ranges: [[u.col, u.endCol] as const] }));
-  }, [usage, search?.groups]);
+    const file = usage && files.find((f) => f.key === usage.path);
+    return (file ? nodeUsages(file, files) : []).map((u) => ({ line: u.line, ranges: [[u.col, u.endCol] as const] }));
+  }, [usage, files]);
   const tabSize = useFileTabSize(usage?.path ?? null);
   return (
     <div

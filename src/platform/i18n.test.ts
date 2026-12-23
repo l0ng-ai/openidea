@@ -173,6 +173,13 @@ describe("t / locales", () => {
   it("matches source-text templates, translating the substituted text", async () => {
     expect(txTemplate("Push failed")).toBe("Push failed");
     await setLocale("zh");
+    expect(
+      txTemplate(
+        "The selected Go SDK is Go 1.24.13. The go directive in /project/go.mod requires Go 1.25.2 or newer. Choose a compatible SDK in Settings › Languages & Frameworks › Go.",
+      ),
+    ).toBe(
+      "当前选择的 Go SDK 版本为 1.24.13。/project/go.mod 中的 go 指令要求 Go 1.25.2 或更高版本。请在“设置 › 语言和框架 › Go”中选择兼容的 SDK。",
+    );
     expect(txTemplate("ruff is not installed")).toBe("ruff 未安装");
     expect(txTemplate("Language server 'gopls' is not installed")).toBe("语言服务器 'gopls' 未安装");
     expect(txTemplate("Retry failed")).toBe(`${tx("Retry")}失败`);
@@ -346,6 +353,8 @@ describe("catalogs", () => {
     "svn:ignore",
     "Flutter DevTools",
     "openidea-pair:…",
+    // The framework's name, as a live template group.
+    "Django",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
@@ -408,6 +417,8 @@ describe("catalogs", () => {
     "INSERT",
     "pg_restore",
     "psql",
+    "JavaDoc",
+    "Markdown",
     "JavaScript",
     "TypeScript",
     "Vue Router",

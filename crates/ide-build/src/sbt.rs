@@ -106,10 +106,10 @@ fn rel(root: &Path, p: &Path) -> String {
 /// Checks linked folders have a `build.sbt` and returns the form they are saved in:
 /// project-relative with forward slashes inside the root, canonical absolute outside it.
 pub fn normalize_linked_projects(root: &Path, dirs: &[String]) -> ide_core::IdeResult<Vec<String>> {
-    let root = dunce::canonicalize(root)?;
+    let root = ide_core::canonicalize(root)?;
     let mut out = Vec::new();
     for dir in dirs {
-        let path = dunce::canonicalize(root.join(dir))?;
+        let path = ide_core::canonicalize(root.join(dir))?;
         if !path.is_dir() || !path.join("build.sbt").is_file() {
             return Err(ide_core::IdeError::invalid(format!("No sbt build in {}", path.display())));
         }
@@ -124,7 +124,7 @@ pub fn normalize_linked_projects(root: &Path, dirs: &[String]) -> ide_core::IdeR
 /// The form `normalize_linked_projects` saves `dir` in, also for a folder that no longer
 /// exists, so a path the UI sends (`C:\…` on Windows) matches the saved entry.
 pub fn linked_project_key(root: &Path, dir: &str) -> String {
-    match (dunce::canonicalize(root), dunce::canonicalize(root.join(dir))) {
+    match (ide_core::canonicalize(root), ide_core::canonicalize(root.join(dir))) {
         (Ok(root), Ok(path)) => rel(&root, &path),
         _ => dir.replace('\\', "/"),
     }
@@ -659,7 +659,7 @@ lazy val projectSettings = Seq(scalacOptions += "-deprecation")
     #[test]
     fn a_linked_build_outside_the_root_keeps_its_absolute_dir() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let outside = base.join("elsewhere");
         for dir in [&root, &outside] {

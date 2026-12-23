@@ -6,6 +6,7 @@
  */
 import { Channel } from "@tauri-apps/api/core";
 import { editorsFor, whenAllSynced, whenSynced } from "@/editor/api";
+import { comparePos } from "@/editor/lsp/positions";
 import { tx } from "@/platform/i18n";
 import {
   call,
@@ -45,6 +46,13 @@ export interface ReplaceMarks {
 
 export const NO_MARKS: ReplaceMarks = { excluded: new Set(), done: new Set() };
 
+function usageFromKey(key: string): Usage {
+  // The path can contain colons, for example a Windows drive letter.
+  const col = key.lastIndexOf(":");
+  const line = key.lastIndexOf(":", col - 1);
+  return { path: key.slice(0, line), line: Number(key.slice(line + 1, col)), col: Number(key.slice(col + 1)) };
+}
+
 function usagesOf(groups: readonly UsageGroup[]): Usage[] {
   return groups.flatMap((g) => g.starts.map((s) => ({ path: g.path, line: s.line, col: s.col })));
 }
@@ -74,11 +82,64 @@ export function replaceTargets(usages: readonly Usage[]): ReplaceTarget[] {
 
 /**
  * Targets for Replace All once the search hit its limit: the backend replaces every match in
- * the scope (`allInScope`), skipping the usages among `groups` that are excluded or already replaced.
+ * the scope (`allInScope`). An exclusion can be outside the refreshed list of results.
  */
-export function skipTargets(groups: readonly UsageGroup[], marks: ReplaceMarks): ReplaceTarget[] {
-  const kept = usagesOf(groups).filter((u) => marks.excluded.has(usageKey(u)) || marks.done.has(usageKey(u)));
+export function skipTargets(marks: ReplaceMarks): ReplaceTarget[] {
+  const kept = [...new Set([...marks.excluded, ...marks.done])].map(usageFromKey);
   return [...positionsByFile(kept)].map(([path, skip]) => ({ path, skip }));
+}
+
+export interface AppliedReplace {
+  path: string;
+  edits: readonly TextEdit[];
+}
+
+function shiftPosition(pos: Pos, before: Pos, after: Pos): Pos {
+  return {
+    line: pos.line + after.line - before.line,
+    col: pos.line === before.line ? pos.col + after.col - before.col : pos.col,
+  };
+}
+
+/** The search engine returns disjoint edits in document order, all in the original coordinates. */
+function remapPositions(positions: Pos[], edits: readonly TextEdit[]): Pos[] {
+  const mapped: Pos[] = [];
+  let before: Pos = { line: 0, col: 0 };
+  let after = before;
+  let index = 0;
+  for (const pos of positions.sort(comparePos)) {
+    while (index < edits.length) {
+      const { range, new_text } = edits[index]!;
+      if (comparePos(range.end, pos) > 0) break;
+      const start = shiftPosition(range.start, before, after);
+      const lines = new_text.split(/\r\n?|\n/);
+      before = range.end;
+      after = {
+        line: start.line + lines.length - 1,
+        col: (lines.length === 1 ? start.col : 0) + lines.at(-1)!.length,
+      };
+      index++;
+    }
+    const next = edits[index];
+    // A mark inside replaced text no longer has an original match to follow.
+    if (next && comparePos(next.range.start, pos) <= 0) continue;
+    mapped.push(shiftPosition(pos, before, after));
+  }
+  return mapped;
+}
+
+export function remapExcluded(marks: ReplaceMarks, applied: readonly AppliedReplace[]): ReplaceMarks {
+  if (!applied.length || !marks.excluded.size) return marks;
+  const byPath = positionsByFile([...marks.excluded].map(usageFromKey));
+  for (const { path, edits } of applied) {
+    const positions = byPath.get(path);
+    if (positions?.length) byPath.set(path, remapPositions(positions, edits));
+  }
+  const excluded = new Set<string>();
+  for (const [path, positions] of byPath) {
+    for (const pos of positions) excluded.add(usageKey({ path, ...pos }));
+  }
+  return { ...marks, excluded };
 }
 
 export interface ReplaceCounts {
@@ -168,10 +229,28 @@ export function ipcReplaceDeps(): ReplaceDeps {
     },
     start: async (request, r, onEvent) => {
       const channel = new Channel<ReplaceEvent>();
-      channel.onmessage = onEvent;
-      await call(
-        commands.replaceInFiles(request, r.query, r.replacement, r.preserveCase, r.targets, !!r.allInScope, channel),
-      );
+      let finish!: () => void;
+      const done = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      channel.onmessage = (event) => {
+        onEvent(event);
+        if (event.type === "done") finish();
+      };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await call(
+          commands.replaceInFiles(request, r.query, r.replacement, r.preserveCase, r.targets, !!r.allInScope, channel),
+        );
+        // Wait for the channel to drain before the Find tab starts searching again.
+        const fallback = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 2000);
+        });
+        await Promise.race([done, fallback]);
+      } finally {
+        clearTimeout(timer);
+        channel.onmessage = () => {};
+      }
     },
     cancel: (request) => void commands.cancelRequest(request).catch(() => {}),
     nextRequestId,
@@ -185,9 +264,14 @@ export interface ReplaceRun {
   cancel(): void;
 }
 
+interface ReplaceObservers {
+  onProgress?: (progress: ReplaceProgress) => void;
+  onApplied?: (applied: AppliedReplace) => void;
+}
+
 export function startReplace(
   r: ReplaceRequest,
-  onProgress: (p: ReplaceProgress) => void = () => {},
+  { onProgress, onApplied }: ReplaceObservers = {},
   deps: ReplaceDeps = ipcReplaceDeps(),
 ): ReplaceRun {
   const request = deps.nextRequestId();
@@ -206,7 +290,8 @@ export function startReplace(
       progress.total = e.total;
       if (e.type === "file") progress.replacements += e.replacements;
       else progress.failures = [...progress.failures, { path: e.path, message: e.message }];
-      onProgress({ ...progress });
+      if (e.edits?.length) onApplied?.({ path: e.path, edits: e.edits });
+      onProgress?.({ ...progress });
     });
     return (
       summary ?? {

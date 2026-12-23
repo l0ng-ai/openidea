@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn the_nearest_pom_wins_and_the_walk_stops_at_the_project_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("project");
         let deep = root.join("core/src/main/resources");
         std::fs::create_dir_all(&deep).unwrap();

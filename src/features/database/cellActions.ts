@@ -5,6 +5,12 @@ import { aggregateText, defaultAggregate, type Aggregates } from "./resultView";
 
 export type CellCopy = "tsv" | "csv" | "onerow" | "header" | "rowsTsv" | "rowsCsv";
 
+/** The Copy Reference surface of a grid, or a context-menu target for one column. */
+export interface CopyReferenceTarget {
+  canCopyReference(column?: number): boolean;
+  copyReference(column?: number): void;
+}
+
 export interface CellActions {
   canToggle(): boolean;
   canSetNull(): boolean;
@@ -19,7 +25,10 @@ export interface CellActions {
   editCell(): void;
   hasSelection(): boolean;
   copy(kind: CellCopy): void;
-  /** Rows of the selection, top to bottom. */
+  /** Whether Copy Reference can name the given column, or the selected cell's column when omitted. */
+  canCopyReference(column?: number): boolean;
+  copyReference(column?: number): void;
+  /** Rows of the selection, top to bottom, as the loaded rows the editor's row actions take. */
   selectedRows(): number[];
   /** The Aggregates panel's figures for the selected cells; null without a selection. */
   aggregates(): Aggregates | null;

@@ -17,6 +17,7 @@ mod dictation;
 #[cfg(target_os = "macos")]
 mod dock_menu;
 mod events;
+mod ipc_trace;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
 mod linux_webkit;
@@ -204,6 +205,7 @@ pub fn run() {
         if request.message.command() == "user_font_data" { raw_invoke(request) } else { typed_invoke(request) }
     });
     app.invoke_handler(move |request| {
+        ipc_trace::note_command(request.message.command());
         let webview = request.message.webview_ref();
         if let Some(state) = webview.try_state::<AppState>() {
             let label = AppState::owner_window(webview.label());
@@ -211,7 +213,13 @@ pub fn run() {
             let authorized = match commands::trust_of(command) {
                 Some(trust) => match state.remote_dev.get(label) {
                     Some(connection) => connection.authorize(&state.host.trust, trust),
-                    None => state.host.authorize(webview.label(), trust),
+                    None => {
+                        let args = match request.message.payload() {
+                            tauri::ipc::InvokeBody::Json(args) => args,
+                            tauri::ipc::InvokeBody::Raw(_) => &serde_json::Value::Null,
+                        };
+                        state.host.authorize_call(webview.label(), trust, args)
+                    }
                 },
                 // Tauri's own commands (events, channels, windows, the plugins `lib.rs` adds).
                 None if command.starts_with("plugin:") => Ok(()),
@@ -336,10 +344,13 @@ pub fn run() {
         }
         tauri::WindowEvent::Destroyed => {
             // Also release a view that failed during startup, before the parent could watch it.
-            if let Some(state) = window.try_state::<AppState>()
-                && let Ok(project) = state.host.project(window.label())
-            {
-                project.agents.unsubscribe(window.label());
+            if let Some(state) = window.try_state::<AppState>() {
+                if let Ok(project) = state.host.project(window.label()) {
+                    project.agents.unsubscribe(window.label());
+                }
+                // Any window can be the one a plugin is asking, an auxiliary one included:
+                // without this its prompt survives the window and the plugin waits forever.
+                state.plugins.forget_client(window.label());
             }
             window_zoom::forget(window.label());
             if let Some(menu_state) = window.try_state::<menu::MenuState>() {
@@ -380,7 +391,6 @@ pub fn run() {
                     };
                     crate::updates::forget_window(window.app_handle(), window.label());
                     state.close_project_with(window.label(), reason);
-                    state.plugins.forget_client(window.label());
                 }
                 tray::sync(window.app_handle());
             }
@@ -427,7 +437,7 @@ pub fn run() {
             tracing::info!(?code, "exit requested");
         }
         if let tauri::RunEvent::Exit = event {
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
             tracing::info!(restart, "exiting");
@@ -439,6 +449,7 @@ pub fn run() {
                 };
                 ide_db::stop_external_tunnels_on_exit();
                 state.web_server.stop_within(&state.host.runtime, std::time::Duration::from_secs(3));
+                state.host.web.remove_html();
                 state.host.stop_processes_on_exit();
                 state.host.mcp.stop(&state.host);
                 state.host.clear_workspace_edit_history_on_exit();

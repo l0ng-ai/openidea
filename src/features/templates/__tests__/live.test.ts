@@ -278,6 +278,14 @@ describe("expansion", () => {
     expect(apply("", e.snippet, 0).text).toBe("({a: 1})");
   });
 
+  it("keeps only the first line of a multi-line field value, without an unclosed brace", () => {
+    const e = expandTemplate(
+      { body: "log($V$);$END$", variables: [{ name: "V", expression: "clipboard()" }] },
+      { fns: { clipboard: () => "if (x) {\n  y();\n}" } },
+    );
+    expect(apply("", e.snippet, 0).text).toBe("log(if (x) );");
+  });
+
   it("filters by context and scope", () => {
     const ts = applicableTemplates(BUILTIN_TEMPLATES, "typescript");
     expect(ts.some((t) => t.abbrev === "log")).toBe(true);
@@ -397,6 +405,93 @@ describe("expansion", () => {
     expect(nameFrom("404")).toBe("Component404");
     expect(nameFrom("2fa-form")).toBe("Component2faForm");
     expect(nameFrom("")).toBe("");
+  });
+
+  it("ships the Django template group for Django and Jinja HTML templates", () => {
+    const templates = BUILTIN_TEMPLATES.filter((t) => t.group === "Django");
+    expect(templates.map((t) => t.abbrev)).toEqual([
+      "autoescape",
+      "block",
+      "comment",
+      "csrf_token",
+      "cycle",
+      "extends",
+      "filter",
+      "firstof",
+      "for",
+      "if",
+      "ifchanged",
+      "include",
+      "load",
+      "now",
+      "spaceless",
+      "static",
+      "templatetag",
+      "url",
+      "verbatim",
+      "with",
+    ]);
+    expect(new Set(templates.map((t) => t.id)).size).toBe(templates.length);
+    expect(templates.every((t) => t.id.startsWith("django."))).toBe(true);
+    expect(
+      templates.every(
+        (t) => t.contexts.length === 2 && t.contexts.includes("django-html") && t.contexts.includes("jinja-html"),
+      ),
+    ).toBe(true);
+    for (const lang of ["django-html", "jinja-html"])
+      expect(
+        applicableTemplates(BUILTIN_TEMPLATES, lang)
+          .filter((t) => t.group === "Django")
+          .map((t) => t.id),
+      ).toEqual(templates.map((t) => t.id));
+    for (const lang of ["python", "html", "jinja", "typescript", "xml"])
+      expect(applicableTemplates(BUILTIN_TEMPLATES, lang).some((t) => t.group === "Django")).toBe(false);
+    for (const t of templates) {
+      expect(t.description).toBeTruthy();
+      expect(t.body).toContain("$END$");
+      for (const name of bodyVariables(t.body)) expect(t.variables?.some((v) => v.name === name)).toBe(true);
+    }
+  });
+
+  it.each([
+    ["autoescape", "{% autoescape on %}\n\t\n{% endautoescape %}", ["MODE"]],
+    ["block", "{% block content %}\n\t\n{% endblock %}", ["NAME"]],
+    ["comment", "{% comment %}\n\t\n{% endcomment %}", []],
+    ["csrf_token", "{% csrf_token %}", []],
+    ["cycle", "{% cycle 'odd' 'even' %}", ["A", "B"]],
+    ["extends", '{% extends "base.html" %}', ["NAME"]],
+    ["filter", "{% filter lower %}\n\t\n{% endfilter %}", ["NAME"]],
+    ["firstof", "{% firstof var1 var2 %}", ["FIRST", "SECOND"]],
+    ["for", "{% for item in items %}\n\t\n{% endfor %}", ["ITEM", "ITEMS"]],
+    ["if", "{% if condition %}\n\t\n{% endif %}", ["COND"]],
+    ["ifchanged", "{% ifchanged %}\n\t\n{% endifchanged %}", []],
+    ["include", '{% include "partial.html" %}', ["NAME"]],
+    ["load", "{% load static %}", ["NAME"]],
+    ["now", '{% now "Y-m-d" %}', ["FORMAT"]],
+    ["spaceless", "{% spaceless %}\n\t\n{% endspaceless %}", []],
+    ["static", "{% static 'path/to/file' %}", ["PATH"]],
+    ["templatetag", "{% templatetag openblock %}", ["NAME"]],
+    ["url", "{% url 'home' %}", ["NAME"]],
+    ["verbatim", "{% verbatim %}\n\t\n{% endverbatim %}", []],
+    ["with", "{% with total=value %}\n\t\n{% endwith %}", ["NAME", "VALUE"]],
+  ] as const)("expands Django %s with its defaults and tab stops", (abbrev, preview, fields) => {
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "django-html").find(
+      (t) => t.group === "Django" && t.abbrev === abbrev,
+    )!;
+    expect(template).toBeDefined();
+    const expanded = expandTemplate(template);
+    expect(expanded.preview).toBe(preview);
+    expect(expanded.fields).toEqual(fields);
+    const result = apply(abbrev, expanded.snippet, 0, abbrev.length);
+    expect(result.text).toBe(preview.replaceAll("\t", "  "));
+    expect(result.sel.length).toBeGreaterThan(0);
+  });
+
+  it("selects the first field of a Django template", () => {
+    const block = expandTemplate(BUILTIN_TEMPLATES.find((t) => t.id === "django.block")!);
+    const django = apply("block", block.snippet, 0, "block".length);
+    expect(django.text).toBe("{% block content %}\n  \n{% endblock %}");
+    expect(django.sel[0]).toEqual([9, 16]);
   });
 
   it("writes PHP variables with their $", () => {
@@ -679,6 +774,18 @@ describe("editor context", () => {
     expect(suggestVariableName("loadUserProfile(id)", "python")).toBe("load_user_profile");
     expect(suggestVariableName("fetchUsers()", "typescript")).toBe("fetchUsers");
     expect(suggestVariableName("42", "typescript")).toBe("value");
+    expect(suggestVariableName("args.Object", "csharp")).toBe("objectValue");
+    expect(suggestVariableName("args.object", "java")).toBe("object");
+    expect(suggestVariableName("user->get_name()", "cpp")).toBe("name");
+    expect(suggestVariableName("getUser(my_id)", "cpp")).toBe("user");
+    expect(suggestVariableName("Point{first_x, y}", "cpp")).toBe("point");
+    expect(suggestVariableName("load_user(id)", "c")).toBe("load_user_value");
+    expect(suggestVariableName("std::placeholders::_1", "cpp")).toBe("value");
+    expect(suggestVariableName("*it", "cpp")).toBe("itValue");
+    expect(suggestVariableName("node->next", "c")).toBe("next");
+    expect(suggestVariableName("static_cast<int>(x)", "cpp")).toBe("value");
+    expect(suggestVariableName("std::map<int, std::vector<int>>()", "cpp")).toBe("map");
+    expect(suggestVariableName("Foo::Register()", "cpp")).toBe("registerValue");
   });
 });
 

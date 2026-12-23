@@ -270,6 +270,22 @@ describe("settings pages", () => {
     expect(usePostfixSettings.getState().disabled).not.toContain("ts.if");
   });
 
+  it("previews a template that depends on the enclosing function", () => {
+    render(<PostfixPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Go" }));
+    fireEvent.click(screen.getByText(".rr"));
+    expect(screen.getByRole("region", { name: "Template preview" })).toHaveTextContent(
+      "if expr != nil { return expr }",
+    );
+  });
+
+  it("previews a template that uses the expression's text", () => {
+    render(<PostfixPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Java" }));
+    fireEvent.click(screen.getByText(".soutv"));
+    expect(screen.getByRole("region", { name: "Template preview" })).toHaveTextContent(/println\("(\S+) = " \+ \1\);/);
+  });
+
   it("adds, edits and removes a postfix template of the selected language", () => {
     render(<PostfixPage />);
     fireEvent.click(screen.getByRole("tab", { name: "Java" }));
@@ -336,6 +352,16 @@ describe("settings pages", () => {
 });
 
 describe("dialogs", () => {
+  it("previews both Rust module layouts for the same input", () => {
+    render(<NewFileDialogHost />);
+    act(() => openNewFileDialog({ directory: "/p", templateId: "rust" }));
+    const name = screen.getByLabelText("Name");
+    fireEvent.change(name, { target: { value: "demo/src/HttpClient" } });
+    expect(name).toHaveAccessibleDescription(/demo\/src\/http_client\.rs$/);
+    fireEvent.keyDown(name, { key: "ArrowDown" });
+    expect(name).toHaveAccessibleDescription(/demo\/src\/http_client\/mod\.rs$/);
+  });
+
   it("offers Exception inside New Java Class", () => {
     render(<NewFileDialogHost />);
     act(() => openNewFileDialog({ directory: "/p/src/main/java/com/acme" }));

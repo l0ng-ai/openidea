@@ -8,7 +8,7 @@ import { EditorView } from "@codemirror/view";
 import { tx } from "@/platform/i18n";
 import { writeClipboardText } from "@/platform/clipboard";
 import type { LineClipboardOptions } from "@/platform/editorSettings";
-import { dispatchPaste, filterCopiedText, linePasteMode } from "./cm/clipboard";
+import { dispatchPaste, filterCopiedText, linePasteMode, replacesWholeLines } from "./cm/clipboard";
 
 export const MAX_CLIPBOARD_ENTRIES = 30;
 
@@ -199,7 +199,7 @@ export function clipboardHistoryExtension(options: LineClipboardOptions): Extens
         if (
           view.state.readOnly ||
           !isLinewiseClipboardText(text) ||
-          !view.state.selection.ranges.every((range) => range.empty)
+          !(view.state.selection.ranges.every((range) => range.empty) || replacesWholeLines(view.state, text))
         )
           return false;
         dispatchPaste(view, text);

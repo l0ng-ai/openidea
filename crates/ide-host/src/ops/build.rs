@@ -1,5 +1,6 @@
 //! Maven / Gradle tool windows (the build model and its background sync) and
 //! Build › Build Project (compiling with the project's build system).
+mod container;
 mod source_encoding;
 mod starters;
 pub use starters::SpringStarters;
@@ -22,7 +23,8 @@ use ide_build::maven::completion::{
 };
 use ide_build::maven::sources;
 use ide_build::maven::{
-    PomGoto, PomManagedDeclaration, PomNavigationOptions, default_local_repo, local_repository_of, user_settings_file,
+    PomDuplicateDependency, PomGoto, PomManagedDeclaration, PomNavigationOptions, default_local_repo,
+    local_repository_of, user_settings_file,
 };
 use ide_build::pom_edit::{ArtifactKey, Exclusion};
 use ide_build::{BuildModel, BuildTool, SyncOptions, SyncProgress};
@@ -38,6 +40,9 @@ use std::time::{Duration, Instant};
 /// POM gutters in several editors refresh together. A very short cache lets those
 /// requests share one reactor scan without serving a stale module list after edits settle.
 const MAVEN_MODULE_CACHE_TTL: Duration = Duration::from_millis(250);
+/// How long a container toolchain's tool may take to answer `--version`: the image's first
+/// `docker run` may pull, but a daemon that hangs must not hold the settings page.
+const CONTAINER_TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 type MavenModuleCache = HashMap<String, (Instant, Vec<ide_build::maven::ModulePom>)>;
 static MAVEN_MODULES: OnceLock<Mutex<MavenModuleCache>> = OnceLock::new();
 
@@ -286,6 +291,23 @@ fn pom_navigation_options(project: &Project, settings: &Settings) -> PomNavigati
     }
 }
 
+/// The toolchain a CMake profile names, resolved at launch time. A name that no longer exists
+/// is an error: falling back to the default toolchain would build with another one, or on this
+/// machine, without saying so.
+pub(super) fn cmake_toolchain<'a>(
+    settings: &'a Settings,
+    name: Option<&str>,
+) -> IdeResult<Option<&'a ide_core::settings::Toolchain>> {
+    if let Some(name) = name
+        && ide_run::cmake_toolchain::missing(&settings.toolchains, name)
+    {
+        return Err(ide_core::IdeError::not_found(format!(
+            "Toolchain '{name}' no longer exists; choose one in Settings › Toolchains"
+        )));
+    }
+    Ok(ide_run::cmake_toolchain::find(&settings.toolchains, name.unwrap_or_default()))
+}
+
 /// Adds a CMake toolchain's environment under `env`: its environment file's variables, and
 /// vcvarsall's when it is a Visual Studio toolchain. `Some(name)` is the toolchain of a profile
 /// (empty = the default); `None` is a configuration of a build directory the IDE found itself
@@ -295,7 +317,7 @@ pub(super) fn apply_cmake_toolchain_env(
     settings: &Settings,
     name: Option<&str>,
 ) -> IdeResult<()> {
-    let Some(toolchain) = ide_run::cmake_toolchain::find(&settings.toolchains, name.unwrap_or_default()) else {
+    let Some(toolchain) = cmake_toolchain(settings, name)? else {
         return Ok(());
     };
     // The environment file first: what it sets wins over vcvarsall's.
@@ -323,9 +345,36 @@ pub(super) fn apply_cmake_toolchain(config: &mut ide_run::RunConfig, settings: &
     apply_cmake_toolchain_env(&mut config.env, settings, name.as_deref())
 }
 
+/// The Docker toolchain a CMake profile names (`None` = the default one), when it is one: a
+/// build in it happens in a container, so what it produces stays there.
+pub(super) fn cmake_container<'a>(
+    settings: &'a Settings,
+    name: Option<&str>,
+) -> IdeResult<Option<&'a ide_core::settings::Toolchain>> {
+    Ok(cmake_toolchain(settings, name)?.filter(|t| t.kind == ide_core::settings::ToolchainKind::Docker))
+}
+
+/// Runs a CMake configuration in its profile's container when its toolchain is a Docker one:
+/// the binary a build there produced is only runnable there.
+pub(super) fn wrap_cmake_container(
+    config: &mut ide_run::RunConfig,
+    root: &Path,
+    settings: &Settings,
+    toolchain: &str,
+    docker_dir: &Path,
+) -> IdeResult<()> {
+    container::Containers::new(settings, root, docker_dir).config(config, toolchain)
+}
+
 /// Build Project of a CMake project builds with its active profile, so with that profile's
-/// toolchain environment; without profiles, with the default toolchain's environment file.
-fn apply_cmake_profile_toolchain(plan: &mut compile::BuildPlan, root: &Path, settings: &Settings) -> IdeResult<()> {
+/// toolchain environment; without profiles, with the default toolchain's environment file. A
+/// profile on a Docker toolchain builds in that toolchain's container.
+fn apply_cmake_profile_toolchain(
+    plan: &mut compile::BuildPlan,
+    root: &Path,
+    settings: &Settings,
+    docker_dir: &Path,
+) -> IdeResult<()> {
     if plan.system != compile::BuildSystem::CMake {
         return Ok(());
     }
@@ -335,16 +384,23 @@ fn apply_cmake_profile_toolchain(plan: &mut compile::BuildPlan, root: &Path, set
         Some(None) => return Ok(()),
         None => None,
     };
+    let mut containers = container::Containers::new(settings, root, docker_dir);
     for step in &mut plan.steps {
         apply_cmake_toolchain_env(&mut step.env, settings, name)?;
+        containers.step(step, name.unwrap_or_default())?;
     }
     Ok(())
 }
 
 /// Build and Run use the same selected toolchain and module-local runtime discovery.
-fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) -> IdeResult<compile::BuildPlan> {
+fn prepare_plan(
+    mut plan: compile::BuildPlan,
+    root: &Path,
+    settings: &Settings,
+    docker_dir: &Path,
+) -> IdeResult<compile::BuildPlan> {
     if plan.system == compile::BuildSystem::CMake {
-        apply_cmake_profile_toolchain(&mut plan, root, settings)?;
+        apply_cmake_profile_toolchain(&mut plan, root, settings, docker_dir)?;
         return Ok(plan);
     }
     let kind = match plan.system {
@@ -369,9 +425,18 @@ fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) 
             extras: Default::default(),
         };
         config.extras.module = Some(ide_core::ipc_path::to_ipc(&step.cwd));
+        // go_steps sets a default workspace for out-of-tree members. Keep explicit overrides.
+        if kind == "go"
+            && config.env.contains_key("GOWORK")
+            && (settings.languages.go.modules.env.get("GOWORK").is_some_and(|v| !v.trim().is_empty())
+                || ide_core::process::host_var_os_in(&step.cwd, "GOWORK").is_some())
+        {
+            config.env.remove("GOWORK");
+        }
         ide_sdk::apply::apply_to_run_configs(std::slice::from_mut(&mut config), root, settings);
         if kind == "go" {
             config.extras.params.insert("useTags".into(), "true".into());
+            ide_sdk::go::check_run_sdk(root, &config)?;
             ide_sdk::go::apply_to_run(&mut config, &settings.languages.go.build_tags);
         }
         step.program = config.command;
@@ -379,6 +444,92 @@ fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) 
         step.env = config.env;
     }
     Ok(plan)
+}
+
+/// Settings › Toolchains for a Docker toolchain: each tool is asked inside the image, by the
+/// name a build there would use, so the answer is the one a build gets.
+fn check_container_toolchain(
+    toolchain: &ide_core::settings::Toolchain,
+    docker_dir: &Path,
+) -> IdeResult<ToolchainCheck> {
+    let exec = match container::toolchain_exec(toolchain, docker_dir) {
+        Ok(exec) => exec,
+        // No image or no daemon: the page shows it under each tool, where a tool is edited.
+        Err(e) => return Ok(check_problems(&e.message)),
+    };
+    let tools = ide_run::cmake_toolchain::tools(toolchain);
+    let chosen = |key: &str| -> Option<String> {
+        match key {
+            "cmake" => tools.cmake.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            "buildTool" => tools.build_tool.clone(),
+            "cCompiler" => tools.c_compiler.clone(),
+            "cxxCompiler" => tools.cxx_compiler.clone(),
+            _ => tools.debugger.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        }
+    };
+    let mut out = ToolchainCheck::new();
+    for (key, fallbacks) in ide_run::cmake_toolchain::FALLBACKS {
+        // Nothing debugs in the container yet, so its debugger is not asked for.
+        if key == "debugger" {
+            continue;
+        }
+        let name = chosen(key).or_else(|| fallbacks.first().map(|n| (*n).to_owned()));
+        out.insert(key.into(), check_container_tool(&exec, name));
+    }
+    Ok(out)
+}
+
+/// Every tool of a toolchain with the same `problem`, for a toolchain that cannot be checked at
+/// all (no image, no docker CLI, a daemon elsewhere).
+fn check_problems(problem: &str) -> ToolchainCheck {
+    ide_run::cmake_toolchain::FALLBACKS
+        .iter()
+        .map(|(key, _)| ((*key).to_owned(), ToolCheck { problem: Some(problem.to_owned()), ..Default::default() }))
+        .collect()
+}
+
+/// The `--version` of a tool of a containerized toolchain, or why the image cannot run it.
+fn check_container_tool(exec: &ide_core::container::ContainerExec, name: Option<String>) -> ToolCheck {
+    let Some(name) = name else {
+        return ToolCheck { problem: Some("Not found".into()), ..Default::default() };
+    };
+    let shown = Some(name.clone());
+    let launched = exec.probe(&name, Path::new("/"), &ide_core::container::unique_name());
+    let mut command = std::process::Command::new(&launched.program);
+    command.args(&launched.args).envs(&launched.env);
+    // Bounded as a tool on this machine is: an image that pulls, or a daemon that hangs, must
+    // not hold the settings page's check open.
+    let out =
+        match ide_core::cli_process::CliTool::new("docker", ide_core::cli_process::Decoding::ToolOutput).run(
+            command,
+            CONTAINER_TOOL_TIMEOUT,
+            None,
+        ) {
+            Ok(out) => out,
+            Err(e) => {
+                // Killing `docker run` leaves the container: it is removed, as a cancelled build's is.
+                if let Some(cleanup) = &launched.cleanup {
+                    let mut command = std::process::Command::new(&cleanup.program);
+                    command.args(&cleanup.args).envs(&cleanup.env);
+                    let _ = ide_core::cli_process::CliTool::new("docker", ide_core::cli_process::Decoding::ToolOutput)
+                        .run(command, CONTAINER_TOOL_TIMEOUT, None);
+                }
+                return ToolCheck { path: shown, problem: Some(e.message), ..Default::default() };
+            }
+        };
+    let text = out.stdout + &out.stderr;
+    let version = text.lines().map(str::trim).find(|l| !l.is_empty()).map(String::from);
+    // `docker run` itself fails when it cannot start the command, so its message explains it.
+    if out.success {
+        return ToolCheck { path: shown, version, problem: None };
+    }
+    // The image has no such program: docker says so at length, with the message a build gets.
+    if text.contains("executable file not found in $PATH") {
+        let problem = "Not found in the image".to_owned();
+        return ToolCheck { path: shown, version: None, problem: Some(problem) };
+    }
+    let problem = text.lines().map(str::trim).find(|l| !l.is_empty()).map(String::from).or(Some("Not found".into()));
+    ToolCheck { path: shown, version: None, problem }
 }
 
 /// The [`Project::build_problems`] key of the builds of Android modules, from the Build window and
@@ -662,7 +813,11 @@ async fn check_tool(path: Option<std::path::PathBuf>) -> ToolCheck {
 /// Settings › Toolchains: which executable each tool of `toolchain` resolves to, and its version.
 /// Only `--version` runs; the settings are IDE-wide, so no project needs to be trusted.
 #[command(trust = always)]
-pub async fn toolchain_check(toolchain: ide_core::settings::Toolchain) -> IdeResult<ToolchainCheck> {
+pub async fn toolchain_check(host: &Host, toolchain: ide_core::settings::Toolchain) -> IdeResult<ToolchainCheck> {
+    if toolchain.kind == ide_core::settings::ToolchainKind::Docker {
+        let docker_dir = host.data_dir.clone();
+        return blocking(move || check_container_toolchain(&toolchain, &docker_dir)).await;
+    }
     let tools = ide_run::cmake_toolchain::tools(&toolchain);
     let chosen = |key: &str| -> Option<std::path::PathBuf> {
         match key {
@@ -1048,6 +1203,12 @@ pub async fn build_sync(
                             env: g.env.clone(),
                             gradle_command: Some(g.command.clone()),
                             ..options.clone()
+                        };
+                        // The build as the published model names it, so the Sync tab can find its node.
+                        let build = if *root == p.root { g.dir.clone() } else { workspace::absolute(root, &g.dir) };
+                        let progress = |mut p: SyncProgress| {
+                            p.build = Some(build.clone());
+                            progress(p);
                         };
                         ide_build::sync_gradle_model(root, cache, g, &options, &token, &progress)?;
                     }
@@ -1499,6 +1660,34 @@ pub async fn maven_managed_declarations(
         };
         let declarations = ide_build::maven::managed_declarations_with(&text, &path, options, modules);
         if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { Ok(declarations) }
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Duplicate `<dependency>` declarations in a Maven POM, scoped per `<dependencies>` block and
+/// resolved with inherited parent properties and active profiles. Cancel with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn maven_duplicate_dependencies(
+    host: &Host,
+    window: &str,
+    pom: String,
+    request: RequestId,
+) -> IdeResult<Vec<PomDuplicateDependency>> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = blocking(move || {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let given = Path::new(&pom);
+        let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
+        let text = project.text_of(&path)?;
+        let settings = project.settings.effective();
+        let options = pom_navigation_options(&project, &settings);
+        let duplicates = ide_build::maven::duplicate_dependencies_with(&text, &path, options);
+        if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { Ok(duplicates) }
     })
     .await;
     host.end_request(request);
@@ -2027,14 +2216,15 @@ pub(crate) fn structure_inputs(
             ide_sdk::java::pick_jdk(&installed, compile::language_release(level)).cloned()
         })
         .map(|j| compile::StructureJdk { home: j.home, major: j.major });
+    let (sources, tests): (Vec<PathBuf>, Vec<PathBuf>) = (of(RootKind::Source), of(RootKind::Test));
+    let encoding = structure_javac_encoding(root, settings, sources.iter().chain(&tests));
     let roots = compile::StructureRoots {
-        sources: of(RootKind::Source),
-        tests: of(RootKind::Test),
+        sources,
+        tests,
         resources: of(RootKind::Resources),
         test_resources: of(RootKind::TestResources),
         excluded: of(RootKind::Excluded),
-        // One `-encoding` for the whole build: the project's, as Settings › File Encodings sets it.
-        encoding: Some(project_javac_encoding(root, settings)),
+        encoding: Some(encoding),
         javac_options: ide_run::import::split_args(&settings.build.javac_options),
     };
     (ps, roots, jdk)
@@ -2066,6 +2256,7 @@ pub(crate) fn structure_launch_build(
         jdk: &jdk,
         language_level: &settings.languages.java.language_level,
         javac_heap_mb: settings.build.javac_heap_mb,
+        javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
         cache,
         jar: &jar,
         service,
@@ -2085,10 +2276,25 @@ pub(crate) fn structure_launch_build(
     }))
 }
 
-/// The project's file encoding as javac names it.
-fn project_javac_encoding(root: &Path, settings: &Settings) -> String {
+/// javac's one `-encoding` for the module, as IntelliJ's JPS picks it: the first Settings ›
+/// File Encodings mapping (in path order) of a folder holding or inside a source root, or of
+/// a `.java` file in one; else the project's encoding.
+fn structure_javac_encoding<'a>(
+    root: &Path,
+    settings: &Settings,
+    source_roots: impl Iterator<Item = &'a PathBuf> + Clone,
+) -> String {
     let defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(root));
-    super::java::javac_charset(defaults.project_encoding_for(root).label)
+    let applies = |path: &Path| {
+        let mut roots = source_roots.clone();
+        if path.extension().is_some_and(|e| e == "java") {
+            roots.any(|r| path.starts_with(r))
+        } else {
+            path.is_dir() && roots.any(|r| path.starts_with(r) || r.starts_with(path))
+        }
+    };
+    let mapped = defaults.mappings.iter().find(|(path, _)| applies(path)).map(|(_, label)| label.as_str());
+    super::java::javac_charset(mapped.unwrap_or(defaults.project_encoding_for(root).label))
 }
 
 fn cmake_plan(
@@ -2097,18 +2303,26 @@ fn cmake_plan(
     configs: &[ide_run::RunConfig],
     id: &str,
     settings: &Settings,
+    docker_dir: &Path,
 ) -> IdeResult<compile::BuildPlan> {
     let commands = ide_run::cmake_build_configs(configs, id)?;
     let title = commands.last().map(|c| c.name.clone()).unwrap_or_default();
     let mut steps = Vec::new();
+    let mut containers = container::Containers::new(settings, root, docker_dir);
     for mut config in commands {
         let cwd = ide_core::project_roots::resolve(root, config.cwd.as_deref().unwrap_or(Path::new("")));
+        let toolchain = cmake_toolchain_of(&config).map(|n| n.unwrap_or_default().to_owned());
         apply_cmake_toolchain(&mut config, settings)?;
         ide_run::prepare_cmake(&config, &cwd)?;
         if kind == BuildKind::Rebuild && config.args.first().is_some_and(|a| a == "--build") {
             config.args.insert(2, "--clean-first".into());
         }
-        steps.push(compile::BuildStep::cmake(&config.command, config.args, cwd, config.env));
+        let mut step = compile::BuildStep::cmake(&config.command, config.args, cwd, config.env);
+        // The profile a step belongs to names the toolchain, so a container of its own image.
+        if let Some(toolchain) = toolchain {
+            containers.step(&mut step, &toolchain)?;
+        }
+        steps.push(step);
     }
     Ok(compile::BuildPlan { system: compile::BuildSystem::CMake, title, steps })
 }
@@ -2138,7 +2352,7 @@ pub async fn build_run(
     let config_dir = host.config_dir.clone();
     let token = host.begin_project_request(window, request);
     let launch_project = project.clone();
-    let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
+    let (service, data_dir, docker_dir) = (host.java_build.clone(), host.local_data_dir.clone(), host.data_dir.clone());
     let result = blocking(move || {
         let single = cmake.is_none() && ide_workspace::workspace::Workspace::load(&root)?.is_none();
         if single && launch_project.build_problems.started(GRADLE_PROBLEMS) {
@@ -2190,6 +2404,7 @@ pub async fn build_run(
                     )?,
                     &root,
                     &settings,
+                    &docker_dir,
                 )?;
                 let _ = on_event.send(BuildEvent::Started { system: plan.system, title: plan.title.clone() });
                 let _ = on_event.send(BuildEvent::Output {
@@ -2219,11 +2434,11 @@ pub async fn build_run(
         let plan = if let Some(id) = cmake {
             launch_caches.push(cache.clone());
             let configs = super::run::cmake_configs(&root, &settings, &config_dir)?;
-            match cmake_plan(&root, kind, &configs, &id, &settings) {
+            match cmake_plan(&root, kind, &configs, &id, &settings, &docker_dir) {
                 Ok(plan) => plan,
                 Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
                     let configs = super::run::project_configs(&root, &settings, &config_dir)?;
-                    cmake_plan(&root, kind, &configs, &id, &settings)?
+                    cmake_plan(&root, kind, &configs, &id, &settings, &docker_dir)?
                 }
                 Err(e) => return Err(e),
             }
@@ -2247,6 +2462,7 @@ pub async fn build_run(
                     )?,
                     member,
                     &settings,
+                    &docker_dir,
                 )?;
                 let plan =
                     with_android(plan, &launch_project, member, &workspace::cache_at(&root, &cache, member), &settings);
@@ -2270,13 +2486,29 @@ pub async fn build_run(
                 Some(&cache),
                 &token,
             ) {
-                Ok(plan) => {
-                    with_android(prepare_plan(plan, &root, &settings)?, &launch_project, &root, &cache, &settings)
-                }
+                Ok(plan) => with_android(
+                    prepare_plan(plan, &root, &settings, &docker_dir)?,
+                    &launch_project,
+                    &root,
+                    &cache,
+                    &settings,
+                ),
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
                     let (ps, roots, jdk) = structure_inputs(&root, &settings, &detected);
-                    if let (Some(jdk), Some(jar)) = (jdk.as_ref(), ide_sdk::java::java_build_jar(&data_dir)) {
+                    let javac = || {
+                        compile::structure_plan(
+                            &root,
+                            &ps,
+                            &roots,
+                            jdk.as_ref(),
+                            &settings.languages.java.language_level,
+                            kind,
+                            &cache,
+                        )
+                    };
+                    let jar = ide_sdk::java::java_build_jar(&data_dir);
+                    let java = if let (Some(jdk), Some(jar)) = (jdk.as_ref(), jar) {
                         let ctx = compile::StructureBuildContext {
                             root: &root,
                             ps: &ps,
@@ -2284,6 +2516,7 @@ pub async fn build_run(
                             jdk,
                             language_level: &settings.languages.java.language_level,
                             javac_heap_mb: settings.build.javac_heap_mb,
+                            javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
                             cache: &cache,
                             jar: &jar,
                             service: &service,
@@ -2311,7 +2544,7 @@ pub async fn build_run(
                                 }
                                 return Ok(res);
                             }
-                            Ok(None) => return Err(e),
+                            Ok(None) => None,
                             Err(err) if err.kind == ide_core::error::ErrorKind::Cancelled => return Err(err),
                             Err(err) => {
                                 tracing::warn!(
@@ -2322,19 +2555,22 @@ pub async fn build_run(
                                     text: format!("Incremental build failed, falling back to javac: {}\n", err.message),
                                     stderr: true,
                                 });
+                                javac()?
                             }
                         }
+                    } else {
+                        javac()?
+                    };
+                    match java {
+                        Some(plan) => plan,
+                        None if file.is_none() => {
+                            let (_, excludes) = launch_project.excluded_dirs(&settings);
+                            let skip = |dir: &Path| crate::project::is_excluded_dir(&root, &excludes, dir);
+                            let plan = compile::go_modules_plan(&root, kind, &skip, &token)?.ok_or(e)?;
+                            prepare_plan(plan, &root, &settings, &docker_dir)?
+                        }
+                        None => return Err(e),
                     }
-                    compile::structure_plan(
-                        &root,
-                        &ps,
-                        &roots,
-                        jdk.as_ref(),
-                        &settings.languages.java.language_level,
-                        kind,
-                        &cache,
-                    )?
-                    .ok_or(e)?
                 }
                 Err(e) => return Err(e),
             }
@@ -2687,7 +2923,7 @@ mod reimport_tests {
     #[test]
     fn an_offline_reload_leaves_java_analyzer_alone() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         std::fs::write(root.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
         let scope = workspace::Scope { root: root.clone(), cache: root.join("cache"), settings: Settings::default() };
         let model = load(&scope.root, &scope.cache, &scope.settings);
@@ -2706,7 +2942,7 @@ mod published_model_tests {
     fn a_reload_without_its_reply_publishes_what_the_whole_model_would() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let pom = |dir: &Path, body: &str| {
             std::fs::create_dir_all(dir).unwrap();
@@ -2814,7 +3050,7 @@ mod junit_report_module_tests {
     #[test]
     fn maven_reports_use_the_declared_reactor_not_every_nested_pom() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let scope = workspace::Scope { root: root.clone(), cache: base.join("cache"), settings: Settings::default() };
         let write = |dir: &Path, contents: &str| {
@@ -2849,7 +3085,7 @@ mod junit_report_module_tests {
     #[test]
     fn maven_reports_cover_the_modules_of_profiles_maven_turns_on_by_itself() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let jdk = base.join("jdk-21");
         std::fs::create_dir_all(jdk.join("bin")).unwrap();
@@ -2904,7 +3140,7 @@ mod junit_report_module_tests {
     #[test]
     fn gradle_reports_use_the_owning_build_not_independent_linked_builds() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let independent = root.join("independent");
         let child = root.join("child");
         let nested = child.join("nested");
@@ -3001,7 +3237,7 @@ mod build_tool_settings_tests {
         });
         let configs = [configure, build];
         for kind in [BuildKind::Build, BuildKind::Rebuild] {
-            let plan = cmake_plan(root.path(), kind, &configs, "target", &Settings::default()).unwrap();
+            let plan = cmake_plan(root.path(), kind, &configs, "target", &Settings::default(), root.path()).unwrap();
             assert_eq!(plan.system, compile::BuildSystem::CMake);
             assert_eq!(plan.steps.len(), 2);
             assert_eq!(plan.steps[0].args, configs[0].args);
@@ -3016,6 +3252,70 @@ mod build_tool_settings_tests {
                 assert_eq!(step.env["PROFILE"], "release");
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn build_project_compiles_deep_go_modules_without_a_workspace_file() {
+        if ide_core::process::find_executable("go", &ide_core::tool_path::search_path()).is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        for name in ["services/team/notes/api", "shared"] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("go.mod"), format!("module example.com/{name}\ngo 1.22\n")).unwrap();
+            std::fs::write(dir.join("lib.go"), "package lib\n").unwrap();
+        }
+        let host = Host::new(crate::HostConfig::for_test(&base));
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let sink = steps.clone();
+        let events = Channel::new(move |event| {
+            if let BuildEvent::Step { cwd, .. } = event {
+                sink.lock().unwrap().push(PathBuf::from(cwd));
+            }
+        });
+        let built = build_run(&host, "main", BuildKind::Build, None, None, RequestId::next(), vec![], events).await;
+        host.shutdown().await;
+        let built = built.unwrap();
+        assert_eq!(built.system, compile::BuildSystem::Go);
+        assert!(built.success, "{:?}", built.messages);
+        assert_eq!(*steps.lock().unwrap(), [root.join("services/team/notes/api"), root.join("shared")]);
+    }
+
+    #[test]
+    fn go_build_reports_the_configured_sdk_and_the_required_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let go = root.join("sdk/bin").join(format!("go{}", std::env::consts::EXE_SUFFIX));
+        std::fs::create_dir_all(go.parent().unwrap()).unwrap();
+        std::fs::write(&go, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(root.join("sdk/VERSION"), "go1.24.13").unwrap();
+        std::fs::write(root.join("go.mod"), "module demo\ngo 1.25.2\n").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.go.goroot = "sdk".into();
+        settings.languages.go.modules.env.insert("GOWORK".into(), "off".into());
+        settings.languages.go.modules.env.insert("GOTOOLCHAIN".into(), "local".into());
+        let plan = compile::plan(
+            root,
+            &Default::default(),
+            BuildKind::Build,
+            None,
+            None,
+            None,
+            &ide_core::CancellationToken::new(),
+        )
+        .unwrap();
+        let err = prepare_plan(plan, root, &settings, root).unwrap_err();
+        assert!(err.message.contains("1.24.13") && err.message.contains("1.25.2"), "{err}");
     }
 
     #[test]
@@ -3058,6 +3358,7 @@ mod build_tool_settings_tests {
                 .unwrap(),
                 root,
                 &settings,
+                root,
             )
             .unwrap();
             assert_eq!(plan.steps[0].program, program);
@@ -3071,7 +3372,7 @@ mod build_tool_settings_tests {
     #[test]
     fn linking_retains_the_implicit_build_and_unlinking_all_stays_empty() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for name in ["a", "b", "excluded"] {
             std::fs::create_dir(root.join(name)).unwrap();
             std::fs::write(root.join(name).join("settings.gradle"), format!("rootProject.name = '{name}'")).unwrap();
@@ -3098,7 +3399,7 @@ mod build_tool_settings_tests {
     #[test]
     fn settings_resolve_each_linked_builds_own_wrapper() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let mut settings = Settings::default();
         settings.languages.java.gradle.linked_projects = Some(vec!["a".into(), "b".into()]);
         let executable = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
@@ -3117,7 +3418,7 @@ mod build_tool_settings_tests {
     #[test]
     fn model_for_maven_sync_goals_and_compile_uses_runner_jre() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join("pom.xml"),
             r#"<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>app</artifactId><version>1</version></project>"#
         ).unwrap();
@@ -3171,7 +3472,7 @@ mod build_tool_settings_tests {
     #[test]
     fn maven_discovery_respects_exclusions_but_keeps_links_and_modules() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for dir in ["scratch/tool", "services/copy", "services/app", "services/app/child"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             let modules = if dir == "services/app" { "<modules><module>child</module></modules>" } else { "" };
@@ -3209,7 +3510,7 @@ mod build_tool_settings_tests {
     #[test]
     fn changing_project_jdk_updates_the_next_maven_build() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(
             root.join("pom.xml"),
             r#"<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>app</artifactId><version>1</version></project>"#,
@@ -3245,7 +3546,7 @@ mod build_tool_settings_tests {
     fn a_maven_sync_is_current_for_the_jdk_of_its_root() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let mvn = base.join("maven/bin/mvn");
         std::fs::create_dir_all(mvn.parent().unwrap()).unwrap();
         std::fs::write(&mvn, "#!/bin/sh\n").unwrap();
@@ -3320,7 +3621,7 @@ mod build_tool_settings_tests {
     #[test]
     fn recompile_uses_the_encoding_the_editor_reads_for_each_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let mut settings = Settings::default();
         settings.editor.encodings.project = "gbk".into();
         let documents = ide_workspace::Documents::new(
@@ -3347,7 +3648,7 @@ mod build_tool_settings_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn single_file_plan_falls_back_to_project_structure_and_resolves_workspace_scope() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let plain = base.join("plain");
         let java_file = plain.join("src/Main.java");
         std::fs::create_dir_all(java_file.parent().unwrap()).unwrap();
@@ -3420,7 +3721,7 @@ mod maven_completion_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn completes_dependency_coordinates_from_the_local_repository_then_central() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, repo) = (base.join("project"), base.join("repository"));
         std::fs::create_dir_all(&root).unwrap();
         // Settings › Maven's local repository points at the fixture, so the
@@ -3499,7 +3800,7 @@ mod maven_completion_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn completes_catalog_coordinates_from_google_maven_local_repo_and_cache() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, repo) = (base.join("project"), base.join("repository"));
         std::fs::create_dir_all(root.join("gradle")).unwrap();
         std::fs::create_dir_all(base.join("config")).unwrap();
@@ -3600,6 +3901,7 @@ ide_command::domain!(
     gradle_unlink_projects,
     maven_dependency_completion,
     maven_dependency_declaration,
+    maven_duplicate_dependencies,
     maven_edit_starters,
     maven_exclude_dependency,
     maven_goto_declaration,
@@ -3695,13 +3997,87 @@ mod structure_encoding_tests {
 
     #[test]
     fn a_project_structure_build_compiles_in_the_project_encoding() {
-        let root = Path::new("/project");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src");
+        std::fs::create_dir_all(src.join("legacy")).unwrap();
+        let encoding = |settings: &Settings| structure_javac_encoding(root, settings, [&src].into_iter());
         let mut settings = Settings::default();
-        assert_eq!(project_javac_encoding(root, &settings), "UTF-8");
+        assert_eq!(encoding(&settings), "UTF-8");
         settings.editor.encodings.project = "GBK".into();
-        assert_eq!(project_javac_encoding(root, &settings), "GBK");
+        assert_eq!(encoding(&settings), "GBK");
         settings.editor.encodings.project = "windows-1252".into();
-        assert_eq!(project_javac_encoding(root, &settings), "windows-1252");
+        assert_eq!(encoding(&settings), "windows-1252");
+    }
+
+    /// As IntelliJ's JPS: the module compiles in the first encoding mapped to a folder holding
+    /// or inside its source roots, or to one of its `.java` files; other mappings don't count.
+    #[test]
+    fn a_project_structure_build_compiles_in_the_encoding_mapped_to_its_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src");
+        std::fs::create_dir_all(src.join("legacy")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        let encoding = |settings: &Settings| structure_javac_encoding(root, settings, [&src].into_iter());
+        let mut settings = Settings::default();
+        let mappings = &mut settings.editor.encodings.mappings;
+        mappings.insert("docs".into(), "big5".into());
+        mappings.insert("src/notes.txt".into(), "big5".into());
+        mappings.insert("Outside.java".into(), "big5".into());
+        assert_eq!(encoding(&settings), "UTF-8");
+
+        settings.editor.encodings.mappings.insert("src/legacy/Old.java".into(), "gbk".into());
+        assert_eq!(encoding(&settings), "GBK");
+        settings.editor.encodings.mappings.insert("src/legacy".into(), "gb18030".into());
+        assert_eq!(encoding(&settings), "gb18030");
+        settings.editor.encodings.mappings.insert("src".into(), "windows-1252".into());
+        assert_eq!(encoding(&settings), "windows-1252");
+        let mut above = Settings::default();
+        above.editor.encodings.mappings.insert("docs".into(), "big5".into());
+        assert_eq!(structure_javac_encoding(root, &above, [&root.join("docs/src")].into_iter()), "Big5");
+    }
+
+    /// #11792: a GBK source the user set to GBK in a UTF-8 project builds.
+    #[test]
+    fn a_project_structure_build_reads_a_source_mapped_to_gbk() {
+        if ide_sdk::java::installed_jdks().is_empty() {
+            eprintln!("skipped: no JDK installed");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let source = root.join("src/com/a/Greeter.java");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let text = "package com.a;\n// \u{4e2d}\u{6587}\npublic class Greeter { String hi = \"\u{4f60}\u{597d}\"; }\n";
+        let (gbk, _, _) = encoding_rs::GBK.encode(text);
+        std::fs::write(&source, &gbk).unwrap();
+        let detected = ide_workspace::roots::detect(&root);
+        let mut settings = Settings::default();
+        settings.project_structure.source_roots = vec!["src".into()];
+        let (cache, data) = (tmp.path().join("cache"), tmp.path().join("data"));
+        let service = ide_build::jbuild::JavaBuildService::default();
+        let cancel = CancellationToken::new();
+        let build = |settings: &Settings| {
+            structure_launch_build(
+                &root,
+                settings,
+                &detected,
+                &cache,
+                &data,
+                &service,
+                false,
+                BuildKind::Rebuild,
+                &cancel,
+                &|_| {},
+            )
+            .expect("the project's Java sources are built")
+            .unwrap()
+        };
+        assert!(build(&settings).failure.is_some(), "UTF-8 cannot read the GBK source");
+        settings.editor.encodings.mappings.insert("src/com/a/Greeter.java".into(), "gbk".into());
+        assert_eq!(build(&settings).failure, None);
+        assert!(root.join("out/production/app/com/a/Greeter.class").is_file());
     }
 
     #[test]
@@ -3728,5 +4104,78 @@ mod structure_encoding_tests {
 
         settings.editor.encodings.mappings.insert("legacy/src/main/java".into(), "utf-16le".into());
         assert_eq!(crate::ops::java::javac_encoding_for(root, &settings, &legacy_src), "UTF-16");
+    }
+}
+
+#[cfg(test)]
+mod maven_duplicate_dependencies_tests {
+    use super::maven_duplicate_dependencies;
+    use crate::ops::doc::doc_open;
+    use crate::{Host, HostConfig};
+    use ide_core::{Pos, Range, RequestId, TextEdit};
+
+    #[tokio::test]
+    async fn reads_unsaved_open_document_edits_and_inherits_parent_properties() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("host");
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <groupId>com.acme</groupId>
+  <artifactId>parent</artifactId>
+  <version>1.0.0</version>
+  <packaging>pom</packaging>
+  <properties>
+    <shared.group>org.acme.shared</shared.group>
+  </properties>
+</project>"#,
+        )
+        .unwrap();
+        let child_path = root.join("app/pom.xml");
+        let clean_child = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <parent>
+    <groupId>com.acme</groupId>
+    <artifactId>parent</artifactId>
+    <version>1.0.0</version>
+  </parent>
+  <artifactId>app</artifactId>
+  <dependencies>
+    <dependency>
+      <groupId>${shared.group}</groupId>
+      <artifactId>core</artifactId>
+    </dependency>
+  </dependencies>
+</project>"#;
+        std::fs::write(&child_path, clean_child).unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+
+        // Clean POM on disk has no duplicates.
+        let initial = maven_duplicate_dependencies(&host, "main", "app/pom.xml".into(), RequestId(1)).await.unwrap();
+        assert!(initial.is_empty());
+
+        // Open the child POM and insert a duplicate resolved through the parent's `<properties>` without saving.
+        let opened = doc_open(&host, "main", child_path.clone()).await.unwrap();
+        let insert_line = 12; // right before `  </dependencies>`
+        project
+            .documents
+            .apply_edits(
+                opened.id,
+                &[TextEdit {
+                    range: Range::new(Pos::new(insert_line, 0), Pos::new(insert_line, 0)),
+                    new_text: "    <dependency>\n      <groupId>org.acme.shared</groupId>\n      <artifactId>core</artifactId>\n    </dependency>\n".into(),
+                }],
+            )
+            .unwrap();
+
+        let dups = maven_duplicate_dependencies(&host, "main", "app/pom.xml".into(), RequestId(2)).await.unwrap();
+        assert_eq!(dups.len(), 2);
+        assert_eq!(dups[0].coordinate, "org.acme.shared:core");
+        assert_eq!(dups[0].other_lines, vec![13]);
+        assert_eq!(dups[1].coordinate, "org.acme.shared:core");
+        assert_eq!(dups[1].other_lines, vec![9]);
     }
 }

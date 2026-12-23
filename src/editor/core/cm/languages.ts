@@ -11,6 +11,8 @@ import {
   LanguageDescription,
   LanguageSupport,
   StreamLanguage,
+  continuedIndent,
+  DocInput,
   delimitedIndent,
   type Language,
   indentNodeProp,
@@ -18,6 +20,7 @@ import {
   language as languageFacet,
   syntaxTree,
   type StreamParser,
+  type TreeIndentContext,
 } from "@codemirror/language";
 import { NodeProp, type SyntaxNode } from "@lezer/common";
 import { styleTags, tags as t } from "@lezer/highlight";
@@ -27,10 +30,15 @@ import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
 import { wildcardMatch } from "@/platform/fileTypes";
 import { CSS_TAGS } from "./cssTags";
+import { jsChainIndent } from "./jsChains";
 import { JS_TAGS } from "./jsTags";
-import { rustMacro, rustSelf } from "./highlight";
+import { literalBounds } from "./javaLiterals";
+import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
+import { jsonEscapes } from "./jsonEscapes";
 import { docCommentTags } from "./docCommentTags";
+import { SCRIPT_RANGE_LANGUAGES, inScriptRange, scriptRangesField } from "./scriptRanges";
 import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
+import { kotlinLanguageComments } from "./kotlinLanguageComments";
 import type { FencedCodeMode } from "./markdown";
 import { sqlEditorLanguage } from "../../sqlEditorLanguage";
 
@@ -321,6 +329,13 @@ const OWN_MODES = [
     load: () => import("./helm").then((m) => m.goTemplate()),
   }),
   LanguageDescription.of({
+    name: "Go HTML Template",
+    alias: ["gohtml"],
+    extensions: ["gohtml"],
+    filename: /\.html?\.gotmpl$/i,
+    load: () => import("./gohtml").then((m) => m.goHtml()),
+  }),
+  LanguageDescription.of({
     name: "Helm Template",
     alias: ["helm-template"],
     load: () => import("./helm").then((m) => m.helmTemplate()),
@@ -477,13 +492,22 @@ export async function languageDescriptionFor(
   firstLine?: string,
   backend: DocBackend | null = infosBackend,
 ): Promise<LanguageDescription | null> {
+  return (await languageAndModeFor(path, firstLine, backend)).desc;
+}
+
+/** `languageDescriptionFor` with the backend language id it went by (`null` when not detected). */
+export async function languageAndModeFor(
+  path: string,
+  firstLine?: string,
+  backend: DocBackend | null = infosBackend,
+): Promise<{ language: string | null; desc: LanguageDescription | null }> {
   const open = editorsFor(path)[0]?.ctx;
-  if (open) return findLanguageDescription(open.uiMode, path);
+  if (open) return { language: open.language, desc: findLanguageDescription(open.uiMode, path) };
   const detected = await backend?.languageOf?.(path, firstLine).catch(() => null);
   const uiMode = detected
     ? (detected.uiMode ?? languageInfo(detected.language)?.uiMode ?? null)
     : (uiModeForPath(path) ?? null);
-  return findLanguageDescription(uiMode, path);
+  return { language: detected?.language ?? null, desc: findLanguageDescription(uiMode, path) };
 }
 
 /** Supports `patchSupport` produced; `desc.support` is the unpatched one when its `load()` ran elsewhere. */
@@ -577,6 +601,13 @@ const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
   JSX: JS_TAGS,
   TSX: JS_TAGS,
   Java: JAVA_TAGS,
+  JSON: {
+    "{ }": jsonBraces,
+    "[ ]": jsonBrackets,
+    ":": jsonColon,
+    ",": jsonComma,
+    PropertyName: jsonPropertyKey,
+  },
   // CLion colours `this` as a keyword, RustRover `self`.
   "C++": { this: t.keyword },
   Rust: {
@@ -607,6 +638,50 @@ const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
 
 const bracedIndent = delimitedIndent({ closing: "}" });
 
+/** Whitespace and comments only: what may sit between an annotation and the code it annotates. */
+const AFTER_ANNOTATION = /^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*$/;
+
+const memberContinuation = continuedIndent({ except: /^\s*\{/ });
+
+/** Whether `cx.pos` is inside a text block's content, closed or not. */
+function inTextBlock(cx: TreeIndentContext): boolean {
+  // The outer tree: a `// language=` injection mounted over the block hides TextBlock from resolveInner.
+  for (let n: SyntaxNode | null = cx.node.resolve(cx.pos, -1); n && n !== cx.node; n = n.parent) {
+    if (n.name === "TextBlock") {
+      const text = literalBounds(n, new DocInput(cx.state.doc));
+      return text.from <= cx.pos && cx.pos <= text.to;
+    }
+    // `"""` with no line break after it yet parses as `""` and an error quote.
+    if (n.type.isError && cx.state.sliceDoc(n.from - 2, n.from + 1) === '"""') return true;
+  }
+  return false;
+}
+
+/** Where `node`'s own code ends: recovered errors and comments trailing it don't count. */
+function codeEnd(node: SyntaxNode): number {
+  for (let child = node.lastChild; child; child = child.prevSibling)
+    if (!child.type.isError && child.name !== "LineComment" && child.name !== "BlockComment")
+      return child.firstChild ? codeEnd(child) : child.to;
+  return node.from;
+}
+
+/** A member's annotations are part of its declaration; the line after one starts the member, not a continuation. */
+function javaMemberIndent(cx: TreeIndentContext): number | null {
+  // A text block's lines are its content: the stock rules leave them alone.
+  if (inTextBlock(cx)) return cx.continue();
+  // Error recovery can leave a declaration missing its `;` in charge of the lines after it.
+  const code = cx.textAfter.search(/\S/);
+  if (code >= 0 && cx.pos + code >= codeEnd(cx.node)) return cx.continue();
+  for (let mod = cx.node.getChild("Modifiers")?.firstChild; mod; mod = mod.nextSibling)
+    if (
+      (mod.name === "Annotation" || mod.name === "MarkerAnnotation") &&
+      mod.to <= cx.pos &&
+      AFTER_ANNOTATION.test(cx.state.sliceDoc(mod.to, cx.pos))
+    )
+      return cx.baseIndent;
+  return memberContinuation(cx);
+}
+
 /**
  * JSX tags pair up as HTML's do: Enter between `<div>` and `</div>` puts the caret on an
  * indented line of its own with the closing tag below, and the tags match each other.
@@ -620,6 +695,9 @@ const JSX_TAG_PAIRS = [
 const EXTRA_PROPS: Record<string, NonNullable<Parameters<LRLanguage["configure"]>[0]["props"]>> = {
   JSX: JSX_TAG_PAIRS,
   TSX: JSX_TAG_PAIRS,
+  // The stock grammar continues only statements: a member's unfinished initializer stayed at the
+  // member's column, where a local variable's goes one level deeper.
+  Java: [indentNodeProp.add({ "FieldDeclaration ConstantDeclaration": javaMemberIndent })],
   // clang-format's built-in styles (NamespaceIndentation: None, no extern block indent) keep the
   // contents of `namespace x { … }` and `extern "C" { … }` at the level of the braces' line.
   "C++": [
@@ -629,6 +707,15 @@ const EXTRA_PROPS: Record<string, NonNullable<Parameters<LRLanguage["configure"]
         cx.node.parent?.name === "NamespaceDefinition" || cx.node.parent?.name === "LinkageSpecification"
           ? cx.baseIndent
           : bracedIndent(cx),
+    }),
+  ],
+  // The stock grammar indents nothing inside `[ … ]`, `array( … )` and call arguments, so a
+  // multi-line array falls back to its statement's continuation indent.
+  PHP: [
+    indentNodeProp.add({
+      ArrayExpression: delimitedIndent({ closing: "]" }),
+      ValueList: delimitedIndent({ closing: ")" }),
+      ArgList: delimitedIndent({ closing: ")" }),
     }),
   ],
 };
@@ -649,7 +736,7 @@ const annotationIndent = indentService.of((cx, pos) => {
   for (let node: SyntaxNode | null = tree.resolveInner(pos, -1); node; node = node.parent) {
     if (node.name !== "Annotation" && node.name !== "MarkerAnnotation") continue;
     // The break must follow the whole annotation, with at most whitespace or a comment between.
-    if (node.to > pos || !/^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/.test(state.sliceDoc(node.to, pos))) return undefined;
+    if (node.to > pos || !AFTER_ANNOTATION.test(state.sliceDoc(node.to, pos))) return undefined;
     if (!JAVA_ANNOTATION.test(state.sliceDoc(node.from, node.to))) return undefined;
     const line = state.doc.lineAt(node.from);
     return cx.countColumn(line.text, line.text.search(/\S|$/));
@@ -705,6 +792,48 @@ const caseBodyIndent = indentService.of((cx, pos) => {
   return cx.countColumn(before, before.search(/\S|$/)) + cx.unit;
 });
 
+/** Enter after a YAML key with nothing beside it goes to its children's column, else one level past the key. */
+const yamlIndent = indentService.of((cx, pos) => {
+  if (cx.simulatedBreak == null || cx.textAfterPos(pos).trim()) return undefined;
+  const state = cx.state;
+  const line = state.doc.lineAt(pos);
+  const tree = syntaxTree(state);
+  if (tree.length < pos) return undefined;
+  const before = line.text.slice(0, pos - line.from);
+  let end = pos;
+  const node = tree.resolveInner(pos, -1);
+  if (node.name === "Comment") {
+    end = node.from;
+  }
+  while (end > line.from && /[ \t]/.test(state.sliceDoc(end - 1, end))) {
+    end--;
+  }
+  const previousNode = tree.resolveInner(end, -1);
+  const mapping = previousNode.parent?.parent;
+  // In flow mappings such as `{key: …}`, CodeMirror aligns continuations with the first key.
+  if (mapping?.name !== "BlockMapping") return undefined;
+  const keyNode = previousNode.prevSibling;
+  if (
+    previousNode.name === ":" &&
+    previousNode.parent?.name === "Pair" &&
+    keyNode?.name === "Key" &&
+    keyNode.from >= line.from
+  ) {
+    let value = previousNode.nextSibling;
+    while (value?.name === "Comment") value = value.nextSibling;
+    // The key's children are on the lines below: the new line joins them. A block starts right after the `:`.
+    const child = value?.getChild("Pair") ?? value?.getChild("-") ?? value;
+    if (child) return child.from > line.to ? cx.column(child.from, 1) : undefined;
+    return cx.countColumn(before, keyNode.from - line.from) + cx.unit;
+  }
+  // A leading comment can be the mapping's first child. Align with the first pair instead.
+  if (mapping.firstChild?.name === "Comment") {
+    const pairNode = mapping.getChild("Pair");
+    if (pairNode) return cx.column(pairNode.from, 1);
+  }
+  return undefined;
+});
+
 /**
  * Kotlin: Enter after a `when` branch's `->` or an assignment's `=` with nothing after it
  * continues one level deeper (the branch body or the assigned expression follows), as IDEA does.
@@ -743,7 +872,18 @@ const EXTRA_SUPPORT: Record<string, Extension[]> = {
   C: [caseBodyIndent],
   "C++": [...cppAccessSpecifierIndent, caseBodyIndent],
   PHP: [caseBodyIndent],
-  Kotlin: [kotlinContinuation],
+  JSON: [jsonEscapes],
+  Kotlin: [kotlinContinuation, kotlinLanguageComments(templateLanguage)],
+  YAML: [yamlIndent],
+  JavaScript: [jsChainIndent],
+  TypeScript: [jsChainIndent],
+  JSX: [jsChainIndent],
+  TSX: [jsChainIndent],
+  "Angular TypeScript": [jsChainIndent],
+  Astro: [jsChainIndent],
+  HTML: [jsChainIndent],
+  Svelte: [jsChainIndent],
+  Vue: [jsChainIndent],
 };
 
 function patchSupport(desc: LanguageDescription, support: LanguageSupport): LanguageSupport {
@@ -879,7 +1019,7 @@ export function fallbackIndent(language?: string): Extension {
     for (let n = curLine.number - 1; n >= 1; n--) {
       const prev = cx.state.doc.line(n);
       if (!/\S/.test(prev.text)) continue;
-      const base = cx.countColumn(prev.text, prev.text.search(/\S|$/));
+      const base = cx.lineIndent(prev.from);
       const code = stripComment(prev.text);
       if (closingBracket) return /[{([]$/.test(code) ? base : Math.max(0, base - cx.unit);
       if (opensBlock(code, language)) return base + cx.unit;
@@ -888,6 +1028,25 @@ export function fallbackIndent(language?: string): Extension {
     }
     return 0;
   });
+}
+
+/**
+ * The language data at a position. In a page that embeds a script language (CFML), the line comment
+ * and `/* *\/` belong to the script ranges and the block comment of the definition to the markup,
+ * where a line comment would print on the page.
+ */
+function scriptAwareData(
+  lang: string | undefined,
+  info: LanguageInfo | undefined,
+  data: Record<string, unknown>,
+): (state: EditorState, pos: number) => readonly Record<string, unknown>[] {
+  if (!lang || !SCRIPT_RANGE_LANGUAGES.has(lang) || !info?.lineComment || !info.blockComment) return () => [data];
+  const script = { ...data, commentTokens: { line: info.lineComment, block: { open: "/*", close: "*/" } } };
+  const markup = {
+    ...data,
+    commentTokens: { block: { open: info.blockComment[0], close: info.blockComment[1] } },
+  };
+  return (state, pos) => [inScriptRange(state, pos) ? script : markup];
 }
 
 /** Comment tokens and fallback indentation from the backend definition, below the mode's own data. */
@@ -906,7 +1065,8 @@ export function commentTokens(info: LanguageInfo | undefined, language = info?.i
     data.commentTokens = tokens;
   }
   if (needsIndent) data.indentOnInput = /^\s*[}\])]$/;
-  const out: Extension[] = [Prec.lowest(EditorState.languageData.of(() => [data]))];
+  const out: Extension[] = [Prec.lowest(EditorState.languageData.of(scriptAwareData(lang, info, data)))];
+  if (hasComments && lang && SCRIPT_RANGE_LANGUAGES.has(lang)) out.push(scriptRangesField);
   if (needsIndent) out.push(Prec.lowest(fallbackIndent(lang)));
   return out;
 }

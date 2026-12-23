@@ -311,7 +311,6 @@ function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, Ti
       <IconButton
         icon={icon}
         action={action.id}
-        title={action.title}
         shortcut={shortcutLabel(action.id) ?? (action.id === "navigate.searchEverywhere" ? "⇧⇧" : undefined)}
         iconSize={iconSize}
         className={styles.tool}
@@ -337,7 +336,7 @@ function CompactTitle({ title }: { title?: string }) {
  * the caption buttons. `dialog`: a dialog window's bar (Settings), close button only; with
  * `maximize` (the diff window) also the maximize button.
  * `lightEdit`: a LightEdit window's bar, its title and the menu but no toolbar widgets.
- * `compact`: IDEA's compact header (Distraction Free, View › Appearance › Toolbar off).
+ * `compact`: IDEA's compact header (Distraction Free, Presentation Mode, View › Appearance › Toolbar off).
  * `bare`: the window frame only.
  */
 export function TitleBar({

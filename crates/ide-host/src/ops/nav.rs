@@ -1,4 +1,3 @@
-use super::blocking;
 use super::pytest_fixtures::{
     PytestFixtureAt, PytestFixtureRename, PytestFixtureTarget, PytestFixtureUsages, fixture_at, fixture_target,
     fixture_usages, rename_fixture,
@@ -7,14 +6,16 @@ use super::python_stubs::{
     PythonStubLinks, counterpart_candidates, interpreter_site_packages, match_declarations, module_name, site_packages,
     stub_path,
 };
+use super::{blocking, library_files};
 use crate::Host;
 use crate::Project;
 use ide_command::command;
-use ide_core::{DocId, IdeResult, IpcPath, LanguageId, Location, Pos, RequestId};
+use ide_core::{DocId, IdeResult, IpcPath, LanguageId, Location, Pos, Range, RequestId};
 use ide_index::python_library::{PythonImportCandidate, PythonLibraries};
 use ide_index::{ExtensionCount, FileMatch, IndexStatus, SymbolFilter, SymbolMatch};
 use ide_language::{CSS_VARIABLE, FileReference, WebReference};
 use ide_workspace::file_refs::{self, PathCompletion};
+use ide_workspace::sass_members::{self, SassMemberKind};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,20 @@ pub struct CssVariable {
 }
 
 const MAX_CSS_VARIABLES: usize = 5000;
+
+/// A function, mixin or variable a Sass stylesheet gets from another file.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SassMember {
+    pub kind: SassMemberKind,
+    /// A variable's name has no `$`.
+    pub name: String,
+    /// What it is reached through (`utils` in `utils.calcSize()`); `None` when it is named directly.
+    pub namespace: Option<String>,
+    /// The parameters of a function or mixin, or a variable's value.
+    pub detail: String,
+    pub location: Location,
+}
 
 /// A Python class definition and the base names written in its source. The UI builds a
 /// name → locations index from every class in the project (attached dependency roots
@@ -107,6 +122,25 @@ pub fn index_file_extensions(host: &Host, window: &str) -> IdeResult<Vec<Extensi
 pub async fn find_files(host: &Host, window: &str, query: String, limit: u32) -> IdeResult<Vec<FileMatch>> {
     let project = host.project(window)?;
     blocking(move || Ok(project.index.find_files(&query, limit as usize))).await
+}
+
+/// Entries of the library archives among `roots` (`<archive>!`, or a folder inside one such as the
+/// JDK's `src.zip!/java.base`) matching a Files query, scored like project files: up to `limit` other
+/// files, then up to `limit` `.class` entries.
+#[command(trust = always)]
+pub async fn find_library_files(
+    host: &Host,
+    window: &str,
+    roots: Vec<IpcPath>,
+    query: String,
+    limit: u32,
+) -> IdeResult<Vec<FileMatch>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let roots: Vec<PathBuf> = roots.into_iter().map(PathBuf::from).collect();
+        Ok(library_files::find(&project.library_files, &roots, &query, limit as usize))
+    })
+    .await
 }
 
 #[command(trust = always)]
@@ -264,6 +298,47 @@ pub async fn web_css_variables(host: &Host, window: &str, doc: DocId) -> IdeResu
     .await
 }
 
+/// The Sass members `doc` gets through `@use`, `@forward`, `@import` and the bundler's
+/// `additionalData`; those it declares itself are the language server's.
+#[command(trust = always)]
+pub async fn web_sass_members(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<SassMember>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        if snap.large {
+            return Ok(Vec::new());
+        }
+        let (text, indented) = match snap.language.0.as_str() {
+            "scss" => (snap.text, false),
+            "sass" => (snap.text, true),
+            _ => sass_members::style_blocks(&snap.text),
+        };
+        if text.is_empty() {
+            return Ok(Vec::new());
+        }
+        let read = |path: &Path| project.documents.text_of(path).or_else(|| std::fs::read_to_string(path).ok());
+        let found = sass_members::visible(&text, &snap.path, indented, Some(&project.root), &read);
+        // Members of one file come in a row, and its text turns each byte range into a position.
+        let mut current: Option<(PathBuf, ide_text::Document)> = None;
+        let members = found.into_iter().filter_map(|m| {
+            if current.as_ref().is_none_or(|(path, _)| *path != m.path) {
+                current = Some((m.path.clone(), ide_text::Document::new(&read(&m.path)?)));
+            }
+            let (_, file) = current.as_ref()?;
+            let range = Range { start: file.byte_to_pos(m.range.start), end: file.byte_to_pos(m.range.end) };
+            Some(SassMember {
+                kind: m.kind,
+                name: m.name,
+                namespace: m.namespace,
+                detail: m.detail,
+                location: Location::file(m.path, range),
+            })
+        });
+        Ok(members.collect())
+    })
+    .await
+}
+
 /// The file a Python import path (`a.b.c`, or `.x` relative to `from`) names; `None` when
 /// no project or content root has it.
 #[command(trust = always)]
@@ -301,6 +376,35 @@ pub async fn nav_resolve_module(host: &Host, window: &str, name: String, from: I
         Ok(None)
     })
     .await
+}
+
+/// The dotted name the project imports the Python file `path` by; None for a file outside the
+/// project, or one with a folder on its path that can't be imported from.
+#[command(trust = always)]
+pub async fn nav_python_module(host: &Host, window: &str, path: IpcPath) -> IdeResult<Option<String>> {
+    let project = host.project(window)?;
+    blocking(move || Ok(importable_python_module(&project.root, &project.roots(), &PathBuf::from(path)))).await
+}
+
+const PYTHON_KEYWORDS: [&str; 35] = [
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
+    "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
+    "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
+];
+
+fn importable_python_module(root: &Path, roots: &ide_workspace::ProjectRoots, path: &Path) -> Option<String> {
+    let (module, base) = super::refactor::python_module(root, roots, path, false)?;
+    let mut parts: Vec<&str> = module.split('.').filter(|part| *part != "__init__").collect();
+    // A root that is itself a package (`tests/__init__.py`) is imported by its own name too.
+    let mut base = Path::new(&base);
+    while root.join(base).join("__init__.py").is_file()
+        && let Some(name) = base.file_name()
+    {
+        parts.insert(0, name.to_str()?);
+        base = base.parent()?;
+    }
+    let valid = |part: &&str| !PYTHON_KEYWORDS.contains(part) && !part.contains(['-', ' ', '.']);
+    (!parts.is_empty() && parts.iter().all(valid)).then(|| parts.join("."))
 }
 
 /// Index definitions named `name` within the roots `from` may navigate into (its own root
@@ -494,7 +598,7 @@ fn real_project_path(path: &Path, root: &Path) -> Option<PathBuf> {
     if !path.starts_with(root) || ide_core::network_path::is_network_path(path) {
         return None;
     }
-    let real = dunce::canonicalize(path).ok()?;
+    let real = ide_core::canonicalize(path).ok()?;
     (real != path && real.starts_with(root)).then_some(real)
 }
 
@@ -743,6 +847,7 @@ ide_command::domain!(
     find_dirs,
     find_files,
     find_files_named,
+    find_library_files,
     find_symbols,
     find_symbols_named,
     fs_real_project_path,
@@ -760,6 +865,7 @@ ide_command::domain!(
     nav_pytest_fixture_usages,
     nav_pytest_fixtures,
     nav_python_library_imports,
+    nav_python_module,
     nav_python_stubs,
     nav_resolve_module,
     path_completions,
@@ -768,8 +874,40 @@ ide_command::domain!(
     scope_files,
     web_css_variables,
     web_goto,
+    web_sass_members,
     web_unresolved_references,
 );
+
+#[cfg(test)]
+mod python_module_tests {
+    use super::*;
+    use ide_workspace::{ProjectRoots, RootKind, SourceFolder};
+
+    #[test]
+    fn modules_are_named_as_an_import_statement_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for package in ["src/shop", "tests"] {
+            std::fs::create_dir_all(root.join(package)).unwrap();
+            std::fs::write(root.join(package).join("__init__.py"), "").unwrap();
+        }
+        let folder = |path: &str, kind| SourceFolder { path: path.into(), kind, detected_from: None };
+        let roots = ProjectRoots::compute(
+            vec![folder("src", RootKind::Source), folder("tests", RootKind::Test)],
+            &Default::default(),
+        );
+        let name = |p: &str| importable_python_module(root, &roots, &root.join(p));
+        assert_eq!(name("src/shop/pricing.py").as_deref(), Some("shop.pricing"));
+        assert_eq!(name("src/shop/__init__.py").as_deref(), Some("shop"));
+        assert_eq!(name("src/app.py").as_deref(), Some("app"));
+        assert_eq!(name("tests/helpers.py").as_deref(), Some("tests.helpers"), "the root is a package");
+        assert_eq!(name("tests/__init__.py").as_deref(), Some("tests"));
+        assert_eq!(name("src/__init__.py").as_deref(), None);
+        assert_eq!(name("lambda/handler.py"), None, "a keyword");
+        assert_eq!(name("venv/lib/python3.15/site-packages/requests/api.py"), None);
+        assert_eq!(importable_python_module(root, &roots, Path::new("/usr/lib/python3/json/__init__.py")), None);
+    }
+}
 
 #[cfg(all(test, unix))]
 mod real_project_path_tests {
@@ -778,7 +916,7 @@ mod real_project_path_tests {
     #[test]
     fn links_through_symlinks_resolve_to_the_file_in_the_project() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let core = root.join("packages/core");
         std::fs::create_dir_all(&core).unwrap();
         std::fs::write(core.join("_colors.scss"), "").unwrap();

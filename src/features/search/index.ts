@@ -7,10 +7,9 @@ import { EditorView } from "@codemirror/view";
 import { lazyComponent, lazyWhen } from "@/ui";
 import { activeEditor, focusedCellEditor, openEditorPaths, registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
-import { onFilesMoved, pendingFileMoves } from "@/platform/fileOps";
-import { call, commands, IpcError, isTauri, onIdeEvent } from "@/platform/ipc";
+import { onFileOperation, onFilesMoved } from "@/platform/fileOps";
+import { onIdeEvent } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
-import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { EDIT_SCOPES_ACTION } from "@/platform/search";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -28,11 +27,15 @@ import { bookmarkGutter } from "./bookmarks/gutter";
 import {
   fileBookmarksInList,
   bookmarkByMnemonic,
+  checkBookmarkFiles,
+  checkBookmarksIn,
+  followFileMoves,
   hasBookmark,
+  isBookmarkThere,
   loadBookmarks,
+  openBookmark,
   pathBookmarkAt,
-  renameBookmarks,
-  renamePathBookmarks,
+  recheckBookmarkFiles,
   toggleBookmark,
   togglePathBookmarks,
   toggleMnemonic,
@@ -61,37 +64,6 @@ import { cycleSwitcher, hideRecentPopup, showRecentPopup, useRecentPopup } from 
 import { useFileStructurePopup } from "./structure/popupStore";
 import { useOutline, useStructureHeaderMenu, useStructureOptions } from "./structure/store";
 import { tx } from "@/platform/i18n";
-
-async function removeMissingBookmarks(removed: readonly string[]) {
-  const { scope } = useBookmarks.getState();
-  const pending = pendingFileMoves(scope);
-  if (pending) await pending;
-  if (scope !== useBookmarks.getState().scope) return;
-
-  const { items, paths } = useBookmarks.getState();
-  const missing = new Set(
-    [...items, ...paths].map((b) => b.path).filter((path) => removed.some((p) => isSameOrInside(path, p))),
-  );
-  if (!missing.size) return;
-  // A delayed watcher notification can also arrive after a rollback or Undo restored the path.
-  if (isTauri())
-    await Promise.all(
-      [...missing].map(async (path) => {
-        try {
-          await call(commands.fsEntryKind(path));
-        } catch (e) {
-          if (e instanceof IpcError && e.kind === "notFound") return;
-        }
-        missing.delete(path);
-      }),
-    );
-  if (!missing.size || scope !== useBookmarks.getState().scope) return;
-  updateBookmarkData((d) => ({
-    ...d,
-    items: d.items.filter((b) => !missing.has(b.path)),
-    paths: d.paths.filter((b) => !missing.has(b.path)),
-  }));
-}
 
 /** Single-line editor selection, used to prefill search fields. */
 /**
@@ -166,20 +138,24 @@ function openTabFiles(): string[] {
   return openEditorPaths().filter((path) => !isVirtualUri(path));
 }
 
-function jumpBookmark(dir: 1 | -1) {
+async function jumpBookmark(dir: 1 | -1) {
   const handle = activeEditor();
-  const items = useBookmarks.getState().items;
-  if (!items.length) return;
+  const { items, scope } = useBookmarks.getState();
   const path = handle?.ctx.path;
   const line = handle ? handle.view.state.doc.lineAt(handle.view.state.selection.main.head).number - 1 : -1;
-  const order = items.map((b) => ({ b, k: `${b.path}\u0000${String(b.line).padStart(9, "0")}` }));
+  const order = items
+    .filter((b) => !b.lost)
+    .map((b) => ({ b, k: `${b.path}\u0000${String(b.line).padStart(9, "0")}` }));
   const cur = `${path ?? ""}\u0000${String(line).padStart(9, "0")}`;
   const sorted = order.sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0));
-  const next =
-    dir === 1
-      ? (sorted.find((x) => x.k > cur) ?? sorted[0])
-      : ([...sorted].reverse().find((x) => x.k < cur) ?? sorted[sorted.length - 1]);
-  if (next) void openLocation(next.b.path, { line: next.b.line, col: 0 });
+  if (dir === -1) sorted.reverse();
+  const isAhead = (x: { k: string }) => (dir === 1 ? x.k > cur : x.k < cur);
+  for (const { b } of [...sorted.filter(isAhead), ...sorted.filter((x) => !isAhead(x))]) {
+    // oxlint-disable-next-line no-await-in-loop -- the first one that is on disk
+    const there = await isBookmarkThere(b);
+    if (useBookmarks.getState().scope !== scope) return;
+    if (there) return void openLocation(b.path, { line: b.line, col: 0 });
+  }
 }
 
 const useEverywhereOpen = () => useSearchEverywhere((s) => s.open);
@@ -348,7 +324,7 @@ export function activate(): void | (() => void) {
           .map((path, i) => ({ path, dir: dirs?.[i] ?? false }))
           .filter((t) => !isVirtualUri(t.path));
         if (!targets.length) return [];
-        const on = targets.every((t) => pathBookmarkAt(useBookmarks.getState().paths, t.path));
+        const on = targets.every((t) => pathBookmarkAt(useBookmarks.getState().paths, t));
         return [
           {
             label: on ? "Remove Bookmark" : "Add Bookmark",
@@ -644,7 +620,7 @@ export function activate(): void | (() => void) {
           when: "projectOpen",
           run: () => {
             const b = bookmarkByMnemonic(useBookmarks.getState().items, d);
-            if (b) void openLocation(b.path, { line: b.line, col: 0 });
+            if (b) openBookmark(b, () => openLocation(b.path, { line: b.line, col: 0 }));
           },
         },
       ]),
@@ -683,9 +659,15 @@ export function activate(): void | (() => void) {
     loadBookmarks(root);
   };
   onProject(useProject.getState().project?.root ?? null);
+  window.addEventListener("focus", recheckBookmarkFiles);
   disposers.push(
+    () => window.removeEventListener("focus", recheckBookmarkFiles),
     useProject.subscribe((s, prev) => {
-      if (s.project?.root === prev.project?.root) return;
+      if (s.project?.root === prev.project?.root) {
+        // A folder was attached again, or another host has the same path.
+        if (s.project !== prev.project || (prev.opening && !s.opening)) void checkBookmarkFiles();
+        return;
+      }
       onProject(s.project?.root ?? null);
       resetTracking();
       // A directory scope pointed into the previous project.
@@ -693,18 +675,16 @@ export function activate(): void | (() => void) {
         useFindPopup.setState({ scopeTab: "project", directory: "" });
     }),
     onFilesMoved((moves) => {
-      if (!moves.length) return;
-      updateBookmarkData((d) => ({
-        ...d,
-        items: moves.reduce((items, { from, to }) => renameBookmarks(items, from, to), d.items),
-        paths: moves.reduce((paths, { from, to }) => renamePathBookmarks(paths, from, to), d.paths),
-      }));
+      if (moves.length) followFileMoves(moves);
     }),
     onIdeEvent("fsChanged", (e) => {
       if (e.ignoreRules?.length)
         for (const tab of useFindWindow.getState().tabs) if (!tab.editorResults) rerunFindTab(tab.id);
-      if (e.removed.length) void removeMissingBookmarks(e.removed);
+      checkBookmarksIn([...e.removed, ...e.created, ...e.modified]);
     }),
+    // The disk is not watched everywhere: not in excluded folders on Linux, nor outside the project.
+    onFileOperation((op) => checkBookmarksIn(op.paths)),
+    onIdeEvent("excludedDirsChanged", (e) => checkBookmarksIn(e.dirs)),
   );
 
   return () => {

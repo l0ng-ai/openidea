@@ -22,6 +22,7 @@ const NOT_A_DECLARATION = new Set([
   "new",
   "class",
   "interface",
+  "@interface",
   "enum",
   "record",
   "extends",
@@ -43,7 +44,10 @@ const NOT_A_DECLARATION = new Set([
 const FIELD_MODIFIERS = /\b(?:private|protected|public|static|volatile|transient)\b/;
 
 const DECLARATION =
-  /(^|[\s(,;{}])((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)\s*(<[^;(){}=]*>)?((?:\s*\[\s*\])*)\s+([A-Za-z_$][\w$]*)?$/;
+  /(^|[\s(,;{}])((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)\s*(<[^;(){}=]*>)?((?:\s*\[\s*\])*(?:\s*\.\.\.)?)\s+([A-Za-z_$][\w$]*)?$/;
+
+/** `final` and annotations right before a type: `final @Size(max = 3) @NonNull `. */
+const TYPE_PREFIX = /(?:(?:\bfinal|@(?!interface\b)[\w$.]+(?:\s*\((?:[^()"]|"(?:[^"\\]|\\.)*")*\))?)\s+)+$/;
 
 /**
  * The type whose variable's name ends `before` (the line up to the caret), with the name typed so
@@ -56,10 +60,13 @@ export function declarationAt(before: string): { type: DeclaredType; typed: stri
   const name = qualified.slice(qualified.lastIndexOf(".") + 1);
   if (!PRIMITIVES.has(name) && !/^[A-Z]/.test(name)) return null;
   const head = before.slice(0, m.index + m[1]!.length);
-  const previous = /([A-Za-z_@][\w]*)\s*$/.exec(head)?.[1];
-  if (previous && (NOT_A_DECLARATION.has(previous) || previous.startsWith("@"))) return null;
+  const owner = head.replace(TYPE_PREFIX, "");
+  // Only a method's name can follow.
+  if (/@Override\b/.test(head.slice(owner.length))) return null;
+  const previous = /([A-Za-z_@][\w]*)\s*$/.exec(owner)?.[1];
+  if (previous && NOT_A_DECLARATION.has(previous)) return null;
   if (/@\s*$/.test(head)) return null;
-  const params = /[(,]\s*$/.test(head) || /\(\s*(?:final\s+)?$/.test(head) || /\bcatch\s*\(\s*$/.test(head);
+  const params = /[(,]\s*$/.test(owner);
   const kind = params ? "parameter" : FIELD_MODIFIERS.test(head) ? "field" : "local";
   return {
     type: { name, args: typeArguments(m[3] ?? ""), array: !!m[4]?.trim(), kind },
@@ -93,11 +100,32 @@ function words(name: string): string[] {
   return name.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+|[A-Z]/g) ?? [];
 }
 
-/** StringUtil.pluralize for the usual cases. */
-export function pluralize(word: string): string {
-  if (/(?:s|x|z|ch|sh)$/i.test(word)) return `${word}es`;
-  if (/[^aeiou]y$/i.test(word)) return `${word.slice(0, -1)}ies`;
-  return `${word}s`;
+/** Plural endings of a single word, first match wins. */
+const PLURALS: [RegExp, string][] = [
+  [/^(chassis|(?:meta)?data|equipment|hardware|information|media|news|series|software|species)$/i, "$1"],
+  [/(child)$/i, "$1ren"],
+  [/(pe)rson$/i, "$1ople"],
+  [/^(m|wom)an$/i, "$1en"],
+  [/^(m)ouse$/i, "$1ice"],
+  [/^(matr|vert|ind)[ei]x$/i, "$1ices"],
+  [/^(quiz)$/i, "$1zes"],
+  [/^(criteri)on$/i, "$1a"],
+  [/([sx])is$/i, "$1es"],
+  [/^(cal|hal|lea|loa|shel|thie|wol)f$/i, "$1ves"],
+  [/^(kni|li|wi)fe$/i, "$1ves"],
+  [/^(alias|atlas|bias|canvas|echo|gas|hero|iris|lens|potato|tomato|veto)$/i, "$1es"],
+  // Already plural: `Settings`, `Details`.
+  [/([^su]s)$/i, "$1"],
+  [/(s|x|z|ch|sh)$/i, "$1es"],
+  [/([^aeiou])y$/i, "$1ies"],
+  [/$/, "s"],
+];
+
+/** StringUtil.pluralize for the usual cases; only the last word of a camel-case name changes. */
+export function pluralize(name: string): string {
+  const last = /[A-Z]?[a-z0-9]*$/.exec(name)![0];
+  const [ending, plural] = PLURALS.find(([re]) => re.test(last))!;
+  return name.slice(0, name.length - last.length) + last.replace(ending, plural);
 }
 
 /** `UserService` → `userService`, `service` (longest first); an all-caps first word goes lower case. */
@@ -170,17 +198,18 @@ const JAVA_KEYWORDS = new Set(
 /** The names IDEA suggests for a variable of `type`, best first. */
 export function namesForType(type: DeclaredType): string[] {
   const base: string[] = [];
-  const short = type.kind === "field" ? undefined : SHORT_NAMES[type.name];
-  if (short) base.push(type.array ? pluralize(short) : short);
+  const numbered = type.array ? pluralize : (name: string) => name;
+  const short = type.kind === "field" || type.array ? undefined : SHORT_NAMES[type.name];
+  if (short) base.push(short);
   const name = normalize(type.name);
   if (type.args.length === 1 && ITERABLES.has(type.name)) base.push(pluralize(normalize(type.args[0]!)));
   if (type.args.length === 1 && type.name === "Optional") {
     const content = normalize(type.args[0]!);
-    base.push(content, `optional${content}`);
+    base.push(numbered(content), numbered(`optional${content}`));
   }
-  if (type.args.length) base.push(type.args.map(normalize).join("") + name);
-  const own = type.array ? pluralize(name) : name;
-  if (type.kind === "parameter" && type.name.endsWith("Exception")) base.push("e");
+  if (type.args.length) base.push(numbered(type.args.map(normalize).join("") + name));
+  const own = numbered(name);
+  if (type.kind === "parameter" && !type.array && type.name.endsWith("Exception")) base.push("e");
   base.push(own);
   if (own.length > "Entity".length && own.endsWith("Entity")) base.push(own.slice(0, -"Entity".length));
   const out: string[] = [];

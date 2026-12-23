@@ -1,14 +1,21 @@
 import { describe, expect, it } from "vitest";
-import type { DbColumnInfo, DbDriver, DbIndexInfo, DbTableDetails } from "@/platform/ipc";
+import type { DbColumnInfo, DbDriver, DbForeignKey, DbIndexInfo, DbTableDetails } from "@/platform/ipc";
 import {
+  canAlterForeignKey,
   canAlterIndex,
   canChangePrimaryKey,
+  checkDraftOf,
   createIndexSql,
   createTableKeySql,
   dropIndexSql,
+  foreignKeyDraftOf,
   indexDraftOf,
   keyName,
   keySupport,
+  referenceableColumns,
+  referentialActions,
+  type CheckDraft,
+  type ForeignKeyDraft,
   type IndexDraft,
   grantMatrix,
   grantsSupported,
@@ -30,6 +37,7 @@ import {
   dropSql,
   ident,
   reference,
+  columnReference,
   canRename,
   renameSql,
   renameDatabaseSql,
@@ -112,6 +120,16 @@ describe("database object SQL", () => {
     expect(reference("postgres", { kind: "column", schema: "public", name: "users", column: "email" })).toBe(
       "public.users.email",
     );
+  });
+
+  it("copies column references per dialect, omitting missing levels and qualifying attached catalogs", () => {
+    expect(columnReference("postgres", "public", "users", "email")).toBe("public.users.email");
+    expect(columnReference("postgres", "", "users", "email")).toBe("users.email");
+    expect(columnReference("sqlite", "main", "users", "email")).toBe("users.email");
+    expect(columnReference("mysql", "my db", "order", "user id")).toBe("`my db`.`order`.`user id`");
+    expect(columnReference("postgres", "public", "Users", "Email Address")).toBe('public."Users"."Email Address"');
+    expect(columnReference("jdbc", "main", "users", "email", "other")).toBe('"other"."main"."users"."email"');
+    expect(columnReference("jdbc", "", "users", "email", "other")).toBe('"other"."users"."email"');
   });
 
   it("drops an Oracle package with neither IF EXISTS nor CASCADE", () => {
@@ -264,14 +282,14 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
   it("offers per engine only what its ALTER TABLE can do", () => {
     const offered = Object.fromEntries(drivers.map((d) => [d, keySupport(d)]));
     expect(offered).toEqual({
-      sqlite: { primaryKey: false, uniqueKey: false, index: true },
-      postgres: { primaryKey: true, uniqueKey: true, index: true },
-      mysql: { primaryKey: true, uniqueKey: true, index: true },
-      sqlServer: { primaryKey: true, uniqueKey: true, index: true },
-      clickhouse: { primaryKey: false, uniqueKey: false, index: false },
-      oracle: { primaryKey: true, uniqueKey: true, index: true },
-      snowflake: { primaryKey: true, uniqueKey: false, index: false },
-      jdbc: { primaryKey: false, uniqueKey: false, index: false },
+      sqlite: { primaryKey: false, uniqueKey: false, index: true, foreignKey: false, check: false },
+      postgres: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
+      mysql: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
+      sqlServer: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
+      clickhouse: { primaryKey: false, uniqueKey: false, index: false, foreignKey: false, check: false },
+      oracle: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
+      snowflake: { primaryKey: true, uniqueKey: false, index: false, foreignKey: false, check: false },
+      jdbc: { primaryKey: false, uniqueKey: false, index: false, foreignKey: false, check: false },
     });
   });
 
@@ -455,6 +473,254 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
       "alter table public.orders add constraint orders_uk unique (code);",
       "create index orders_index on public.orders (id);",
     ]);
+  });
+});
+
+describe("check constraints in Modify Table (DataGrip)", () => {
+  const drivers: DbDriver[] = ["sqlite", "postgres", "mysql", "sqlServer", "clickhouse", "oracle", "snowflake", "jdbc"];
+  const lines = () => [col("id", "int", { nullable: false, primaryKey: true }), col("qty", "int")].map(draftOf);
+  const fresh = (extra: Partial<CheckDraft> = {}): CheckDraft => ({
+    key: 100,
+    original: null,
+    name: "lines_check",
+    expression: "qty > 0",
+    dropped: false,
+    ...extra,
+  });
+  const existing = checkDraftOf({ name: "lines_qty_check", expression: "(qty > 0)" }, 1);
+  const alter = (driver: DbDriver, checks: CheckDraft[], columns = lines()) =>
+    alterTableSql(driver, "app", "lines", "lines", columns, undefined, { indexes: [], checks });
+
+  it("adds and drops a check where the engine can, the drop first", () => {
+    const sql = Object.fromEntries(drivers.map((d) => [d, alter(d, [fresh(), { ...existing, dropped: true }])]));
+    const statements = [
+      "alter table app.lines drop constraint lines_qty_check;",
+      "alter table app.lines add constraint lines_check check (qty > 0);",
+    ];
+    expect(sql).toEqual({
+      sqlite: [],
+      postgres: statements,
+      mysql: statements,
+      sqlServer: statements,
+      clickhouse: [],
+      oracle: [
+        'alter table "app"."lines" drop constraint "lines_qty_check";',
+        'alter table "app"."lines" add constraint "lines_check" check (qty > 0);',
+      ],
+      snowflake: [],
+      jdbc: [],
+    });
+  });
+
+  it("keeps an existing check, and leaves out one without a name or an expression", () => {
+    expect(alter("postgres", [existing, fresh({ name: " " }), fresh({ expression: " " })])).toEqual([]);
+  });
+
+  it("drops a check before the column it tests, and adds one after the column it tests", () => {
+    const [id, qty] = lines();
+    const amount = { ...draftOf(col("amount", "int"), 9), original: null };
+    const sql = alter(
+      "postgres",
+      [{ ...existing, dropped: true }, fresh({ expression: "amount > 0" })],
+      [id!, { ...qty!, dropped: true }, amount],
+    );
+    expect(sql).toEqual([
+      "alter table app.lines drop constraint lines_qty_check;",
+      "alter table app.lines drop column qty;",
+      "alter table app.lines add column amount int;",
+      "alter table app.lines add constraint lines_check check (amount > 0);",
+    ]);
+  });
+
+  it("adds the checks of a new table after its create table", () => {
+    expect(createTableKeySql("postgres", "app", "lines", [], [], [fresh()])).toEqual([
+      "alter table app.lines add constraint lines_check check (qty > 0);",
+    ]);
+  });
+});
+
+describe("foreign keys in Modify Table (DataGrip)", () => {
+  const drivers: DbDriver[] = ["sqlite", "postgres", "mysql", "sqlServer", "clickhouse", "oracle", "snowflake", "jdbc"];
+  const schemaOf: Record<DbDriver, string> = {
+    sqlite: "main",
+    postgres: "public",
+    mysql: "app",
+    sqlServer: "dbo",
+    clickhouse: "default",
+    oracle: "APP",
+    snowflake: "APP",
+    jdbc: "app",
+  };
+  const orders = () =>
+    [col("id", "int", { nullable: false, primaryKey: true }), col("customer_id", "int"), col("region", "int")].map(
+      draftOf,
+    );
+  const fresh = (extra: Partial<ForeignKeyDraft> = {}): ForeignKeyDraft => ({
+    key: 100,
+    original: null,
+    name: "orders_customers_fk",
+    columns: ["customer_id"],
+    refSchema: "",
+    refTable: "customers",
+    refColumns: ["id"],
+    onDelete: "noAction",
+    onUpdate: "noAction",
+    dropped: false,
+    ...extra,
+  });
+  const existing = (schema: string, extra: Partial<DbForeignKey> = {}): DbForeignKey => ({
+    schema,
+    table: "orders",
+    columns: ["customer_id"],
+    refSchema: schema,
+    refTable: "customers",
+    refColumns: ["id"],
+    name: "orders_customer_fk",
+    onDelete: "cascade",
+    onUpdate: "noAction",
+    ...extra,
+  });
+
+  it("adds a foreign key with its actions where the engine can", () => {
+    const add = (driver: DbDriver) =>
+      alterTableSql(driver, schemaOf[driver], "orders", "orders", orders(), undefined, {
+        indexes: [],
+        foreignKeys: [fresh({ onDelete: "cascade" })],
+      });
+    expect(Object.fromEntries(drivers.map((d) => [d, add(d)]))).toEqual({
+      sqlite: [],
+      postgres: [
+        "alter table public.orders add constraint orders_customers_fk foreign key (customer_id) references public.customers (id) on delete cascade;",
+      ],
+      mysql: [
+        "alter table app.orders add constraint orders_customers_fk foreign key (customer_id) references app.customers (id) on delete cascade;",
+      ],
+      sqlServer: [
+        "alter table dbo.orders add constraint orders_customers_fk foreign key (customer_id) references dbo.customers (id) on delete cascade;",
+      ],
+      clickhouse: [],
+      oracle: [
+        'alter table APP."orders" add constraint "orders_customers_fk" foreign key ("customer_id") references APP."customers" ("id") on delete cascade;',
+      ],
+      snowflake: [],
+      jdbc: [],
+    });
+  });
+
+  it("writes only the actions that differ from the default, and references another schema by name", () => {
+    const add = (k: Partial<ForeignKeyDraft>) =>
+      alterTableSql("postgres", "public", "orders", "orders", orders(), undefined, {
+        indexes: [],
+        foreignKeys: [fresh(k)],
+      });
+    expect(add({ onDelete: "setNull", onUpdate: "restrict" })).toEqual([
+      "alter table public.orders add constraint orders_customers_fk foreign key (customer_id) references public.customers (id) on delete set null on update restrict;",
+    ]);
+    expect(add({ refSchema: "sales", columns: ["region", "customer_id"], refColumns: ["region", "id"] })).toEqual([
+      "alter table public.orders add constraint orders_customers_fk foreign key (region, customer_id) references sales.customers (region, id);",
+    ]);
+  });
+
+  it("references the columns of primary and unique keys, and of unique indexes except on Oracle", () => {
+    const columns = ["id", "code", "email", "note"].map((n) => col(n, "int", { primaryKey: n === "id" }));
+    const indexes: DbIndexInfo[] = [
+      { name: "customers_code_key", unique: true, columns: ["code"], key: "unique" },
+      { name: "customers_email", unique: true, columns: ["email"] },
+      { name: "customers_note", unique: false, columns: ["note"] },
+    ];
+    expect([...referenceableColumns("postgres", columns, indexes)]).toEqual(["id", "code", "email"]);
+    expect([...referenceableColumns("oracle", columns, indexes)]).toEqual(["id", "code"]);
+    expect([...referenceableColumns("postgres", [col("note", "int")], [])]).toEqual([]);
+  });
+
+  it("leaves out a foreign key that is not complete yet", () => {
+    for (const k of [
+      { name: " " },
+      { refTable: "" },
+      { columns: [], refColumns: [] },
+      { refColumns: [""] },
+      { columns: ["region", "customer_id"], refColumns: ["id"] },
+    ])
+      expect(
+        alterTableSql("postgres", "public", "orders", "orders", orders(), undefined, {
+          indexes: [],
+          foreignKeys: [fresh(k)],
+        }),
+      ).toEqual([]);
+  });
+
+  it("drops an existing foreign key by its name, and keeps it unless dropped", () => {
+    const drop = (driver: DbDriver) =>
+      alterTableSql(driver, schemaOf[driver], "orders", "orders", orders(), undefined, {
+        indexes: [],
+        foreignKeys: [{ ...foreignKeyDraftOf(existing(schemaOf[driver]), 1), dropped: true }],
+      });
+    expect(Object.fromEntries(drivers.map((d) => [d, drop(d)]))).toEqual({
+      sqlite: [],
+      postgres: ["alter table public.orders drop constraint orders_customer_fk;"],
+      mysql: ["alter table app.orders drop foreign key orders_customer_fk;"],
+      sqlServer: ["alter table dbo.orders drop constraint orders_customer_fk;"],
+      clickhouse: [],
+      oracle: ['alter table APP."orders" drop constraint "orders_customer_fk";'],
+      snowflake: [],
+      jdbc: [],
+    });
+    const kept = foreignKeyDraftOf(existing("public"), 1);
+    expect(kept).toMatchObject({ name: "orders_customer_fk", onDelete: "cascade", onUpdate: "noAction" });
+    expect(
+      alterTableSql("postgres", "public", "orders", "orders", orders(), undefined, {
+        indexes: [],
+        foreignKeys: [{ ...kept, onDelete: "restrict" }],
+      }),
+    ).toEqual([]);
+    // Without a name there is nothing to drop it by.
+    expect(canAlterForeignKey("postgres", foreignKeyDraftOf(existing("public", { name: null }), 1))).toBe(false);
+    expect(canAlterForeignKey("postgres", kept)).toBe(true);
+    expect(canAlterForeignKey("sqlite", kept)).toBe(false);
+  });
+
+  it("drops foreign keys first and adds them last, after the primary key they may reference", () => {
+    const d = orders();
+    d[0] = { ...d[0]!, primaryKey: false };
+    d[1] = { ...d[1]!, primaryKey: true, notNull: true };
+    d[2] = { ...d[2]!, dropped: true };
+    expect(
+      alterTableSql("postgres", "public", "orders", "orders", d, undefined, {
+        primaryKeyName: "orders_pkey",
+        indexes: [],
+        foreignKeys: [
+          { ...foreignKeyDraftOf(existing("public", { columns: ["region"] }), 1), dropped: true },
+          fresh({ name: "orders_parent_fk", columns: ["id"], refTable: "orders", refColumns: ["customer_id"] }),
+        ],
+      }),
+    ).toEqual([
+      "alter table public.orders drop constraint orders_customer_fk;",
+      "alter table public.orders drop constraint orders_pkey;",
+      "alter table public.orders alter column customer_id set not null;",
+      "alter table public.orders drop column region;",
+      "alter table public.orders add constraint orders_pk primary key (customer_id);",
+      "alter table public.orders add constraint orders_parent_fk foreign key (id) references public.orders (customer_id);",
+    ]);
+  });
+
+  it("adds a new table's foreign keys after its create table", () => {
+    expect(createTableKeySql("mysql", "app", "orders", [], [fresh()])).toEqual([
+      "alter table app.orders add constraint orders_customers_fk foreign key (customer_id) references app.customers (id);",
+    ]);
+  });
+
+  it("offers the actions each engine has", () => {
+    expect(referentialActions("postgres").onDelete).toEqual([
+      "noAction",
+      "restrict",
+      "cascade",
+      "setNull",
+      "setDefault",
+    ]);
+    expect(referentialActions("mysql").onUpdate).toEqual(["noAction", "restrict", "cascade", "setNull"]);
+    expect(referentialActions("sqlServer").onDelete).toEqual(["noAction", "cascade", "setNull", "setDefault"]);
+    expect(referentialActions("oracle")).toEqual({ onDelete: ["noAction", "cascade", "setNull"], onUpdate: [] });
+    expect(referentialActions("clickhouse")).toEqual({ onDelete: [], onUpdate: [] });
   });
 });
 

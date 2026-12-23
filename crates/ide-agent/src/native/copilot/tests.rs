@@ -1863,6 +1863,27 @@ fn native_copilot_passes_the_editor_context_block_as_text() {
 }
 
 #[test]
+fn native_copilot_forwards_resource_blobs_as_blob_attachments() {
+    let (text, attachments, _) = build_prompt_payload(
+        "s",
+        &[
+            json!({"type": "text", "text": "summarize"}),
+            json!({"type": "resource", "resource": {"uri": "file:///p/my%20spec.pdf", "mimeType": "application/pdf", "blob": "JVBERi0="}}),
+        ],
+    );
+    assert_eq!(text, "summarize");
+    assert_eq!(
+        attachments,
+        vec![json!({
+            "type": "blob",
+            "data": "JVBERi0=",
+            "mimeType": "application/pdf",
+            "displayName": "my spec.pdf",
+        })]
+    );
+}
+
+#[test]
 fn autopilot_task_complete_emits_agent_message_instead_of_tool_call() {
     use crate::conversation::Conversation;
     use crate::model::AgentEntry;
@@ -1940,9 +1961,14 @@ fn autopilot_task_complete_emits_agent_message_instead_of_tool_call() {
     assert_eq!(tool_titles, vec!["Read a.rs"]);
 
     // The final entry must be the assistant's completion summary.
-    assert_eq!(
-        conversation.main.entries.last(),
-        Some(&AgentEntry::Agent { text: "### Recommendation\nUse a Markdown editor tab.".into() })
+    assert!(
+        matches!(
+            conversation.main.entries.last(),
+            Some(AgentEntry::Agent { text, sent_ms: Some(_) })
+                if text == "### Recommendation\nUse a Markdown editor tab."
+        ),
+        "{:?}",
+        conversation.main.entries.last()
     );
 }
 
@@ -2126,7 +2152,14 @@ fn autopilot_task_complete_replays_cleanly_in_session_history() {
             .iter()
             .any(|e| matches!(e, AgentEntry::Thought { text, .. } if text == "Weighing options."))
     );
-    assert_eq!(conversation.main.entries.last(), Some(&AgentEntry::Agent { text: "Use a hybrid editor.".into() }));
+    assert!(
+        matches!(
+            conversation.main.entries.last(),
+            Some(AgentEntry::Agent { text, sent_ms: Some(_) }) if text == "Use a hybrid editor."
+        ),
+        "{:?}",
+        conversation.main.entries.last()
+    );
 }
 
 #[test]
@@ -2763,4 +2796,29 @@ async fn failed_utility_title_generation_cleans_up_and_retries_on_next_turn() {
         .filter(|(m, p)| m == "session.delete" && p["sessionId"].as_str().is_some_and(|s| s.starts_with("util-sess-")))
         .count();
     assert_eq!(deleted_util_sessions, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shim_exposes_child_pid_and_clears_it_on_exit() {
+    let server = TitleFakeCopilotServer::new("Test");
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let srv = server.clone();
+    let client = attach(updates, move |events| {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let srv_peer = Peer::connect_framed(br, bw, srv.clone(), Framing::ContentLength);
+        let _ = srv.peer.set(srv_peer);
+        Ok(Peer::connect_framed_with_pid(
+            ar,
+            aw,
+            events,
+            Framing::ContentLength,
+            Arc::new(std::sync::atomic::AtomicU32::new(9876)),
+        ))
+    })
+    .unwrap();
+    assert_eq!(client.pid(), Some(9876));
+    server.peer.get().unwrap().kill();
+    wait_for_condition("shim clears pid on child exit", || client.pid().is_none()).await;
 }

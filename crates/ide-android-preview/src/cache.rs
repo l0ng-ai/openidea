@@ -1,7 +1,7 @@
 //! Content-addressed PNG render cache keyed by `sha256(resources + config + engine version)`.
 
 use crate::compose::ComposeRenderConfig;
-use crate::worker::{PreviewDiagnostic, RenderConfig};
+use crate::worker::{PreviewDiagnostic, PreviewViewInfo, RenderConfig};
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,6 +31,8 @@ pub struct CacheMeta {
     pub height: u32,
     #[serde(default)]
     pub diagnostics: Vec<PreviewDiagnostic>,
+    #[serde(default)]
+    pub view_infos: Vec<PreviewViewInfo>,
 }
 
 /// Resolved cache hit containing the PNG path and its sidecar metadata.
@@ -54,7 +56,7 @@ impl PreviewCache {
 
     /// Project-scoped cache folder derived from `project_root`.
     pub fn for_project(data_dir: &Path, project_root: &Path) -> Self {
-        let canonical = dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+        let canonical = ide_core::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
         let mut hasher = Sha256::new();
         hasher.update(canonical.to_string_lossy().as_bytes());
         let project_hash = hex::encode(hasher.finalize());
@@ -130,7 +132,7 @@ impl PreviewCache {
         let cfg_json = serde_json::to_string(config).map_err(|e| IdeError::internal(e.to_string()))?;
         hash_str(&mut hasher, "config", &cfg_json);
 
-        let norm_layout = dunce::canonicalize(layout_file).unwrap_or_else(|_| layout_file.to_path_buf());
+        let norm_layout = ide_core::canonicalize(layout_file).unwrap_or_else(|_| layout_file.to_path_buf());
         hash_str(&mut hasher, "layout-path", &norm_layout.to_string_lossy());
         let layout_bytes = std::fs::read(&norm_layout)?;
         hash_bytes(&mut hasher, "layout-bytes", &layout_bytes);
@@ -437,6 +439,7 @@ mod tests {
                 code: "MISSING_CLASS".into(),
                 message: "Missing view class com.example.CustomView".into(),
             }],
+            view_infos: vec![],
         };
         for key in ["k1", "k2", "k3"] {
             std::fs::write(cache.path_for(key), b"\x89PNG\r\n\x1a\nfake").unwrap();

@@ -143,7 +143,8 @@ test("erasing the @ filter restores the popup's fitting side and height", async 
   expect(narrowed.height).toBeLessThan(initial.height);
   await editor.press("Backspace");
   await expect(list.getByText("file0.ts", { exact: true })).toBeVisible();
-  await expect.poll(() => geometry(list)).toEqual(initial);
+  // The popup is placed again: the caret's line may differ by a fraction of a pixel.
+  await expect.poll(() => geometry(list)).toEqual({ ...initial, gap: expect.closeTo(initial.gap, 0) });
   await expect(editor).toBeFocused();
   await expect(editor).toHaveText("@");
 });

@@ -12,7 +12,7 @@
 //! by one job at a time a parked thread per active plugin costs little, and
 //! idle reclaim ends it.
 
-use crate::runtime::{CallCancel, CallError, Runtime};
+use crate::runtime::{CallCancel, CallError, CallerDeadline, Runtime};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -182,7 +182,8 @@ impl Actor {
                 return;
             }
             let Some(rt) = slot.as_mut() else { return };
-            let outcome = catch_call(|| f(rt));
+            let deadline = give_up.map_or(CallerDeadline::None, CallerDeadline::Soft);
+            let outcome = rt.with_caller_deadline(deadline, |rt| catch_call(|| f(rt)));
             if let Err(CallError::Trap(e)) = &outcome {
                 *crash.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
                 // Before the reply: the caller sees the actor dead.
@@ -205,7 +206,7 @@ impl Actor {
         grace: Duration,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
-        self.call_cancellable_before(cancel, grace, None, false, f)
+        self.call_cancellable_before(cancel, grace, CallerDeadline::None, f)
     }
 
     /// A cancellable editor call: queued work expires after `soft`, and a
@@ -218,7 +219,7 @@ impl Actor {
         soft: Duration,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
-        self.call_cancellable_before(cancel, grace, Some(Instant::now() + soft), false, f)
+        self.call_cancellable_before(cancel, grace, CallerDeadline::Soft(Instant::now() + soft), f)
     }
 
     /// A launch gate's deadline also interrupts running host calls and background tasks.
@@ -229,19 +230,19 @@ impl Actor {
         timeout: Duration,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
-        self.call_cancellable_before(cancel, grace, Some(Instant::now() + timeout), true, f)
+        self.call_cancellable_before(cancel, grace, CallerDeadline::Bounded(Instant::now() + timeout), f)
     }
 
     fn call_cancellable_before<R: Send + 'static>(
         &self,
         cancel: &ide_core::CancellationToken,
         grace: Duration,
-        deadline: Option<Instant>,
-        hard_deadline: bool,
+        caller: CallerDeadline,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
         let (reply, result) = mpsc::sync_channel(1);
         let (crash, alive) = (self.crash.clone(), self.alive.clone());
+        let deadline = caller.answer_by();
         let skip = cancel.clone();
         let running = Arc::new(Mutex::new(false));
         let in_job = running.clone();
@@ -258,7 +259,7 @@ impl Actor {
                 }
                 *running = true;
             }
-            let outcome = catch_call(|| f(rt));
+            let outcome = rt.with_caller_deadline(caller, |rt| catch_call(|| f(rt)));
             *in_job.lock().unwrap_or_else(|e| e.into_inner()) = false;
             if let Err(CallError::Trap(e)) = &outcome {
                 *crash.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
@@ -285,7 +286,7 @@ impl Actor {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-            let timed_out = hard_deadline && deadline.is_some_and(|t| Instant::now() >= t);
+            let timed_out = matches!(caller, CallerDeadline::Bounded(t) if Instant::now() >= t);
             if !cancel.is_cancelled() && !timed_out {
                 if deadline.is_some_and(|t| Instant::now() >= t) && !*running.lock().unwrap_or_else(|e| e.into_inner())
                 {

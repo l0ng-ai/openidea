@@ -615,6 +615,37 @@
   margin-top: 0;
 }
 
+/* Secret groups: one collapsible row per group, entries inside. */
+.secretGroup {
+  padding: var(--space-2);
+}
+.secretGroup + .secretGroup {
+  border-top: 1px solid var(--border);
+}
+.secretGroup summary {
+  overflow-wrap: anywhere;
+}
+.secretGroupCount {
+  margin-inline-start: var(--space-2);
+}
+.secretGroup details > :not(summary) {
+  margin: var(--space-2) 0 0 var(--space-4);
+}
+.secretGroupEntries {
+  padding: 0;
+  list-style: none;
+}
+.secretGroupEntries .secretRow {
+  flex-wrap: nowrap;
+  padding: 0;
+}
+.secretGroupEntries .secretRow + .secretRow {
+  border-top: none;
+}
+.secretGroupEntries .secretControls {
+  flex: none;
+}
+
 /* Permission dialog and notices */
 .capabilityItem {
   min-width: 0;
@@ -717,8 +748,14 @@
   margin-bottom: 12px;
 }
 
+.marketFilters {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
 .categorySelect {
-  flex: 0 1 150px;
+  width: 150px;
 }
 .ownIcon {
   background: transparent;

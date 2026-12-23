@@ -701,6 +701,7 @@ export function BranchesPanel() {
         </div>
         <Tree<BranchTreeNode>
           key={treeId}
+          horizontalScroll
           roots={roots}
           getKey={(n) => n.key}
           getLabel={(n) => (n.kind === "head" || n.kind === "group" ? tx(n.label) : n.label)}
@@ -748,7 +749,6 @@ export function BranchesPanel() {
             const activated = selected.has(n.key) ? selected : new Set([n.key]);
             filterTo(refs.filter((r) => activated.has(r.key)));
           }}
-          showPhoneMenu={(n) => !!n.branch || n.kind === "tag"}
           onContextMenu={(n, _sel, e) => {
             if (readOnly) {
               if (!n?.ref) return;
@@ -830,7 +830,10 @@ export function BranchesPanel() {
                 ? menu.flatMap((item) =>
                     n?.branch &&
                     "label" in item &&
-                    (item.label === "Delete" || item.label === "Update Selected" || item.label === "Compare Branches")
+                    (item.label === "Delete" ||
+                      item.label === "Update Selected" ||
+                      item.label === "Compare Branches" ||
+                      item.label === "Show File Differences")
                       ? [item]
                       : inRepo(repo, [item]),
                   )

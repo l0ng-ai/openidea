@@ -4,15 +4,18 @@
  */
 import {
   EditorSelection,
+  Facet,
   StateEffect,
   countColumn,
   StateField,
-  type EditorState,
+  EditorState,
   type Extension,
+  type Line,
   type Transaction,
 } from "@codemirror/state";
 import { EditorView, keymap, type Command } from "@codemirror/view";
 import {
+  IndentContext,
   getIndentUnit,
   getIndentation,
   indentString,
@@ -21,11 +24,14 @@ import {
   syntaxTree,
 } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
-import { indentMore } from "@codemirror/commands";
+import { deleteBracketPair } from "@codemirror/autocomplete";
+import { cursorLineBoundaryForward, indentMore } from "@codemirror/commands";
+import { editorPrefs } from "@/platform/editorSettings";
 import { visibleColumn } from "./visibleColumn";
 import { lineLiteralAt, literalAt } from "./literals";
 import { SEMICOLON_LANGS, codeEnd, lineCommentToken } from "./editing";
 import { languageInfo } from "./languages";
+import { stringContinuationLines } from "./reformatOnBrace";
 
 // --- Tab -------------------------------------------------------------------------------
 
@@ -105,6 +111,54 @@ export const smartBackspace: Command = (view) => {
   return true;
 };
 
+// --- End -------------------------------------------------------------------------------------
+
+/** The proper indent of the blank `line`. */
+function blankLineIndent(state: EditorState, line: Line): number {
+  const { doc } = state;
+  let above = line.number - 1;
+  while (above >= 1 && !doc.line(above).text.trim()) above--;
+  const own = () => getIndentation(state, line.from) ?? 0;
+  if (above < 1 || (above < line.number - 1 && doc.sliceString(line.to).trim())) return own();
+  // Right below code, or after the last of it, the line goes where Enter would put it: only that
+  // tells a nested block in Python or YAML from the one around it.
+  const { from, text } = doc.line(above);
+  const end = from + text.trimEnd().length;
+  return getIndentation(new IndentContext(state, { simulateBreak: end }), end) ?? own();
+}
+
+/** Vim's Normal and Visual modes: keys there only move the caret. */
+const VIM_COMMAND_MODE = ["normal", "visual"].map((mode) => `[data-openidea-vim][data-vim-mode="${mode}"]`).join();
+
+/** Indents each caret's blank line up to its proper indent; false when none is short of it. */
+const indentBlankLines: Command = (view) => {
+  const { state } = view;
+  if (state.readOnly || view.dom.matches(VIM_COMMAND_MODE)) return false;
+  let indented = false;
+  const tr = state.changeByRange((range) => {
+    const line = state.doc.lineAt(range.head);
+    if (!range.empty || /[^ \t]/.test(line.text) || line.number === 1) return { range };
+    // Whitespace in a multi-line string is part of its text.
+    if (stringContinuationLines(state, line.from - 1, line.to).has(line.number)) return { range };
+    const target = blankLineIndent(state, line);
+    if (countColumn(line.text, state.tabSize) >= target) return { range };
+    indented = true;
+    const insert = indentString(state, target);
+    return {
+      changes: { from: line.from, to: line.to, insert },
+      range: EditorSelection.cursor(line.from + insert.length),
+    };
+  });
+  if (indented) view.dispatch(state.update(tr, { scrollIntoView: true, userEvent: "input" }));
+  return indented;
+};
+
+/** End: to the line's end, or with "End on blank line moves caret to indent position" to a blank line's indent. */
+export const cursorLineEnd: Command = (view) => {
+  const moved = cursorLineBoundaryForward(view);
+  return (editorPrefs().smartKeys.endOnBlankLine && indentBlankLines(view)) || moved;
+};
+
 // --- Tab out of brackets / quotes ------------------------------------------------------------
 
 // `<>` pairs inserted by the smart angle brackets below land here too, so Tab steps over `>`.
@@ -179,7 +233,7 @@ export const tabOut: Extension = tabOutScopes;
 
 // --- closing quote ---------------------------------------------------------------------------
 
-/** `quote` at `pos` closes the string literal the caret is in (typed or not, the pair's end). */
+/** `quote` at `pos` closes the string literal or attribute value the caret is in (typed or not, the pair's end). */
 export function closesStringAt(state: EditorState, pos: number, quote: string): boolean {
   if (state.sliceDoc(pos, pos + 1) !== quote) return false;
   for (
@@ -188,25 +242,28 @@ export function closesStringAt(state: EditorState, pos: number, quote: string): 
     n = n.parent
   ) {
     if (n.to > pos + 1) break;
-    if (n.to === pos + 1 && n.from < pos && /String|Char|Template|Rune/.test(n.type.name)) return true;
+    if (n.to !== pos + 1 || n.from >= pos) continue;
+    if (/String|Char|Template|Rune/.test(n.type.name)) return true;
+    // Vue and Angular parse the value as code, so it is the attribute that tells.
+    if (n.type.name === "Attribute" && /^[^=]*=\s*(["'])/.exec(state.sliceDoc(n.from, pos))?.[1] === quote) return true;
   }
   return false;
 }
 
-/** Typing a quote right before the closing quote of a string literal steps over it, as in IDEA. */
+/** Typing a quote right before the closing quote of a string literal or attribute value steps over it, as in IDEA. */
 export const skipClosingQuote = EditorView.inputHandler.of((view, _from, _to, text) => {
   if (!/^["'`]$/.test(text) || view.state.readOnly) return false;
   const { state } = view;
   const sel = state.selection;
   if (!sel.ranges.every((r) => r.empty && closesStringAt(state, r.head, text))) return false;
-  view.dispatch({
-    selection: EditorSelection.create(
-      sel.ranges.map((r) => EditorSelection.cursor(r.head + 1)),
-      sel.mainIndex,
-    ),
-    scrollIntoView: true,
-    userEvent: "input.type",
-  });
+  // The quote replaces itself, as in closeBrackets(): Vim's `.` drops an insert the caret moved out of.
+  view.dispatch(
+    state.changeByRange((r) => ({
+      changes: { from: r.head, to: r.head + 1, insert: text },
+      range: EditorSelection.cursor(r.head + 1),
+    })),
+    { scrollIntoView: true, userEvent: "input.type" },
+  );
   return true;
 });
 
@@ -295,12 +352,6 @@ export const skipClosingBracket = EditorView.inputHandler.of((view, _from, _to, 
  * position there), nor do HTML / JSX tags or literals.
  */
 
-/** The identifier immediately before `pos`, or "" when the caret is not right after one. */
-function wordBefore(state: EditorState, pos: number): string {
-  const line = state.doc.lineAt(pos);
-  return /[A-Za-z_$][\w$]*$/.exec(line.text.slice(0, pos - line.from))?.[0] ?? "";
-}
-
 /** The caret is inside a literal: never pair there, whatever the language rule says. */
 /** C++ template syntax, not a template literal. */
 const CPP_TEMPLATE_NODE = /^Template(Function|Type|Method|ArgumentList|ParameterList|Declaration|Instantiation)$/;
@@ -315,7 +366,7 @@ function inLiteral(state: EditorState, pos: number): boolean {
   return false;
 }
 
-/** Java: a type name (`List`, `new ArrayList`), inside type arguments, or a generic-able declaration name. */
+/** Java: a type name (`List`, `new ArrayList`), inside type arguments, a generic-able declaration name, or a call's dot. */
 function javaTypePosition(state: EditorState, pos: number): boolean {
   const n = syntaxTree(state).resolveInner(pos, -1);
   const parent = n.parent;
@@ -332,11 +383,18 @@ function javaTypePosition(state: EditorState, pos: number): boolean {
     ].includes(parent.name)
   )
     return true;
+  // Explicit type arguments of a call (`Collections.<String>emptyList()`); a dot in a package,
+  // import, annotation or qualified type name is never followed by one.
+  if (n.name === ".") return !["ImportDeclaration", "ScopedIdentifier", "ScopedTypeName"].includes(parent?.name ?? "");
   // A recovered expression identifier only starts a type argument list when it
-  // is a type by convention (`List<String> x;` mid-typing): values are
-  // lowercase, so `a < b` / `i <= n` / `x << 2` stay comparisons.
-  if (n.name === "Identifier" && parent?.name !== "MarkerAnnotation" && parent?.name !== "Annotation")
-    return /^[A-Z]/.test(wordBefore(state, pos));
+  // is class-like and ends at the caret, as IDEA's `TypedHandlerUtil.isClassLikeIdentifier`
+  // reads it (`List<String> x;` mid-typing): values are lowercase and constants all caps,
+  // so `a < b` / `i <= n` / `x << 2` / `i < MAX` stay comparisons. Recovery can stretch
+  // the node over the whitespace, comments and error tokens after the name.
+  if (n.name === "Identifier" && parent?.name !== "MarkerAnnotation" && parent?.name !== "Annotation") {
+    const name = state.sliceDoc(n.from, n.firstChild?.from ?? n.to).trimEnd();
+    return n.from + name.length === pos && /^\p{Lu}(?:$|.*\p{Ll})/u.test(name);
+  }
   return false;
 }
 
@@ -515,17 +573,87 @@ function insertedAnglePairs(tr: Transaction): Scope[] {
   });
   return out;
 }
+/** The `<` pairing rule of the document's language, set by `smartAngleBrackets`. */
+const angleRule = Facet.define<(state: EditorState, pos: number) => boolean>();
+
+/**
+ * Whether deleting the `<` before `gt` (a `>`) would leave `>` unmatched in its statement, as
+ * IDEA's `TypedHandlerUtil.computeBracesBalance`: from the last `;`, `{` or `}` it counts `<` up
+ * and `>` down, outside literals and `<<`, `<=`, `->`, `=>`, until a `;`, `{` or `}`.
+ */
+function unbalancedAngles(state: EditorState, gt: number): boolean {
+  const code = (p: number) => !inLiteral(state, p + 1);
+  let from = gt;
+  while (from > 0 && !(/[;{}]/.test(state.sliceDoc(from - 1, from)) && code(from - 1))) from--;
+  let balance = 0;
+  for (let p = from; p < state.doc.length; p++) {
+    const ch = state.sliceDoc(p, p + 1);
+    if (p === gt - 1 || !/[<>;{}]/.test(ch) || (p !== gt && !code(p))) continue;
+    if (ch !== "<" && ch !== ">") return false;
+    // Neighbours as they are once that `<` is gone.
+    const next = p + 1 === gt - 1 ? gt : p + 1;
+    const prev = p - 1 === gt - 1 ? gt - 2 : p - 1;
+    if (ch === "<") {
+      if (/[<=]/.test(state.sliceDoc(next, next + 1))) p = next;
+      else balance++;
+    } else if (!/[-=]/.test(state.sliceDoc(prev, prev + 1)) && --balance < 0) return true;
+  }
+  return false;
+}
+
+/**
+ * `closeBracketsKeymap`'s Backspace (`deleteBracketPair`), with `<` among the brackets while every
+ * caret in a `<>` sits in a pair `smartAngleBrackets` inserted, or where the language pairs `<` and
+ * its `>` has no other `<`, as IDEA's `JavaBackspaceHandler`.
+ */
+export const deletePairBackward: Command = (view) => {
+  const { state } = view;
+  const rule = state.facet(angleRule)[0];
+  const scopes = state.field(angleScopes, false) ?? [];
+  const inAngles = state.selection.ranges.filter((r) => r.empty && state.sliceDoc(r.head - 1, r.head + 1) === "<>");
+  // A pair the editor inserted goes regardless of the balance, which its insertion never checked,
+  // while its `angleScopes` record lives (typing `>` over it ends it).
+  const pair = (head: number) =>
+    scopes.some((s) => s.from === head && s.to === head) ||
+    // An include's `<>` is never a comparison; preprocessor lines hold no `;` to stop the scan.
+    includePosition(state, head - 1) ||
+    (!inLiteral(state, head - 1) && rule!(state, head - 1) && unbalancedAngles(state, head));
+  if (state.readOnly || !rule || !inAngles.length || !inAngles.every((r) => pair(r.head)))
+    return deleteBracketPair(view);
+  // Run it on a copy whose bracket list adds `<`; the real one also drives `<` pairing.
+  const conf = state.languageDataAt<{ brackets?: string[] }>("closeBrackets", state.selection.main.head)[0];
+  const brackets = [...(conf?.brackets ?? ["(", "[", "{", "'", '"']), "<"];
+  const copy = EditorState.create({
+    doc: state.doc,
+    selection: state.selection,
+    extensions: [
+      EditorState.allowMultipleSelections.of(true),
+      EditorState.languageData.of(() => [{ closeBrackets: { brackets } }]),
+    ],
+  });
+  return deleteBracketPair({
+    state: copy,
+    dispatch: (tr) =>
+      view.dispatch({
+        changes: tr.changes,
+        selection: tr.selection,
+        scrollIntoView: true,
+        userEvent: "delete.backward",
+      }),
+  });
+};
 
 /**
  * Smart Keys › Insert pair bracket, for `<`: pairs it where the language's
  * rule sees a type argument list start; typing `>` steps over the inserted
- * half (Tab-out goes through `PAIRS`). No rule, no pairing.
+ * half and Backspace deletes an empty pair (Tab-out goes through `PAIRS`). No rule, no pairing.
  */
 export function smartAngleBrackets(language: string | undefined): Extension {
   const isTypePosition = ANGLE_PAIR_RULES[language ?? ""];
   if (!isTypePosition) return [];
   return [
     angleScopes,
+    angleRule.of(isTypePosition),
     EditorView.inputHandler.of((view, _from, _to, text) => {
       const { state } = view;
       if (state.readOnly || state.selection.ranges.some((r) => !r.empty)) return false;

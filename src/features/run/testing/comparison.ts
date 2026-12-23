@@ -31,18 +31,54 @@ export function comparisonLines(expected: string | null | undefined, actual: str
 /** Strips the quotes / angle brackets frameworks wrap values in (`<1>`, `"a"` stays as written). */
 const unwrap = (s: string) => s.trim().replace(/^<([\s\S]*)>$/, "$1");
 
+/**
+ * The value `text` starts with, without the bracket closing it: `List<A>>` → `List<A>`. The frameworks
+ * end the message with that bracket, so it is the first one that ends a line and leaves the value's own
+ * brackets paired. A value with an unpaired one (`x < y`) ends with the line of the first closing bracket.
+ * Stack frames and the next failure come after the value, unless it holds such a line itself.
+ */
+function untilClosing(text: string, open: "<" | "[", close: ">" | "]"): string | null {
+  const after = text.search(/\n(?:\s*at [^\s(]+\(|.*\bexpected:? ?[<[])/i);
+  const output = after >= 0 && text.lastIndexOf(close, after) >= 0 ? text.slice(0, after) : text;
+  const endsLine = (at: number) => /^\.?\s*(?:\n|$)/.test(output.slice(at + 1));
+  let depth = 0;
+  // `->` and `=>` in a value pair with nothing, `-->` pairs with `<!--`.
+  for (const m of output.matchAll(/-->|[-=]>|[<>[\]]/g)) {
+    const at = m.index + m[0].length - 1;
+    if (output[at] === open) depth++;
+    else if (output[at] === close) {
+      if (depth === 0 && endsLine(at)) return output.slice(0, at);
+      if (m[0].length !== 2 && --depth < 0) break;
+    }
+  }
+  const first = output.indexOf(close);
+  if (first < 0) return null;
+  const lineEnd = output.indexOf("\n", first);
+  const last = output.lastIndexOf(close, lineEnd < 0 ? output.length : lineEnd);
+  return output.slice(0, endsLine(last) && !output.slice(first, last).includes(open) ? last : first);
+}
+
 export function parseComparison(output: readonly string[]): Comparison | null {
   // Output lines reach the parsers with ANSI escapes already stripped.
   const lines = output;
   const text = lines.join("\n");
   let m: RegExpExecArray | null;
   // JUnit / opentest4j / AssertJ / Hamcrest-style: `expected: <x> but was: <y>`.
-  if ((m = /expected:\s*(<[\s\S]*?>|\S[^\n]*?)\s*but was:\s*(<[\s\S]*?>|[^\n]*)/.exec(text)))
-    return { expected: unwrap(m[1]!), actual: unwrap(m[2]!) };
+  if ((m = /expected:\s*(<[\s\S]*?>|\S[^\n]*?)\s*but was:\s*(<?)/.exec(text))) {
+    const rest = text.slice(m.index + m[0].length);
+    const actual = m[2] ? untilClosing(rest, "<", ">") : null;
+    return { expected: unwrap(m[1]!), actual: actual ?? unwrap(m[2] + /^[^\n]*/.exec(rest)![0]) };
+  }
   // TestNG `Assert.assertEquals`: `expected [x] but found [y]`.
-  if ((m = /expected \[([\s\S]*?)\] but found \[([\s\S]*?)\]/.exec(text))) return { expected: m[1]!, actual: m[2]! };
+  if ((m = /expected \[([\s\S]*?)\] but found \[/.exec(text))) {
+    const actual = untilClosing(text.slice(m.index + m[0].length), "[", "]");
+    if (actual !== null) return { expected: m[1]!, actual };
+  }
   // kotlin.test: `Expected <x>, actual <y>.`
-  if ((m = /Expected <([\s\S]*?)>, actual <([\s\S]*?)>/.exec(text))) return { expected: m[1]!, actual: m[2]! };
+  if ((m = /Expected <([\s\S]*?)>, actual </.exec(text))) {
+    const actual = untilClosing(text.slice(m.index + m[0].length), "<", ">");
+    if (actual !== null) return { expected: m[1]!, actual };
+  }
   // Rust `assert_eq!`: `  left: x` / ` right: y` (the macro doesn't say which one is expected).
   const left = lines.findIndex((l) => /^\s*left:\s/.test(l));
   if (left >= 0 && /^\s*right:\s/.test(lines[left + 1] ?? ""))

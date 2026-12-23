@@ -95,11 +95,9 @@ export interface ViewOptions extends TreeOptions {
   showUnityMetaWarnings: boolean;
   /** Select the active editor's file in the tree (IDEA: Always Select Opened File). */
   autoscrollFromSource: boolean;
-  /** Open the selected file while navigating the tree (preview, no focus change). */
-  autoscrollToSource: boolean;
-  /** Single click opens files (as regular tabs). */
+  /** Open the selected file on single click or keyboard navigation (IDEA: Open Files with Single Click). */
   singleClickOpen: boolean;
-  /** Single click on a folder row expands / collapses it. */
+  /** Single click on a folder row expands / collapses it (IDEA: Open Directories with Single Click). */
   singleClickExpand: boolean;
   /** Show a file's declarations as expandable rows below it. */
   showMembers: boolean;
@@ -119,7 +117,6 @@ export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
   ...DEFAULT_TREE_OPTIONS,
   showUnityMetaWarnings: true,
   autoscrollFromSource: false,
-  autoscrollToSource: false,
   singleClickOpen: false,
   singleClickExpand: false,
   showMembers: false,
@@ -131,9 +128,15 @@ export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
 };
 
 function storedOptions(): ViewOptions {
-  const options = { ...DEFAULT_VIEW_OPTIONS, ...readJson<Partial<ViewOptions>>(OPTIONS_KEY) };
+  const saved = readJson<Partial<ViewOptions> & { previewTab?: unknown; autoscrollToSource?: unknown }>(OPTIONS_KEY);
+  const options = { ...DEFAULT_VIEW_OPTIONS, ...saved };
   // Former view-only switch, now the editor's preview tab setting (`previewTabEnabled`).
   delete (options as { previewTab?: unknown }).previewTab;
+  // Former duplicate of `singleClickOpen` (IDEA's old name for Open Files with Single Click).
+  if (saved?.autoscrollToSource === true && saved.singleClickOpen === undefined) {
+    options.singleClickOpen = true;
+  }
+  delete (options as { autoscrollToSource?: unknown }).autoscrollToSource;
   if (!["name", "type", "modified"].includes(options.sortBy)) options.sortBy = "name";
   return options;
 }
@@ -1133,13 +1136,26 @@ export function toggleExpanded(node: Pick<ProjectNode, "key" | "chain">) {
   setExpanded(next);
 }
 
-export function setSelection(selected: ReadonlySet<string>, lead: string | null, segment?: string) {
+/** True during a passive non-focused reveal (e.g. Autoscroll from Source) so the tree does not steal context lead. */
+export let selectionIsPassive = false;
+
+export function setSelection(
+  selected: ReadonlySet<string>,
+  lead: string | null,
+  segment?: string,
+  { passive = false }: { passive?: boolean } = {},
+) {
   const selectedSegments = new Map(get().selectedSegments);
   for (const key of selectedSegments.keys()) {
     if (!selected.has(key) || key === lead) selectedSegments.delete(key);
   }
   if (lead && selected.has(lead) && segment) selectedSegments.set(lead, segment);
-  set({ selected, lead, selectedSegments });
+  selectionIsPassive = passive;
+  try {
+    set({ selected, lead, selectedSegments });
+  } finally {
+    selectionIsPassive = false;
+  }
 }
 
 /** Resolve a compacted row to the directory picked within it, keeping its tree identity. */
@@ -1152,11 +1168,19 @@ export function segmentTarget(node: ProjectNode, path = get().selectedSegments.g
   return { ...node, path, label: nameOf(path), entry, symlink: entry?.kind === "symlink" };
 }
 
+/** The active selected key in the Project view: `lead` while still selected, else the first selected key. */
+export function activeSelectedKey(): string | null {
+  const { lead, selected } = get();
+  if (lead && selected.has(lead)) return lead;
+  return selected.values().next().value ?? null;
+}
+
 /** The selection's lead node, in the shape the navigation bar shows (IDEA's bar follows the tree). */
 export function leadSelection(): ProjectViewLead | null {
-  const { lead, selected } = get();
-  const node = currentModel().byKey.get(lead ?? [...selected][0] ?? "");
-  if (!node || node.placeholder || node.group) return null;
+  const key = activeSelectedKey();
+  if (!key) return null;
+  const node = currentModel().byKey.get(key);
+  if (!node || node.placeholder || node.virtualFolder || node.group) return null;
   return { path: segmentTarget(node).path, dir: node.dir };
 }
 

@@ -176,8 +176,9 @@ export function compareNames(a: string, b: string): number {
   return collator.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
 }
 
-/** Symlinks report the target's metadata; folders have size 0 (the entry has no target kind). */
-export const isDirEntry = (e: FileEntry) => e.kind === "dir" || (e.kind === "symlink" && e.size === 0);
+/** Symlinks report the target's metadata; without a target kind, one of size 0 counts as a folder. */
+export const isDirEntry = (e: FileEntry) =>
+  e.kind === "dir" || (e.kind === "symlink" && (e.targetKind ? e.targetKind === "dir" : e.size === 0));
 
 /** The folder listing an archive's entries: `<archive>!`. */
 export const archiveRoot = (path: string) => `${path}!`;

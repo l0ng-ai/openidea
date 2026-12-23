@@ -36,6 +36,10 @@ The notification and the Android settings page both show the `sdkmanager` comman
 
 Gradle runs on the JDK chosen in **Settings › Build, Execution, Deployment › Gradle › Gradle JVM**. It is used for the Gradle sync, tasks, run configurations and tests, and an explicit `JAVA_HOME` in a run configuration takes precedence. Choose a JDK that your Android Gradle plugin supports; AGP 8 needs JDK 17 or newer. How OpenIDEA finds and downloads JDKs, and which JDK the language servers use, is described under [JDK detection](/en/languages/java#jdk-detection) in the Java and Kotlin guide.
 
+## Create a project
+
+**File › New Project › Android** (under Kotlin) creates an app like Android Studio's **Empty Activity** template: one `app` module with a Jetpack Compose `MainActivity`, a Material 3 theme, Gradle Kotlin DSL build scripts with a version catalog (`gradle/libs.versions.toml`) and the Gradle wrapper. Choose the **Package name** (also the application ID; at least two segments, each starting with a letter, and no Java or Kotlin keyword), the **Minimum SDK** (API 24 to 37; Jetpack Compose needs at least 24) and the JDK Gradle runs on (17 or later). The wrapper is generated with the `gradle` on your `PATH`; without one, the step is skipped with a note, and running `gradle wrapper` in the project later adds it. The first build downloads the compile SDK platform when it is missing.
+
 ## Open a project
 
 Open the project folder (the one with `settings.gradle(.kts)`). OpenIDEA imports it like any Gradle project; the **Gradle** tool window has the tasks and **Reload All Gradle Projects**, see [Build tools](/en/guide/build-tools#gradle). The Gradle sync also reports the Android modules, and it runs again after the build scripts change and you load the changes.
@@ -88,6 +92,17 @@ With ViewBinding, <kbd>⌘B</kbd> on a binding class (`ActivityMainBinding`) goe
 
 All source sets and qualified folders (`values-zh`, `layout-land`) are included. Framework resources (`@android:…`, `android.R`) are not resolved.
 
+## Layout and Compose Preview
+
+OpenIDEA includes a local preview engine powered by public `layoutlib`, available side-by-side or in preview-only mode inside the editor:
+
+- **XML layout preview** (`res/layout*/**.xml`): refreshes automatically on save with controls for device preset, orientation, density (DPI), day/night mode, locale, and theme (defaulting to `AndroidManifest.xml`).
+- **Jetpack Compose `@Preview`**: scans compiled bytecode for `@Preview` and Multipreview annotations (including `@PreviewLightDark`, `@file:JvmName`, and `@PreviewParameter`). Modules require `debugImplementation("androidx.compose.ui:ui-tooling")`. Auto-compile on save is off by default; after editing Kotlin code, click **Build & Refresh Preview**.
+- **Interactive Mode**: toggle Interactive Mode in the Compose preview toolbar to click, drag, and send keyboard events directly to the composable with live frames streamed over IPC (automatically idling once frames stabilize).
+- **Animation Preview**: toggle Animation Preview to inspect Compose animations (`animate*AsState`, `updateTransition`, `AnimatedVisibility`) with timeline scrubbing, play/pause, loop, speed controls, and state swapping.
+
+Preview requires **JDK 21 or newer** (an x64 JDK 21+ on Windows ARM64) and an on-demand engine download managed in **Settings › Languages & Frameworks › Android**. Preview runs locally in trusted projects only and is disabled in remote development sessions.
+
 ## Run and debug
 
 ### Choose a device
@@ -132,14 +147,20 @@ Type a query in the filter field. Every match is case-insensitive.
 | `process:MyApp`                    | The process name contains `MyApp`                                                              |
 | `pid:4242`                         | The process ID, or the thread ID, is `4242`                                                    |
 | `level:error`                      | The level; several are separated by commas (`level:warn,error`) and letters work (`level:w,e`) |
+| `age:5m`                           | Logged in the last 5 minutes: a number and `s`, `m`, `h` or `d`, see below                     |
+| `is:crash`                         | A line of an app crash, Java or native                                                         |
+| `is:stacktrace`                    | A line of a Java stack trace, at any level                                                     |
 | `-tag:chatty`                      | Not: leaves out the lines that match (`!` works as well as `-`)                                |
 | `tag:Net level:error`              | Both: a space, or `&`, is "and"                                                                |
+| `tag:Net tag:Http`                 | Either: a field repeated without an operator; `tag:Net & tag:Http` is "and"                    |
 | `tag:Net\|tag:Http`                | Either: `\|` is "or"                                                                           |
 | `(tag:Net\|tag:Http) -level:debug` | Parentheses group terms                                                                        |
 | `message~:^Tile.*`                 | `~:` makes the value a regular expression                                                      |
 | `message:"two words"`              | A quoted value, with single or double quotes                                                   |
 
 A bare word without a field matches the tag, the message or the process name, and `#4242` matches a process or thread ID. A `key:value` with an unknown key is taken as plain text. When a query is invalid, the field is marked and every line is shown until it is fixed. The level chooser applies on top of the query.
+
+`age:` counts back from the moment the query is applied, and lines already shown stay as they get older. Press **Enter** to count from now. Times are compared with this computer's clock, so a device set to another time or time zone gives wrong results. So does the hour that repeats when daylight saving time ends.
 
 Press **Enter** to keep a query in the history. **↑** and **↓** in the field step through the history, and **Filter history** opens it as a menu (it holds the last 20 queries and survives a restart).
 

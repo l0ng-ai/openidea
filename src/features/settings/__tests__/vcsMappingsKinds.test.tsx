@@ -45,7 +45,7 @@ describe("Directory Mappings with a Subversion working copy", () => {
     expect(within(vcs).getByText("Subversion")).toBeInTheDocument();
     expect(vcs.querySelector("svg")?.innerHTML).toBe(drawingOf("subversion"));
     // The Git root keeps its choice of Git or <none>.
-    const git = screen.getByText("<Project>").closest("tr")!;
+    const git = (await screen.findByText("<Project>")).closest("tr")!;
     expect(within(git).getByLabelText(/VCS of/)).toBeInTheDocument();
     expect(within(git).queryByText("Subversion")).toBeNull();
     // Its row cannot be removed: the mappings do not decide where working copies are.
@@ -80,6 +80,8 @@ describe("Directory Mappings for a folder with both .git and .svn", () => {
     render(<Mappings />);
     const vcs = await screen.findByRole("button", { name: "VCS of legacy" });
     fireEvent.click(vcs);
+    // The menu gains Subversion once the check for `.svn` is back.
+    await screen.findByRole("option", { name: "Subversion" });
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Git", "Subversion"]);
     fireEvent.click(screen.getByRole("option", { name: "Subversion" }));
     expect(staged()?.excluded).toEqual(["legacy"]);

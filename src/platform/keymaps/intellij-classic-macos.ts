@@ -9,6 +9,7 @@ import { intellijMacos } from "./intellij-macos";
 
 export const intellijClassicMacos: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijMacos,
   "code.commentBlock": ["Ctrl+Shift+/", "Ctrl+Shift+NumpadDivide", "Shift+Meta+/", "Shift+Meta+NumpadDivide"],
@@ -40,6 +41,7 @@ export const intellijClassicMacos: Record<string, string[]> = {
   "find.inPath": ["Shift+Meta+F"],
   "find.next": ["F3", "Meta+L"],
   "find.previous": ["Shift+F3", "Shift+Meta+L"],
+  "find.usagesInFile": ["Ctrl+F7"],
   "find.previousWordAtCaret": ["Shift+Meta+F3"],
   "find.replaceInPath": ["Shift+Meta+R"],
   "find.wordAtCaret": ["Meta+F3"],

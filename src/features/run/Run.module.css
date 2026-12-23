@@ -569,6 +569,7 @@
   max-width: 35%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--fg-faint);
   font-size: var(--fs-small);
 }
@@ -1377,6 +1378,27 @@ html[data-os="linux"] .formSettings {
 .userInput {
   color: var(--ansi-green);
 }
+/* What an input method is composing, before it commits. */
+.inputComposition {
+  text-decoration: underline;
+}
+/* Receives typed input (input methods compose only in an editable element); drawn by the console. */
+.inputSink {
+  position: absolute;
+  width: 1px;
+  height: 1em;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  overflow: hidden;
+  resize: none;
+  opacity: 0;
+  color: transparent;
+  background: transparent;
+  caret-color: transparent;
+  pointer-events: none;
+  font: inherit;
+}
 .inputCaret {
   display: inline-block;
   width: 1px;
@@ -1386,7 +1408,7 @@ html[data-os="linux"] .formSettings {
   background: transparent;
 }
 
-.console:focus .inputCaret {
+.console:focus-within .inputCaret {
   background: var(--fg);
   animation: caretBlink 1s steps(1) infinite;
 }
@@ -1952,4 +1974,26 @@ html[data-os="linux"] .formSettings {
 .pairError {
   color: var(--danger);
   white-space: pre-wrap;
+}
+
+/* A folded command line: its program and ` ...` (IDEA's command line folding). */
+.commandFold {
+  padding-inline: 2px 6px;
+}
+/* Folds an expanded command line again from its end, as IDEA's gutter marks a fold's end too. */
+.commandFoldEnd {
+  display: inline-grid;
+  place-items: center;
+  width: var(--space-3);
+  margin-inline-start: 1ch;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-small);
+  background: none;
+  color: var(--fg-faint);
+  vertical-align: middle;
+}
+.commandFoldEnd:hover {
+  color: var(--fg);
+  background: var(--bg-fold-placeholder);
 }

@@ -210,6 +210,35 @@ describe("Scrollbar", () => {
     expect(thumb.style.transform).toBe("translateX(150px)");
   });
 
+  it("moves the thumb on a plain scroll without styling the track, and follows content that grew", () => {
+    const { getByTestId, container } = render(<Harness onScroll={() => {}} />);
+    const scroller = getByTestId("scroller");
+    let top = 0;
+    let height = 1000;
+    const offsetTop = vi.fn(() => 0);
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, get: () => height },
+      offsetTop: { configurable: true, get: offsetTop },
+      scrollTop: { configurable: true, get: () => top, set: (v: number) => void (top = v) },
+    });
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    const thumb = container.querySelector<HTMLElement>("[aria-hidden]")!.firstElementChild as HTMLElement;
+    expect(thumb.style.transform).toBe("translateY(0px)");
+    offsetTop.mockClear();
+
+    top = 450;
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    expect(offsetTop).not.toHaveBeenCalled();
+    // clientHeight 100, scrollHeight 1000: thumb 32px, range 68, offset 450/900 → 34px.
+    expect(thumb.style.transform).toBe("translateY(34px)");
+
+    // Grown without a resize observer call: 450/1800 of the same range.
+    height = 1900;
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    expect(thumb.style.transform).toBe("translateY(17px)");
+  });
+
   it.each([
     [318, 318, false],
     // WebKit after a splitter drag: one commit row, scrollHeight a pixel over the viewport.

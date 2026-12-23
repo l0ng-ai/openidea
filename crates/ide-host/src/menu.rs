@@ -1,6 +1,7 @@
 //! The application menu as data: the spec table ([`spec`]) every window's menu is built from,
 //! and its model ([`model`]) for a menu bar drawn by the frontend. The desktop app renders the
-//! spec with the native menu API; `openidea-server --web` serves the model to the browser.
+//! spec with the native menu API; `openidea-server --web` serves the model to the browser and
+//! the phone's hosts to the phone ([`served_model`]).
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -269,6 +270,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
         act("file.saveAs", "Save As…"),
         act("file.save", "Save All"),
         act("templates.saveFileAsTemplate", "Save File as Template…"),
+        act("file.exportToHtml", "Export to HTML…"),
         act("file.reloadAllFromDisk", "Reload All from Disk"),
         sub(
             "fileProperties",
@@ -428,6 +430,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "appearance",
                 "Appearance",
                 vec![
+                    act("view.togglePresentationMode", "Enter Presentation Mode"),
                     act("editor.toggleZen", "Enter Distraction Free Mode"),
                     act("view.toggleZenMode", "Enter Zen Mode"),
                     act("window.toggleFullScreen", "Toggle Full Screen"),
@@ -546,6 +549,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             ),
             act("code.parameterInfo", "Parameter Info"),
             act("code.quickDocumentation", "Quick Documentation"),
+            act("code.externalDocumentation", "External Documentation"),
             act("code.expressionTypeInfo", "Expression Type Info"),
             act("code.showErrorDescription", "Error Description"),
             act("editor.contextInfo", "Context Info"),
@@ -703,6 +707,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("debug.stepOut", "Step Out"),
             act("debug.runToCursor", "Run to Cursor"),
             act("debug.forceRunToCursor", "Force Run to Cursor"),
+            act("debug.setNextStatement", "Set Next Statement"),
             act("debug.showExecutionPoint", "Show Execution Point"),
             act("debug.resetFrame", "Reset Frame"),
             act("debug.evaluate", "Evaluate Expression…"),
@@ -713,6 +718,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 vec![act("debug.reloadChangedClasses", "Reload Changed Classes")],
             ),
             SEP,
+            act("coverage.generateReport", "Generate Coverage Report…"),
             act("coverage.hide", "Hide Coverage"),
             SEP,
             act("debug.toggleBreakpoint", "Toggle Line Breakpoint"),
@@ -1351,6 +1357,21 @@ pub enum MenuNode {
 }
 
 #[test]
+fn served_model_has_no_update_check_and_lists_recent_projects() {
+    let recent = ide_workspace::RecentProject {
+        path: "/srv/app".into(),
+        name: "app".into(),
+        opened_at_ms: 1.0,
+        branch: None,
+        missing: false,
+    };
+    let model = serde_json::to_string(&served_model(&[recent], &[])).unwrap();
+    assert!(model.contains(r#""id":"file""#));
+    assert!(model.contains(r#""arg":"/srv/app""#), "{model}");
+    assert!(!model.contains("app.checkForUpdates"));
+}
+
+#[test]
 fn plugin_tools_submenu_replaces_only_its_parent_and_preserves_child_order() {
     let mut config = MenuConfig::default();
     let item = |action: &str| DynamicItem { action: action.into(), arg: None, label: action.into(), checked: None };
@@ -1363,6 +1384,13 @@ fn plugin_tools_submenu_replaces_only_its_parent_and_preserves_child_order() {
     assert!(matches!(&children[..], [MenuNode::Action { id: a, .. }, MenuNode::Action { id: b, .. }]
         if a == "plugin.a.new" && b == "plugin.a.find"));
     assert!(matches!(&nodes[1], MenuNode::Action { id, .. } if id == "plugin.b.menu"));
+}
+
+/// The menu bar of a workbench a host serves (the browser, a phone): the spec as on Windows
+/// and Linux, without the update check (updates are managed with the host).
+pub fn served_model(recent: &[ide_workspace::RecentProject], remote: &[RemoteRecent]) -> Vec<MenuNode> {
+    let spec = without_action(spec(Os::Linux), "app.checkForUpdates");
+    model(&spec, &recent_items(recent, remote, dirs::home_dir().as_deref()), &MenuConfig::default())
 }
 
 /// The spec as [`MenuNode`]s; native role items (macOS only) are left out.

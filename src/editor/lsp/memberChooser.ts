@@ -14,6 +14,8 @@ export interface ChooserMember {
   icon: string;
   /** Heading of the members' group (the declaring class). */
   group?: string;
+  /** Icon of the group's heading; the class icon when absent. */
+  groupIcon?: string;
   /** Checked when the dialog opens. */
   checked?: boolean;
 }

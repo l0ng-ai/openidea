@@ -40,7 +40,7 @@ import { maybeEditorService, type EditorInput, type MenuGroupContext } from "@/w
 import { notifyEach } from "@/platform/listeners";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
-import { rootOfPath } from "@/platform/projectRoots";
+import { inLinkedModule, rootOfPath } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { cornerInset } from "@/editor/core/cm/cornerInset";
 export { iconAreaSource, mapLineStart, type IconAreaSource } from "@/editor/core/cm/iconArea";
@@ -50,6 +50,7 @@ export {
   invalidateNavigationProviders,
   navigationEpoch,
   onNavigationProvidersChanged,
+  registerAnchorProvider,
   registerNavigationProvider,
   type NavigationMatch,
 } from "@/editor/navigationProviders";
@@ -417,6 +418,40 @@ export const documentSynced = Facet.define<() => Promise<void>, (() => Promise<v
 });
 
 /**
+ * Marks the follow-up transaction that reformats a multi-line block when typing
+ * its closing `}`, so CodeMirror's undo history merges it into the `}` keystroke.
+ */
+export const reformatOnBraceAnnotation = Annotation.define<boolean>();
+
+/**
+ * Context passed to {@link BlockRangeFormatter} when a typed `}` closes a
+ * multi-line block. Callers must check {@link isCurrent} after every `await`
+ * before dispatching edits.
+ */
+export interface BlockFormatContext {
+  /** Start of the opening `{` line. */
+  from: number;
+  /** End of the typed `}` (`head`). */
+  to: number;
+  /** Timestamp of the `}` typing transaction, for merging into its undo step. */
+  typedTime?: number;
+  /** False once the view is destroyed, a newer brace edit started, or doc/selection/readOnly changed. */
+  isCurrent(): boolean;
+}
+
+/**
+ * Optional range formatter (contributed by LSP) tried before syntax-tree
+ * re-indentation when a typed `}` closes a multi-line block. Resolves `true`
+ * when handled (even with zero edits, or when {@link BlockFormatContext.isCurrent}
+ * became false while waiting), and `false` to fall back to syntax-tree re-indentation.
+ */
+export type BlockRangeFormatter = (view: EditorView, ctx: BlockFormatContext) => Promise<boolean>;
+
+export const blockRangeFormatter = Facet.define<BlockRangeFormatter, BlockRangeFormatter | null>({
+  combine: (values) => values[0] ?? null,
+});
+
+/**
  * Undo / Redo of an editor whose history is kept outside CodeMirror (notebook cells share
  * the notebook's backend history). Commands that would call CodeMirror's history (Vim's
  * `u` / `Ctrl-R`) go through it instead.
@@ -628,9 +663,12 @@ export type ContributedFormatter = (
 /** Go to Declaration / ⌘-click: `true` when it handled `pos`. May be async when
  * the answer needs a lookup; `false` hands the position back to the language server. */
 export interface ContributedDefinition {
-  (view: EditorView, pos: number): boolean | Promise<boolean>;
+  /** `superseded`: true once a later gesture or an edit outdated this one (check it after a lookup). */
+  (view: EditorView, pos: number, superseded?: () => boolean): boolean | Promise<boolean>;
   /** Cheap, side-effect-free eligibility for hover underline and navigation probing. */
   canHandle?(state: EditorState, pos: number): boolean;
+  /** The reference at `pos` it reads, which ⌘-hover underlines instead of guessing a link there. */
+  referenceAt?(state: EditorState, pos: number): { from: number; to: number } | null;
 }
 /** Hover and Quick Documentation: Markdown about the symbol at `pos`. */
 export type ContributedHover = (
@@ -1002,25 +1040,41 @@ export function setLibraryRoots(owner: string, roots: readonly string[], package
   };
 }
 
+/** Every library root ("External Libraries"), folders and archives (`<archive>!`). */
+export function libraryRootPaths(): string[] {
+  return [...libraryRoots.values()].flatMap((entry) => entry.roots);
+}
+
 /** The library roots that hold Java packages: the JDK's sources, then the dependencies. */
 export function packageLibraryRoots(): string[] {
   return [...libraryRoots.values()].flatMap((entry) => entry.packages);
 }
 
-export function isLibraryPath(path: string): boolean {
-  if (navigatedLibraryFiles.has(path)) return true;
+function inLibraryRoot(path: string): boolean {
   for (const { roots } of libraryRoots.values())
     for (const r of roots)
       if (path === r || (path.startsWith(r) && (r.endsWith("/") || path.charCodeAt(r.length) === 47))) return true;
   return false;
 }
 
-/** Whether `path` lies outside every folder of the open project (or workspace). */
+/** Whether `path` is a source file of a Maven module linked from outside the project folder, not of a library there. */
+export function isModuleFile(path: string): boolean {
+  if (!inLinkedModule(path) || libraryRootPaths().some((r) => isSameOrInside(path, r))) return false;
+  // Opened as a library source before its module was linked, or by a session saved then.
+  if (navigatedLibraryFiles.delete(path)) libraryNavigationOrigins.delete(path);
+  return true;
+}
+
+export function isLibraryPath(path: string): boolean {
+  return (navigatedLibraryFiles.has(path) && !isModuleFile(path)) || inLibraryRoot(path);
+}
+
+/** Whether `path` lies outside every folder of the open project (or workspace) and of the modules linked to it. */
 function outsideProject(path: string): boolean {
   const project = useProject.getState().project;
   if (!project) return false;
   const folders = project.workspace ? project.workspace.projects : [project.root];
-  return !folders.some((root) => isSameOrInside(path, root));
+  return !folders.some((root) => isSameOrInside(path, root)) && !isModuleFile(path);
 }
 
 /** Files outside the project that code navigation opened: library sources, shown read-only. */
@@ -1037,7 +1091,7 @@ const currentRoot = () => useProject.getState().project?.root ?? null;
  * other library files, the one it began in (Select In then picks that file's .NET project).
  */
 export function libraryNavigationOrigin(path: string): string | null {
-  return (originsRoot === currentRoot() && libraryNavigationOrigins.get(path)) || null;
+  return (originsRoot === currentRoot() && !isModuleFile(path) && libraryNavigationOrigins.get(path)) || null;
 }
 
 /** Marks `path` as a library source again, for a tab restored from a saved session. */
@@ -1066,7 +1120,9 @@ export async function openCodeLocation(
     const origin =
       from &&
       !isVirtualUri(from) &&
-      (libraryNavigationOrigins.get(from) ?? (navigatedLibraryFiles.has(from) ? null : from));
+      (isModuleFile(from)
+        ? from
+        : (libraryNavigationOrigins.get(from) ?? (navigatedLibraryFiles.has(from) ? null : from)));
     if (origin && origin !== path) libraryNavigationOrigins.set(path, origin);
     navigatedLibraryFiles.add(path);
   }

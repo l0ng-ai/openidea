@@ -270,7 +270,7 @@ pub fn prepare_test_file(root: &Path, config: &mut RunConfig) -> IdeResult<()> {
         .iter()
         .position(|a| a == target)
         .ok_or_else(|| IdeError::invalid("Go test file target is missing"))?;
-    config.args[at] = dunce::canonicalize(dir)?.to_string_lossy().into_owned();
+    config.args[at] = ide_core::canonicalize(dir)?.to_string_lossy().into_owned();
     exclude_tests(&mut config.args, &exclusions, false);
     Ok(())
 }

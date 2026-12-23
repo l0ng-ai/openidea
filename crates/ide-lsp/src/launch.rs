@@ -283,7 +283,9 @@ fn resolve_rustup_proxy(command: &str, binary: PathBuf, root: &Path) -> Option<P
     let is_proxy = binary.parent().is_some_and(|d| {
         d.ends_with(".cargo/bin") || ide_core::tool_path::RUSTUP_PROXY_DIRS.iter().any(|p| d == Path::new(p))
     });
-    if !is_proxy || command.contains('/') {
+    // Only rustup's own tools are proxies: `cargo install`ed servers (asm-lsp) live beside them,
+    // and a path chosen in settings (`D:\…\.cargo\bin\asm-lsp.exe`) is the program to run.
+    if !is_proxy || !RUSTUP_TOOLS.contains(&command) {
         return Some(binary);
     }
     if proxy_works(&binary, root) {
@@ -291,6 +293,23 @@ fn resolve_rustup_proxy(command: &str, binary: PathBuf, root: &Path) -> Option<P
     }
     installed_rustup_tool(command)
 }
+
+/// The programs rustup installs as proxies in `~/.cargo/bin`.
+const RUSTUP_TOOLS: &[&str] = &[
+    "rust-analyzer",
+    "rustfmt",
+    "cargo-fmt",
+    "rustc",
+    "rustdoc",
+    "cargo",
+    "cargo-clippy",
+    "clippy-driver",
+    "cargo-miri",
+    "rust-lldb",
+    "rust-gdb",
+    "rust-gdbgui",
+    "rls",
+];
 
 fn installed_rustup_tool(command: &str) -> Option<PathBuf> {
     let mut candidates = rustup_home().map(|h| toolchain_binaries(&h.join("toolchains"), command)).unwrap_or_default();
@@ -531,6 +550,24 @@ mod proxy_tests {
     fn non_proxy_binaries_are_kept() {
         let p = PathBuf::from("/usr/bin/true");
         assert_eq!(resolve_rustup_proxy("true", p.clone(), Path::new(".")), Some(p));
+    }
+
+    /// `cargo install asm-lsp` puts it beside rustup's proxies, and `asm-lsp --version` fails
+    /// (it has a `version` subcommand instead): it is still the server (#11806).
+    #[cfg(unix)]
+    #[test]
+    fn cargo_installed_servers_are_not_rustup_proxies() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("Program files/Rust/.cargo/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("asm-lsp");
+        std::fs::write(&exe, "#!/bin/sh\nexit 2\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(resolve_rustup_proxy("asm-lsp", exe.clone(), tmp.path()), Some(exe.clone()));
+        // The path chosen in settings, as Windows writes it: no `/` in it.
+        let chosen = r"D:\Program files\Rust\.cargo\bin\asm-lsp.exe";
+        assert_eq!(resolve_rustup_proxy(chosen, exe.clone(), tmp.path()), Some(exe));
     }
 
     /// The binary is `rust-analyzer.exe` on Windows: a lookup of the bare name found nothing there.

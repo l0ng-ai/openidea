@@ -91,12 +91,14 @@ for (const theme of ["light", "dark"] as const) {
     const testConnection = settings.getByRole("button", { name: "Test Connection" });
     await testConnection.click();
     await expect(settings.getByRole("status").filter({ hasText: "Models found: 2" })).toBeVisible();
-    const model = settings.getByRole("combobox", { name: "Model ID" });
-    await model.focus();
-    await page.keyboard.press("ArrowDown");
-    await page.getByRole("option", { name: "demo-model", exact: true }).click();
+    // The fetched models are listed to pick from; Model ID takes one by hand.
+    const listed = settings.getByRole("checkbox", { name: "demo-model", exact: true });
+    await listed.focus();
+    await page.keyboard.press("Space");
+    await expect(listed).toBeChecked();
+    await settings.getByRole("button", { name: "Add selected (1)", exact: true }).click();
+    const model = settings.getByRole("textbox", { name: "Model ID" });
     const addModel = settings.getByRole("button", { name: "Add model", exact: true });
-    await addModel.click();
     await settings.getByRole("button", { name: "Protocol for demo-model" }).click();
     await page.getByRole("option", { name: "Anthropic Messages (API key)" }).click();
     await model.fill("manual-model");
@@ -155,5 +157,16 @@ for (const theme of ["light", "dark"] as const) {
     await remove.getByRole("button", { name: "Cancel" }).click();
     await url.fill("https://other.example.org");
     await expect(testConnection).toBeDisabled();
+    // Adding a LAN HTTP provider accepts private-network HTTP URLs and rejects public HTTP URLs.
+    await settings.getByRole("button", { name: "Add Provider", exact: true }).click();
+    await dialog.getByRole("button", { name: "Preset" }).click();
+    await page.getByRole("option", { name: "vLLM" }).click();
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    await url.fill("http://external.example:8000/v1");
+    await expect(settings.getByRole("alert")).toContainText("Use HTTPS or local/LAN HTTP");
+    await expect(testConnection).toBeDisabled();
+    await url.fill("http://192.168.1.100:8000/v1");
+    await expect(settings.getByRole("alert")).toHaveCount(0);
+    await expect(testConnection).toBeEnabled();
   });
 }

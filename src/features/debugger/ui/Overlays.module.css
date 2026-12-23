@@ -66,6 +66,13 @@
   font-size: var(--fs-ui);
 }
 
+.suspendRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+}
+
 .bpActions {
   display: flex;
   flex-direction: column;
@@ -241,6 +248,10 @@
   text-align: right;
 }
 
+.bpDescription {
+  text-align: left;
+}
+
 .bpCond {
   flex: none;
   color: var(--syn-keyword);
@@ -279,6 +290,11 @@
 .statusLine {
   color: var(--fg-subtle);
   font-size: var(--fs-small);
+}
+
+.bpDescribed {
+  padding: var(--space-3) var(--space-3) 0;
+  overflow-wrap: anywhere;
 }
 
 .unsupportedField {
@@ -562,25 +578,31 @@
     0 0 0 1px var(--focus-ring);
 }
 .evalInput {
+  --pad: var(--space-2);
   flex: 1;
   min-width: 0;
-  min-height: 0;
-  padding: var(--space-1) var(--space-2);
-  resize: none;
-  appearance: none;
-  border: 0;
-  background: none;
+  /* Up to 10 lines, then it scrolls. */
+  max-height: calc(10 * var(--evaluate-line-height, var(--lh-code)) + 2 * var(--space-1));
   color: var(--fg-strong);
   font-family: var(--evaluate-font, var(--font-mono));
   font-size: var(--evaluate-font-size, var(--fs-code));
   font-weight: var(--fw-code);
   line-height: var(--evaluate-line-height, var(--lh-code));
-  outline: none;
-  -webkit-user-select: text;
-  user-select: text;
 }
-.evalInput::placeholder {
+.evalInput > :global(.cm-editor) {
+  max-height: inherit;
+}
+.evalInput > :global(.cm-editor.cm-focused) {
+  outline: none;
+}
+/* As the textarea was: its padding, and the placeholder in the field's font. */
+.evalInput > :global(.cm-editor) :global(.cm-content) {
+  padding-block: var(--space-1);
+}
+.evalInput > :global(.cm-editor) :global(.cm-placeholder) {
   color: var(--fg-faint);
+  font-family: inherit;
+  font-size: inherit;
 }
 .evalHistory {
   align-self: flex-start;

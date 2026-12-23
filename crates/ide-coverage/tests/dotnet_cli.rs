@@ -63,7 +63,7 @@ fn vstest_projects_solutions_and_missing_packages() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/dotnet-coverage"), &root);
 
     let project = config(&["test", "Add.Tests/Add.Tests.csproj"]);
@@ -92,7 +92,7 @@ fn testing_platform_projects() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/dotnet-coverage"), &root);
     // `global.json` is read from the working directory.
     let mut config = config(&["test", "--project", "Mtp.Tests.csproj"]);

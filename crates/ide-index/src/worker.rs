@@ -159,10 +159,12 @@ impl Shared {
         self.filter.read().clone()
     }
 
-    pub(crate) fn set_filter(&self, filter: PathFilter) {
-        *self.filter.write() = std::sync::Arc::new(filter);
+    /// Returns the filter it replaced.
+    pub(crate) fn replace_filter(&self, filter: std::sync::Arc<PathFilter>) -> std::sync::Arc<PathFilter> {
+        let previous = std::mem::replace(&mut *self.filter.write(), filter);
         // Folders may have left the scope; one that stays pays at most one more pass.
         self.miscounted.lock().clear();
+        previous
     }
 
     pub(crate) fn enqueue(&self, job: Job) {
@@ -413,7 +415,8 @@ impl Shared {
             by_dir.entry(dir).or_default().push(i);
         }
         let by_dir: Vec<(&str, Vec<usize>)> = by_dir.into_iter().collect();
-        let entries: Option<Vec<Vec<Indexed>>> = INDEX_POOL.install(|| {
+        // Without their symbols, which move from the snapshot into the index below.
+        let entries: Option<Vec<Vec<(FileEntry, usize)>>> = INDEX_POOL.install(|| {
             by_dir
                 .par_iter()
                 .map(|(dir, files)| {
@@ -438,7 +441,7 @@ impl Shared {
                             {
                                 return None;
                             }
-                            Some(snapshot.entry(i, root))
+                            Some((snapshot.file_entry(i, root), i))
                         })
                         .collect::<Option<Vec<_>>>()
                 })
@@ -449,23 +452,18 @@ impl Shared {
             return Err("cancelled");
         }
         let Some(entries) = entries else { return Err("file changed") };
-        let entries: Vec<(FileEntry, Vec<StoredSymbol>)> = entries.into_iter().flatten().collect();
-        let dirs: Vec<(Box<str>, PathBuf, u32)> = (0..snapshot.dirs_len())
-            .filter_map(|i| {
-                let rel = snapshot.dir(i);
-                (!rel.is_empty() && snapshot.dir_count(i) > 0).then(|| {
-                    let key = format!("{rel}/");
-                    (key.into_boxed_str(), root.join(rel), snapshot.dir_count(i))
-                })
-            })
-            .collect();
+        let mut entries: Vec<(FileEntry, usize)> = entries.into_iter().flatten().collect();
+        // The folders came out of a hash map; slots follow the snapshot's text instead.
+        entries.sort_unstable_by_key(|&(_, file)| file);
+        let hydrated = snapshot.len();
         let insert_started = Instant::now();
         let mut d = self.data.write();
-        d.load_bulk(entries, dirs);
+        snapshot.load_into(&mut d, entries, root);
+        d.shrink();
         drop(d);
         tracing::info!(
             mode = "snapshot",
-            snapshot_hydrated = snapshot.len(),
+            snapshot_hydrated = hydrated,
             discovered = 0usize,
             symbol_extractions = 0usize,
             load_ms = loaded.as_millis() as u64,
@@ -495,6 +493,9 @@ impl Shared {
             }
         }
         r.truncate(MAX_RECENT);
+        drop(r);
+        // The decoded snapshot is gone; hand its memory back as after a full scan.
+        ide_core::memory::release_free_pages();
         Ok(())
     }
 
@@ -1236,7 +1237,10 @@ impl Shared {
         if !rule_dirs.is_empty() {
             {
                 let mut filter = self.filter.write();
-                *filter = std::sync::Arc::new(filter.reload());
+                let reloaded = std::sync::Arc::new(filter.reload());
+                // New ignore rules can change which folders are walked as roots of their own.
+                rescan |= filter.reopened(&reloaded).is_none();
+                *filter = reloaded;
             }
             rule_dirs.sort();
             rule_dirs.dedup();
@@ -1248,8 +1252,15 @@ impl Shared {
             }
             if !rescan {
                 self.scan(Some(&roots), &[], None, SystemTime::now());
-                changed.retain(|p| !roots.iter().any(|root| p.starts_with(root)));
-                removed.retain(|p| !roots.iter().any(|root| p.starts_with(root)));
+                // That scan leaves out content roots nested below the folders: paths there stay queued.
+                let filter = self.filter();
+                let covered = |p: &PathBuf| {
+                    roots.iter().any(|root| {
+                        p.starts_with(root) && !filter.roots_below(root).any(|(_, nested)| p.starts_with(nested))
+                    })
+                };
+                changed.retain(|p| !covered(p));
+                removed.retain(|p| !covered(p));
             }
         }
         if rescan {
@@ -1295,7 +1306,7 @@ impl Shared {
             }
             // A watcher path may have a symlink ancestor even when its spelling
             // is inside the root. Resolve it on the worker before reading it.
-            let Ok(path) = dunce::canonicalize(&path) else { continue };
+            let Ok(path) = ide_core::canonicalize(&path) else { continue };
             if !filter.contains(&path) || !seen.insert(path.clone()) {
                 continue;
             }
@@ -1492,9 +1503,6 @@ impl<'a> ScanStaleRoots<'a> {
         (hit, comparisons)
     }
 }
-
-/// A file validated on a warm start, with its stored symbols.
-type Indexed = (FileEntry, Vec<StoredSymbol>);
 
 /// `Some(prev_hash)` when `f` is missing or stale in `d` (`None` inner hash when
 /// the file must be parsed fresh); `None` when `d` is already current for `f`.
@@ -1771,10 +1779,99 @@ mod metric_tests {
         assert_eq!(opt_cmp, per_path, "one ancestor walk (plus shallow parent check) per indexed path");
     }
 
+    /// `set_scope` queues a reopened folder as removed: excluded, deleted and reopened before
+    /// the worker ran, its old files go.
+    #[test]
+    fn a_folder_reopened_after_it_was_deleted_leaves_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("build")).unwrap();
+        std::fs::write(root.join("build/gen.rs"), "fn generated() {}\n").unwrap();
+        std::fs::write(root.join("keep.rs"), "fn kept() {}\n").unwrap();
+        let shared = shared(&root);
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!(shared.data.read().file_count, 2);
+
+        std::fs::remove_dir_all(root.join("build")).unwrap();
+        // `/build` added then dropped again, both queued before the worker ran.
+        let filter = |excludes: &[&str]| {
+            let excludes: Vec<String> = excludes.iter().map(|e| (*e).to_owned()).collect();
+            Arc::new(PathFilter::new(&root, &crate::IndexRoots::from(Vec::new()), &excludes))
+        };
+        let (before, excluded, reopened) = (shared.filter(), filter(&["/build"]), filter(&[]));
+        let mut jobs = crate::scope_jobs(&before, &excluded);
+        jobs.extend(crate::scope_jobs(&excluded, &reopened));
+        shared.replace_filter(reopened);
+        shared.process(jobs);
+
+        let data = shared.data.read();
+        assert_eq!(data.file_count, 1);
+        assert!(data.get(&root.join("build/gen.rs")).is_none());
+    }
+
+    /// Ignore rules that change in the same batch rescan the project's folder, whose walk leaves
+    /// a content root nested in an ignored folder to its own walk: a folder reopened there is not
+    /// covered by that scan.
+    #[test]
+    fn a_folder_reopened_in_a_nested_content_root_is_walked_beside_an_ignore_rule_rescan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        let sdk = root.join("vendor/sdk");
+        std::fs::create_dir_all(sdk.join("build")).unwrap();
+        std::fs::write(root.join(".gitignore"), "vendor/\n").unwrap();
+        std::fs::write(sdk.join("build/Foo.java"), "class Foo {}\n").unwrap();
+        let roots = |excludes: &[&str]| crate::IndexRoots {
+            include_root: true,
+            folders: vec![sdk.clone()],
+            excludes: [(sdk.clone(), excludes.iter().map(|e| (*e).to_owned()).collect())].into(),
+        };
+        let shared = shared(&root);
+        shared.replace_filter(Arc::new(PathFilter::new(&root, &roots(&["/build"]), &[])));
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        let indexed = |name: &str| shared.data.read().get(&sdk.join(name)).is_some();
+        assert!(!indexed("build/Foo.java"));
+
+        let next = Arc::new(PathFilter::new(&root, &roots(&[]), &[]));
+        let mut jobs = vec![Job::IgnoreRules(vec![root.clone()])];
+        jobs.extend(crate::scope_jobs(&shared.replace_filter(next.clone()), &next));
+        shared.process(jobs);
+
+        assert!(indexed("build/Foo.java"));
+    }
+
+    /// A content root resolving elsewhere when ignore rules reload is walked again: the scope
+    /// changes compare filters, so a reload must not leave one in place that walks other folders.
+    #[cfg(unix)]
+    #[test]
+    fn ignore_rules_reloading_a_content_root_that_now_resolves_elsewhere_walk_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        for (v, name) in [("v1", "Old"), ("v2", "New")] {
+            std::fs::create_dir_all(base.join(v)).unwrap();
+            std::fs::write(base.join(v).join(format!("{name}.java")), format!("class {name} {{}}\n")).unwrap();
+        }
+        let link = base.join("current");
+        std::os::unix::fs::symlink(base.join("v1"), &link).unwrap();
+        let shared = shared(&root);
+        shared.replace_filter(Arc::new(PathFilter::new(&root, &crate::IndexRoots::from(vec![link.clone()]), &[])));
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert!(shared.data.read().get(&base.join("v1/Old.java")).is_some());
+
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(base.join("v2"), &link).unwrap();
+        shared.process(vec![Job::IgnoreRules(vec![root.clone()])]);
+
+        let data = shared.data.read();
+        assert!(data.get(&base.join("v1/Old.java")).is_none());
+        assert!(data.get(&base.join("v2/New.java")).is_some());
+    }
+
     #[test]
     fn removed_subtree_costs_one_key_scan_per_batch() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let shared = shared(&root);
         let mut batch = std::collections::BTreeSet::new();
         for i in 0..40 {
@@ -1801,7 +1898,7 @@ mod metric_tests {
     #[test]
     fn batch_removal_handles_files_dirs_recreated_and_unknown_paths() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let shared = shared(&root);
         for rel in ["gone/a.txt", "gone/deep/b.txt", "kept/c.txt", "redo/d.txt", "redo/e.txt", "lone.txt", "stay.txt"] {
             let p = root.join(rel);
@@ -1837,7 +1934,7 @@ mod metric_tests {
     #[test]
     fn streaming_scan_counts_full_batch_and_tail() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let shared = shared(&root);
         let count = SCAN_BATCH + 3;
         for i in 0..count {
@@ -1855,7 +1952,7 @@ mod metric_tests {
     #[test]
     fn removed_entry_is_not_counted_as_hash_reuse() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let shared = shared(&root);
         let path = root.join("main.rs");
         std::fs::write(&path, "fn main() {}").unwrap();
@@ -1875,7 +1972,7 @@ mod metric_tests {
     #[test]
     fn scan_distinguishes_cold_metadata_and_hash_reuse() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let path = root.join("main.rs");
         std::fs::write(&path, "fn main() {}\n").unwrap();
         let shared = shared(&root);
@@ -1908,7 +2005,7 @@ mod metric_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join("b")).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let mut index = shared(&root);
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
@@ -1935,7 +2032,7 @@ mod metric_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let mut index = shared(&root);
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
@@ -1956,7 +2053,7 @@ mod metric_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join(std::ffi::OsStr::from_bytes(b"bad\xff"))).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let mut index = shared(&root);
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
@@ -1971,7 +2068,7 @@ mod metric_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let cache = dir.path().join("cache");
         let open = || {
             let mut index = shared(&root);
@@ -2007,7 +2104,7 @@ mod metric_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         let cache = dir.path().join("cache");
         let mut index = shared(&root);
@@ -2039,7 +2136,7 @@ mod metric_tests {
     #[test]
     fn extraction_outcomes_are_exclusive_and_forced_parsing_is_counted() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let shared = shared(&root);
         let mut found = Vec::new();
         for (name, contents, ignored, size) in [
@@ -2080,7 +2177,7 @@ mod metric_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join("src/deep")).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         std::fs::write(root.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
         std::fs::write(root.join("src/deep/b.rs"), "pub fn b() {}\n").unwrap();
@@ -2106,7 +2203,7 @@ mod metric_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         let cache = dir.path().join("cache");
         {
@@ -2124,12 +2221,121 @@ mod metric_tests {
         assert_eq!(index.data.read().symbol_count, 1);
     }
 
+    /// Everything queries read from the index, independent of the slot each file landed in.
+    fn contents(index: &Shared) -> (u32, u32, Vec<String>, Vec<String>) {
+        // Paths by component: on Windows a path joined from the snapshot keeps its `/`.
+        let d = index.data.read();
+        let mut files: Vec<String> = d
+            .files
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, e)| Some((slot, e.as_ref()?)))
+            .map(|(slot, e)| {
+                let row = d.hot.row(slot).expect("a live file has a row");
+                let named: std::collections::BTreeSet<&str> =
+                    d.slots_named(e.name()).iter().map(|&s| d.hot.rel(s)).collect();
+                let masks: Vec<u64> = d.syms.heads(row.sym_start, row.sym_len).iter().map(|h| h.mask).collect();
+                format!(
+                    "{:?} {} {:?} {} {named:?} {} {masks:?} {:?}",
+                    e.path.components(),
+                    e.rel,
+                    (row.rel(d.hot.text()), row.name_start, row.dir_mask, row.ascii, row.ignored),
+                    row.sym_mask,
+                    e.hash.iter().map(|b| u64::from(*b)).sum::<u64>(),
+                    d.record(e),
+                )
+            })
+            .collect();
+        files.sort();
+        let mut dirs: Vec<String> = d
+            .dirs
+            .iter()
+            .map(|(rel, (path, count, row))| {
+                let row = &d.dirs_hot.rows[*row as usize];
+                assert_eq!(row.rel(d.dirs_hot.text()), &**rel);
+                format!("{rel} {:?} {count} {} {}", path.components(), row.name_start, row.rel_mask)
+            })
+            .collect();
+        dirs.sort();
+        (d.file_count, d.symbol_count, files, dirs)
+    }
+
+    #[test]
+    fn a_warm_start_holds_the_same_index_as_the_scan_that_wrote_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        for (rel, text) in [
+            (
+                "src/config.rs",
+                "pub struct Config;\nimpl Config {\n    fn load() {}\n    fn save() {}\n}\nfn main() {}\n",
+            ),
+            ("src/deep/config.rs", "pub trait Loader { fn load(&self); }\n"),
+            ("py/model.py", "class Child(Base, pkg.mod.Other):\n    def run(self):\n        pass\n"),
+            ("kt/Single.kt", "object Single {\n    fun café() {}\n}\nabstract class Shape\n"),
+            ("c/proto.c", "void f(void);\nvoid f(void) {}\n"),
+            ("docs/ünïcode notes.txt", "text"),
+            (".ignore", "gen/\n"),
+            ("gen/hidden.rs", "fn hidden() {}\n"),
+            ("empty.rs", ""),
+        ] {
+            std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(root.join(rel), text).unwrap();
+        }
+        let root = ide_core::canonicalize(root).unwrap();
+        let cache = dir.path().join("cache");
+        let open = || {
+            let mut index = shared(&root);
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index
+        };
+        let scanned = open();
+        scanned.scan(None, &[], None, SystemTime::now() + Duration::from_secs(2)).unwrap();
+        let expected = contents(&scanned);
+        let warm = open();
+        assert_eq!(warm.try_fast_start(), Ok(()));
+        let found = contents(&warm);
+        assert_eq!(found, expected);
+        // Slots follow the order of the snapshot's text, so a symbol scan reads it front to back.
+        let order = |index: &Shared| -> Vec<String> {
+            index.data.read().files.iter().flatten().map(|e| e.rel.to_string()).collect()
+        };
+        assert_eq!(order(&warm), order(&scanned));
+        // The fixture reaches every optional symbol column.
+        let all = found.2.join("\n");
+        for part in ["container: Some(", "bases: [\"", "flavor: Some(", "definition: false", "ignored: true"] {
+            assert!(all.contains(part), "{part} in {all}");
+        }
+        // Later edits and compaction read the adopted arena like an interned one.
+        for index in [&scanned, &warm] {
+            let mut d = index.data.write();
+            let record_of = |d: &crate::data::IndexData, rel: &str| {
+                d.record(d.files.iter().flatten().find(|e| &*e.rel == rel).expect("indexed"))
+            };
+            let put = |d: &mut crate::data::IndexData, rel: &str, record| {
+                let (entry, symbols) = crate::data::FileEntry::new(root.join(rel), rel.to_owned(), record);
+                d.insert(entry, symbols);
+            };
+            let model = record_of(&d, "py/model.py");
+            let kotlin = record_of(&d, "kt/Single.kt");
+            put(&mut d, "added/model.py", model);
+            put(&mut d, "src/config.rs", kotlin);
+            let mut unchanged = record_of(&d, "src/deep/config.rs");
+            unchanged.mtime += 1;
+            put(&mut d, "src/deep/config.rs", unchanged);
+            d.remove(&root.join("py/model.py")).expect("removed");
+            d.shrink();
+        }
+        let edited = contents(&warm);
+        assert_ne!(edited, expected);
+        assert_eq!(edited, contents(&scanned));
+    }
+
     #[test]
     fn warm_snapshot_hydrates_without_symbol_extraction() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         let cache = dir.path().join("cache");
         {
@@ -2178,7 +2384,7 @@ mod metric_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         let cache = dir.path().join("cache");
         {
@@ -2239,7 +2445,7 @@ mod metric_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join("out")).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let mut index = shared(&root);
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
@@ -2264,7 +2470,7 @@ mod metric_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join("out")).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let mut index = shared(&root);
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
@@ -2303,7 +2509,7 @@ mod metric_tests {
     #[test]
     fn cancellation_during_final_notifications_suppresses_completion() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::write(root.join("source.rs"), "fn source() {}").unwrap();
         let index: Arc<Shared> = Arc::new_cyclic(|weak: &std::sync::Weak<Shared>| {
             let mut index = shared(&root);
@@ -2326,7 +2532,7 @@ mod metric_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         let cache = dir.path().join("cache");
         let mut index = shared(&root);
@@ -2392,10 +2598,14 @@ mod metric_tests {
             let folder = std::fs::File::open(root.join(format!("out/g{}/d{d}", d % 10))).unwrap();
             folder.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + d)).unwrap();
         }
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let mut shared = shared(&root);
         let excludes = ["**/node_modules".to_owned()];
-        shared.set_filter(PathFilter::new(&root, &crate::IndexRoots::from(Vec::new()), &excludes));
+        shared.replace_filter(std::sync::Arc::new(PathFilter::new(
+            &root,
+            &crate::IndexRoots::from(Vec::new()),
+            &excludes,
+        )));
         shared.store = Some(Store::open(&dir.path().join("cache"), &root, "stat-threads").unwrap());
         let guard = || SystemTime::now() + std::time::Duration::from_secs(2);
         shared.scan(None, &[], None, guard()).unwrap();
@@ -2462,7 +2672,7 @@ mod metric_tests {
             std::fs::write(root.join(".gitignore"), "out/\n").unwrap();
             let target = dir.path().join("rules");
             std::os::unix::fs::symlink(&target, root.join("out/g9/d1099/.ignore")).unwrap();
-            let root = dunce::canonicalize(root).unwrap();
+            let root = ide_core::canonicalize(root).unwrap();
             let mut shared = shared(&root);
             shared.store = Some(Store::open(&dir.path().join("cache"), &root, "dangling").unwrap());
             shared.scan(None, &[], None, SystemTime::now() + std::time::Duration::from_secs(2)).unwrap();
@@ -2563,11 +2773,15 @@ mod metric_tests {
                 }
             }
             std::fs::write(root.join(".gitignore"), "gen/\n").unwrap();
-            let root = dunce::canonicalize(root).unwrap();
+            let root = ide_core::canonicalize(root).unwrap();
             let mut shared = shared(&root);
             // The default files.exclude, plus the flat case's logs.
             let excludes = ["**/.git", "**/node_modules", "**/target", "**/*.log"].map(String::from);
-            shared.set_filter(PathFilter::new(&root, &crate::IndexRoots::from(Vec::new()), &excludes));
+            shared.replace_filter(std::sync::Arc::new(PathFilter::new(
+                &root,
+                &crate::IndexRoots::from(Vec::new()),
+                &excludes,
+            )));
             shared.store = Some(Store::open(&tmp.path().join("cache"), &root, "snapshot-bench").unwrap());
             let guard = || SystemTime::now() + std::time::Duration::from_secs(5);
             let t = Instant::now();

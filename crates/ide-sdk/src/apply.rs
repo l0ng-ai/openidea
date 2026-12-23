@@ -354,6 +354,11 @@ pub fn maven_command(root: &Path, s: &Settings) -> Option<PathBuf> {
             None => tracing::warn!("Maven daemon is enabled but mvnd was not found; building with mvn"),
         }
     }
+    plain_maven(root, s)
+}
+
+/// [`maven_command`] without the Maven Daemon.
+fn plain_maven(root: &Path, s: &Settings) -> Option<PathBuf> {
     let Some(p) = setting_path(root, &s.languages.java.maven.home) else {
         if root.join("mvnw").is_file() || root.join("mvnw.cmd").is_file() {
             return None;
@@ -435,21 +440,34 @@ fn resolve_gradle_command(root: &Path, build_dir: &Path, s: &Settings, use_wrapp
     {
         return home.join("bin").join(name);
     }
-    let wrapper = build_dir.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
-    if use_wrapper && wrapper.is_file() {
-        // `gradlew` can't start without its jar, which `.gitignore`s with `*.jar` often leave
-        // out: run the distribution the wrapper already unpacked instead.
-        if build_dir.join("gradle/wrapper/gradle-wrapper.jar").is_file() {
-            return wrapper;
+    let wrapper_name = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
+    if use_wrapper {
+        // Walk from `build_dir` up to `root` so nested Gradle builds (e.g. `build-logic` or
+        // included builds without their own wrapper) reuse the enclosing project's wrapper
+        // instead of falling back to a bare `gradle(.bat)` that may not be on PATH.
+        let mut dir = Some(build_dir);
+        while let Some(cur) = dir {
+            let wrapper = cur.join(wrapper_name);
+            if wrapper.is_file() {
+                // `gradlew` can't start without its jar, which `.gitignore`s with `*.jar` often leave
+                // out: run the distribution the wrapper already unpacked instead.
+                if cur.join("gradle/wrapper/gradle-wrapper.jar").is_file() {
+                    return wrapper;
+                }
+                let home = setting_path(root, &g.user_home)
+                    .or_else(|| std::env::var_os("GRADLE_USER_HOME").map(PathBuf::from))
+                    .or_else(|| Some(crate::home_dir()?.join(".gradle")));
+                if let Some(gradle) = home.and_then(|home| unpacked_wrapper_distribution(cur, &home)) {
+                    return gradle;
+                }
+                // Nothing to run instead: the wrapper's failure explains what is missing.
+                return wrapper;
+            }
+            if cur == root || !cur.starts_with(root) {
+                break;
+            }
+            dir = cur.parent();
         }
-        let home = setting_path(root, &g.user_home)
-            .or_else(|| std::env::var_os("GRADLE_USER_HOME").map(PathBuf::from))
-            .or_else(|| Some(crate::home_dir()?.join(".gradle")));
-        if let Some(gradle) = home.and_then(|home| unpacked_wrapper_distribution(build_dir, &home)) {
-            return gradle;
-        }
-        // Nothing to run instead: the wrapper's failure explains what is missing.
-        return wrapper;
     }
     pinned::pinned_install(build_dir, Tool::Gradle)
         .map(|(home, _)| home.join("bin").join(name))
@@ -558,7 +576,7 @@ fn gradle_distribution_version(build_dir: &Path, command: &str) -> Option<(u32, 
     }
     let path = Path::new(command);
     let path = if path.is_absolute() { path.to_path_buf() } else { crate::exec::which(command)? };
-    let path = dunce::canonicalize(path).ok()?;
+    let path = ide_core::canonicalize(path).ok()?;
     let home = path.parent()?.parent()?;
     for lib in [home.join("lib"), home.join("libexec/lib")] {
         let Ok(entries) = std::fs::read_dir(lib) else { continue };
@@ -752,6 +770,12 @@ fn maven_goal_prefix(config: &RunConfig) -> Option<usize> {
 /// Applies the current Maven settings at launch, including temporary configurations
 /// made before build-tool defaults stopped being stored in their command and arguments.
 pub fn prepare_maven_run(config: &mut RunConfig, root: &Path, s: &Settings) {
+    prepare_maven_run_in(config, root, None, s)
+}
+
+/// [`prepare_maven_run`] with the primary project and its settings: a workspace member that
+/// chooses no Maven runner JRE and no JDK of its own runs on the primary project's.
+pub fn prepare_maven_run_in(config: &mut RunConfig, root: &Path, fallback: Option<(&Path, &Settings)>, s: &Settings) {
     let mut detected = config.detected;
     if generated_maven_goal(config) {
         // The id records the user's original goals; only the settings prefix before them is derived.
@@ -800,7 +824,18 @@ pub fn prepare_maven_run(config: &mut RunConfig, root: &Path, s: &Settings) {
     }
     let original = config.detected;
     config.detected = detected;
-    apply_to_run_configs(std::slice::from_mut(config), root, s);
+    apply_to_run_configs_in(std::slice::from_mut(config), root, fallback.map(|(root, _)| root), s);
+    if let Some((fallback_root, fallback_settings)) = fallback
+        && config.kind == "maven"
+        && s.languages.java.maven.runner_jre.trim().is_empty()
+        && project_jdk(root, s).is_none()
+    {
+        let env = maven_build_env(fallback_root, fallback_settings, None);
+        apply_java_home(config, &env, java_home_is_derived(config));
+        for (key, value) in env {
+            config.env.entry(key).or_insert(value);
+        }
+    }
     config.detected = original;
 }
 
@@ -937,7 +972,7 @@ pub fn maven_global_settings(root: &Path, s: &Settings) -> Option<PathBuf> {
         None if root.join("mvnw").is_file() || root.join("mvnw.cmd").is_file() => return None,
         None => crate::exec::which("mvn")?,
     };
-    let mvn = dunce::canonicalize(&mvn).unwrap_or(mvn);
+    let mvn = ide_core::canonicalize(&mvn).unwrap_or(mvn);
     let file = mvn.parent()?.parent()?.join("conf").join("settings.xml");
     file.is_file().then_some(file)
 }
@@ -982,7 +1017,8 @@ pub(crate) fn walk_up_to<T>(
     if server_root.starts_with(boundary) {
         return server_root.ancestors().take_while(|dir| dir.starts_with(boundary)).find_map(probe);
     }
-    if let (Ok(canon_boundary), Ok(canon_server)) = (dunce::canonicalize(boundary), dunce::canonicalize(server_root))
+    if let (Ok(canon_boundary), Ok(canon_server)) =
+        (ide_core::canonicalize(boundary), ide_core::canonicalize(server_root))
         && canon_server.starts_with(&canon_boundary)
     {
         return canon_server.ancestors().take_while(|dir| dir.starts_with(&canon_boundary)).find_map(probe);
@@ -1648,6 +1684,24 @@ pub fn configure_server_with_trust(
         if let Some(gopath) = setting_path(root, &s.languages.go.gopath) {
             cfg.env.insert("GOPATH".into(), gopath.to_string_lossy().into_owned());
         }
+    }
+
+    // `gleam lsp` runs on the Gleam the project pins for mise / asdf, as `gleam` in the
+    // project's terminal does; an explicit executable still wins. A `path:` pin can name any
+    // folder, so an untrusted project keeps the `gleam` on `PATH`.
+    if name == "gleam"
+        && trusted
+        && let Some(dir) = pinned::pinned_gleam_dir(server_root)
+    {
+        path_dirs.push(dir);
+    }
+
+    // These import the build by running `mvn` and `gradle` from `PATH` when the project has no
+    // wrapper: give them the ones the IDE's own builds use.
+    if trusted && ["kotlin-lsp", "kotlin-language-server", "metals"].contains(&name) {
+        let gradle = resolve_gradle_command(root, server_root, s, false);
+        let tools = [plain_maven(root, s), Some(gradle).filter(|p| p.is_file())];
+        path_dirs.extend(tools.iter().flatten().filter_map(|tool| tool.parent()).map(Path::to_path_buf));
     }
 
     if name == "jdtls" {
@@ -2389,7 +2443,8 @@ pub fn apply_build_tool_env(c: &mut RunConfig, root: &Path, s: &Settings) {
 /// Points run configurations at the selected toolchains: Python configs use the
 /// project interpreter, npm scripts the chosen package manager and Node.js,
 /// cargo / go configs the selected toolchain, Maven / Gradle their runner JDK
-/// (and Maven the configured home and options).
+/// (and Maven the configured home and options), Gleam configs the pinned Gleam, Erlang
+/// and rebar3.
 pub fn apply_to_run_configs(configs: &mut [RunConfig], root: &Path, s: &Settings) {
     apply_to_run_configs_in(configs, root, None, s)
 }
@@ -2443,6 +2498,11 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                     "node" => node_dir(root, s),
                     "go" if non_empty(&s.languages.go.goroot).is_none() => goroot(near, s).or_else(|| goroot(root, s)),
                     "go" => goroot(root, s),
+                    "gleam" => pinned::pinned_gleam_dir(near),
+                    "erlang" => pinned::pinned_install(near, Tool::Erlang)
+                        .and_then(|(dir, _)| pinned::erlang_dir_in_install(&dir)),
+                    "rebar3" => pinned::pinned_install(near, Tool::Rebar3)
+                        .and_then(|(dir, _)| pinned::rebar3_dir_in_install(&dir)),
                     _ => setting_path(root, &s.languages.ruby.interpreter).or_else(|| ruby_interpreter(near, s)),
                 }
             })
@@ -2586,6 +2646,8 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                     path_dirs.push(bin);
                 }
             }
+            // `gleam` itself, and the `erl` and `rebar3` it starts.
+            "gleam" => path_dirs.extend(["gleam", "erlang", "rebar3"].into_iter().filter_map(|t| toolchain(t, &owner))),
             // JAR Application's default JRE is the project JDK; a chosen JRE is an absolute `java`.
             "jar-application" => {
                 if let Some(jdk) = &jdk
@@ -2721,8 +2783,10 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Command typed into a new terminal to activate the project virtualenv
+/// Command run in a new terminal to activate the project virtualenv
 /// (Tools › Terminal › "Activate virtualenv"). `shell` must be the resolved PTY shell.
+/// An IDE started from a shell with that environment active passes its variables on, but not the
+/// prompt and functions, and a login shell or a profile may reset `PATH`: activate there too.
 pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<String> {
     if !s.languages.python.activate_virtualenv {
         return None;
@@ -2738,9 +2802,6 @@ pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<Str
             crate::discover::conda_exe(),
         );
     };
-    if std::env::var_os("VIRTUAL_ENV").is_some_and(|v| Path::new(&v) == venv) {
-        return None;
-    }
     let script = |file: &str| venv.join(bin_dir()).join(file);
     let line = match name.as_str() {
         "fish" => format!("source {}", sh_quote(&script("activate.fish").to_string_lossy())),
@@ -2776,9 +2837,6 @@ pub fn conda_env_prefix(python: &Path) -> Option<PathBuf> {
 /// `CONDA_EXE` or the `conda` on PATH). `name` is the shell's lowercased file stem.
 fn conda_activation(python: &Path, name: &str, conda_exe: Option<PathBuf>, on_path: Option<PathBuf>) -> Option<String> {
     let env = crate::discover::conda_env_home(python).filter(|env| env.join("conda-meta").is_dir())?;
-    if std::env::var_os("CONDA_PREFIX").is_some_and(|p| Path::new(&p) == env) {
-        return None;
-    }
     let is_base = |dir: &Path| dir.join("condabin").is_dir();
     // `<base>/bin/conda`, `<base>/condabin/conda[.bat]`, `<base>\Scripts\conda.exe`.
     let base_of = |exe: PathBuf| exe.parent()?.parent().map(Path::to_path_buf).filter(|b| is_base(b));
@@ -3527,11 +3585,14 @@ mod maven_linkage_tests {
         let mut settings = Settings::default();
         settings.languages.java.jdk = home("project", 11);
         settings.languages.java.jdtls_jdk = home("server", 25);
+        // Tests running next to this one can rescan the installed JDKs.
+        let before = crate::java::installed_jdks();
         let jdks = jdbc_jdks(root, &settings, &root.join("data"));
+        let after = crate::java::installed_jdks();
         let name = |i: usize| jdks[i].home.file_name().unwrap().to_string_lossy().into_owned();
         // The project's 11 stays first in the list; the bridge's minimum of 17 passes over it.
         assert_eq!((name(0), name(1)), ("project".into(), "server".into()));
-        assert!(jdks.len() >= 2 + crate::java::installed_jdks().len());
+        assert!(before.iter().filter(|jdk| after.contains(jdk)).all(|jdk| jdks[2..].contains(jdk)));
         assert_eq!(crate::java::java_runtime(&jdks, 17), Some(&jdks[1]));
     }
 

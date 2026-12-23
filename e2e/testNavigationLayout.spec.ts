@@ -15,8 +15,8 @@ test("selects an existing test first and places the creation action after the re
       ["/dev/acme-api/tests/enterprise/orders/reconciliation/guest/Checkout.test.ts", "const suite = 'guest';"],
     ]);
     for (const [path, text] of files) docBackend().files.set(path, text);
-    window.__ipc.handlers.find_files = ({ query }) =>
-      [...files.keys()].filter((path) => path.endsWith(`/${query}`)).map((path) => ({ path }));
+    window.__ipc.handlers.find_files_named = ({ name }) =>
+      [...files.keys()].filter((path) => path.endsWith(`/${name}`));
     window.__ipc.handlers.fs_probe = () => ({ binary: false, tooLarge: false });
     window.__ipc.handlers.project_roots = () => ({ folders: [] });
     await editorService().openFile("/dev/acme-api/src/Checkout.ts", { focus: true });

@@ -334,6 +334,32 @@ describe("lexer", () => {
     expect(inLiteral(lex("select 'abc"), 11)).toBe("string");
   });
 
+  it("reads DuckDB named parameters as one token beside dollar-quoted strings", () => {
+    // PostgreSQL has only `$1`-style parameters; `$x` is not valid SQL there and is not one token.
+    expect(lex("select $x from t", "postgres").tokens.map((t) => [t.kind, t.text])).toEqual([
+      ["word", "select"],
+      ["param", "$"],
+      ["word", "x"],
+      ["word", "from"],
+      ["word", "t"],
+    ]);
+    expect(lex("do $x$ begin; end $x$", "duckdb").tokens.map((t) => t.kind)).toEqual(["word", "string"]);
+    expect(lex("select * from t where id = $user_id and a = $1", "duckdb").tokens.map((t) => t.text)).toEqual([
+      "select",
+      "*",
+      "from",
+      "t",
+      "where",
+      "id",
+      "=",
+      "$user_id",
+      "and",
+      "a",
+      "=",
+      "$1",
+    ]);
+  });
+
   it.each([
     ["postgres", String.raw`E'it\'s; --'`, "string"],
     ["postgres", String.raw`e'a\\'`, "string"],
@@ -1207,5 +1233,17 @@ describe("params", () => {
       ),
     ).toEqual([]);
     expect(names("select * from t where a = ? and b=:name and c in (:x, ?)")).toEqual(["?1", ":name", ":x", "?2"]);
+  });
+
+  it("leaves T-SQL variables of SQL Server alone (#12560)", () => {
+    const names = (sql: string) => findParams(sql, "sqlServer").map((p) => p.name);
+    // Locals the script declares and the named arguments of an EXEC are variables,
+    // not parameters to fill in; the script runs as one unchanged batch.
+    const sql = "DECLARE @a int = 1;\nSELECT @a AS A;\nSELECT @a + 1 AS B;";
+    expect(names(sql)).toEqual([]);
+    expect(names("EXEC dbo.MyProc @planningId = @id;")).toEqual([]);
+    expect(names("select @@rowcount")).toEqual([]);
+    // A parameter the user wants to fill in keeps its `:name` form.
+    expect(names("select * from t where a = :id")).toEqual([":id"]);
   });
 });

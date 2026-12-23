@@ -2,7 +2,9 @@
  * IDEA editing commands on top of @codemirror/commands.
  */
 import {
+  CharCategory,
   EditorSelection,
+  Facet,
   StateEffect,
   StateField,
   countColumn,
@@ -14,7 +16,7 @@ import {
   type Transaction,
   type TransactionSpec,
 } from "@codemirror/state";
-import { EditorView, type Command } from "@codemirror/view";
+import { Direction, EditorView, type Command } from "@codemirror/view";
 import {
   foldedRanges,
   forceParsing,
@@ -38,33 +40,91 @@ import {
   selectGroupRight,
 } from "@codemirror/commands";
 import { SearchCursor } from "@codemirror/search";
-import { humpLeft, humpRight, wordStartLeft } from "../model/camelHumps";
+import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
+import { isYamlEntry, planYamlMove } from "./yamlMove";
 import { charAround } from "@/platform/codePoints";
+import type { WordMoveStops } from "@/platform/editorSettings";
 
 type Tree = ReturnType<typeof syntaxTree>;
 type Node = ReturnType<Tree["resolveInner"]>;
 
-// --- CamelHumps -------------------------------------------------------------
+// --- moves and deletes by word ------------------------------------------------
 
-function humpTarget(state: EditorState, pos: number, forward: boolean, camel = true): number {
+/** Where a move stops for each "When moving by words" choice. */
+function wordEdges(stops: WordMoveStops, forward: boolean): WordEdges {
+  return {
+    start: stops === "both" || stops === "start" || stops === (forward ? "neighbor" : "current"),
+    end: stops === "both" || stops === "end" || stops === (forward ? "current" : "neighbor"),
+  };
+}
+
+function humpTarget(
+  state: EditorState,
+  pos: number,
+  forward: boolean,
+  camel = true,
+  edges = wordEdges("current", forward),
+): number {
   const line = state.doc.lineAt(pos);
   const col = pos - line.from;
   if (forward) {
     if (col >= line.length) return Math.min(state.doc.length, line.to + 1);
-    return line.from + humpRight(line.text, col);
+    return line.from + humpRight(line.text, col, edges);
   }
   if (col <= 0) return Math.max(0, line.from - 1);
-  return line.from + (camel ? humpLeft(line.text, col) : wordStartLeft(line.text, col));
+  return line.from + (camel ? humpLeft(line.text, col, edges) : wordStartLeft(line.text, col));
 }
 
-function moveHump(forward: boolean, extend: boolean): Command {
+/** Like CodeMirror's moves by group, where the whitespace between words includes line breaks. */
+function wordTarget(view: EditorView, range: SelectionRange, forward: boolean, edges: WordEdges): SelectionRange {
+  const categorize = view.state.charCategorizer(range.head);
+  const entering = forward ? edges.start : edges.end;
+  const leaving = forward ? edges.end : edges.start;
+  return view.moveByChar(range, forward, (first) => {
+    let current = categorize(first);
+    return (next) => {
+      const category = categorize(next);
+      if (category === current) return true;
+      if (current === CharCategory.Space ? entering : leaving || category !== CharCategory.Space) return false;
+      current = category;
+      return true;
+    };
+  });
+}
+
+function moveWord(right: boolean, extend: boolean, stops: WordMoveStops): Command {
+  return (view) => {
+    const { selection } = view.state;
+    const forward = right === (view.textDirectionAt(selection.main.head) === Direction.LTR);
+    const edges = wordEdges(stops, forward);
+    const next = EditorSelection.create(
+      selection.ranges.map((r) => {
+        if (!extend && !r.empty) return EditorSelection.cursor(forward ? r.to : r.from);
+        // As CodeMirror extends a selection without a direction (a double click on macOS).
+        const flip = extend && r.undirectional && r.head >= r.anchor !== forward;
+        const from = flip ? EditorSelection.range(r.head, r.anchor) : r;
+        const target = wordTarget(view, from, forward, edges);
+        if (!extend) return target;
+        const { head, goalColumn, bidiLevel, assoc } = target;
+        return EditorSelection.range(from.anchor, head, goalColumn, bidiLevel ?? undefined, assoc);
+      }),
+      selection.mainIndex,
+    );
+    if (next.eq(selection)) return false;
+    view.dispatch({ selection: next, scrollIntoView: true, userEvent: "select" });
+    return true;
+  };
+}
+
+function moveHump(forward: boolean, extend: boolean, stops: WordMoveStops): Command {
+  const edges = wordEdges(stops, forward);
   return (view) => {
     const sel = EditorSelection.create(
       view.state.selection.ranges.map((r) => {
         if (!extend && !r.empty) return EditorSelection.cursor(forward ? r.to : r.from);
-        const head = humpTarget(view.state, r.head, forward);
+        const head = humpTarget(view.state, r.head, forward, true, edges);
         return extend ? EditorSelection.range(r.anchor, head) : EditorSelection.cursor(head);
       }),
       view.state.selection.mainIndex,
@@ -74,10 +134,19 @@ function moveHump(forward: boolean, extend: boolean): Command {
   };
 }
 
-export const cursorHumpLeft = moveHump(false, false);
-export const cursorHumpRight = moveHump(true, false);
-export const selectHumpLeft = moveHump(false, true);
-export const selectHumpRight = moveHump(true, true);
+export interface WordMoveMode {
+  camelHumps: boolean;
+  stops: WordMoveStops;
+}
+
+/** The caret move (`extend`: the selection move) by word to the left or right. */
+export function moveByWord(side: "left" | "right", extend: boolean, { camelHumps, stops }: WordMoveMode): Command {
+  const right = side === "right";
+  if (camelHumps) return moveHump(right, extend, stops);
+  if (stops !== "current") return moveWord(right, extend, stops);
+  if (extend) return right ? selectGroupRight : selectGroupLeft;
+  return right ? cursorGroupRight : cursorGroupLeft;
+}
 
 function deleteHump(forward: boolean, camel = true): Command {
   return (view) => {
@@ -101,19 +170,20 @@ export const deleteHumpForward = deleteHump(true);
 /** ⌥⌫ / Ctrl+Backspace without CamelHumps: the whitespace before the caret and the word (or punctuation run) before it. */
 export const deleteWordBackward = deleteHump(false, false);
 
-/** The word moves and deletes the editor keys run in each mode (`caretExtension`): `[without CamelHumps, with CamelHumps]`. */
-const WORD_COMMANDS = {
-  left: [cursorGroupLeft, cursorHumpLeft],
-  right: [cursorGroupRight, cursorHumpRight],
-  selectLeft: [selectGroupLeft, selectHumpLeft],
-  selectRight: [selectGroupRight, selectHumpRight],
+/** The deletes by word the editor keys run in each mode: `[without CamelHumps, with CamelHumps]`. */
+const WORD_DELETES = {
   deleteToStart: [deleteWordBackward, deleteHumpBackward],
   deleteToEnd: [deleteGroupForward, deleteHumpForward],
 } satisfies Record<string, [Command, Command]>;
 
 /** IDEA's "… in Different "CamelHumps" Mode": the word command of the mode "Use CamelHumps words" is not set to. */
-export function inDifferentHumpsMode(op: keyof typeof WORD_COMMANDS, camelHumps: boolean): Command {
-  return WORD_COMMANDS[op][camelHumps ? 0 : 1];
+export function inDifferentHumpsMode(
+  op: "left" | "right" | "selectLeft" | "selectRight" | keyof typeof WORD_DELETES,
+  { camelHumps, stops }: WordMoveMode,
+): Command {
+  if (op === "deleteToStart" || op === "deleteToEnd") return WORD_DELETES[op][camelHumps ? 0 : 1];
+  const side = op === "left" || op === "selectLeft" ? "left" : "right";
+  return moveByWord(side, op !== side, { camelHumps: !camelHumps, stops });
 }
 
 // --- lines / selections -------------------------------------------------------
@@ -576,6 +646,7 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
   const cur = statementAround(state, head);
   if (!cur) return "line";
   if (CASE_LABEL.test(cur.type.name) && cur.parent) return planCaseMove(state, cur, up);
+  if (isYamlEntry(cur)) return planYamlMove(state, cur, up);
   const doc = state.doc;
   if (/^[{}]$/.test(cur.type.name)) {
     for (let g: Node | null = cur.parent; g; g = g.parent)
@@ -927,21 +998,324 @@ export function lineCommentToken(state: EditorState, pos: number): string | unde
   return tokens?.line;
 }
 
-/**
- * The text-based Complete Current Statement (⌘⇧↵) on the caret line: a `;`
- * (before a trailing comment), a `{ }` block after a block header, `:` in
- * Python, then a new line. `null` on an empty line.
- */
-export function completeStatementSpec(state: EditorState, language: string): TransactionSpec | null {
+interface CompleteContext {
+  state: EditorState;
+  language: string;
+  line: Line;
+  full: string;
+  /** The line's code without its trailing line comment. */
+  text: string;
+  comment: boolean;
+  unit: string;
+  baseIndent: string;
+  br: string;
+}
+
+function completionContext(state: EditorState, language: string): CompleteContext | null {
   const line = state.doc.lineAt(state.selection.main.head);
   const full = line.text.trimEnd();
   const trimmed = full.trim();
   if (!trimmed) return null;
   const comment = /^(\/\/|#|\*|\/\*|--)/.test(trimmed);
   const text = comment ? full : full.slice(0, codeEnd(full, lineCommentToken(state, line.from)));
-  const unit = indentString(state, getIndentUnit(state));
-  const baseIndent = /^\s*/.exec(line.text)![0];
-  const br = state.lineBreak;
+  return {
+    state,
+    language,
+    line,
+    full,
+    text,
+    comment,
+    unit: indentString(state, getIndentUnit(state)),
+    baseIndent: /^\s*/.exec(line.text)![0],
+    br: state.lineBreak,
+  };
+}
+
+const JS_COLLECTION_LANGS = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact"]);
+const PYTHON_DEF = /^\s*(?:async\s+)?def\s+[\p{L}\p{N}_]+/u;
+
+/** The index of the `)` matching the `(` at `open` in `text`, or -1 when it is missing. */
+function matchParen(text: string, open: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = open; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** The nearest less-indented line above is a `class ...:` header (not a nested `def`, `if`…). */
+function pythonClassMember(state: EditorState, lineNumber: number, indent: number, comment: string): boolean {
+  for (let n = lineNumber - 1; n >= 1; n--) {
+    const raw = state.doc.line(n).text;
+    const own = raw.search(/\S/);
+    if (own < 0) continue;
+    const code = raw.slice(0, codeEnd(raw.trimEnd(), comment)).trim();
+    if (!code) continue;
+    if (own >= indent) continue;
+    return /^class\s+[\p{L}\p{N}_]+/u.test(code) && code.endsWith(":");
+  }
+  return false;
+}
+
+/** A `@staticmethod` decorator directly above the `def` (other decorators may sit between). */
+function pythonStaticMethodAbove(state: EditorState, lineNumber: number, indent: number, comment: string): boolean {
+  for (let n = lineNumber - 1; n >= 1; n--) {
+    const raw = state.doc.line(n).text;
+    const own = raw.search(/\S/);
+    if (own < 0) continue;
+    const code = raw.slice(0, codeEnd(raw.trimEnd(), comment)).trim();
+    if (!code) continue;
+    if (own !== indent || !code.startsWith("@")) break;
+    if (/^@staticmethod\b/.test(code)) return true;
+  }
+  return false;
+}
+
+/**
+ * Complete a Python `def` header: give a bare name its `()` and an empty parameter
+ * list `self` inside a class body (unless `@staticmethod`), close it and add `:`,
+ * then move to the indented body line.
+ */
+function pythonDefCompletion(ctx: CompleteContext): TransactionSpec | null {
+  const { state, line, full, text, unit, baseIndent, br } = ctx;
+  const m = PYTHON_DEF.exec(text);
+  if (!m) return null;
+  const nameEnd = m[0].length;
+  const rest = text.slice(nameEnd).trimStart();
+  if (rest && !rest.startsWith("(")) return null;
+  const comment = lineCommentToken(state, line.from) ?? "#";
+  const indent = /^\s*/.exec(line.text)![0].length;
+  const classMember =
+    pythonClassMember(state, line.number, indent, comment) &&
+    !pythonStaticMethodAbove(state, line.number, indent, comment);
+  const colon = text.endsWith(":") ? "" : ":";
+  // A complete header (`def f():`) only moves to its body; an unfinished one gets `self`.
+  const wantSelf = classMember && !text.endsWith(":");
+  const newline = br + baseIndent + unit;
+  const changes: ChangeSpec[] = [];
+  let delta = 0;
+  if (!rest) {
+    const insert = `${wantSelf ? "(self)" : "()"}${colon}`;
+    changes.push({ from: line.from + nameEnd, insert });
+    delta += insert.length;
+  } else {
+    const open = text.indexOf("(", nameEnd);
+    const close = matchParen(text, open);
+    if (close < 0) {
+      const empty = text.slice(open + 1).trim() === "";
+      const insert = `${empty && wantSelf ? "self" : ""})${colon}`;
+      changes.push({ from: line.from + text.length, insert });
+      delta += insert.length;
+    } else {
+      if (text.slice(open + 1, close).trim() === "" && wantSelf) {
+        changes.push({ from: line.from + open + 1, to: line.from + close, insert: "self" });
+        delta += "self".length - (close - open - 1);
+      }
+      if (colon) {
+        changes.push({ from: line.from + text.length, insert: colon });
+        delta += colon.length;
+      }
+    }
+  }
+  changes.push({ from: line.from + full.length, to: line.to, insert: newline });
+  return {
+    changes,
+    selection: { anchor: line.from + full.length + delta + newline.length },
+    scrollIntoView: true,
+    userEvent: "input.complete",
+  };
+}
+
+/** Whether a JS/TS `{` opens an object literal rather than a block, class or interface body. */
+function isObjectLiteralBrace(before: string): boolean {
+  const s = before.trimEnd();
+  if (!s) return false;
+  if (/\)$/.test(s)) return false;
+  if (/\b(else|try|finally|do|function|class|interface|enum|switch|for|while|if|catch|with)$/.test(s)) return false;
+  if (/^\s*(case\b|default\s*:)/.test(s)) return false;
+  return /(?:=|\(|\[|,|:|\?|&&|\|\||\.\.\.|\breturn\b|\byield\b|\bawait\b|\bdefault\b)$/.test(s);
+}
+
+/** Whether a Python `(` opens a tuple/grouping expression rather than a call. */
+function isTupleOpener(before: string): boolean {
+  const s = before.trimEnd();
+  if (!s) return true;
+  if (/[\p{L}\p{N}_$)\]"'`]$/u.test(s)) return /\b(return|yield|await|not|and|or|in|is)$/.test(s);
+  return true;
+}
+
+/** Brackets and quotes on one line are balanced. */
+function bracketsBalanced(code: string): boolean {
+  const open: string[] = [];
+  let quote: string | null = null;
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (c === "(" || c === "[" || c === "{") open.push(c);
+    else if (c === ")" || c === "]" || c === "}") {
+      const want = c === ")" ? "(" : c === "]" ? "[" : "{";
+      if (open.pop() !== want) return false;
+    }
+  }
+  return !quote && !open.length;
+}
+
+interface EnclosingCollection {
+  ch: string;
+  /** The opener line's text before the bracket. */
+  before: string;
+  line: number;
+}
+
+/** Brackets still open before `line` (innermost last), from a text scan ignoring strings and comments. */
+function enclosingCollections(state: EditorState, line: Line, comment: string | undefined): EnclosingCollection[] {
+  const stack: EnclosingCollection[] = [];
+  let quote: string | null = null;
+  for (let n = 1; n < line.number; n++) {
+    const text = state.doc.line(n).text;
+    if (quote !== "`") quote = null;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i]!;
+      if (quote) {
+        if (c === "\\") i++;
+        else if (c === quote) quote = null;
+        continue;
+      }
+      if (comment && text.startsWith(comment, i)) break;
+      if (c === '"' || c === "'" || c === "`") quote = c;
+      else if (c === "(" || c === "[" || c === "{") stack.push({ ch: c, before: text.slice(0, i), line: n });
+      else if (c === ")" || c === "]" || c === "}") {
+        const want = c === ")" ? "(" : c === "]" ? "[" : "{";
+        let at = stack.length - 1;
+        while (at >= 0 && stack[at]!.ch !== want) at--;
+        if (at >= 0) stack.length = at;
+        else stack.length = 0;
+      }
+    }
+  }
+  return stack;
+}
+
+/** The next non-blank, non-comment line starts with `ch`. */
+function nextLineStartsWith(state: EditorState, lineNo: number, ch: string, comment: string | undefined): boolean {
+  for (let n = lineNo + 1; n <= state.doc.lines; n++) {
+    const text = state.doc.line(n).text.trim();
+    if (!text || (comment && text.startsWith(comment))) continue;
+    return text.startsWith(ch);
+  }
+  return false;
+}
+
+/** A simple key on its own line in a `{...}` literal: string, number, identifier or dotted name. */
+function isCollectionKey(code: string): boolean {
+  if (/^[rbfuRBFU]{0,2}(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')$/.test(code)) return true;
+  if (/^[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*$/u.test(code)) return true;
+  return /^-?\d+(?:\.\d+)?$/.test(code);
+}
+
+/**
+ * Complete an element of a multiline Python/JS/TS collection: a dict/object key
+ * gets `: ` (caret stays on the line for the value), any other element without a
+ * trailing comma gets `,` and a new line at the element indent.
+ */
+function collectionCompletion(ctx: CompleteContext): TransactionSpec | null {
+  const { state, language, line, full, text, baseIndent, br } = ctx;
+  const trimmedCode = text.trim();
+  if (!trimmedCode || /^[)\]}]/.test(trimmedCode)) return null;
+  const comment =
+    lineCommentToken(state, line.from) ??
+    (language === "python" ? "#" : JS_COLLECTION_LANGS.has(language) ? "//" : undefined);
+  const stack = enclosingCollections(state, line, comment);
+  const open = stack[stack.length - 1];
+  if (!open) return null;
+  let kind: "brace" | "bracket" | "paren";
+  if (open.ch === "{") {
+    if (language !== "python" && !isObjectLiteralBrace(open.before)) return null;
+    kind = "brace";
+  } else if (open.ch === "[") {
+    kind = "bracket";
+  } else if (open.ch === "(" && language === "python" && isTupleOpener(open.before)) {
+    kind = "paren";
+  } else {
+    return null;
+  }
+  // `{ name }` is a whole property in JavaScript, so a bare name there is an element, not a key.
+  const shorthand = language !== "python" && /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(trimmedCode);
+  // The element above has no `:` in a Python set.
+  const above = line.number - 1 > open.line ? state.doc.line(line.number - 1).text.trim() : "";
+  const inSet = language === "python" && above.endsWith(",") && !above.includes(":") && !above.startsWith("**");
+  if (kind === "brace" && !shorthand && !inSet && !trimmedCode.includes(":") && isCollectionKey(trimmedCode)) {
+    const at = line.from + text.length;
+    return {
+      changes: { from: at, insert: ": " },
+      selection: { anchor: at + 2 },
+      scrollIntoView: true,
+      userEvent: "input.complete",
+    };
+  }
+  if (trimmedCode.endsWith(",")) return null;
+  if (!bracketsBalanced(text)) return null;
+  if (/[,[{(:;=+\-*/%&|^<>!?~\\]$/.test(trimmedCode)) return null;
+  if (
+    language === "python" &&
+    /^(?:async\s+)?(?:for|if|elif|else|while|with|def|class|try|except|finally|import|from|return|raise|assert|pass|break|continue|global|nonlocal|del|match|case)\b/.test(
+      trimmedCode,
+    )
+  )
+    return null;
+  // A parenthesized expression's last element is not given a trailing comma before its `)`.
+  if (kind === "paren" && nextLineStartsWith(state, line.number, ")", comment)) return null;
+  const newline = br + baseIndent;
+  const changes: ChangeSpec[] = [
+    { from: line.from + text.length, insert: "," },
+    { from: line.from + full.length, to: line.to, insert: newline },
+  ];
+  return {
+    changes,
+    selection: { anchor: line.from + full.length + 1 + newline.length },
+    scrollIntoView: true,
+    userEvent: "input.complete",
+  };
+}
+
+/** Python/JS/TS completions that must run before the generic line rules (and before tree-sitter's token fixes). */
+function specialCompletion(ctx: CompleteContext): TransactionSpec | null {
+  if (ctx.comment) return null;
+  if (ctx.language === "python") {
+    const def = pythonDefCompletion(ctx);
+    if (def) return def;
+  }
+  if (ctx.language === "python" || JS_COLLECTION_LANGS.has(ctx.language)) return collectionCompletion(ctx);
+  return null;
+}
+
+/** The Python-specific part of Complete Current Statement, for callers that consult tree-sitter first. */
+export function pythonCompleteStatementSpec(state: EditorState): TransactionSpec | null {
+  const ctx = completionContext(state, "python");
+  return ctx ? specialCompletion(ctx) : null;
+}
+
+/**
+ * The text-based Complete Current Statement (⌘⇧↵) on the caret line: a `;`
+ * (before a trailing comment), a `{ }` block after a block header, `:` in
+ * Python, then a new line. `null` on an empty line.
+ */
+export function completeStatementSpec(state: EditorState, language: string): TransactionSpec | null {
+  const ctx = completionContext(state, language);
+  if (!ctx) return null;
+  const { line, full, text, comment, unit, baseIndent, br } = ctx;
+  const special = specialCompletion(ctx);
+  if (special) return special;
   const braces = !KEYWORD_BLOCK_LANGS.has(language);
   if (braces && !comment && PAREN_CONDITION_LANGS.has(language) && BARE_CONDITION.test(text)) {
     // `for` → `for (|) {` + `}`: the condition comes first.
@@ -1065,6 +1439,9 @@ export { commentBlock, commentLine } from "./comments";
 
 // --- smart keys ------------------------------------------------------------------
 
+/** What Start New Line inserts instead of an empty line at a single caret, null for the usual line. */
+export const newLineOverride = Facet.define<(state: EditorState) => TransactionSpec | null>();
+
 function newLineCommand(before: boolean): Command {
   return (view) => {
     const { state } = view;
@@ -1086,6 +1463,14 @@ function newLineCommand(before: boolean): Command {
       });
       view.dispatch(state.update(tr, { scrollIntoView: true, userEvent: "input" }));
       return true;
+    }
+    if (state.selection.ranges.length === 1) {
+      for (const override of state.facet(newLineOverride)) {
+        const spec = override(state);
+        if (!spec) continue;
+        view.dispatch({ ...spec, scrollIntoView: true, userEvent: "input" });
+        return true;
+      }
     }
     // Put each caret at the end of its line, then break and indent there.
     const atEnd = state.update({
@@ -1415,9 +1800,9 @@ export const toggleCaseText = (text: string): string =>
   text.toLowerCase() !== text ? text.toLowerCase() : text.toUpperCase();
 
 /** A word for Toggle Case at a text field's caret. */
-export const CASE_WORD_CHAR = /[\p{L}\p{N}_$]/u;
+export const CASE_WORD_CHAR = /[\p{L}\p{M}\p{N}_$]/u;
 
-const NAME_CHAR = /[\p{L}\p{N}_$-]/u;
+const NAME_CHAR = /[\p{L}\p{M}\p{N}_$-]/u;
 
 /** A name for Cycle Identifier Case at a text field's caret. */
 export const CYCLE_NAME_CHAR = NAME_CHAR;

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beginFeaturesReady, finishFeaturesReady } from "@/platform/startupReadiness";
 
 const projectTrustStatus = vi.fn();
 vi.mock("@/platform/projectTrust", () => ({ confirmProjectTrust: vi.fn(async () => {}) }));
@@ -161,6 +162,7 @@ beforeEach(() => {
   windowGroupHibernate.mockResolvedValue(ok(null));
   windowGroupSetHibernationBlocked.mockResolvedValue(ok(null));
   windowTakeLaunch.mockResolvedValue(null);
+  finishFeaturesReady();
   _resetStartupLaunchForTests();
   windowCompleteLaunch.mockReset().mockResolvedValue(ok(null));
   wslResolve.mockResolvedValue(null);
@@ -433,6 +435,16 @@ describe("Open Containing Folder as Project", () => {
     expect(openProject).not.toHaveBeenCalled();
   });
 
+  it("opens the folder of the file it is given, not of the active one", async () => {
+    useProject.setState({ lightEdit: true, settings: { general: { openProjectIn: "new" } } } as never);
+    activePath = "/x/notes/a.txt";
+    windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
+    await windowActions()
+      .find((a) => a.id === "lightEdit.openProject")!
+      .run({ arg: "/x/site/b.html" } as never);
+    expect(windowOpenProject).toHaveBeenCalledWith("/x/site", true, ["/x/site/b.html"], false);
+  });
+
   it("or turns this window into the project and reopens the file there", async () => {
     useProject.setState({ lightEdit: true, settings: { general: { openProjectIn: "same" } } } as never);
     activePath = "/x/notes/a.txt";
@@ -453,6 +465,26 @@ describe("Open Containing Folder as Project", () => {
 });
 
 describe("launch", () => {
+  it("waits for deferred features before opening a launched file", async () => {
+    listen.mockResolvedValueOnce(() => {});
+    windowTakeLaunch.mockResolvedValueOnce({ files: ["/p/early.cs"] });
+    beginFeaturesReady();
+    const dispose = installLaunchHandling();
+    try {
+      await vi.waitFor(() => expect(listen).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(windowTakeLaunch).not.toHaveBeenCalled();
+      expect(opened).toEqual([]);
+      finishFeaturesReady();
+      await startupLaunchHandled();
+      expect(opened).toEqual(["/p/early.cs (focus)"]);
+    } finally {
+      finishFeaturesReady();
+      await startupLaunchHandled();
+      dispose();
+    }
+  });
+
   it("subscribes before taking a launch received while the listener is registering", async () => {
     const registered = deferred();
     const unlisten = vi.fn();
@@ -971,6 +1003,7 @@ describe("Hibernate Tab action", () => {
       level: "error",
       title: "Cannot hibernate tab",
       body: "Project has an open terminal session",
+      userInitiated: true,
     });
   });
 });

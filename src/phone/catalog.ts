@@ -250,6 +250,126 @@ export function rememberOpen(catalog: Catalog, workspace: Workspace, page?: Mobi
   };
 }
 
+export interface WorkspaceGroup {
+  primary: Workspace;
+  alternates: Workspace[];
+  /** Route currently open on a connected host (or active on this phone), if any. */
+  openTarget?: Workspace;
+}
+
+function normalizeRoutePath(path: string) {
+  return path.length > 1 ? path.replace(/\/+$/, "") : path;
+}
+
+/**
+ * Cryptographic iroh endpoint + normalized path when a workspace targets a saved direct P2P host.
+ * Allows collapsing a bridged desktop route with a saved direct P2P route before both are opened.
+ */
+function irohEndpointKey(entry: Workspace, irohHosts: ReadonlySet<string>): string | null {
+  if (entry.via) {
+    const remote = parseRemoteLocation(entry.path);
+    if (remote?.target.kind === "iroh" && irohHosts.has(remote.target.host)) {
+      return JSON.stringify(["iroh", remote.target.host, normalizeRoutePath(remote.path)]);
+    }
+    return null;
+  }
+  if (entry.transport === "iroh" && irohHosts.has(entry.hostId)) {
+    return JSON.stringify(["iroh", entry.hostId, normalizeRoutePath(entry.path)]);
+  }
+  return null;
+}
+
+function isSameWorkspaceRoute(a: Workspace, b: Workspace) {
+  return a.hostId === b.hostId && a.path === b.path;
+}
+
+/**
+ * Collapses duplicate routes to the same checkout (verified identity or matching cryptographic
+ * direct iroh endpoint + path) into one canonical row, preferring the active route or a direct
+ * route while exposing alternates for direct-route upgrades and lifecycle syncing.
+ */
+export function canonicalizeWorkspaces(
+  entries: readonly (Workspace & { identity?: string; used?: number; hidden?: boolean })[],
+  hosts: readonly PhoneHost[],
+  current?: Workspace | null,
+): WorkspaceGroup[] {
+  const irohHosts = new Set(hosts.filter((h) => h.transport === "iroh").map((h) => h.id));
+  const connected = new Set(hosts.filter((h) => h.connected).map((h) => h.id));
+  const groups: (Workspace & { identity?: string; used?: number })[][] = [];
+  const byKey = new Map<string, (Workspace & { identity?: string; used?: number })[]>();
+  const byIroh = new Map<string, (Workspace & { identity?: string; used?: number })[]>();
+
+  for (const entry of entries) {
+    if (entry.hidden) continue;
+    let group = byKey.get(entry.key);
+    const irohKey = irohEndpointKey(entry, irohHosts);
+    if (!group && irohKey) {
+      const candidate = byIroh.get(irohKey);
+      if (
+        candidate &&
+        (!entry.identity || candidate.every((other) => !other.identity || other.identity === entry.identity))
+      ) {
+        group = candidate;
+      }
+    }
+    if (!group) {
+      group = [];
+      groups.push(group);
+    }
+    if (!group.some((other) => isSameWorkspaceRoute(other, entry))) {
+      group.push(entry);
+    }
+    byKey.set(entry.key, group);
+    if (irohKey && !byIroh.has(irohKey)) byIroh.set(irohKey, group);
+  }
+
+  const isCurrent = (w: Workspace) => !!current && isSameWorkspaceRoute(w, current);
+  const rank = (w: Workspace & { used?: number }) => [
+    isCurrent(w) ? 1 : 0,
+    w.via ? 0 : 1,
+    connected.has(w.hostId) ? 1 : 0,
+    w.open ? 1 : 0,
+    w.used ?? w.openedAtMs ?? 0,
+  ];
+  const compareRank = (a: Workspace & { used?: number }, b: Workspace & { used?: number }) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    for (let i = 0; i < ra.length; i++) {
+      if (rb[i]! !== ra[i]!) return rb[i]! - ra[i]!;
+    }
+    return 0;
+  };
+
+  return groups
+    .map((group) => {
+      const sorted = [...group].sort(compareRank);
+      const best = sorted[0]!;
+      const alternates = sorted.slice(1);
+      const openTarget =
+        sorted.find((e) => isCurrent(e)) ??
+        sorted.find((e) => e.open && connected.has(e.hostId)) ??
+        sorted.find((e) => e.open);
+      const pinned = sorted.some((e) => e.pinned);
+      const branch = best.branch ?? sorted.find((e) => e.branch)?.branch ?? null;
+      const missing = sorted.every((e) => !!e.missing) ? true : undefined;
+      const recency = Math.max(...sorted.map((e) => e.used ?? e.openedAtMs ?? 0));
+      const primary: Workspace = {
+        ...best,
+        pinned,
+        open: !!openTarget,
+        branch,
+        missing,
+      };
+      return { group: { primary, alternates, openTarget }, recency };
+    })
+    .sort((a, b) => b.recency - a.recency)
+    .map(({ group }) => group);
+}
+
+export function canonicalWorkspaces(catalog: Catalog, current?: Workspace | null): WorkspaceGroup[] {
+  return canonicalizeWorkspaces(catalog.entries, catalog.hosts, current);
+}
+
 export function visibleProjects(catalog: Catalog) {
   const projects = new Map<string, Saved>();
   for (const entry of catalog.entries) {

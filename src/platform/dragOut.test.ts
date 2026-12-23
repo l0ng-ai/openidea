@@ -17,11 +17,33 @@ afterEach(() => {
 describe("dragging files out of the window", () => {
   it("is offered for a local project in the desktop app only", () => {
     expect(canDragOut()).toBe(true);
-    useRemote.setState({ session: { id: "remote" } as unknown as RemoteSession });
+    useRemote.setState({ session: { target: { kind: "ssh", config: "box" } } as unknown as RemoteSession });
     expect(canDragOut()).toBe(false);
     useRemote.setState({ session: null });
     vi.unstubAllGlobals();
     expect(canDragOut()).toBe(false);
+  });
+
+  it("is offered for a WSL project on Windows only, whose files are local through \\\\wsl.localhost (#11314)", () => {
+    useRemote.setState({ session: { target: { kind: "wsl", distro: "Ubuntu" } } as unknown as RemoteSession });
+    usePlatform.setState({ os: "windows" });
+    expect(canDragOut()).toBe(true);
+    usePlatform.setState({ os: "linux" });
+    expect(canDragOut()).toBe(false);
+    usePlatform.setState({ os: "windows" });
+    useRemote.setState({ session: { target: { kind: "devContainer" } } as unknown as RemoteSession });
+    expect(canDragOut()).toBe(false);
+  });
+
+  it("hands a WSL project's paths to the OS drag as \\\\wsl.localhost shares", async () => {
+    useRemote.setState({ session: { target: { kind: "wsl", distro: "Ubuntu" } } as unknown as RemoteSession });
+    usePlatform.setState({ os: "windows" });
+    const drag = vi.spyOn(commands, "windowDragFiles").mockResolvedValue({ status: "ok", data: true });
+    expect(await dragOut(["/home/me/app/a b.txt", "/home/me/app/src"])).toBe(true);
+    expect(drag).toHaveBeenCalledExactlyOnceWith([
+      "\\\\wsl.localhost\\Ubuntu\\home\\me\\app\\a b.txt",
+      "\\\\wsl.localhost\\Ubuntu\\home\\me\\app\\src",
+    ]);
   });
 
   it("offers remote file-promise drags on desktop macOS for SSH projects and remote connections", () => {

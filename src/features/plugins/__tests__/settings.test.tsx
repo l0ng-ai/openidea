@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import type { ComponentType } from "react";
 import { MessagesHost } from "@/workbench/messages";
-import { SettingsFormContext, useSettingsPages } from "@/workbench/contributions";
+import { SettingsFormContext, SettingsPageFocusContext, useSettingsPages } from "@/workbench/contributions";
 import { useSettingsFormFor } from "@/features/settings/components/context";
 import {
   applySettings,
@@ -213,6 +213,86 @@ it("refuses a host value that is not a host when it is staged", async () => {
   expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
     "example.helper": { server: "jira.corp.example" },
   });
+});
+
+async function grantServerHost() {
+  const { usePlugins } = await import("../store");
+  act(() => {
+    usePlugins.setState({
+      plugins: [
+        {
+          id: "example.helper",
+          name: "Helper",
+          netSettings: [],
+          capabilities: [
+            { id: "net:setting:server", risk: "medium", description: "Connect", optional: true, granted: true },
+          ],
+        } as never,
+      ],
+    });
+  });
+}
+
+it("keeps a URL typed into a host field character by character, staging it once it is a host (#11648)", async () => {
+  const user = userEvent.setup();
+  await grantServerHost();
+  render(<Harness page="server" />);
+  const field = screen.getByRole("textbox", { name: "Server" });
+  await user.type(field, "https://gitlab.example.com");
+  expect(field).toHaveValue("https://gitlab.example.com");
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "https://gitlab.example.com" },
+    }),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("shows a host error without reverting the text, and clears it once the text is a host", async () => {
+  const user = userEvent.setup();
+  await grantServerHost();
+  render(<Harness page="server" />);
+  const field = screen.getByRole("textbox", { name: "Server" });
+  await user.type(field, "https:/");
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Enter a host/);
+  expect(field).toHaveValue("https:/");
+  await user.type(field, "/gitlab.example.com");
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(field).toHaveValue("https://gitlab.example.com");
+  expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+    "example.helper": { server: "https://gitlab.example.com" },
+  });
+  // Clearing still stages the empty value.
+  await user.clear(field);
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "" },
+    }),
+  );
+  expect(field).toHaveValue("");
+});
+
+it("stages the latest text of a host field when the answers about it arrive out of order", async () => {
+  const answers = new Map<string, { resolve(host: string): void; reject(error: Error): void }>();
+  const memory = createMemoryPluginsBackend([]);
+  setPluginsBackend({
+    ...memory,
+    netSettingHost: (_id, _setting, value) =>
+      new Promise<string>((resolve, reject) => answers.set(value, { resolve, reject })),
+  });
+  await grantServerHost();
+  render(<Harness page="server" />);
+  const field = screen.getByRole("textbox", { name: "Server" });
+  fireEvent.change(field, { target: { value: "gitlab.example.co" } });
+  fireEvent.change(field, { target: { value: "gitlab.example.com" } });
+  fireEvent.change(field, { target: { value: "gitlab.example.com:" } });
+  await act(async () => answers.get("gitlab.example.com:")!.reject(new Error("not a host")));
+  await act(async () => answers.get("gitlab.example.com")!.resolve("gitlab.example.com"));
+  await act(async () => answers.get("gitlab.example.co")!.resolve("gitlab.example.co"));
+  expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toEqual({});
+  expect(field).toHaveValue("gitlab.example.com:");
+  fireEvent.blur(field);
+  expect(screen.getByRole("alert")).toHaveTextContent(/Enter a host/);
 });
 
 it("asks about the host when a net:setting value is applied; deny leaves it unapproved", async () => {
@@ -490,7 +570,7 @@ it("shows the plugin's setting titles as the plugin wrote them, keeping the IDE'
   }
 });
 
-it("opens Settings at a plugin's node, one of its pages or its permissions", async () => {
+it("opens Settings at a plugin's node, one of its pages, a specific setting field, or its permissions", async () => {
   const { registerActions } = await import("@/platform/actions");
   const { openPluginSettings } = await import("../settings");
   const opened: unknown[] = [];
@@ -500,15 +580,260 @@ it("opens Settings at a plugin's node, one of its pages or its permissions", asy
   try {
     openPluginSettings("acme.models", null, false);
     openPluginSettings("acme.models", "llm", false);
+    openPluginSettings("acme.models", "#defaultChatFontSize", false);
+    openPluginSettings("acme.models", "llm#profiles", false);
     openPluginSettings("acme.models", null, true);
-    await waitFor(() => expect(opened).toHaveLength(3));
-    // A separate Settings window gets the plugin to select as the page's focus.
+    await waitFor(() => expect(opened).toHaveLength(5));
+    // A separate Settings window gets the plugin or setting key to select as the page's focus.
     expect(opened).toEqual([
       "plugins.acme-models",
       "plugins.acme-models.settings:llm",
+      "plugins.acme-models#defaultChatFontSize",
+      "plugins.acme-models.settings:llm#profiles",
       "plugins#permissions:acme.models",
     ]);
   } finally {
+    unregister();
+  }
+});
+
+it("scrolls to and focuses the targeted plugin setting field when opened with a #key focus", async () => {
+  const scrollIntoView = vi.fn();
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  const consume = vi.fn();
+  try {
+    const id = "plugins.example-helper.settings:defaults";
+    const Component = useSettingsPages.getState().pages.get(id)!.component as ComponentType;
+    function FocusHarness() {
+      const form = useSettingsFormFor(id, "global");
+      return (
+        <SettingsFormContext.Provider value={form}>
+          <SettingsPageFocusContext.Provider value={{ focus: "name", consume }}>
+            <Component />
+          </SettingsPageFocusContext.Provider>
+        </SettingsFormContext.Provider>
+      );
+    }
+    render(<FocusHarness />);
+    const input = screen.getByRole("textbox", { name: "Name" });
+    expect(consume).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest" });
+    await waitFor(() => expect(input).toHaveFocus());
+  } finally {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  }
+});
+
+it("places settings under Languages & Frameworks or Tools without reordering top-level groups, keeping Plugins as default", async () => {
+  const { registerSettingsPages } = await import("@/workbench/contributions");
+  const { breadcrumb, buildPageTree, filterPageTree } = await import("@/features/settings/model/pages");
+  const cleanupBuiltins = registerSettingsPages([
+    { id: "appearance", title: "Appearance", group: "Appearance & Behavior", order: 0 },
+    { id: "plugins", title: "Plugins", order: 250 },
+    { id: "build.compiler", title: "Compiler", group: "Build, Execution, Deployment", order: 355 },
+    { id: "languages.go", title: "Go", group: "Languages & Frameworks", order: 390 },
+    { id: "languages.zig", title: "Zig", group: "Languages & Frameworks", order: 406 },
+    { id: "agents.cli", title: "Agents", group: "Agents", order: 450 },
+    { id: "tools.terminal", title: "Terminal", group: "Tools", order: 600 },
+  ]);
+  const removePerl = projectSettings("acme.perl", {
+    title: "Perl",
+    group: "languages",
+    properties: [],
+    pages: [
+      {
+        id: "general",
+        title: "General",
+        properties: [{ key: "perlPath", title: "Perl path", type: "string", default: "/usr/bin/perl" }],
+      },
+      {
+        id: "formatting",
+        title: "Formatting",
+        properties: [{ key: "indent", title: "Indent size", type: "integer", default: 4 }],
+      },
+    ],
+  });
+  const removeElixir = projectSettings("acme.elixir", {
+    title: "Elixir",
+    group: "languages",
+    properties: [{ key: "mix", title: "Mix path", type: "string", default: "mix" }],
+  });
+  const removeDocker = projectSettings("acme.docker", {
+    title: "Docker CLI",
+    group: "tools",
+    properties: [{ key: "context", title: "Context", type: "string", default: "default" }],
+  });
+  const removeExplicitPlugins = projectSettings("acme.explicit", {
+    title: "Explicit Plugins",
+    group: "plugins",
+    properties: [{ key: "flag", title: "Flag", type: "boolean", default: true }],
+  });
+  try {
+    const tree = buildPageTree(useSettingsPages.getState().pages.values());
+    // Root group order is preserved: neither Languages & Frameworks nor Tools moves above Plugins.
+    expect(tree.map((n) => n.title)).toEqual([
+      "Appearance & Behavior",
+      "Plugins",
+      "Build, Execution, Deployment",
+      "Languages & Frameworks",
+      "Agents",
+      "Tools",
+    ]);
+
+    const languages = tree.find((n) => n.title === "Languages & Frameworks")!;
+    expect(languages.children.map((n) => n.title)).toEqual(["Go", "Zig", "Elixir", "Perl"]);
+    const perl = languages.children.find((n) => n.title === "Perl")!;
+    expect(perl.key).toBe("languages.plugin-acme-perl");
+    expect(perl.children.map((n) => [n.key, n.title])).toEqual([
+      ["languages.plugin-acme-perl.settings:general", "General"],
+      ["languages.plugin-acme-perl.settings:formatting", "Formatting"],
+    ]);
+    expect(breadcrumb(tree, "languages.plugin-acme-perl.settings:general")).toEqual([
+      "Languages & Frameworks",
+      "Perl",
+      "General",
+    ]);
+
+    const tools = tree.find((n) => n.title === "Tools")!;
+    expect(tools.children.map((n) => [n.key, n.title])).toEqual([
+      ["tools.terminal", "Terminal"],
+      ["tools.plugin-acme-docker", "Docker CLI"],
+    ]);
+    expect(breadcrumb(tree, "tools.plugin-acme-docker")).toEqual(["Tools", "Docker CLI"]);
+
+    const plugins = tree.find((n) => n.key === "plugins")!;
+    expect(plugins.children.map((n) => n.key)).toEqual(
+      expect.arrayContaining(["plugins.example-helper", "plugins.acme-explicit"]),
+    );
+    expect(plugins.children.map((n) => n.key)).not.toContain("languages.plugin-acme-perl");
+
+    // Settings search finds the moved page and its setting keywords under Languages & Frameworks.
+    const hits = filterPageTree(tree, "Perl path");
+    expect(hits.map((n) => n.title)).toEqual(["Languages & Frameworks"]);
+    expect(hits[0]!.children.map((n) => n.title)).toEqual(["Perl"]);
+    expect(hits[0]!.children[0]!.children.map((n) => n.key)).toEqual(["languages.plugin-acme-perl.settings:general"]);
+
+    // Search Everywhere indexes moved plugin pages with their new breadcrumbs.
+    const { settingsSearchEntries } = await import("@/features/settings/searchIndex");
+    const entries = await settingsSearchEntries();
+    expect(entries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          pageId: "languages.plugin-acme-perl",
+          title: "Perl",
+          path: ["Languages & Frameworks"],
+        }),
+        expect.objectContaining({
+          pageId: "languages.plugin-acme-perl.settings:general",
+          title: "General",
+          path: ["Languages & Frameworks", "Perl"],
+        }),
+        expect.objectContaining({
+          pageId: "tools.plugin-acme-docker",
+          title: "Docker CLI",
+          path: ["Tools"],
+        }),
+      ]),
+    );
+  } finally {
+    removePerl();
+    removeElixir();
+    removeDocker();
+    removeExplicitPlugins();
+    cleanupBuiltins();
+  }
+});
+
+it("keeps stored plugin values and Global / This project scopes after moving to Languages & Frameworks", () => {
+  useProject.setState({
+    project: { root: "/work", name: "work", trusted: true, isGit: false, settings: {} } as never,
+    settings: { plugins: { "acme.perl": { perlPath: "/opt/perl/bin/perl" } } } as never,
+  });
+  openSettings();
+  const remove = projectSettings("acme.perl", {
+    title: "Perl",
+    group: "languages",
+    properties: [],
+    pages: [
+      {
+        id: "general",
+        title: "General",
+        properties: [{ key: "perlPath", title: "Perl executable", type: "string", default: "/usr/bin/perl" }],
+      },
+    ],
+  });
+  try {
+    const id = "languages.plugin-acme-perl.settings:general";
+    const page = useSettingsPages.getState().pages.get(id)!;
+    expect(page.projectScope).toBe(true);
+    const Component = page.component as ComponentType;
+    function ProjectHarness() {
+      const form = useSettingsFormFor(id, "project");
+      return (
+        <SettingsFormContext.Provider value={form}>
+          <Component />
+        </SettingsFormContext.Provider>
+      );
+    }
+    render(<ProjectHarness />);
+    const input = screen.getByRole("textbox", { name: "Perl executable" });
+    expect(input).toHaveValue("/opt/perl/bin/perl");
+    fireEvent.change(input, { target: { value: "/usr/local/bin/perl" } });
+    expect(stagedValue(useSettingsDialog.getState(), "project", "plugins")).toMatchObject({
+      "acme.perl": { perlPath: "/usr/local/bin/perl" },
+    });
+  } finally {
+    remove();
+  }
+});
+
+it("routes openPluginSettings to the plugin's declared group and keeps permissions on Plugins", async () => {
+  const { registerActions } = await import("@/platform/actions");
+  const { openPluginSettings } = await import("../settings");
+  const { usePlugins } = await import("../store");
+  const opened: unknown[] = [];
+  const unregister = registerActions([
+    { id: "file.settings", title: "Settings", run: ({ arg }) => void opened.push(arg) },
+  ]);
+  const removePerl = projectSettings("acme.perl", {
+    title: "Perl",
+    group: "languages",
+    properties: [],
+    pages: [{ id: "general", title: "General", properties: [] }],
+  });
+  const previousUi = usePlugins.getState().ui;
+  // Also verify lookup from `usePlugins.ui` when not directly projected via `projectSettings`.
+  usePlugins.setState({
+    ui: [{ pluginId: "acme.docker", point: "settings", key: "settings", decl: { title: "Docker", group: "tools" } }],
+  });
+  try {
+    openPluginSettings("acme.perl", null, false);
+    openPluginSettings("acme.perl", "general", false);
+    openPluginSettings("acme.perl", "#perlPath", false);
+    openPluginSettings("acme.perl", "general#perlPath", false);
+    openPluginSettings("acme.perl", null, true);
+    openPluginSettings("acme.docker", null, false);
+    openPluginSettings("acme.docker", "daemon", false);
+    await waitFor(() => expect(opened).toHaveLength(7));
+    expect(opened).toEqual([
+      "languages.plugin-acme-perl",
+      "languages.plugin-acme-perl.settings:general",
+      "languages.plugin-acme-perl#perlPath",
+      "languages.plugin-acme-perl.settings:general#perlPath",
+      "plugins#permissions:acme.perl",
+      "tools.plugin-acme-docker",
+      "tools.plugin-acme-docker.settings:daemon",
+    ]);
+
+    // Disposing removes the remembered group so a reloaded plugin without `group` falls back to Plugins.
+    removePerl();
+    openPluginSettings("acme.perl", null, false);
+    await waitFor(() => expect(opened).toHaveLength(8));
+    expect(opened[7]).toBe("plugins.acme-perl");
+  } finally {
+    removePerl();
+    usePlugins.setState({ ui: previousUi });
     unregister();
   }
 });

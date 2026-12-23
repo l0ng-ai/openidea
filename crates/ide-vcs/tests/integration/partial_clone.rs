@@ -63,7 +63,7 @@ fn blobless_sparse_clone_keeps_its_repository_and_status() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let work = blobless_clone(&base);
     let bare = base.join("bare.git");
 
@@ -122,7 +122,7 @@ fn blobless_clone_still_detects_a_rename_between_local_blobs() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let work = blobless_clone(&base);
     // README.md is inside the cone, so both sides of the rename are local blobs.
     git(&work, &["mv", "README.md", "README2.md"]);

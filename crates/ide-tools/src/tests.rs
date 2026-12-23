@@ -200,7 +200,13 @@ fn interchangeable_servers_list_their_alternatives() {
     let java = ["java-analyzer", "jdtls", "kmp-lsp"];
     for name in java {
         assert_eq!(find(&list, name).alternatives, java);
-        assert_eq!(find(&list, name).languages, if name == "kmp-lsp" { &["Java", "Kotlin"][..] } else { &["Java"] });
+        let languages: &[&str] = match name {
+            // It completes Spring Boot configuration keys in YAML.
+            "java-analyzer" => &["Java", "YAML"],
+            "kmp-lsp" => &["Java", "Kotlin"],
+            _ => &["Java"],
+        };
+        assert_eq!(find(&list, name).languages, languages);
     }
     for name in ["kotlin-lsp", "kotlin-language-server"] {
         assert_eq!(find(&list, name).alternatives, ["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]);
@@ -271,6 +277,8 @@ fn rustup_proxy_without_component_is_missing() {
 #[cfg(unix)]
 #[test]
 fn managed_tools_win_over_path_and_report_manifest_versions() {
+    #[cfg(unix)]
+    let _serial = MARKSMAN_INSTALL.lock();
     let env = Env::new();
     env.script(&env.sys, "marksman", "echo 1.0.0");
     env.script(&env.root.join("marksman/bin"), "marksman", "echo 2.0.0");
@@ -414,6 +422,127 @@ fn install_joined_after_it_finished_returns_the_result() {
     slot.finish(Ok(ok));
     let info = join_install(&slot, &CancellationToken::new(), &|_| {}).unwrap();
     assert_eq!(info.version.as_deref(), Some("1.0"));
+}
+
+/// A slow joiner emit must not be dropped when its 256-slot queue fills; it still needs the result.
+#[test]
+fn joined_install_survives_a_full_event_queue() {
+    let slot = match install_slot("full-queue-join-slot", &CancellationToken::new()) {
+        Ok(slot) => slot,
+        Err(_) => panic!("no install is running"),
+    };
+    let ok = ToolInfo {
+        name: "test-tool".into(),
+        display_name: "Test Tool".into(),
+        kind: ToolKind::LanguageServer,
+        command: "test-tool".into(),
+        languages: vec![],
+        status: ToolStatus::Installed,
+        path: None,
+        version: Some("2.0".into()),
+        install_method: None,
+        can_install: true,
+        unavailable_reason: None,
+        can_uninstall: true,
+        install_hint: None,
+        homepage: None,
+        custom_error: None,
+        default_args: vec![],
+        default_initialization_options: None,
+        alternatives: vec![],
+        companion: false,
+    };
+    // Subscribe before the flood: broadcasting first can finish 1_000 sends before the joiner
+    // is on `listeners`, and the old drop-on-full bug never runs.
+    let joiner = {
+        let slot = slot.clone();
+        std::thread::spawn(move || {
+            join_install(&slot, &CancellationToken::new(), &|e| {
+                if matches!(e, InstallEvent::Line { .. }) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while slot.listeners.lock().is_empty() {
+        if std::time::Instant::now() > deadline {
+            panic!("joiner did not subscribe");
+        }
+        std::thread::yield_now();
+    }
+    for i in 0..1000 {
+        slot.broadcast(InstallEvent::Line { text: format!("line {i}") });
+    }
+    // Stay "installing" long enough for a slow joiner to drain a dropped listener and
+    // mistake Disconnected for finish while `result` is still empty.
+    std::thread::sleep(Duration::from_millis(500));
+    release_install_slot("full-queue-join-slot", &slot);
+    slot.finish(Ok(ok));
+    let info = joiner.join().unwrap().unwrap();
+    assert_eq!(info.version.as_deref(), Some("2.0"));
+    match install_slot("full-queue-join-slot", &CancellationToken::new()) {
+        Ok(fresh) => release_install_slot("full-queue-join-slot", &fresh),
+        Err(_) => panic!("the finished install still holds its slot"),
+    }
+}
+
+/// Finish must still deliver the result when it lands while the joiner queue is full.
+#[test]
+fn joined_install_gets_the_result_when_finish_races_a_full_queue() {
+    let slot = match install_slot("full-queue-finish-slot", &CancellationToken::new()) {
+        Ok(slot) => slot,
+        Err(_) => panic!("no install is running"),
+    };
+    let ok = ToolInfo {
+        name: "test-tool".into(),
+        display_name: "Test Tool".into(),
+        kind: ToolKind::LanguageServer,
+        command: "test-tool".into(),
+        languages: vec![],
+        status: ToolStatus::Installed,
+        path: None,
+        version: Some("3.0".into()),
+        install_method: None,
+        can_install: true,
+        unavailable_reason: None,
+        can_uninstall: true,
+        install_hint: None,
+        homepage: None,
+        custom_error: None,
+        default_args: vec![],
+        default_initialization_options: None,
+        alternatives: vec![],
+        companion: false,
+    };
+    let joiner = {
+        let slot = slot.clone();
+        std::thread::spawn(move || {
+            join_install(&slot, &CancellationToken::new(), &|e| {
+                if matches!(e, InstallEvent::Line { .. }) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while slot.listeners.lock().is_empty() {
+        if std::time::Instant::now() > deadline {
+            panic!("joiner did not subscribe");
+        }
+        std::thread::yield_now();
+    }
+    for i in 0..1000 {
+        slot.broadcast(InstallEvent::Line { text: format!("line {i}") });
+    }
+    release_install_slot("full-queue-finish-slot", &slot);
+    slot.finish(Ok(ok));
+    let info = joiner.join().unwrap().expect("joiner hung or lost the finish result");
+    assert_eq!(info.version.as_deref(), Some("3.0"));
+    match install_slot("full-queue-finish-slot", &CancellationToken::new()) {
+        Ok(fresh) => release_install_slot("full-queue-finish-slot", &fresh),
+        Err(_) => panic!("the finished install still holds its slot"),
+    }
 }
 
 /// Full release install through a fake `curl` that serves a local release JSON and archive.
@@ -692,6 +821,13 @@ printf '#!/bin/sh\necho %s\n' "$version" > "$prefix/node_modules/.bin/vue-langua
         .with_downloads(ToolDownloadSettings { vue_language_server_version: "3.1.2".into(), ..Default::default() });
     let install = |tools: &Tools| tools.install(vue::SERVER, &langs(), &CancellationToken::new(), &|_| {}).unwrap();
     let stable_info = install(&tools);
+    // The default server is installed, but neither isolated release is available yet.
+    for (selected, release) in [(&legacy, "3.0.x"), (&manual, "3.1.2")] {
+        let info = selected.info(vue::SERVER, &langs()).unwrap();
+        assert_eq!(info.status, ToolStatus::Missing);
+        let hint = info.install_hint.unwrap();
+        assert!(hint.contains(release) && !hint.contains("npm i -g"), "{hint}");
+    }
     let legacy_info = install(&legacy);
     let manual_info = install(&manual);
     assert_eq!(stable_info.version.as_deref(), Some("3.2.0"));
@@ -825,8 +961,12 @@ fn elixir_ls_needs_elixir_and_lists_its_debugger() {
 }
 
 #[cfg(unix)]
+static SOLARGRAPH_INSTALL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+#[cfg(unix)]
 #[test]
 fn gem_install_wraps_stubs_with_gem_home() {
+    let _serial = SOLARGRAPH_INSTALL.lock();
     let env = Env::new();
     let sdk = env._tmp.path().join("selected-sdk/bin");
     fs::create_dir_all(&sdk).unwrap();
@@ -1284,8 +1424,12 @@ fn python_probes_run_in_an_empty_private_directory() {
 }
 
 #[cfg(unix)]
+static GOPLS_INSTALL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+#[cfg(unix)]
 #[test]
 fn go_installers_use_selected_sdk_instead_of_broken_mise_shim() {
+    let _serial = GOPLS_INSTALL.lock();
     for spec in registry::TOOLS.iter().filter(|s| matches!(s.method, registry::Method::Go { .. })) {
         let env = Env::new();
         env.script(&env.sys, "go", "echo 'mise ERROR No version is set for shim: go' >&2; exit 1");
@@ -1825,7 +1969,7 @@ fn serve_marksman_release(env: &Env, version: &str, online: bool) {
 while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -A|-H|--retry|--connect-timeout|--speed-limit|--speed-time) shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
 case "$url" in
   https://api.github.com/*) /bin/cat '{json}';;
-  *) /bin/cp '{binary}' "$out";;
+  *) [ -z "$out" ] || /bin/cp '{binary}' "$out";;
 esac"#,
             json = json.display(),
             binary = binary.display()
@@ -2012,4 +2156,214 @@ fn requires_env_marks_server_missing_until_set() {
     let info = find(&list, "powershell-editor-services");
     assert_eq!(info.status, ToolStatus::Custom);
     assert_eq!(info.path, Some(custom_pwsh.into()));
+}
+
+/// A tool the IDE installed earlier: a runnable `exe` that prints `old`, and its manifest.
+#[cfg(unix)]
+fn installed(env: &Env, name: &str, exe: &str) {
+    let path = env.root.join(name).join(exe);
+    env.script(path.parent().unwrap(), path.file_name().unwrap().to_str().unwrap(), "echo old");
+    fs::write(env.root.join(name).join(MANIFEST), r#"{"version":"1.0.0-old","source":"x"}"#).unwrap();
+}
+
+#[cfg(unix)]
+fn assert_old_copy_listed(env: &Env, tools: &Tools, name: &str) {
+    assert_eq!(
+        fs::read_to_string(env.root.join(name).join(MANIFEST)).unwrap(),
+        r#"{"version":"1.0.0-old","source":"x"}"#
+    );
+    assert!(!env.root.join(format!(".previous-{name}")).exists());
+    let info = tools.info(name, &langs()).unwrap();
+    assert_eq!(info.status, ToolStatus::Installed);
+    assert_eq!(info.version.as_deref(), Some("1.0.0-old"));
+}
+
+#[cfg(unix)]
+fn assert_old_copy_works(env: &Env, tools: &Tools, name: &str, exe: &str) {
+    let out = std::process::Command::new(env.root.join(name).join(exe)).output().expect("the old copy is gone");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "old");
+    assert_old_copy_listed(env, tools, name);
+}
+
+#[cfg(unix)]
+fn reinstall_error(tools: &Tools, name: &str) -> IdeError {
+    tools.install(name, &langs(), &CancellationToken::new(), &|_| {}).unwrap_err()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_reinstall_keeps_the_old_copy() {
+    let _serial = (GOPLS_INSTALL.lock(), SOLARGRAPH_INSTALL.lock(), CSHARP_LS_INSTALL.lock(), DEBUGPY_INSTALL.lock());
+    type Case = (&'static str, &'static str, fn(&Env));
+    let cases: [Case; 7] = [
+        ("gopls", "bin/gopls", |env| env.script(&env.sys, "go", "exit 1")),
+        // The installer reports success and leaves nothing behind.
+        ("gopls", "bin/gopls", |env| env.script(&env.sys, "go", "exit 0")),
+        ("solargraph", "bin/solargraph", |env| {
+            env.script(&env.sys, "gem", "exit 1");
+            env.script(&env.sys, "ruby", "exit 0");
+        }),
+        ("csharp-ls", "bin/csharp-ls", |env| {
+            dotnet_with_nuget(env, "11.0.100", "exit 1");
+        }),
+        // An SDK too old to even reach `dotnet tool install`.
+        ("csharp-ls", "bin/csharp-ls", |env| {
+            dotnet_with_nuget(env, "6.0.300", FAKE_TOOL_INSTALL);
+        }),
+        ("ty", "venv/bin/ty", |env| {
+            env.script(&env.sys, "uv", r#"[ "$1" = venv ] && { /bin/mkdir -p "$2/bin"; exit 0; }; exit 1"#)
+        }),
+        ("debugpy", "lib/debugpy/__init__.py", |env| {
+            env.script(&env.sys, "python3", r#"case "$*" in *"pip --version") exit 0 ;; esac; exit 1"#)
+        }),
+    ];
+    for (name, exe, fail) in cases {
+        let env = Env::new();
+        installed(&env, name, exe);
+        fail(&env);
+        let tools = env.tools();
+        let lines = Mutex::new(Vec::new());
+        let result = tools.install(name, &langs(), &CancellationToken::new(), &|e| {
+            if let InstallEvent::Line { text } = e {
+                lines.lock().push(text);
+            }
+        });
+        assert!(result.is_err(), "{name}");
+        assert!(lines.lock().iter().any(|l| l.starts_with("Kept the previously installed")), "{:?}", lines.lock());
+        assert_old_copy_works(&env, &tools, name, exe);
+    }
+}
+
+/// A broken path in settings is still reported, but says nothing about the copy just installed.
+#[cfg(unix)]
+#[test]
+fn a_missing_custom_path_does_not_discard_the_installed_copy() {
+    let _serial = GOPLS_INSTALL.lock();
+    let env = Env::new();
+    env.script(
+        &env.sys,
+        "go",
+        r#"[ "$1" = install ] && printf '#!/bin/sh\necho new\n' > "$GOBIN/gopls" && /bin/chmod +x "$GOBIN/gopls""#,
+    );
+    let tools = env.tools().with_custom_paths(BTreeMap::from([("gopls".into(), env.sys.join("no-such-gopls"))]));
+    for attempt in ["first install", "reinstall"] {
+        let error = reinstall_error(&tools, "gopls");
+        assert_eq!(error.message, "installer finished but `gopls` was not found afterwards", "{attempt}");
+        let out = std::process::Command::new(env.root.join("gopls/bin/gopls")).output().expect(attempt);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "new", "{attempt}");
+        assert!(!env.root.join(".previous-gopls").exists(), "{attempt}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cancelled_reinstall_keeps_the_old_copy() {
+    let _serial = GOPLS_INSTALL.lock();
+    let env = Env::new();
+    installed(&env, "gopls", "bin/gopls");
+    let marker = env._tmp.path().join("installing");
+    env.script(&env.sys, "go", &format!(": > '{}'; exec /bin/sleep 30", marker.display()));
+    let tools = env.tools();
+    let cancel = CancellationToken::new();
+    let err = std::thread::scope(|s| {
+        s.spawn(|| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !marker.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cancel.cancel();
+        });
+        tools.install("gopls", &langs(), &cancel, &|_| {}).unwrap_err()
+    });
+    assert_eq!(err.kind, ErrorKind::Cancelled);
+    assert_old_copy_works(&env, &tools, "gopls", "bin/gopls");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_first_install_leaves_nothing_behind() {
+    let _serial = GOPLS_INSTALL.lock();
+    let env = Env::new();
+    env.script(&env.sys, "go", "exit 1");
+    reinstall_error(&env.tools(), "gopls");
+    assert!(!env.root.join("gopls").exists());
+    assert!(!env.root.join(".previous-gopls").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstalling_removes_an_interrupted_previous_copy() {
+    let _serial = GOPLS_INSTALL.lock();
+    let env = Env::new();
+    installed(&env, "gopls", "bin/gopls");
+    fs::rename(env.root.join("gopls"), env.root.join(".previous-gopls")).unwrap();
+    installed(&env, "gopls", "bin/gopls");
+    env.tools().uninstall("gopls", &langs()).unwrap();
+    recover_interrupted_installs(&env.root);
+    assert!(!env.root.join("gopls").exists());
+    assert!(!env.root.join(".previous-gopls").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn another_process_installing_the_tool_is_left_alone() {
+    let _serial = GOPLS_INSTALL.lock();
+    let env = Env::new();
+    installed(&env, "gopls", "bin/gopls");
+    env.script(&env.sys, "go", "exit 1");
+    let tools = env.tools();
+    // A second open file holds the lock as another process would.
+    let other = replace::lock_tool(&env.root, "gopls").unwrap();
+    assert_eq!(reinstall_error(&tools, "gopls").kind, ErrorKind::AlreadyExists);
+    assert_eq!(tools.uninstall("gopls", &langs()).unwrap_err().kind, ErrorKind::AlreadyExists);
+    assert_old_copy_works(&env, &tools, "gopls", "bin/gopls");
+
+    // Mid-install there: the old copy is aside and the new one has no manifest yet.
+    let previous = env.root.join(".previous-gopls");
+    fs::rename(env.root.join("gopls"), &previous).unwrap();
+    fs::create_dir_all(env.root.join("gopls/bin")).unwrap();
+    recover_interrupted_installs(&env.root);
+    assert!(previous.exists() && !env.root.join("gopls/bin/gopls").exists());
+
+    drop(other);
+    recover_interrupted_installs(&env.root);
+    assert_old_copy_works(&env, &tools, "gopls", "bin/gopls");
+}
+
+#[test]
+fn recover_interrupted_installs_without_a_tools_folder_does_nothing() {
+    let env = Env::new();
+    recover_interrupted_installs(&env.root);
+    assert!(!env.root.exists());
+}
+
+#[test]
+fn recover_interrupted_installs_leaves_unknown_names_and_clears_removed_copies() {
+    let env = Env::new();
+    let unknown = env.root.join(".previous-not-a-tool");
+    let removing = env.root.join(".removing-gopls-1-0");
+    fs::create_dir_all(&unknown).unwrap();
+    fs::create_dir_all(removing.join("bin")).unwrap();
+    recover_interrupted_installs(&env.root);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while removing.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!removing.exists());
+    assert!(unknown.exists() && !env.root.join("not-a-tool").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_busy_in_another_process_keeps_its_downloaded_update() {
+    let _serial = MARKSMAN_INSTALL.lock();
+    let env = Env::new();
+    let cancel = CancellationToken::new();
+    serve_marksman_release(&env, "2024-11-20", true);
+    env.tools().install("marksman", &langs(), &cancel, &|_| {}).unwrap();
+    serve_marksman_release(&env, "2024-12-18", true);
+    env.tools().download_update("marksman", &cancel, &|_| {}).unwrap().unwrap();
+    let _other = replace::lock_tool(&env.root, "marksman").unwrap();
+    assert_eq!(reinstall_error(&env.tools(), "marksman").kind, ErrorKind::AlreadyExists);
+    assert!(env.root.join(".updates/marksman/download").is_file());
 }

@@ -5,7 +5,18 @@
  */
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import type { HttpExchange, HttpHistoryEntry, HttpPreScriptResult, HttpScriptResult } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  isTauri,
+  type HttpExchange,
+  type HttpHistoryEntry,
+  type HttpPreScriptResult,
+  type HttpScriptResult,
+} from "@/platform/ipc";
+import { hasMachineRoute } from "@/platform/tauriCore";
+import { isWebMode } from "@/platform/webBridge";
+import { notifications } from "@/workbench/contributions";
 import {
   Button,
   EmptyState,
@@ -18,10 +29,14 @@ import {
   T,
   useSelectionBoundary,
 } from "@/ui";
+import { codeHighlighter, languageForPath } from "@/editor/lsp/markdown";
+import { tokenSpans, type SourceToken } from "@/ui/tokenSpans";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
 import { DEFAULT_FIND_OPTIONS, findInLines, type ConsoleMatch, type FindOptions } from "@/ui/consoleFind";
-import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim } from "@/platform/keymap";
+import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
+import { CookiesDialog } from "./CookiesDialog";
 import { bodyKind, formatMs, formatSize, prettyBody } from "./format";
+import { previewDocument } from "./htmlPreview";
 import { cancelRunning, clearHistory, refreshHistory, selectEntry, useHttpClient } from "./store";
 import styles from "./HttpClient.module.css";
 import { tx } from "@/platform/i18n";
@@ -53,6 +68,22 @@ function EntryRow({ entry, selected }: { entry: HttpHistoryEntry; selected: bool
   );
 }
 
+/** The page is written and opened on this machine, so a phone or a browser client can't. */
+const canOpenInBrowser = () => isTauri() && !isWebMode() && !hasMachineRoute();
+
+async function openInBrowser(html: string) {
+  try {
+    await call(commands.webOpenHtml(html));
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot open the browser",
+      body: e instanceof Error ? e.message : String(e),
+      key: "web-open",
+    });
+  }
+}
+
 type Tab = "body" | "headers" | "request" | "tests";
 
 function ExchangeView({ ex }: { ex: HttpExchange }) {
@@ -60,15 +91,33 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
   const pane = useRef<HTMLDivElement>(null);
   useSelectionBoundary(pane);
   const [raw, setRaw] = useState(false);
+  const [preview, setPreview] = useState(false);
   const r = ex.response;
   const kind = r?.body != null ? bodyKind(r.contentType, r.body) : "text";
-  const body = useMemo(() => (r?.body == null ? null : raw ? r.body : prettyBody(kind, r.body)), [r, raw, kind]);
+  const body = useMemo(
+    () => (r?.body == null ? null : raw ? r.body : prettyBody(kind, r.body, r.contentType)),
+    [r, raw, kind],
+  );
+  const page = useMemo(() => (preview && r?.body != null ? previewDocument(r.body) : null), [preview, r]);
+  const [colored, setColored] = useState<{ body: string; tokens: SourceToken[] } | null>(null);
+  // Syntax colours for a formatted body; Show Raw and bodies past the cap stay plain.
+  useEffect(() => {
+    if (raw || kind === "text" || body == null || body.length > MAX_HIGHLIGHT) return;
+    let alive = true;
+    void codeHighlighter(body, languageForPath(`response.${kind}`), () => alive).then((colorize) => {
+      if (alive && colorize) setColored({ body, tokens: colorize(0, body.length) });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [raw, kind, body]);
+  const tokens = colored && colored.body === body && !raw ? colored.tokens : null;
   const [findOpen, setFindOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [findOptions, setFindOptions] = useState<FindOptions>(DEFAULT_FIND_OPTIONS);
   const [active, setActive] = useState(0);
   const findInput = useRef<HTMLInputElement>(null);
-  const searchable = findOpen && tab === "body" && body != null;
+  const searchable = findOpen && tab === "body" && body != null && !preview;
   // Only Find reads the body line by line: a large response is not split into
   // line objects until the find bar is open on the body tab.
   const lines = useMemo(
@@ -105,7 +154,7 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
     if (!refocus.current) return;
     refocus.current = false;
     if (!root.current?.contains(document.activeElement)) pane.current?.focus();
-  }, [raw]);
+  }, [raw, preview]);
   const goToMatch = (step: number) => {
     const n = found.matches.length;
     if (n) setActive((activeIndex + step + n) % n);
@@ -115,6 +164,7 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
     if (
       tab === "body" &&
       body != null &&
+      !preview &&
       e.key.toLowerCase() === "f" &&
       hasPrimaryModifier(e) &&
       !e.altKey &&
@@ -174,14 +224,16 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
         trailing={
           tab === "body" && body != null ? (
             <>
-              <IconButton
-                icon="search"
-                title="Find…"
-                shortcut={formatBinding(hostBinding("Meta+F"))}
-                pressed={findOpen}
-                onClick={() => (findOpen ? closeFind() : openFind())}
-              />
-              {kind !== "text" && (
+              {!preview && (
+                <IconButton
+                  icon="search"
+                  title="Find…"
+                  shortcut={formatBinding(hostBinding("Meta+F"))}
+                  pressed={findOpen}
+                  onClick={() => (findOpen ? closeFind() : openFind())}
+                />
+              )}
+              {kind !== "text" && !preview && (
                 <IconButton
                   icon="soft-wrap"
                   title={raw ? "Show Formatted" : "Show Raw"}
@@ -191,6 +243,20 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
                     setRaw((v) => !v);
                   }}
                 />
+              )}
+              {kind === "html" && (
+                <IconButton
+                  icon="eye"
+                  title="Preview"
+                  pressed={preview}
+                  onClick={() => {
+                    refocus.current = true;
+                    setPreview((v) => !v);
+                  }}
+                />
+              )}
+              {kind === "html" && canOpenInBrowser() && (
+                <IconButton icon="web" title="Open in Browser" onClick={() => void openInBrowser(r!.body!)} />
               )}
             </>
           ) : undefined
@@ -228,15 +294,38 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
             <EmptyState title="Binary response">
               {r.contentType ?? tx("unknown type")}, {formatSize(r.size)}
             </EmptyState>
+          ) : page != null ? (
+            <div className={styles.preview}>
+              <iframe sandbox="" referrerPolicy="no-referrer" srcDoc={page} title={tx("Response preview")} />
+              {r.truncated && <div className={styles.truncated}>{`… truncated (${formatSize(r.size)} received)`}</div>}
+            </div>
           ) : (
             <pre className={styles.pre} aria-label={tx("Response body")}>
-              {found.matches.length ? highlighted(lines, found.matches, activeIndex) : body}
+              {found.matches.length
+                ? highlighted(body, lines, found.matches, activeIndex, tokens)
+                : tokens
+                  ? tokenSpans(body, 0, body.length, tokens)
+                  : body}
               {r.truncated && (
                 <span className={styles.truncated}>{`\n… truncated (${formatSize(r.size)} received)`}</span>
               )}
             </pre>
           ))}
-        {tab === "headers" && r && <HeaderTable headers={r.headers} />}
+        {tab === "headers" && r && (
+          <>
+            <HeaderTable headers={r.headers} />
+            {r.headers.length > 0 && (
+              <details className={styles.rawHeaders}>
+                <summary>
+                  <T>Raw headers</T>
+                </summary>
+                <pre className={clsx(styles.pre, styles.rawHeadersText)} aria-label={tx("Raw response headers")}>
+                  {r.headers.map(([k, v]) => `${k}: ${v}`).join("\n")}
+                </pre>
+              </details>
+            )}
+          </>
+        )}
         {tab === "tests" && (ex.script || ex.preScript) && <TestsTab script={ex.script} preScript={ex.preScript} />}
         {tab === "request" && (
           <pre className={styles.pre}>
@@ -250,29 +339,49 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
   );
 }
 
-/** The body with its find matches marked, the current one distinctly. */
-function highlighted(lines: readonly { text: string }[], matches: readonly ConsoleMatch[], current: number): ReactNode {
+/** Bodies longer than this stay plain: parsing them would hold up the UI. */
+const MAX_HIGHLIGHT = 200_000;
+
+/** The body with its find matches marked, the current one distinctly, over its syntax colours. */
+function highlighted(
+  body: string,
+  lines: readonly { text: string }[],
+  matches: readonly ConsoleMatch[],
+  current: number,
+  tokens: readonly SourceToken[] | null,
+): ReactNode {
   const out: ReactNode[] = [];
-  let m = 0;
-  lines.forEach(({ text }, line) => {
-    if (line > 0) out.push("\n");
-    let at = 0;
-    for (; m < matches.length && matches[m]!.line === line; m++) {
-      const { start, end } = matches[m]!;
-      if (start > at) out.push(text.slice(at, start));
-      out.push(
-        <mark
-          key={m}
-          className={clsx(styles.match, m === current && styles.matchCurrent)}
-          data-find-current={m === current ? "" : undefined}
-        >
-          {text.slice(start, end)}
-        </mark>,
-      );
-      at = end;
-    }
-    if (at < text.length) out.push(text.slice(at));
+  let pos = 0;
+  let lineStart = 0;
+  let line = 0;
+  // Segments are asked for in order, so the tokens are walked once: `tokenSpans`
+  // gets only those overlapping the segment, not the whole body's every time.
+  let first = 0;
+  const spans = (from: number, to: number) => {
+    if (!tokens) return tokenSpans(body, from, to, null);
+    while (first < tokens.length && tokens[first]!.to <= from) first++;
+    let end = first;
+    while (end < tokens.length && tokens[end]!.from < to) end++;
+    return tokenSpans(body, from, to, tokens.slice(first, end));
+  };
+  matches.forEach((m, i) => {
+    while (line < m.line) lineStart += lines[line++]!.text.length + 1;
+    const from = lineStart + m.start;
+    const to = lineStart + m.end;
+    out.push(...spans(pos, from));
+    out.push(
+      <mark
+        // oxlint-disable-next-line react/no-array-index-key -- matches have no id; position is the identity
+        key={`m${i}`}
+        className={clsx(styles.match, i === current && styles.matchCurrent)}
+        data-find-current={i === current ? "" : undefined}
+      >
+        {spans(from, to)}
+      </mark>,
+    );
+    pos = to;
   });
+  out.push(...spans(pos, body.length));
   return <Fragment>{out}</Fragment>;
 }
 
@@ -377,7 +486,7 @@ export function HttpClientView() {
           )}
           {history.length === 0 && !running ? (
             <EmptyState title="No requests yet">
-              <T>Run a request from an .http file with the gutter ▶ or ⌘↩.</T>
+              {tx`Run a request from an .http file with the gutter ▶ or ${shortcutLabel("http.runRequest") ?? formatBinding(hostBinding("Meta+Enter"))}.`}
             </EmptyState>
           ) : (
             history.map((h) => <EntryRow key={h.id} entry={h} selected={h.id === selected} />)
@@ -418,11 +527,14 @@ export function HttpClientView() {
 
 export function HttpClientHeaderActions() {
   const running = useHttpClient((s) => !!s.running);
+  const [cookiesOpen, setCookiesOpen] = useState(false);
   return (
     <>
       <IconButton icon="stop" title="Stop Request" disabled={!running} onClick={cancelRunning} />
       <IconButton icon="refresh" title="Reload History" onClick={() => void refreshHistory()} />
+      <IconButton icon="cookie" title="Cookies" onClick={() => setCookiesOpen(true)} />
       <IconButton icon="trash" title="Clear History" onClick={() => void clearHistory()} />
+      {cookiesOpen && <CookiesDialog onClose={() => setCookiesOpen(false)} />}
     </>
   );
 }

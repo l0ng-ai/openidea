@@ -250,9 +250,21 @@ export const CSHARP_UNUSED_TYPES_INSPECTION = "builtin:csharp-unused-types";
 export const CONFLICT_MARKERS_PRODUCER = "merge-conflict-markers";
 export const CONFLICT_MARKERS_INSPECTION = "builtin:merge-conflict-markers";
 
+/** Invalid JSON request bodies in `.http` / `.rest` files (`features/http-client/jsonValidation.ts`). */
+export const HTTP_JSON_BODY_PRODUCER = "http-json-body";
+export const HTTP_JSON_BODY_INSPECTION = "builtin:http-json-body";
+
+/** Duplicate `<dependency>` declarations in Maven POM files (`features/build-tools/pomDuplicateDependencies.ts`). */
+export const MAVEN_DUPLICATE_DEPENDENCIES_PRODUCER = "maven-duplicate-dependencies";
+export const MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION = "builtin:maven-duplicate-dependencies";
+
 /** Gherkin steps no step definition of the project matches. */
 export const CUCUMBER_UNDEFINED_STEP_PRODUCER = "cucumber-undefined-step";
 export const CUCUMBER_UNDEFINED_STEP_INSPECTION = "builtin:cucumber-undefined-step";
+
+/** `needs:` of a GitHub workflow's jobs (`features/github-workflows`). */
+export const WORKFLOW_UNDEFINED_NEEDS_PRODUCER = "github-workflow-undefined-needs";
+export const WORKFLOW_CYCLIC_NEEDS_PRODUCER = "github-workflow-cyclic-needs";
 
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
@@ -382,6 +394,24 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: "builtin:github-workflow-undefined-needs",
+    producer: WORKFLOW_UNDEFINED_NEEDS_PRODUCER,
+    name: "Undefined job dependency",
+    group: "GitHub Actions",
+    description:
+      "Reports names in the 'needs' of a GitHub workflow job that no job of the workflow has. GitHub does not run such a workflow.",
+    defaultLevel: "error",
+  },
+  {
+    id: "builtin:github-workflow-cyclic-needs",
+    producer: WORKFLOW_CYCLIC_NEEDS_PRODUCER,
+    name: "Cyclic job dependency",
+    group: "GitHub Actions",
+    description:
+      "Reports 'needs' of a GitHub workflow job that make the job wait for itself, directly or through other jobs. GitHub does not run such a workflow.",
+    defaultLevel: "error",
+  },
+  {
     id: PYTHON_CIRCULAR_BASES_INSPECTION,
     suppressId: "PyCircularInheritance",
     producer: PYTHON_CIRCULAR_BASES_PRODUCER,
@@ -438,6 +468,24 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "SQL",
     description:
       "Reports tables, columns and aliases in query consoles that the data source's schema does not contain.",
+  },
+  {
+    id: HTTP_JSON_BODY_INSPECTION,
+    producer: HTTP_JSON_BODY_PRODUCER,
+    name: "Invalid JSON request body",
+    group: "HTTP Client",
+    description:
+      "Reports JSON syntax errors in HTTP Client (.http / .rest) request bodies with a JSON Content-Type or a headerless JSON-like body, while accepting {{variable}} placeholders.",
+    defaultLevel: "error",
+  },
+  {
+    id: MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
+    producer: MAVEN_DUPLICATE_DEPENDENCIES_PRODUCER,
+    name: "Duplicate dependencies",
+    group: "Maven",
+    description:
+      "Reports duplicate <dependency> declarations with the same groupId, artifactId, type and classifier inside a Maven POM <dependencies> block. Alt+Enter removes the duplicate declaration.",
+    defaultLevel: "warning",
   },
   {
     id: SPELLING_INSPECTION,

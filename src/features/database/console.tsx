@@ -23,7 +23,14 @@ import { Decoration, EditorView, ViewPlugin, WidgetType, showPanel, type Panel }
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { sqlEditorLanguage, type EditorDocContext } from "@/editor/api";
-import { call, commands, type DbSessionContext, type DbStatementOutcome } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  nextRequestId,
+  type DbSessionContext,
+  type DbStatementOutcome,
+  type RequestId,
+} from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { Icon, IconButton, Select, Toolbar, lazyComponent } from "@/ui";
 import { useProject } from "@/platform/project";
@@ -175,6 +182,12 @@ const previewSync = ViewPlugin.define((view) => {
   let run = 0;
   let destroyed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let inflight: RequestId | undefined;
+  const stopPreview = () => {
+    if (inflight === undefined) return;
+    void commands.cancelRequest(inflight).catch(() => {});
+    inflight = undefined;
+  };
   const preview = () => {
     clearTimeout(timer);
     timer = undefined;
@@ -182,6 +195,8 @@ const previewSync = ViewPlugin.define((view) => {
     if (!id) return;
     const sent = view.state.doc;
     if (exceedsSqlCodeInsightLimit(sent)) {
+      stopPreview();
+      run++;
       if (view.state.field(previewField, false)?.length) {
         queueMicrotask(() => {
           if (!destroyed && view.state.doc === sent && view.state.field(previewField, false)?.length) {
@@ -193,7 +208,10 @@ const previewSync = ViewPlugin.define((view) => {
     }
     const sel = view.state.selection.main;
     const token = ++run;
-    void call(commands.dbStatements(id, sent.toString(), sel.from, sel.to))
+    stopPreview();
+    const request = nextRequestId();
+    inflight = request;
+    void call(commands.dbStatements(id, sent.toString(), sel.from, sel.to, request))
       .then((statements) => {
         // A newer move, an edit, view teardown, or a run started since: what came back no longer applies.
         if (
@@ -206,7 +224,10 @@ const previewSync = ViewPlugin.define((view) => {
           return;
         view.dispatch({ effects: setPreview.of(statements.map((st) => ({ from: st.from, to: st.to }))) });
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (inflight === request) inflight = undefined;
+      });
   };
   preview();
   return {
@@ -224,6 +245,7 @@ const previewSync = ViewPlugin.define((view) => {
     destroy() {
       destroyed = true;
       clearTimeout(timer);
+      stopPreview();
       run++;
     },
   };

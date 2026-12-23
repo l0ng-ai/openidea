@@ -100,6 +100,13 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         config = host
             .blocking(move || {
                 apply_cmake_toolchain_env(&mut config, &settings, name.as_deref())?;
+                // A Docker toolchain builds binaries this machine has no debugger for: the
+                // program runs in the container, where nothing is attached to it yet.
+                if super::build::cmake_container(&settings, name.as_deref())?.is_some() {
+                    return Err(ide_core::IdeError::unavailable(
+                        "Debugging a CMake configuration built by a Docker toolchain is not supported yet: run it, or choose a toolchain on this machine",
+                    ));
+                }
                 Ok(config)
             })
             .await?;
@@ -787,10 +794,12 @@ pub async fn debug_send_input(host: &Host, session: DebugSessionId, text: String
     host.debugger.send_input(session, &text)
 }
 
+#[command(trust = trusted)]
 pub async fn debug_hot_reload(host: &Host, session: DebugSessionId, reason: HotReloadReason) -> IdeResult<()> {
     host.debugger.hot_reload(session, reason).await
 }
 
+#[command(trust = trusted)]
 pub async fn debug_hot_restart(host: &Host, session: DebugSessionId) -> IdeResult<()> {
     host.debugger.hot_restart(session).await
 }
@@ -979,6 +988,18 @@ pub async fn debug_step_in_target(
 #[command(trust = trusted)]
 pub async fn debug_restart_frame(host: &Host, session: DebugSessionId, frame_id: i64) -> IdeResult<()> {
     host.debugger.restart_frame(session, frame_id).await
+}
+
+/// Set Next Statement: `thread_id` continues from `line` (0-based) of `path`.
+#[command(trust = trusted)]
+pub async fn debug_set_next_statement(
+    host: &Host,
+    session: DebugSessionId,
+    thread_id: i64,
+    path: PathBuf,
+    line: u32,
+) -> IdeResult<()> {
+    host.debugger.set_next_statement(session, thread_id, path, line).await
 }
 
 /// Breakpoints of a debugged page on DOM events and on requests (js-debug).
@@ -1598,6 +1619,8 @@ ide_command::domain!(
     debug_fetch_source,
     debug_force_step_over,
     debug_free_port,
+    debug_hot_reload,
+    debug_hot_restart,
     debug_js_custom_breakpoints,
     debug_js_response_body,
     debug_js_response_overrides,
@@ -1615,6 +1638,7 @@ ide_command::domain!(
     debug_replace_breakpoints,
     debug_resolve_variable,
     debug_restart_frame,
+    debug_set_next_statement,
     debug_resume,
     debug_run_to,
     debug_scopes,
