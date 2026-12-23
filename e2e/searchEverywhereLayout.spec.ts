@@ -381,7 +381,9 @@ test("mixed file and action rows align icons and names and keep shortcuts readab
   expect(await shortcut.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
 });
 
-test("file and class results keep distinguishing folders visible in a narrow popup", async ({ workbench: page }) => {
+test("file, class and symbol results keep distinguishing folders visible in a narrow popup", async ({
+  workbench: page,
+}) => {
   await page.setViewportSize({ width: 520, height: 608 });
   await stubDesktop(page);
   const prefix = "packages/commerce-platform/customer-account-management/src/main/typescript/customer";
@@ -414,7 +416,7 @@ test("file and class results keep distinguishing folders visible in a narrow pop
   const dialog = page.getByRole("dialog", { name: "Search Everywhere" });
   const query = dialog.getByRole("combobox", { name: "Search query" });
   await query.fill("OrderService");
-  for (const tab of ["Files", "Classes"]) {
+  for (const tab of ["Files", "Classes", "Symbols"]) {
     await dialog.getByRole("tab", { name: tab, exact: true }).click();
     for (const folder of folders) {
       const path = `${prefix}/${folder}`;
@@ -447,6 +449,62 @@ test("file and class results keep distinguishing folders visible in a narrow pop
       }
     }
   }
+});
+
+test("same-named symbols of several repositories tell their folders apart", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await stubDesktop(page);
+  const file = "src/main/java/com/acme/orders/OrderService.java";
+  const longName = "findOrdersOfCustomerCreatedBetweenIncludingArchivedOrders";
+  await page.evaluate(
+    ({ file, longName }) => {
+      const symbol = (repo: string, name: string, line: number) => ({
+        path: `/dev/acme-api/${repo}/${file}`,
+        relPath: `${repo}/${file}`,
+        name,
+        kind: "method",
+        container: "OrderService",
+        range: { start: { line, col: 9 }, end: { line, col: 9 + name.length } },
+        score: 100 - line,
+        indices: [],
+      });
+      window.__ipc.handlers.find_symbols = () => [
+        symbol("billing", "findOrders", 1),
+        symbol("storefront", "findOrders", 2),
+        symbol("billing", longName, 3),
+      ];
+    },
+    { file, longName },
+  );
+
+  await doubleShift(page);
+  const dialog = page.getByRole("dialog", { name: "Search Everywhere" });
+  await dialog.getByRole("tab", { name: "Symbols", exact: true }).click();
+  await dialog.getByRole("combobox", { name: "Search query" }).fill("findOrders");
+  const rows = dialog.getByRole("option");
+  await expect(rows).toHaveCount(3);
+  for (const [index, repo] of ["billing", "storefront"].entries()) {
+    const folder = rows.nth(index).getByText(`${repo}/src/main/java/com/acme/orders`, { exact: true });
+    expect(
+      await folder.evaluate((el, length) => {
+        const text = el.firstElementChild!.firstChild!;
+        const range = document.createRange();
+        range.setStart(text, 0);
+        range.setEnd(text, length);
+        const clip = text.parentElement!.getBoundingClientRect();
+        const visible = range.getBoundingClientRect();
+        return visible.width > 0 && visible.left >= clip.left && visible.right <= clip.right;
+      }, repo.length),
+    ).toBe(true);
+  }
+
+  // The folder only takes room the name, the class and the file name leave.
+  await page.setViewportSize({ width: 520, height: 608 });
+  const long = rows.nth(2);
+  const folder = long.getByText("billing/src/main/java/com/acme/orders", { exact: true });
+  expect((await folder.evaluate((el) => el.getBoundingClientRect())).width).toBe(0);
+  const fileName = long.getByText("OrderService.java", { exact: true });
+  expect(await fileName.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
 test("multiline symbol names stay inside their Search Everywhere row", async ({ workbench: page }) => {
