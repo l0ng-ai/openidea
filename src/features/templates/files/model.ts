@@ -203,20 +203,37 @@ export function inferJvmPackage(
   return toPackage(pkg);
 }
 
+const GO_KEYWORDS = new Set(
+  `break case chan const continue default defer else fallthrough for func go goto if import interface map package
+   range return select struct switch type var`.split(/\s+/),
+);
+
+/** `name` as a package name, "" when it can't be one. */
+function asGoPackage(name: string): string {
+  const base = name.toLowerCase().replace(/[^a-z0-9_]/g, "");
+  return /^\d/.test(base) || GO_KEYWORDS.has(base) ? "" : base;
+}
+
 /**
  * Go package for a directory: the package of an existing sibling file when
- * known, `main` under `cmd/`, otherwise the sanitized directory name.
+ * known, `main` under `cmd/`, otherwise the sanitized directory name. A major
+ * version folder of a module (`foo/v3`, `goMod` is its go.mod) is named after the module.
  */
-export function inferGoPackage(directory: string, projectRoot: string | null, siblingPackage?: string | null): string {
+export function inferGoPackage(
+  directory: string,
+  projectRoot: string | null,
+  siblingPackage?: string | null,
+  goMod = "",
+): string {
   if (siblingPackage) return siblingPackage;
   const dir = directory.replace(/\/+$/, "");
   const segs = dir.split("/").filter(Boolean);
   const rootSegs = (projectRoot ?? "").split("/").filter(Boolean).length;
   const below = segs.slice(rootSegs);
   if (below.length >= 1 && below.slice(0, -1).includes("cmd")) return "main";
-  const base = (segs[segs.length - 1] ?? "main").toLowerCase().replace(/[^a-z0-9_]/g, "");
-  if (!base || /^\d/.test(base)) return "main";
-  return base;
+  const folder = segs[segs.length - 1] ?? "main";
+  const versioned = /^[ \t]*module[ \t]+["`]?[^\s"`]*\/([^\s"`/]+)\/(v\d+)["`]?(?:\s|$)/m.exec(goMod);
+  return (versioned?.[2] === folder && asGoPackage(versioned[1]!)) || asGoPackage(folder) || "main";
 }
 
 /**

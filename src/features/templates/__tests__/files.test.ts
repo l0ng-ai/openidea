@@ -49,6 +49,33 @@ describe("package inference", () => {
     expect(inferGoPackage("/p/pkg/http-util", "/p")).toBe("httputil");
     expect(inferGoPackage("/p/pkg/x", "/p", "xsvc")).toBe("xsvc");
   });
+
+  it("names the Go package of a major version folder after its module", () => {
+    const infer = (dir: string, goMod?: string) => inferGoPackage(dir, "/p", null, goMod);
+    expect(infer("/p/foo/v3", "module example.com/foo/v3\n\ngo 1.24\n")).toBe("foo");
+    expect(infer("/p/v2", "// Deprecated: use v3\r\nmodule example.com/http-util/v2 // v2\r\n")).toBe("httputil");
+    expect(infer("/p/foo/v10", 'module "example.com/foo/v10"')).toBe("foo");
+    // The folder name stays when the module path gives no usable name.
+    expect(infer("/p/type/v2", "module example.com/type/v2\n")).toBe("v2");
+    expect(infer("/p/v2", "module example.com/2fa/v2\n")).toBe("v2");
+    expect(infer("/p/v2", "module example.com/v2\n")).toBe("v2");
+    // Without a module of its own the folder is an API version, whose package is `v2`.
+    expect(infer("/p/api/v2")).toBe("v2");
+    expect(infer("/p/api/v2", "module example.com/api\n")).toBe("v2");
+    expect(infer("/p/api/v2", "module example.com/api/v3\n")).toBe("v2");
+    expect(infer("/p/client", "module example.com/foo/v3\n")).toBe("client");
+    expect(infer("/p/v2", "module v2\n")).toBe("v2");
+    expect(inferGoPackage("/p/foo/v3", "/p", "bar", "module example.com/foo/v3\n")).toBe("bar");
+  });
+
+  it("never names a Go package with a keyword", () => {
+    expect(inferGoPackage("/p/internal/type", "/p")).toBe("main");
+    expect(inferGoPackage("/p/go", "/p/go")).toBe("main");
+    expect(inferGoPackage("/p/Default", "/p")).toBe("main");
+    expect(inferGoPackage("/p/types", "/p")).toBe("types");
+    // Predeclared names are ordinary identifiers.
+    expect(inferGoPackage("/p/string", "/p")).toBe("string");
+  });
 });
 
 describe("file naming", () => {
