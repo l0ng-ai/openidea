@@ -521,11 +521,59 @@
 .stageButton {
   flex: none;
   margin-left: auto;
+  /* Like IDEA's changes tree, the action stays at the right border of the pane while long
+     names make the row scroll horizontally; it must not sit past the visible edge. Sticky
+     offsets are measured from the scrollport's content box, so cross the tree's right inset
+     (the scrollbar overlay's 8px when shown is handled below) to sit 2px from the border. */
+  position: sticky;
+  right: calc(2px - var(--tree-inset-end, 12px));
+  margin-right: calc(-1 * var(--tree-inset-end, 12px));
+  /* Opaque pill: long names scroll beneath it, so the action needs its own surface and a
+     stronger glyph to stay readable instead of dissolving into the text behind it. */
+  background: var(--bg-island);
+  color: var(--fg-secondary);
+  box-shadow: inset 0 0 0 1px var(--border);
   visibility: hidden;
 }
 [role="treeitem"]:hover .stageButton,
 .stageButtonLead {
   visibility: visible;
+}
+/* While the vertical scrollbar shows, the tree clips its right edge by 8px; keep the action
+   inside that clip like the rows themselves. */
+[data-scrollbar-shown] .stageButton {
+  right: 2px;
+  margin-right: 0;
+}
+.stageButton:not(:disabled):hover {
+  background: color-mix(in srgb, var(--fg-strong) 10%, var(--bg-island));
+  color: var(--fg-strong);
+}
+.stageButton:not(:disabled):active {
+  background: color-mix(in srgb, var(--fg-strong) 16%, var(--bg-island));
+  color: var(--fg-strong);
+}
+/* On a selected row the action blends into the selection like IDEA's: it stays opaque so a
+   long name cannot show through behind it, but its surface is the highlight itself rather
+   than a foreign box punched into the row. */
+[role="treeitem"][aria-selected="true"] .stageButton {
+  background: var(--bg-tree-selected-inactive);
+  color: var(--fg-strong);
+  box-shadow: none;
+}
+/* While the row breaks out past the pane its action stays hidden: the action keeps its place
+   at the pane border, and hovering that place brings the row back to show it. */
+[data-tree-popout] .stageButton {
+  display: none;
+}
+[role="tree"]:focus-within [role="treeitem"][aria-selected="true"] .stageButton {
+  background: var(--bg-tree-selected);
+}
+[role="treeitem"][aria-selected="true"] .stageButton:not(:disabled):hover {
+  background: color-mix(in srgb, var(--bg-tree-selected-inactive) 88%, var(--fg-strong));
+}
+[role="tree"]:focus-within [role="treeitem"][aria-selected="true"] .stageButton:not(:disabled):hover {
+  background: color-mix(in srgb, var(--bg-tree-selected) 88%, var(--fg-strong));
 }
 .inspectionFix {
   margin-left: var(--space-2);
