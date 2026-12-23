@@ -177,30 +177,44 @@ function rustTargets(
   );
 }
 
-/** PHPUnit: classes named `*Test` / extending `TestCase`, and `test*` methods or `#[Test]` / `@test` ones. */
-function phpTargets(lines: string[]): RunTarget[] {
+const PHP_STRING = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g;
+const PHP_TEST_ATTRIBUTE = /#\[\s*(?:\\?PHPUnit\\Framework\\Attributes\\)?Test\s*[\],(]/;
+const PHP_ATTRIBUTES = /^\s*(?:#\[(?:[^[\]]|\[(?:[^[\]]|\[[^\]]*\])*\])*\]\s*)+/;
+
+/**
+ * PHPUnit: classes named `*Test` / extending `TestCase`, and `test*` methods or `#[Test]` / `@test` ones.
+ * `source` is the text after {@link phpSource}; `@test` is read from `lines`, as it is in a comment.
+ */
+function phpTargets(lines: string[], source: string): RunTarget[] {
   const out: RunTarget[] = [];
+  const code = source.replace(PHP_STRING, '""').split("\n");
   let cls: string | null = null;
   let marked = false;
+  let depth = 0;
+  let members = 0;
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
+    const line = code[i]!.replace(PHP_ATTRIBUTES, "");
+    const outer = depth;
+    for (const brace of line.match(/[{}]/g) ?? []) depth += brace === "{" ? 1 : -1;
     const c = /^\s*(?:final\s+|abstract\s+|readonly\s+)*class\s+(\w+)(?:\s+extends\s+([\w\\]+))?/.exec(line);
     if (c) {
       const test = /Test$|TestCase$/.test(c[1]!) || /TestCase$/.test(c[2] ?? "");
       cls = test && !/^\s*abstract\b/.test(line) ? c[1]! : null;
       if (cls) out.push({ line: i, kind: "suite", name: cls, path: [cls] });
       marked = false;
+      members = outer + 1;
+      if (depth === outer && line.includes("}")) cls = null;
       continue;
     }
     if (!cls) continue;
-    if (/#\[\s*(?:\\?PHPUnit\\Framework\\Attributes\\)?Test\s*[\],(]|@test\b/.test(line)) {
-      marked = true;
-      continue;
-    }
-    const m = /^\s*(?:(?:final|static)\s+)*public\s+(?:(?:final|static)\s+)*function\s+(\w+)\s*\(/.exec(line);
-    if (m && (marked || /^test/.test(m[1]!)))
-      out.push({ line: i, kind: "test", name: `${cls}::${m[1]}`, path: [cls, m[1]!] });
-    if (m || /^\s*(?:(?:final|static)\s+)*(?:public|private|protected|function|const)\b/.test(line)) marked = false;
+    if (PHP_TEST_ATTRIBUTE.test(code[i]!) || /@test\b/.test(lines[i]!)) marked = true;
+    const m = /^\s*(?:(?:final|static)\s+)*(public\s+)?(?:(?:final|static)\s+)*function\s+(\w+)\s*\(/.exec(line);
+    // A method without a modifier is public too; deeper in the body the same line is a nested function.
+    if (m && (m[1] || outer === members) && (marked || /^test/.test(m[2]!)))
+      out.push({ line: i, kind: "test", name: `${cls}::${m[2]}`, path: [cls, m[2]!] });
+    if (m || /^\s*(?:(?:final|static)\s+)*(?:public|private|protected|function|const)\b|[;{}]/.test(line))
+      marked = false;
+    if (outer >= members && depth < members) cls = null;
   }
   return out;
 }
@@ -210,10 +224,10 @@ const ARCH_RE = /^([ \t]*)(arch)\s*\(\s*(['"])((?:\\.|(?!\3)[^\\\r\n])*)\3\s*[,)
 
 const PHP_DYNAMIC_NAME = /(^|[^\\])(?:\\\\)*(?:\$[a-zA-Z_{\u0080-\uffff]|\\(?:[nrtvef0-7]|[xX][\da-fA-F]|u\{))/;
 
-/** Keep line numbers and single-line literals, skipping comments and document strings. */
-function pestSource(text: string): string {
+/** Keep line numbers and single-line literals, skipping comments, document strings and inline HTML. */
+function phpSource(text: string): string {
   const tokens =
-    /'[^'\\]*(?:\\[\s\S][^'\\]*)*'?|"[^"\\]*(?:\\[\s\S][^"\\]*)*"?|\/\/.*|#(?!\[).*|\/\*[\s\S]*?(?:\*\/|$)|<<<[ \t]*['"]?([\w\u0080-\uffff]+)['"]?\r?\n/g;
+    /'[^'\\]*(?:\\[\s\S][^'\\]*)*'?|"[^"\\]*(?:\\[\s\S][^"\\]*)*"?|(?:\/\/|#(?!\[))(?:(?!\?>).)*|\/\*[\s\S]*?(?:\*\/|$)|\?>[\s\S]*?(?:<\?(?:[pP][hH][pP]|=)|$)|<<<[ \t]*['"]?([\w\u0080-\uffff]+)['"]?\r?\n/g;
   const label = /^[ \t]*([\w\u0080-\uffff]+)/gm;
   let source = "";
   let start = 0;
@@ -232,10 +246,9 @@ function pestSource(text: string): string {
   return source + text.slice(start);
 }
 
-function pestTargets(text: string): RunTarget[] {
+function pestTargets(source: string): RunTarget[] {
   const out: RunTarget[] = [];
   const stack: Array<{ indent: number; name: string }> = [];
-  const source = pestSource(text);
   const lines = source.split("\n");
   let offset = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -717,10 +730,11 @@ export function detectRunTargets(
         .map((d) => (d.path.length ? d : { ...d, name: module }));
       return [...targets, ...doctests].sort((a, b) => a.line - b.line);
     }
-    case "php":
-      return /Test\.php$|(^|\/)tests?\//.test(relPath)
-        ? [...phpTargets(lines), ...pestTargets(text)].sort((a, b) => a.line - b.line)
-        : [];
+    case "php": {
+      if (!/Test\.php$|(^|\/)tests?\//.test(relPath)) return [];
+      const source = phpSource(text);
+      return [...phpTargets(lines, source), ...pestTargets(source)].sort((a, b) => a.line - b.line);
+    }
     case "go":
       return goTargets(text).filter((t) => t.kind === "main" || t.kind === "generate" || /_test\.go$/.test(relPath));
     case "jvm": {
