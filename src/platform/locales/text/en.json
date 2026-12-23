@@ -8759,5 +8759,12 @@
   "Django verbatim block": "Django verbatim block",
   "Django with block": "Django with block",
   "Show full method signatures": "Show full method signatures",
-  "Show the method name and return type in the parameter info popup.": "Show the method name and return type in the parameter info popup."
+  "Show the method name and return type in the parameter info popup.": "Show the method name and return type in the parameter info popup.",
+  "Add Inline Watch": "Add Inline Watch",
+  "Add as Inline Watch": "Add as Inline Watch",
+  "Edit Inline Watch": "Edit Inline Watch",
+  "Edit Inline Watch…": "Edit Inline Watch…",
+  "Remove Inline Watch": "Remove Inline Watch",
+  "Expression:": "Expression:",
+  "Show the value of the selected expression, or the one at the caret, at the end of its line": "Show the value of the selected expression, or the one at the caret, at the end of its line"
 }

@@ -108,6 +108,7 @@ import {
   useDebug,
   type DebugSession,
 } from "./state";
+import { addInlineWatch } from "./inlineWatches";
 import { focusedDebugView } from "./ui/focusedView";
 import { browseFocusedConsoleHistory } from "./ui/expressionHistory";
 import { expressionAt, showQuickValue } from "./editor/valueTooltip";
@@ -121,6 +122,7 @@ import {
   openSmartStepChooser,
   useOverlays,
 } from "./ui/popoverStore";
+import { promptInput } from "@/workbench/inputDialogs";
 import { tx } from "@/platform/i18n";
 import { openAttachPopup } from "./attachPopup";
 
@@ -1596,6 +1598,26 @@ export function registerDebugActions(): () => void {
       category: "Debug",
       when: "debugSessionActive",
       run: () => openEvaluateDialog(focusedDebugView()?.evaluateSeed?.() ?? evaluateSeed()),
+    },
+    {
+      id: "debug.addInlineWatch",
+      title: "Add Inline Watch",
+      category: "Debug",
+      icon: "eye",
+      description: "Show the value of the selected expression, or the one at the caret, at the end of its line",
+      when: "debugSessionPaused && textEditorActive",
+      run: async () => {
+        const ed = activeEditor();
+        if (!ed) return;
+        const { doc, selection } = ed.view.state;
+        const { from, to, head, empty } = selection.main;
+        // A line selected with its line break ends on the next one.
+        const end = empty ? head : from + doc.sliceString(from, to).trimEnd().length;
+        const line = doc.lineAt(end).number - 1;
+        const expression =
+          evaluateSeed().trim() || (await promptInput({ title: tx("Add Inline Watch"), label: tx("Expression:") }));
+        if (expression) addInlineWatch(ed.ctx.path, line, expression);
+      },
     },
     {
       id: "debug.traceStreamChain",

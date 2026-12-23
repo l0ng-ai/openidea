@@ -15543,5 +15543,12 @@
   "Django verbatim block": "Django verbatim 块",
   "Django with block": "Django with 块",
   "Show full method signatures": "显示完整方法签名",
-  "Show the method name and return type in the parameter info popup.": "在形参信息弹出窗口中显示方法名和返回类型。"
+  "Show the method name and return type in the parameter info popup.": "在形参信息弹出窗口中显示方法名和返回类型。",
+  "Add Inline Watch": "添加内联监视",
+  "Add as Inline Watch": "添加为内联监视",
+  "Edit Inline Watch": "编辑内联监视",
+  "Edit Inline Watch…": "编辑内联监视…",
+  "Remove Inline Watch": "移除内联监视",
+  "Expression:": "表达式：",
+  "Show the value of the selected expression, or the one at the caret, at the end of its line": "在行尾显示所选表达式或光标处表达式的值"
 }
