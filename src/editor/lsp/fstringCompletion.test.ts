@@ -82,6 +82,13 @@ describe("Python f-string completion detection", () => {
     expect(pythonFStringOccurrence(odd.text, odd.pos)?.exprStart).toBe(odd.text.lastIndexOf("{"));
   });
 
+  it("leaves the fields of a str.format call alone", () => {
+    for (const raw of [`s = "{na|}".format(name=1)`, `s = ("{na|}") .format_map(m)`]) {
+      const { text, pos } = marked(raw);
+      expect(pythonFStringOccurrence(text, pos), raw).toBeNull();
+    }
+  });
+
   it("needs the open brace and caret on the same line", () => {
     const multiline = marked(`s = """hello\n{na|"""`);
     expect(pythonFStringOccurrence(multiline.text, multiline.pos)).not.toBeNull();
@@ -267,13 +274,18 @@ describe("Python f-string completion in the editor", () => {
     expect(v.state.doc.toString()).toBe(`s = fr"hello {name}"\n`);
   });
 
-  it("triggers when `{` is typed inside a plain Python string", async () => {
+  it("opens for a name typed after `{`, not for the brace alone", async () => {
     const doc = `s = "hello "\n`;
     const caret = doc.lastIndexOf('"');
     const { view: v, snapshotCalls } = mountPython(doc, caret, [item()]);
-    v.dispatch({ changes: { from: caret, insert: "{" }, selection: { anchor: caret + 1 }, userEvent: "input.type" });
+    const type = (at: number, insert: string) =>
+      v.dispatch({ changes: { from: at, insert }, selection: { anchor: at + 1 }, userEvent: "input.type" });
+    type(caret, "{");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(snapshotCalls).toHaveLength(0);
+    type(caret + 1, "n");
     await vi.waitFor(() => expect(snapshotCalls).toHaveLength(1));
-    expect(snapshotCalls[0]).toMatchObject({ text: `s = f"hello {}"\n`, pos: { line: 0, col: 13 } });
+    expect(snapshotCalls[0]).toMatchObject({ text: `s = f"hello {n}"\n`, pos: { line: 0, col: 14 } });
   });
 
   it("leaves completion inside an existing f-string on the normal LSP request", async () => {

@@ -256,6 +256,9 @@ export interface PythonFStringOccurrence {
 
 function occurrenceIn(literal: ScannedLiteral, text: string, pos: number): PythonFStringOccurrence | null {
   if (literal.fstring || literal.bytes) return null;
+  // The fields of `"{name}".format(name=x)` are the call's arguments, not names in scope.
+  if (literal.closed && /^[\s)]*\.\s*format(?:_map)?\s*\(/.test(text.slice(literal.end, literal.end + 200)))
+    return null;
   const fPrefix = fStringPrefix(literal.prefix);
   if (!fPrefix) return null;
   const body = text.slice(literal.bodyStart, literal.bodyEnd);

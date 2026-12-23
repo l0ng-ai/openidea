@@ -27,7 +27,7 @@ Plugins can add completion items, quick fixes and other providers on top of thes
 
 Suggestions also appear as you type. `↵` / `Enter` inserts the selected one; `⇥` / `Tab` replaces the rest of the identifier. Documentation for the selected item opens beside the list. Live and postfix templates appear in the list too (see [Live templates](/en/guide/templates)).
 
-Inside an ordinary Python string literal, typing `{` or invoking completion inside the `{...}` currently being typed completes in-scope names as if the literal were an f-string. Accepting converts the literal to an f-string in one undo step, adding the `f` prefix (or `fr` / `fR` for raw strings) and the missing closing `}`; bytes literals (`b"..."`) are left as they are.
+Inside an ordinary Python string literal, typing a name after `{`, or invoking completion there, completes in-scope names as if the literal were an f-string. Accepting converts the literal to an f-string in one undo step, adding the `f` prefix (or `fr` / `fR` for raw strings) and the missing closing `}`; bytes literals (`b"..."`) and strings with a `.format()` call are left as they are.
 
 Parameter info opens automatically after `(` and `,`; `⇥` / `⇧⇥` move between arguments.
 

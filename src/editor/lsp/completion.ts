@@ -1028,15 +1028,14 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   if (!doc || doc.readOnly) return null;
   const word = ctx.matchBefore(WORD_BEFORE);
   const trigger = triggerCharacter(ctx.state.sliceDoc(Math.max(0, ctx.pos - 128), ctx.pos), doc.language);
-  // Python offers completion inside an ordinary string after `{` (or while typing an expression
-  // there) as if the literal were an f-string; accepting converts it. `{` typed in the string
-  // reaches this source like any typed character, so it opens the lookup when auto-popup is on.
+  // Python completes a name typed after `{` in an ordinary string as if the literal were an f-string;
+  // accepting converts it. A bare `{` doesn't open the list: most braces in strings are JSON or text.
   const line = ctx.state.doc.lineAt(ctx.pos);
   const before = line.text.slice(0, ctx.pos - line.from);
   const fstringEligible =
     doc.language?.toLowerCase() === "python" &&
     before.includes("{") &&
-    (ctx.explicit || !!word || !!trigger || before.endsWith("{"));
+    (ctx.explicit || (!!word && !/^\d/.test(word.text)) || trigger === ".");
   const docText = fstringEligible ? ctx.state.doc.toString() : "";
   const occurrence = fstringEligible ? pythonFStringOccurrence(docText, ctx.pos) : null;
   if (!occurrence && !ctx.explicit && !word && !trigger) return null;
