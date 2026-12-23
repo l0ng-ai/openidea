@@ -1702,6 +1702,8 @@
   "Copy directory '{sourceName}'": "Copy directory '{sourceName}'",
   "Copy file '{sourceName}'": "Copy file '{sourceName}'",
   "Copy local files listed in .worktreeinclude": "Copy local files listed in .worktreeinclude",
+  "Copy property key to the clipboard": "Copy property key to the clipboard",
+  "Copy property value to the clipboard": "Copy property value to the clipboard",
   "Copy string concatenation text to the clipboard": "Copy string concatenation text to the clipboard",
   "Copy string literal text to the clipboard": "Copy string literal text to the clipboard",
   "Copy text from {name}?": "Copy text from {name}?",
