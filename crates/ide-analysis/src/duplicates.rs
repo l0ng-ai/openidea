@@ -274,7 +274,7 @@ fn find_duplicates_limited(
         .collect();
     ranked.sort_by(|a, b| (b.0 * b.1.len()).cmp(&(a.0 * a.1.len())).then_with(|| a.1.cmp(&b.1)));
     report.truncated = ranked.len() > MAX_GROUPS;
-    let mut texts: HashMap<u32, String> = HashMap::new();
+    let mut texts: HashMap<u32, Lines> = HashMap::new();
     report.groups = ranked
         .into_iter()
         .take(MAX_GROUPS)
@@ -282,10 +282,10 @@ fn find_duplicates_limited(
             let fragments: Vec<Fragment> = occ
                 .iter()
                 .map(|&(f, p)| {
-                    let text = texts
-                        .entry(f)
-                        .or_insert_with(|| load(&docs[f as usize].file.path).map(|(_, t)| t).unwrap_or_default());
-                    fragment(&docs[f as usize], text, p as usize, len)
+                    let lines = texts.entry(f).or_insert_with(|| {
+                        Lines::new(load(&docs[f as usize].file.path).map(|(_, t)| t).unwrap_or_default())
+                    });
+                    fragment(&docs[f as usize], lines, p as usize, len)
                 })
                 .collect();
             let lines = fragments.first().map_or(0, |f| f.range.end.line - f.range.start.line + 1);
@@ -296,28 +296,17 @@ fn find_duplicates_limited(
     Ok(report)
 }
 
-fn floor_char_boundary(text: &str, at: usize) -> usize {
-    let mut at = at.min(text.len());
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    at
-}
-
 fn same(a: &Tokenized, pa: usize, b: &Tokenized, pb: usize, k: usize) -> bool {
     a.tokens[pa..pa + k].iter().zip(&b.tokens[pb..pb + k]).all(|(x, y)| x.hash == y.hash)
 }
 
-fn fragment(d: &Tokenized, text: &str, at: usize, len: usize) -> Fragment {
+fn fragment(d: &Tokenized, lines: &Lines, at: usize, len: usize) -> Fragment {
+    let text = &*lines.text;
     // The text is read again for the report; if the file changed since, keep the offsets inside it.
-    let start = floor_char_boundary(text, d.tokens[at].start as usize);
-    let end = floor_char_boundary(text, d.tokens[at + len - 1].end as usize).max(start);
-    let lines = Lines::new(text);
-    let from = text[..start].rfind('\n').map_or(0, |i| i + 1);
-    let mut to = end.min(from + MAX_FRAGMENT_TEXT);
-    while !text.is_char_boundary(to) {
-        to -= 1;
-    }
+    let start = text.floor_char_boundary(d.tokens[at].start as usize);
+    let end = text.floor_char_boundary(d.tokens[at + len - 1].end as usize).max(start);
+    let from = lines.line_start(start);
+    let to = text.floor_char_boundary(end.min(from + MAX_FRAGMENT_TEXT));
     Fragment {
         path: IpcPath(d.file.path.clone()),
         rel_path: d.file.rel_path.clone(),
