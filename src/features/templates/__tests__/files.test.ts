@@ -250,13 +250,74 @@ describe("PHP namespaces", () => {
 });
 
 describe("C# namespaces", () => {
+  const project = (properties: string, rest = "") =>
+    `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>${properties}</PropertyGroup>${rest}</Project>`;
+
   it("come from the project's root namespace and the folders below the .csproj", () => {
     expect(csprojRootNamespace('<Project Sdk="Microsoft.NET.Sdk"></Project>', "My.App.csproj")).toBe("My.App");
-    expect(csprojRootNamespace("<RootNamespace>Acme.Shop</RootNamespace>", "Web.csproj")).toBe("Acme.Shop");
+    expect(csprojRootNamespace(project("<RootNamespace>Acme.Shop</RootNamespace>"), "Web.csproj")).toBe("Acme.Shop");
+    expect(csprojRootNamespace(project("<RootNamespace></RootNamespace>"), "Web.csproj")).toBe("Web");
     expect(csprojRootNamespace("", "my-app.csproj")).toBe("my_app");
     expect(inferCsharpNamespace("/Services/Billing", "Acme.Shop")).toBe("Acme.Shop.Services.Billing");
     expect(inferCsharpNamespace("", "Acme.Shop")).toBe("Acme.Shop");
     expect(inferCsharpNamespace("/2024-data", "App")).toBe("App._2024_data");
+  });
+
+  // Expected values are what `dotnet msbuild -getProperty:RootNamespace` prints.
+  it.each([
+    ["My Shop", '<RootNamespace>$(MSBuildProjectName.Replace(" ", "_"))</RootNamespace>', "My_Shop"],
+    ["Repl", `<RootNamespace>$(MSBuildProjectName.Replace('Repl','X').Replace("X", "Y"))</RootNamespace>`, "Y"],
+    ["Billing", "<RootNamespace>Acme.$(MSBuildProjectName)</RootNamespace>", "Acme.Billing"],
+    ["Web", "<RootNamespace>$(AssemblyName)</RootNamespace>", "Web"],
+    ["Web", "<AssemblyName>Acme.Web</AssemblyName><RootNamespace>$(AssemblyName)</RootNamespace>", "Acme.Web"],
+    ["Web", "<RootNamespace>$(AssemblyName)</RootNamespace><AssemblyName>Acme.Web</AssemblyName>", "Web"],
+    ["Core", "<Company>Contoso</Company><rootnamespace>$(company).Core</rootnamespace>", "Contoso.Core"],
+    ["Core", "<RootNamespace>A</RootNamespace><RootNamespace>$(RootNamespace).B</RootNamespace>", "A.B"],
+    ["Core", "<!-- <RootNamespace>Old</RootNamespace>\n--><RootNamespace>New</RootNamespace>", "New"],
+    ["Core", "<!-- <RootNamespace>Old</RootNamespace> -->", "Core"],
+    ["Core", "<RootNamespace>Acme.$(RootNamespace)</RootNamespace>", "Acme.Core"],
+  ])("evaluate the MSBuild properties of %s.csproj: %s", (name, properties, namespace) => {
+    expect(csprojRootNamespace(project(properties), `${name}.csproj`)).toBe(namespace);
+  });
+
+  it.each([
+    "<PropertyGroup Condition=\"'$(Foo)' == '1'\"><RootNamespace>B</RootNamespace></PropertyGroup>",
+    "<PropertyGroup><RootNamespace Condition=\"'$(Foo)' == '1'\">B</RootNamespace></PropertyGroup>",
+    "<Choose><When Condition=\"'$(Foo)' == '1'\"><PropertyGroup><RootNamespace>B</RootNamespace></PropertyGroup></When></Choose>",
+    '<Target Name="T"><PropertyGroup><RootNamespace>B</RootNamespace></PropertyGroup></Target>',
+    '<ItemGroup><Item Include="x"><RootNamespace>B</RootNamespace></Item></ItemGroup>',
+  ])("skip what isn't, or may not be, a property of the project: %s", (rest) => {
+    expect(csprojRootNamespace(project("<RootNamespace>A</RootNamespace>", rest), "Web.csproj")).toBe("A");
+  });
+
+  it.each([
+    "<PropertyGroup Condition=\"'$(TargetFramework)' != ''\"><RootNamespace>A</RootNamespace></PropertyGroup>",
+    "<PropertyGroup><RootNamespace Condition=\"'$(RootNamespace)' == ''\">A</RootNamespace></PropertyGroup>",
+    "<Choose><Otherwise><PropertyGroup><RootNamespace>A</RootNamespace></PropertyGroup></Otherwise></Choose>",
+  ])("take a conditional root namespace when the project sets no other: %s", (rest) => {
+    expect(csprojRootNamespace(project("", rest), "Web.csproj")).toBe("A");
+  });
+
+  it("read a .NET Framework project, with its byte order mark and XML namespace", () => {
+    const text = `\ufeff<?xml version="1.0" encoding="utf-8"?>\r\n<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">\r\n  <PropertyGroup>\r\n    <RootNamespace>Acme.Shop</RootNamespace>\r\n  </PropertyGroup>\r\n</Project>`;
+    expect(csprojRootNamespace(text, "Web.csproj")).toBe("Acme.Shop");
+  });
+
+  it("fall back to the project's name when the root namespace can't be evaluated", () => {
+    // Set in Directory.Build.props, or by a property function other than Replace.
+    for (const value of ["$(CompanyPrefix)Core", "$(MSBuildProjectName.ToLower())", "$(MSBuildProjectName"])
+      expect(csprojRootNamespace(project(`<RootNamespace>${value}</RootNamespace>`), "Acme.Core.csproj")).toBe(
+        "Acme.Core",
+      );
+    const replace = '<RootNamespace>$(MSBuildProjectName.Replace("$(Company).", ""))</RootNamespace>';
+    expect(csprojRootNamespace(project(`<Company>Acme</Company>${replace}`), "Acme.Core.csproj")).toBe("Acme.Core");
+    const prefix = "<Prefix>$(CompanyPrefix)</Prefix><RootNamespace>$(Prefix).Core</RootNamespace>";
+    expect(csprojRootNamespace(project(prefix), "Acme.Core.csproj")).toBe("Acme.Core");
+  });
+
+  it("escape C# keywords", () => {
+    expect(inferCsharpNamespace("/event/Class/record", "Acme")).toBe("Acme.@event.Class.record");
+    expect(csprojRootNamespace("", "Acme.internal.csproj")).toBe("Acme.@internal");
   });
 
   it("are file-scoped from C# 10 and blocks before it (.NET Framework and Unity projects)", () => {
@@ -272,6 +333,9 @@ describe("C# namespaces", () => {
     expect(
       csprojFileScoped("<TargetFrameworkVersion>v4.7.1</TargetFrameworkVersion><LangVersion>9.0</LangVersion>"),
     ).toBe(false);
+    expect(
+      csprojFileScoped(sdk("<!-- <LangVersion>9.0</LangVersion> --><TargetFramework>net8.0</TargetFramework>")),
+    ).toBe(true);
   });
 
   it("render C# classes with a file-scoped namespace, a block, or none", () => {
