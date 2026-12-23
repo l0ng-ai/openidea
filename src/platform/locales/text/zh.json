@@ -7359,6 +7359,8 @@
   "No conversation history": "没有对话历史记录",
   "No coverage data": "没有覆盖率数据",
   "No coverage data for '{name}'": "没有 '{name}' 的覆盖率数据",
+  "Merged coverage: {name}": "合并后的覆盖率：{name}",
+  "Select several reports to show their merged coverage.": "选择多个报告可显示合并后的覆盖率。",
   "No coverage reports. Run with coverage or import a report.": "没有覆盖率报告。请使用覆盖率运行或导入报告。",
   "No credential store": "没有凭据存储",
   "No cross-session auto-memories recorded yet.": "尚未记录跨会话自动记忆。",
