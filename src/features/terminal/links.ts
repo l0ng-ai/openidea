@@ -10,6 +10,9 @@ export interface PathCandidate {
   end: number;
   text: string;
   path: string;
+  /** From a `:line[:col]` suffix; such a candidate names a file, never a folder. */
+  line?: number;
+  col?: number;
 }
 
 // A `file://` URL names a file, whose name may hold any punctuation.
@@ -166,6 +169,9 @@ export function resolvePath(path: string, cwd: string, home?: string | null): st
   return /^[A-Za-z]:\//.test(joined) ? joined : `/${joined}`;
 }
 
+// `Makefile:12`, `bin/deploy:3:5`, and `Makefile:12:CC=gcc` from `grep -n`.
+const LOCATION_RE = /^(.+?):(\d+)(?::(\d+))?(?=:|$)/;
+
 const LEADING_WRAP = new Set(['"', "'", "`", "(", "[", "{", "<"]);
 const TRAILING_PUNCT = new Set(['"', "'", "`", "}", ">", ",", ";", "!", "?"]);
 
@@ -226,21 +232,36 @@ function trimTokenBounds(text: string, from: number, to: number): { start: numbe
 /**
  * Bare file and folder path candidates on a terminal line (`README.md`, `src/`,
  * `crates/ide-host`, `/tmp/logs`, `"my dir/file.ts"`), excluding spans already
- * claimed by URL or `path:line[:col]` links. Ordered longest-first when nested
- * (e.g. a quoted spaced path ahead of its inner whitespace-split tokens).
+ * claimed by URL or `path:line[:col]` links. A name without an extension may be
+ * followed by its line (`Makefile:12`): too common in prose for a link without
+ * checking the disk. Ordered longest-first when nested (e.g. a quoted spaced path
+ * ahead of its inner whitespace-split tokens).
  */
 export function findPathCandidates(text: string, existing = findTerminalLinks(text)): PathCandidate[] {
   const overlapsLink = (s: number, e: number) => existing.some((l) => s < l.end && e > l.start);
   const seen = new Set<string>();
   const out: PathCandidate[] = [];
+  const add = (candidate: PathCandidate) => {
+    const { start, end } = candidate;
+    const key = `${start}:${end}:${candidate.path}`;
+    if (overlapsLink(start, end) || seen.has(key)) return;
+    seen.add(key);
+    out.push(candidate);
+  };
   const push = (start: number, end: number, quoted: boolean) => {
-    if (end <= start || overlapsLink(start, end)) return;
     const slice = text.slice(start, end);
     if (!isPlausiblePathCandidate(slice, quoted)) return;
-    const key = `${start}:${end}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({ start, end, text: slice, path: slice });
+    add({ start, end, text: slice, path: slice });
+    const at = LOCATION_RE.exec(slice);
+    if (!at || !isPlausiblePathCandidate(at[1]!, quoted)) return;
+    add({
+      start,
+      end: start + at[0].length,
+      text: at[0],
+      path: at[1]!,
+      line: Number(at[2]),
+      col: at[3] ? Number(at[3]) : undefined,
+    });
   };
 
   for (const m of text.matchAll(/(['"`])([^'"`\r\n]{1,256})\1/g)) {
