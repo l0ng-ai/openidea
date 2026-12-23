@@ -1391,6 +1391,7 @@
   "Break existing locks owned by other users (--force)": "强制解除其他用户的锁 (--force)",
   "Break on Next Request": "下次请求时中断",
   "Break on single newline": "单换行即折行",
+  "Break string on '\\n'": "在 '\\n' 处拆分字符串",
   "Breakpoint properties": "断点属性",
   "Breakpoints": "断点",
   "Breakpoints are not supported in decompiled stubs without source code.": "不支持在没有源代码的反编译桩文件中设置断点。",

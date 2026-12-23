@@ -866,6 +866,7 @@
   "Break existing locks owned by other users (--force)": "Break existing locks owned by other users (--force)",
   "Break on Next Request": "Break on Next Request",
   "Break on single newline": "Break on single newline",
+  "Break string on '\\n'": "Break string on '\\n'",
   "Breakpoints are not supported in decompiled stubs without source code.": "Breakpoints are not supported in decompiled stubs without source code.",
   "Breakpoints stay off until {terminal} finishes": "Breakpoints stay off until {terminal} finishes",
   "Bright blue": "Bright blue",
