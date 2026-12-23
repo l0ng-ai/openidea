@@ -108,6 +108,9 @@ export const visualStudioMacos: Record<string, string[]> = {
   "navigate.nextError": ["Alt+PageDown"],
   "navigate.prevBookmark": ["Meta+K P", "Meta+K Meta+P"],
   "navigate.prevError": ["Alt+PageUp"],
+  // Ctrl+Alt+Left is Super Method here, Jump to Navigation Bar in ReSharper.
+  "emmet.nextEditPoint": [],
+  "emmet.previousEditPoint": [],
   "navigate.recentFiles": ["Ctrl+,"],
   "navigate.recentLocations": [],
   "navigate.relatedSymbol": ["Shift+Meta+F7"],
