@@ -61,6 +61,10 @@ GOROOT 和模块缓存会出现在项目视图的 **外部库** 下。
 
 **构建项目** 会在每个模块（`go.work` 中的每个模块）里执行 `go build ./...`，**重新构建项目** 会加上 `-a`。编译错误显示在构建工具窗口和编辑器中。对 `go test` 使用 **使用覆盖率运行** 时，采用 Go 自带的 `-coverprofile`，见[覆盖率](/zh/guide/coverage)。
 
+### Go Playground
+
+在 `.go` 文件中选中代码，右键选择 **打开于 › Go Playground**，即可分享到 [go.dev/play](https://go.dev/play/)；没有选中内容，或从编辑器标签页、项目视图中操作时，会分享整个文件。上传前 OpenIDEA 会先询问：任何拥有链接的人都可以查看这段代码。随后代码片段会在浏览器中打开，也可以从通知中复制它的 URL。Playground 运行的是完整的 `package main` 程序，因此请选中完整程序；超过 64 KB 的代码会被拒绝。
+
 ## 调试
 
 Go 调试使用 Delve（`dlv dap`）。开始调试时如果缺少 Delve，OpenIDEA 会提示通过 `go install github.com/go-delve/delve/cmd/dlv@latest` 把它装进工具文件夹。自动识别的 `go run`、`go test` 配置和左侧栏图标都可以直接调试。
