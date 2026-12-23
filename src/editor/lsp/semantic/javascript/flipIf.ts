@@ -91,12 +91,12 @@ export function negated(node: SyntaxNode, source: Source, nested = false): strin
   return TIGHT.has(node.name) ? `!${text}` : `!(${text})`;
 }
 
-/** The `if` statement whose keyword or condition is at `pos`. */
-export function ifStatementAt(state: EditorState, pos: number): SyntaxNode | null {
+/** The `if` (or, with `name`, `switch`) statement whose keyword or condition is at `pos`. */
+export function ifStatementAt(state: EditorState, pos: number, name = "IfStatement"): SyntaxNode | null {
   for (const side of [1, -1] as const) {
     let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side);
     // Not from a function inside the condition.
-    while (node && node.name !== "IfStatement" && node.name !== "Block") node = node.parent;
+    while (node && node.name !== name && node.name !== "Block") node = node.parent;
     const condition = node?.getChild("ParenthesizedExpression");
     if (condition && pos >= node!.from && pos <= condition.to) return node;
   }
