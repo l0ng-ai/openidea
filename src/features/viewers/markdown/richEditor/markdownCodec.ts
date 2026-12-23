@@ -103,6 +103,9 @@ function convertInlineTokens(tokens: readonly Token[] | undefined, marks: readon
   const out: JSONContent[] = [];
   for (const token of tokens) {
     switch (token.type) {
+      // A task item with blank lines has its checkbox inside the first paragraph; `checked` already holds it.
+      case "checkbox":
+        break;
       case "text": {
         const t = token as Tokens.Text;
         if (t.tokens?.length) {
@@ -663,7 +666,8 @@ function isListNodeType(type: string | undefined): boolean {
 
 function serializeListItem(item: JSONContent, marker: string, startLine = 0, itemLines?: number[]): string {
   itemLines?.push(startLine);
-  const indent = " ".repeat(marker.length);
+  // The checkbox is content, so what follows it lines up with the bullet's text: four more spaces would be code.
+  const indent = " ".repeat(item.type === "taskItem" ? 2 : marker.length);
   const blocks = item.content ?? [{ type: "paragraph" }];
   const rendered: string[] = [];
   let line = startLine;

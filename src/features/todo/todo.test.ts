@@ -52,6 +52,16 @@ describe("comment markers", () => {
     "{{/* TODO */}}", // Go template
     "f(/* a */ b, /* TODO */ c)", // after a closed comment
     "</div><!-- TODO -->",
+    // Template languages:
+    "<p>{# TODO #}</p>", // Jinja, Twig, Django
+    "{#- TODO -#}",
+    "{# a #}{# TODO #}", // after a closed comment
+    "<p>@* TODO *@</p>", // Razor
+    "<%-- TODO --%>", // JSP
+    "<#-- TODO -->", // FreeMarker
+    "{{-- TODO --}}", // Blade
+    "<%# TODO %>", // ERB
+    "<%-# TODO -%>",
     // IDEA's default pattern matches anywhere inside a comment, so mentions count too:
     "/** 业务类别：WORK_NOTICE 工作通知，TODO 待办。 */", // documents an enum value
     "// fixed the TODO bug",
@@ -81,6 +91,18 @@ describe("comment markers", () => {
     '"//"; TODO', // // inside a string
     "f(*) TODO", // OCaml-style wildcard
     "a * b; TODO", // infix multiplication
+    "{#if ready}TODO{/if}", // Svelte block
+    "echo ${#TODO}", // shell string length
+    "class A {#TODO = 1}", // private field
+    "{{# TODO}}x{{/TODO}}", // Handlebars section
+    "{{#TODO}}x{{/TODO}}",
+    "{#- label -#}TODO",
+    "<%-- label--%>TODO",
+    "<#-- label-->TODO",
+    "{{-- label--}}TODO",
+    "@* label *@TODO",
+    "<%# label %>TODO",
+    'import x from "npm:pkg@*"; TODO',
   ];
 
   it.each(keep)("keeps %s", (line) => expect(looksLikeComment(`${line.slice(0, line.indexOf("TODO"))}`)).toBe(true));
@@ -132,6 +154,18 @@ describe("matches → items", () => {
   it("drops the end of a block comment and the brackets after it from the text", () => {
     const text = "{/* TODO: a */}\n{{/* TODO: b */}}\nf(/* TODO: c */);\n// TODO: d(e)";
     expect(scanText("/p/a.tsx", text, S).map((i) => i.text)).toEqual(["TODO: a", "TODO: b", "TODO: c", "TODO: d(e)"]);
+  });
+
+  it("drops the end of a template comment from the text", () => {
+    const text =
+      "{# TODO: a #}\n{#- TODO: b -#}\n@* TODO: c *@\n<%-- TODO: d --%>\n<#-- TODO: e -->\n{{-- TODO: f --}}\n<%# TODO: g %>\n<%-# TODO: h -%>";
+    const items = scanText("/p/a.html", text, S);
+    expect(items.map((i) => i.text)).toEqual("abcdefgh".split("").map((name) => `TODO: ${name}`));
+    // In any other comment those characters are its text.
+    const other = "// TODO: drop <%= name %>\n// TODO: match foo*@\n# TODO: strip ${v%%#}\n// TODO: close {{-- a --}}";
+    expect(scanText("/p/a.ts", other, S).map((i) => i.text)).toEqual(
+      other.split("\n").map((line) => line.slice(line.indexOf("TODO"))),
+    );
   });
 
   it("includes non-comment matches when configured", () => {

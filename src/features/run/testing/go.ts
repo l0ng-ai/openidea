@@ -6,6 +6,8 @@
 import { parseDuration, TestStdout, type TestEvent, type TestOutputParser } from "./types";
 
 const RUN_RE = /^=== (?:RUN|CONT|PAUSE)\s+(\S+)/;
+/** The test whose output follows, when it changes without a RUN or CONT line. */
+const SWITCH_RE = /^=== (?:NAME {2}(\S+)$|ATTR {2}(\S+) \S|ARTIFACTS (\S+) \S)/;
 const RESULT_RE = /^\s*--- (PASS|FAIL|SKIP): (\S+) \(([\d.]+s)\)/;
 const PKG_RE = /^(ok|FAIL|---)\s+(\S+)\s+(?:\(cached\)|([\d.]+s)|\[[^\]]+\])/;
 const LOCATION_RE = /^\s+([\w.-]+\.go):(\d+):/;
@@ -32,6 +34,10 @@ function plainGoParser(): TestOutputParser {
         const path = m[1]!.split("/");
         buffer.push({ type: "start", path });
         current = path;
+        return [];
+      }
+      if ((m = SWITCH_RE.exec(line))) {
+        current = (m[1] ?? m[2] ?? m[3])!.split("/");
         return [];
       }
       if ((m = RESULT_RE.exec(line))) {
