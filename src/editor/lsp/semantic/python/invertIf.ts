@@ -65,7 +65,7 @@ function maskPython(text: string): string {
       continue;
     }
     if (depth > 0) {
-      out[i] = ch === "\n" ? "\n" : " ";
+      out[i] = " ";
     }
     i++;
   }
@@ -115,10 +115,18 @@ function isWrapped(text: string): boolean {
   return s.startsWith("(") && s.endsWith(")") && matchingParen(s, 0) === s.length - 1;
 }
 
-function unwrapParens(text: string): string {
+/** An expression without the spaces and `\` line breaks around it. */
+function trimBreaks(text: string): string {
   let s = text.trim();
+  while (s.startsWith("\\")) s = s.slice(1).trimStart();
+  while (s.endsWith("\\")) s = s.slice(0, -1).trimEnd();
+  return s;
+}
+
+function unwrapParens(text: string): string {
+  let s = trimBreaks(text);
   while (isWrapped(s)) {
-    const inner = s.slice(1, -1).trim();
+    const inner = trimBreaks(s.slice(1, -1));
     const masked = maskPython(inner);
     if (!inner || masked.includes(",") || masked.includes(":=") || /\blambda\b/.test(masked)) break;
     s = inner;
@@ -126,7 +134,8 @@ function unwrapParens(text: string): string {
   return s;
 }
 
-const COMPARISON = /\b(?:is\s+not|not\s+in|is|in)\b|==|!=|<=|>=|<>|<|>/g;
+const NOT_KEYWORD = /^not(?![\p{L}\p{M}\p{N}_])/u;
+const COMPARISON = /\b(?:is[\s\\]+not|not[\s\\]+in|is|in)\b|==|!=|<=|>=|<>|<|>/g;
 
 /** Whether the masked expression binds looser than `or`: a conditional, a lambda, a `:=` or a tuple. */
 const isLoose = (masked: string) =>
@@ -139,7 +148,7 @@ function topPrecedence(text: string): number {
   if (isLoose(masked)) return LOW;
   if (/\bor\b/.test(masked)) return OR;
   if (/\band\b/.test(masked)) return AND;
-  if (/^not(?![A-Za-z0-9_])/.test(s)) return NOT;
+  if (NOT_KEYWORD.test(s)) return NOT;
   if ([...masked.matchAll(COMPARISON)].length) return COMPARE;
   return ATOM;
 }
@@ -200,7 +209,7 @@ function isSimpleAtom(text: string): boolean {
 }
 
 function flipComparison(op: string): string | null {
-  switch (op.replace(/\s+/g, " ")) {
+  switch (op.replace(/[\s\\]+/g, " ")) {
     case "==":
       return "!=";
     case "!=":
@@ -247,15 +256,15 @@ function negate(text: string): Negated {
     const parts: string[] = [];
     let at = 0;
     for (const match of matches) {
-      parts.push(s.slice(at, match.index).trim());
+      parts.push(trimBreaks(s.slice(at, match.index)));
       at = match.index! + match[0].length;
     }
-    parts.push(s.slice(at).trim());
+    parts.push(trimBreaks(s.slice(at)));
     const negated = parts.map((part) => negate(part));
     const textOut = negated.map((part) => (part.prec < prec ? `(${part.code})` : part.code)).join(` ${joinWord} `);
     return { code: textOut, prec };
   }
-  if (/^not(?![A-Za-z0-9_])/.test(s)) {
+  if (NOT_KEYWORD.test(s)) {
     const rest = unwrapParens(s.slice(3));
     if (!rest) return { code: "not", prec: NOT };
     const prec = topPrecedence(rest);
@@ -280,6 +289,22 @@ function negate(text: string): Negated {
 /** The condition text of an `if` with its truth value inverted, as PyCharm's negation does. */
 export function negatePythonCondition(condition: string): string {
   return negate(condition).code;
+}
+
+/** Whether a line of `code` ends outside brackets and strings, without a `\`. */
+const breaksLine = (code: string) => /[^\\\r]\r?\n/.test(maskPython(code));
+
+/** The negated condition as it follows `if`: in parentheses, laid out as the original ones, when it spans lines. */
+function negatedCondition(condition: string): string {
+  const code = negatePythonCondition(condition);
+  if (!breaksLine(code)) return code;
+  let wrapped = condition;
+  while (NOT_KEYWORD.test(wrapped)) wrapped = trimBreaks(wrapped.slice(3));
+  if (!isWrapped(wrapped)) return `(${code})`;
+  const inner = wrapped.slice(1, -1);
+  const open = inner.slice(0, inner.length - inner.trimStart().length);
+  const close = inner.slice(inner.trimEnd().length);
+  return `(${open}${code}${close})`;
 }
 
 interface InvertibleIf {
@@ -437,9 +462,11 @@ function planFor(state: EditorState, info: InvertibleIf): InvertPlan | null {
   if (thenColonLine === null) return null;
   const conditionText = state.sliceDoc(info.condition.from, info.condition.to);
   if (hasComment(conditionText)) return null;
-  const negated = negatePythonCondition(conditionText);
+  const negated = negatedCondition(conditionText);
   if (!negated.trim()) return null;
-  const changes: Edit[] = [{ from: info.condition.from, to: info.condition.to, insert: negated }];
+  // `if(a):` needs a space once its parentheses are gone.
+  const space = info.condition.from === info.ifKeyword.to && !negated.startsWith("(") ? " " : "";
+  const changes: Edit[] = [{ from: info.condition.from, to: info.condition.to, insert: space + negated }];
   const baseIndent = /^[ \t]*/.exec(state.doc.lineAt(info.ifKeyword.from).text)![0];
   const br = state.lineBreak;
   if (!info.elseKeyword || !info.elseBody) {
