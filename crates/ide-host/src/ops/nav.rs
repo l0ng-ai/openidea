@@ -10,11 +10,12 @@ use super::{blocking, library_files};
 use crate::Host;
 use crate::Project;
 use ide_command::command;
-use ide_core::{DocId, IdeResult, IpcPath, LanguageId, Location, Pos, RequestId};
+use ide_core::{DocId, IdeResult, IpcPath, LanguageId, Location, Pos, Range, RequestId};
 use ide_index::python_library::{PythonImportCandidate, PythonLibraries};
 use ide_index::{ExtensionCount, FileMatch, IndexStatus, SymbolFilter, SymbolMatch};
 use ide_language::{CSS_VARIABLE, FileReference, WebReference};
 use ide_workspace::file_refs::{self, PathCompletion};
+use ide_workspace::sass_members::{self, SassMemberKind};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,20 @@ pub struct CssVariable {
 }
 
 const MAX_CSS_VARIABLES: usize = 5000;
+
+/// A function, mixin or variable a Sass stylesheet gets from another file.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SassMember {
+    pub kind: SassMemberKind,
+    /// A variable's name has no `$`.
+    pub name: String,
+    /// What it is reached through (`utils` in `utils.calcSize()`); `None` when it is named directly.
+    pub namespace: Option<String>,
+    /// The parameters of a function or mixin, or a variable's value.
+    pub detail: String,
+    pub location: Location,
+}
 
 /// A Python class definition and the base names written in its source. The UI builds a
 /// name → locations index from every class in the project (attached dependency roots
@@ -279,6 +294,47 @@ pub async fn web_css_variables(host: &Host, window: &str, doc: DocId) -> IdeResu
                 }),
         );
         Ok(out)
+    })
+    .await
+}
+
+/// The Sass members `doc` gets through `@use`, `@forward`, `@import` and the bundler's
+/// `additionalData`; those it declares itself are the language server's.
+#[command(trust = always)]
+pub async fn web_sass_members(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<SassMember>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        if snap.large {
+            return Ok(Vec::new());
+        }
+        let (text, indented) = match snap.language.0.as_str() {
+            "scss" => (snap.text, false),
+            "sass" => (snap.text, true),
+            _ => sass_members::style_blocks(&snap.text),
+        };
+        if text.is_empty() {
+            return Ok(Vec::new());
+        }
+        let read = |path: &Path| project.documents.text_of(path).or_else(|| std::fs::read_to_string(path).ok());
+        let found = sass_members::visible(&text, &snap.path, indented, Some(&project.root), &read);
+        // Members of one file come in a row, and its text turns each byte range into a position.
+        let mut current: Option<(PathBuf, ide_text::Document)> = None;
+        let members = found.into_iter().filter_map(|m| {
+            if current.as_ref().is_none_or(|(path, _)| *path != m.path) {
+                current = Some((m.path.clone(), ide_text::Document::new(&read(&m.path)?)));
+            }
+            let (_, file) = current.as_ref()?;
+            let range = Range { start: file.byte_to_pos(m.range.start), end: file.byte_to_pos(m.range.end) };
+            Some(SassMember {
+                kind: m.kind,
+                name: m.name,
+                namespace: m.namespace,
+                detail: m.detail,
+                location: Location::file(m.path, range),
+            })
+        });
+        Ok(members.collect())
     })
     .await
 }
@@ -788,6 +844,7 @@ ide_command::domain!(
     scope_files,
     web_css_variables,
     web_goto,
+    web_sass_members,
     web_unresolved_references,
 );
 

@@ -5,6 +5,8 @@ declare module "emmet" {
     type?: SyntaxType;
     syntax?: string;
     options?: Record<string, unknown>;
+    /** Text to wrap with the abbreviation; the items go to a `*` without a count. */
+    text?: string[];
   }
   export interface ExtractedAbbreviation {
     abbreviation: string;

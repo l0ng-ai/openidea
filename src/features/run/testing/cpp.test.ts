@@ -287,4 +287,106 @@ describe("C++ test launches", () => {
     expect(cppTestFilter("gtest", more[0]!)).toEqual(["--gtest_filter=*/Stack/*.Push"]);
     expect(cppTestFilter("catch2", more[1]!)).toEqual(["vec - *"]);
   });
+
+  const found = (src: string) => cppTestDeclarations(src).map((d) => `${d.line}:${d.path.join(".")}`);
+
+  it("finds declarations whose arguments are wrapped", () => {
+    const src = [
+      "TEST_F(ConnectionPoolFixture,",
+      "       ReusesConnections) {",
+      "}",
+      "",
+      "TEST(",
+      "    Math, Adds) {}",
+      "TEST_CASE(",
+      '    "first line", "[tag]") {}',
+      "TEST_CASE_METHOD(Fixture,",
+      '                 "uses fixture") {}',
+      'TEST_CASE("a long name that is "',
+      '          "wrapped") {}',
+      "TEST(After, Wrapped) {}",
+    ];
+    const lines = [
+      "0:ConnectionPoolFixture.ReusesConnections",
+      "4:Math.Adds",
+      "6:first line",
+      "8:uses fixture",
+      "10:a long name that is wrapped",
+      "12:After.Wrapped",
+    ];
+    expect(found(src.join("\n"))).toEqual(lines);
+    expect(found(src.join("\r\n"))).toEqual(lines);
+  });
+
+  it("finds the fixture and template macros and runs every instance of a template", () => {
+    const filters = (framework: CppFramework, src: string) =>
+      cppTestDeclarations(src).flatMap((d) => cppTestFilter(framework, d));
+    // Names as doctest 2.4.12 and Catch2 3.8.1 list them: `typed<int>`, `typed - int`, `list - Types - 0`.
+    expect(
+      filters(
+        "doctest",
+        [
+          'TEST_CASE_FIXTURE(Fix, "fixture") {}',
+          'TEST_CASE_FIXTURE(ns::Fix<int>, "generic") {}',
+          'DOCTEST_TEST_CASE_FIXTURE(Fix, "prefixed") {}',
+          'TEST_CASE_TEMPLATE("typed", T, int, float) {}',
+          'TEST_CASE_TEMPLATE_DEFINE("defined", T, id) {}',
+          "TEST_CASE_TEMPLATE_INVOKE(id, int, char);",
+        ].join("\n"),
+      ),
+    ).toEqual([
+      "--test-case=fixture",
+      "--test-case=generic",
+      "--test-case=prefixed",
+      "--test-case=typed<*",
+      "--test-case=defined<*",
+    ]);
+    expect(
+      filters(
+        "catch2",
+        [
+          'TEST_CASE_METHOD(Fix<int>, "generic") {}',
+          'TEST_CASE_METHOD((Fix<int, char>), "parenthesized") {}',
+          'TEST_CASE_PERSISTENT_FIXTURE(Fix, "persistent") {}',
+          'SCENARIO_METHOD(Fix, "grows") {}',
+          'TEMPLATE_TEST_CASE_SIG("sig", "[t]", ((int V), V), 1, 2) {}',
+          'TEMPLATE_PRODUCT_TEST_CASE("product", "[t]", (std::vector), (int)) {}',
+          'TEMPLATE_LIST_TEST_CASE("list", "[t]", Types) {}',
+          'TEMPLATE_TEST_CASE_METHOD(Fix, "typed", "[t]", int) {}',
+        ].join("\n"),
+      ),
+    ).toEqual([
+      "generic",
+      "parenthesized",
+      "persistent",
+      "Scenario: grows",
+      "sig - *",
+      "product - *",
+      "list - *",
+      "typed - *",
+    ]);
+  });
+
+  it("scans an unfinished macro before a long blank run in linear time", () => {
+    for (const blank of ["\n".repeat(20_000), " ".repeat(20_000)])
+      for (const end of ["", "(", '"']) expect(found(`TEST_CASE_METHOD(${blank}${end}`)).toEqual([]);
+  });
+
+  it("does not take other macros or arguments for a test", () => {
+    expect(
+      found(
+        [
+          "FRIEND_TEST(Math, Adds);",
+          "  // TEST(Not, Code)",
+          "TESTING(Math, Adds) {}",
+          "TEST(Math, Adds, Extra) {}",
+          'TEST_CASE(kName, "[tag]") {}',
+          'TEST_CASE_METHOD("no fixture") {}',
+          "TEST_CASE_METHOD(Fix,",
+          "                 kName) {}",
+          'const char* s = "text";',
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+  });
 });

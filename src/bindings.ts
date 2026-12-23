@@ -3854,6 +3854,11 @@ export const commands = {
 	webOpen: (url: string, browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_open", { url, browser })),
 	/**  Opens `html`, a page that is no file (an HTTP response), in the default browser. */
 	webOpenHtml: (html: string) => typedError<null, IdeError>(__TAURI_INVOKE("web_open_html", { html })),
+	/**
+	 *  The Sass members `doc` gets through `@use`, `@forward`, `@import` and the bundler's
+	 *  `additionalData`; those it declares itself are the language server's.
+	 */
+	webSassMembers: (doc: DocId) => typedError<SassMember[], IdeError>(__TAURI_INVOKE("web_sass_members", { doc })),
 	/**  Opens the running web IDE server in a browser, signed in with this run's access token. */
 	webServerOpen: (browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_server_open", { browser })),
 	/**
@@ -6662,6 +6667,8 @@ export type AgentTask_Deserialize = {
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
+	/**  Only a subagent is waiting for input; the task's own turn has ended. */
+	turnEnded?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
 	cwd: IpcPath,
@@ -6746,6 +6753,8 @@ export type AgentTask_Serialize = {
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
+	/**  Only a subagent is waiting for input; the task's own turn has ended. */
+	turnEnded?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
 	cwd: IpcPath,
@@ -11879,6 +11888,8 @@ export type EditorGeneralSettings = {
 	dragAndDrop?: boolean,
 	/**  When the caret moves out of view: `minimize` scrolling | `center` the caret line. */
 	caretScroll?: string,
+	/**  Lines kept visible above and below the caret when it is scrolled into view. */
+	verticalScrollOffset?: number,
 	/**
 	 *  Word boundaries the caret stops at when moving by words: `current` | `neighbor` (next/previous) |
 	 *  `start` | `end` | `both`.
@@ -20952,6 +20963,20 @@ export type RustSettings = {
 	rustfmtArgs?: string,
 };
 
+/**  A function, mixin or variable a Sass stylesheet gets from another file. */
+export type SassMember = {
+	kind: SassMemberKind,
+	/**  A variable's name has no `$`. */
+	name: string,
+	/**  What it is reached through (`utils` in `utils.calcSize()`); `None` when it is named directly. */
+	namespace: string | null,
+	/**  The parameters of a function or mixin, or a variable's value. */
+	detail: string,
+	location: Location,
+};
+
+export type SassMemberKind = "function" | "mixin" | "variable";
+
 /**  Input payload for creating or updating an [`AgentAutomation`]. */
 export type SaveAutomationInput = SaveAutomationInput_Serialize | SaveAutomationInput_Deserialize;
 
@@ -21962,6 +21987,8 @@ export type SmartKeysSettings = {
 	smartIndent?: boolean,
 	/**  Enter › Insert documentation comment stub: Enter after `/**` closes the comment. */
 	insertDocStub?: boolean,
+	/**  JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`. */
+	closeJavadocTags?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */
 	backspaceUnindent?: string,
 	/**  The styles Cycle Identifier Case goes through. */

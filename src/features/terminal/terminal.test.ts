@@ -120,6 +120,52 @@ describe("terminal links", () => {
     expect(loc("错误：src/a.ts:3，请检查")).toEqual([["src/a.ts:3", "src/a.ts", 3, undefined]]);
   });
 
+  it.each([
+    "./app/[id]/page.tsx",
+    "app/(shop)/cart/page.tsx",
+    "/w/app/[[...slug]]/page.tsx",
+    "src/app/@modal/(..)(..)photo/[id]/page.tsx",
+    "src/routes/[year=integer]-[slug]/+page.ts",
+    "app/(home,search)/[user].tsx",
+    "pages/posts/[...slug].vue",
+    "app\\(shop)\\[id]\\page.tsx",
+    "C:\\w\\app\\[id]\\page.tsx",
+    "app/[编号]/page.tsx",
+  ])("keeps brackets in the folder and file names of %s", (path) => {
+    const start = "    at Page (".length;
+    expect(findTerminalLinks(`${path}:3:5`)).toMatchObject([{ kind: "file", start: 0, path, line: 3, col: 5 }]);
+    expect(findTerminalLinks(`    at Page (${path}:3:5)`)).toMatchObject([{ start, path, line: 3, col: 5 }]);
+    expect(findTerminalLinks(`${path}(3,5): error TS2322: no`)).toMatchObject([{ path, line: 3, col: 5 }]);
+  });
+
+  it("keeps brackets around or against a path out of it", () => {
+    const paths = (text: string) => findTerminalLinks(text).map((l) => l.kind === "file" && l.path);
+    for (const text of [
+      "(src/a.ts:1:2)",
+      "[src/a.ts:1:2]",
+      "[vite]src/a.ts:1:2",
+      "x(src/a.ts:1:2)",
+      "docs/[a](src/a.ts:1:2)",
+    ]) {
+      expect(paths(text)).toEqual(["src/a.ts"]);
+    }
+    for (const text of ["[ERROR]/w/a.ts:1:2", "ok)/w/a.ts:1:2", "a/b(/w/a.ts:1:2", "a/(b]/w/a.ts:1:2"]) {
+      expect(paths(text)).toEqual(["/w/a.ts"]);
+    }
+    for (const label of [
+      "turbopack:///[project]",
+      "webpack-internal:///(rsc)",
+      "webpack://(rsc)",
+      "webpack://_N_E/(rsc)",
+      "webpack://@acme/web/(rsc)",
+    ]) {
+      expect(paths(`    at Page (${label}/app/[id]/page.tsx:1:2)`)).toEqual(["/app/[id]/page.tsx"]);
+    }
+    expect(paths("webpack-internal:///./app/(shop)/page.tsx:1:2")).toEqual(["/page.tsx"]);
+    expect(paths("src/a.cs(10,5)src/b.cs(3,1)")).toEqual(["src/a.cs", "src/b.cs"]);
+    expect(paths("src/a.cs(10)-src/b.cs(3)")).toEqual(["src/a.cs", "-src/b.cs"]);
+  });
+
   it("ignores plain numbers and URL ports", () => {
     expect(findTerminalLinks("12:30 http://localhost:3000").map((l) => l.kind)).toEqual(["url"]);
   });

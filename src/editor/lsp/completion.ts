@@ -79,6 +79,7 @@ import { parameterInfoOrLeave, triggerSignatureHelp } from "./signature";
 import { featureBackoff } from "./availability";
 import { pathCompletionSource, pathContext, pathLike } from "./fileReferences";
 import { cssVariablePrefixAt, cssVariableSource, type VariableOption } from "./cssVariables";
+import { sassMemberSource } from "./sassMembers";
 import { javaDeclarationAt, variableNameSource } from "./variableNames";
 import { editorPrefs } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
@@ -1871,6 +1872,7 @@ export function completionExtension() {
         gated(contributedSource),
         gated(pathFallbackSource),
         gated(cssVariableSource),
+        gated(sassMemberSource),
         gated(variableNameSource),
       ],
       icons: false,
