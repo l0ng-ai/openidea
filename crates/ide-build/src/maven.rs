@@ -1819,6 +1819,35 @@ pub fn internal_pom_dirs(root: &Path, linked: &[String]) -> Vec<PathBuf> {
     out
 }
 
+/// Directories of the Maven projects inside `root` (canonical): the linked ones and, with
+/// automatic discovery, the top-level ones found in it that are not unlinked. Exclusions
+/// (`skip_dir`) apply only to discovery.
+pub fn internal_build_dirs(
+    root: &Path,
+    settings: &ide_core::settings::MavenSettings,
+    skip_dir: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let mut out = internal_pom_dirs(root, &settings.linked_projects);
+    if !settings.auto_discover {
+        return out;
+    }
+    let base = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let unlinked: Vec<String> = settings.unlinked_projects.iter().map(|pom| normalized_pom(pom)).collect();
+    for pom in top_level_poms(root, skip_dir) {
+        let Ok(pom) = ide_core::canonicalize(&pom) else { continue };
+        let Some(dir) = pom.parent() else { continue };
+        if !dir.starts_with(&base)
+            || out.iter().any(|have| have == dir)
+            || unlinked.contains(&normalized_pom(&project_rel(&base, &pom)))
+            || unlinked.contains(&normalized_pom(&pom.to_string_lossy()))
+        {
+            continue;
+        }
+        out.push(dir.to_path_buf());
+    }
+    out
+}
+
 /// Directories of linked `pom.xml` files that sit outside `root` (the opened project
 /// stays the root). Callers keep the outermost directory only. Modules a POM declares
 /// outside its own directory are not included: a linked file cannot widen the indexed

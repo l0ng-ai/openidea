@@ -3485,11 +3485,13 @@ fn content_roots(
 }
 
 fn linked_java_builds(root: &Path, java: &ide_core::settings::JavaSettings, excludes: &[String]) -> Vec<PathBuf> {
-    let mut linked = ide_build::maven::internal_pom_dirs(root, &java.maven.linked_projects);
+    let matcher = ide_vfs::ExcludeMatcher::new(excludes);
+    let mut linked = ide_build::maven::internal_build_dirs(root, &java.maven, |dir| {
+        dir.strip_prefix(root).is_ok_and(|rel| matcher.is_excluded(rel))
+    });
     let mut gradle = ide_build::gradle::internal_build_dirs(root, &java.gradle);
     // As in Gradle model loading, exclusions apply to discovery, not explicit links.
     if java.gradle.linked_projects.is_none() && !gradle.is_empty() {
-        let matcher = ide_vfs::ExcludeMatcher::new(excludes);
         gradle.retain(|dir| dir.strip_prefix(root).is_ok_and(|rel| !matcher.is_excluded(rel)));
     }
     linked.extend(gradle);
@@ -5091,6 +5093,27 @@ mod gradle_roots_tests {
         assert_eq!(linked_java_builds(&root, &java, &excluded), [root.join("app")]);
         assert_eq!(linked_java_builds(&root, &java, &[]).len(), 2);
         java.gradle.linked_projects = Some(vec![]);
+        assert!(linked_java_builds(&root, &java, &[]).is_empty());
+    }
+
+    #[test]
+    fn discovered_maven_builds_share_a_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
+        for dir in ["jobs", "va/data-center", "scratch/other"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("pom.xml"), "<project/>").unwrap();
+        }
+        let mut java = ide_core::settings::JavaSettings::default();
+        java.gradle.linked_projects = Some(vec![]);
+        let mut builds = linked_java_builds(&root, &java, &[]);
+        builds.sort();
+        assert_eq!(builds, [root.join("jobs"), root.join("scratch/other"), root.join("va/data-center")]);
+        let excluded = ["/scratch".into()];
+        assert_eq!(linked_java_builds(&root, &java, &excluded).len(), 2);
+        java.maven.unlinked_projects = vec!["jobs/pom.xml".into()];
+        assert_eq!(linked_java_builds(&root, &java, &excluded), [root.join("va/data-center")]);
+        java.maven.auto_discover = false;
         assert!(linked_java_builds(&root, &java, &[]).is_empty());
     }
 
