@@ -19,6 +19,7 @@ import { pythonTypeHintIntentions } from "./typeHints";
 import { pythonStringIntentions } from "./stringFormat";
 import { pythonQuoteIntentions } from "./quotes";
 import { pythonCollectionIntentions } from "./collections";
+import { pythonDictFormIntentions } from "./dictForm";
 import { pythonDocstringIntentions } from "./docstring";
 import { pythonInvertIfIntentions } from "./invertIf";
 import { pythonDeMorganIntentions } from "./deMorgan";
@@ -72,6 +73,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonStringIntentions(view),
       ...pythonQuoteIntentions(view),
       ...pythonCollectionIntentions(view),
+      ...pythonDictFormIntentions(view),
       ...pythonDocstringIntentions(view),
       ...pythonInvertIfIntentions(view),
       ...pythonDeMorganIntentions(view),

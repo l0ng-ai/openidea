@@ -1623,6 +1623,8 @@
   "Convert Working Copy Format": "Convert Working Copy Format",
   "Convert arrow function to closure": "Convert arrow function to closure",
   "Convert closure to arrow function": "Convert closure to arrow function",
+  "Convert dict constructor to dict literal": "Convert dict constructor to dict literal",
+  "Convert dict literal to dict constructor": "Convert dict literal to dict constructor",
   "Convert double-quoted string to single-quoted string": "Convert double-quoted string to single-quoted string",
   "Convert list to set": "Convert list to set",
   "Convert list to tuple": "Convert list to tuple",

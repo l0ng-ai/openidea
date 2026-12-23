@@ -2834,6 +2834,8 @@
   "Convert Indents to Tabs": "将缩进转换为制表符",
   "Convert CDATA to text": "将 CDATA 转换为文本",
   "Convert Working Copy Format": "转换工作副本格式",
+  "Convert dict constructor to dict literal": "将 dict 构造函数转换为字典字面量",
+  "Convert dict literal to dict constructor": "将字典字面量转换为 dict 构造函数",
   "Convert double-quoted string to single-quoted string": "将双引号字符串转换为单引号字符串",
   "Convert list to set": "将列表转换为集合",
   "Convert list to tuple": "将列表转换为元组",
