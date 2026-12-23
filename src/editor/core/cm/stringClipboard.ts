@@ -3,8 +3,10 @@ import { EditorView } from "@codemirror/view";
 import { ensureSyntaxTree, getIndentUnit, indentString } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
 
-const LANGUAGES = new Set(["java", "kotlin", "javascript", "typescript", "python", "rust", "go", "c", "cpp"]);
-const JS = new Set(["javascript", "typescript"]);
+/** Files where `name="…"` may be a JSX attribute, which has no escapes, even if the tree shows a string. */
+const JSX = new Set(["javascriptreact", "typescriptreact"]);
+const JS = new Set([...JSX, "javascript", "typescript"]);
+const LANGUAGES = new Set([...JS, "java", "kotlin", "python", "rust", "go", "c", "cpp"]);
 
 interface PlainString {
   quote: string;
@@ -133,6 +135,8 @@ function plainStringAt(state: EditorState, from: number, to: number, language: s
         to > node.to - 1
       )
         return null;
+      // Markup without a closing tag yet, or with type arguments (`<Foo<T> name="…">`), parses as plain code.
+      if (JSX.has(language) && /[\w$:-]=$/.test(state.sliceDoc(Math.max(0, node.from - 2), node.from))) return null;
       // Stream modes may merge adjacent tokens. Only accept one complete literal,
       // and never split an existing escape sequence at either selection boundary.
       for (let i = 1; i < text.length - 1; i++) {
