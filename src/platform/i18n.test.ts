@@ -322,6 +322,8 @@ describe("catalogs", () => {
   const SAME_AS_ENGLISH = new Set([
     // The product name (Open In › OpenIDEA).
     "OpenIDEA",
+    // The Emmet abbreviation engine, whose name its settings page keeps.
+    "Emmet",
     // The feature name, as the agents call it.
     "Swarm",
     // Java's term: IDEA's Lambda gutter icon option keeps it untranslated.

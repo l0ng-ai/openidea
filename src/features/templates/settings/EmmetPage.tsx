@@ -13,7 +13,7 @@ function EmmetPreview() {
     <section className={styles.emmetPreview} aria-label={t("Emmet preview")}>
       <div className={styles.emmetExamples}>
         <div className={styles.emmetExample}>
-          <code>ul>li.item*2</code>
+          <code>{"ul>li.item*2"}</code>
           <pre>
             <code>{'<ul>\n  <li class="item"></li>\n  <li class="item"></li>\n</ul>'}</code>
           </pre>
