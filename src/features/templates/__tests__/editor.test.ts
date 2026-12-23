@@ -261,6 +261,45 @@ describe("Tab expansion", () => {
     expect(v.state.doc.toString()).toBe("x = 1\n# TODO: ");
   });
 
+  it("keeps the braces of a clipboard value at every caret", async () => {
+    const id = "test.clipboard-braces";
+    saveTemplate({
+      id,
+      group: "Test",
+      abbrev: "clip",
+      description: "Log the clipboard",
+      body: "log($VALUE$, $LABEL$);$END$",
+      contexts: ["typescript"],
+      variables: [{ name: "VALUE", expression: "clipboard()" }, { name: "LABEL" }],
+    });
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { readText: async () => "{ a: { b: 1 } }" } });
+    try {
+      const v = await editor("typescript", "clip", undefined, [history()]);
+      expect(tab(v)).toBe(true);
+      await vi.waitFor(() => expect(v.state.doc.toString()).toBe("log({ a: { b: 1 } }, );"));
+      const { from, to } = v.state.selection.main;
+      expect(v.state.sliceDoc(from, to)).toBe("{ a: { b: 1 } }");
+      expect(press(v, "Enter")).toBe(true);
+      expect(v.state.selection.main.head).toBe("log({ a: { b: 1 } }, ".length);
+      undo(v);
+      expect(v.state.doc.toString()).toBe("clip");
+      v.destroy();
+
+      const w = await editor("typescript", "clip\nclip");
+      carets(w, 4, 9);
+      expect(tab(w)).toBe(true);
+      const line = "log({ a: { b: 1 } }, );";
+      await vi.waitFor(() => expect(w.state.doc.toString()).toBe(`${line}\n${line}`));
+      expect(w.state.selection.ranges.map((r) => w.state.sliceDoc(r.from, r.to))).toEqual([
+        "{ a: { b: 1 } }",
+        "{ a: { b: 1 } }",
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+      removeTemplate(id);
+    }
+  });
+
   it("expands $user$ from a home-style path with either separator", async () => {
     expect(userNameFromPath("/Users/ann/proj")).toBe("ann");
     expect(userNameFromPath("/home/ann/proj")).toBe("ann");
