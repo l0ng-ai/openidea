@@ -268,6 +268,16 @@ describe("findOutputLinks", () => {
     ]);
   });
 
+  it("ends a URL at CJK punctuation, which text puts after it without a space", () => {
+    const links = findOutputLinks(
+      "服务已启动：http://localhost:8080/api，文档见（http://localhost:8080/文档/a.html）。",
+    );
+    expect(links.map((l) => (l.kind === "url" ? l.url : l.target.path))).toEqual([
+      "http://localhost:8080/api",
+      "http://localhost:8080/文档/a.html",
+    ]);
+  });
+
   it("doesn't link URL ports or versions as files", () => {
     expect(files("Started at http://127.0.0.1:3000")).toEqual([]);
     expect(files("version 1.2.3:4")).toEqual([]);
