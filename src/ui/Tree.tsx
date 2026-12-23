@@ -38,6 +38,7 @@ import { T } from "./T";
 import { setContext } from "@/platform/context";
 import { hasShortcutOverride, isMacHost, registerKeyClaim } from "@/platform/keymap";
 import { useGivenTx } from "@/platform/i18n";
+import { animateWheel } from "@/platform/smoothWheel";
 import { useTreeReorder, type TreeReorder } from "./treeReorder";
 import { startPointerDrag, type DragData } from "./pointerDrag";
 import { useTreeDirectoryContext } from "./treeDirectoryContext";
@@ -485,6 +486,7 @@ export function Tree<T>(props: TreeProps<T>) {
     // A compositor wheel scroll can paint beyond the mounted rows before the scroll event.
     const onWheel = (event: WheelEvent) => {
       if (!event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (animateWheel(event, tree)) return;
       const mode = event.deltaMode;
       const dy =
         event.deltaY *

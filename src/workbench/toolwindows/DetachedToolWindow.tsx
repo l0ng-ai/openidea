@@ -5,6 +5,7 @@ import { TauriEvent } from "@tauri-apps/api/event";
 import { windowLabel } from "@/platform/auxWindow";
 import { createPortal } from "react-dom";
 import { installKeyboardDispatcher } from "@/platform/keymap";
+import { installSmoothWheel } from "@/platform/smoothWheel";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { clampZoom } from "@/platform/zoom";
@@ -185,6 +186,7 @@ export function ToolWindowSurface({
         stopEscape = installFullscreenEscapeGuard(child, () => fullscreen);
       }
       const stopKeys = installKeyboardDispatcher(child);
+      const stopWheel = installSmoothWheel(child);
       root.className = styles.detached!;
       root.append(surface);
       setDoc(docRoot);
@@ -198,6 +200,7 @@ export function ToolWindowSurface({
         child.removeEventListener("focus", focus);
         docRoot.removeEventListener("focusin", focus);
         stopKeys();
+        stopWheel();
         stopEscape();
         void stopResized.then((stop) => stop?.()).catch(() => {});
         unregister();

@@ -12,6 +12,7 @@ import { installPageSwipeTracking } from "./platform/pageSwipe";
 import { guessOs } from "./platform/platformInfo";
 import { installPointerFocus } from "./platform/pointerFocus";
 import { installReorderedTapClick } from "./platform/reordered-tap-click";
+import { installSmoothWheel } from "./platform/smoothWheel";
 import { hideSplash } from "./platform/splash";
 import { isWebMode } from "./platform/webBridge";
 import { installMiddleClickPasteGuard, installWebKitClipboardGuard } from "./platform/webkitClipboard";
@@ -86,6 +87,7 @@ export async function installCommonWindowBoot(): Promise<void> {
   installFullscreenEscapeGuard();
   installErrorLogging();
   installPageSwipeTracking(window);
+  installSmoothWheel(window);
 }
 
 export function useWindowWarmup(prefetchLazy: boolean) {

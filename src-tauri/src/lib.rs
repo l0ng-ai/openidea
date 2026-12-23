@@ -45,6 +45,8 @@ mod titlebar;
 mod tray;
 mod updates;
 mod web_server;
+#[cfg(any(target_os = "macos", test))]
+mod wheel_device;
 #[cfg(any(windows, test))]
 mod window_display;
 mod window_groups;
@@ -287,6 +289,8 @@ pub fn run() {
         macos::intercept_system_quit(app.handle());
         #[cfg(target_os = "macos")]
         dock_menu::install(app.handle());
+        #[cfg(target_os = "macos")]
+        wheel_device::watch(app.handle());
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             macos::prepare_window_tabbing(mtm);

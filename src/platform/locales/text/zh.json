@@ -919,6 +919,7 @@
   "Android debugging needs a local project: adb and the device are on this computer.": "Android 调试需要本地项目：adb 和设备都在这台电脑上。",
   "Angle brackets and tags < >": "尖括号和标签 < >",
   "Animates each mouse wheel step. On Wayland with WebKitGTK 2.54 and newer, WebKit animates wheel scrolling itself and ignores this setting.": "鼠标滚轮每滚动一格都带动画。在 Wayland 上使用 WebKitGTK 2.54 及以上时，滚轮动画由 WebKit 自行处理，此设置不会生效",
+  "Animates each mouse wheel step. Trackpad and Magic Mouse scrolling doesn't change": "鼠标滚轮每滚动一格都带动画。触控板和妙控鼠标的滚动不变",
   "Animates each mouse wheel step. Turn it off if scrolling stutters": "鼠标滚轮每滚动一格都带动画。滚动卡顿时可关闭",
   "Annotate": "标注",
   "Annotate Previous Revision": "注解上一修订版",
