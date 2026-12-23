@@ -151,9 +151,7 @@ function open(path: string, language: string, text: string): EditorView {
 }
 
 function button(kind: string, title?: string): HTMLButtonElement | null {
-  const selector = title
-    ? `[data-django-template="${kind}"][title="${title}"]`
-    : `[data-django-template="${kind}"]`;
+  const selector = title ? `[data-django-template="${kind}"][title="${title}"]` : `[data-django-template="${kind}"]`;
   return view!.dom.querySelector<HTMLButtonElement>(selector);
 }
 
@@ -242,11 +240,7 @@ describe("Django template gutter", () => {
     state.files = { [PRODUCT_PATH]: PRODUCT_LIST, [BASE_PATH]: BASE };
     const text = `def product_list(request):\n    return render(request, "shop/product_list.html", {})\n`;
     open(VIEW_PATH, "python", text);
-    await clickOpens(
-      "template",
-      "Open Template shop/product_list.html",
-      target(PRODUCT_PATH, 0, 0, 0, PRODUCT_PATH),
-    );
+    await clickOpens("template", "Open Template shop/product_list.html", target(PRODUCT_PATH, 0, 0, 0, PRODUCT_PATH));
   });
 
   it("offers a chooser when one line names several templates", async () => {
@@ -335,8 +329,7 @@ describe("Django template gutter", () => {
     expect(button("template")).toBeNull();
 
     state.files[PRODUCT_PATH] = PRODUCT_LIST;
-    for (const listener of state.fsListeners)
-      listener({ created: [PRODUCT_PATH], modified: [], removed: [] });
+    for (const listener of state.fsListeners) listener({ created: [PRODUCT_PATH], modified: [], removed: [] });
     await waitForButton("template", "Open Template shop/product_list.html");
     expect(state.findFiles).toHaveBeenCalledTimes(2);
   });
