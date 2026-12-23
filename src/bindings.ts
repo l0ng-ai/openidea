@@ -772,6 +772,12 @@ export const commands = {
 	 *  or which tool is missing.
 	 */
 	coveragePrepare: (config: RunConfig_Deserialize) => typedError<CoveragePrepared_Serialize, IdeError>(__TAURI_INVOKE("coverage_prepare", { config })),
+	/**
+	 *  Writes an HTML report of `suite`, shown as `name`, into `dir` (relative to the project, or `~/…`)
+	 *  and returns its index page. Only files of the project get a page with their source: an imported
+	 *  report can name any file of this machine.
+	 */
+	coverageWriteReport: (suite: CoverageSuite, name: string, dir: IpcPath) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("coverage_write_report", { suite, name, dir })),
 	/**  Every Cucumber source of the project (its folder and the content roots outside it). */
 	cucumberSources: () => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources")),
 	/**  The Cucumber sources among `paths`, without walking the project. */
@@ -1290,6 +1296,11 @@ export const commands = {
 	 */
 	fsImageSize: (path: string) => typedError<[number, number] | null, IdeError>(__TAURI_INVOKE("fs_image_size", { path })),
 	/**
+	 *  The language an editor of `path` would use: the user's file types, the name, then the start of
+	 *  the first line. Reads the file's head only.
+	 */
+	fsLanguage: (path: string) => typedError<LanguageId, IdeError>(__TAURI_INVOKE("fs_language", { path })),
+	/**
 	 *  Opens a project file with its default application (Office, PDF readers). The checks run here,
 	 *  in the backend, instead of widening the webview's opener permissions: the window must be a
 	 *  trusted local project and the file must lie inside it.
@@ -1368,6 +1379,15 @@ export const commands = {
 	gitCredentialForget: (key: string) => __TAURI_INVOKE<void>("git_credential_forget", { key }),
 	/**  Settings › Git › Saved credentials: `scheme://host` of every saved entry. */
 	gitCredentials: () => __TAURI_INVOKE<string[]>("git_credentials"),
+	/**  The edits `go fix` makes to a Go text snapshot, without writing the file. */
+	goFixText: (path: string, text: string, request: RequestId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("go_fix_text", { path, text, request })),
+	/**
+	 *  Uploads `text` as a snippet to the Go Playground, where anyone with the link can read it,
+	 *  and returns the snippet's page.
+	 */
+	goPlaygroundShare: (text: string) => typedError<string, IdeError>(__TAURI_INVOKE("go_playground_share", { text })),
+	/**  Every `net/http` / Gin / Chi / Gorilla mux route source of the project, for the request-path index. */
+	goRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("go_route_sources")),
 	/**  The resolved dependency tree of a Gradle project for one configuration (Dependency Analyzer). */
 	gradleDependencies: (gradlePath: string, configuration: string, offline: boolean, request: RequestId, buildDir: string | null) => typedError<GradleDependency[], IdeError>(__TAURI_INVOKE("gradle_dependencies", { gradlePath, configuration, offline, request, buildDir })),
 	gradleLinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_link_projects", { paths })),
@@ -1508,6 +1528,15 @@ export const commands = {
 	javaDebugAdapter: (module: string) => typedError<string, IdeError>(__TAURI_INVOKE("java_debug_adapter", { module })),
 	/**  Port of java-debug's DAP server inside the jdtls serving `module` (started on demand). */
 	javaDebugServer: (module: string) => typedError<number, IdeError>(__TAURI_INVOKE("java_debug_server", { module })),
+	/**
+	 *  The `jshell` of the JDK whose launcher is `java` and its `--class-path` for the resolved
+	 *  `class_paths`, or `None` when that JDK has none (JDK 8, a JRE).
+	 */
+	javaJshell: (java: string, classPaths: string[]) => typedError<{
+	program: string,
+	/**  The `--class-path` value; empty when no entry exists. */
+	classPath: string,
+} | null, IdeError>(__TAURI_INVOKE("java_jshell", { java, classPaths })),
 	/**
 	 *  The JVM of OpenIDEA's JUnit runner for the module at `module`, given its resolved test classpath:
 	 *  the classpath with the runner and `junit-platform-launcher` of the engine's version (unless the
@@ -1882,6 +1911,11 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("maven_dependency_completion", { doc, offset, request })),
 	/**  Where the direct dependency `dependency` of the Maven module `pom` is declared. */
 	mavenDependencyDeclaration: (pom: string, dependency: ArtifactKey) => typedError<Location, IdeError>(__TAURI_INVOKE("maven_dependency_declaration", { pom, dependency })),
+	/**
+	 *  Duplicate `<dependency>` declarations in a Maven POM, scoped per `<dependencies>` block and
+	 *  resolved with inherited parent properties and active profiles. Cancel with `cancel_request(request)`.
+	 */
+	mavenDuplicateDependencies: (pom: string, request: RequestId) => typedError<PomDuplicateDependency[], IdeError>(__TAURI_INVOKE("maven_duplicate_dependencies", { pom, request })),
 	/**  Update direct dependencies in one undoable edit against the POM the picker displayed. */
 	mavenEditStarters: (path: string, stamp: string, selected: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("maven_edit_starters", { path, stamp, selected })),
 	/**
@@ -2063,6 +2097,11 @@ export const commands = {
 	 */
 	navPythonLibraryImports: (doc: DocId, name: string, request: RequestId) => typedError<PythonImportCandidate[], IdeError>(__TAURI_INVOKE("nav_python_library_imports", { doc, name, request })),
 	/**
+	 *  The dotted name the project imports the Python file `path` by; None for a file outside the
+	 *  project, or one with a folder on its path that can't be imported from.
+	 */
+	navPythonModule: (path: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_python_module", { path })),
+	/**
 	 *  The stub (`.pyi`) of a Python document, or the implementation of a stub, and the
 	 *  functions and classes declared in both: PyCharm's stub gutter markers.
 	 */
@@ -2072,6 +2111,16 @@ export const commands = {
 	 *  no project or content root has it.
 	 */
 	navResolveModule: (name: string, from: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_resolve_module", { name, from })),
+	/**
+	 *  The properties the JavaScript / TypeScript string literal at `pos` may name, matched by name
+	 *  only; `None` when there is no such string there. Cancellable.
+	 */
+	navStringKeys: (doc: DocId, pos: Pos, request: RequestId) => typedError<{
+	name: string,
+	targets: StringKeyTarget[],
+	/**  There may be more declarations: too many were found, or a file with the name was not read. */
+	limitHit: boolean,
+} | null, IdeError>(__TAURI_INVOKE("nav_string_keys", { doc, pos, request })),
 	/**  Every Express / Fastify / NestJS / Koa / Hono route source of the project, for the request-path index. */
 	nodeRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("node_route_sources")),
 	notebookCellDocs: (id: string) => typedError<NotebookCellDoc[], IdeError>(__TAURI_INVOKE("notebook_cell_docs", { id })),
@@ -2579,7 +2628,7 @@ export const commands = {
 	/**  Lines every install from this manifest starts with (its indexes, constraints, hash mode). */
 	options: string[],
 } | null, IdeError>(__TAURI_INVOKE("python_requirements", { doc, request })),
-	/**  Every Flask / FastAPI source of the project, for the request-path index. */
+	/**  Every Flask / FastAPI / Django route source of the project, for the request-path index. */
 	pythonRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("python_route_sources")),
 	/**  Recently opened files, most recent first (⌘E). */
 	recentFiles: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("recent_files")),
@@ -3145,6 +3194,11 @@ export const commands = {
 	 */
 	settingsProjectBlockedCommands: () => typedError<string[], IdeError>(__TAURI_INVOKE("settings_project_blocked_commands")),
 	/**
+	 *  Whether the project's own settings file sets `key`, also to the value the user's settings
+	 *  have: the effective settings can't tell that from a project without its own.
+	 */
+	settingsProjectHas: (key: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("settings_project_has", { key })),
+	/**
 	 *  Import Settings… with a JetBrains `settings.zip` or an IDE's settings folder: reads it; the
 	 *  frontend maps and applies it.
 	 */
@@ -3361,6 +3415,18 @@ export const commands = {
 	/**  Parent first, the root last. */
 	ancestors: SyntaxNode[],
 } | null, IdeError>(__TAURI_INVOKE("syntax_node_at", { doc, range, request })),
+	/**
+	 *  The statement at `pos` written with the opposite keyword where that reads better (Ruby's
+	 *  `if !a` as `unless a`), or nothing.
+	 */
+	syntaxRewriteAt: (doc: DocId, pos: Pos, request: number | null) => typedError<{
+	/**  The keyword now, e.g. `if`. */
+	from: string,
+	/**  The keyword after `edits`, e.g. `unless`. */
+	to: string,
+	/**  Edits of the document that do not overlap, the keyword's first. */
+	edits: TextEdit[],
+} | null, IdeError>(__TAURI_INVOKE("syntax_rewrite_at", { doc, pos, request })),
 	/**
 	 *  Extend Selection chain plus statement / declaration ranges at `pos`
 	 *  (Move Statement, Complete Statement for languages without a Lezer grammar).
@@ -4740,7 +4806,9 @@ turnDiffs?: AgentToolDiff[];
  *  What the turn this message started changed; recorded when it ended, `None` when
  *  it touched no files (and in tasks saved before this was kept).
  */
-turnSummary?: AgentTurnSummary | null } | { type: "agent"; text: string } | 
+turnSummary?: AgentTurnSummary | null } | { type: "agent"; text: string; 
+/**  When the agent started this message (ms since the epoch); `None` in tasks saved before or replayed history. */
+sentMs?: number | null } | 
 /**  A question that can be answered while the agent keeps working, or after the turn ends. */
 { type: "question"; id: string; title: string; questions: AgentQuestion[]; 
 /**  The submitted answers, or `Skipped`; `None` while unanswered. */
@@ -6837,6 +6905,7 @@ export type AgentTokenPricing = {
 };
 
 export type AgentTokens = {
+	/**  Everything the model read, the cached part included. */
 	input: number,
 	cached: number,
 	output: number,
@@ -8162,6 +8231,8 @@ export type BuildSettings = {
 	focusToolWindow?: string,
 	/**  Maximum heap (MB) for the IDE's resident javac server. Unset keeps the project's JVM options. */
 	javacHeapMb?: number | null,
+	/**  JVM options for the IDE's resident javac server, after the project's `.mvn/jvm.config`. */
+	javacVmOptions?: string,
 	/**
 	 *  Build an Xcode project in the background when xcode-build-server has no build log to read
 	 *  yet, so cross-file code insight works before the first Run.
@@ -8951,6 +9022,8 @@ export type CommitSettings = {
 	cleanup?: boolean,
 	/**  Apply Ruff's safe lint fixes before composing the commit, independently of formatting. */
 	fixOnCommit?: boolean,
+	/**  Apply the fixes `go fix` suggests to Go files before composing the commit. */
+	goFix?: boolean,
 	blankLineAfterSubject?: boolean,
 	limitSubject?: boolean,
 	subjectLimit?: number,
@@ -14555,6 +14628,10 @@ export type IndexEntry_Deserialize = {
 	rating?: IndexRating | null,
 	/**  The manifest's `[[screenshots]]`, in a file of their own. */
 	screenshots?: ScreenshotBundle_Deserialize | null,
+	/**  First listing of this plugin in the registry, in Unix seconds. */
+	publishedAt?: number | null,
+	/**  First listing of this particular version, in Unix seconds. */
+	updatedAt?: number | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured?: boolean,
 	/**
@@ -14605,6 +14682,10 @@ export type IndexEntry_Serialize = {
 	rating?: IndexRating | null,
 	/**  The manifest's `[[screenshots]]`, in a file of their own. */
 	screenshots?: ScreenshotBundle_Serialize | null,
+	/**  First listing of this plugin in the registry, in Unix seconds. */
+	publishedAt?: number | null,
+	/**  First listing of this particular version, in Unix seconds. */
+	updatedAt?: number | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured: boolean,
 	/**
@@ -15312,6 +15393,13 @@ export type JsResponseRule = {
 	status: number,
 	contentType: string,
 	body: string,
+};
+
+/**  How to start a JShell console: see [`java_jshell`]. */
+export type JshellLaunch = {
+	program: string,
+	/**  The `--class-path` value; empty when no entry exists. */
+	classPath: string,
 };
 
 /**  A schema for the JSON and YAML files matching `files`; wins over a built-in SchemaStore mapping. */
@@ -18911,6 +18999,26 @@ export type PomCompletionOption = {
 	detail: string | null,
 };
 
+/**
+ *  A `<dependency>` element whose Maven management key (`groupId:artifactId:type[:classifier]`)
+ *  appears more than once in the same `<dependencies>` block.
+ */
+export type PomDuplicateDependency = {
+	/**  Range of the opening `<dependency>` tag (underlined by the diagnostic). */
+	openTag: Range,
+	/**  Range of the whole `<dependency>...</dependency>` element (deleted by the quick fix). */
+	element: Range,
+	/**  Human-readable Maven coordinate (`groupId:artifactId[:type][:classifier]`). */
+	coordinate: string,
+	/**
+	 *  Up to `MAX_DUPLICATE_OTHER_LINES` 1-based line numbers of other duplicate declarations
+	 *  in the same `<dependencies>` block.
+	 */
+	otherLines: number[],
+	/**  Number of additional distinct duplicate line numbers omitted beyond `other_lines`. */
+	extraOtherLines: number,
+};
+
 /**  What a go-to-declaration in a POM found, and where. */
 export type PomGoto = {
 	/**
@@ -20319,9 +20427,13 @@ export type Renamed = {
 	incomplete: ReferencesIncomplete | null,
 };
 
+/**
+ *  File events carry the edits in their original coordinates and document order, including
+ *  edits still in an open buffer after a save failure.
+ */
 export type ReplaceEvent = 
 /**  A file was changed (`replacements` > 0) or had nothing left to replace. */
-{ type: "file"; path: IpcPath; replacements: number; done: number; total: number } | { type: "failed"; path: IpcPath; message: string; done: number; total: number } | { type: "done"; summary: ReplaceSummary };
+{ type: "file"; path: IpcPath; replacements: number; edits: TextEdit[]; done: number; total: number } | { type: "failed"; path: IpcPath; message: string; edits: TextEdit[]; done: number; total: number } | { type: "done"; summary: ReplaceSummary };
 
 /**  Before / after text of one file for the Replace preview. */
 export type ReplacePreview = {
@@ -21392,6 +21504,7 @@ export type SessionObservabilityKpis_Deserialize = {
 	contextUsedTokens?: number | null,
 	contextMaxTokens?: number | null,
 	cost?: AgentCost | null,
+	tokens?: TokenTotals | null,
 };
 
 /**  Top-level KPI counters for the selected scope. */
@@ -21413,6 +21526,7 @@ export type SessionObservabilityKpis_Serialize = {
 	contextUsedTokens?: number | null,
 	contextMaxTokens?: number | null,
 	cost?: AgentCost | null,
+	tokens?: TokenTotals | null,
 };
 
 /**  Full Level 1 observability report for one task session (or scoped turn/subagent). */
@@ -21963,6 +22077,8 @@ export type SkippedRunConfig = {
 export type SmartKeysSettings = {
 	/**  Home moves caret to first non-whitespace character. */
 	smartHome?: boolean,
+	/**  End on blank line moves caret to indent position. */
+	endOnBlankLine?: boolean,
 	/**  Use "CamelHumps" words. */
 	camelHumps?: boolean,
 	pairBrackets?: boolean,
@@ -21984,11 +22100,27 @@ export type SmartKeysSettings = {
 	/**  Advanced Settings: linewise paste `above` the caret | `caret` | `trim` at mid-line. */
 	linePasteMode?: string,
 	escapeOnPaste?: boolean,
+	/**  JavaScript: typing `${` in a quoted string turns it into a template string. */
+	templateStringOnBrace?: boolean,
 	smartIndent?: boolean,
 	/**  Enter › Insert documentation comment stub: Enter after `/**` closes the comment. */
 	insertDocStub?: boolean,
 	/**  JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`. */
 	closeJavadocTags?: boolean,
+	/**  Ruby: `#` typed in a string that interpolates starts `#{}`. */
+	rubyInterpolationOnHash?: boolean,
+	/**  JSON › Insert missing comma on Enter: Enter after a property adds the comma it lacks. */
+	jsonCommaOnEnter?: boolean,
+	/**  JSON › Automatically add quotes to property names when typing ':'. */
+	jsonQuoteNames?: boolean,
+	/**  Python › Insert 'self' when defining a method: `(` after a method's name adds `self` or `cls`. */
+	insertPythonSelf?: boolean,
+	/**  Markdown › Use Tab/Shift+Tab to navigate table cells. */
+	markdownTableNavigation?: boolean,
+	/**  YAML › Auto expand key sequences upon paste: `a.b.c` becomes nested keys. */
+	yamlExpandKeysOnPaste?: boolean,
+	/**  Python › Use parentheses instead of backslashes for breaking lines: Enter inside an expression parenthesizes it. */
+	parenthesizePythonOnEnter?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */
 	backspaceUnindent?: string,
 	/**  The styles Cycle Identifier Case goes through. */
@@ -22446,6 +22578,21 @@ links: Link[]; terminal: TerminalView; banners: TraceBanner[];
 generation: number }) & { detail?: never; reason?: never } | ({ status: "unavailable"; reason: TraceUnavailable }) & { banners?: never; chain?: never; detail?: never; generation?: never; links?: never; records?: never; steps?: never; terminal?: never } | ({ status: "failed"; detail: string }) & { banners?: never; chain?: never; generation?: never; links?: never; reason?: never; records?: never; steps?: never; terminal?: never } | 
 /**  Recording was stopped, or the operation aborted, before the chain ran: nothing went wrong. */
 ({ status: "cancelled"; detail: string }) & { banners?: never; chain?: never; generation?: never; links?: never; reason?: never; records?: never; steps?: never; terminal?: never };
+
+export type StringKeyTarget = {
+	kind: SymbolKind,
+	/**  The variable, property, type or function the declaration is in. */
+	container: string | null,
+	location: Location,
+};
+
+/**  The property name a string holds and the declarations of that name. */
+export type StringKeys = {
+	name: string,
+	targets: StringKeyTarget[],
+	/**  There may be more declarations: too many were found, or a file with the name was not read. */
+	limitHit: boolean,
+};
 
 export type StructuralEvent = { type: "file"; file: StructuralFile } | { type: "done"; summary: StructuralSummary };
 
@@ -23142,6 +23289,16 @@ export type SyntaxNodeSnapshot = {
 	parent: number | null,
 };
 
+/**  A statement written with another keyword (`rewrite_at`), the meaning unchanged. */
+export type SyntaxRewrite = {
+	/**  The keyword now, e.g. `if`. */
+	from: string,
+	/**  The keyword after `edits`, e.g. `unless`. */
+	to: string,
+	/**  Edits of the document that do not overlap, the keyword's first. */
+	edits: TextEdit[],
+};
+
 /**  Trailing status dot tone shown on a plugin web tab (API 1.23). */
 export type TabBadge = "none" | "neutral" | "accent" | "warning" | "danger" | "success";
 
@@ -23440,6 +23597,16 @@ export type ThinkingDisplay =
 export type ThreadInfo = {
 	id: number,
 	name: string,
+};
+
+/**  The tokens of the selected turns, summed. */
+export type TokenTotals = {
+	/**  Everything the model read, the cached part included. */
+	input: number,
+	cached: number,
+	output: number,
+	/**  Turns without counts, but the running one: the totals leave them out. */
+	missingTurns: number,
 };
 
 export type TomcatDeploymentInfo = {

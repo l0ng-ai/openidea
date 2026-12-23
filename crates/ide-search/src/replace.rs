@@ -30,6 +30,8 @@ pub struct ReplaceTarget {
     pub skip: Option<Vec<Pos>>,
 }
 
+/// File events carry the edits in their original coordinates and document order, including
+/// edits still in an open buffer after a save failure.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ReplaceEvent {
@@ -37,12 +39,14 @@ pub enum ReplaceEvent {
     File {
         path: ide_core::IpcPath,
         replacements: u32,
+        edits: Vec<TextEdit>,
         done: u32,
         total: u32,
     },
     Failed {
         path: ide_core::IpcPath,
         message: String,
+        edits: Vec<TextEdit>,
         done: u32,
         total: u32,
     },
@@ -76,14 +80,15 @@ pub struct ReplacePreview {
 
 /// Where replacements are applied. `compute` receives the file's current text
 /// (unsaved editor buffer included) and returns the edits for it; the host
-/// applies them atomically and returns how many it applied, and whether they were left
-/// unsaved because the file changed on disk.
+/// applies them atomically and fills `applied` with the edits retained on disk or in
+/// the buffer. Returns whether saving was skipped because the file changed on disk.
 pub trait ReplaceHost: Sync {
     fn edit_file(
         &self,
         path: &Path,
         compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
-    ) -> IdeResult<(u32, bool)>;
+        applied: &mut Vec<TextEdit>,
+    ) -> IdeResult<bool>;
 }
 
 /// IDEA's "Preserve case": `FOO` → upper-cases the replacement, `Foo` →
@@ -269,26 +274,32 @@ pub fn replace_files_in_context(
         if only.is_some_and(|o| o.is_empty()) {
             continue;
         }
-        let result = host.edit_file(&target.path, &mut |text| {
-            let found = match literals.map(|l| l(&target.path, text)) {
-                // No syntax tree: nothing is in a comment or string, as in the search.
-                Some(None) if query.context.needs_literals() => return Ok(Vec::new()),
-                found => found.map(Option::unwrap_or_default),
-            };
-            edits_except(text, query, replacement, preserve, only, skip, found.as_deref())
-        });
+        let mut edits = Vec::new();
+        let result = host.edit_file(
+            &target.path,
+            &mut |text| {
+                let found = match literals.map(|l| l(&target.path, text)) {
+                    // No syntax tree: nothing is in a comment or string, as in the search.
+                    Some(None) if query.context.needs_literals() => return Ok(Vec::new()),
+                    found => found.map(Option::unwrap_or_default),
+                };
+                edits_except(text, query, replacement, preserve, only, skip, found.as_deref())
+            },
+            &mut edits,
+        );
         match result {
-            Ok((n, disk_conflict)) => {
+            Ok(disk_conflict) => {
+                let n = edits.len() as u32;
                 if n > 0 {
                     summary.files += 1;
                     summary.replacements += n;
                     summary.unsaved += u32::from(disk_conflict);
                 }
-                on_event(ReplaceEvent::File { path: target.path.clone(), replacements: n, done, total });
+                on_event(ReplaceEvent::File { path: target.path.clone(), replacements: n, edits, done, total });
             }
             Err(e) => {
                 summary.failed += 1;
-                on_event(ReplaceEvent::Failed { path: target.path.clone(), message: e.message.clone(), done, total });
+                on_event(ReplaceEvent::Failed { path: target.path.clone(), message: e.message, edits, done, total });
             }
         }
     }

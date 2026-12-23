@@ -28,6 +28,7 @@ export interface Model {
   key: string;
   name: string;
   app: string;
+  /** Names without their module (`Named`); of a class imported from Django, `django.Model`. */
   bases: string[];
   abstract: boolean;
   fields: ModelField[];
@@ -60,22 +61,54 @@ const TIME_LOOKUPS = ["time", "hour", "minute", "second"];
 const QUERIES = new Set(["filter", "exclude", "get", "get_or_create", "update_or_create"]);
 
 const indent = (line: string) => line.length - line.trimStart().length;
+const count = (line: string, chars: RegExp) => line.match(chars)?.length ?? 0;
+
+/** What a file calls the things it imports from Django at its top level: `models`, `Model`, the name after `as`. */
+function djangoNames(bare: string): Set<string> {
+  const names = new Set(["django"]);
+  for (const [, module, wrapped, rest] of bare.matchAll(/^from\s+([\w.]+)\s+import\s*(?:\(([^)]*)\)|(.*))/gm)) {
+    for (const item of (wrapped ?? rest!).split(",")) {
+      const name = item.trim().split(/\s+/).pop()!;
+      // A later import of the name replaces it.
+      if (module!.startsWith("django.")) names.add(name);
+      else names.delete(name);
+    }
+  }
+  return names;
+}
 
 /** Model classes of a models file (of app `app`): `class X(…):` and the fields assigned in its body. */
 export function parseModels(text: string, app = ""): Model[] {
   const { code, bare } = masks(text);
+  const django = djangoNames(bare);
   const models: Model[] = [];
   let current: Model | null = null;
   let body = 0;
   let offset = 0;
-  for (const line of code.split("\n")) {
+  // Brackets open in a class's header.
+  let depth = 0;
+  for (const { length } of code.split("\n")) {
     const at = offset;
-    offset += line.length + 1;
-    // Comments are blanked: a comment at column 0 doesn't end a class.
+    offset += length + 1;
+    // Comments and strings are blanked: neither a comment nor a docstring at column 0 ends a class.
+    const line = bare.slice(at, at + length);
     if (!line.trim()) continue;
-    const cls = /^class\s+(\w+)\s*\(([^)]*)\)\s*:/.exec(line);
+    const cls = /^class\s+(\w+)\s*\(/.exec(line);
+    if (cls || depth) {
+      depth = Math.max(0, (cls ? 0 : depth) + count(line, /[([{]/g) - count(line, /[)\]}]/g));
+      if (!cls) continue;
+    }
+    // Nor does the end of a call or of a docstring.
+    if (/^(?:[)\]}]|(?:"""|''')\s*$)/.test(line)) continue;
     if (cls) {
-      const bases = cls[2]!.split(",").map((b) => b.trim().split(".").pop()!);
+      const bases = callArgs(code, bare, at + cls[0].length - 1)
+        .filter((a) => !a.key)
+        .map(({ value }) => {
+          const name = value.split(".").pop()!;
+          return django.has(value.split(".")[0]!) ? `django.${name}` : name;
+        });
+      // From here on the name is this class, not an import.
+      django.delete(cls[1]!);
       current = { key: `${app}.${cls[1]}`, name: cls[1]!, app, bases, abstract: false, fields: [] };
       models.push(current);
       body = 0;
@@ -99,8 +132,8 @@ export function parseModels(text: string, app = ""): Model[] {
       const arg = args.find((a) => a.key === key);
       return (arg && pyString(arg.value)) ?? undefined;
     };
-    const first = args.find((a) => !a.key)?.value;
-    const to = RELATIONS.has(type!) && first ? (pyString(first) ?? (/^[\w.]+$/.test(first) ? first : null)) : null;
+    const target = args.find((a) => !a.key || a.key === "to")?.value;
+    const to = RELATIONS.has(type!) && target ? (pyString(target) ?? (/^[\w.]+$/.test(target) ? target : null)) : null;
     const related = kw("related_name");
     const relatedQuery = kw("related_query_name");
     current.fields.push({
@@ -305,7 +338,7 @@ function appFolders(path: string, apps: ReadonlyMap<string, string>): string[] {
  */
 function packageModels(classes: readonly Model[], single: readonly Model[]): Model[] {
   const names = new Set(["Model", "AbstractUser", "AbstractBaseUser"]);
-  const isModel = (m: Model) => m.fields.length > 0 || m.bases.some((b) => names.has(b));
+  const isModel = (m: Model) => m.fields.length > 0 || m.bases.some((b) => names.has(b.split(".").pop()!));
   const all = [...single, ...classes];
   // Until a pass finds no more: a class may come before its base.
   for (let size = 0; size !== names.size;) {

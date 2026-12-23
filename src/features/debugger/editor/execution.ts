@@ -18,6 +18,7 @@ import {
 import type { EditorDocContext } from "@/editor/api";
 import type { Variable } from "@/platform/ipc";
 import { showHint } from "@/editor/lsp/hint";
+import { executionLine } from "../inlineWatches";
 import { activeSession, rootOf, useDebug, useExecutionPoint } from "../state";
 import { isJvmDebugAdapter, markForValue, useObjectMarks } from "../objectMarks";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
@@ -136,8 +137,9 @@ class InlineValues extends WidgetType {
         e.stopPropagation();
         const session = activeSession();
         if (!session || session.status !== "paused") return;
-        showHint(view, () => valueHint(view, part.name, part.variable, session.id, null), {
-          pos: view.posAtDOM(piece),
+        const pos = view.posAtDOM(piece);
+        showHint(view, () => valueHint(view, part.name, part.variable, session.id, null, { pos }), {
+          pos,
           timeout: 60_000,
         });
       });
@@ -152,8 +154,9 @@ class InlineValues extends WidgetType {
           e.stopPropagation();
           const session = activeSession();
           if (!session || session.status !== "paused") return;
-          showHint(view, () => valueHint(view, part.name, part.variable, session.id, null), {
-            pos: view.posAtDOM(show),
+          const pos = view.posAtDOM(show);
+          showHint(view, () => valueHint(view, part.name, part.variable, session.id, null, { pos }), {
+            pos,
             timeout: 60_000,
           });
         });
@@ -275,6 +278,10 @@ export function executionPoint(ctx: EditorDocContext): Extension {
       return value;
     },
     provide: (f) => [
+      executionLine.computeN([f], (state) => {
+        const exec = state.field(f);
+        return exec ? [exec.line] : [];
+      }),
       EditorView.decorations.compute([f], (state) => lineDecorations(state, state.field(f))),
       arrow ? gutterLineClass.compute([f], (state) => arrowMarkers(state, state.field(f))) : [],
     ],

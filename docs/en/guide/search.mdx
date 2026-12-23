@@ -53,11 +53,14 @@ Classes and symbols come from the IDE's own index (available as soon as a file i
 | **Replace**                     | `⌘R`  | `Ctrl+R`        |
 | **Find Next Occurrence**        | `⌘G`  | `F3`            |
 | **Find Previous Occurrence**    | `⇧⌘G` | `Shift+F3`      |
+| **Find Usages in File**         | `⌘F7` | `Ctrl+F7`       |
 | **Open Results in Find Window** | `⌥F7` | `Alt+F7`        |
 
 The find bar at the top of the editor has match case, whole words and regex options. Matches are highlighted as you type. **Add Selection for Next Occurrence** (`⌃G` / `Alt+J`) and **Select All Occurrences** (`⌃⌘G` / `Ctrl+Alt+Shift+J`) turn matches into carets for multi-caret editing.
 
 **Find Word at Caret** (`Ctrl+F3` on Windows / Linux, no default shortcut on macOS) jumps to the next occurrence of the word at the caret, or of the selected text, without opening the find bar; **Find Previous Word at Caret** (`Ctrl+Shift+F3`) jumps back. As in IntelliJ IDEA the search is case-sensitive and literal, and it becomes the last search, so **Find Next Occurrence** goes on with it; the find bar's Match Case, Words and Regex options are set to match.
+
+**Find Usages in File** (`⌘F7` / `Ctrl+F7`) highlights the usages in the current file of the symbol at the caret, or of the selected identifier — asked of the language server, or of the syntax tree for a local variable or parameter when the server is not ready — and selects the first one. When the selection is not an identifier, the language server finds no symbol at the position, or the language has no syntax support for locals, it searches the text literally instead, selecting the occurrence at or after the caret: a word matches whole words only and any other selection matches as a literal substring. If no language server is available and the syntax tree cannot confirm a local symbol, it reports that instead. While the highlights are shown, **Find Next Occurrence** / **Find Previous Occurrence** (`F3` / `Shift+F3` on Windows and Linux) cycle through them without starting a file search, and `Escape`, moving the selection away or starting a new search clears them.
 
 ## Find and replace in files
 
@@ -92,6 +95,8 @@ The search uses ripgrep's engine. It skips folders that `.gitignore` excludes, `
 | Go to numbered bookmark 0–9       | `⌃0`–`⌃9`   | `Ctrl+0`–`Ctrl+9`             |
 
 A bookmark marks a line, a file or a folder (from the Project view or an editor tab context menu: **Add Bookmark**). A line bookmark can have a mnemonic, a digit or a letter, shown in the gutter. **Show Bookmarks** opens a popup with a preview; the **Bookmarks** tool window organizes bookmarks into lists and lets you add descriptions. With **Autoscroll to Source** in its options menu, selecting a bookmark shows it in the editor while the focus stays in the tree. **Edit › Bookmarks** has **Next Bookmark** and **Previous Bookmark** too.
+
+The **Breakpoints** group of the same tool window lists the project's line breakpoints by file with their condition and whether they are enabled or muted; double-click one to open its line, or right-click it to toggle it or delete it.
 
 Bookmarks of a file or folder that is not on disk, for example after switching to a Git branch without it, stay in the list greyed out and work again when it returns. So do bookmarks whose line is gone after the file was reloaded from disk: they work again when the file has its earlier content back. Delete them from the list if you no longer need them.
 

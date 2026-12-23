@@ -119,11 +119,11 @@ OpenIDEA 会先用服务器校验它们，再把令牌保存在系统凭据库�
 
 脚本使用 `# %%` 单元格标记，即 VS Code 和 Jupytext 读取的格式：
 
-- 代码单元格原样写入。IPython magic 和 shell 行（`%matplotlib inline`、`!pip list`）会被注释掉，以 `%%bash` 这类单元格 magic 开头的整个单元格也会被注释掉，因此脚本可以直接用 `python` 运行。
+- 代码单元格原样写入。IPython magic、shell 行和帮助查询（`%matplotlib inline`、`!pip list`、`files = !ls`、`df?`）会被注释掉，以 `%%bash` 这类单元格 magic 开头的整个单元格也会被注释掉，因此脚本可以直接用 `python` 运行。
 - Markdown 单元格写成 `# %% [markdown]`，后面跟注释行；Raw 单元格写成 `# %% [raw]`。
 - 输出不会写入脚本。
 
-在 `.py` 文件上选择**转换为 Jupyter Notebook** 则反过来：写出使用 Python 3 内核的 `<name>.ipynb` 并打开它。每个 `# %%`（或 `#%%`）行开始一个单元格，`[markdown]` 和 `[raw]` 单元格会去掉 `# ` 前缀，没有标记的文件会成为一个代码单元格。导出时被注释掉的行在转换回来后仍是注释。
+在 `.py` 文件上选择**转换为 Jupyter Notebook** 则反过来：写出使用 Python 3 内核的 `<name>.ipynb` 并打开它。每个 `# %%`（或 `#%%`）行（字符串内的除外）开始一个单元格，`[markdown]` 和 `[raw]` 单元格会去掉 `# ` 前缀，或去掉包住全部文本的三引号（`"""` 或 `'''`），没有标记的文件会成为一个代码单元格。导出时被注释掉的行在转换回来后仍是注释。
 
 ## Jupyter 变量
 

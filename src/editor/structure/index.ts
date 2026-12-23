@@ -33,6 +33,7 @@ import type {
   StructuralRanges,
   StructureSupport,
   SyntaxErrors,
+  SyntaxRewrite,
 } from "@/bindings";
 import { IpcError, call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 
@@ -105,6 +106,9 @@ export const structure = {
   /** Selection chain + statement / declaration ranges at `pos`. */
   structuralRanges: (doc: DocId, pos: Pos, opts?: QueryOptions): Promise<StructuralRanges> =>
     query((r) => commands.syntaxStructuralRanges(doc, pos, r), opts),
+  /** The statement at `pos` with the opposite keyword, where that reads better (Ruby: `if !a` as `unless a`). */
+  rewriteAt: (doc: DocId, pos: Pos, opts?: QueryOptions): Promise<SyntaxRewrite | null> =>
+    query((r) => commands.syntaxRewriteAt(doc, pos, r), opts),
 };
 
 /** When `withFallback` switches from the language server to the structure service. */

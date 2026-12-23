@@ -80,6 +80,21 @@ describe("ambiguous paths in console output", () => {
   });
 });
 
+describe("a project on a network share", () => {
+  it("opens the file the output names, not another of the same name", async () => {
+    const root = "//?/UNC/nas/work/app";
+    const paths = [`${root}/old/src/net.rs`, `${root}/src/net.rs`];
+    for (const path of paths) files[path] = "";
+    try {
+      const [link] = findOutputLinks("  --> src/net.rs:10:2");
+      if (link?.kind !== "file") throw new Error("missing link");
+      expect(await resolveTarget(link.target, root)).toBe(`${root}/src/net.rs`);
+    } finally {
+      for (const path of paths) delete files[path];
+    }
+  });
+});
+
 describe("JVM frame candidates", () => {
   it("lists every project file a frame can be, for a chooser", async () => {
     const free = "/p/app/src/free/java/com/acme/flavor/Config.kt";

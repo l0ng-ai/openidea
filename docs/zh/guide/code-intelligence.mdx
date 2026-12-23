@@ -65,10 +65,16 @@ OpenIDEA 每天检查一次它安装的服务器和调试器是否有新版本�
 - 按住 `⌘` / `Ctrl` 把鼠标悬停在名称上，名称会显示为链接，并附带简要信息。
 - 装订区域的图标标出被实现或被重写的类型和方法（↓），以及实现或重写了其他方法的方法（↑），单击即可跳转。
   在 Rust 中，trait 及其方法带有指向各个 impl 的 ↓，`impl Trait for Type` 块及其方法带有指向对应 trait 及 trait 方法的 ↑。
-- **导航 › 测试** 按命名约定在类和它的测试之间跳转；还没有测试时会提供 **创建新测试…**。在 Python 中，光标位于函数或方法上时，会在匹配的测试方法（`foo` ↔ `test_foo`）之间来回跳转；该方法还没有测试时会打开测试文件。
+- **导航 › 测试** 按命名约定在类和它的测试之间跳转；还没有测试时会提供 **创建新测试…**。C 或 C++ 头文件会跳转到测试源文件（`foo.h` → `foo_test.cc`）。在 Python 中，光标位于函数或方法上时，会在匹配的测试方法（`foo` ↔ `test_foo`）之间来回跳转；该方法还没有测试时会打开测试文件。
 - **导航 › 相关符号…** 跳到按约定与当前文件相关的文件：C、C++、Objective-C 的头文件和源文件，以及 Rails 中控制器动作与其视图、视图与其动作、控制器与其辅助模块和模型、模型与其控制器和迁移，以及 JavaScript / TypeScript 组件与同一文件夹中同名的文件（Angular 组件的模板、样式和 spec，或其 `templateUrl` / `styleUrls`；`Button.tsx` 与 `Button.module.css`、`Button.test.tsx`、`Button.stories.tsx`）。有多个目标时显示选择列表。
-- 在 Rails 中，**转到声明** 还能从回调里的方法符号（`before_action :load_user`、`if: :admin?`）跳到对应的 `def`，从 `config/routes.rb` 里的控制器动作（`to: "users#index"`、`resources :users`）跳到控制器。
+- 在 JavaScript 和 TypeScript 中，对语言服务器找不到声明的字符串（如 `['key1']` 中的 `'key1'`）执行 **转到声明**，会跳转到项目的 JavaScript、TypeScript、Vue 和 Svelte 代码中同名的属性和方法：`{ key1: 1 }`、`{ 'key1': 1 }`、类或接口的成员。这种匹配只看名称，跳转后会有提示说明；有多个匹配时显示选择列表。按住 `⌘` / `Ctrl` 时，这类字符串不会显示下划线。
+- 在 Rails 中，**转到声明** 还能从回调里的方法符号（`before_action :load_user`）以及 `if:` / `unless:` 条件里的方法符号（`validates :name, if: :admin?`）跳到对应的 `def`，从 `config/routes.rb` 里的控制器动作（`to: "users#index"`、`resources :users`）跳到控制器。
 - 在 GitHub 工作流和 `action.yml` 文件中，对 `uses:` 的值执行 **转到声明**，会打开仓库中的 action 或可复用工作流（`./.github/actions/setup`），或该版本在 GitHub 上的页面（`actions/checkout@v4`）。
+- 在 GitHub 工作流中，`needs:` 里的作业名称可以补全，对其执行 **转到声明** 会跳转到该作业。没有对应作业的名称，以及互相循环等待的作业，会报告为错误（**设置 › 编辑器 › 检查 › GitHub Actions**）。
+- 在 Terraform 中，对以 `${path.module}` 开头的路径（`templatefile("${path.module}/user.tftpl", …)`、`file(…)`、`source_dir = …`）执行 **转到声明**，会打开该文件或选中该文件夹；在 `${path.module}/` 之后，代码补全会列出模块中的文件。
+- 在 `.gitlab-ci.yml` 及以其命名的文件（`build.gitlab-ci.yml`）中，`needs:`、`dependencies:`、`extends:`、`environment:on_stop` 和 `!reference` 里的作业名称，以及 `stage:` 里的阶段名称可以补全，对其执行 **转到声明** 会跳转到该作业，或 `stages:` 中的阶段。不会列出被包含文件中的作业和阶段。
+
+- 在 GitHub 工作流和 `action.yml` 文件的表达式（`${{ }}` 和 `if:`）中，可以补全该位置允许使用的上下文及其属性：`github.*` 和 `runner.*`，以及取自文件本身的 `env.*`、`inputs.*`、`matrix.*`、`secrets.*`、`needs.*` 中的作业及其输出，还有 `steps.*` 中之前的步骤及其脚本写入 `$GITHUB_OUTPUT` 的输出。
 
 按名称跳转到文件、类和符号，见 [搜索与导航](/zh/guide/search)。
 
@@ -77,11 +83,12 @@ OpenIDEA 每天检查一次它安装的服务器和调试器是否有新版本�
 | 操作                              | macOS         | Windows / Linux                 |
 | --------------------------------- | ------------- | ------------------------------- |
 | **查找用法**                      | `⌥F7`         | `Alt+F7`                        |
+| **查找文件中的用法**              | `⌘F7`         | `Ctrl+F7`                       |
 | **显示用法**                      | `⌥⌘F7`        | `Ctrl+Alt+F7`                   |
 | **高亮文件中的用法**              | `⇧⌘F7`        | `Ctrl+Shift+F7`                 |
 | **下一个高亮的用法** / **上一个** | `⌃⌥↓` / `⌃⌥↑` | `Ctrl+Alt+Down` / `Ctrl+Alt+Up` |
 
-**查找用法** 把结果按文件分组列在 **查找用法** 工具窗口中，并带预览。**显示用法** 在光标处用弹窗显示。**最近的查找用法**（通过查找操作执行）列出最近十次搜索，包括标签页已关闭的，选中一项即重新运行。工具窗口工具栏中的 **导出到文本文件** 把当前显示的结果（应用访问过滤，不含已排除的用法）保存为文本文件。在工具窗口的选项菜单中开启 **自动滚动到源代码** 后，选中一条用法会在编辑器中显示它，焦点仍留在列表中。移动光标时，编辑器会自动高亮光标下符号的所有出现位置。
+**查找用法** 把结果按文件分组列在 **查找用法** 工具窗口中，并带预览。**显示用法** 在光标处用弹窗显示。**最近的查找用法**（通过查找操作执行）列出最近十次搜索，包括标签页已关闭的，选中一项即重新运行。工具窗口工具栏中的 **导出到文本文件** 把当前显示的结果（应用访问过滤，不含已排除的用法）保存为文本文件。在工具窗口的选项菜单中开启 **自动滚动到源代码** 后，选中一条用法会在编辑器中显示它，焦点仍留在列表中。移动光标时，编辑器会自动高亮光标下符号的所有出现位置。**查找文件中的用法** 会在当前文件中高亮光标处符号（或所选标识符）的所有用法——优先来自语言服务器，服务器未就绪时局部变量和参数来自语法树——选中第一个并显示数量。当选区不是标识符、语言服务器在该位置找不到符号，或该语言没有局部符号的语法支持（例如纯文本）时，改为按文本查找并选中光标处或其后第一个匹配项：单词只匹配整词，其他选区按字面子串匹配。若没有可用的语言服务器且语法树无法确认局部符号，会提示没有可用的语言服务器，而不会按文本查找。高亮期间，**查找下一个匹配项** / **查找上一个匹配项** 在这些出现位置之间跳转，按 `Escape`、将选区移开或开始新的查找会清除高亮。
 
 声明上方会显示用法数量（如 `3 usages`）和这段代码最后的作者（来自 Git blame），并标注最近一次修改的日期。可以在 **设置 › 编辑器 › 嵌入提示** 的 **Code Vision** 一节中关闭。
 
@@ -141,7 +148,7 @@ OpenIDEA 每天检查一次它安装的服务器和调试器是否有新版本�
 
 部分字符串会按其中的语言高亮：Spring Data `@Query` 中的 JPQL 或 SQL、MyBatis `@Select` 等语句注解中的 SQL、Spring 注解中的 SpEL，以及带标签模板字符串中的 CSS、GraphQL、SQL 或 HTML。
 
-与 IntelliJ IDEA 相同，在 Java、JavaScript、TypeScript、Python、Go 或 Rust 中，紧挨在声明、赋值、`return` 或参数前的 `// language=<id>` 或 `/* language=<id> */` 注释（Python 为 `# language=<id>`）会让其后的字符串按该语言高亮。用 `+` 连接的字面量（Python 中相邻书写的字面量）视为同一个字符串。删除注释或修改 id 后，字符串会随之更新。id 可以是 IDEA 的 id（`SQL`、`PostgreSQL`、`JSON`、`HTML`、`JPAQL`、`SpEL`…），也可以是编辑器认识的任何语言名；在 `language=` 之后会补全。
+与 IntelliJ IDEA 相同，在 Java、Kotlin、JavaScript、TypeScript、Python、Go 或 Rust 中，紧挨在声明、赋值、`return` 或参数前的 `// language=<id>` 或 `/* language=<id> */` 注释（Python 为 `# language=<id>`）会让其后的字符串按该语言高亮。用 `+` 连接的字面量（Python 中相邻书写的字面量）视为同一个字符串。删除注释或修改 id 后，字符串会随之更新。id 可以是 IDEA 的 id（`SQL`、`PostgreSQL`、`JSON`、`HTML`、`JPAQL`、`SpEL`…），也可以是编辑器认识的任何语言名；在 `language=` 之后会补全。
 
 ```java
 // language=SQL

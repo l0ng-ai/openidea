@@ -149,6 +149,112 @@ describe("reformatCommitMessage", () => {
     );
   });
 
+  it.each([
+    ["numbered links", ["[1] https://example.com/issues/1", "[2] https://example.com/issues/2"]],
+    ["link definitions", ["[1]: https://example.com/a", "[design doc]: <https://example.com/b>"]],
+    ["short numbered notes", ["[1] The first note", "[2] The second note"]],
+    ["footnotes", ["[^1]: The first footnote", "[^2]: The second footnote"]],
+    [
+      "link definitions with titles",
+      ['[1]: https://example.com/a "The first page"', "[2]: https://example.com/b (Second)"],
+    ],
+    ["table rows", ["| Case | Before | After |", "| --- | ---: | ---: |", "| cold start | 1.2 s | 0.4 s |"]],
+    [
+      "cherry-pick lines",
+      [
+        "(cherry picked from commit 0123456789abcdef0123456789abcdef01234567)",
+        "(cherry picked from commit 89abcdef0123456789abcdef0123456789abcdef)",
+      ],
+    ],
+  ])("leaves %s on their own lines", (_name, block) => {
+    const input = ["Subject", "", "A paragraph that needs wrapping above the block", "", ...block].join("\n");
+    expect(reformatCommitMessage(input, 30)).toBe(
+      ["Subject", "", "A paragraph that needs", "wrapping above the block", "", ...block].join("\n"),
+    );
+    expect(reformatCommitMessage(["Subject", "", ...block].join("\n"), 200)).toBe(["Subject", "", ...block].join("\n"));
+  });
+
+  it("leaves links and table rows right below a paragraph alone", () => {
+    const block = [
+      "[1] https://example.com/issues/1",
+      "| a | b |",
+      "| 1 | 2 |",
+      "(cherry picked from commit 0123456789abcdef)",
+    ];
+    const input = ["Subject", "", "See the", "links:", ...block].join("\n");
+    expect(reformatCommitMessage(input, 30)).toBe(["Subject", "", "See the links:", ...block].join("\n"));
+  });
+
+  it("re-wraps each numbered note on its own", () => {
+    const input = ["Subject", "", "[1] The first note is wrapped", "onto a second line", "[2] Second", "[3] Third"];
+    expect(reformatCommitMessage(input.join("\n"), 72)).toBe(
+      ["Subject", "", "[1] The first note is wrapped onto a second line", "[2] Second", "[3] Third"].join("\n"),
+    );
+    expect(reformatCommitMessage(input.join("\n"), 20)).toBe(
+      ["Subject", "", "[1] The first note", "is wrapped onto a", "second line", "[2] Second", "[3] Third"].join("\n"),
+    );
+  });
+
+  it.each([
+    "The design is explained in [1] https://example.com/x and was approved by the team",
+    "The design is explained in [1] https://example.com/x",
+    "[1] https://example.com/abc is the doc that explains it",
+    "The design is explained in the [design doc] https://example.com/x",
+    "[1] This note supersedes [2] and the older design",
+    "[1]: https://example.com/x describes the whole design in many words",
+  ])("wraps and joins again: %s", (body) => {
+    const narrow = reformatCommitMessage(`Subject\n\n${body}`, 28);
+    expect(narrow.split("\n").length).toBeGreaterThan(3);
+    expect(reformatCommitMessage(narrow, 200)).toBe(`Subject\n\n${body}`);
+  });
+
+  it("keeps two notes apart when the first one starts with an overlong link", () => {
+    const input = "Subject\n\n[1] https://example.com/a/long/path/to/a/page explains it\n[2] Second note";
+    const once = reformatCommitMessage(input, 30);
+    expect(once).toBe("Subject\n\n[1]\nhttps://example.com/a/long/path/to/a/page\nexplains it\n[2] Second note");
+    expect(reformatCommitMessage(once, 30)).toBe(once);
+    expect(reformatCommitMessage(once, 200)).toBe(input);
+  });
+
+  it("keeps an overlong link right above a code fence", () => {
+    const message = "Subject\n\n[1] https://example.com/a/long/path/to/a/page\n```\ncode\n```";
+    expect(reformatCommitMessage(message, 30)).toBe(message);
+  });
+
+  it("wraps runs of bracketed words and citations within the limit", () => {
+    const body = "Tested on [linux] [macos] [windows] [freebsd] and described in [1] [2] [3] [4] [5] [6] [7] [8]";
+    for (const line of reformatCommitMessage(`Subject\n\n${body}`, 20).split("\n"))
+      expect(line.length).toBeLessThanOrEqual(20);
+  });
+
+  it("still re-wraps prose with brackets, pipes and references in it", () => {
+    const input = [
+      "Subject",
+      "",
+      "The approach is described in",
+      "[1] and [2], and",
+      "[RFC] drafts",
+      "|a| or |b|",
+      "",
+      "[WIP] flags",
+      "stay prose",
+      "",
+      "(cherry picked from commit list)",
+      "by hand",
+    ].join("\n");
+    expect(reformatCommitMessage(input, 200)).toBe(
+      [
+        "Subject",
+        "",
+        "The approach is described in [1] and [2], and [RFC] drafts |a| or |b|",
+        "",
+        "[WIP] flags stay prose",
+        "",
+        "(cherry picked from commit list) by hand",
+      ].join("\n"),
+    );
+  });
+
   it("returns single-line messages unchanged", () => {
     expect(reformatCommitMessage("Only a subject line that is very long", 20)).toBe(
       "Only a subject line that is very long",

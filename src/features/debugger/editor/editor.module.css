@@ -202,6 +202,28 @@
   text-decoration: underline;
 }
 
+.inlineWatchError {
+  color: var(--danger);
+  pointer-events: auto;
+}
+
+.inlineWatchRemove {
+  margin-left: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+  line-height: 0;
+  vertical-align: middle;
+  opacity: 0;
+  pointer-events: auto;
+}
+
+.inlineWatch:hover .inlineWatchRemove,
+.inlineWatchRemove:hover {
+  opacity: 1;
+}
+
 /* Data Views › Show value tooltip on mouse hover. */
 .valueTooltip {
   display: flex;

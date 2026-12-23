@@ -97,6 +97,7 @@ const UNTRANSLATED = new Set<string>([
   "Cargo",
   "CMake",
   "Flutter",
+  "Go Playground",
   "Prettier",
   "oxfmt",
   "Biome",
@@ -111,6 +112,7 @@ const UNTRANSLATED = new Set<string>([
   "Laravel Pint",
   "Xdebug",
   "Zig",
+  "YAML",
   // Resource kinds of a browser's network panel
   "Fetch/XHR",
   "JS",

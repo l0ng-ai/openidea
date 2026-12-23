@@ -38,6 +38,7 @@ import { jsonEscapes } from "./jsonEscapes";
 import { docCommentTags } from "./docCommentTags";
 import { SCRIPT_RANGE_LANGUAGES, inScriptRange, scriptRangesField } from "./scriptRanges";
 import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
+import { kotlinLanguageComments } from "./kotlinLanguageComments";
 import type { FencedCodeMode } from "./markdown";
 import { sqlEditorLanguage } from "../../sqlEditorLanguage";
 
@@ -326,6 +327,13 @@ const OWN_MODES = [
     alias: ["gotmpl", "tmpl"],
     extensions: ["gotmpl", "tmpl"],
     load: () => import("./helm").then((m) => m.goTemplate()),
+  }),
+  LanguageDescription.of({
+    name: "Go HTML Template",
+    alias: ["gohtml"],
+    extensions: ["gohtml"],
+    filename: /\.html?\.gotmpl$/i,
+    load: () => import("./gohtml").then((m) => m.goHtml()),
   }),
   LanguageDescription.of({
     name: "Helm Template",
@@ -865,7 +873,7 @@ const EXTRA_SUPPORT: Record<string, Extension[]> = {
   "C++": [...cppAccessSpecifierIndent, caseBodyIndent],
   PHP: [caseBodyIndent],
   JSON: [jsonEscapes],
-  Kotlin: [kotlinContinuation],
+  Kotlin: [kotlinContinuation, kotlinLanguageComments(templateLanguage)],
   YAML: [yamlIndent],
   JavaScript: [jsChainIndent],
   TypeScript: [jsChainIndent],

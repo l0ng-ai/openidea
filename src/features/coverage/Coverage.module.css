@@ -156,7 +156,7 @@
 /* Manage Coverage Reports */
 .reports {
   height: 260px;
-  margin: 12px;
+  margin: 12px 12px var(--space-2);
   border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -184,4 +184,26 @@
 .reportsEmpty {
   padding: 12px;
   color: var(--fg-muted);
+}
+.reportsHint {
+  margin: 0 12px 12px;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+
+/* Generate Coverage Report */
+.reportForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-2);
+  padding: 14px;
+}
+.reportForm > :last-child {
+  grid-column: 1 / -1;
+}
+.reportField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
 }

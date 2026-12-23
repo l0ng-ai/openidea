@@ -382,7 +382,7 @@ export function canUpdateEntryInPlace(have: AgentEntry, next: AgentEntry): boole
   switch (have.type) {
     case "agent": {
       const n = next as Extract<AgentEntry, { type: "agent" }>;
-      return Boolean(have.text.trim()) === Boolean(n.text.trim());
+      return Boolean(have.text.trim()) === Boolean(n.text.trim()) && have.sentMs === n.sentMs;
     }
     case "thought": {
       const n = next as Extract<AgentEntry, { type: "thought" }>;

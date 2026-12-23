@@ -3,6 +3,9 @@
  * describe.
  */
 import type { AgentEntry } from "@/bindings";
+import { sameCalendarDay, TIME_GAP_MS } from "./conversation";
+import { conversationRows, type ConversationRow } from "./session/conversationRows";
+import { swarmNotice } from "./swarm";
 
 type ToolEntry = Extract<AgentEntry, { type: "tool" }>;
 
@@ -124,6 +127,27 @@ export function toolDuration(entry: ToolEntry): number | null {
   return startedMs != null && endedMs != null ? Math.max(0, endedMs - startedMs) : null;
 }
 
+export interface TimeRange {
+  startMs: number;
+  endMs: number | null;
+}
+
+/** Earliest start and latest end timestamp across a run of process entries. */
+export function runTimeRange(entries: Iterable<AgentEntry>): TimeRange | null {
+  let minStart: number | null = null;
+  let maxEnd: number | null = null;
+  for (const e of entries) {
+    if (e.type === "tool") {
+      if (e.startedMs != null && (minStart == null || e.startedMs < minStart)) minStart = e.startedMs;
+      if (e.endedMs != null && (maxEnd == null || e.endedMs > maxEnd)) maxEnd = e.endedMs;
+    } else if (e.type === "thought" && e.startedMs != null) {
+      if (minStart == null || e.startedMs < minStart) minStart = e.startedMs;
+    }
+  }
+  if (minStart == null) return maxEnd != null ? { startMs: maxEnd, endMs: maxEnd } : null;
+  return { startMs: minStart, endMs: maxEnd != null && maxEnd >= minStart ? maxEnd : null };
+}
+
 /** Total elapsed time of a finished run of entries, from earliest start to latest end. */
 export function runDuration(entries: Iterable<AgentEntry>): number | null {
   let minStart: number | null = null;
@@ -137,6 +161,120 @@ export function runDuration(entries: Iterable<AgentEntry>): number | null {
     }
   }
   return minStart != null && maxEnd != null && maxEnd >= minStart ? maxEnd - minStart : null;
+}
+
+/** Wall-clock timestamp when an entry began (or `null` when untimed / empty agent text). */
+export function entryTimestamp(entry: AgentEntry): number | null {
+  switch (entry.type) {
+    case "user":
+      return entry.sentMs ?? null;
+    case "agent":
+      return entry.text.trim() ? (entry.sentMs ?? null) : null;
+    case "thought":
+      return entry.startedMs ?? null;
+    case "tool":
+      return entry.startedMs ?? entry.endedMs ?? null;
+    case "subagent":
+      return entry.startedMs;
+    default:
+      return null;
+  }
+}
+
+/** Wall-clock timestamp when a conversation row began. */
+export function rowTimestamp(row: ConversationRow): number | null {
+  return row.kind === "process"
+    ? (runTimeRange(row.entries.map(({ entry }) => entry))?.startMs ?? null)
+    : entryTimestamp(row.entry);
+}
+
+/** A user/recovery row that renders its own inline timestamp and anchors subsequent mid-turn gaps. */
+function isUserTimeAnchor(entry: AgentEntry): entry is Extract<AgentEntry, { type: "user" }> {
+  return entry.type === "user" && (entry.recovery != null || swarmNotice(entry.text) === null);
+}
+
+export interface TimeDivider {
+  atMs: number;
+  prevMs: number;
+}
+
+/**
+ * Mid-turn time-gap and day-crossing dividers keyed by `row.index`.
+ * Seeds from the start of the turn above `rows[0]` using the same row grouping so prepending
+ * earlier history never shifts existing dividers.
+ */
+export function computeTimeDividers(
+  entries: readonly AgentEntry[],
+  rows: readonly ConversationRow[],
+  grouped = true,
+  initialAnchorMs: number | null = null,
+): Map<number, TimeDivider> {
+  const out = new Map<number, TimeDivider>();
+  if (!rows.length) return out;
+  const firstIndex = rows[0]!.index;
+  let lastAnchorMs: number | null = initialAnchorMs;
+  const step = (row: ConversationRow, record: boolean) => {
+    if (row.kind === "entry" && isUserTimeAnchor(row.entry)) {
+      if (row.entry.sentMs != null) lastAnchorMs = row.entry.sentMs;
+      return;
+    }
+    const ts = rowTimestamp(row);
+    if (ts == null) return;
+    if (lastAnchorMs == null) {
+      lastAnchorMs = ts;
+      return;
+    }
+    if (ts > lastAnchorMs && (ts - lastAnchorMs >= TIME_GAP_MS || !sameCalendarDay(lastAnchorMs, ts))) {
+      if (record) out.set(row.index, { atMs: ts, prevMs: lastAnchorMs });
+      lastAnchorMs = ts;
+    }
+  };
+  if (firstIndex > 0) {
+    let seedFrom = 0;
+    for (let i = firstIndex - 1; i >= 0; i--) {
+      const e = entries[i]!;
+      if (isUserTimeAnchor(e) && e.sentMs != null) {
+        seedFrom = i;
+        break;
+      }
+    }
+    for (const row of conversationRows(entries.slice(0, firstIndex), seedFrom, grouped)) {
+      step(row, false);
+    }
+  }
+  for (const row of rows) step(row, true);
+  return out;
+}
+
+/** Latest persisted activity timestamp among non-prompt entries after `afterIndex` (`-1` scans all). */
+export function lastTurnActivityMs(entries: readonly AgentEntry[], afterIndex = -1): number | null {
+  let latest: number | null = null;
+  const bump = (ms: number | null | undefined) => {
+    if (ms != null && (latest == null || ms > latest)) latest = ms;
+  };
+  for (let i = Math.max(0, afterIndex + 1); i < entries.length; i++) {
+    const e = entries[i]!;
+    switch (e.type) {
+      case "user":
+        if (e.steered) bump(e.sentMs);
+        break;
+      case "agent":
+        bump(e.sentMs);
+        break;
+      case "thought":
+        bump(e.startedMs);
+        break;
+      case "tool":
+        bump(e.startedMs);
+        bump(e.endedMs);
+        break;
+      case "subagent":
+        bump(e.startedMs);
+        bump(e.endedMs);
+        break;
+    }
+  }
+  return latest;
 }
 
 /**

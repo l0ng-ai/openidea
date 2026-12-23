@@ -39,14 +39,11 @@ afterEach(() => {
   localStorage.removeItem("openidea.colorPicker.recent.v1");
 });
 
-async function openCssPicker() {
+async function openPicker(doc = "color: #112233;", path = "/p/a.css", language = "css") {
   view = new EditorView({
     state: EditorState.create({
-      doc: "color: #112233;",
-      extensions: [
-        history(),
-        colorPreviewGutter({ doc: 1, path: "/p/a.css", language: "css", uiMode: null, readOnly: false }),
-      ],
+      doc,
+      extensions: [history(), colorPreviewGutter({ doc: 1, path, language, uiMode: null, readOnly: false })],
     }),
     parent: document.body,
   });
@@ -59,7 +56,7 @@ const changeHex = async (value: string) =>
   act(async () => fireEvent.change(screen.getByRole("textbox", { name: "Hexadecimal" }), { target: { value } }));
 
 it("discards the preview on Escape and leaves other edits in the document and undo history", async () => {
-  const view = await openCssPicker();
+  const view = await openPicker();
   await changeHex("445566");
   expect(view.contentDOM.textContent).toContain("#445566");
   expect(view.state.doc.toString()).toBe("color: #112233;");
@@ -83,7 +80,7 @@ it.each([
   },
   { dismissal: "scroll", dismiss: (view: EditorView) => fireEvent.scroll(view.scrollDOM), commit: false },
 ])("$dismissal closes the picker and preserves independent edits", async ({ dismiss, commit }) => {
-  const view = await openCssPicker();
+  const view = await openPicker();
   view.dispatch({ changes: { from: 0, insert: "/* note */ " }, userEvent: "input.type" });
   await changeHex("aabbcc");
   await changeHex("445566");
@@ -98,8 +95,16 @@ it.each([
   }
 });
 
+it("keeps the alpha of an Android color first when another color is picked", async () => {
+  const view = await openPicker('val c = Color.parseColor("#80FF0000")', "/p/Theme.kt", "kotlin");
+  expect(screen.getByRole("textbox", { name: "Hexadecimal" })).toHaveValue("FF000080");
+  await changeHex("0000FF80");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Apply" })));
+  expect(view.state.doc.toString()).toBe('val c = Color.parseColor("#800000FF")');
+});
+
 it("discards a preview whose color was changed by another edit", async () => {
-  const view = await openCssPicker();
+  const view = await openPicker();
   await changeHex("445566");
   view.dispatch({ changes: { from: 7, to: 14, insert: "#aabbcc" }, userEvent: "input.type" });
   expect(view.contentDOM.textContent).toContain("#aabbcc");

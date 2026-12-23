@@ -82,6 +82,7 @@ export const intellijWindows: Record<string, string[]> = {
   "find.inPath": ["Ctrl+Shift+F"],
   "find.replaceInPath": ["Ctrl+Shift+R"],
   "find.usages": ["Alt+F7"],
+  "find.usagesInFile": ["Ctrl+F7"],
   "find.showUsages": ["Ctrl+Alt+F7"],
   "find.recentUsages": [],
   "find.highlightUsages": ["Ctrl+Shift+F7"],
@@ -410,6 +411,7 @@ export const intellijWindows: Record<string, string[]> = {
   "debug.setValue": ["F2"],
   "debug.markObject": ["F11"],
   "debug.pinToTop": [],
+  "debug.addInlineWatch": [],
   "debug.moveWatchUp": ["Alt+Shift+Up"],
   "debug.moveWatchDown": ["Alt+Shift+Down"],
   "debug.jumpToTypeSource": ["Shift+F4"],
@@ -618,6 +620,11 @@ export const intellijWindows: Record<string, string[]> = {
   "find.popup.previousResult": ["Shift+F3", "Ctrl+Shift+L"],
   "find.popup.openResult": jumpToSource,
   "find.popup.recentSearches": ["Alt+Down"],
+  // After Go to Declaration, Save As and Copy Path, whose keys these take in a Markdown file.
+  "markdown.toggleBold": ["Ctrl+B"],
+  "markdown.toggleItalic": ["Ctrl+I"],
+  "markdown.toggleStrikethrough": ["Ctrl+Shift+S"],
+  "markdown.toggleCodeSpan": ["Ctrl+Shift+C"],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Ctrl+Shift+Enter"],

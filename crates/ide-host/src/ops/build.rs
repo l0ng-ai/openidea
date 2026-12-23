@@ -23,7 +23,8 @@ use ide_build::maven::completion::{
 };
 use ide_build::maven::sources;
 use ide_build::maven::{
-    PomGoto, PomManagedDeclaration, PomNavigationOptions, default_local_repo, local_repository_of, user_settings_file,
+    PomDuplicateDependency, PomGoto, PomManagedDeclaration, PomNavigationOptions, default_local_repo,
+    local_repository_of, user_settings_file,
 };
 use ide_build::pom_edit::{ArtifactKey, Exclusion};
 use ide_build::{BuildModel, BuildTool, SyncOptions, SyncProgress};
@@ -1665,6 +1666,34 @@ pub async fn maven_managed_declarations(
     result
 }
 
+/// Duplicate `<dependency>` declarations in a Maven POM, scoped per `<dependencies>` block and
+/// resolved with inherited parent properties and active profiles. Cancel with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn maven_duplicate_dependencies(
+    host: &Host,
+    window: &str,
+    pom: String,
+    request: RequestId,
+) -> IdeResult<Vec<PomDuplicateDependency>> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = blocking(move || {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let given = Path::new(&pom);
+        let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
+        let text = project.text_of(&path)?;
+        let settings = project.settings.effective();
+        let options = pom_navigation_options(&project, &settings);
+        let duplicates = ide_build::maven::duplicate_dependencies_with(&text, &path, options);
+        if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { Ok(duplicates) }
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 fn gradle_modules_cache(root: &Path, settings: &Settings) -> Option<PathBuf> {
     ide_sdk::apply::gradle_user_home(root, settings).map(|home| home.join("caches/modules-2/files-2.1"))
 }
@@ -2227,6 +2256,7 @@ pub(crate) fn structure_launch_build(
         jdk: &jdk,
         language_level: &settings.languages.java.language_level,
         javac_heap_mb: settings.build.javac_heap_mb,
+        javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
         cache,
         jar: &jar,
         service,
@@ -2486,6 +2516,7 @@ pub async fn build_run(
                             jdk,
                             language_level: &settings.languages.java.language_level,
                             javac_heap_mb: settings.build.javac_heap_mb,
+                            javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
                             cache: &cache,
                             jar: &jar,
                             service: &service,
@@ -3870,6 +3901,7 @@ ide_command::domain!(
     gradle_unlink_projects,
     maven_dependency_completion,
     maven_dependency_declaration,
+    maven_duplicate_dependencies,
     maven_edit_starters,
     maven_exclude_dependency,
     maven_goto_declaration,
@@ -4072,5 +4104,78 @@ mod structure_encoding_tests {
 
         settings.editor.encodings.mappings.insert("legacy/src/main/java".into(), "utf-16le".into());
         assert_eq!(crate::ops::java::javac_encoding_for(root, &settings, &legacy_src), "UTF-16");
+    }
+}
+
+#[cfg(test)]
+mod maven_duplicate_dependencies_tests {
+    use super::maven_duplicate_dependencies;
+    use crate::ops::doc::doc_open;
+    use crate::{Host, HostConfig};
+    use ide_core::{Pos, Range, RequestId, TextEdit};
+
+    #[tokio::test]
+    async fn reads_unsaved_open_document_edits_and_inherits_parent_properties() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("host");
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <groupId>com.acme</groupId>
+  <artifactId>parent</artifactId>
+  <version>1.0.0</version>
+  <packaging>pom</packaging>
+  <properties>
+    <shared.group>org.acme.shared</shared.group>
+  </properties>
+</project>"#,
+        )
+        .unwrap();
+        let child_path = root.join("app/pom.xml");
+        let clean_child = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <parent>
+    <groupId>com.acme</groupId>
+    <artifactId>parent</artifactId>
+    <version>1.0.0</version>
+  </parent>
+  <artifactId>app</artifactId>
+  <dependencies>
+    <dependency>
+      <groupId>${shared.group}</groupId>
+      <artifactId>core</artifactId>
+    </dependency>
+  </dependencies>
+</project>"#;
+        std::fs::write(&child_path, clean_child).unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+
+        // Clean POM on disk has no duplicates.
+        let initial = maven_duplicate_dependencies(&host, "main", "app/pom.xml".into(), RequestId(1)).await.unwrap();
+        assert!(initial.is_empty());
+
+        // Open the child POM and insert a duplicate resolved through the parent's `<properties>` without saving.
+        let opened = doc_open(&host, "main", child_path.clone()).await.unwrap();
+        let insert_line = 12; // right before `  </dependencies>`
+        project
+            .documents
+            .apply_edits(
+                opened.id,
+                &[TextEdit {
+                    range: Range::new(Pos::new(insert_line, 0), Pos::new(insert_line, 0)),
+                    new_text: "    <dependency>\n      <groupId>org.acme.shared</groupId>\n      <artifactId>core</artifactId>\n    </dependency>\n".into(),
+                }],
+            )
+            .unwrap();
+
+        let dups = maven_duplicate_dependencies(&host, "main", "app/pom.xml".into(), RequestId(2)).await.unwrap();
+        assert_eq!(dups.len(), 2);
+        assert_eq!(dups[0].coordinate, "org.acme.shared:core");
+        assert_eq!(dups[0].other_lines, vec![13]);
+        assert_eq!(dups[1].coordinate, "org.acme.shared:core");
+        assert_eq!(dups[1].other_lines, vec![9]);
     }
 }

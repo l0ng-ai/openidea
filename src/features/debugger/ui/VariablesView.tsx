@@ -14,10 +14,11 @@ import {
   type MenuItem,
   type TreeHandle,
 } from "@/ui";
+import { promptInput } from "@/workbench/inputDialogs";
 import { formatMessage, tx } from "@/platform/i18n";
 import { fontWeightOf } from "@/platform/editorSettings";
 import { resolveMonoFont } from "@/platform/fonts";
-import { useProject } from "@/platform/project";
+import { basename, useProject } from "@/platform/project";
 import { activeEditor } from "@/editor/api";
 import { notifications } from "@/workbench/contributions";
 import { executeAction } from "@/platform/actions";
@@ -41,6 +42,14 @@ import { blurDebugView, focusDebugView } from "./focusedView";
 import { openEvaluateDialog, openMarkObjectDialog, openTableView, useOverlays } from "./popoverStore";
 import { isJvmDebugAdapter, markableObject, markForValue, unmarkObject, useObjectMarks } from "../objectMarks";
 import { canPinField, isPinnedField, pinnedFirst, togglePinnedField, usePinnedFields } from "../pinnedFields";
+import {
+  addInlineWatch,
+  editInlineWatch,
+  placeOfFrame,
+  removeInlineWatch,
+  type InlineWatch,
+  type WatchPlace,
+} from "../inlineWatches";
 import { isTableType } from "../tableView";
 import { jumpToTypeSource, typeSourceName } from "../memory/jumpToClass";
 import { classifyValue, oneLine, shownValue, sortVariables } from "../values";
@@ -49,7 +58,14 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import styles from "./VariablesView.module.css";
 
 export type VarRoot =
-  | { key: string; kind: "eval" | "watch"; name: string; variable: Variable | null; error: string | null }
+  | {
+      key: string;
+      kind: "eval" | "watch";
+      name: string;
+      variable: Variable | null;
+      error: string | null;
+      inlineWatch?: InlineWatch;
+    }
   | { key: string; kind: "scope"; name: string; reference: number; expensive: boolean }
   /** `container`: variablesReference of the scope / object holding the variable (for Set Value). */
   | { key: string; kind: "var"; variable: Variable; container?: number };
@@ -72,6 +88,8 @@ interface VarNode {
   ownerType: string | null;
   /** Where the value points to or is stored, for View Memory. */
   memoryReference?: string | null;
+  /** The watch is shown on an editor line. */
+  inlineWatch?: InlineWatch;
 }
 
 function fromRoot(r: VarRoot): VarNode {
@@ -108,6 +126,7 @@ function fromRoot(r: VarRoot): VarNode {
         lazy: !!r.variable?.lazy,
         ownerType: null,
         memoryReference: r.variable?.memoryReference,
+        inlineWatch: r.inlineWatch,
       };
   }
 }
@@ -225,6 +244,7 @@ function computeLazy(session: DebugSessionId, node: VarNode): Promise<VarNode> {
     (v) => ({
       ...fromVariable(node.key, v, node.container, node.depth0, node.ownerType),
       kind: node.kind,
+      inlineWatch: node.inlineWatch,
       lazy: false,
     }),
     (e) => ({ ...node, lazy: false, reference: 0, error: e instanceof Error ? e.message : String(e) }),
@@ -247,6 +267,8 @@ export interface VariablesViewProps {
   defaultExpanded?: readonly string[];
   /** Keyboard focus goes to the tree on mount. */
   autoFocus?: boolean;
+  /** Where Add as Inline Watch puts a watch; on the selected frame's execution line by default. */
+  watchPlace?: WatchPlace;
   "aria-label"?: string;
   className?: string;
 }
@@ -258,6 +280,7 @@ export function VariablesView({
   changes,
   defaultExpanded,
   autoFocus,
+  watchPlace,
   className,
   ...aria
 }: VariablesViewProps) {
@@ -421,7 +444,7 @@ export function VariablesView({
     },
     moveWatch: (delta: -1 | 1) => {
       const node = leadNode();
-      if (node?.kind === "watch" && !latest.current.editing) moveWatchRow(node, delta);
+      if (node?.kind === "watch" && !node.inlineWatch && !latest.current.editing) moveWatchRow(node, delta);
     },
     markObject: () => {
       if (latest.current.editing) return;
@@ -515,7 +538,14 @@ export function VariablesView({
     if (!node || node.kind === "message" || node.kind === "scope") return;
     e.preventDefault();
     const items: MenuItem[] = [];
-    if (node.kind === "watch") {
+    const { inlineWatch } = node;
+    if (inlineWatch) {
+      items.push(
+        { label: "Edit Inline Watch…", icon: "edit", run: () => void promptInlineWatch(inlineWatch) },
+        { label: "Remove Inline Watch", icon: "minus", run: () => removeInlineWatch(inlineWatch.id) },
+        { kind: "separator" },
+      );
+    } else if (node.kind === "watch") {
       const watches = useDebug.getState().watches;
       const index = watches.indexOf(node.name);
       items.push(
@@ -559,6 +589,13 @@ export function VariablesView({
       });
     if (node.kind === "var" && expression)
       expressionActions.push({ label: "Add to Watches", icon: "eye", run: () => addWatch(expression) });
+    const place = watchPlace ?? placeOfFrame(pausedFrame(session));
+    if (node.kind === "var" && expression && pausedIn(session) && place)
+      expressionActions.push({
+        label: "Add as Inline Watch",
+        icon: "eye",
+        run: () => addInlineWatch(place.path, place.line, expression),
+      });
     if (canWatch(node))
       expressionActions.push({
         label: "Add Field Watchpoint",
@@ -625,7 +662,8 @@ export function VariablesView({
     if (e.key !== "Delete" && e.key !== "Backspace") return;
     if (node?.kind === "watch") {
       e.preventDefault();
-      removeWatch(node.name);
+      if (node.inlineWatch) removeInlineWatch(node.inlineWatch.id);
+      else removeWatch(node.name);
     }
   };
 
@@ -696,6 +734,16 @@ export function VariablesView({
 function pausedIn(session: DebugSessionId | null) {
   const s = session != null ? useDebug.getState().sessions[session] : undefined;
   return s?.status === "paused" ? rootOf(s) : null;
+}
+
+function pausedFrame(session: DebugSessionId | null) {
+  const s = session != null ? useDebug.getState().sessions[session] : undefined;
+  return s?.status === "paused" ? s.frames.find((f) => f.id === s.selectedFrame) : undefined;
+}
+
+async function promptInlineWatch({ id, expression }: InlineWatch) {
+  const next = await promptInput({ title: tx("Edit Inline Watch"), label: tx("Expression:"), initial: expression });
+  if (next) editInlineWatch(id, next);
 }
 
 function valueContents(text: string) {
@@ -875,6 +923,11 @@ function VarPrefix({
           >
             {evaluation ? oneLine(node.name) : node.name}
           </span>
+          {node.inlineWatch && (
+            <span className={styles.message}>
+              {basename(node.inlineWatch.path)}:{node.inlineWatch.line + 1}
+            </span>
+          )}
           <span className={styles.eq}>=</span>
         </>
       )}
