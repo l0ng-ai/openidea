@@ -95,6 +95,7 @@ export type ContextMenuId =
   | "projectView"
   | "editorTab"
   | "changes"
+  | "gitLogChanges"
   | "problems"
   | "searchResults"
   | "editorGutter"
