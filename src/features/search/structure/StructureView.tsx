@@ -675,8 +675,7 @@ function FileStructureDialog() {
                         {
                           label: "Methods by Defining Type",
                           checked: methodsByDefiningType,
-                          run: () =>
-                            useStructureOptions.setState({ methodsByDefiningType: !methodsByDefiningType }),
+                          run: () => useStructureOptions.setState({ methodsByDefiningType: !methodsByDefiningType }),
                         },
                       ] satisfies MenuItem[])
                     : []),
