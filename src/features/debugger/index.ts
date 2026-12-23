@@ -11,6 +11,7 @@ import { selectionValueTooltip, valueTooltip } from "./editor/valueTooltip";
 import { quickEvaluateMouse } from "./editor/quickEvaluate";
 import { registerEditorContribution } from "@/editor/api";
 import {
+  registerBookmarkGroup,
   registerEditorKind,
   registerMenuGroup,
   registerOverlay,
@@ -22,6 +23,7 @@ import { registerDebugActions } from "./actions";
 import { registerDevToolsWindows } from "./flutter/devTools";
 import { registerDebugTabActions } from "./tabActions";
 import { loadBreakpoints, moveBreakpoints } from "./breakpoints/store";
+import { breakpointsBookmarkGroup } from "./breakpoints/bookmarks";
 import { loadExceptionBreakpoints } from "./breakpoints/exceptions";
 import { loadExceptionClasses } from "./breakpoints/exceptionClasses";
 import { loadJsBreakpoints, watchPageSessions } from "./js/eventBreakpoints";
@@ -103,6 +105,8 @@ export function activate(): () => void {
     registerDebugActions(),
     registerDebugTabActions(),
     registerDevToolsWindows(),
+    // The Breakpoints group of the Bookmarks tool window.
+    registerBookmarkGroup(breakpointsBookmarkGroup),
     // Remote JVM Debug, Go Remote, …: Run/Debug Configurations › Add New Configuration.
     ...REMOTE_TYPES.map(registerRunConfigType),
     registerRunConfigType(jsBrowserType),
