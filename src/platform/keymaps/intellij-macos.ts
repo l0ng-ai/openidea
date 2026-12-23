@@ -28,6 +28,8 @@ export const intellijMacos: Record<string, string[]> = {
   "navigate.fileStructure": ["Meta+F12"],
   "navigate.nextError": ["F2"],
   "navigate.prevError": ["Shift+F2"],
+  "emmet.nextEditPoint": ["Ctrl+Alt+Right"],
+  "emmet.previousEditPoint": ["Ctrl+Alt+Left"],
   "navigate.callHierarchy": ["Ctrl+Alt+H"],
   "navigate.typeHierarchy": ["Ctrl+H"],
   // Shared with Shelve Silently, which only takes it in the Commit and Git tool windows.
@@ -289,6 +291,7 @@ export const intellijMacos: Record<string, string[]> = {
   "file.reloadFromDisk": ["Meta+Alt+Y"],
   // Before the project view's ⇧⌘C (Copy Absolute Path), which wins there.
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": [],
   "editor.copyPathReference": ["Meta+Shift+C"],
@@ -494,6 +497,7 @@ export const intellijMacos: Record<string, string[]> = {
   "code.pasteAsPlainText": ["Meta+Alt+Shift+V"],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "file.exportToHtml": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
   "code.implementMethods": ["Ctrl+I"],
   "code.overrideMethods": ["Ctrl+O"],

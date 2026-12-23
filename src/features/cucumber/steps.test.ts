@@ -94,6 +94,47 @@ describe("Cucumber steps", () => {
     const matched = featureSteps(FEATURE).map((s) => defs.findIndex((d) => matchesStep(d, s)));
     expect(matched).toEqual([0, 1, 2, 3, 1, 3]);
   });
+
+  describe("escapes in Examples cells", () => {
+    const outline = (step: string, ...rows: string[]) =>
+      featureSteps(
+        [
+          "Feature: f",
+          "  Scenario Outline: o",
+          `    When ${step}`,
+          "    Examples:",
+          ...rows.map((r) => `      ${r}`),
+        ].join("\n"),
+      )[0]!;
+
+    it("keeps an escaped pipe in its cell", () => {
+      const step = outline("I pipe <command> into <count> files", "| command | count |", String.raw`| ls \| wc | 3 |`);
+      expect(step.matchText).toBe("I pipe ls | wc into 3 files");
+      const [definition] = stepDefinitions("When('I pipe {} into {int} files', () => {});");
+      expect(matchesStep(definition!, step)).toBe(true);
+    });
+
+    it("ends a cell at the pipe after an escaped backslash", () => {
+      const step = outline("I open <dir> as <user>", "| dir | user |", String.raw`| C:\\ | root |`);
+      expect(step.matchText).toBe(String.raw`I open C:\ as root`);
+    });
+
+    it("reads an escaped pipe in the header", () => {
+      expect(outline("I see <a|b>", String.raw`| a\|b |`, "| 1 |").matchText).toBe("I see 1");
+    });
+
+    it("keeps an escaped pipe that ends the last cell", () => {
+      expect(outline("I type <text>", "| text |", String.raw`| a \||`).matchText).toBe("I type a |");
+    });
+
+    it("leaves other backslashes as written", () => {
+      expect(outline("I match <re>", "| re |", String.raw`| \d+\n |`).matchText).toBe(String.raw`I match \d+\n`);
+    });
+
+    it("keeps empty cells in place and reads a row without its closing pipe", () => {
+      expect(outline("I see <a>-<b>-<c>", "| a | b | c |", "| 1 | | 3").matchText).toBe("I see 1--3");
+    });
+  });
 });
 
 describe("stepSnippet", () => {

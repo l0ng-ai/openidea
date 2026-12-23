@@ -449,6 +449,7 @@ pub fn run() {
                 };
                 ide_db::stop_external_tunnels_on_exit();
                 state.web_server.stop_within(&state.host.runtime, std::time::Duration::from_secs(3));
+                state.host.web.remove_html();
                 state.host.stop_processes_on_exit();
                 state.host.mcp.stop(&state.host);
                 state.host.clear_workspace_edit_history_on_exit();

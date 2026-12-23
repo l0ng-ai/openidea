@@ -235,6 +235,21 @@ function stepKeywords(dialect: GherkinDialect): Array<{ keyword: string; type: F
 
 const keywordCache = new WeakMap<GherkinDialect, ReturnType<typeof stepKeywords>>();
 
+/** The cells of a `| a | b |` row, with `\|` and `\\` unescaped; other backslashes stay as written. */
+function tableCells(row: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  for (const m of row.matchAll(/\\([|\\])|[^|\\]+|[|\\]/g)) {
+    if (m[0] === "|") {
+      cells.push(cell.trim());
+      cell = "";
+    } else cell += m[1] ?? m[0];
+  }
+  if (cell.trim()) cells.push(cell.trim());
+  // Nothing precedes the opening pipe.
+  return cells.slice(1);
+}
+
 /** The steps of a feature file in `dialect`, placeholders filled from each outline's first example. */
 export function featureSteps(text: string, dialect: GherkinDialect = ENGLISH): FeatureStep[] {
   let keywords = keywordCache.get(dialect);
@@ -267,10 +282,7 @@ export function featureSteps(text: string, dialect: GherkinDialect = ENGLISH): F
     }
     if (trimmed.startsWith("|")) {
       if (!examples) continue;
-      const cells = trimmed
-        .replace(/^\||\|$/g, "")
-        .split("|")
-        .map((c) => c.trim());
+      const cells = tableCells(trimmed);
       if (!header) header = cells;
       else if (header.length) {
         const values = new Map(header.map((h, i) => [h, cells[i] ?? ""]));

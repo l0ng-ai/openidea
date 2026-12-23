@@ -63,13 +63,28 @@ function withVirtual(dump: ThreadDump, virtual: VirtualSource | null): { dump: T
   };
 }
 
+/** The state as the stack shows it, `WAITING (parking)`; empty when the dump gave none. */
+function stateText(t: DumpThread): string {
+  if (t.state === "UNKNOWN") return "";
+  return t.stateDetail ? `${t.state} (${t.stateDetail})` : t.state;
+}
+
+/**
+ * Whether the thread's name, state, a stack line or a lock contains `needle` (lower case). The locks are
+ * looked up too because the frames leave out owned synchronizers, and all locks in a JSON dump.
+ */
+function matchesFilter(t: DumpThread, needle: string): boolean {
+  const has = (text: string) => text.toLowerCase().includes(needle);
+  return has(threadLabel(t)) || has(stateText(t)) || t.frames.some(has) || has(t.waitsOn ?? "") || t.holds.some(has);
+}
+
 /** Indices of the threads the list shows, in dump order. */
 export function visibleThreads(dump: ThreadDump, filter: string, hideJvm: boolean): number[] {
   const needle = filter.trim().toLowerCase();
   const shown: number[] = [];
   dump.threads.forEach((t, i) => {
     if (hideJvm && t.internal) return;
-    if (needle && !threadLabel(t).toLowerCase().includes(needle)) return;
+    if (needle && !matchesFilter(t, needle)) return;
     shown.push(i);
   });
   return shown;
@@ -202,9 +217,12 @@ function threadHead(t: DumpThread): string {
 
 /** The selected thread's console text, laid out as in the dump so the frames read the same. */
 export function threadStackText(t: DumpThread): string {
-  const state =
-    t.state === "UNKNOWN" ? [] : [`   java.lang.Thread.State: ${t.state}${t.stateDetail ? ` (${t.stateDetail})` : ""}`];
-  return [threadHead(t), ...state, ...t.frames.map((f) => `\t${f}`)].join("\n");
+  const state = stateText(t);
+  return [
+    threadHead(t),
+    ...(state ? [`   java.lang.Thread.State: ${state}`] : []),
+    ...t.frames.map((f) => `\t${f}`),
+  ].join("\n");
 }
 
 /** A merged row's console text: the stack first, so that a long list of threads does not push it away. */

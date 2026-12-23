@@ -125,6 +125,7 @@ The **HTTP Client** tab in the Services tool window lists past exchanges on the 
 
 - The status, HTTP version, total time (hover for the time to headers) and size.
 - **Response**: the body. JSON, XML and HTML are pretty-printed and coloured with the editor colour scheme (bodies over 200,000 characters stay plain); switch with **Show Raw** / **Show Formatted**. **Show Raw** is plain text. Binary bodies show their type and size only. Bodies over 16 MiB are cut off.
+- For an HTML body, **Preview** shows the rendered page. Scripts don't run and nothing is loaded over the network, so only styles and images inside the page show. **Open in Browser** opens the response in your default browser, where its scripts run (the collapsible nodes of Laravel's `dd()`, for example). Styles and scripts the page refers to by a relative address don't load there.
 - **Headers**: the response headers.
 - **Request**: the request as it was sent, after variable substitution. A binary file in the body shows as its `< ./file` line.
 - **Tests**: logs from a pre-request script, when it logged anything, and the response handler's tests and logs. The tab is there when the request had either.

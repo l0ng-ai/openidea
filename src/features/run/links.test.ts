@@ -215,6 +215,45 @@ describe("findOutputLinks", () => {
     expect(files(prefix + path + suffix + " failed")).toMatchObject([{ path, line, col, text: path + suffix }]);
   });
 
+  it.each([
+    "./app/[id]/page.tsx",
+    "app/(shop)/cart/page.tsx",
+    "/w/app/[[...slug]]/page.tsx",
+    "src/app/@modal/(..)(..)photo/[id]/page.tsx",
+    "src/routes/[year=integer]-[slug]/+page.ts",
+    "app/(home,search)/[user].tsx",
+    "pages/posts/[...slug].vue",
+    "app\\(shop)\\[id]\\page.tsx",
+    "C:\\w\\app\\[id]\\page.tsx",
+    "app/[编号]/page.tsx",
+  ])("keeps brackets in the folder and file names of %s", (path) => {
+    expect(files(`${path}:3:5`)).toMatchObject([{ path, line: 3, col: 5, resolve: "path" }]);
+    expect(files(`    at Page (${path}:3:5)`)).toMatchObject([{ path, line: 3, col: 5, resolve: "path" }]);
+    expect(files(`${path}(3,5): error TS2322: no`)).toMatchObject([{ path, line: 3, col: 5, resolve: "path" }]);
+  });
+
+  it("keeps brackets around or against a path out of it", () => {
+    const link = { path: "src/a.ts", line: 1, col: 2, resolve: "path" };
+    for (const text of [
+      "(src/a.ts:1:2)",
+      "[src/a.ts:1:2]",
+      "[vite]src/a.ts:1:2",
+      "x(src/a.ts:1:2)",
+      "(see) src/a.ts:1:2",
+    ]) {
+      expect(files(text)).toMatchObject([link]);
+    }
+    for (const text of ["[ERROR]/w/a.ts:1:2", "at x (/w/a.ts:1:2)", "ok)/w/a.ts:1:2", "a/b(/w/a.ts:1:2"]) {
+      expect(files(text)).toMatchObject([{ ...link, path: "/w/a.ts" }]);
+    }
+    for (const label of ["turbopack:///[project]", "webpack-internal:///(rsc)", "webpack://(rsc)"]) {
+      expect(files(`    at Page (${label}/app/[id]/page.tsx:1:2)`)).toMatchObject([
+        { ...link, path: "/app/[id]/page.tsx" },
+      ]);
+    }
+    expect(files("a/(b]/w/a.ts:1:2")).toMatchObject([{ ...link, path: "/w/a.ts" }]);
+  });
+
   it("keeps CJK text written against a relative path out of it", () => {
     expect(files("在src/a.ts:3行")).toMatchObject([{ path: "src/a.ts", line: 3 }]);
     expect(files("ファイルsrc/main.ts:10でエラー")).toMatchObject([{ path: "src/main.ts", line: 10 }]);

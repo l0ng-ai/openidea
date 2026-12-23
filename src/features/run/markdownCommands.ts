@@ -37,9 +37,12 @@ function stripComment(line: string): string {
   return line;
 }
 
+/** A `$` prompt; `$HOME`, `${x}` and `$(x)` start the command itself. */
+const PROMPT = /^\s*\$(?=\s|$)/;
+
 /** Shell lines without a leading `$` prompt or trailing comments; empty lines dropped. */
 export function trimPrompt(lines: readonly string[]): string[] {
-  return lines.map((line) => stripComment(line.startsWith("$") ? line.slice(1) : line).trim()).filter(Boolean);
+  return lines.map((line) => stripComment(line.replace(PROMPT, "")).trim()).filter(Boolean);
 }
 
 /**

@@ -27,6 +27,7 @@ import {
   checkBookmarkFiles,
   deleteList,
   isBookmarkMissing,
+  isSameMark,
   moveBookmarks,
   openBookmark,
   setDefaultList,
@@ -140,23 +141,22 @@ const refsOf = (n: Node): BookmarkTarget[] => {
     case "list":
       return [];
     case "mark":
-      return [{ path: n.bookmark.path, line: n.bookmark.line }];
+      return [n.bookmark];
     case "folder":
       return [{ path: n.path, dir: true }];
     case "file":
       return [
         ...(n.bookmarked ? [{ path: n.path }] : []),
-        ...n.children.flatMap((c) => (c.kind === "mark" ? [{ path: c.bookmark.path, line: c.bookmark.line }] : [])),
+        ...n.children.flatMap((c) => (c.kind === "mark" ? [c.bookmark] : [])),
       ];
   }
 };
 
 function removeRefs(data: BookmarkData, refs: readonly BookmarkTarget[]): BookmarkData {
-  const lines = new Set(refs.filter((r) => r.line !== undefined).map((r) => `${r.path}:${r.line}`));
   const paths = new Set(refs.filter((r) => r.line === undefined).map(targetKey));
   return {
     ...data,
-    items: data.items.filter((b) => !lines.has(`${b.path}:${b.line}`)),
+    items: data.items.filter((b) => !refs.some((r) => isSameMark(r, b))),
     paths: data.paths.filter((b) => !paths.has(targetKey(b))),
   };
 }
@@ -210,6 +210,10 @@ const isNodeMissing = (missing: ReadonlySet<string>, node: Node) => {
   return !!target && isBookmarkMissing(missing, target);
 };
 
+/** Its file is missing, or a reload took its line away. */
+const isNodeGone = (missing: ReadonlySet<string>, node: Node) =>
+  isNodeMissing(missing, node) || (node.kind === "mark" && !!node.bookmark.lost);
+
 const newList = (then?: (id: string) => void) => useBookmarkPopups.setState({ naming: { then } });
 
 function moveMenu(targets: Node[], lists: readonly BookmarkList[]): MenuItem[] {
@@ -247,7 +251,7 @@ export function BookmarksView() {
   const previewTarget = useMemo(() => {
     if (selected.size !== 1) return null;
     const node = byKey.get([...selected][0]!);
-    if (node && isNodeMissing(missing, node)) return null;
+    if (node && isNodeGone(missing, node)) return null;
     if (node?.kind === "mark" && !node.bookmark.path.startsWith("git-log:"))
       return { path: node.bookmark.path, line: node.bookmark.line };
     if (node?.kind === "file") return { path: node.path, line: 0 };
@@ -268,7 +272,7 @@ export function BookmarksView() {
 
   const open = (n: Node, focus = true) => {
     const target = targetOf(n);
-    if (!target || (!focus && isNodeMissing(missing, n))) return;
+    if (!target || (!focus && isNodeGone(missing, n))) return;
     const options = focus ? undefined : { focus: false, preview: true };
     openBookmark(target, () => {
       if (n.kind === "mark") return openLocation(n.bookmark.path, { line: n.bookmark.line, col: 0 }, options);
@@ -277,7 +281,7 @@ export function BookmarksView() {
     });
   };
 
-  const rename = (b: Bookmark) => useBookmarkPopups.setState({ editing: { path: b.path, line: b.line } });
+  const rename = (b: Bookmark) => useBookmarkPopups.setState({ editing: b });
   const renameList = (l: BookmarkList) => useBookmarkPopups.setState({ naming: { listId: l.id } });
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -376,7 +380,7 @@ export function BookmarksView() {
               ]);
             }}
             renderNode={(n) => {
-              const gone = isNodeMissing(missing, n);
+              const gone = isNodeGone(missing, n);
               const node = clsx(styles.node, gone && styles.missing);
               const titled = (title: string) => (gone ? `${title} · ${tx("unavailable")}` : title);
               const unavailable = gone && <span className={styles.srOnly}>{tx("unavailable")}</span>;
@@ -489,8 +493,7 @@ export function BookmarksActions() {
   const canRename = only?.kind === "mark" || only?.kind === "list";
   const path = only && !isNodeMissing(missing, only) ? projectPath(only) : null;
   const rename = () => {
-    if (only?.kind === "mark")
-      useBookmarkPopups.setState({ editing: { path: only.bookmark.path, line: only.bookmark.line } });
+    if (only?.kind === "mark") useBookmarkPopups.setState({ editing: only.bookmark });
     else if (only?.kind === "list") useBookmarkPopups.setState({ naming: { listId: only.list.id } });
   };
   return (
