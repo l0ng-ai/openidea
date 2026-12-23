@@ -37,6 +37,10 @@ Right-click a `go.mod` (in the Project view, an editor tab or the editor) for **
 
 GOROOT and the module cache appear under **External Libraries** in the Project view.
 
+## Struct tags
+
+With the caret on a tag such as `json:"user_id"`, **Show Context Actions** (`⌥↵` / `Alt+Enter`) offers **Change field name style in tags**. Choose `camelCase`, `PascalCase`, `snake_case` or `kebab-case` to rewrite the names under that key in every field of the struct. Options such as `omitempty`, other keys and structs nested in this one stay as they are. A style that would give two fields the same name is not listed.
+
 ## Run and test
 
 A root `go.work` defines which modules get run and test configurations. Otherwise OpenIDEA looks for `go.mod` files even in deeply nested directories such as `services/team/notes/api`, skipping excluded folders, dependencies and build outputs. The search is bounded for large repositories. List modules in `go.work` to include them regardless of depth.

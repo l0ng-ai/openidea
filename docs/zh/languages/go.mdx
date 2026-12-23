@@ -37,6 +37,10 @@ GOROOT 列表会显示 IDE 找到的 SDK：`PATH` 上的 `go`、`/usr/local/go`�
 
 GOROOT 和模块缓存会出现在项目视图的 **外部库** 下。
 
+## 结构体标签
+
+将光标放在 `json:"user_id"` 这样的标签上，**显示上下文操作**（`⌥↵` / `Alt+Enter`）会提供 **更改标签中的字段名称样式**。选择 `camelCase`、`PascalCase`、`snake_case` 或 `kebab-case` 后，该结构体所有字段在这个键下的名称都会改写。`omitempty` 等选项、其他键以及嵌套在其中的结构体保持不变。会让两个字段同名的样式不会列出。
+
 ## 运行与测试
 
 如果项目根目录有 `go.work`，OpenIDEA 按其中的 `use` 列表生成运行和测试配置。否则会搜索深层目录中的 `go.mod`，例如 `services/team/notes/api/go.mod`，并跳过已排除的目录、依赖和构建产物。为控制大型仓库的扫描开销，自动搜索设有上限。要确保包含特定模块，可以在 `go.work` 中显式列出。
