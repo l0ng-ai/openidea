@@ -27,7 +27,8 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
   const tx = useTx();
   const { info } = request;
   const python = request.language === "python";
-  const constructor = !python && info.isConstructor;
+  const go = request.language === "go";
+  const constructor = !python && !go && info.isConstructor;
   const [modifier, setModifier] = useState(info.modifier);
   const [returnType, setReturnType] = useState(info.returnType);
   const [methodName, setMethodName] = useState(info.methodName);
@@ -145,8 +146,8 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
       }
     >
       <div className={styles.body} style={codeStyle}>
-        <div className={python ? styles.field : styles.header}>
-          {!python && (
+        <div className={python ? styles.field : go ? `${styles.header} ${styles.headerTwo}` : styles.header}>
+          {!python && !go && (
             <label className={styles.field}>
               <T>Visibility:</T>
               <Select
@@ -163,7 +164,13 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
           {!python && !constructor && (
             <label className={styles.field}>
               <T>Return type:</T>
-              <Input className={styles.code} mono value={returnType} onChange={(e) => setReturnType(e.target.value)} />
+              <Input
+                className={styles.code}
+                mono
+                readOnly={go}
+                value={returnType}
+                onChange={(e) => setReturnType(e.target.value)}
+              />
             </label>
           )}
           <label className={styles.field}>
@@ -173,7 +180,7 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
               mono
               data-autofocus
               autoSelect
-              readOnly={constructor}
+              readOnly={constructor || go}
               value={methodName}
               onChange={(e) => setMethodName(e.target.value)}
             />
@@ -181,7 +188,7 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
         </div>
         <div className={styles.parameters}>
           <Toolbar aria-label={tx("Parameters")} className={styles.toolbar}>
-            <IconButton icon="plus" title={tx("Add")} onClick={add} />
+            {!go && <IconButton icon="plus" title={tx("Add")} onClick={add} />}
             <IconButton icon="minus" title={tx("Remove")} disabled={current < 0} onClick={remove} />
             <IconButton icon="arrow-up" title={tx("Move Up")} disabled={current <= 0} onClick={() => move(-1)} />
             <IconButton
@@ -226,6 +233,7 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
                           mono
                           variant="bare"
                           aria-label={tx("Type")}
+                          readOnly={go}
                           value={row.type}
                           title={row.type}
                           autoFocus={row.originalIndex < 0 && !row.type}
@@ -239,6 +247,7 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
                         mono
                         variant="bare"
                         aria-label={tx("Name")}
+                        readOnly={go}
                         value={row.name}
                         title={row.name}
                         autoFocus={python && row.originalIndex < 0 && !row.name}
@@ -269,6 +278,11 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
         </div>
         {!python && info.delegateSupported !== false && (
           <Checkbox checked={delegate} onChange={setDelegate} label={<T>Delegate via overloading method</T>} />
+        )}
+        {go && (
+          <div className={styles.note}>
+            <T>Go supports reordering and removing parameters only</T>
+          </div>
         )}
         <div className={styles.field}>
           <span id={previewLabel}>

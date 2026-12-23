@@ -28,12 +28,17 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-pr
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 uuid.workspace = true
+tracing.workspace = true
+# Parses `Set-Cookie` for the cookie jar.
+cookie = "0.18"
+# Public Suffix List, compiled in: a site must not set a cookie for all of `co.uk`.
+psl = "2.1"
 # Response-handler scripts (`> {% … %}`): JetBrains HTTP Client subset of client/response.
-rquickjs = { version = "0.14", default-features = true, features = ["classes", "properties"] }
+rquickjs = { version = "0.15", default-features = true, features = ["classes", "properties"] }
 
 # rquickjs ships no prebuilt QuickJS bindings for Android: generate them (needs libclang).
 [target.'cfg(target_os = "android")'.dependencies]
-rquickjs = { version = "0.14", features = ["bindgen"] }
+rquickjs = { version = "0.15", features = ["bindgen"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFError", "CFNumber", "CFString", "CFURL"] }

@@ -114,13 +114,42 @@ pub fn npm_cmd_shim(text: &str) -> Option<(std::path::PathBuf, Vec<String>)> {
     if lower.contains("set \"_prog=") && !lower.contains("set \"_prog=node\"") {
         return None;
     }
-    let launch = text.lines().rev().find_map(|line| {
-        let line = line.trim_end().strip_suffix("%*")?;
-        let (_, args) = line.rsplit_once("\"%_prog%\"").or_else(|| line.rsplit_once(r#""%dp0%\node.exe""#))?;
-        Some(args.trim_end())
-    })?;
+    text.lines().rev().find_map(parse_npm_launch_line)
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.get(..prefix.len())?.eq_ignore_ascii_case(prefix).then(|| &text[prefix.len()..])
+}
+
+fn parse_npm_launch_line(line: &str) -> Option<(std::path::PathBuf, Vec<String>)> {
+    let line = line.trim();
+    if let Some((left, right)) = line.split_once(" || ") {
+        let right = right.trim();
+        if let Some(rest) = strip_prefix_ignore_ascii_case(right, "title %COMSPEC%")
+            && let Some(rest) = rest.trim_start().strip_prefix('&')
+        {
+            return parse_node_command(rest.trim_start());
+        }
+        let left = parse_node_command(left.trim())?;
+        let right = parse_node_command(right)?;
+        return (left == right).then_some(right);
+    }
+    parse_node_command(line)
+}
+
+fn parse_node_command(command: &str) -> Option<(std::path::PathBuf, Vec<String>)> {
+    let command = command.strip_prefix('@').unwrap_or(command).trim_start();
+    let command = command.strip_suffix("%*")?.trim_end();
+    let launch = ["\"%_prog%\"", "\"%~dp0\\node.exe\"", "\"%~dp0node.exe\"", "\"%dp0%\\node.exe\"", "node"]
+        .into_iter()
+        .find_map(|launcher| {
+            let rest = strip_prefix_ignore_ascii_case(command, launcher)?;
+            rest.starts_with(char::is_whitespace).then(|| rest.trim())
+        })?;
     let (flags, target) = launch.strip_suffix('"')?.split_once('"')?;
-    let target = target.strip_prefix("%dp0%\\")?;
+    let target = strip_prefix_ignore_ascii_case(target, "%dp0%\\")
+        .or_else(|| strip_prefix_ignore_ascii_case(target, "%~dp0\\"))
+        .or_else(|| strip_prefix_ignore_ascii_case(target, "%~dp0"))?;
     if target.is_empty() || target.contains(['%', ':', '"']) {
         return None;
     }

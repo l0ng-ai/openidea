@@ -212,8 +212,12 @@ impl LspManager {
         if self.java_served_by_jdtls(path) {
             return Ok(false);
         }
-        let Some(analyzer) = self.java_analyzer(path) else { return Ok(false) };
-        if !analyzer.gave_up() && analyzer.resolved_binary.read().is_none() {
+        // Again when linking its project replaced the server meanwhile: the one that took over decides.
+        for _ in 0..3 {
+            let Some(analyzer) = self.java_analyzer(path) else { return Ok(false) };
+            if analyzer.gave_up() || analyzer.resolved_binary.read().is_some() {
+                break;
+            }
             let manager = self.clone();
             let probe = analyzer.clone();
             let available = tokio::task::spawn_blocking(move || {
@@ -221,11 +225,15 @@ impl LspManager {
             })
             .await
             .map_err(|e| IdeError::internal(e.to_string()))?;
-            if !available {
-                // Let normal startup publish Missing and expose jdtls. When the
-                // executable is installed, Debug needn't wait for an LSP import.
-                self.ensure_started(&analyzer);
-                analyzer.wait_ready(READY_TIMEOUT).await;
+            if available {
+                break;
+            }
+            // Let normal startup publish Missing and expose jdtls. When the
+            // executable is installed, Debug needn't wait for an LSP import.
+            self.ensure_started(&analyzer);
+            analyzer.wait_ready(READY_TIMEOUT).await;
+            if self.servers.lock().iter().any(|s| s.id == analyzer.id) {
+                break;
             }
         }
         Ok(!self.java_served_by_jdtls(path))
@@ -598,15 +606,26 @@ impl LspManager {
         test: bool,
         cancel: &CancellationToken,
     ) -> IdeResult<Option<ServerClasspath>> {
-        let Some(server) =
-            self.servers_for(&LanguageId::new("java"), path).into_iter().find(|s| s.name != JDTLS && !s.gave_up())
-        else {
-            return Ok(None);
-        };
-        self.ensure_started(&server);
-        let Some(run) = crate::jdtls::cancellable_wait(cancel, server.wait_ready(READY_TIMEOUT)).await? else {
-            tracing::debug!(server = server.name, "Java server not ready; no classpath from it");
-            return Ok(None);
+        let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
+        let mut waits = 0;
+        let (server, run) = loop {
+            let Some(server) =
+                self.servers_for(&LanguageId::new("java"), path).into_iter().find(|s| s.name != JDTLS && !s.gave_up())
+            else {
+                return Ok(None);
+            };
+            self.ensure_started(&server);
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if let Some(run) = crate::jdtls::cancellable_wait(cancel, server.wait_ready(left)).await? {
+                break (server, run);
+            }
+            // Linking its project replaced it while it started: wait for the one that took over.
+            // A server whose folder is gone is dropped on every start: nothing takes over.
+            waits += 1;
+            if waits == 3 || !server.root.is_dir() || self.servers.lock().iter().any(|s| s.id == server.id) {
+                tracing::debug!(server = server.name, "Java server not ready; no classpath from it");
+                return Ok(None);
+            }
         };
         let params = classpath_params(path, test);
         let request = run.peer.request::<Value, Value>(CLASSPATH, params, Some(cancel.clone()));

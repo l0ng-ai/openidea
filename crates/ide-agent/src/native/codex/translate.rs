@@ -1,5 +1,6 @@
 //! Pure translations between `codex app-server` (v2) messages and ACP.
 
+use super::powershell;
 use serde_json::{Map, Value, json};
 
 /// Tool output sent per update; longer output keeps its tail (the timeline keeps no more).
@@ -811,8 +812,15 @@ fn command_title(item: &Value, cwd: Option<&str>) -> (String, &'static str, Vec<
         [one] => one.get("command").and_then(Value::as_str),
         _ => None,
     };
-    let command = command.or_else(|| item.get("command").and_then(Value::as_str)).unwrap_or_default();
-    (command.to_owned(), "execute", Vec::new())
+    let line = item.get("command").and_then(Value::as_str).unwrap_or_default();
+    // Codex classifies few of the commands it runs in PowerShell.
+    if actions.iter().all(|a| ty(a) == "unknown")
+        && let Some(script) = crate::powershell_script(line)
+        && let Some(title) = powershell::title(&script, cwd)
+    {
+        return title;
+    }
+    (command.unwrap_or(line).to_owned(), "execute", Vec::new())
 }
 
 fn file_change_title(changes: &[Value], cwd: Option<&str>) -> (String, &'static str) {

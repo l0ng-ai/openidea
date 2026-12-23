@@ -2755,6 +2755,8 @@ fn sh_quote(s: &str) -> String {
 
 /// Command run in a new terminal to activate the project virtualenv
 /// (Tools › Terminal › "Activate virtualenv"). `shell` must be the resolved PTY shell.
+/// An IDE started from a shell with that environment active passes its variables on, but not the
+/// prompt and functions, and a login shell or a profile may reset `PATH`: activate there too.
 pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<String> {
     if !s.languages.python.activate_virtualenv {
         return None;
@@ -2770,9 +2772,6 @@ pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<Str
             crate::discover::conda_exe(),
         );
     };
-    if std::env::var_os("VIRTUAL_ENV").is_some_and(|v| Path::new(&v) == venv) {
-        return None;
-    }
     let script = |file: &str| venv.join(bin_dir()).join(file);
     let line = match name.as_str() {
         "fish" => format!("source {}", sh_quote(&script("activate.fish").to_string_lossy())),
@@ -2808,9 +2807,6 @@ pub fn conda_env_prefix(python: &Path) -> Option<PathBuf> {
 /// `CONDA_EXE` or the `conda` on PATH). `name` is the shell's lowercased file stem.
 fn conda_activation(python: &Path, name: &str, conda_exe: Option<PathBuf>, on_path: Option<PathBuf>) -> Option<String> {
     let env = crate::discover::conda_env_home(python).filter(|env| env.join("conda-meta").is_dir())?;
-    if std::env::var_os("CONDA_PREFIX").is_some_and(|p| Path::new(&p) == env) {
-        return None;
-    }
     let is_base = |dir: &Path| dir.join("condabin").is_dir();
     // `<base>/bin/conda`, `<base>/condabin/conda[.bat]`, `<base>\Scripts\conda.exe`.
     let base_of = |exe: PathBuf| exe.parent()?.parent().map(Path::to_path_buf).filter(|b| is_base(b));
@@ -3559,11 +3555,14 @@ mod maven_linkage_tests {
         let mut settings = Settings::default();
         settings.languages.java.jdk = home("project", 11);
         settings.languages.java.jdtls_jdk = home("server", 25);
+        // Tests running next to this one can rescan the installed JDKs.
+        let before = crate::java::installed_jdks();
         let jdks = jdbc_jdks(root, &settings, &root.join("data"));
+        let after = crate::java::installed_jdks();
         let name = |i: usize| jdks[i].home.file_name().unwrap().to_string_lossy().into_owned();
         // The project's 11 stays first in the list; the bridge's minimum of 17 passes over it.
         assert_eq!((name(0), name(1)), ("project".into(), "server".into()));
-        assert!(jdks.len() >= 2 + crate::java::installed_jdks().len());
+        assert!(before.iter().filter(|jdk| after.contains(jdk)).all(|jdk| jdks[2..].contains(jdk)));
         assert_eq!(crate::java::java_runtime(&jdks, 17), Some(&jdks[1]));
     }
 

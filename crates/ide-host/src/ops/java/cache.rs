@@ -596,7 +596,7 @@ fn write_record(record: &Path, outputs: &impl Serialize) -> IdeResult<()> {
     fs::create_dir_all(record.parent().unwrap())?;
     let mut file = tempfile::NamedTempFile::new_in(record.parent().unwrap())?;
     serde_json::to_writer(file.as_file_mut(), outputs).map_err(|e| IdeError::internal(e.to_string()))?;
-    file.persist(record).map_err(|e| IdeError::from(e.error))?;
+    ide_core::replace::persist(file, record)?;
     Ok(())
 }
 

@@ -44,6 +44,27 @@ describe("prefetchLazyComponents", () => {
     expect(cold).toHaveBeenCalledTimes(1);
   });
 
+  it("does not load in a hidden window until it becomes visible", async () => {
+    const original = Object.getOwnPropertyDescriptor(document, "hidden");
+    let hidden = true;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    try {
+      const { lazyComponent, prefetchLazyComponents } = await setup();
+      const load = vi.fn(async () => view("warm"));
+      lazyComponent(load, { prefetch: true });
+      prefetchLazyComponents();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(load).not.toHaveBeenCalled();
+      hidden = false;
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(load).toHaveBeenCalledTimes(1);
+    } finally {
+      if (original) Object.defineProperty(document, "hidden", original);
+      else delete (document as unknown as { hidden?: boolean }).hidden;
+    }
+  });
+
   it("does not load a prefetched component again when it is first rendered", async () => {
     const { lazyComponent, prefetchLazyComponents } = await setup();
     const load = vi.fn(async () => view("warm"));

@@ -23,6 +23,7 @@ import {
   flushDraft,
   installCommitMessages,
   keepMessageAfterCommit,
+  messageHistory,
   savedDraft,
   setAmend,
   setChangelistDraft,
@@ -249,6 +250,21 @@ describe("commit message draft (#4423)", () => {
     expect(useCommit.getState().message).toBe("my draft");
     flushDraft();
     expect(savedDraft("/a")).toBe("my draft");
+  });
+
+  it("keeps an edited amend message in the history when another commit is chosen", async () => {
+    type("my draft");
+    await setAmend(true);
+    const earlier = (id: string) =>
+      ({ root: "/a", commit: { id, message: `message of ${id}` }, head: { commit: "head" } }) as never;
+    await setAmend(true, earlier("one"));
+    expect(messageHistory()).toEqual(["my draft"]);
+    type("edited amend message");
+    await setAmend(true, earlier("two"));
+    expect(message()).toBe("message of two");
+    expect(messageHistory()).toEqual(["edited amend message", "my draft"]);
+    await setAmend(false);
+    expect(message()).toBe("my draft");
   });
 
   it("discards original commit files from an Amend mode that ended during the request", async () => {

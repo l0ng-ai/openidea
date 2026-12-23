@@ -2042,3 +2042,15 @@ fn refresh_run_configurations_enforces_api_trust_dev_root_markers_and_throttling
     api.refresh_run_configurations(None, None, None).unwrap();
     assert_eq!(*ws.invalidated.lock(), vec![trusted_matching.clone()]);
 }
+
+#[test]
+fn a_process_call_is_slow_by_its_start_or_its_run() {
+    let mut stages = ProcessStages::new("a", "git");
+    assert!(!stages.slow(Duration::ZERO));
+    stages.run = Duration::from_secs(4);
+    assert!(!stages.slow(Duration::ZERO), "a few seconds of running are ordinary");
+    assert!(stages.slow(Duration::from_secs(1)));
+    stages.run = Duration::ZERO;
+    stages.spawn = Duration::from_secs(1);
+    assert!(stages.slow(Duration::ZERO), "starting a process takes far less");
+}

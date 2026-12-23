@@ -7,6 +7,7 @@ import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@
 import { commandSession } from "@/platform/hostCommands";
 import { Button, Checkbox, Dialog, Input, Radio, T } from "@/ui";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { ask } from "@/workbench/messages";
 import { upsertTaskSoon } from "@/workbench/tasks";
 import { deleteNotice, deleteToTrash } from "@/workbench/trashDelete";
 import { groupOf, remainingOverrides, renamedFromPath } from "./changes";
@@ -15,6 +16,7 @@ import { commitTargetsGit, contributedCheckProblems, currentPlan, selectionOf } 
 import {
   captureCommitDraft,
   keepMessageAfterCommit,
+  otherAmendTargets,
   rememberMessage,
   sameCommitDraft,
   setAmend,
@@ -27,12 +29,13 @@ import { todoFilterSelection } from "@/platform/todoFilterSelection";
 import { notifyFileOperation } from "@/platform/fileOps";
 import { hostTrash } from "@/platform/trash";
 import { useProject } from "@/platform/project";
+import { projectSession } from "@/platform/projectSession";
 import { confirmDialog, openDialog } from "./dialogs";
 import { validateBranchName } from "./branchOps";
 import { useBranches, useBranchInfo } from "./gitMenuDialogs";
 import { RepoPicker } from "./RepoPicker";
 import { addFilesTitle, baseName, committedRevisions, effectiveKind, stripSlash, vcsNameOf } from "./model";
-import { errorMessage, logConsole, runOp, saveAll } from "./ops";
+import { completedText, errorMessage, logConsole, notify, runOp, saveAll, stoppedText } from "./ops";
 import { ensureCommitIdentity } from "./commitIdentity";
 import { startPostCommitChecks, startPostCommitTests } from "./postCommitChecks";
 import { commitTestSelection } from "./commitTests";
@@ -57,7 +60,7 @@ import {
 import styles from "./common.module.css";
 import rollbackStyles from "./RollbackDialog.module.css";
 import unstashStyles from "./UnstashDialog.module.css";
-import { tx, txTemplate } from "@/platform/i18n";
+import { tx, txPart, txTemplate } from "@/platform/i18n";
 import type { EarlierAmend } from "./amendTargets";
 import { inspectSubmoduleRollback } from "./submoduleRollback";
 import { bulkStagePaths, hasIndex, isIntentToAdd, stashableRoots, stagingAreaOn } from "./staging";
@@ -182,8 +185,12 @@ async function runCommitOperation(
   onEmpty?: () => void,
   requireSyncChecks = false,
 ): Promise<CommittedRepository[] | undefined> {
-  const { amend, amendPreview, operation: active } = useCommit.getState();
-  if (active || (amend && (amendPreview?.status === "loading" || !commitTargetsGit()))) return;
+  const { amend, amendLoading, amendPreview, operation: active } = useCommit.getState();
+  if (
+    active ||
+    (amend && ((amendLoading && operation === "commit") || amendPreview?.status === "loading" || !commitTargetsGit()))
+  )
+    return;
   useCommit.setState({ operation });
   // The checks, hooks and commit show as one background task in the status bar, as in IDEA.
   const task = operation === "commit" ? { id: `vcs.commit:${++commitTaskSeq}`, title: tx("Committing…") } : null;
@@ -220,11 +227,48 @@ export function hasSelectedApplyOperation(): boolean {
   return selectedApplyOperations(currentPlan().repositories).length > 0;
 }
 
+function warnAmendTargetChanged() {
+  notifications().notify({
+    group: "vcs",
+    level: "warning",
+    title: "The repository for the amend target has changed.",
+  });
+}
+
+/** Asks before the message loaded from `sources` amends the last commits of `targets`. */
+async function confirmAmendTargets({
+  sources,
+  targets,
+}: NonNullable<ReturnType<typeof otherAmendTargets>>): Promise<boolean> {
+  const { project } = useProject.getState();
+  const { message } = useCommit.getState();
+  const names = (repos: readonly (string | null)[]) => repos.map((repo) => repoName(repo ?? "")).join(", ");
+  const { button } = await ask({
+    title: "Commit Message from Another Repository",
+    body: `${tx`This commit message was loaded from ${names(sources)}. Amending with it replaces the last commit message in ${names(targets)}.`}\n\n${tx`To load the message of ${names(targets)} instead, cancel, then clear and select Amend again.`}`,
+    icon: "warning",
+    width: 480,
+    buttons: [
+      { id: "amend", label: "Amend Anyway" },
+      { id: "cancel", label: "Cancel", primary: true },
+    ],
+  });
+  if (button !== "amend" || useProject.getState().project !== project) return false;
+  // A refresh meanwhile may have ended Amend or shown another changelist's message.
+  const now = useCommit.getState();
+  if (now.amend && now.message === message) return true;
+  warnAmendTargetChanged();
+  return false;
+}
+
 async function prepareAndCommit(
   onlyChecks: boolean,
   onEmpty: (() => void) | undefined,
   requireSyncChecks: boolean,
 ): Promise<CommittedRepository[] | undefined> {
+  // Before anything is read: what is committed is what is there after the answer.
+  const other = onlyChecks || hasSelectedApplyOperation() ? null : otherAmendTargets();
+  if (other && !(await confirmAmendTargets(other))) return undefined;
   const draft = useCommit.getState();
   const messageDraft = captureCommitDraft();
   const commitSettings = workflowSettings().vcs.commit;
@@ -262,11 +306,7 @@ async function prepareAndCommit(
     return undefined;
   }
   if (amend && plan.repositories.length && !plan.repositories.some((repo) => vcsKindOf(repo) === "git")) {
-    notifications().notify({
-      group: "vcs",
-      level: "warning",
-      title: "The repository for the amend target has changed.",
-    });
+    warnAmendTargetChanged();
     return undefined;
   }
   const apply = onlyChecks ? [] : selectedApplyOperations(plan.repositories);
@@ -330,6 +370,10 @@ async function prepareAndCommit(
   // Concluding a merge needs no further changes (e.g. every conflict resolved as "yours").
   if (!plan.repositories.length || (!plan.included.length && !amend && !plan.concludesMerge)) {
     notifications().notify({ group: "vcs", level: "warning", title: "No changes selected for commit" });
+    return undefined;
+  }
+  if (!onlyChecks && otherAmendTargets(other?.targets)) {
+    warnAmendTargetChanged();
     return undefined;
   }
   // Git refuses to commit with any unresolved conflict in the repository, checked or not.
@@ -430,10 +474,13 @@ async function prepareAndCommit(
   if (!current()) return;
   if (activeCommit?.cancelled) return undefined;
   const testTargets: { repo: string; id: string; replaced: string | null }[] = [];
+  const title = amend ? "Amend commit" : "Commit";
+  const commits: CommittedRepository[] = [];
+  let committing = false;
+  const session = projectSession();
   const committed = await runOp(
-    amend ? "Amend commit" : "Commit",
+    title,
     async () => {
-      const commits: CommittedRepository[] = [];
       for (const repo of selection.repositories) {
         if (activeCommit?.cancelled) throw new IpcError({ kind: "cancelled", message: "Cancelled" });
         const root = repo.root || null;
@@ -442,10 +489,12 @@ async function prepareAndCommit(
         const request = nextRequestId();
         if (activeCommit) activeCommit.request = request;
         if (activeCommit?.cancelled) void commands.cancelRequest(request).catch(() => {});
+        committing = true;
         // oxlint-disable-next-line no-await-in-loop -- commits are ordered per repository: each reads its head just before committing, and results are collected in order
         const id = await call(commands.vcsCommit(root, message.trim(), repo.options, request)).finally(() => {
           if (activeCommit?.request === request) activeCommit.request = null;
         });
+        committing = false;
         commits.push({ repo: root, id });
         if (postpone && checkRoot && projectIsOpen()) {
           if (staticChecks)
@@ -476,8 +525,9 @@ async function prepareAndCommit(
       return commits;
     },
     {
-      onError: (_message, error) => {
-        if (isCancelled(error)) return true;
+      onError: (message, error) => {
+        const cancelled = isCancelled(error);
+        if (cancelled && !commits.length) return true;
         const data = error instanceof IpcError ? error.data : null;
         if (draft.amendTarget && data?.type === "amendConflict" && projectIsOpen()) {
           offerAmendRecovery(data.commit, draft.amendTarget, projectIsOpen, () => {
@@ -486,9 +536,25 @@ async function prepareAndCommit(
           });
           return true;
         }
-        return false;
+        if (selection.repositories.length === 1 || session !== projectSession()) return cancelled;
+        // Repositories are committed one after another: the ones before the failure keep their commit.
+        const names = selection.repositories.map((repo) => repoName(repo.root));
+        const done = names.slice(0, commits.length);
+        const remaining = names.slice(done.length + (committing ? 1 : 0)).join(", ");
+        const outcome = [
+          committing ? stoppedText(names[done.length]!, done) : completedText(done),
+          remaining && tx`Not started in ${remaining}.`,
+        ].filter(Boolean);
+        if (cancelled) notify({ level: "info", title: tx`${txPart(title)} cancelled`, body: outcome.join("\n") });
+        else
+          notify({
+            level: "error",
+            title: done.length ? tx`${txPart(title)} partially failed` : tx`${txPart(title)} failed`,
+            body: `${outcome.join("\n")}\n\n${tx(message)}`,
+          });
+        return true;
       },
-      success: (commits) => {
+      success: () => {
         const n = plan.included.length;
         const summary = firstLine(message);
         const several = selection.repositories.length;

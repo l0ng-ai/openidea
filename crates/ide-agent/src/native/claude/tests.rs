@@ -8,6 +8,8 @@
 //! signed-in `claude`; uses Haiku).
 
 use super::*;
+use crate::conversation::Conversation;
+use crate::model::AgentSubagentStatus;
 use crate::{AgentEntry, AgentToolStatus, timeline::Timeline};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -446,7 +448,13 @@ impl Cli for Replay {
             token.cancelled().await;
             drop(cli_out);
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -1040,6 +1048,47 @@ async fn replay_subagent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_reloaded_session_knows_its_subagents() {
+    for status in ["completed", "async_launched"] {
+        let mut process = load_fixture("resume").pop().unwrap();
+        let at = process.iter().position(|f| matches!(f, Frame::Cli(m) if m["type"] == "result")).unwrap();
+        process.splice(
+            at..at,
+            [
+                Frame::Cli(json!({"type": "system", "subtype": "task_started", "task_type": "local_agent",
+                "task_id": "a1", "run_id": "second", "tool_use_id": "send", "is_backgrounded": true})),
+                Frame::Cli(json!({"type": "control_request", "request_id": "ask", "request": {
+                "subtype": "can_use_tool", "agent_id": "a1", "tool_use_id": "bash", "tool_name": "Bash",
+                "input": {"command": "sleep 1"},
+                "decision_reason": "confirm", "decision_reason_type": "hook"}})),
+                Frame::Shim(json!({"type": "control_response"})),
+            ],
+        );
+        let cli = replay_cli(vec![process]);
+        let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let cwd_path = std::fs::canonicalize(cwd.path()).unwrap();
+        let dir = config.path().join("projects").join(history::escape(&cwd_path));
+        std::fs::create_dir_all(&dir).unwrap();
+        let launch = json!({"type": "assistant", "uuid": "u1", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "child", "name": "Agent", "input": {"prompt": "Reply one",
+                "run_in_background": status == "async_launched"}}]}});
+        let result = json!({"type": "user", "uuid": "u2", "parentUuid": "u1",
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "child", "content": "OK"}]},
+            "toolUseResult": {"agentId": "a1", "status": status}});
+        std::fs::write(dir.join("root.jsonl"), format!("{launch}\n{result}\n")).unwrap();
+        let h =
+            Harness::connect(cli.clone(), config.path().into(), config.path().join("p"), cwd_path, Vec::new()).await;
+        h.request("session/load", json!({"sessionId": "root", "cwd": h.cwd, "mcpServers": []})).await.unwrap();
+        h.prompt("root", "Continue").await.unwrap();
+        assert!(cli.errors.lock().is_empty());
+        let seen = h.seen.lock();
+        assert_eq!(seen.asked.len(), 1);
+        assert_eq!(seen.asked[0]["sessionId"], "child", "{status}");
+        assert_eq!(security::explicit_ask(&seen.asked[0]), Some(&json!({"reason": "confirm"})));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn replay_resume() {
     let r = replay("resume").await;
     assert_eq!(r.stop("first"), "end_turn");
@@ -1235,7 +1284,13 @@ impl Cli for Recorder {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill: real.kill, pid: real.pid })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill: real.kill,
+            stop_with_commands: None,
+            pid: real.pid,
+        })
     }
 }
 
@@ -1414,6 +1469,33 @@ async fn a_background_wake_without_session_state_can_be_stopped() {
     assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
 }
 
+/// Claude Code sends its suggestion after the turn; one that comes once the next prompt runs is
+/// about the conversation before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn suggests_the_next_prompt_between_turns() {
+    let suggestion = |text: &str| Frame::Cli(json!({ "type": "prompt_suggestion", "suggestion": text }));
+    let mut process = load_fixture("simple").remove(0);
+    process.extend([
+        suggestion("add unit tests for it"),
+        Frame::Shim(json!({"type": "user", "uuid": "next-prompt"})),
+        suggestion("too late"),
+        Frame::Cli(json!({"type": "result", "origin": {"kind": "human"}, "user_message_uuid": "next-prompt"})),
+    ]);
+    let cli = replay_cli(vec![process]);
+    let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let h = Harness::connect(cli.clone(), dir.path().into(), dir.path().join("p"), cwd.path().into(), Vec::new()).await;
+    let s = h.new_session().await;
+    h.prompt(&s, "start").await.unwrap();
+    h.settle().await;
+    h.prompt(&s, "next").await.unwrap();
+    h.settle().await;
+    let suggested = h.updates(&s, "prompt_suggestions_update");
+    assert_eq!(suggested.len(), 1, "{suggested:?}");
+    assert_eq!(suggested[0]["suggestions"][0]["prompt"][0]["text"], "add unit tests for it");
+    assert_eq!(cli.sent.lock()[0][0]["request"]["promptSuggestions"], true);
+    assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+}
+
 /// A stop that reaches the shim before its prompt (they race) still stops the turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_ahead_of_its_prompt_cancels_it() {
@@ -1480,6 +1562,81 @@ async fn a_failed_turn_reports_its_failure() {
         };
         assert_eq!(message, format!("Claude Code authentication failed: {text}"));
     }
+}
+
+struct RollbackCli {
+    replay: Arc<Replay>,
+    events: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Cli for RollbackCli {
+    fn launch(&self, launch: &Launch, stderr: OnStderr) -> std::io::Result<cli::CliIo> {
+        let mut io = self.replay.launch(launch, stderr)?;
+        self.events.lock().push("launch");
+        let (stop, mut requests) = tokio::sync::mpsc::channel::<oneshot::Sender<()>>(1);
+        let events = self.events.clone();
+        let kill = io.kill.clone();
+        tokio::spawn(async move {
+            if let Some(done) = requests.recv().await {
+                events.lock().push("stop with commands");
+                kill.cancel();
+                let _ = done.send(());
+            }
+        });
+        io.stop_with_commands = Some(stop);
+        Ok(io)
+    }
+}
+
+async fn check_command_stop_on_rollback(reject: bool) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let handshake: Vec<_> = ["initialize", "get_settings"].into_iter().flat_map(|request| [
+        Frame::Shim(json!({"type": "control_request", "request_id": format!("id-{request}"), "request": {"subtype": request}})),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": format!("id-{request}"), "response": {}
+        }})),
+    ]).collect();
+    let cli = Arc::new(RollbackCli { replay: replay_cli(vec![handshake.clone(), handshake]), events: events.clone() });
+    let config = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli,
+        config.path().into(),
+        config.path().join("pending"),
+        cwd.path().canonicalize().unwrap(),
+        vec![],
+    )
+    .await;
+    let id = h.new_session().await;
+    let path = history::transcript(config.path(), &h.cwd, &id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let entries = [
+        json!({"type":"user","uuid":"u1","message":{"content":"first"}}),
+        json!({"type":"user","uuid":"u2","parentUuid":"u1","message":{"content":"second"}}),
+    ];
+    std::fs::write(path, entries.map(|e| e.to_string()).join("\n")).unwrap();
+    assert_eq!(*events.lock(), ["launch"]);
+    events.lock().clear();
+    let turns = if reject { 3 } else { 1 };
+    let answer = h.request("_openidea/rollback", json!({"sessionId":id,"turns":turns})).await;
+    events.lock().push("answer");
+    if reject {
+        assert!(answer.unwrap_err().to_string().contains("the session has only 2 turns"));
+        assert_eq!(*events.lock(), ["answer"]);
+    } else {
+        answer.unwrap();
+        assert_eq!(*events.lock(), ["stop with commands", "launch", "answer"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_stops_the_commands_before_it_answers() {
+    check_command_stop_on_rollback(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_rollback_leaves_commands_running() {
+    check_command_stop_on_rollback(true).await;
 }
 
 /// Fork and undo against the real CLI, across connections, in a symlinked directory
@@ -1821,6 +1978,23 @@ fn failures_reported_as_assistant_messages() {
     assert_eq!(failure_of(&real, None), None);
 }
 
+/// What the CLI sends in `bypassPermissions` for a hook's `ask` and for an `ask` rule.
+#[test]
+fn a_hook_or_rule_that_asks_is_told_from_an_ordinary_request() {
+    let hook = json!({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch probe-file"},
+        "decision_reason": "confirm this command", "decision_reason_type": "hook",
+        "decision_reason_hook_event": "PreToolUse", "decision_reason_hook_source": "settings"});
+    assert_eq!(explicit_ask(&hook), Some(json!({"reason": "confirm this command"})));
+    let rule = json!({"decision_reason_type": "rule", "decision_reason_rule_source": "userSettings"});
+    assert_eq!(explicit_ask(&rule), Some(json!({"reason": null})));
+    assert_eq!(explicit_ask(&json!({"tool_name": "Bash"})), None);
+    let ids = |explicit| -> Vec<Value> {
+        permission_options("Bash", explicit).as_array().unwrap().iter().map(|o| o["optionId"].clone()).collect()
+    };
+    assert_eq!(ids(false), ["allow", "allow-always", "reject"]);
+    assert_eq!(ids(true), ["allow", "reject"]);
+}
+
 #[test]
 fn permission_answers() {
     let input = json!({"command": "ls"});
@@ -2132,6 +2306,172 @@ fn rate_limits_and_cost() {
     assert_eq!(usage[0].update["cost"], json!({"amount": 0.5, "currency": "USD"}));
 }
 
+fn subagent_messages(name: &str) -> Vec<Value> {
+    let path = Path::new(FIXTURES).join(format!("{name}.jsonl"));
+    std::fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+fn apply_updates(c: &mut Conversation, updates: impl IntoIterator<Item = Update>) {
+    for u in updates {
+        c.apply(Some(&u.session), &u.update, 1.0);
+    }
+}
+
+fn cards(c: &Conversation) -> Vec<(AgentSubagentStatus, Option<&str>)> {
+    c.main
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            AgentEntry::Subagent { status, reply, .. } => Some((*status, reply.as_deref())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn play_subagents(name: &str, mut check: impl FnMut(&Value, &Conversation)) -> Conversation {
+    let mut t = Translator::new("s", PathBuf::from("/w"), true);
+    let mut c = Conversation::default();
+    for msg in subagent_messages(name) {
+        apply_updates(&mut c, t.on_message(&msg));
+        check(&msg, &c);
+    }
+    c
+}
+
+#[test]
+fn a_resumed_subagent_works_again_and_shows_its_new_answer() {
+    let mut starts = 0;
+    let c = play_subagents("resumed_twice", |msg, c| {
+        if msg["subtype"] == "task_started" && msg["task_type"] == "local_agent" {
+            starts += 1;
+            assert_eq!(cards(c)[0].0, AgentSubagentStatus::Running, "run {starts}");
+        }
+    });
+    assert_eq!(starts, 3);
+    assert_eq!(cards(&c), [(AgentSubagentStatus::Done, Some("three"))]);
+}
+
+#[test]
+fn subagents_resumed_together_finish_on_their_own() {
+    use AgentSubagentStatus::{Done, Running};
+
+    let mut b_finished = false;
+    let c = play_subagents("resumed_parallel", |msg, c| {
+        if msg["subtype"] == "task_notification" && msg["summary"] == "beta2" {
+            assert_eq!(cards(c), [(Running, Some("alpha1")), (Done, Some("beta2"))]);
+            b_finished = true;
+        }
+    });
+    assert!(b_finished);
+    assert_eq!(cards(&c), [(Done, Some("alpha2")), (Done, Some("beta2"))]);
+}
+
+#[test]
+fn a_subagent_that_resumes_itself_works_again() {
+    use AgentSubagentStatus::{Done, Running};
+
+    let mut states = Vec::new();
+    let c = play_subagents("resumed_itself", |msg, c| {
+        if msg["summary"] == "waiting" {
+            assert_eq!(cards(c), [(Done, Some("waiting"))]);
+            states.push(Done);
+        }
+        if msg["subtype"] == "task_started" && msg["task_type"] == "local_agent" {
+            states.push(cards(c)[0].0);
+        }
+    });
+    assert_eq!(states, [Running, Done, Running]);
+    assert_eq!(cards(&c), [(Done, Some("finished"))]);
+}
+
+#[test]
+fn a_report_of_another_run_leaves_the_current_one() {
+    let messages = subagent_messages("resumed_twice");
+    let mut starts = messages.iter().filter(|m| m["subtype"] == "task_started" && m["task_type"] == "local_agent");
+    let first = starts.next().unwrap();
+    let second = starts.next().unwrap();
+    for with_tool in [true, false] {
+        let mut t = Translator::new("s", PathBuf::from("/w"), true);
+        let mut c = Conversation::default();
+        for msg in &messages {
+            apply_updates(&mut c, t.on_message(msg));
+            if msg == second {
+                break;
+            }
+        }
+        let report = |mut fields: Value| {
+            fields["type"] = json!("system");
+            fields["subtype"] = json!("task_notification");
+            fields["task_id"] = second["task_id"].clone();
+            fields
+        };
+        for stale in [
+            json!({"status": "completed", "run_id": first["run_id"], "tool_use_id": second["tool_use_id"]}),
+            json!({"status": "completed", "tool_use_id": first["tool_use_id"]}),
+            json!({"status": "stopped"}),
+        ] {
+            apply_updates(&mut c, t.on_message(&report(stale.clone())));
+            assert_eq!(cards(&c)[0].0, AgentSubagentStatus::Running, "{stale}");
+        }
+        let mut report = report(json!({"status": "completed"}));
+        if with_tool {
+            report["tool_use_id"] = second["tool_use_id"].clone();
+        }
+        apply_updates(&mut c, t.on_message(&report));
+        assert_eq!(cards(&c)[0].0, AgentSubagentStatus::Done);
+    }
+}
+
+#[test]
+fn a_resumed_subagent_waits_for_permission() {
+    use AgentSubagentStatus::{Done, NeedsInput, Running};
+
+    let messages = subagent_messages("resumed_permission");
+    let start = messages.iter().position(|m| m["subtype"] == "task_started" && m["is_backgrounded"] == true).unwrap();
+    let ask = messages.iter().find(|m| m["type"] == "control_request").unwrap();
+    for early in [false, true] {
+        let mut t = Translator::new("s", PathBuf::from("/w"), true);
+        let mut c = Conversation::default();
+        for msg in &messages[..start] {
+            apply_updates(&mut c, t.on_message(msg));
+        }
+        let session = t.session_of_agent(ask["request"]["agent_id"].as_str());
+        if early {
+            apply_updates(&mut c, t.child_state(&session, true));
+            assert_eq!(cards(&c)[0].0, Done);
+        }
+        apply_updates(&mut c, t.on_message(&messages[start]));
+        if !early {
+            apply_updates(&mut c, t.child_state(&session, true));
+        }
+        assert_eq!(cards(&c)[0].0, NeedsInput);
+        apply_updates(&mut c, t.child_state(&session, true));
+        apply_updates(&mut c, t.child_state(&session, false));
+        assert_eq!(cards(&c)[0].0, NeedsInput);
+        apply_updates(&mut c, t.child_state(&session, false));
+        assert_eq!(cards(&c)[0].0, Running);
+    }
+}
+
+#[test]
+fn replay_without_task_starts_leaves_finished_subagents_closed() {
+    let mut t = Translator::new("s", PathBuf::from("/w"), true);
+    let mut c = Conversation::default();
+    let mut closed = false;
+    for msg in subagent_messages("resumed_twice") {
+        if !msg["parent_tool_use_id"].is_null() || msg["type"] == "system" {
+            continue;
+        }
+        apply_updates(&mut c, t.on_message(&msg));
+        closed |= msg["tool_use_result"]["status"] == "completed";
+        if closed {
+            assert_eq!(cards(&c), [(AgentSubagentStatus::Done, Some("one"))]);
+        }
+    }
+    assert!(closed);
+    assert!(t.stop_children().is_empty());
+}
+
 #[test]
 fn tool_calls_plans_and_subagents() {
     let mut t = Translator::new("s", PathBuf::from("/w"), true);
@@ -2391,7 +2731,13 @@ impl Cli for AsRoot {
                 }
             });
         }
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -2426,7 +2772,13 @@ impl Cli for InitHandshakeFails {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -2468,7 +2820,13 @@ impl Cli for NonUtf8Stdout {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 

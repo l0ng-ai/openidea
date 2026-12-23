@@ -766,7 +766,7 @@ fn write_entry(shelf: &Path, info: Info, patch: &str, snapshot: Option<&str>) ->
         }
         let mut file = tempfile::NamedTempFile::new_in(&dir)?;
         file.write_all(patch.as_bytes())?;
-        file.persist(dir.join(PATCH)).map_err(|error| error.error)?;
+        ide_core::replace::persist(file, &dir.join(PATCH))?;
         Ok(())
     };
     if let Err(e) = write() {
@@ -916,7 +916,7 @@ fn delete_paths_in_entry(shelf: &Path, id: &str, paths: &HashSet<&String>) -> Id
     info.files = changed_files(&remaining);
     let mut file = tempfile::NamedTempFile::new_in(&dir)?;
     file.write_all(remaining.as_bytes())?;
-    file.persist(dir.join(PATCH)).map_err(|error| error.error)?;
+    ide_core::replace::persist(file, &dir.join(PATCH))?;
     std::fs::write(dir.join(INFO), serde_json::to_vec_pretty(&info).map_err(|e| IdeError::internal(e.to_string()))?)?;
     Ok(())
 }

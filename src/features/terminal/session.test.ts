@@ -9,6 +9,7 @@ import {
   unbindTerminals,
   useTerminals,
 } from "./store";
+import type { IDecoration } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FIT_SETTLE_MS } from "./fit";
 import { findTerminalLinks, type TerminalLink } from "./links";
@@ -226,6 +227,15 @@ describe("terminal clear output", () => {
     session.term.resize(20, 4);
     return session;
   };
+  /** Disposed decorations xterm would still colour cells with. */
+  const staleDecorations = (session: TerminalSession) => {
+    const { _lineCache } = (
+      session.term as unknown as {
+        _core: { _decorationService: { _lineCache: { _decorationsByLine: Map<number, IDecoration[]> } } };
+      }
+    )._core._decorationService;
+    return [..._lineCache._decorationsByLine.values()].flat().filter((d) => d.isDisposed).length;
+  };
   const start = async (session: TerminalSession) => {
     let onmessage: ((chunk: string) => void) | null = null;
     ipc.commands.termSpawn.mockImplementationOnce(
@@ -304,6 +314,47 @@ describe("terminal clear output", () => {
       expect(lines).not.toContain("old-1");
       expect(lines).toContain("new-0");
       expect(lines).toContain("new-11");
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it.each(["\x1b[H\x1b[2J", "\x1b[H\x1b[2J\x1b[3J", "\x1b[H\x1b[J"])(
+    "drops the decorations of the rows a program erases with %j (#12283)",
+    async (erase) => {
+      const session = create();
+      const { term } = session;
+      try {
+        term.resize(20, 8);
+        await write(session, "link\r\n".repeat(6));
+        for (let y = 0; y < 6; y++) {
+          const marker = term.registerMarker(y - term.buffer.active.cursorY)!;
+          term.registerDecoration({ marker, x: 0, width: 4, foregroundColor: "#112233" });
+        }
+        await write(session, erase);
+        await write(session, "text\r\n".repeat(6));
+        expect(staleDecorations(session)).toBe(0);
+      } finally {
+        session.dispose();
+      }
+    },
+  );
+
+  it("drops decorations whose markers are disposed right after them, as the search addon does (#8547)", async () => {
+    const session = create();
+    const { term } = session;
+    try {
+      await write(session, "dede\r\ndede\r\n");
+      const found = [0, 0, 1, 1].map((y, i) => {
+        const marker = term.registerMarker(y - term.buffer.active.cursorY)!;
+        return { marker, decoration: term.registerDecoration({ marker, x: i % 2, backgroundColor: "#112233" })! };
+      });
+      // The second one of a row first: its line turns -1 between the others while its deletion is pending.
+      for (const i of [1, 0, 2, 3]) {
+        found[i]!.decoration.dispose();
+        found[i]!.marker.dispose();
+      }
+      expect(staleDecorations(session)).toBe(0);
     } finally {
       session.dispose();
     }
@@ -916,5 +967,49 @@ describe("terminal tab spinner state (#3831)", () => {
     await session.start();
     expect(session.state).toMatchObject({ status: "error", commandRunning: false, progress: null });
     session.dispose();
+  });
+});
+
+describe("composed text", () => {
+  const initialPlatform = usePlatform.getState();
+  afterEach(() => {
+    usePlatform.setState(initialPlatform);
+    ipc.commands.termWrite.mockReset();
+  });
+
+  it.each(["windows", "linux", "macos"])("sends every one of the same syllables typed in a row on %s", async (os) => {
+    usePlatform.setState({ os });
+    ipc.commands.termWrite.mockReset();
+    ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "zsh" });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const session = new TerminalSession({ key: `s-ime-${os}`, cwd: "/repo", onChange() {}, onFocus() {} });
+    Object.defineProperty(session.host, "offsetWidth", { configurable: true, get: () => 400 });
+    Object.defineProperty(session.host, "offsetHeight", { configurable: true, get: () => 300 });
+    // jsdom has no canvas for the marks beside the scrollbar.
+    session.term.options.scrollbar = { width: 0 };
+    try {
+      session.attach(container);
+      await session.start();
+      await vi.waitFor(() => expect(session.term.textarea).toBeTruthy());
+      const textarea = session.term.textarea!;
+      const fire = (type: string, data: string) =>
+        textarea.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+      fire("compositionstart", "");
+      for (const last of [false, false, true]) {
+        fire("compositionupdate", "ㅋ");
+        textarea.value += "ㅋ";
+        fire("compositionend", "ㅋ");
+        // Korean input begins the next syllable right after the one it ends.
+        if (!last) fire("compositionstart", "");
+        // oxlint-disable-next-line no-await-in-loop -- xterm sends each syllable from a timer
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      const sent = () => ipc.commands.termWrite.mock.calls.map((c) => c[1] as string).join("");
+      await vi.waitFor(() => expect(sent()).toBe("ㅋㅋㅋ"));
+    } finally {
+      session.dispose();
+      container.remove();
+    }
   });
 });

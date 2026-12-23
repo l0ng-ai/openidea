@@ -181,6 +181,7 @@
   padding: 0 var(--island-gap);
 }
 .lightEditIsland {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -189,6 +190,15 @@
   overflow: hidden;
   background: var(--bg-island);
   border-radius: var(--island-radius);
+}
+.lightEditIsland::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-panel) + 1);
+  border: 1px solid var(--border-island);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 /* Settings › Appearance › "Use project colors in main toolbar" off.
