@@ -146,6 +146,83 @@ final class BlogController extends AbstractController
     expect(routes[0]).toMatchObject({ framework: "Symfony", line: 8, col: 4 });
   });
 
+  it("shows a placeholder by its name, without its requirement, default or entity", () => {
+    const routes = parse(
+      "src/Controller/BlogController.php",
+      `<?php
+#[Route('/{_locale<en|nl>}/blog')]
+class BlogController {
+    #[Route('/{page<\\d+>?1}', methods: ['GET'])]
+    public function index() {}
+    #[Route('/{year<\\d{4}>}/{slug:post.slug}.{_format<html|rss>?html}')]
+    public function show() {}
+    #[Route('/files/{path<.+/[^/]+>}/raw')]
+    public function raw() {}
+    #[Route('/{!sort?}/{größe}')]
+    public function sorted() {}
+}
+`,
+    );
+    expect(shown(routes)).toEqual([
+      "GET /{_locale}/blog/{page} BlogController::index",
+      "* /{_locale}/blog/{year}/{slug}.{_format} BlogController::show",
+      "* /{_locale}/blog/files/{path}/raw BlogController::raw",
+      "* /{_locale}/blog/{sort}/{größe} BlogController::sorted",
+    ]);
+    const older = `<?php\nclass Old {\n  /** @Route("/old/{id<\\d+>?1}") */\n  public function show() {}\n}\n`;
+    expect(shown(parse("src/Controller/Old.php", older))).toEqual(["* /old/{id} Old::show"]);
+  });
+
+  it("reads the methods named by the constants of Request", () => {
+    const routes = parse(
+      "src/Controller/Api.php",
+      `<?php
+class Api {
+    #[Route('/a', methods: [Request::METHOD_POST])]
+    public function a() {}
+    #[Route('/b', methods: ['GET', \\Symfony\\Component\\HttpFoundation\\Request::METHOD_PUT])]
+    public function b() {}
+    #[Route('/c', methods: Request::METHOD_DELETE)]
+    public function c() {}
+    #[Route('/d', methods: self::METHOD_LIST)]
+    public function d() {}
+}
+`,
+    );
+    expect(shown(routes)).toEqual([
+      "POST /a Api::a",
+      "GET /b Api::b",
+      "PUT /b Api::b",
+      "DELETE /c Api::c",
+      "* /d Api::d",
+    ]);
+    const laravel = `<?php\nRoute::match([Request::METHOD_GET, 'post'], '/x', [X::class, 'run']);\n`;
+    expect(shown(parse("routes/web.php", laravel))).toEqual(["GET /x X::run", "POST /x X::run"]);
+  });
+
+  it("reads the localized paths of a route and of its class", () => {
+    const inClass = (prefix: string, route: string) =>
+      parse("src/C.php", `<?php\n${prefix}\nclass C {\n  #[Route(${route})]\n  public function a() {}\n}\n`).map(
+        (r) => r.url,
+      );
+    const about = `['en' => '/about-us', "nl" => '/over-ons'], name: 'about'`;
+    expect(inClass("", about)).toEqual(["/about-us", "/over-ons"]);
+    expect(inClass("", `name: 'about', path: ${about}`)).toEqual(["/about-us", "/over-ons"]);
+    expect(inClass("#[Route('/site')]", about)).toEqual(["/site/about-us", "/site/over-ons"]);
+    const prefix = "#[Route(['en' => '/en', 'nl' => '/nl'])]";
+    expect(inClass(prefix, "'/contact'")).toEqual(["/en/contact", "/nl/contact"]);
+    expect(inClass(prefix, about)).toEqual(["/en/about-us", "/nl/over-ons"]);
+    expect(inClass("", "['en' => '/{page<[a-z]{1,2}>}', 'nl' => '/{page<[a-z]{1,2}>}']")).toEqual(["/{page}"]);
+    // A path only known at runtime is left out, alone or with the others.
+    expect(inClass("", "['en' => self::EN, 'nl' => '/over-ons']")).toEqual(["/over-ons"]);
+    expect(inClass("", "['en' => self::EN]")).toEqual([]);
+    expect(inClass("", "self::PATHS")).toEqual([]);
+    // Symfony 5's array of options has no locales.
+    expect(inClass("", "['path' => '/foo', 'name' => 'app_foo']")).toEqual([]);
+    const annotation = `<?php\nclass Old {\n  /** @Route(path={"en": "/a", "nl": "/b"}) */\n  public function a() {}\n}\n`;
+    expect(parse("src/Old.php", annotation)).toEqual([]);
+  });
+
   it("gives a class's methods to routes that name none, and reads an invokable controller", () => {
     const api = parse(
       "src/Controller/Api.php",
@@ -246,6 +323,42 @@ redirect:
     expect(shown(parse("config/routes/admin.yml", "admin:\n  path: /admin\n  controller: App\\Admin::home\n"))).toEqual(
       ["* /admin Admin::home"],
     );
+    const more = parse(
+      "config/routes.yaml",
+      `about:
+    path:
+        # One for each locale.
+        en: /about-us
+
+        'nl': "/over-ons"
+        pt_BR : /{page<\\d+>?1}
+    controller: App\\About::show
+    methods: [GET]
+everything:
+    path: /{path}
+    controller: App\\Spa::index
+    requirements:
+        path: .+
+    defaults:
+        controller: x
+flow:
+    path: { en: /a, nl: /b }
+    controller: App\\Flow::index
+json:
+    path: {"en":"/a","nl":"/b"}
+    controller: App\\Flow::json
+quoted:
+    path: '{slug}'
+    controller: App\\Page::show
+`,
+    );
+    expect(shown(more)).toEqual([
+      "GET /about-us About::show",
+      "GET /over-ons About::show",
+      "GET /{page} About::show",
+      "* /{path} Spa::index",
+      "* /{slug} Page::show",
+    ]);
     // Other YAML that happens to say `controller:` is not a routes file.
     expect(parse("config/services.yaml", "home:\n  path: /\n  controller: App\\Home::index\n")).toEqual([]);
   });
