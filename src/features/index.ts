@@ -109,6 +109,7 @@ const deferred: Feature[] = [
   { name: "github-workflows", load: () => import("./github-workflows") },
   { name: "go-playground", load: () => import("./go-playground") },
   { name: "github-expressions", load: () => import("./github-expressions") },
+  { name: "makefile", load: () => import("./makefile") },
   { name: "http-client", load: () => import("./http-client") },
   { name: "cucumber", load: () => import("./cucumber") },
   { name: "pytest", load: () => import("./pytest") },
