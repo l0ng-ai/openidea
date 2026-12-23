@@ -159,6 +159,58 @@ describe("Python Invert if statement intention", () => {
     expect(offered("if a:\n    x = 1\nelse:\n    |y = 2\n")).toBe(false);
   });
 
+  it.each([
+    ["a comparison", "if (a\n        == b):", "if (a\n        != b):"],
+    ["a comparison on its own lines", "if (\n    a\n    < b\n):", "if (\n    a\n    >= b\n):"],
+    ["a negated group", "if not (\n    a\n    and b\n):", "if (\n    a\n    and b\n):"],
+    ["a group after another operand", "if a and not (b\n        or c):", "if (not a or b\n        or c):"],
+    ["a call chain", "if (a\n        .b()):", "if (not a\n        .b()):"],
+    ["a break between strings", "if (a == 'x'\n        'y'):", "if (a != 'x'\n        'y'):"],
+  ])("keeps the parentheses that %s over several lines needs", (_, before, after) => {
+    expect(invert(`|${before}\n    x()\nelse:\n    y()\n`).text).toBe(`${after}\n    y()\nelse:\n    x()\n`);
+  });
+
+  it.each([
+    ["a call's arguments", "if f(\n    a,\n):", "if not f(\n    a,\n):"],
+    ["a wrapped call's arguments", "if (f(\n    a,\n)):", "if not f(\n    a,\n):"],
+    ["a triple-quoted string", 'if (a == """\n"""):', 'if a != """\n""":'],
+    ["a backslash in a comparison", "if a \\\n        == b:", "if a \\\n        != b:"],
+  ])("adds no parentheses for a line break in %s", (_, before, after) => {
+    expect(invert(`|${before}\n    x()\nelse:\n    y()\n`).text).toBe(`${after}\n    y()\nelse:\n    x()\n`);
+  });
+
+  it("joins operands split by a backslash before or after the operator", () => {
+    for (const condition of ["a \\\n        and b == c", "a and \\\n        b == c"])
+      expect(invert(`|if ${condition}:\n    x()\nelse:\n    y()\n`).text).toBe(
+        "if not a or b != c:\n    y()\nelse:\n    x()\n",
+      );
+  });
+
+  it.each([
+    ["before a closing parenthesis", "(a == b \\\n)", "a != b"],
+    ["before a group's closing parenthesis", "(a == b \\\n) and c", "a != b or not c"],
+    ["after a negated group's name", "not (a \\\n)", "a"],
+    ["inside is not", "a is \\\n    not b", "a is b"],
+    ["inside not in", "a not \\\n    in b", "a in b"],
+  ])("reads a backslash line break %s", (_, before, after) => {
+    expect(invert(`|if ${before}:\n    x()\nelse:\n    y()\n`).text).toBe(`if ${after}:\n    y()\nelse:\n    x()\n`);
+  });
+
+  it("does not take the start of a non-ASCII name for not", () => {
+    expect(negatePythonCondition("noté == b")).toBe("noté != b");
+    expect(invert("|if (noté\n    == b):\n    x()\nelse:\n    y()\n").text).toBe(
+      "if (noté\n    != b):\n    y()\nelse:\n    x()\n",
+    );
+  });
+
+  it("separates the condition from an if written without a space", () => {
+    expect(invert("|if(a == b):\n    x()\nelse:\n    y()\n").text).toBe("if a != b:\n    y()\nelse:\n    x()\n");
+    expect(invert("|if(é == b):\n    x()\nelse:\n    y()\n").text).toBe("if é != b:\n    y()\nelse:\n    x()\n");
+    expect(invert("|if(a\n   == b):\n    x()\nelse:\n    y()\n").text).toBe(
+      "if(a\n   != b):\n    y()\nelse:\n    x()\n",
+    );
+  });
+
   it("is not offered for elif chains, outside if statements, or on inline bodies", () => {
     expect(offered("|if a:\n    x()\nelif b:\n    y()\nelse:\n    z()\n")).toBe(false);
     expect(offered("y = a |if b else c\n")).toBe(false);
