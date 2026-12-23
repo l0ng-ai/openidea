@@ -523,6 +523,31 @@ describe("execution point", () => {
     },
   );
 
+  it.each([
+    ["Rust", "fn f() {", "let r: &'static str = name; let d = 'c';", "name: 1"],
+    ["Rust", "fn f() {", "'outer: loop { use(name); break 'outer; }", "name: 1"],
+    ["Rust", "fn f() {", "let d = 'c'; use(name); let s = \"name's\";", "name: 1"],
+    ["Rust", "fn f() {", "let s: &'static str = \"c's name\";", null],
+    ["Rust", "fn f() {", "let x: (&'c str, &'c str) = name;", "name: 1"],
+    ["Rust", "fn f() {", "'c: loop { break 'c; }", null],
+    ["Java", "class A { void f() {", "/* don't */ use(name, 'c');", "name: 1"],
+    ["C++", "void f() {", "int n = 1'000 + name + 2'000;", "name: 1"],
+    ["C++", "void f() {", "int n = 0xa'c'e;", null],
+    ["C++", "void f() {", "auto s = 'c' + u8\"name\"; // name isn't", null],
+    ["JavaScript", "function f() {", "x = /'/.test(name) || a === 'c';", "name: 1"],
+    ["TSX", "function f() {", "x = <p>don't {name} won't</p>;", "name: 1"],
+    ["TSX", "function f() {", "x = <p>don't name won't</p>;", null],
+    ["Python", "def f():", "    größe = name  # e's", "größe: 3, name: 1"],
+    ["Kotlin", "fun f() {", "/* don't */ use(name, 'c')", "name: 1"],
+  ])("tells literals from other quotes in %s: %s %s", async (language, head, code, expected) => {
+    const parser = await languages.find((l) => l.name === language)!.load();
+    const view = makeView(`${head}\n${code}`, parser);
+    const values = { name: "1", c: "2", größe: "3", e: "4", gr: "5" };
+    useExecutionPoint.setState({ path: ctx.path, line: 1, top: true, values });
+    await flush();
+    expect(view.dom.querySelector(`.${styles.inlineValue}`)?.textContent ?? null).toBe(expected);
+  });
+
   it("replaces inline values when switching selected frames in the same file", async () => {
     const parser = await languages.find((l) => l.name === "Python")!.load();
     const view = makeView(

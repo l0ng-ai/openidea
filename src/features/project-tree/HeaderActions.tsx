@@ -113,6 +113,7 @@ const APPEARANCE_OPTIONS: Array<[ToggleOption, string]> = [
   ["showFileDetails", "File Details"],
   ["horizontalScroll", "Horizontal Scrolling"],
   ["treeStickyScroll", "Sticky Folders"],
+  ["flattenPackages", "Flatten Packages"],
   ["compact", "Compact Middle Packages"],
 ];
 
@@ -201,7 +202,10 @@ export function useProjectHeaderMenu(): MenuItem[] {
           ? [option("showUnityMeta", "Show Meta Files"), option("showUnityGenerated", "Show Generated Files")]
           : []),
         ...(unityProject ? [option(...META_WARNINGS)] : []),
-        ...APPEARANCE_OPTIONS.map(([key, label]) => option(key, label)),
+        ...APPEARANCE_OPTIONS.map(([key, label]) =>
+          // IDEA's name for the same switch while packages are flattened.
+          option(key, key === "compact" && options.flattenPackages ? "Hide Empty Middle Packages" : label),
+        ),
         { kind: "separator" },
         { id: "project.fileNesting", label: "File Nesting…", run: openFileNestingDialog },
       ],

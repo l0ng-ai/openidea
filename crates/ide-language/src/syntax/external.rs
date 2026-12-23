@@ -235,6 +235,8 @@ mod tests {
         );
         assert_eq!(outline[1].kind, SymbolKind::Method);
 
+        assert_eq!(super::super::Syntax::new().outline(&lang, text), outline, "without an open document");
+
         let folds = folding(&lang, text).unwrap();
         assert_eq!(folds, [FoldRange { start_line: 0, end_line: 1, kind: FoldKind::Comment }]);
         set_external_syntax(None);

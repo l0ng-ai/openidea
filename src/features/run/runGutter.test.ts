@@ -8,8 +8,10 @@ import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { cargoTargetsForFile, invalidateCargoTargets, loadCargoTargets, watchCargoTargets } from "./cargoTargets";
 import { activate } from "./index";
-import { runGutter } from "./runGutter";
+import { gutterTestState, runGutter } from "./runGutter";
 import { useRun } from "./store";
+import { detectRunTargets, zigTargets } from "./targets";
+import { phpunitParser, rubyParser, zigParser, jsParser, type TestOutputParser } from "./testing";
 import { TestResults } from "./testing/results";
 import { clearTestStates, recordTestStates } from "./testing/states";
 
@@ -272,5 +274,125 @@ describe("runGutter", () => {
       view.destroy();
       clearTestStates();
     }
+  });
+
+  it("runs a Rails test by its new description when only its spaces change", async () => {
+    const path = `${ROOT}/test/page_test.rb`;
+    const view = new EditorView({
+      doc: 'class PageTest < ActiveSupport::TestCase\n  test "a_b" do\n  end\nend\n',
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "ruby", uiMode: null, readOnly: false })],
+    });
+    const icons = () =>
+      [...view.dom.querySelectorAll('[role="button"][aria-label^="Run"] svg')].map((i) => i.getAttribute("data-icon"));
+    try {
+      await expect.poll(icons).toEqual(["gutter-run-all", "gutter-run"]);
+      const results = new TestResults();
+      results.apply([{ type: "result", path: ["PageTest", "test_0001_a b"], status: "passed" }]);
+      recordTestStates(results);
+      expect(icons()).toEqual(["gutter-run-passed", "gutter-run"]);
+      const at = view.state.doc.toString().indexOf("a_b");
+      view.dispatch({ changes: { from: at, to: at + 3, insert: "a b" } });
+      await expect.poll(icons).toEqual(["gutter-run-passed", "gutter-run-passed"]);
+    } finally {
+      view.destroy();
+      clearTestStates();
+    }
+  });
+});
+
+describe("run icons of tests named by text", () => {
+  afterEach(() => clearTestStates());
+
+  /** The icon state of every test in `source`, after a run that printed `output`. */
+  function icons(file: string, source: string[], parser: TestOutputParser, output: string[]) {
+    const results = new TestResults();
+    for (const line of output) results.apply(parser.feed(line));
+    results.finish(1);
+    recordTestStates(results);
+    const targets = file.endsWith(".zig") ? zigTargets(source.join("\n")) : detectRunTargets(source.join("\n"), file);
+    return Object.fromEntries(targets.map((t) => [t.path.at(-1), gutterTestState(t, `${ROOT}/${file}`)]));
+  }
+
+  it("shows a Vitest failure on the failed test only", () => {
+    const source = [
+      "describe('parser (v2)', () => {",
+      "  test('parse (a)', () => {});",
+      "  test('parse (b)', () => {});",
+      "  test('reads config.json', () => {});",
+      "  test('json', () => {});",
+      "  test.each([1, 2])('adds (%i)', () => {});",
+      "});",
+    ];
+    const output = [
+      " × a.test.ts > parser (v2) > parse (a) 4ms",
+      " ✓ a.test.ts > parser (v2) > parse (b) 0ms",
+      " × a.test.ts > parser (v2) > reads config.json 0ms",
+      " ✓ a.test.ts > parser (v2) > json 0ms",
+      " ✓ a.test.ts > parser (v2) > adds (1) 0ms",
+      " × a.test.ts > parser (v2) > adds (2) 1ms",
+    ];
+    expect(icons("a.test.ts", source, jsParser(), output)).toEqual({
+      "parser (v2)": "failed",
+      "parse (a)": "failed",
+      "parse (b)": "passed",
+      "reads config.json": "failed",
+      json: "passed",
+      "adds (%i)": "failed",
+    });
+  });
+
+  it("shows a Minitest failure on the failed test only", () => {
+    const source = [
+      "class ParserTest < ActiveSupport::TestCase",
+      '  test "parse (a)" do',
+      "  end",
+      '  test "parse (b)" do',
+      "  end",
+      "  [1, 2].each do |i|",
+      '    test "adds (#{i})" do',
+      "    end",
+      "  end",
+      "end",
+    ];
+    const output = [
+      "ParserTest#test_parse_(b) = 0.00 s = .",
+      "ParserTest#test_adds_(1) = 0.00 s = .",
+      "ParserTest#test_adds_(2) = 0.00 s = F",
+      "ParserTest#test_parse_(a) = 0.00 s = F",
+    ];
+    expect(icons("test/parser_test.rb", source, rubyParser(), output)).toEqual({
+      ParserTest: "failed",
+      "test_parse_(a)": "failed",
+      "test_parse_(b)": "passed",
+      "test_adds_(#{i})": "failed",
+    });
+  });
+
+  it("shows a Pest failure on the failed test only", () => {
+    const test = (name: string, failed: boolean) => [
+      `##teamcity[testStarted name='${name}' locationHint='pest_qn://tests/ParserTest.php::${name}']`,
+      ...(failed ? [`##teamcity[testFailed name='${name}' message='no' details='']`] : []),
+      `##teamcity[testFinished name='${name}' duration='1']`,
+    ];
+    const source = ["<?php", "it('parses (a)', function () {});", "it('parses (b)', function () {});"];
+    const output = [...test("it parses (a)", true), ...test("it parses (b)", false)];
+    expect(icons("tests/ParserTest.php", source, phpunitParser(), output)).toEqual({
+      "it parses (a)": "failed",
+      "it parses (b)": "passed",
+    });
+  });
+
+  it("shows a Zig failure on the failed test only", () => {
+    const source = ['test "parse (a)" {', "}", 'test "parse (b)" {', "}"];
+    const output = [
+      "1/2 parser.test.parse (a)...FAIL (Unexpected)",
+      "2/2 parser.test.parse (b)...OK",
+      "1 passed; 0 skipped; 1 failed.",
+    ];
+    expect(icons("src/parser.zig", source, zigParser(), output)).toEqual({
+      "parse (a)": "failed",
+      "parse (b)": "passed",
+    });
   });
 });

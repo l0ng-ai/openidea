@@ -618,6 +618,7 @@ fn run_streaming(
 pub fn pull(
     ep: &DockerEndpoint,
     reference: &str,
+    platform: Option<&str>,
     auth: Option<&RegistryAuth>,
     cancel: &CancellationToken,
     on_output: &dyn Fn(String),
@@ -626,11 +627,13 @@ pub fn pull(
     if reference.is_empty() || reference.starts_with('-') {
         return Err(IdeError::invalid("enter an image name, e.g. postgres:16"));
     }
-    let Some(auth) = auth else { return run_streaming(ep, None, &["pull", reference], cancel, on_output) };
+    let platform = platform.map(|p| format!("--platform={p}"));
+    let args: Vec<&str> = ["pull"].into_iter().chain(platform.as_deref()).chain([reference]).collect();
+    let Some(auth) = auth else { return run_streaming(ep, None, &args, cancel, on_output) };
     let config = TempConfig::new()?;
     on_output(format!("Logging in to {} as {}", auth.address, auth.username));
     login_in(ep, &config.dir, auth, Some(cancel))?;
-    run_streaming(ep, Some(&config.dir), &["pull", reference], cancel, on_output)
+    run_streaming(ep, Some(&config.dir), &args, cancel, on_output)
 }
 
 /// `docker push <target>`, tagging `source` as `target` first when they differ (IDEA's Push
@@ -864,10 +867,11 @@ pub fn cli(
 mod local_tests {
     use super::*;
 
-    /// #9060: Push Image tags the image as the target first when the names differ.
+    /// #9060: Push Image tags the image as the target first when the names differ. A pull names the
+    /// platform only when one is asked for. One test: both point `OPENIDEA_DOCKER` at a script.
     #[cfg(unix)]
     #[test]
-    fn push_tags_the_image_as_the_target_first() {
+    fn push_tags_the_image_first_and_pull_names_the_platform() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("calls");
@@ -880,13 +884,17 @@ mod local_tests {
         let cancel = CancellationToken::new();
         push(&ep, "app:latest", "registry.example.com/team/app:1.0", None, &cancel, &|_| {}).unwrap();
         push(&ep, "app:latest", "app:latest", None, &cancel, &|_| {}).unwrap();
+        pull(&ep, "nginx:1.27", None, None, &cancel, &|_| {}).unwrap();
+        pull(&ep, "nginx:1.27", Some("linux/amd64"), None, &cancel, &|_| {}).unwrap();
         let calls = std::fs::read_to_string(&log).unwrap();
         assert_eq!(
             calls.lines().collect::<Vec<_>>(),
             [
                 "tag app:latest registry.example.com/team/app:1.0",
                 "push registry.example.com/team/app:1.0",
-                "push app:latest"
+                "push app:latest",
+                "pull nginx:1.27",
+                "pull --platform=linux/amd64 nginx:1.27"
             ]
         );
         assert!(push(&ep, "app:latest", " ", None, &cancel, &|_| {}).is_err());

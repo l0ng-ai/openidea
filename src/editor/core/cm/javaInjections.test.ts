@@ -4,6 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { highlightTree, tags as t, type Tag } from "@lezer/highlight";
 import { findLanguageDescription, loadSupport } from "./languages";
 import { openideaHighlightStyle } from "./highlight";
+import { javaSqlStatements } from "./javaInjections";
 
 let java: LanguageSupport;
 
@@ -98,6 +99,132 @@ interface UserMapper {
       "select",
     );
     expectPlainString('import com.example.Select;\ninterface M { @Select("select 1") void f(); }', "select");
+  });
+
+  it("highlights SQL in Spring Data JPA @NativeQuery and its countQuery", () => {
+    const doc = `import org.springframework.data.jpa.repository.NativeQuery;
+interface Repo {
+  @NativeQuery(value = "SELECT * FROM User WHERE id = ?1", countQuery = "select count(*) from User", name = "User.where")
+  User find(long id);
+}`;
+    expectTokens(doc, [
+      ["SELECT", t.keyword],
+      ["WHERE", t.keyword],
+      ["select", t.keyword],
+      // SQL's keyword, not a JPQL entity.
+      ["User", t.keyword],
+    ]);
+    expectPlainString(doc, "User.where");
+    expectTokens(
+      'import org.springframework.data.jpa.repository.*;\ninterface R { @NativeQuery("select 1") void f(); }',
+      [["select", t.keyword]],
+    );
+    expectPlainString('import com.example.NativeQuery;\ninterface R { @NativeQuery("select 1") void f(); }', "select");
+  });
+
+  it.each(["jakarta.persistence", "javax.persistence", "org.hibernate.annotations"])(
+    "highlights JPQL in @NamedQuery and SQL in @NamedNativeQuery of %s",
+    (pkg) => {
+      const named = `import ${pkg}.NamedQuery;
+@NamedQuery(name = "User.where", query = "select u from User u " + "where u.email = :email")
+class User {}`;
+      expectTokens(named, [
+        ["select", t.keyword],
+        ["where", t.keyword],
+      ]);
+      // An entity name, not SQL's `USER` keyword.
+      expect(tokens(named).filter((tok) => tok.text === "User" && tok.cls === cls(t.keyword))).toEqual([]);
+      expectPlainString(named, "User.where");
+
+      // Inside the container annotation, through a package import.
+      const native = `import ${pkg}.*;
+@NamedNativeQueries({
+  @NamedNativeQuery(name = "a", query = """
+      SELECT * FROM User
+      """),
+  @NamedNativeQuery(name = "b", query = "DELETE FROM User WHERE id = 1"),
+})
+class User {}`;
+      expectTokens(native, [
+        ["SELECT", t.keyword],
+        ["User", t.keyword],
+        ["DELETE", t.keyword],
+        ["1", t.number],
+      ]);
+    },
+  );
+
+  it("lists the native queries as SQL statements for table and column completion, not the JPQL ones", () => {
+    const doc = `import jakarta.persistence.*;
+import org.springframework.data.jpa.repository.NativeQuery;
+@NamedQuery(name = "a", query = "select u from User u")
+@NamedNativeQuery(name = "b", query = "select 1 " + "from users")
+interface Repo {
+  @NativeQuery("select 2")
+  int two();
+}`;
+    const statements = javaSqlStatements(EditorState.create({ doc, extensions: [java] }));
+    expect(statements.map((parts) => parts.map(({ from, to }) => doc.slice(from, to)))).toEqual([
+      ["select 1 ", "from users"],
+      ["select 2"],
+    ]);
+  });
+
+  it("leaves a project's own @NamedQuery as a plain string", () => {
+    expectPlainString(
+      'import com.example.NamedQuery;\n@NamedQuery(query = "select u from User u") class A {}',
+      "select",
+    );
+    expectPlainString('@NamedQuery(query = "select u from User u") class A {}', "select");
+  });
+
+  it("prefers a class imported by name to a package import before it", () => {
+    expectPlainString(
+      `import jakarta.persistence.*;
+import com.example.NamedQuery;
+@NamedQuery(query = "select u from User u") class A {}`,
+      "select",
+    );
+    expectTokens(
+      `import com.example.*;
+import jakarta.persistence.NamedQuery;
+@NamedQuery(query = "select u from User u") class A {}`,
+      [["select", t.keyword]],
+    );
+  });
+
+  it.each([
+    ["a literal", '/* language=SpEL */ "#a.b"'],
+    ["a literal in parentheses", '(/* language=SpEL */ "#a.b")'],
+  ])("lets a language= comment before %s name the language of a query", (_name, value) => {
+    const doc = `import jakarta.persistence.*;\n@NamedNativeQuery(name = "a", query = ${value}) class A {}`;
+    expectTokens(doc, [["#a", t.standard(t.variableName)]]);
+    expect(javaSqlStatements(EditorState.create({ doc, extensions: [java] }))).toEqual([]);
+  });
+
+  it("lists a query with a language= comment as one SQL statement", () => {
+    const doc = `import jakarta.persistence.*;
+@NamedNativeQuery(name = "a", query = /* language=PostgreSQL */ "select 1") class A {}`;
+    expect(javaSqlStatements(EditorState.create({ doc, extensions: [java] }))).toHaveLength(1);
+  });
+
+  it("highlights the condition of event listeners as SpEL", () => {
+    const doc = `import org.springframework.context.event.EventListener;
+import org.springframework.transaction.event.TransactionalEventListener;
+class C {
+  @EventListener(id = "created", condition = "#event.source != null")
+  void on(Created event) {}
+  @TransactionalEventListener(condition = "@flags.enabled('mail')")
+  void after(Created event) {}
+}`;
+    expectTokens(doc, [
+      ["#event", t.standard(t.variableName)],
+      ["source", t.propertyName],
+      ["null", t.null],
+      ["@flags", t.meta],
+      ["'mail'", t.string],
+    ]);
+    expectPlainString(doc, "created");
   });
 
   it("resolves the annotation through a package import or its qualified name", () => {

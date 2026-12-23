@@ -21,10 +21,10 @@ export function coversJavaApplication(config: Pick<RunConfig, "kind" | "isTest">
 
 /**
  * Whether a coverage runner is known for `config` (cheap; the backend decides for real):
- * cargo test / run / nextest, go test, Maven / Gradle tests, package.json test scripts,
+ * cargo test / run / nextest, go test / run, Go Build that runs the program, Maven / Gradle tests, package.json test scripts,
  * Node.js programs, PHPUnit and Pest, Python and Ruby (scripts, rspec, test rake tasks).
  */
-export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "kind" | "isTest">): boolean {
+export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "kind" | "isTest" | "params">): boolean {
   if (coversJavaApplication(config)) return true;
   if (config.kind === "xcode-test") return true;
   const program = programName(config.command);
@@ -39,7 +39,11 @@ export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "k
       return sub === "test" || sub === "run" || sub === "nextest";
     }
     case "go":
-      return args[0] === "test";
+      return (
+        args[0] === "test" ||
+        args[0] === "run" ||
+        (args[0] === "build" && config.params?.goKind === "build" && config.params.runAfterBuild === "true")
+      );
     case "dotnet":
       return config.kind === "dotnet-test" || args[0] === "test";
     case "mvn":

@@ -271,6 +271,11 @@ fn dotnet_pins_the_sdk_and_creates_a_solution() {
     assert_eq!(pin, None);
     assert_eq!(lines, ["dotnet new console --name Shop --output . --language C#", "dotnet new gitignore"]);
 
+    // A project for an open solution: no solution, pin or .gitignore of its own.
+    let (pin, lines) = render(&[("solution", "existing"), ("sdk", "8.0.404")]);
+    assert_eq!(pin, None);
+    assert_eq!(lines, ["dotnet new console --name Shop --output . --language C#"]);
+
     // With the installed templates listed, the chosen template's options follow, and the fixed
     // language field (hidden then, so it renders empty) is replaced by the template's own.
     let (_, lines) = render(&[
@@ -299,6 +304,7 @@ fn dotnet_pins_the_sdk_and_creates_a_solution() {
     assert_eq!(folder(&[("solution-name", "Store")]), "Store");
     assert_eq!(folder(&[]), "Shop");
     assert_eq!(folder(&[("solution", "false")]), "Shop");
+    assert_eq!(folder(&[("solution", "existing")]), "Shop");
     assert_eq!(folder(&[("solution-name", " ")]), "Shop");
 }
 

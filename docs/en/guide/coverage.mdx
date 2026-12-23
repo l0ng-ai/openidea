@@ -32,7 +32,7 @@ If the coverage tool is missing, a notification names it and offers **Install**,
 | Runtime                     | Configurations                                                             | Coverage tool                                                                                             |
 | --------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | Rust                        | `cargo test`, `cargo run`, `cargo nextest`                                 | `cargo llvm-cov` (install `cargo-llvm-cov` and the `llvm-tools-preview` rustup component)                 |
-| Go                          | `go test`                                                                  | `go test -coverprofile`                                                                                   |
+| Go                          | `go test`; programs (Go 1.20+): `go run`, Go Build that runs the result    | `go test -coverprofile`; `-cover` and `go tool covdata` for programs                                      |
 | .NET                        | `dotnet test` configurations                                               | coverlet.collector or Microsoft.Testing.Extensions.CodeCoverage (see [C# and .NET](/en/languages/csharp)) |
 | Java / Kotlin (Maven)       | Maven configurations that run tests (`test`, `verify`)                     | JaCoCo Maven plugin goals                                                                                 |
 | Java / Kotlin (Gradle)      | Gradle configurations that run tests (`test`, `check`)                     | JaCoCo, applied through an init script                                                                    |
@@ -47,8 +47,9 @@ If the coverage tool is missing, a notification names it and offers **Install**,
 Not supported:
 
 - JAR Application configurations and other `java` command lines: run an Application or Spring Boot configuration, or a Maven or Gradle test configuration.
-- `go run`: Go coverage is collected by `go test`.
 - Deno tasks.
+
+A Go program reports the packages of the main module, or of every module in `go.work`. Go saves the data when `main` returns or the program calls `os.Exit`: a program that ends with a panic or a signal, or that you stop with **Stop**, gives no coverage.
 
 <Note>
   The IDE does not add anything to your project files. For Gradle it passes a temporary init script; for Ruby projects

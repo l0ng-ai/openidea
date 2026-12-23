@@ -81,7 +81,12 @@ describe("coverageSupports", () => {
     expect(coverageSupports(cfg("cargo", ["+nightly", "run"]))).toBe(true);
     expect(coverageSupports(cfg("cargo", ["build"]))).toBe(false);
     expect(coverageSupports(cfg("go", ["test", "./..."]))).toBe(true);
-    expect(coverageSupports(cfg("go", ["run", "."]))).toBe(false);
+    expect(coverageSupports(cfg("go", ["run", "."]))).toBe(true);
+    expect(coverageSupports(cfg("go", ["build", "."]))).toBe(false);
+    const goBuild = (runAfterBuild: string) => ({ kind: "go", params: { goKind: "build", runAfterBuild } });
+    expect(coverageSupports(cfg("go", ["build", "."], goBuild("true")))).toBe(true);
+    expect(coverageSupports(cfg("go", ["build", "."], goBuild("false")))).toBe(false);
+    expect(coverageSupports(cfg("go", ["vet", "./..."]))).toBe(false);
     expect(coverageSupports(cfg("./mvnw", ["test", "-Dtest=A"]))).toBe(true);
     expect(coverageSupports(cfg("gradlew.bat", [":app:test"]))).toBe(true);
     expect(coverageSupports(cfg("mvn", ["package"]))).toBe(false);
