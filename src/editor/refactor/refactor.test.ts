@@ -59,6 +59,46 @@ describe("suggestNames", () => {
     expect(s("(a + b)", "parenthesized_expression")).toEqual(["value"]);
   });
 
+  it.each([
+    ["addresses", "address"],
+    ["statuses", "status"],
+    ["aliases", "alias"],
+    ["movies", "movie"],
+    ["categories", "category"],
+    ["caches", "cache"],
+    ["branches", "branch"],
+    ["boxes", "box"],
+    ["databases", "database"],
+    ["responses", "response"],
+    ["causes", "cause"],
+    ["archives", "archive"],
+    ["leaves", "leaf"],
+    ["heroes", "hero"],
+    ["shoes", "shoe"],
+    ["analyses", "analysis"],
+    ["ellipses", "ellipse"],
+    ["indices", "index"],
+    ["services", "service"],
+    ["ids", "id"],
+    ["lens", "len"],
+  ])("names an element of %s %s", (plural, one) => {
+    expect(s(`${plural}[0]`, "subscript")).toEqual([one, "item", "element"]);
+    expect(s(`${plural}.get(0)`)).toEqual([one, "value"]);
+  });
+
+  it("singularizes the last word only and drops a singular that is a keyword", () => {
+    expect(s("this.shippingAddresses[i]", "array_access")).toEqual(["address", "item", "element"]);
+    expect(s("order_statuses[i]", "subscript", "python")).toEqual(["status", "item", "element"]);
+    expect(s("classes[0]", "array_access")).toEqual(["item", "element"]);
+  });
+
+  it("doesn't cut the s off a word that isn't a plural", () => {
+    for (const name of ["pos", "canvas", "series", "axis", "analysis", "status", "address"])
+      expect(s(`${name}[0]`, "subscript")).toEqual(["item", "element"]);
+    for (const name of ["this", "axios", "redis", "https"]) expect(s(`${name}.get(key)`)).toEqual(["value"]);
+    expect(s("Canvas.create()", "call_expression", "kotlin")).toEqual(["canvas"]);
+  });
+
   it("gives UPPER_SNAKE_CASE constants and drops keywords", () => {
     expect(s('"max retries"', "string_literal", "java", true)).toEqual(["MAX_RETRIES", "S", "TEXT"]);
     expect(s("100", "integer", "python", true)).toEqual(["I", "VALUE"]);

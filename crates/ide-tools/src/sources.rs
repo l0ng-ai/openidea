@@ -403,6 +403,11 @@ pub fn sha256_file(path: &std::path::Path) -> IdeResult<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

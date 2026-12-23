@@ -23,6 +23,14 @@ export interface CommentHost {
   opaque: ReadonlySet<string>;
   /** The literal's text without quotes, substitutions and escapes. */
   content(literal: SyntaxNode, input: Input): { from: number; to: number }[];
+  /** Custom lookup for the comment preceding `node` (defaults to `node.prevSibling`). */
+  commentBefore?(node: SyntaxNode): SyntaxNode | null;
+  /** Optional filter for target nodes (e.g. only concatenation `BinaryExpression`). */
+  canTarget?(node: SyntaxNode, input: Input): boolean;
+  /** Optional filter for join nodes (e.g. only `.` in PHP or `+` in C++). */
+  canJoin?(node: SyntaxNode, input: Input): boolean;
+  /** Optional parser wrapper applied after `parseMixed` (e.g. YAML incremental fragment invalidation). */
+  wrapParser?(parser: Parser): Parser;
   /** The host's own embedded languages (JPQL and SpEL in Java), by lowercase id. */
   own?: (id: string) => Parser | null;
 }
@@ -108,10 +116,14 @@ function firstLiteral(node: SyntaxNode, host: CommentHost): SyntaxNode | null {
   return null;
 }
 
-function joinedLiterals(node: SyntaxNode, host: CommentHost, out: SyntaxNode[] = []): SyntaxNode[] {
+function isJoin(node: SyntaxNode, host: CommentHost, input: Input): boolean {
+  return host.joins.has(node.name) && (!host.canJoin || host.canJoin(node, input));
+}
+
+function joinedLiterals(node: SyntaxNode, host: CommentHost, input: Input, out: SyntaxNode[] = []): SyntaxNode[] {
   if (host.literals.has(node.name)) out.push(node);
-  else if (host.joins.has(node.name))
-    for (let child = node.firstChild; child; child = child.nextSibling) joinedLiterals(child, host, out);
+  else if (isJoin(node, host, input))
+    for (let child = node.firstChild; child; child = child.nextSibling) joinedLiterals(child, host, input, out);
   return out;
 }
 
@@ -124,15 +136,16 @@ export function commentFragment(
   // Called for every node on each parse: rule out the rest before materializing the node.
   if (!host.targets.has(ref.name)) return null;
   const node = ref.node;
-  const comment = node.prevSibling;
+  if (host.canTarget && !host.canTarget(node, input)) return null;
+  const comment = host.commentBefore ? host.commentBefore(node) : node.prevSibling;
   if (!comment || !COMMENTS.has(comment.name)) return null;
   const id = commentLanguageId(comment, input);
   if (!id) return null;
   let literal = firstLiteral(node, host);
   if (!literal) return null;
-  while (literal.parent && literal.parent.from >= node.from && host.joins.has(literal.parent.name))
+  while (literal.parent && literal.parent.from >= node.from && isJoin(literal.parent, host, input))
     literal = literal.parent;
-  return { id, literals: joinedLiterals(literal, host) };
+  return { id, literals: joinedLiterals(literal, host, input) };
 }
 
 /** The nested parse for a node right after a `language=` comment, mounted on that node. */

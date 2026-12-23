@@ -648,3 +648,61 @@ fn valid_makefile_text_the_grammar_rejects_is_not_a_syntax_error() {
         assert!(!errors(src).is_empty(), "{src}");
     }
 }
+
+/// The statement at `at` and its neighbours, as the first line of each.
+fn move_ranges(language: &str, src: &str, at: &str) -> [Option<String>; 3] {
+    let l = lang(language);
+    let pos = span(src, at).start;
+    let r = service().structural_ranges(&snap(&l, src), pos, &none()).unwrap();
+    [r.prev_statement, r.statement, r.next_statement]
+        .map(|n| n.map(|n| src.lines().nth(n.range.start.line as usize).unwrap().trim().to_owned()))
+}
+
+fn lines(prev: Option<&str>, statement: &str, next: Option<&str>) -> [Option<String>; 3] {
+    [prev, Some(statement), next].map(|s| s.map(str::to_owned))
+}
+
+#[test]
+fn structural_ranges_keep_ruby_statements_out_of_rescue_and_ensure() {
+    let body = "  a\n  b\nrescue Foo => e\n  c\n  d\nrescue Bar\n  g\nelse\n  h\nensure\n  i\nend\n";
+    for head in ["begin", "def f", "run do", "class C"] {
+        let src = &format!("{head}\n{body}");
+        assert_eq!(move_ranges("ruby", src, "a\n"), lines(None, "a", Some("b")), "{head}");
+        assert_eq!(move_ranges("ruby", src, "b\n"), lines(Some("a"), "b", None), "{head}");
+        assert_eq!(move_ranges("ruby", src, "c\n"), lines(None, "c", Some("d")), "{head}");
+        assert_eq!(move_ranges("ruby", src, "h\n"), lines(None, "h", None), "{head}");
+        assert_eq!(move_ranges("ruby", src, "i\n"), lines(None, "i", None), "{head}");
+        // `rescue` clauses change places with each other only; `else` and `ensure` stay last.
+        assert_eq!(
+            move_ranges("ruby", src, "rescue Foo"),
+            lines(None, "rescue Foo => e", Some("rescue Bar")),
+            "{head}"
+        );
+        assert_eq!(
+            move_ranges("ruby", src, "rescue Bar"),
+            lines(Some("rescue Foo => e"), "rescue Bar", None),
+            "{head}"
+        );
+        assert_eq!(move_ranges("ruby", src, "else"), lines(None, "else", None), "{head}");
+        assert_eq!(move_ranges("ruby", src, "ensure"), lines(None, "ensure", None), "{head}");
+    }
+    // An `else` of an `if` is not a statement of a block: the whole `if` is.
+    let src = "x\nif a\n  b\nelse\n  c\nend\ny\n";
+    assert_eq!(move_ranges("ruby", src, "else"), lines(Some("x"), "if a", Some("y")));
+    assert_eq!(move_ranges("ruby", src, "b\n"), lines(None, "b", None));
+}
+
+#[test]
+fn structural_ranges_keep_elixir_statements_out_of_else_and_rescue() {
+    let src = "if ok do\n  a()\n  b()\nelse\n  c()\n  d()\nend\n";
+    assert_eq!(move_ranges("elixir", src, "a()"), lines(None, "a()", Some("b()")));
+    assert_eq!(move_ranges("elixir", src, "b()"), lines(Some("a()"), "b()", None));
+    assert_eq!(move_ranges("elixir", src, "c()"), lines(None, "c()", Some("d()")));
+    assert_eq!(move_ranges("elixir", src, "else"), lines(None, "else", None));
+
+    let src = "try do\n  a()\nrescue\n  e in Foo -> b(e)\n  _ -> c()\ncatch\n  x -> x\nafter\n  d()\nend\n";
+    assert_eq!(move_ranges("elixir", src, "a()"), lines(None, "a()", None));
+    assert_eq!(move_ranges("elixir", src, "rescue"), lines(None, "rescue", Some("catch")));
+    assert_eq!(move_ranges("elixir", src, "after"), lines(Some("catch"), "after", None));
+    assert_eq!(move_ranges("elixir", src, "d()"), lines(None, "d()", None));
+}

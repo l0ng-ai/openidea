@@ -134,6 +134,7 @@ import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 import { charAround, IDENTIFIER_CHAR, identifierAround } from "@/platform/codePoints";
 import { cssVariableAt, STYLESHEETS } from "./cssVariables";
+import { sassDeclaration } from "./sassMembers";
 import {
   CONFIGURATION_NAVIGATION_MAX_AGE,
   configurationNavigationRevision,
@@ -1007,6 +1008,13 @@ async function gotoResolved(
     const line = view.state.doc.lineAt(offset);
     if (cssVariableAt(line.text, offset - line.from) && (await gotoWebReference(view, doc, pos, offset, superseded)))
       return;
+  }
+  // A Sass function, mixin or variable of another file: the server knows this file's only.
+  const sass = declaration ? await sassDeclaration(view, offset) : null;
+  if (superseded()) return;
+  if (sass) {
+    await navigateTo(sass.location);
+    return;
   }
   // Python: its servers have no type hierarchy and see one root, so the IDE's inheritance
   // graph answers implementations too (merged with the server's, not replacing them).

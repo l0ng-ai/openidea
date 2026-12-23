@@ -7,6 +7,28 @@ import { invoke as __TAURI_INVOKE, Channel } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
+	/**  Whether this build offers an account. */
+	accountAvailable: () => __TAURI_INVOKE<boolean>("account_available"),
+	/**  Deletes the account and everything it wrote, and signs out. */
+	accountDelete: () => typedError<null, IdeError>(__TAURI_INVOKE("account_delete")),
+	/**  Writes everything the service keeps about the account to `path`, as JSON. */
+	accountExport: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("account_export", { path })),
+	/**  Who is signed in, as the service knows them; `None` when nobody is. */
+	accountProfile: () => typedError<{
+	id: string,
+	displayName: string,
+	avatarUrl: string | null,
+	/**  Can't write reviews or replies. */
+	banned: boolean,
+	identities: AccountIdentity[],
+} | null, IdeError>(__TAURI_INVOKE("account_profile")),
+	/**  Signs another computer out. */
+	accountSessionRevoke: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("account_session_revoke", { id })),
+	/**  The computers the account is signed in on. */
+	accountSessions: () => typedError<AccountSession[], IdeError>(__TAURI_INVOKE("account_sessions")),
+	/**  Signs in through the web browser; ends when the browser came back, or with `cancel_request`. */
+	accountSignIn: (requestId: RequestId) => typedError<null, IdeError>(__TAURI_INVOKE("account_sign_in", { requestId })),
+	accountSignOut: () => typedError<null, IdeError>(__TAURI_INVOKE("account_sign_out")),
 	/**  Snapshot of running host-level background tasks for newly opened windows. */
 	activeTasks: () => __TAURI_INVOKE<ActiveTask[]>("active_tasks"),
 	/**
@@ -2231,6 +2253,8 @@ export const commands = {
 	pluginMarket: (refresh: boolean) => typedError<MarketPlugin_Serialize[], IdeError>(__TAURI_INVOKE("plugin_market", { refresh })),
 	/**  Downloads and checks a marketplace plugin; returns the folder for the install page. */
 	pluginMarketDownload: (id: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id })),
+	/**  The screenshots of a marketplace plugin, downloaded and checked. */
+	pluginMarketScreenshots: (id: string) => typedError<PluginScreenshot[], IdeError>(__TAURI_INVOKE("plugin_market_screenshots", { id })),
 	pluginMarketUrl: () => __TAURI_INVOKE<string | null>("plugin_market_url"),
 	pluginNavigationFiles: () => typedError<NavigationFiles, IdeError>(__TAURI_INVOKE("plugin_navigation_files")),
 	pluginNavigationGoto: (doc: DocId, pos: Pos) => typedError<{
@@ -2245,6 +2269,14 @@ export const commands = {
 	 *  URL), validated with the manifest host rules; an error refuses the value.
 	 */
 	pluginNetSettingHost: (id: string, setting: string, value: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_net_setting_host", { id, setting, value })),
+	/**  The signed-in user's own review of a plugin; `None` when nobody is signed in. */
+	pluginOwnReview: (plugin: string) => typedError<{
+	review: PluginReview | null,
+	/**  Their review was taken down by a moderator. */
+	hidden: boolean,
+	/**  They publish the plugin: they can reply to its reviews, but not write one. */
+	owner: boolean,
+} | null, IdeError>(__TAURI_INVOKE("plugin_own_review", { plugin })),
 	/**  Parses one batch of an owned test configuration's output. */
 	pluginParseTestResults: (config: string, chunk: string) => typedError<PluginTestEvent[] | null, IdeError>(__TAURI_INVOKE("plugin_parse_test_results", { config, chunk })),
 	/**  Search within an open picker, cancel a superseded query, or finish the session. */
@@ -2277,6 +2309,20 @@ export const commands = {
 	/**  Alternate rendered HTML for one doc comment, from plugin `rendered-doc` providers (API 1.25). */
 	pluginRenderedDoc: (path: string, language: string, style: string, start: number, end: number, text: string, html: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("plugin_rendered_doc", { path, language, style, start, end, text, html })),
 	pluginReview: (pluginId: string, view: string, mount: string, request: ReviewRequest) => typedError<ReviewReply, IdeError>(__TAURI_INVOKE("plugin_review", { pluginId, view, mount, request })),
+	pluginReviewDelete: (plugin: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_review_delete", { plugin })),
+	/**
+	 *  Reviews of the user's plugins and replies to their reviews they haven't been told about; each
+	 *  goes to one window only.
+	 */
+	pluginReviewNews: () => typedError<ReviewNews[], IdeError>(__TAURI_INVOKE("plugin_review_news")),
+	/**  Answers a review as the plugin's publisher; without a `body` the answer is deleted. */
+	pluginReviewReply: (review: string, body: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_review_reply", { review, body })),
+	/**  Reports a review, or the reply to it, to the moderators. */
+	pluginReviewReport: (review: string, target: ReportTarget, reason: ReportReason, details: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_review_report", { review, target, reason, details })),
+	/**  Writes or replaces the user's review; `version` is the plugin version they use. */
+	pluginReviewSave: (plugin: string, rating: number, body: string, version: string, language: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_review_save", { plugin, rating, body, version, language })),
+	/**  A page of a marketplace plugin's reviews; `cursor` continues after the page before. */
+	pluginReviews: (plugin: string, sort: ReviewSort, cursor: string | null) => typedError<ReviewPage, IdeError>(__TAURI_INVOKE("plugin_reviews", { plugin, sort, cursor })),
 	/**  Revokes one host remembered through net:ask. */
 	pluginRevokeNetHost: (id: string, host: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_revoke_net_host", { id, host })),
 	/**  Goes back to the version the last update of `id` replaced. */
@@ -2309,6 +2355,8 @@ export const commands = {
 	/**  Reads an incremental chunk of an authorized log file for a plugin run session. */
 	pluginRunLogTail: (pluginId: string, path: string, offset: number, maxBytes: number | null) => typedError<PluginLogTailChunk, IdeError>(__TAURI_INVOKE("plugin_run_log_tail", { pluginId, path, offset, maxBytes })),
 	pluginRunTargets: () => typedError<RegisteredRunTarget[], IdeError>(__TAURI_INVOKE("plugin_run_targets")),
+	/**  The screenshots of an installed plugin, from its package. */
+	pluginScreenshots: (pluginId: string) => typedError<PluginScreenshot[], IdeError>(__TAURI_INVOKE("plugin_screenshots", { pluginId })),
 	/**
 	 *  One page of `plugin_id`'s results for its search `category`. Cancellable with
 	 *  `cancel_request(request)`.
@@ -3806,6 +3854,11 @@ export const commands = {
 	webOpen: (url: string, browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_open", { url, browser })),
 	/**  Opens `html`, a page that is no file (an HTTP response), in the default browser. */
 	webOpenHtml: (html: string) => typedError<null, IdeError>(__TAURI_INVOKE("web_open_html", { html })),
+	/**
+	 *  The Sass members `doc` gets through `@use`, `@forward`, `@import` and the bundler's
+	 *  `additionalData`; those it declares itself are the language server's.
+	 */
+	webSassMembers: (doc: DocId) => typedError<SassMember[], IdeError>(__TAURI_INVOKE("web_sass_members", { doc })),
 	/**  Opens the running web IDE server in a browser, signed in with this run's access token. */
 	webServerOpen: (browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_server_open", { browser })),
 	/**
@@ -4106,6 +4159,32 @@ export type AbortState = { kind: "interrupted" } | { kind: "stopped" } |
 { kind: "cancelled" } | 
 /**  The trace had already parked or failed. */
 { kind: "finished" };
+
+/**  An account at a sign-in provider. */
+export type AccountIdentity = {
+	provider: string,
+	login: string,
+};
+
+/**  Who is signed in. */
+export type AccountProfile = {
+	id: string,
+	displayName: string,
+	avatarUrl: string | null,
+	/**  Can't write reviews or replies. */
+	banned: boolean,
+	identities: AccountIdentity[],
+};
+
+/**  A computer the account is signed in on. */
+export type AccountSession = {
+	id: string,
+	deviceName: string,
+	/**  Unix milliseconds, to the day. */
+	lastUsedAt: number,
+	/**  This computer. */
+	current: boolean,
+};
 
 /**  What importing one entry of a JetBrains `acp.json` file did. */
 export type AcpImportOutcome = {
@@ -6588,6 +6667,8 @@ export type AgentTask_Deserialize = {
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
+	/**  Only a subagent is waiting for input; the task's own turn has ended. */
+	turnEnded?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
 	cwd: IpcPath,
@@ -6672,6 +6753,8 @@ export type AgentTask_Serialize = {
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
+	/**  Only a subagent is waiting for input; the task's own turn has ended. */
+	turnEnded?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
 	cwd: IpcPath,
@@ -11805,6 +11888,13 @@ export type EditorGeneralSettings = {
 	dragAndDrop?: boolean,
 	/**  When the caret moves out of view: `minimize` scrolling | `center` the caret line. */
 	caretScroll?: string,
+	/**  Lines kept visible above and below the caret when it is scrolled into view. */
+	verticalScrollOffset?: number,
+	/**
+	 *  Word boundaries the caret stops at when moving by words: `current` | `neighbor` (next/previous) |
+	 *  `start` | `end` | `both`.
+	 */
+	wordMoveStops?: string,
 	/**  Glob patterns (`;`-separated) of files soft-wrapped when `editor.softWrap` is on. */
 	softWrapFiles?: string,
 	/**  Wrapped parts keep the original line's indent. */
@@ -14000,6 +14090,8 @@ export type IdeEvent_Deserialize =
 ({ type: "mcpBackgroundProjectsChanged" }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  A phone paired with this desktop, connected, disconnected or was removed. */
 ({ type: "mobileDevicesChanged" }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**  The user signed in to or out of their OpenIDEA account. */
+({ type: "accountChanged" }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  The list of remote hosts paired with this desktop over iroh P2P changed. */
 ({ type: "irohHostsChanged" }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  The embedded web server started or stopped (any window may show its state). */
@@ -14185,6 +14277,8 @@ export type IdeEvent_Serialize =
 ({ type: "mcpBackgroundProjectsChanged" }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  A phone paired with this desktop, connected, disconnected or was removed. */
 ({ type: "mobileDevicesChanged" }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**  The user signed in to or out of their OpenIDEA account. */
+({ type: "accountChanged" }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  The list of remote hosts paired with this desktop over iroh P2P changed. */
 ({ type: "irohHostsChanged" }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  The embedded web server started or stopped (any window may show its state). */
@@ -14457,6 +14551,10 @@ export type IndexEntry_Deserialize = {
 	notesLocales?: { [key in string]: string },
 	/**  Downloads of the plugin's packages, as counted by whoever serves them. */
 	downloads?: number | null,
+	/**  What its reviews add up to, once there are enough of them. */
+	rating?: IndexRating | null,
+	/**  The manifest's `[[screenshots]]`, in a file of their own. */
+	screenshots?: ScreenshotBundle_Deserialize | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured?: boolean,
 	/**
@@ -14503,6 +14601,10 @@ export type IndexEntry_Serialize = {
 	notesLocales?: { [key in string]: string },
 	/**  Downloads of the plugin's packages, as counted by whoever serves them. */
 	downloads: number | null,
+	/**  What its reviews add up to, once there are enough of them. */
+	rating?: IndexRating | null,
+	/**  The manifest's `[[screenshots]]`, in a file of their own. */
+	screenshots?: ScreenshotBundle_Serialize | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured: boolean,
 	/**
@@ -14513,10 +14615,34 @@ export type IndexEntry_Serialize = {
 	suggest: string[],
 };
 
+/**  The average of a plugin's reviews (1–5 stars) and how many there are. */
+export type IndexRating = {
+	average: number,
+	count: number,
+};
+
 /**  The file-parsing pass that the user can pause or resume. */
 export type IndexScan = {
 	id: TaskId,
 	paused: boolean,
+};
+
+export type IndexScreenshot = IndexScreenshot_Serialize | IndexScreenshot_Deserialize;
+
+export type IndexScreenshot_Deserialize = {
+	/**  Its name in the bundle. */
+	file: string,
+	alt: string,
+	/**  Localized `alt` keyed by BCP 47 language tag. */
+	altLocales?: { [key in string]: string },
+};
+
+export type IndexScreenshot_Serialize = {
+	/**  Its name in the bundle. */
+	file: string,
+	alt: string,
+	/**  Localized `alt` keyed by BCP 47 language tag. */
+	altLocales?: { [key in string]: string },
 };
 
 export type IndexStatus = IndexStatus_Serialize | IndexStatus_Deserialize;
@@ -17703,6 +17829,15 @@ export type OutputChunk = { kind: "stdout"; text: string } | { kind: "stderr"; t
 /**  System message from the IDE (command line echo, exit code). */
 { kind: "system"; text: string };
 
+/**  What the signed-in user is to a plugin. */
+export type OwnReview = {
+	review: PluginReview | null,
+	/**  Their review was taken down by a moderator. */
+	hidden: boolean,
+	/**  They publish the plugin: they can reply to its reviews, but not write one. */
+	owner: boolean,
+};
+
 /**  What `p4_integrate` does: `source` into `target` (depot or local file arguments). */
 export type P4Integration = {
 	kind: IntegrateKind,
@@ -18442,6 +18577,8 @@ export type PluginInfo = {
 	changeNotes: string | null,
 	changeNotesLocales?: { [key in string]: string },
 	icon: PluginIcon | null,
+	/**  How many screenshots its package has. */
+	screenshots?: number,
 	/**  The Java agent this plugin declares, and whether it is still approved. */
 	javaAgent: PluginJavaAgent | null,
 	source: PluginSource,
@@ -18552,6 +18689,29 @@ export type PluginOutputLine = {
 	text: string,
 };
 
+/**  What a plugin's reviews add up to. */
+export type PluginRating = {
+	count: number,
+	/**  `None` while there are too few reviews for one. */
+	average: number | null,
+	/**  Reviews with 1, 2, 3, 4 and 5 stars. */
+	distribution: number[],
+};
+
+export type PluginReview = {
+	id: string,
+	rating: number,
+	/**  Plain text; empty for a rating alone. */
+	body: string,
+	/**  The plugin version it was written for. */
+	pluginVersion: string,
+	author: ReviewAuthor,
+	/**  Unix milliseconds. */
+	updatedAt: number,
+	/**  The publisher's answer. */
+	reply: PublisherReply | null,
+};
+
 /**  A plugin-owned argv wrapper for project runs (API 1.4). */
 export type PluginRunTarget = {
 	id: string,
@@ -18561,6 +18721,16 @@ export type PluginRunTarget = {
 	workdirArgs: string[],
 	containerRoot: string | null,
 	commands: PluginCommandOverride[],
+};
+
+/**  A screenshot to show. */
+export type PluginScreenshot = {
+	mime: string,
+	/**  The file, base64. */
+	data: string,
+	alt: string,
+	/**  Localized `alt` keyed by BCP 47 language tag. */
+	altLocales: { [key in string]: string },
 };
 
 export type PluginSearchItem = {
@@ -19332,6 +19502,13 @@ export type PruneTarget = "containers" |
 "allImages" | "volumes" | "networks" | 
 /**  Stopped containers, unused networks, dangling images and build cache. */
 "system";
+
+export type PublisherReply = {
+	body: string,
+	author: ReviewAuthor,
+	/**  Unix milliseconds. */
+	updatedAt: number,
+};
 
 export type PullRequestSummary = {
 	number: number,
@@ -20183,6 +20360,11 @@ export type ReplaceTarget = {
 	skip?: Pos[] | null,
 };
 
+export type ReportReason = "spam" | "abuse" | "off-topic" | "other";
+
+/**  What is reported: the review, or the publisher's reply to it. */
+export type ReportTarget = "review" | "reply";
+
 export type RepositoryComparison = {
 	root: IpcPath,
 	/**  Resolved commit, so opening a diff later uses the same left side as the listing. */
@@ -20271,6 +20453,11 @@ export type ResumeInterruptedPolicy =
 /**  Settle quietly to Ready with no Interrupted markers or balloons. */
 "off";
 
+export type ReviewAuthor = {
+	displayName: string,
+	avatarUrl: string | null,
+};
+
 export type ReviewComment = {
 	author: string,
 	body: string,
@@ -20288,6 +20475,28 @@ export type ReviewModel = {
 	directory: boolean,
 	toolbar: ViewButton[],
 	status: string | null,
+};
+
+/**  Something about the user's plugins or reviews they haven't been told yet. */
+export type ReviewNews = {
+	kind: ReviewNewsKind,
+	/**  The plugin's id. */
+	plugin: string,
+	/**  The name of whoever wrote it. */
+	from: string,
+};
+
+export type ReviewNewsKind = 
+/**  Somebody reviewed a plugin the user publishes. */
+"review" | 
+/**  A publisher replied to the user's review. */
+"reply";
+
+export type ReviewPage = {
+	rating: PluginRating,
+	reviews: PluginReview[],
+	/**  Continues the list. */
+	nextCursor: string | null,
 };
 
 export type ReviewReply = { kind: "mounted"; value: string } | { kind: "fallback" } | { kind: "model"; value: ReviewModel } | { kind: "message"; value: string } | { kind: "diff"; value: FileDiff } | { kind: "opened"; value: {
@@ -20309,6 +20518,8 @@ export type ReviewRow = {
 };
 
 export type ReviewSide = "left" | "right";
+
+export type ReviewSort = "newest" | "highest" | "lowest";
 
 export type ReviewStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted" | "typeChanged";
 
@@ -20752,6 +20963,20 @@ export type RustSettings = {
 	rustfmtArgs?: string,
 };
 
+/**  A function, mixin or variable a Sass stylesheet gets from another file. */
+export type SassMember = {
+	kind: SassMemberKind,
+	/**  A variable's name has no `$`. */
+	name: string,
+	/**  What it is reached through (`utils` in `utils.calcSize()`); `None` when it is named directly. */
+	namespace: string | null,
+	/**  The parameters of a function or mixin, or a variable's value. */
+	detail: string,
+	location: Location,
+};
+
+export type SassMemberKind = "function" | "mixin" | "variable";
+
 /**  Input payload for creating or updating an [`AgentAutomation`]. */
 export type SaveAutomationInput = SaveAutomationInput_Serialize | SaveAutomationInput_Deserialize;
 
@@ -20925,6 +21150,36 @@ export type ScopeFiles = {
 	paths: IpcPath[],
 	/**  More files than `limit` matched; `paths` holds the first ones. */
 	truncated: boolean,
+};
+
+/**
+ *  A plugin version's screenshots: a zip the IDE reads when the listing is opened, so the
+ *  index stays small and nothing is requested from the author's site.
+ */
+export type ScreenshotBundle = ScreenshotBundle_Serialize | ScreenshotBundle_Deserialize;
+
+/**
+ *  A plugin version's screenshots: a zip the IDE reads when the listing is opened, so the
+ *  index stays small and nothing is requested from the author's site.
+ */
+export type ScreenshotBundle_Deserialize = {
+	/**  Relative to the index, or an absolute URL. */
+	download: string,
+	/**  SHA-256 of the file, hex. */
+	sha256: string,
+	images: IndexScreenshot_Deserialize[],
+};
+
+/**
+ *  A plugin version's screenshots: a zip the IDE reads when the listing is opened, so the
+ *  index stays small and nothing is requested from the author's site.
+ */
+export type ScreenshotBundle_Serialize = {
+	/**  Relative to the index, or an absolute URL. */
+	download: string,
+	/**  SHA-256 of the file, hex. */
+	sha256: string,
+	images: IndexScreenshot_Serialize[],
 };
 
 /**  One installed interpreter / toolchain. */
@@ -21732,6 +21987,8 @@ export type SmartKeysSettings = {
 	smartIndent?: boolean,
 	/**  Enter › Insert documentation comment stub: Enter after `/**` closes the comment. */
 	insertDocStub?: boolean,
+	/**  JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`. */
+	closeJavadocTags?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */
 	backspaceUnindent?: string,
 	/**  The styles Cycle Identifier Case goes through. */

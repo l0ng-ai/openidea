@@ -27,7 +27,7 @@ import {
 } from "./completion";
 import { SMART_TYPE_LANGUAGES } from "./smartCompletion";
 import { triggerSignatureHelp } from "./signature";
-import { quickDefinition, quickDocumentation } from "./hover";
+import { externalDocumentation, quickDefinition, quickDocumentation } from "./hover";
 import { expressionTypeInfo } from "./typeInfo";
 import { showMacroExpansion } from "./macroExpansion";
 import { findUsagesInFile, gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
@@ -456,6 +456,9 @@ export function registerLspActions(): () => void {
     ),
     editorAction("code.quickDocumentation", "Quick Documentation", "Code", quickDocumentation, {
       keywords: ["javadoc", "docs", "hover"],
+    }),
+    editorAction("code.externalDocumentation", "External Documentation", "Code", externalDocumentation, {
+      keywords: ["external docs", "manual", "browser", "shift+f1", "stdlib", "python"],
     }),
     editorAction("code.quickDefinition", "Quick Definition", "Code", quickDefinition),
     editorAction(

@@ -353,6 +353,8 @@ describe("catalogs", () => {
     "svn:ignore",
     "Flutter DevTools",
     "openidea-pair:…",
+    // The framework's name, as a live template group.
+    "Django",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
@@ -415,6 +417,7 @@ describe("catalogs", () => {
     "INSERT",
     "pg_restore",
     "psql",
+    "JavaDoc",
     "JavaScript",
     "TypeScript",
     "Vue Router",

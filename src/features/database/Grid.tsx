@@ -40,6 +40,7 @@ import {
 } from "./cellEditors";
 import { copyAggregate, registerCellGrid, type CellActions, type CopyReferenceTarget } from "./cellActions";
 import { AGGREGATE_ROWS, aggregateText, aggregates } from "./resultView";
+import { useEditorFontSize } from "@/workbench/presentationMode";
 import { useProject } from "@/platform/project";
 import { booleanPosition, heatAt, heatPosition, heatRanges, type Heat } from "./heatmap";
 import { alternateRowColors, colorBooleanColumns, tableColorMapping, tableColorMappingScope } from "./store";
@@ -364,7 +365,7 @@ export function Grid(props: GridProps) {
     copyFormat = "tsv",
   } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const rowH = gridRowHeight(useProject((s) => s.settings?.editor?.fontSize) ?? undefined);
+  const rowH = gridRowHeight(useEditorFontSize());
   const striped = useProject((s) => alternateRowColors(s.settings));
   const colorMapping = useProject((s) => tableColorMapping(s.settings));
   const colorMappingScope = useProject((s) => tableColorMappingScope(s.settings));

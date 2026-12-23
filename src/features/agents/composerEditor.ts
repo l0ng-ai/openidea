@@ -6,8 +6,8 @@
  * A chip moves and deletes as one piece. Backspace right after one turns it back into its
  * text to edit (the completion opens on it); it folds again once the caret leaves it.
  *
- * Web links (`https://…`, `[label](url)`) are chips too, once the caret leaves them: a click
- * opens the page.
+ * Links to an issue, a pull request or a commit, and `[label](url)`, are chips too once the caret
+ * leaves them: a click opens the page. Any other URL stays as written.
  *
  * A ``` block (pasted code or terminal output) is a card while the caret is outside it; a click
  * on the card, or the caret at its end, opens it as text.
@@ -26,7 +26,7 @@ import {
   type FileRef,
   type Mention,
 } from "./composerModel";
-import { linkSpans } from "./composerLinks";
+import { linkInfo, linkSpans } from "./composerLinks";
 import { chipElement, chipStyles, codeCardElement, linkChipElement, openReference } from "./ReferenceChip";
 import { imagePlaceholders, retainedImages } from "./composerImages";
 import { imageSrc } from "./imageActions";
@@ -361,8 +361,10 @@ function paint(state: EditorState): Painted {
         continue;
       }
       if (token.kind === "link") {
+        // A chip of a plain page would hide the scheme and the query and say nothing more.
+        const plain = !token.label && linkInfo(token.url!).kind === "web";
         // Still being typed or pasted (the caret at its end), or opened to edit: as text.
-        if (editing === token.from || (selection.empty && head > token.from && head <= token.to)) {
+        if (plain || editing === token.from || (selection.empty && head > token.from && head <= token.to)) {
           decorations.push(Decoration.mark({ class: chipStyles.pending }).range(token.from, token.to));
           continue;
         }

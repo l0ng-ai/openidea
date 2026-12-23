@@ -63,6 +63,7 @@ export const CODE_INSIGHT_FLAGS: Record<string, Mapped> = {
   REFORMAT_BLOCK_ON_RBRACE: ["editor.smartKeys.reformatBlockOnTypingBrace", "Reformat block on typing '}'"],
   SMART_INDENT_ON_ENTER: ["editor.smartKeys.smartIndent", "Smart indent"],
   JAVADOC_STUB_ON_ENTER: ["editor.smartKeys.insertDocStub", "Insert documentation comment stub"],
+  JAVADOC_GENERATE_CLOSING_TAG: ["editor.smartKeys.closeJavadocTags", "Automatically insert closing tag"],
   HIGHLIGHT_IDENTIFIER_UNDER_CARET: ["editor.codeEditing.highlightUsages", "Usages of element at caret"],
   HIGHLIGHT_BRACES: ["editor.codeEditing.highlightBraces", "Matched brace"],
   AUTO_POPUP_COMPLETION_LOOKUP: ["editor.completion.autoPopup", "Show suggestions as you type"],
