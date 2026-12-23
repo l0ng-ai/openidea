@@ -44,6 +44,10 @@
   filter: grayscale(1);
   opacity: 0.5;
 }
+/* A disabled or muted breakpoint. */
+.inactive {
+  color: var(--fg-subtle);
+}
 /* Read out by screen readers only. */
 .srOnly {
   position: absolute;

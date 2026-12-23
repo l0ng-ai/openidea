@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands } from "@/platform/ipc";
 import * as actions from "@/platform/actions";
+import type { BreakpointEntry } from "@/features/debugger/breakpoints/model";
+import { useBreakpoints } from "@/features/debugger/breakpoints/store";
 import * as open from "../common/open";
 import * as messages from "@/workbench/messages";
 import { ContextMenuHost } from "@/ui";
@@ -9,6 +11,16 @@ import { PaneShownProvider } from "@/ui/paneShown";
 import { BookmarkPopupsOverlay } from "../bookmarks/BookmarkPopups";
 import { BookmarksActions, BookmarksView } from "../bookmarks/BookmarksView";
 import { loadBookmarks, updateBookmarkData, useBookmarkPopups, useBookmarks } from "../bookmarks/store";
+
+const bp = (id: string, line: number, props: Partial<BreakpointEntry> = {}): BreakpointEntry => ({
+  id,
+  line,
+  enabled: true,
+  condition: null,
+  logMessage: null,
+  hitCondition: null,
+  ...props,
+});
 
 vi.mock("../find/parts", () => ({
   CodePreview: ({ path, line }: { path: string | null; line: number }) => (
@@ -48,6 +60,7 @@ describe("Bookmarks tool window actions", () => {
       items: [{ path: "/p/src/a.ts", line: 0, text: "hello", list: "default", created: 3 }],
     });
     useBookmarkPopups.setState({ chooser: null, list: false, editing: null, naming: null });
+    useBreakpoints.setState({ root: null, byFile: {}, status: {}, muted: false });
   });
 
   it("shows a right-side preview for the selected bookmark without opening an editor tab", () => {
@@ -264,5 +277,65 @@ describe("Bookmarks tool window actions", () => {
     await waitFor(() => expect(useBookmarks.getState().items).toHaveLength(0));
     expect(useBookmarks.getState().paths).toHaveLength(0);
     expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists breakpoints grouped by file with their state and opens one at its line", () => {
+    const openLocation = vi.spyOn(open, "openLocation").mockResolvedValue();
+    useBreakpoints.setState({
+      byFile: {
+        "/p/lib/x.ts": [bp("one", 4, { condition: "i == 3" }), bp("two", 1, { enabled: false })],
+        "/p/lib/y.ts": [bp("three", 0, { logMessage: "x={x}" })],
+      },
+    });
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    expect(screen.getByRole("treeitem", { name: /Breakpoints/ })).toHaveTextContent("3 breakpoints");
+    expect(screen.getByRole("treeitem", { name: /^x\.ts/ })).toBeInTheDocument();
+    expect(screen.getByRole("treeitem", { name: /^y\.ts/ })).toBeInTheDocument();
+    const conditional = screen.getByRole("treeitem", { name: /5:/ });
+    expect(conditional).toHaveTextContent("i == 3");
+    expect(within(conditional).getByRole("img", { name: "Enabled" })).toBeInTheDocument();
+    const disabled = screen.getByRole("treeitem", { name: /2:/ });
+    expect(within(disabled).getByRole("img", { name: "Disabled" })).toBeInTheDocument();
+    const logged = screen.getByRole("treeitem", { name: /x=\{x\}/ });
+    expect(logged).toHaveTextContent("1:");
+    fireEvent.doubleClick(conditional);
+    expect(openLocation).toHaveBeenCalledWith("/p/lib/x.ts", { line: 4, col: 0 }, undefined);
+    act(() => useBreakpoints.setState({ muted: true }));
+    expect(
+      within(screen.getByRole("treeitem", { name: /5:/ })).getByRole("img", { name: "Muted" }),
+    ).toBeInTheDocument();
+  });
+
+  it("toggles and deletes a breakpoint from its context menu", async () => {
+    useBreakpoints.setState({ byFile: { "/p/lib/x.ts": [bp("one", 4, { condition: "i == 3" })] } });
+    setup();
+    render(<ContextMenuHost />);
+    fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    const row = () => screen.getByRole("treeitem", { name: /5:/ });
+    fireEvent.contextMenu(row());
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Toggle Breakpoint Enabled" }));
+    await waitFor(() => expect(useBreakpoints.getState().byFile["/p/lib/x.ts"]![0]!.enabled).toBe(false));
+    fireEvent.contextMenu(row());
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Toggle Breakpoint Enabled" }));
+    await waitFor(() => expect(useBreakpoints.getState().byFile["/p/lib/x.ts"]![0]!.enabled).toBe(true));
+    fireEvent.contextMenu(row());
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete Breakpoint" }));
+    await waitFor(() => expect(useBreakpoints.getState().byFile).toEqual({}));
+    expect(screen.queryByRole("treeitem", { name: /Breakpoints/ })).not.toBeInTheDocument();
+  });
+
+  it("hides the breakpoints group without breakpoints and shows it beside no bookmarks", () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    expect(screen.queryByRole("treeitem", { name: /Breakpoints/ })).not.toBeInTheDocument();
+    act(() => {
+      useBookmarks.setState({ items: [], paths: [] });
+      useBreakpoints.setState({ byFile: { "/p/lib/x.ts": [bp("one", 2)] } });
+    });
+    expect(screen.queryByText(/No bookmarks yet/)).not.toBeInTheDocument();
+    expect(screen.getByRole("treeitem", { name: /Breakpoints/ })).toHaveTextContent("1 breakpoint");
+    fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    expect(screen.getByRole("treeitem", { name: /3:/ })).toBeInTheDocument();
   });
 });

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { buildBookmarkTree } from "../bookmarks/BookmarksView";
+import type { BreakpointEntry } from "@/features/debugger/breakpoints/model";
+import { breakpointText, buildBookmarkTree, buildBreakpointsTree, groupBreakpoints } from "../bookmarks/BookmarksView";
 import {
   DEFAULT_LIST_ID,
   createList,
@@ -110,6 +111,46 @@ describe("bookmark lists", () => {
     const children = list!.kind === "list" ? list!.children : [];
     expect(children.map((n) => n.kind)).toEqual(["folder", "file"]);
     expect(children[1]).toMatchObject({ kind: "file", bookmarked: true });
+  });
+});
+
+describe("breakpoint tree", () => {
+  const bp = (id: string, line: number, props: Partial<BreakpointEntry> = {}): BreakpointEntry => ({
+    id,
+    line,
+    enabled: true,
+    condition: null,
+    logMessage: null,
+    hitCondition: null,
+    ...props,
+  });
+
+  it("groups breakpoints by file, sorted by path and line", () => {
+    expect(buildBreakpointsTree({})).toBeNull();
+    expect(buildBreakpointsTree({ "/p/empty.ts": [] })).toBeNull();
+    const tree = buildBreakpointsTree({
+      "/p/src/b.ts": [bp("b2", 3), bp("b1", 1)],
+      "/p/src/a.ts": [bp("a1", 7)],
+    });
+    expect(tree).toMatchObject({ kind: "breakpoints", count: 3 });
+    const files = tree?.kind === "breakpoints" ? tree.children : [];
+    expect(files.map((f) => (f.kind === "bpFile" ? [f.name, f.dir, f.children.length] : null))).toEqual([
+      ["a.ts", "/p/src", 1],
+      ["b.ts", "/p/src", 2],
+    ]);
+    const lines = files.map((f) =>
+      f.kind === "bpFile" ? f.children.map((c) => (c.kind === "breakpoint" ? c.breakpoint.line : -1)) : [],
+    );
+    expect(lines).toEqual([[7], [1, 3]]);
+    expect(groupBreakpoints({ "/p/a.ts": [] })).toEqual([]);
+  });
+
+  it("shows a breakpoint's condition, log text or hit condition", () => {
+    expect(breakpointText(bp("a", 0, { condition: " i == 3 " }))).toBe("i == 3");
+    expect(breakpointText(bp("b", 0, { logMessage: "x={x}" }))).toBe("x={x}");
+    expect(breakpointText(bp("c", 0, { logExpression: "order.total" }))).toBe("order.total");
+    expect(breakpointText(bp("d", 0, { hitCondition: ">= 2" }))).toBe(">= 2");
+    expect(breakpointText(bp("e", 0))).toBe("");
   });
 });
 

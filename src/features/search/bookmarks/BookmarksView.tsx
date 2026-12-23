@@ -5,6 +5,8 @@ import { dirname } from "@/platform/project";
 import { shortcutLabel } from "@/platform/keymap";
 import { confirm } from "@/workbench/messages";
 import { usePaneShown } from "@/workbench/contributions";
+import type { BreakpointEntry } from "@/features/debugger/breakpoints/model";
+import { removeBreakpoint, updateBreakpoint, useBreakpoints } from "@/features/debugger/breakpoints/store";
 import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import { tx, useT, useTx } from "@/platform/i18n";
 import {
@@ -44,6 +46,8 @@ import {
 } from "./store";
 import styles from "./BookmarksView.module.css";
 
+type BreakpointNode = { kind: "breakpoint"; key: string; path: string; breakpoint: BreakpointEntry };
+
 type Node =
   | { kind: "list"; key: string; list: BookmarkList; isDefault: boolean; count: number; children: Node[] }
   | {
@@ -58,9 +62,17 @@ type Node =
       children: Node[];
     }
   | { kind: "folder"; key: string; list: string; path: string; name: string; dir: string }
-  | { kind: "mark"; key: string; bookmark: Bookmark };
+  | { kind: "mark"; key: string; bookmark: Bookmark }
+  | { kind: "breakpoints"; key: string; count: number; children: Node[] }
+  | { kind: "bpFile"; key: string; path: string; name: string; dir: string; children: Node[] }
+  | BreakpointNode;
 
 const markKey = (b: Bookmark) => `b:${b.path}:${b.line}:${b.created}`;
+
+/** The condition or log text shown beside a breakpoint's line. */
+export function breakpointText(bp: BreakpointEntry): string {
+  return bp.condition?.trim() || bp.logExpression?.trim() || bp.logMessage?.trim() || bp.hitCondition?.trim() || "";
+}
 
 /** The bookmark tree, its nodes by key, and the keys of the nodes that expand. */
 function useBookmarkNodes() {
@@ -68,22 +80,27 @@ function useBookmarkNodes() {
   const paths = useBookmarks((s) => s.paths);
   const lists = useBookmarks((s) => s.lists);
   const defaultList = useBookmarks((s) => s.defaultList);
-  const roots = useMemo(
-    () => buildBookmarkTree({ items, paths, lists, defaultList }),
-    [items, paths, lists, defaultList],
-  );
+  const byFile = useBreakpoints((s) => s.byFile);
+  const roots = useMemo(() => {
+    const bookmarks = buildBookmarkTree({ items, paths, lists, defaultList });
+    const breakpoints = buildBreakpointsTree(byFile);
+    return breakpoints ? [...bookmarks, breakpoints] : bookmarks;
+  }, [items, paths, lists, defaultList, byFile]);
   const byKey = useMemo(() => {
     const m = new Map<string, Node>();
     const walk = (ns: readonly Node[]) =>
       ns.forEach((n) => {
         m.set(n.key, n);
-        if (n.kind === "list" || n.kind === "file") walk(n.children);
+        if (n.kind === "list" || n.kind === "file" || n.kind === "breakpoints" || n.kind === "bpFile") walk(n.children);
       });
     walk(roots);
     return m;
   }, [roots]);
   const allKeys = useMemo(
-    () => [...byKey.values()].filter((n) => n.kind === "list" || n.kind === "file").map((n) => n.key),
+    () =>
+      [...byKey.values()]
+        .filter((n) => n.kind === "list" || n.kind === "file" || n.kind === "breakpoints" || n.kind === "bpFile")
+        .map((n) => n.key),
     [byKey],
   );
   return { roots, byKey, allKeys };
@@ -136,9 +153,39 @@ export function buildBookmarkTree(data: BookmarkData): Node[] {
   });
 }
 
+/** Line breakpoints grouped by file, sorted by path and line, like the bookmark files. */
+export function groupBreakpoints(byFile: Readonly<Record<string, readonly BreakpointEntry[]>>): Node[] {
+  const files: Node[] = [];
+  for (const path of Object.keys(byFile).sort((a, b) => a.localeCompare(b))) {
+    const list = byFile[path] ?? [];
+    if (!list.length) continue;
+    const children: Node[] = [...list]
+      .sort((a, b) => a.line - b.line)
+      .map((breakpoint) => ({
+        kind: "breakpoint" as const,
+        key: `bp:${path}:${breakpoint.id}`,
+        path,
+        breakpoint,
+      }));
+    files.push({ kind: "bpFile", key: `bf:${path}`, path, ...location(path), children });
+  }
+  return files;
+}
+
+/** The top-level Breakpoints node, or null when the project has none. */
+export function buildBreakpointsTree(byFile: Readonly<Record<string, readonly BreakpointEntry[]>>): Node | null {
+  const children = groupBreakpoints(byFile);
+  if (!children.length) return null;
+  const count = children.reduce((n, f) => n + (f.kind === "bpFile" ? f.children.length : 0), 0);
+  return { kind: "breakpoints", key: "breakpoints", count, children };
+}
+
 const refsOf = (n: Node): BookmarkTarget[] => {
   switch (n.kind) {
     case "list":
+    case "breakpoints":
+    case "bpFile":
+    case "breakpoint":
       return [];
     case "mark":
       return [n.bookmark];
@@ -195,15 +242,21 @@ async function removeAllBookmarks() {
   updateBookmarkData((d) => ({ ...d, items: [], paths: [] }));
 }
 
-/** The file or folder a node stands for in the Project view; none for lists and commits. */
+/** The file or folder a node stands for in the Project view; none for lists, groups and commits. */
 function projectPath(node: Node): string | null {
   if (node.kind === "mark") return node.bookmark.path.startsWith("git-log:") ? null : node.bookmark.path;
-  return node.kind === "file" || node.kind === "folder" ? node.path : null;
+  return node.kind === "file" || node.kind === "folder" || node.kind === "bpFile" || node.kind === "breakpoint"
+    ? node.path
+    : null;
 }
 
-/** What a node opens; none for lists. */
+/** What a node opens; none for lists and the breakpoints group. */
 const targetOf = (node: Node) =>
-  node.kind === "mark" ? node.bookmark : node.kind === "list" ? null : { path: node.path, dir: node.kind === "folder" };
+  node.kind === "mark"
+    ? node.bookmark
+    : node.kind === "file" || node.kind === "folder"
+      ? { path: node.path, dir: node.kind === "folder" }
+      : null;
 
 const isNodeMissing = (missing: ReadonlySet<string>, node: Node) => {
   const target = targetOf(node);
@@ -216,9 +269,12 @@ const isNodeGone = (missing: ReadonlySet<string>, node: Node) =>
 
 const newList = (then?: (id: string) => void) => useBookmarkPopups.setState({ naming: { then } });
 
-function moveMenu(targets: Node[], lists: readonly BookmarkList[]): MenuItem[] {
+/** A bookmark node that belongs to a list: a bookmark or a file or folder holding some. */
+type ListedNode = Extract<Node, { kind: "mark" | "file" | "folder" }>;
+
+function moveMenu(targets: ListedNode[], lists: readonly BookmarkList[]): MenuItem[] {
   const refs = targets.flatMap(refsOf);
-  const from = new Set(targets.map((n) => (n.kind === "mark" ? n.bookmark.list : n.kind === "list" ? "" : n.list)));
+  const from = new Set(targets.map((n) => (n.kind === "mark" ? n.bookmark.list : n.list)));
   const move = (to: string) => updateBookmarkData((d) => moveBookmarks(d, refs, to));
   return [
     ...lists.map((l) => ({
@@ -232,6 +288,14 @@ function moveMenu(targets: Node[], lists: readonly BookmarkList[]): MenuItem[] {
   ];
 }
 
+const toggleBreakpoints = (nodes: readonly BreakpointNode[]) => {
+  for (const n of nodes) updateBreakpoint(n.path, n.breakpoint.id, { enabled: !n.breakpoint.enabled });
+};
+
+const deleteBreakpoints = (nodes: readonly BreakpointNode[]) => {
+  for (const n of nodes) removeBreakpoint(n.path, n.breakpoint.id);
+};
+
 export function BookmarksView() {
   const t = useT();
   const tx = useTx();
@@ -239,6 +303,8 @@ export function BookmarksView() {
   const paths = useBookmarks((s) => s.paths);
   const lists = useBookmarks((s) => s.lists);
   const missing = useBookmarks((s) => s.missing);
+  const muted = useBreakpoints((s) => s.muted);
+  const hasBreakpoints = useBreakpoints((s) => Object.values(s.byFile).some((list) => list.length > 0));
   // Files outside the project's folders change without an event.
   const shown = usePaneShown();
   useEffect(() => {
@@ -254,7 +320,8 @@ export function BookmarksView() {
     if (node && isNodeGone(missing, node)) return null;
     if (node?.kind === "mark" && !node.bookmark.path.startsWith("git-log:"))
       return { path: node.bookmark.path, line: node.bookmark.line };
-    if (node?.kind === "file") return { path: node.path, line: 0 };
+    if (node?.kind === "file" || node?.kind === "bpFile") return { path: node.path, line: 0 };
+    if (node?.kind === "breakpoint") return { path: node.path, line: node.breakpoint.line };
     return null;
   }, [byKey, selected, missing]);
   const showPreviewPanel = showPreview && previewTarget !== null;
@@ -262,7 +329,7 @@ export function BookmarksView() {
   const anchor = useToolWindowPanelAnchor("bookmarks", "left");
   const orientation = anchor === "bottom" ? "horizontal" : "vertical";
 
-  if (!items.length && !paths.length && lists.length === 1) {
+  if (!items.length && !paths.length && lists.length === 1 && !hasBreakpoints) {
     return (
       <EmptyState>
         {tx`No bookmarks yet. Toggle a line bookmark with ${shortcutLabel("navigate.toggleBookmark") ?? "F3"}`}
@@ -271,6 +338,12 @@ export function BookmarksView() {
   }
 
   const open = (n: Node, focus = true) => {
+    if (n.kind === "breakpoints") return;
+    if (n.kind === "breakpoint" || n.kind === "bpFile") {
+      const options = focus ? undefined : { focus: false, preview: true };
+      void openLocation(n.path, n.kind === "breakpoint" ? { line: n.breakpoint.line, col: 0 } : null, options);
+      return;
+    }
     const target = targetOf(n);
     if (!target || (!focus && isNodeGone(missing, n))) return;
     const options = focus ? undefined : { focus: false, preview: true };
@@ -299,7 +372,11 @@ export function BookmarksView() {
     if (!nodes.length) return;
     e.preventDefault();
     e.stopPropagation();
-    removeNodes(nodes);
+    const bookmarks = nodes.filter(
+      (n) => n.kind === "list" || n.kind === "mark" || n.kind === "file" || n.kind === "folder",
+    );
+    if (bookmarks.length) removeNodes(bookmarks);
+    deleteBreakpoints(nodes.filter((n): n is BreakpointNode => n.kind === "breakpoint"));
   };
 
   const listMenu = (n: Node & { kind: "list" }): MenuItem[] => [
@@ -329,15 +406,33 @@ export function BookmarksView() {
             roots={roots}
             getKey={(n) => n.key}
             getDirectory={(n) =>
-              n.kind === "list"
+              n.kind === "list" || n.kind === "breakpoints"
                 ? null
                 : n.kind === "folder"
                   ? n.path
                   : dirname(n.kind === "mark" ? n.bookmark.path : n.path)
             }
-            getLabel={(n) => (n.kind === "mark" ? bookmarkLabel(n.bookmark) : n.kind === "list" ? n.list.name : n.name)}
-            getChildren={(n) => (n.kind === "list" || n.kind === "file" ? n.children : undefined)}
-            isExpandable={(n) => n.kind === "list" || (n.kind === "file" && n.children.length > 0)}
+            getLabel={(n) =>
+              n.kind === "mark"
+                ? bookmarkLabel(n.bookmark)
+                : n.kind === "list"
+                  ? n.list.name
+                  : n.kind === "breakpoints"
+                    ? tx("Breakpoints")
+                    : n.kind === "breakpoint"
+                      ? breakpointText(n.breakpoint)
+                      : n.name
+            }
+            getChildren={(n) =>
+              n.kind === "list" || n.kind === "file" || n.kind === "breakpoints" || n.kind === "bpFile"
+                ? n.children
+                : undefined
+            }
+            isExpandable={(n) =>
+              n.kind === "list" ||
+              n.kind === "breakpoints" ||
+              ((n.kind === "file" || n.kind === "bpFile") && n.children.length > 0)
+            }
             expanded={expanded}
             selected={selected}
             onExpandedChange={(next) => useBookmarkTreeState.setState({ expanded: new Set(next) })}
@@ -348,7 +443,12 @@ export function BookmarksView() {
               // Folders and commit bookmarks are left out: they open in the Project and Git tool windows.
               const key = next.size === 1 && !reason ? [...next][0]! : null;
               const node = key !== null && !(previous.size === 1 && previous.has(key)) ? byKey.get(key) : undefined;
-              const path = node?.kind === "mark" ? node.bookmark.path : node?.kind === "file" ? node.path : null;
+              const path =
+                node?.kind === "mark"
+                  ? node.bookmark.path
+                  : node?.kind === "file" || node?.kind === "bpFile" || node?.kind === "breakpoint"
+                    ? node.path
+                    : null;
               if (node && path && !path.startsWith("git-log:") && useBookmarkTreeState.getState().autoscroll)
                 open(node, false);
             }}
@@ -362,7 +462,37 @@ export function BookmarksView() {
               if (!targets.length || !node) return;
               e.preventDefault();
               if (node.kind === "list" && targets.length === 1) return showContextMenu(e, listMenu(node));
-              const bookmarks = targets.filter((target) => target.kind !== "list");
+              if (node.kind === "breakpoints") return;
+              if (node.kind === "breakpoint" || node.kind === "bpFile") {
+                const breakpoints = targets.filter((n): n is BreakpointNode => n.kind === "breakpoint");
+                showContextMenu(e, [
+                  { label: "Jump to Source", run: () => open(node) },
+                  ...(breakpoints.length
+                    ? [
+                        { kind: "separator" as const },
+                        { label: "Toggle Breakpoint Enabled", run: () => toggleBreakpoints(breakpoints) },
+                        {
+                          label:
+                            breakpoints.length > 1 ? tx`Delete ${breakpoints.length} Breakpoints` : "Delete Breakpoint",
+                          danger: true,
+                          run: () => deleteBreakpoints(breakpoints),
+                        },
+                      ]
+                    : []),
+                ]);
+                return;
+              }
+              const bookmarkNodes = targets.filter(
+                (target): target is ListedNode =>
+                  target.kind === "mark" || target.kind === "file" || target.kind === "folder",
+              );
+              const bookmarkTargets = targets.filter(
+                (target) =>
+                  target.kind === "list" ||
+                  target.kind === "mark" ||
+                  target.kind === "file" ||
+                  target.kind === "folder",
+              );
               showContextMenu(e, [
                 ...(node.kind !== "list" && node.kind !== "folder"
                   ? [{ label: "Jump to Source", disabled: isNodeMissing(missing, node), run: () => open(node) }]
@@ -370,12 +500,15 @@ export function BookmarksView() {
                 ...(node.kind === "mark" && targets.length === 1
                   ? [{ label: "Rename…", shortcut: "F2", run: () => rename(node.bookmark) }]
                   : []),
-                ...(bookmarks.length ? [{ label: "Move to Another List", submenu: moveMenu(bookmarks, lists) }] : []),
+                ...(bookmarkNodes.length
+                  ? [{ label: "Move to Another List", submenu: moveMenu(bookmarkNodes, lists) }]
+                  : []),
                 { kind: "separator" as const },
                 {
-                  label: targets.length > 1 ? tx`Delete ${targets.length} Bookmarks` : "Delete Bookmark",
+                  label:
+                    bookmarkTargets.length > 1 ? tx`Delete ${bookmarkTargets.length} Bookmarks` : "Delete Bookmark",
                   danger: true,
-                  run: () => removeNodes(targets),
+                  run: () => removeNodes(bookmarkTargets),
                 },
               ]);
             }}
@@ -398,6 +531,59 @@ export function BookmarksView() {
                       </span>
                     </span>
                   );
+                case "breakpoints":
+                  return (
+                    <span className={styles.node}>
+                      <Icon name="breakpoint" size={16} className={styles.icon} />
+                      <span className={styles.label} title={tx("Breakpoints")}>
+                        {tx("Breakpoints")}
+                      </span>
+                      <span className={styles.meta}>
+                        {n.count === 1 ? tx("1 breakpoint") : tx`${n.count} breakpoints`}
+                      </span>
+                    </span>
+                  );
+                case "bpFile":
+                  return (
+                    <span className={styles.node}>
+                      <Icon name={fileIconName(n.name)} size={16} className={styles.icon} />
+                      <span className={styles.label} title={n.path}>
+                        {n.name}
+                      </span>
+                      <span className={styles.meta}>{n.dir}</span>
+                    </span>
+                  );
+                case "breakpoint": {
+                  const { breakpoint: bp } = n;
+                  const line = bp.line + 1;
+                  const text = breakpointText(bp);
+                  const look = !bp.enabled ? "disabled" : muted ? "muted" : "enabled";
+                  const state = look === "disabled" ? tx("Disabled") : look === "muted" ? tx("Muted") : tx("Enabled");
+                  return (
+                    <span className={clsx(styles.node, look !== "enabled" && styles.inactive)}>
+                      <Icon
+                        name={
+                          look === "disabled"
+                            ? "breakpoint-disabled"
+                            : look === "muted"
+                              ? "breakpoint-muted"
+                              : "breakpoint"
+                        }
+                        size={16}
+                        className={styles.icon}
+                        label={state}
+                      />
+                      <span className={styles.lineNumber} title={`${n.path}:${line}`}>
+                        {line}:
+                      </span>
+                      {text && (
+                        <span className={styles.label} title={text}>
+                          {text}
+                        </span>
+                      )}
+                    </span>
+                  );
+                }
                 case "folder":
                   return (
                     <span className={node}>
