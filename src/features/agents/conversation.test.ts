@@ -267,14 +267,17 @@ describe("long-run timing formatting", () => {
     expect(acrossMidnight).toContain(dec23);
   });
 
-  it("includes the date on time dividers only when crossing a day boundary", () => {
-    const sameDay = formatTimeDivider(local(22, 23, 44), local(22, 23, 24));
+  it("includes the date on time dividers for non-today days and midnight crossings into today", () => {
+    const now = local(23, 14, 0);
     const dec22 = new Date(local(22, 23, 44)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    expect(sameDay).not.toContain(dec22);
-
-    const nextDay = formatTimeDivider(local(23, 0, 8), local(22, 23, 44));
     const dec23 = new Date(local(23, 0, 8)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    expect(nextDay).toContain(dec23);
+
+    // Non-today divider always includes its date even when on the same day as the prior anchor.
+    expect(formatTimeDivider(local(22, 23, 44), local(22, 23, 24), now)).toContain(dec22);
+    // Crossing midnight into today includes today's date to mark the day boundary.
+    expect(formatTimeDivider(local(23, 0, 8), local(22, 23, 44), now)).toContain(dec23);
+    // Subsequent same-day divider today omits the redundant date.
+    expect(formatTimeDivider(local(23, 2, 40), local(23, 0, 8), now)).not.toContain(dec23);
   });
 
   it("formats idle ages and clock tooltips", () => {

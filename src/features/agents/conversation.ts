@@ -257,10 +257,12 @@ export function formatTimeRange(sentMs: number, doneMs: number, now = Date.now()
   return `${formatSentAt(sentMs, now)} – ${formatClock(end)}`;
 }
 
-/** Label for an inline time-gap divider: includes the date whenever a day boundary was crossed. */
-export function formatTimeDivider(ms: number, prevMs: number | null): string {
+/** Label for an inline time-gap divider: includes the date for any non-today day or when crossing a day boundary. */
+export function formatTimeDivider(ms: number, prevMs: number | null, now = Date.now()): string {
   const d = new Date(ms);
-  return prevMs == null || !sameCalendarDay(prevMs, ms) ? formatDateClock(d) : formatClock(d);
+  return !sameCalendarDay(ms, now) || prevMs == null || !sameCalendarDay(prevMs, ms)
+    ? formatDateClock(d)
+    : formatClock(d);
 }
 
 /** Full locale clock time (or range) for hover tooltips on steps and messages. */

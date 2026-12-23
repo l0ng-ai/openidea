@@ -193,6 +193,11 @@ for (const theme of ["light", "dark"] as const) {
     const stream = page.locator("[class*='_stream_']:visible").first();
     const dividers = stream.locator("[class*='_timeDivider_']");
     await expect(dividers).toHaveCount(3);
+    const dec22 = new Date(local(22, 23, 44)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    const dec23 = new Date(local(23, 0, 8)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    await expect(dividers.nth(0)).toContainText(dec22);
+    await expect(dividers.nth(1)).toContainText(dec23);
+    await expect(dividers.nth(2)).not.toContainText(dec23);
 
     // Final footer shows start–end range across midnight plus total duration.
     const footerTime = stream.locator("[class*='_messageFooter_'] [class*='_messageTime_']");
