@@ -15340,5 +15340,8 @@
   "The text to export is no longer in the editor.": "要导出的文本已不在编辑器中。",
   "Convert color to hex": "将颜色转换为十六进制",
   "Convert color to rgb()": "将颜色转换为 rgb()",
-  "Convert color to hsl()": "将颜色转换为 hsl()"
+  "Convert color to hsl()": "将颜色转换为 hsl()",
+  "Table of Contents": "目录",
+  "Update Table of Contents": "更新目录",
+  "No headings in this file": "此文件中没有标题"
 }
