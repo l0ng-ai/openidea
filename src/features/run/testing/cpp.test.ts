@@ -1,7 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import type { RunConfig } from "@/platform/ipc";
+import { fileTargets } from "../producers";
+import { gutterTestState } from "../runGutter";
 import { TestResults, nodeStatus } from "./results";
 import { createTestParser, frameworkFor, parseAll, withTestReporting } from "./index";
 import { cppTestDeclarations, cppTestFilter, type CppFramework } from "./cpp";
+import { clearTestStates, recordTestStates } from "./states";
 import type { TestEvent } from "./types";
 
 // Output captured from GoogleTest 1.15, Catch2 3.7 and doctest 2.4 test executables, and CTest 3.28.
@@ -546,5 +550,155 @@ describe("C++ test launches", () => {
         ].join("\n"),
       ),
     ).toEqual([]);
+  });
+});
+
+describe("C++ gutter icons after a run", () => {
+  afterEach(() => clearTestStates());
+
+  const PATH = "/p/test/unit_test.cpp";
+
+  /** The icon state of every test declared in `source`, after a run that printed `output`. */
+  function icons(framework: CppFramework, source: string[], output: string[]) {
+    recordTestStates(run(framework, output.join("\n")).results);
+    const exe = {
+      id: "cmake:unit",
+      name: "unit",
+      kind: "cmake-application",
+      command: "/p/build/unit",
+      args: [],
+      testRunner: framework,
+      params: { cmakeSources: "test/unit_test.cpp" },
+    } as unknown as RunConfig;
+    const content = source.join("\n");
+    const targets = fileTargets({ path: PATH, root: "/p", configs: [exe] }, content);
+    return Object.fromEntries(targets.map((t) => [t.name, gutterTestState(t, PATH)]));
+  }
+
+  // Result lines as GoogleTest 1.13, Catch2 3 and doctest 2.4.12 print them.
+  const gtest = (name: string, failed?: string) => [
+    `[ RUN      ] ${name}`,
+    failed ? `[  FAILED  ] ${name}, where ${failed} (0 ms)` : `[       OK ] ${name} (0 ms)`,
+  ];
+  const catch2 = (name: string, failed = false) => [
+    `##teamcity[testStarted name='${name}']`,
+    ...(failed ? [`##teamcity[testFailed name='${name}' message='c.cc:3|nexpression failed']`] : []),
+    `##teamcity[testFinished name='${name}' duration='0']`,
+  ];
+  const doctest = (name: string, failed = false, suite?: string) => [
+    "=".repeat(79),
+    "d.cc:4:",
+    ...(suite ? [`TEST SUITE: ${suite}`] : []),
+    `TEST CASE:  ${name}`,
+    "",
+    ...(failed ? ["d.cc:4: ERROR: CHECK( sizeof(T) == 4 ) is NOT correct!", ""] : []),
+    `0.000019 s: ${name}`,
+  ];
+
+  it("shows GoogleTest's parameterized and typed tests failed when one instance failed", () => {
+    const source = [
+      "TEST_P(Param, Even) {}",
+      "TEST_P(Param, Positive) {}",
+      "TYPED_TEST(Typed, Size) {}",
+      "TYPED_TEST(Typed, Sorts) {}",
+      "TYPED_TEST_P(Pattern, Push) {}",
+      "TYPED_TEST_P(Pattern, Pop) {}",
+      "TEST(Plain, One) {}",
+    ];
+    const output = [
+      ...gtest("Nums/Param.Even/0"),
+      ...gtest("Nums/Param.Even/1", "GetParam() = 3"),
+      ...gtest("Param.Positive/0"),
+      ...gtest("Named/Param.Positive/v6"),
+      ...gtest("Typed/0.Size"),
+      ...gtest("Typed/1.Size", "TypeParam = char"),
+      ...gtest("Typed/std::vector<int>.Sorts"),
+      ...gtest("My/Pattern/0.Push"),
+      ...gtest("My/Pattern/1.Push", "TypeParam = char"),
+      ...gtest("My/Pattern/0.Pop"),
+      ...gtest("Plain.One"),
+    ];
+    expect(icons("gtest", source, output)).toEqual({
+      "Param.Even": "failed",
+      "Param.Positive": "passed",
+      "Typed.Size": "failed",
+      "Typed.Sorts": "passed",
+      "Pattern.Push": "failed",
+      "Pattern.Pop": "passed",
+      "Plain.One": "passed",
+    });
+  });
+
+  it("does not take the instances of a similarly named GoogleTest suite or test", () => {
+    const source = ["TEST_P(Param, Even) {}", "TYPED_TEST(Typed, Size) {}", "TYPED_TEST_P(Pattern, Push) {}"];
+    const output = [
+      ...gtest("Nums/BigParam.Even/0"),
+      ...gtest("Nums/Param.EvenMore/0"),
+      ...gtest("Param.Even"),
+      ...gtest("My/Typed/0.Size"),
+      ...gtest("Typed/Other/0.Size"),
+      ...gtest("Typed/0.MaxSize"),
+      ...gtest("My/BigPattern/0.Push"),
+    ];
+    expect(icons("gtest", source, output)).toEqual({
+      "Param.Even": null,
+      "Typed.Size": null,
+      "Pattern.Push": null,
+    });
+  });
+
+  it("does not let CTest's result for an instance outlive a newer direct run", () => {
+    recordTestStates(run("ctest", "1/1 Test #1: Nums/Param.Even/0 ......***Failed    0.01 sec").results);
+    expect(icons("gtest", ["TEST_P(Param, Even) {}"], gtest("Nums/Param.Even/0"))).toEqual({ "Param.Even": "passed" });
+  });
+
+  it("shows the result of Catch2's template tests", () => {
+    const source = [
+      'TEMPLATE_TEST_CASE("sizes (all)", "[t]", int, char) {}',
+      'TEMPLATE_PRODUCT_TEST_CASE("product", "[t]", (std::vector), (int, float)) {}',
+      'TEMPLATE_TEST_CASE("notRun", "[t]", int) {}',
+      'TEST_CASE("product, plain") {}',
+    ];
+    const output = [
+      "##teamcity[testSuiteStarted name='unit']",
+      ...catch2("sizes (all) - int"),
+      ...catch2("sizes (all) - char", true),
+      ...catch2("product - std::vector<int>"),
+      ...catch2("product - std::vector<float>"),
+      ...catch2("product, plain", true),
+      ...catch2("also notRun - int"),
+      "##teamcity[testSuiteFinished name='unit']",
+    ];
+    expect(icons("catch2", source, output)).toEqual({
+      "sizes (all)": "failed",
+      product: "passed",
+      notRun: null,
+      "product, plain": "failed",
+    });
+  });
+
+  it("shows the result of doctest's template tests, in a suite or not", () => {
+    const source = [
+      'TEST_CASE_TEMPLATE("sizes", T, int, char) {}',
+      'TEST_CASE_TEMPLATE_DEFINE("vectors", T, vectors_id) {}',
+      'TEST_CASE_TEMPLATE("unnamed", T, Custom) {}',
+      'TEST_CASE_TEMPLATE("notRun", T, int) {}',
+      'TEST_CASE("plain") {}',
+    ];
+    const output = [
+      ...doctest("sizes<int>", false, "S"),
+      ...doctest("sizes<char>", true, "S"),
+      ...doctest("vectors<std::vector<int>>"),
+      ...doctest("unnamed<>"),
+      ...doctest("plain"),
+      "=".repeat(79),
+    ];
+    expect(icons("doctest", source, output)).toEqual({
+      sizes: "failed",
+      vectors: "passed",
+      unnamed: "passed",
+      notRun: null,
+      plain: "passed",
+    });
   });
 });

@@ -167,6 +167,7 @@ const stateQuery = (target: RunTarget, path: string): StateQuery => ({
   file: fileRootedResults(path) ? path : undefined,
   jvm: targetLanguage(path) === "jvm",
   spec: target.rubySpec ? { names: new RegExp(target.rubySpec), file: path } : undefined,
+  instances: target.cppInstances ? new RegExp(target.cppInstances) : undefined,
 });
 
 export function gutterTestState(target: RunTarget, path: string): TestState | null {
@@ -295,7 +296,13 @@ export function runGutter(ctx: EditorDocContext): Extension {
           const cur = view.state.field(targetsField);
           const same =
             cur.length === found.length &&
-            cur.every((t, i) => t.pos === found[i]!.pos && t.name === found[i]!.name && t.kind === found[i]!.kind);
+            cur.every(
+              (t, i) =>
+                t.pos === found[i]!.pos &&
+                t.name === found[i]!.name &&
+                t.kind === found[i]!.kind &&
+                t.cppInstances === found[i]!.cppInstances,
+            );
           if (!same) view.dispatch({ effects: setTargets.of(found) });
           this.resolveInherited(view.state.doc.toString());
         }, delay);
