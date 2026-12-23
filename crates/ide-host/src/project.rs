@@ -2495,6 +2495,11 @@ impl Project {
         Ok(detect_repositories(&self.root, &settings, &self.build_cache_dir(), self.is_trusted())?.roots())
     }
 
+    /// Whether the search for repositories that starts with the project has ended.
+    pub fn repositories_searched(&self) -> bool {
+        self.repos_scanned.load(Ordering::Acquire)
+    }
+
     pub fn refresh_repositories(&self) {
         scan_repositories(
             &self.root,
