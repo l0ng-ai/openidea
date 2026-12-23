@@ -10,7 +10,7 @@
 use super::*;
 use crate::conversation::Conversation;
 use crate::model::AgentSubagentStatus;
-use crate::{AgentEntry, AgentToolStatus, timeline::Timeline};
+use crate::{AgentEntry, AgentTokens, AgentToolStatus, timeline::Timeline};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
@@ -471,6 +471,12 @@ impl Replayed {
         &self.outcome.iter().find(|(l, _)| l == label).unwrap().1
     }
 
+    /// The tokens reported so far: `(input, cached, output)` of every update.
+    fn tokens(&self) -> Vec<(u32, u32, u32)> {
+        let updates = self.h.updates(&self.session, crate::TOKENS_UPDATE);
+        updates.iter().map(tokens_of_update).collect()
+    }
+
     fn stop(&self, label: &str) -> String {
         match self.result(label) {
             Ok(v) => v["stopReason"].as_str().unwrap_or_default().to_owned(),
@@ -487,6 +493,11 @@ impl Replayed {
     fn steers(&self) -> Vec<(String, String)> {
         self.h.seen.lock().steers.iter().map(|(method, id, _)| (method.clone(), id.clone())).collect()
     }
+}
+
+fn tokens_of_update(update: &Value) -> (u32, u32, u32) {
+    let t: AgentTokens = serde_json::from_value(update["tokens"].clone()).unwrap();
+    (t.input, t.cached, t.output)
 }
 
 fn replay_cli(processes: Vec<Vec<Frame>>) -> Arc<Replay> {
@@ -708,6 +719,8 @@ async fn replay_multi_turn() {
     let r = replay("multi_turn").await;
     assert_eq!((r.stop("first"), r.stop("second")), ("end_turn".into(), "end_turn".into()));
     assert!(r.h.text(&r.session, "agent_message_chunk").contains("PEACH"));
+    // `modelUsage` counts the whole process: the second turn is what it grew by.
+    assert_eq!(r.tokens(), [(31107, 14824, 103), (32811, 29923, 68)]);
 }
 
 /// A session's ultracode switch, as the recorded CLI reports it: listed because the CLI offers
@@ -941,6 +954,8 @@ async fn replay_interrupt() {
     assert_eq!(r.stop("cancelled"), "cancelled");
     assert_eq!(r.stop("again"), "end_turn");
     assert!(r.sent(0).iter().any(|m| m["request"]["subtype"] == "interrupt"));
+    // The first turn was stopped before it used anything.
+    assert_eq!(r.tokens(), [(0, 0, 0), (31169, 14824, 23)]);
 }
 
 const TAKEN: &str = "_openidea/steer_taken";
@@ -955,6 +970,8 @@ async fn replay_steer() {
     let steer = r.sent(0).into_iter().filter(|m| m["type"] == "user").nth(1).unwrap();
     assert_eq!(steer["priority"], "next");
     assert!(steer["uuid"].as_str().unwrap().ends_with(history::STEER_MARK));
+    // Reported although the turn ended with the steer, just before its result.
+    assert_eq!(r.tokens(), [(99077, 68953, 233)]);
     // Taken when the tool finished, before the answer that heeds it.
     let seen = r.h.seen.lock();
     let [(method, id, at)] = seen.steers.as_slice() else { panic!("{:?}", seen.steers) };
@@ -990,6 +1007,13 @@ async fn replay_steer_send_now() {
     assert_eq!(interrupt["request"]["send_now"], true);
     assert_eq!(interrupt["request"]["message_uuid"], steer["uuid"]);
     assert_eq!(r.steers(), [(TAKEN.to_owned(), "s1".to_owned())]);
+    // The interrupted request, the one that took the steer, and what Claude did on its own
+    // when a background task ended.
+    assert_eq!(r.tokens(), [(29792, 13631, 90), (68526, 63253, 393), (68874, 68134, 237)]);
+    // The last ones come before that run's end, after which a queued prompt may start.
+    let seen = r.h.seen.lock();
+    let last = |kind: &str| seen.updates.iter().rposition(|(_, u)| u["sessionUpdate"] == kind);
+    assert!(last(crate::TOKENS_UPDATE) < last(SESSION_STATE_UPDATE));
 }
 
 /// A turn that ends while Claude Code still holds a steer withdraws it, so it can't run on
@@ -1043,6 +1067,8 @@ async fn replay_subagent() {
     assert!(messages.iter().any(|m| m["recipientSessionId"] == child));
     let answer = messages.iter().find(|m| m["senderSessionId"] == child).expect("the answer");
     assert_eq!(answer["content"][0]["text"], "sub");
+    // The subagent's tokens are only in `modelUsage`: `usage` has 44,805 cached.
+    assert_eq!(r.tokens(), [(115_041, 68501, 450)]);
     // Its own work is in its own session.
     assert!(!r.h.updates(&child, "tool_call").is_empty() || !r.h.updates(&child, "agent_message_chunk").is_empty());
 }
@@ -1099,6 +1125,28 @@ async fn replay_resume() {
     assert!(r.h.text(&r.session, "agent_message_chunk").contains("MANGO"));
     let args = r.cli.launched.lock()[1].clone();
     assert!(args.windows(2).any(|w| w == ["--resume", r.session.as_str()]), "{args:?}");
+    // The resumed process counts from zero.
+    assert_eq!(r.tokens().last(), Some(&(30252, 15445, 6)));
+}
+
+#[test]
+fn a_new_process_counts_its_tokens_from_zero() {
+    let mut t = Translator::new("s", PathBuf::from("/w"), true);
+    let mut used = |process: bool, input: u32| {
+        if process {
+            t.new_process();
+        }
+        let out = t.on_result(&json!({"modelUsage": {"x": {"inputTokens": input, "outputTokens": 1}}}));
+        tokens_of_update(&out.last().unwrap().update).0
+    };
+    assert_eq!((used(true, 100), used(false, 150)), (100, 50));
+    // Even when its first result is above the old process's last one.
+    assert_eq!(used(true, 500), 500);
+    // A process that starts over by itself.
+    assert_eq!(used(false, 20), 20);
+    assert!(
+        t.on_result(&json!({"total_cost_usd": 0.5})).iter().all(|u| u.update["sessionUpdate"] != crate::TOKENS_UPDATE)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

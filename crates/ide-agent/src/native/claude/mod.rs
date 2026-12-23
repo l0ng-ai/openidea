@@ -1166,6 +1166,7 @@ impl Session {
             st.settings = Settings::from_cli(&init, &applied);
             st.settings.no_bypass = no_bypass;
             st.proc = Some(proc.clone());
+            st.tr.new_process();
             st.start = start;
             st.chosen.clone()
         };
@@ -1602,7 +1603,9 @@ impl Session {
                     }
                 }
                 "result" => {
-                    updates.extend(st.tr.on_result(&msg));
+                    // Before the end of a turn of Claude's own, after which a queued prompt may
+                    // start: its tokens aren't that prompt's.
+                    updates.splice(0..0, st.tr.on_result(&msg));
                     if st.pending {
                         // The CLI wrote the session: it resumes as it is from now on.
                         st.pending = false;

@@ -5,7 +5,8 @@
 //! Agent tool use that launched them: their messages carry it as `parent_tool_use_id`.
 
 use super::tools;
-use crate::{BACKGROUND_TASKS_UPDATE, LIMITS_UPDATE, RETRY_UPDATE};
+use crate::config::tokens_update;
+use crate::{AgentTokens, BACKGROUND_TASKS_UPDATE, LIMITS_UPDATE, RETRY_UPDATE};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -94,6 +95,8 @@ pub(super) struct Translator {
     context_max: Option<(Option<String>, u64)>,
     /// The session's cost so far in USD, as the last `result` reported it.
     cost_usd: Option<f64>,
+    /// What the CLI process has used so far, as its last `result` reported it.
+    process_tokens: [u64; 3],
     compaction: Option<Compaction>,
 }
 
@@ -114,6 +117,7 @@ impl Translator {
             windows: HashMap::new(),
             context_max: None,
             cost_usd: None,
+            process_tokens: [0; 3],
             compaction: None,
         }
     }
@@ -672,6 +676,11 @@ impl Translator {
         self.compaction = None;
     }
 
+    /// A CLI process starts: it counts its tokens from zero.
+    pub fn new_process(&mut self) {
+        self.process_tokens = [0; 3];
+    }
+
     fn end_compaction(&mut self, status: &str, meta: Value) -> Option<Update> {
         let c = self.compaction.as_mut().filter(|c| !c.ended)?;
         c.ended = true;
@@ -778,7 +787,35 @@ impl Translator {
         if let Some(cost) = result.get("total_cost_usd").and_then(Value::as_f64).filter(|c| c.is_finite()) {
             self.cost_usd = Some(cost);
         }
-        self.stop_compaction().into_iter().chain(self.usage_update()).collect()
+        let tokens = self.tokens_update(result);
+        self.stop_compaction().into_iter().chain(self.usage_update()).chain(tokens).collect()
+    }
+
+    /// What the session used since the last `result`, as a [`crate::TOKENS_UPDATE`]. `modelUsage`
+    /// counts the whole process, subagents included (`usage` leaves them out).
+    fn tokens_update(&mut self, result: &Value) -> Option<Update> {
+        let models = result.get("modelUsage")?.as_object()?;
+        // Empty for a turn stopped before it began.
+        let used = if models.is_empty() {
+            AgentTokens::default()
+        } else {
+            let sum = |keys: &[&str]| {
+                let counts = models.values().flat_map(|u| keys.iter().filter_map(|k| u.get(*k)?.as_u64()));
+                counts.fold(0, u64::saturating_add)
+            };
+            let total = [
+                sum(&["inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"]),
+                sum(&["cacheReadInputTokens"]),
+                sum(&["outputTokens"]),
+            ];
+            if total == [0; 3] {
+                return None;
+            }
+            let used = AgentTokens::since(total, self.process_tokens).unwrap_or_else(|| AgentTokens::of(total));
+            self.process_tokens = total;
+            used
+        };
+        Some(Update { session: self.root.clone(), update: tokens_update(&used) })
     }
 
     /// The context usage Claude Code reports (`get_context_usage`), as a usage update.
