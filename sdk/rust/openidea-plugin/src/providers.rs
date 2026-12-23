@@ -9,7 +9,8 @@
 //! ```
 //!
 //! They run on the editing path: answer within ~50 ms (later results are
-//! dropped; at 500 ms the call is interrupted). Inline completion may take
+//! dropped; at 500 ms the call is interrupted). Definition, implementation and
+//! type definition requests have 500 ms and 2 s instead. Inline completion may take
 //! longer (it may use the network) but is cancelled when the user types on.
 //!
 //! Completion that depends on what has been typed (API 1.16) overrides

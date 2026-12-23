@@ -3,6 +3,7 @@
 //! a subagent session of the thread that spawned it.
 
 mod commands;
+mod powershell;
 mod translate;
 mod trust;
 
@@ -25,7 +26,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
-use translate::{Choice, Failure, ModelInfo, Settings};
+use translate::{Choice, Failure, ModelInfo, Requirements, Settings};
 
 /// Notifications codex need not send: the client builds diffs from the items.
 const OPT_OUT: [&str; 1] = ["turn/diff/updated"];
@@ -41,6 +42,10 @@ const EXIT_GRACE: Duration = Duration::from_millis(100);
 const TERMINAL_POLL: Duration = Duration::from_secs(3);
 #[cfg(test)]
 const TERMINAL_POLL: Duration = Duration::from_millis(20);
+#[cfg(not(test))]
+const ROLLBACK_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const ROLLBACK_WAIT: Duration = Duration::from_millis(250);
 /// How long closing the connection waits for codex to stop the background terminals.
 const TERMINAL_CLEAN: Duration = Duration::from_secs(3);
 /// What a thread's name is asked for with, after its first turn.
@@ -111,6 +116,7 @@ pub(crate) async fn discover(
     tokio::time::timeout(Duration::from_secs(30), async {
         let _: Value = peer.request("initialize", initialize_params(), None).await.map_err(|e| e.to_string())?;
         peer.notify("initialized", Value::Null).map_err(|e| e.to_string())?;
+        let requirements = requirements_of(&peer).await;
         let mut models = list_models(&peer).await.map_err(|e| e.message)?;
         models.retain(|model| !model.hidden);
         // What the user configured, as `config/read` reports it, so the options show it
@@ -130,13 +136,14 @@ pub(crate) async fn discover(
             result["model"] = json!(model);
         }
         let mut settings = Settings::of(&result, &models);
+        settings.fit_mode(&requirements);
         if settings.model.is_empty()
             && let Some(model) = models.first()
         {
             settings.model = model.id.clone();
             settings.fit_effort(&models);
         }
-        let options = translate::config_options(&models, &settings);
+        let options = translate::config_options_allowed(&models, &settings, Some(&requirements));
         let config = crate::config::options_of(&json!({ "configOptions": options }));
         let levels = models
             .iter()
@@ -144,7 +151,7 @@ pub(crate) async fn discover(
                 let mut settings = settings.clone();
                 settings.model = model.id.clone();
                 settings.fit_effort(&models);
-                let options = translate::config_options(&models, &settings);
+                let options = translate::config_options_allowed(&models, &settings, Some(&requirements));
                 let levels = crate::config::options_of(&json!({ "configOptions": options }))
                     .into_iter()
                     .filter(|o| matches!(o.category.as_deref(), Some("thought_level" | "model_config")))
@@ -184,6 +191,22 @@ async fn list_models(peer: &Peer) -> Result<Vec<ModelInfo>, ResponseError> {
             Some(Value::String(next)) if next.is_empty() => return Ok(all),
             Some(Value::String(next)) if seen.insert(next.clone()) => cursor = json!(next),
             _ => return Err(error(codes::INTERNAL_ERROR, "Codex returned an invalid model-list cursor")),
+        }
+    }
+}
+
+/// What the codex baseline allows, from `configRequirements/read`. An older app-server
+/// without the method, or a reply without requirements, leaves everything allowed.
+async fn requirements_of(peer: &Peer) -> Requirements {
+    match tokio::time::timeout(Duration::from_secs(5), peer.request("configRequirements/read", json!({}), None)).await {
+        Ok(Ok(result)) => Requirements::of(&result),
+        Ok(Err(e)) => {
+            tracing::info!("codex requirements unreadable: {e}");
+            Requirements::default()
+        }
+        Err(_) => {
+            tracing::info!("codex requirements unreadable: timed out");
+            Requirements::default()
         }
     }
 }
@@ -249,6 +272,8 @@ struct State {
     rate_limits: Option<Value>,
     /// Account updates can arrive before the thread/start reply has been processed.
     pending_limits: Option<Value>,
+    /// What the codex baseline allows, read once after `initialize`.
+    requirements: Requirements,
     /// Project trust has been checked (and, when needed, asked about) on this connection.
     trust_checked: HashSet<String>,
     /// Codex exited.
@@ -256,6 +281,23 @@ struct State {
 }
 
 impl State {
+    /// A stopping subagent can spawn more workers while its turn winds down.
+    fn subagent_tree(&self, roots: &[&str]) -> Vec<String> {
+        let mut pending = roots.to_vec();
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if self.threads.get(id).is_some_and(|t| t.parent.is_some()) && seen.insert(id) {
+                pending.extend(
+                    self.threads
+                        .iter()
+                        .filter(|(_, t)| t.parent.as_deref() == Some(id))
+                        .map(|(child, _)| child.as_str()),
+                );
+            }
+        }
+        seen.into_iter().map(str::to_owned).collect()
+    }
+
     fn update_limits(&mut self, snapshot: &Value, partial: bool) -> Option<Value> {
         if !snapshot.is_object() || snapshot["limitId"].as_str().is_some_and(|id| id != "codex") {
             return None;
@@ -302,6 +344,8 @@ struct Thread {
     /// What turns run with (sessions of their own only).
     settings: Option<Settings>,
     cwd: Option<String>,
+    /// Rollback must interrupt any new turn this thread starts.
+    stopping: bool,
     /// The turn running now.
     turn: Option<String>,
     /// The last turn that completed.
@@ -533,6 +577,7 @@ impl CodexShim {
         let info = self.call("initialize", initialize_params()).await?;
         self.codex().notify("initialized", Value::Null).map_err(from_codex)?;
         self.state.lock().initialized = true;
+        self.state.lock().requirements = requirements_of(self.codex()).await;
         // `<client>/<codex version> (<platform>) …`
         let version = info
             .get("userAgent")
@@ -608,10 +653,14 @@ impl CodexShim {
     fn open_thread(&self, result: &Value, models: &[ModelInfo], settings: Option<Settings>) -> (String, Value) {
         let thread = result.get("thread").unwrap_or(&Value::Null);
         let id = thread.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let settings = settings.unwrap_or_else(|| Settings::of(result, models));
-        let options = translate::config_options(models, &settings);
         let cwd = result.get("cwd").or(thread.get("cwd")).and_then(Value::as_str).map(str::to_owned);
         let mut state = self.state.lock();
+        let mut settings = settings.unwrap_or_else(|| Settings::of(result, models));
+        let previous = settings.mode;
+        settings.fit_mode(&state.requirements);
+        let fell_back = settings.mode != previous;
+        let fallback = settings.mode.name();
+        let options = translate::config_options_allowed(models, &settings, Some(&state.requirements));
         let t = state.threads.entry(id.clone()).or_default();
         t.parent = None;
         t.settings = Some(settings);
@@ -619,6 +668,10 @@ impl CodexShim {
         t.named = thread.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty());
         if let Some(update) = state.pending_limits.take() {
             self.emit(&id, update);
+        }
+        drop(state);
+        if fell_back && !id.is_empty() {
+            self.say(&id, format!("Mode changed to {fallback}: {} is not allowed on this machine", previous.name()));
         }
         (id, options)
     }
@@ -710,6 +763,7 @@ impl CodexShim {
         let value = str_param(params, "value")?;
         let models = self.models().await?;
         let mut state = self.state.lock();
+        let requirements = state.requirements.clone();
         let settings = state
             .threads
             .get_mut(session)
@@ -721,9 +775,9 @@ impl CodexShim {
         {
             settings.set_unlisted_model(value);
         } else {
-            settings.set(&models, option, value).map_err(invalid)?;
+            settings.set_allowed(&models, option, value, Some(&requirements)).map_err(invalid)?;
         }
-        Ok(json!({ "configOptions": translate::config_options(&models, settings) }))
+        Ok(json!({ "configOptions": translate::config_options_allowed(&models, settings, Some(&requirements)) }))
     }
 
     async fn prompt(&self, params: &Value) -> Result<Value, ResponseError> {
@@ -843,6 +897,7 @@ impl CodexShim {
                 let models = self.models().await?;
                 let options = {
                     let mut state = self.state.lock();
+                    let requirements = state.requirements.clone();
                     let thread =
                         state.threads.get_mut(session).ok_or_else(|| invalid(format!("no session {session}")))?;
                     let settings = thread.settings.as_mut().ok_or_else(|| invalid(format!("no session {session}")))?;
@@ -852,7 +907,7 @@ impl CodexShim {
                         translate::PLAN_COLLABORATION_MODE.to_owned()
                     };
                     settings.collaboration_mode_override = Some(settings.collaboration_mode.clone());
-                    translate::config_options(&models, settings)
+                    translate::config_options_allowed(&models, settings, Some(&requirements))
                 };
                 self.emit(session, json!({ "sessionUpdate": "config_option_update", "configOptions": options }));
             }
@@ -1013,18 +1068,74 @@ impl CodexShim {
     async fn rollback(&self, params: &Value) -> Result<Value, ResponseError> {
         let session = str_param(params, "sessionId")?;
         let turns = params.get("turns").and_then(Value::as_u64).filter(|n| *n > 0).ok_or_else(|| invalid("turns"))?;
-        match self.call("thread/rollback", json!({ "threadId": session, "numTurns": turns })).await {
-            Ok(_) => {}
+        let roots: Vec<&str> = params
+            .pointer("/_meta/openidea/droppedSubagents")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !roots.is_empty() {
+            self.stop_rollback_threads(&roots).await?;
+        }
+        let result = match self.call("thread/rollback", json!({ "threadId": session, "numTurns": turns })).await {
+            Ok(_) => Ok(()),
             Err(e)
                 if e.code == codes::METHOD_NOT_FOUND
                     || (e.code == codes::INVALID_REQUEST
                         && e.message.contains("unknown variant `thread/rollback`")) =>
             {
-                self.revert(session, turns).await?;
+                self.revert(session, turns).await
             }
-            Err(e) => return Err(e),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            self.clear_stopping(&roots);
+            return Err(e);
         }
         Ok(json!({}))
+    }
+
+    /// A failed rollback leaves these subagents in the conversation.
+    fn clear_stopping(&self, roots: &[&str]) {
+        let mut state = self.state.lock();
+        for id in state.subagent_tree(roots) {
+            state.threads.get_mut(&id).unwrap().stopping = false;
+        }
+    }
+
+    /// An interrupted turn can leave a command running in a background terminal.
+    async fn stop_rollback_threads(&self, roots: &[&str]) -> Result<(), ResponseError> {
+        {
+            let mut state = self.state.lock();
+            for id in state.subagent_tree(roots) {
+                let t = state.threads.get_mut(&id).unwrap();
+                t.stopping = true;
+                if let Some(turn) = &t.turn {
+                    self.interrupt(&id, turn);
+                }
+            }
+        }
+        let deadline = Instant::now() + ROLLBACK_WAIT;
+        loop {
+            let stopped = {
+                let state = self.state.lock();
+                let ids = state.subagent_tree(roots);
+                ids.iter().all(|id| state.threads[id].turn.is_none()).then_some(ids)
+            };
+            if let Some(ids) = stopped {
+                self.clean_terminals(&ids).await;
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                self.clear_stopping(roots);
+                return Err(error(
+                    codes::INTERNAL_ERROR,
+                    "Couldn't stop a subagent of the turns being undone. Try again.",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// New Codex versions replace rollback counts with an exclusive turn id.
@@ -1237,6 +1348,9 @@ impl CodexShim {
             return;
         }
         if started {
+            if t.stopping && t.turn.as_deref() != Some(turn) {
+                self.interrupt(session, turn);
+            }
             t.turn = Some(turn.to_owned());
         }
         let Some(p) = t.prompt.as_mut() else { return };
@@ -1490,12 +1604,12 @@ impl CodexShim {
             return;
         }
         let mut state = self.state.lock();
-        if !state.threads.contains_key(parent) {
-            return;
-        }
-        let cwd = state.threads.get(parent).and_then(|t| t.cwd.clone());
+        let Some(p) = state.threads.get(parent) else { return };
+        let cwd = p.cwd.clone();
+        let stopping = p.stopping;
         let known = state.threads.contains_key(child);
         let t = state.threads.entry(child.to_owned()).or_default();
+        t.stopping |= stopping;
         t.parent = Some(parent.to_owned());
         t.cwd = t.cwd.take().or(cwd);
         if !known {
@@ -1571,9 +1685,16 @@ impl CodexShim {
                     );
                 }
             }
+            let error = t.error.take();
+            // A failed compaction's item never completes: the turn says how it ended.
+            let status = turn.get("status").and_then(Value::as_str);
+            let why = turn.get("error").filter(|e| !e.is_null()).or(error.as_ref());
+            let compactions = t.items.values().filter(|i| i["type"] == "contextCompaction");
+            for id in compactions.filter_map(|i| i["id"].as_str()) {
+                self.emit(thread, translate::compaction_end(id, status, why));
+            }
             t.items.clear();
             t.last_chunk = None;
-            let error = t.error.take();
             if t.prompt.as_ref().is_some_and(|p| p.turn.as_deref().is_none_or(|p| p == id))
                 && let Some(p) = t.prompt.take()
             {

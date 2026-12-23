@@ -95,6 +95,7 @@ fn detect_with_cmake_settings(
     detect_projects_matching(root, ruby_project, detect_ruby, skip_dir, &mut out);
     detect_projects(root, &["rebar.config"], detect_rebar, skip_dir, &mut out);
     detect_projects(root, &["mix.exs"], detect_mix, skip_dir, &mut out);
+    detect_projects(root, &["gleam.toml"], detect_gleam, skip_dir, &mut out);
     // A project's own `build.sbt` belongs to the build above it.
     detect_projects_matching(
         root,
@@ -1837,7 +1838,12 @@ fn detect_one_unreal(root: &Path, out: &mut Vec<RunConfig>) {
     let engine =
         ide_workspace::unreal::engine::EngineInstall { id: found.id.clone(), root: PathBuf::from(&found.root) };
     let Some(project) = ide_workspace::unreal::project_file(root) else { return };
-    let editor = engine.editor().to_string_lossy().into_owned();
+    let editor = engine.editor();
+    // The editor's path is the Windows one: an engine found elsewhere has no such file.
+    if !cfg!(windows) && !editor.is_file() {
+        return;
+    }
+    let editor = editor.to_string_lossy().into_owned();
     out.extend(unreal_configs(&project, &editor));
 }
 
@@ -1858,7 +1864,7 @@ fn unreal_configs(project: &Path, editor: &str) -> Vec<RunConfig> {
     .collect()
 }
 
-// ---------------------------------------------------------------- rebar3 / mix
+// ---------------------------------------------------------------- rebar3 / mix / gleam
 
 /// rebar3 (Erlang): the shell with the applications started, the EUnit tests and, with
 /// `*_SUITE.erl` suites, Common Test. A `rebar3` script in the project wins over the PATH.
@@ -1890,6 +1896,23 @@ fn detect_mix(root: &Path, out: &mut Vec<RunConfig>) {
         out.push(config("mix:iex", "iex -S mix", "mix", "iex", &["-S", "mix"]));
     }
     out.push(config("mix:test", "mix test", "mix", "mix", &["test"]).test());
+}
+
+/// Gleam: `gleam run` when the main module (`src/<name>.gleam`) defines `pub fn main`, and
+/// `gleam test`.
+fn detect_gleam(root: &Path, out: &mut Vec<RunConfig>) {
+    static MAIN: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?m)^pub\s+fn\s+main\s*\(").unwrap());
+    let name = read_toml(&root.join("gleam.toml")).and_then(|t| t.get("name")?.as_str().map(str::to_owned));
+    if let Some(name) = name {
+        let source = format!("src/{name}.gleam");
+        if read(&root.join(&source)).is_some_and(|src| MAIN.is_match(&src)) {
+            let mut run = config("gleam:run", "gleam run", "gleam", "gleam", &["run"]);
+            run.extras.params.insert("source".into(), source);
+            out.push(run);
+        }
+    }
+    out.push(config("gleam:test", "gleam test", "gleam", "gleam", &["test"]).test());
 }
 
 /// sbt (Scala): `sbt run` and `sbt test` on the build's root project, with the build's

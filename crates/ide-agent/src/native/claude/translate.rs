@@ -26,6 +26,7 @@ struct ToolUse {
     emitted: bool,
 }
 
+#[derive(Default)]
 struct Child {
     /// The session that launched it.
     parent: String,
@@ -35,6 +36,35 @@ struct Child {
     /// in its tool result.
     background: Option<bool>,
     done: bool,
+    run: Option<ChildRun>,
+    /// Permission requests can overlap. Each decrements the count when answered or cancelled,
+    /// even after finish_child closes the run.
+    requests: usize,
+}
+
+struct ChildRun {
+    run_id: Option<String>,
+    tool_use_id: Option<String>,
+}
+
+impl Child {
+    fn state_update(&self, session: &str) -> Update {
+        let state = if self.requests > 0 { "requires_action" } else { "running" };
+        Update {
+            session: self.parent.clone(),
+            update: json!({ "sessionUpdate": "subagent_update", "sessionId": session, "state": { "state": state } }),
+        }
+    }
+}
+
+/// The compaction reported last, for what still comes about it.
+struct Compaction {
+    /// Its tool call.
+    id: String,
+    /// How it ended was sent.
+    ended: bool,
+    /// Its `compact_boundary` came: the next one is another compaction's.
+    bounded: bool,
 }
 
 pub(super) struct Translator {
@@ -64,6 +94,7 @@ pub(super) struct Translator {
     context_max: Option<(Option<String>, u64)>,
     /// The session's cost so far in USD, as the last `result` reported it.
     cost_usd: Option<f64>,
+    compaction: Option<Compaction>,
 }
 
 impl Translator {
@@ -83,6 +114,7 @@ impl Translator {
             windows: HashMap::new(),
             context_max: None,
             cost_usd: None,
+            compaction: None,
         }
     }
 
@@ -215,6 +247,10 @@ impl Translator {
         if parent.is_none() && message.get("model").and_then(Value::as_str) != Some("<synthetic>") {
             self.note_usage(message.get("usage"), message.get("model"));
         }
+        if parent.is_none() {
+            // The conversation went on: the next boundary is not that of one that failed.
+            self.compaction = self.compaction.take().filter(|c| !c.ended || c.bounded);
+        }
         let mut out = Vec::new();
         for block in message.get("content").and_then(Value::as_array).into_iter().flatten() {
             match block.get("type").and_then(Value::as_str) {
@@ -265,10 +301,7 @@ impl Translator {
             if !fresh {
                 return Vec::new();
             }
-            self.children.insert(
-                id.clone(),
-                Child { parent: session.to_owned(), last_text: String::new(), background: None, done: false },
-            );
+            self.children.insert(id.clone(), Child { parent: session.to_owned(), ..Child::default() });
             let s = |k: &str| input.get(k).and_then(Value::as_str);
             let mut announce = json!({
                 "sessionUpdate": "subagent_update", "sessionId": id,
@@ -353,6 +386,13 @@ impl Translator {
             (tool.name.clone(), tool.input.clone(), tool.session.clone(), tool.emitted);
         let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
         if tools::is_agent(&name) && self.children.contains_key(&id) {
+            // Transcripts omit task_started, so replay needs the agent id from the Agent result.
+            if let Some(agent) = structured
+                .filter(|s| matches!(s["status"].as_str(), Some("completed" | "async_launched")))
+                .and_then(|s| s["agentId"].as_str())
+            {
+                self.agent_ids.insert(agent.to_owned(), id.clone());
+            }
             // A background launch reports its result later, in a task notification.
             let launched = structured.and_then(|s| s.get("status")).and_then(Value::as_str) == Some("async_launched")
                 || structured.and_then(|s| s.get("isAsync")).and_then(Value::as_bool) == Some(true);
@@ -420,15 +460,39 @@ impl Translator {
         out
     }
 
+    /// A run resumed by SendMessage carries that call's tool_use_id and keeps the child's task_id.
+    fn task_child(&self, tool_use: &str, task: Option<&str>) -> Option<String> {
+        self.children.get_key_value(tool_use).map(|(id, _)| id).or_else(|| self.agent_ids.get(task?)).cloned()
+    }
+
     fn on_system(&mut self, msg: &Value) -> Vec<Update> {
         let tool_use = str_of(msg, "tool_use_id");
+        let task = msg["task_id"].as_str();
+        let run_id = msg["run_id"].as_str();
         match msg.get("subtype").and_then(Value::as_str) {
             Some("task_started") => {
-                if let Some(task) = msg.get("task_id").and_then(Value::as_str)
-                    && let Some(child) = self.children.get_mut(&tool_use)
+                if let Some(id) = self.task_child(&tool_use, task)
+                    && let Some(child) = self.children.get_mut(&id)
                 {
-                    child.background = msg.get("is_backgrounded").and_then(Value::as_bool);
-                    self.agent_ids.insert(task.to_owned(), tool_use);
+                    if run_id.is_some() && run_id == child.run.as_ref().and_then(|r| r.run_id.as_deref()) {
+                        return Vec::new();
+                    }
+                    let resumed = child.done || child.run.is_some();
+                    child.run = Some(ChildRun {
+                        run_id: run_id.map(str::to_owned),
+                        tool_use_id: msg["tool_use_id"].as_str().map(str::to_owned),
+                    });
+                    if let Some(task) = task {
+                        self.agent_ids.insert(task.to_owned(), id.clone());
+                    }
+                    if resumed {
+                        child.done = false;
+                        child.last_text.clear();
+                        // The Agent result has already arrived, so only a notification can finish this run.
+                        child.background = Some(true);
+                        return vec![child.state_update(&id)];
+                    }
+                    child.background = msg["is_backgrounded"].as_bool();
                 } else if let Some(t) = self.tools.get(&tool_use).filter(|t| t.emitted) {
                     let update =
                         json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool_use, "status": "in_progress" });
@@ -453,22 +517,42 @@ impl Translator {
                     }),
                 }]
             }
-            Some("task_notification") if self.children.get(&tool_use).is_some_and(|c| c.background != Some(false)) => {
-                let stop = match msg.get("status").and_then(Value::as_str) {
+            Some("task_notification") => {
+                let Some(id) = self.task_child(&tool_use, task) else { return Vec::new() };
+                let child = &self.children[&id];
+                let status = msg["status"].as_str();
+                // Self-resumes reuse the tool_use_id, which still distinguishes SendMessage runs without run_id.
+                // A stopped report with neither id can belong to the previous process.
+                let current_tool = child.run.as_ref().map_or(Some(id.as_str()), |r| r.tool_use_id.as_deref());
+                let current = if let Some((current, reported)) =
+                    child.run.as_ref().and_then(|r| r.run_id.as_deref()).zip(run_id)
+                {
+                    current == reported
+                } else if let Some((current, reported)) = current_tool.zip(msg["tool_use_id"].as_str()) {
+                    current == reported
+                } else {
+                    status != Some("stopped")
+                };
+                if !current || child.background == Some(false) {
+                    return Vec::new();
+                }
+                let stop = match status {
                     Some("failed") => "error",
                     Some("killed" | "stopped" | "cancelled") => "cancelled",
                     _ => "end_turn",
                 };
                 let summary = msg.get("summary").and_then(Value::as_str).map(str::to_owned);
-                let last = self.children.get(&tool_use).map(|c| c.last_text.clone()).filter(|t| !t.is_empty());
-                self.finish_child(&tool_use, stop, last.or(summary))
+                let last = (!child.last_text.is_empty()).then(|| child.last_text.clone());
+                self.finish_child(&id, stop, last.or(summary))
             }
             // Compaction replaced the conversation with its summary: the context now holds
             // `post_tokens`. Without it the stale count must not come back with the result;
             // the driver asks Claude Code instead (`Session::refresh_usage`).
             Some("compact_boundary") => {
                 self.used = msg.pointer("/compact_metadata/post_tokens").and_then(Value::as_u64);
-                self.usage_update().into_iter().collect()
+                let mut out: Vec<Update> = self.usage_update().into_iter().collect();
+                out.push(self.on_compacted(msg));
+                out
             }
             // A turn's background tasks (`run_in_background`) outlive it: the task keeps
             // the list and stays up while it isn't empty (see `Task::release_when_idle`).
@@ -483,14 +567,107 @@ impl Translator {
         }
     }
 
+    /// A `status` message as far as it tells of a compaction: `compacting` when one starts (and
+    /// again while it runs), then how it ended. `cancelled`: the user stopped the turn.
+    pub fn on_compact_status(&mut self, msg: &Value, cancelled: bool) -> Option<Update> {
+        let s = |k: &str| msg.get(k).and_then(Value::as_str);
+        let open = self.compaction.as_ref().is_some_and(|c| !c.ended);
+        match (s("status"), s("compact_result")) {
+            (Some("compacting"), _) if !open => {
+                let id = format!("compaction:{}", uuid::Uuid::new_v4());
+                self.compaction = Some(Compaction { id: id.clone(), ended: false, bounded: false });
+                Some(self.compaction_call(&id, true, "in_progress", json!({})))
+            }
+            (_, Some("success")) if open => self.end_compaction("completed", json!({})),
+            (_, Some("failed")) => {
+                // Refused before it started, or how the last one ended is known already.
+                if !open && self.compaction.is_some() {
+                    return None;
+                }
+                let error = s("compact_error").filter(|e| !e.trim().is_empty());
+                let stopped = cancelled || error == Some("aborted");
+                let meta = json!({ "stopped": stopped });
+                let mut update = match open {
+                    true => self.end_compaction("failed", meta)?,
+                    false => {
+                        let id = format!("compaction:{}", uuid::Uuid::new_v4());
+                        self.compaction = Some(Compaction { id: id.clone(), ended: true, bounded: false });
+                        self.compaction_call(&id, true, "failed", meta)
+                    }
+                };
+                if let Some(error) = error.filter(|_| !stopped) {
+                    update.update["content"] =
+                        json!([{ "type": "content", "content": { "type": "text", "text": error } }]);
+                }
+                Some(update)
+            }
+            // Given up without a result. A mode change has no status either.
+            (None, None) if open && s("permissionMode").is_none() => self.stop_compaction(),
+            _ => None,
+        }
+    }
+
+    /// The conversation was compacted (`compact_boundary`): completes the call of the compaction
+    /// that was running, or shows one nothing was heard of before.
+    fn on_compacted(&mut self, msg: &Value) -> Update {
+        let n = |k: &str| msg.pointer(&format!("/compact_metadata/{k}")).and_then(Value::as_u64);
+        let meta =
+            json!({ "preTokens": n("pre_tokens"), "postTokens": n("post_tokens"), "durationMs": n("duration_ms") });
+        let known = self.compaction.take().filter(|c| !c.bounded);
+        let first = known.is_none();
+        let id = known.map(|c| c.id).unwrap_or_else(|| {
+            let uuid = msg.get("uuid").and_then(Value::as_str).map(str::to_owned);
+            format!("compaction:{}", uuid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
+        });
+        self.compaction = Some(Compaction { id: id.clone(), ended: true, bounded: true });
+        self.compaction_call(&id, first, "completed", meta)
+    }
+
+    /// What the context holds after the last compaction, which didn't report it itself.
+    pub fn on_compacted_usage(&self, used: u64) -> Option<Update> {
+        let c = self.compaction.as_ref().filter(|c| c.bounded)?;
+        let update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": c.id,
+            "_meta": { "openidea": { "compaction": { "postTokens": used } } } });
+        Some(Update { session: self.root.clone(), update })
+    }
+
+    /// Ends a compaction still running when its turn or its process is over.
+    pub fn stop_compaction(&mut self) -> Option<Update> {
+        self.end_compaction("failed", json!({ "stopped": true }))
+    }
+
+    /// A new turn starts: what comes about a compaction is not about an earlier turn's.
+    pub fn new_turn(&mut self) {
+        self.compaction = None;
+    }
+
+    fn end_compaction(&mut self, status: &str, meta: Value) -> Option<Update> {
+        let c = self.compaction.as_mut().filter(|c| !c.ended)?;
+        c.ended = true;
+        let id = c.id.clone();
+        Some(self.compaction_call(&id, false, status, meta))
+    }
+
+    fn compaction_call(&self, id: &str, first: bool, status: &str, meta: Value) -> Update {
+        let mut update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": status,
+            "_meta": { "openidea": { "compaction": meta } } });
+        if first {
+            update["sessionUpdate"] = json!("tool_call");
+            update["title"] = json!("Compact conversation");
+            update["kind"] = json!("other");
+        }
+        Update { session: self.root.clone(), update }
+    }
+
     /// Marks subagent `session` waiting for (or no longer waiting for) the user.
-    pub fn child_state(&self, session: &str, waiting: bool) -> Option<Update> {
-        let child = self.children.get(session).filter(|c| !c.done)?;
-        let state = if waiting { "requires_action" } else { "running" };
-        Some(Update {
-            session: child.parent.clone(),
-            update: json!({ "sessionUpdate": "subagent_update", "sessionId": session, "state": { "state": state } }),
-        })
+    pub fn child_state(&mut self, session: &str, waiting: bool) -> Option<Update> {
+        let child = self.children.get_mut(session)?;
+        if waiting {
+            child.requests += 1;
+        } else {
+            child.requests = child.requests.saturating_sub(1);
+        }
+        (!child.done).then(|| child.state_update(session))
     }
 
     /// Subagents still working when their agent is gone.
@@ -570,7 +747,7 @@ impl Translator {
         if let Some(cost) = result.get("total_cost_usd").and_then(Value::as_f64).filter(|c| c.is_finite()) {
             self.cost_usd = Some(cost);
         }
-        self.usage_update().into_iter().collect()
+        self.stop_compaction().into_iter().chain(self.usage_update()).collect()
     }
 
     /// The context usage Claude Code reports (`get_context_usage`), as a usage update.

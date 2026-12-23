@@ -1023,7 +1023,7 @@ export function Markdown({
           );
           return;
         }
-        if (/^https?:/i.test(href)) void openExternalUrl(href);
+        if (/^https?:/i.test(href)) void openExternalUrl(href, { allowHandlers: true });
         else {
           const link = fileHref(href, cwd, home);
           if (link) openPathLink(link);

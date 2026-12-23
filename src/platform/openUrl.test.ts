@@ -5,7 +5,13 @@ const openUrl = vi.fn(async (_url: string) => {});
 vi.mock("./ipc", () => ({ isTauri: () => true }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
 
-import { installLinkClicks, openExternalUrl } from "./openUrl";
+import {
+  URL_HANDLER_TIMEOUT_MS,
+  installLinkClicks,
+  matchUrlHandlerHost,
+  openExternalUrl,
+  registerUrlHandler,
+} from "./openUrl";
 
 describe("openExternalUrl", () => {
   beforeEach(() => openUrl.mockClear());
@@ -28,6 +34,112 @@ describe("openExternalUrl", () => {
   ])("refuses %j", async (url) => {
     await openExternalUrl(url);
     expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it("skips registered handlers by default (sign-in, DevTools, system links) and routes opted-in content links", async () => {
+    const wildcard = vi.fn(async (_url: string, _signal: AbortSignal) => true);
+    const exact = vi.fn(async (_url: string, _signal: AbortSignal) => true);
+    const offWildcard = registerUrlHandler({
+      id: "wildcard",
+      hosts: ["*.slack.com"],
+      pathPrefixes: ["/archives/", "/docs/"],
+      open: wildcard,
+    });
+    const offExact = registerUrlHandler({
+      id: "exact",
+      hosts: ["app.slack.com"],
+      pathPrefixes: ["/docs"],
+      open: exact,
+    });
+    try {
+      // Default calls (without `allowHandlers: true`) always go straight to the system browser.
+      await openExternalUrl("https://app.slack.com/docs/E01/F01");
+      expect(exact).not.toHaveBeenCalled();
+      expect(wildcard).not.toHaveBeenCalled();
+      expect(openUrl).toHaveBeenCalledWith("https://app.slack.com/docs/E01/F01");
+      openUrl.mockClear();
+
+      // Exact host beats wildcard host when `allowHandlers: true` is opted in.
+      await openExternalUrl("https://app.slack.com/docs/E01/F01", { allowHandlers: true });
+      expect(exact).toHaveBeenCalledWith("https://app.slack.com/docs/E01/F01", expect.any(AbortSignal));
+      expect(wildcard).not.toHaveBeenCalled();
+      expect(openUrl).not.toHaveBeenCalled();
+
+      // Wildcard subdomain matches enterprise and workspace Slack hosts.
+      await openExternalUrl("https://acme.enterprise.slack.com/archives/C01/p1700000000000100", {
+        allowHandlers: true,
+      });
+      expect(wildcard).toHaveBeenCalledWith(
+        "https://acme.enterprise.slack.com/archives/C01/p1700000000000100",
+        expect.any(AbortSignal),
+      );
+      expect(openUrl).not.toHaveBeenCalled();
+
+      // Non-matching path prefix bypasses handler and opens system browser.
+      await openExternalUrl("https://app.slack.com/docs-other/123", { allowHandlers: true });
+      expect(openUrl).toHaveBeenCalledWith("https://app.slack.com/docs-other/123");
+      openUrl.mockClear();
+
+      // Returning false (or throwing) falls through to next matching handler and then browser.
+      exact.mockResolvedValueOnce(false);
+      await openExternalUrl("https://app.slack.com/docs/E01/F02", { allowHandlers: true });
+      expect(wildcard).toHaveBeenLastCalledWith("https://app.slack.com/docs/E01/F02", expect.any(AbortSignal));
+      expect(openUrl).not.toHaveBeenCalled();
+
+      exact.mockRejectedValueOnce(new Error("boom"));
+      wildcard.mockResolvedValueOnce(false);
+      await openExternalUrl("https://app.slack.com/docs/E01/F03", { allowHandlers: true });
+      expect(openUrl).toHaveBeenCalledWith("https://app.slack.com/docs/E01/F03");
+
+      // mailto: never routes to HTTP URL handlers.
+      openUrl.mockClear();
+      await openExternalUrl("mailto:team@slack.com", { allowHandlers: true });
+      expect(openUrl).toHaveBeenCalledWith("mailto:team@slack.com");
+
+      // Host matching rejects bare domain against leading wildcard.
+      expect(matchUrlHandlerHost("*.slack.com", "slack.com")).toBe(0);
+      expect(matchUrlHandlerHost("*.slack.com", "acme.slack.com")).toBeGreaterThan(0);
+    } finally {
+      offExact();
+      offWildcard();
+    }
+  });
+
+  it("aborts a hanging URL handler after a short timeout and falls back to the browser", async () => {
+    vi.useFakeTimers();
+    let capturedSignal: AbortSignal | undefined;
+    const second = vi.fn(async () => true);
+    const offHanging = registerUrlHandler({
+      id: "hanging",
+      hosts: ["app.slack.com"],
+      open: (_url, signal) => {
+        capturedSignal = signal;
+        return new Promise<boolean>(() => {
+          // Never settles.
+        });
+      },
+    });
+    const offSecond = registerUrlHandler({
+      id: "second",
+      hosts: ["*.slack.com"],
+      open: second,
+    });
+    try {
+      const pending = openExternalUrl("https://app.slack.com/docs/E01/F99", { allowHandlers: true });
+      await vi.advanceTimersByTimeAsync(URL_HANDLER_TIMEOUT_MS - 1);
+      expect(openUrl).not.toHaveBeenCalled();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(second).not.toHaveBeenCalled();
+      expect(openUrl).toHaveBeenCalledWith("https://app.slack.com/docs/E01/F99");
+    } finally {
+      offHanging();
+      offSecond();
+      vi.useRealTimers();
+    }
   });
 });
 

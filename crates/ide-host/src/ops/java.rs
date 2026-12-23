@@ -451,6 +451,10 @@ impl ServiceBuild<'_> {
             Ok(Built::Done(outputs)) => Ok(Some(outputs)),
             Ok(Built::Unsupported(reason)) => {
                 tracing::info!(module = %module.display(), reason, "Building with the build tool");
+                on_event(BuildEvent::Output {
+                    text: format!("The IDE's Java build can't build this, so the build tool does: {reason}\n"),
+                    stderr: false,
+                });
                 Ok(None)
             }
             Err(e) if e.kind == ErrorKind::Cancelled => Err(e),
@@ -640,8 +644,10 @@ async fn resolve_launch_without_jdtls(
                 built => built,
             };
             let succeeded = built.as_ref().ok().filter(|b| b.failure.is_none());
-            let unchanged = succeeded.and(before).filter(|before| inputs().as_ref() == Some(before));
             let class_dirs = succeeded.map(|b| b.class_dirs.clone()).unwrap_or_default();
+            let unchanged = succeeded
+                .and(before)
+                .and_then(|before| inputs().filter(|after| before.same_inputs(after, root, &class_dirs)));
             cache::record_build(root, cache_dir, &module, test, unchanged, &class_dirs);
             (model, Some(built), false)
         })
@@ -1345,6 +1351,31 @@ mod tests {
             ]
             .join("\n")
         );
+    }
+
+    #[test]
+    fn a_build_left_to_the_build_tool_says_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (service, settings, model) = (JavaBuildService::default(), Settings::default(), BuildModel::default());
+        let build = ServiceBuild {
+            service: &service,
+            data_dir: tmp.path(),
+            root: tmp.path(),
+            cache: &tmp.path().join("cache"),
+            settings: &settings,
+            model: &model,
+        };
+        let output = std::sync::Mutex::new(String::new());
+        let on_event = |event| {
+            if let BuildEvent::Output { text, .. } = event {
+                output.lock().unwrap().push_str(&text);
+            }
+        };
+        let built =
+            build.build(Target::Project, compile::BuildKind::Build, &CancellationToken::new(), &on_event).unwrap();
+        assert!(built.is_none());
+        let output = output.into_inner().unwrap();
+        assert!(output.contains("so the build tool does: no Maven or Gradle build"), "{output}");
     }
 
     #[test]

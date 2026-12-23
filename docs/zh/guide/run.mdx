@@ -15,22 +15,23 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 
 打开项目时，OpenIDEA 会扫描构建文件（文件夹里包含多个项目时也会扫描嵌套项目），列出能运行的内容：
 
-| 构建文件                                                                                        | 生成的配置                                                                                                                         |
-| ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `package.json`                                                                                  | 每个 `scripts` 条目一个，使用锁文件对应的包管理器（npm、pnpm、yarn 或 bun）。`test`、`test:*`、`jest`、`vitest` 脚本会标记为测试。 |
-| `deno.json` / `deno.jsonc`                                                                      | Deno task                                                                                                                          |
-| `playwright.config.*`                                                                           | 运行 `playwright test` 的脚本是测试配置；没有这样的脚本时为 `npx playwright test`                                                  |
-| `cypress.config.*` / `cypress` 依赖                                                             | 运行 `cypress run` 的脚本是测试配置；没有这样的脚本时为 `npx cypress run`（Cypress 配置）                                          |
-| `Cargo.toml`                                                                                    | 每个二进制一个 `cargo run`，以及 `cargo test`、`cargo build`；包含 workspace 成员                                                  |
-| `build.gradle(.kts)` / `pom.xml`                                                                | Gradle、Maven 运行配置                                                                                                             |
-| `go.mod` / `go.work`                                                                            | Go 程序和测试                                                                                                                      |
-| `pyproject.toml`、`setup.py`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py`、`.venv` | Python 程序、pytest、Django、Flask 和 FastAPI 应用                                                                                 |
-| `composer.json`、`phpunit.xml`                                                                  | PHPUnit                                                                                                                            |
-| Ruby 项目（`Gemfile`、`Rakefile` 等）                                                           | Rake task、RSpec、Minitest                                                                                                         |
-| `CMakeLists.txt`                                                                                | CMake 构建和运行目标                                                                                                               |
-| `.csproj` / `.sln`                                                                              | .NET 项目和测试                                                                                                                    |
-| `Makefile`、`justfile`                                                                          | Make、just 目标                                                                                                                    |
-| `project.godot`                                                                                 | Godot                                                                                                                              |
+| 构建文件                                                                                        | 生成的配置                                                                                                                                             |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `package.json`                                                                                  | 每个 `scripts` 条目一个，使用锁文件对应的包管理器（npm、pnpm、yarn 或 bun）。`test`、`test:*`、`jest`、`vitest` 脚本会标记为测试。                     |
+| `deno.json` / `deno.jsonc`                                                                      | Deno task                                                                                                                                              |
+| `playwright.config.*`                                                                           | 运行 `playwright test` 的脚本是测试配置；没有这样的脚本时为 `npx playwright test`                                                                      |
+| `cypress.config.*` / `cypress` 依赖                                                             | 运行 `cypress run` 的脚本是测试配置；没有这样的脚本时为 `npx cypress run`（Cypress 配置）                                                              |
+| `Cargo.toml`                                                                                    | 每个二进制一个 `cargo run`，以及 `cargo test`、`cargo build`；包含 workspace 成员                                                                      |
+| `build.gradle(.kts)` / `pom.xml`                                                                | Gradle、Maven 运行配置                                                                                                                                 |
+| `go.mod` / `go.work`                                                                            | Go 程序和测试                                                                                                                                          |
+| `pyproject.toml`、`setup.py`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py`、`.venv` | Python 程序、pytest、Django、Flask 和 FastAPI 应用                                                                                                     |
+| `composer.json`、`phpunit.xml`                                                                  | PHPUnit                                                                                                                                                |
+| Ruby 项目（`Gemfile`、`Rakefile` 等）                                                           | Rake task、RSpec、Minitest                                                                                                                             |
+| `gleam.toml`                                                                                    | `gleam test`；主模块（`src/<name>.gleam`）定义了 `pub fn main` 时还有 `gleam run`。两者都使用项目为 mise 或 asdf 固定的 Gleam、Erlang 和 rebar3 版本。 |
+| `CMakeLists.txt`                                                                                | CMake 构建和运行目标                                                                                                                                   |
+| `.csproj` / `.sln`                                                                              | .NET 项目和测试                                                                                                                                        |
+| `Makefile`、`justfile`                                                                          | Make、just 目标                                                                                                                                        |
+| `project.godot`                                                                                 | Godot                                                                                                                                                  |
 
 插件也可以提供检测器。构建文件变化时检测到的配置会自动重新加载；需要手动刷新时，在“查找操作”里运行 **重新加载运行配置**。
 
@@ -147,6 +148,8 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 - **运行外部工具**
 - **运行 Shell 命令**
 - **激活工具窗口**
+
+外部工具的文件宏（`$FilePath$`、`$FileDir$`、`$FileName$` 等）在项目视图获得焦点时使用其中选中的文件或文件夹，否则使用编辑器中打开的文件。选中文件夹时，`$FileDir$` 和 `$FilePath$` 都是该文件夹本身，`$FileName$` 是它的名称。
 
 Java、Maven、Gradle 配置还可以通过 **构建** 选项决定启动前怎么构建：**自动（增量）**、**构建（Make）**、**重新构建**、**不构建** 或 **构建，不检查错误**。
 

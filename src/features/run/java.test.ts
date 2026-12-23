@@ -13,7 +13,7 @@ import {
 import { useBuildModel } from "@/platform/buildModel";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
-import { applicationConfig, jvmModuleDir, jvmTestConfig } from "./application";
+import { applicationConfig, junitRunnerConfig, jvmModuleDir, jvmTestConfig } from "./application";
 import { frameworkFor } from "./testing";
 import { rerunFailedConfig } from "./testing/rerun";
 import { buildRows } from "./ConfigChooser";
@@ -1017,6 +1017,23 @@ describe("temporary configurations", () => {
     expect(useRun.getState().temporary).toEqual([]);
     const fresh = adoptTemporary(applicationConfig({ className: "a.Other" }, "app/src/main/java/a/Other.java"));
     expect(useRun.getState().temporary).toEqual([fresh.id]);
+  });
+
+  it("run the test asked for, not a saved test of the same module (they share the runner)", () => {
+    const savedTest = {
+      ...junitRunnerConfig("a.ArithTest", "div", "app/src/test/java/a/ArithTest.java", []),
+      detected: false,
+    };
+    useRun.setState({ configs: [savedTest] });
+    const other = adoptTemporary(junitRunnerConfig("a.TextTest", "trim", "app/src/test/java/a/TextTest.java", []));
+    expect(other.id).not.toBe(savedTest.id);
+    expect(other.args.at(-1)).toBe("a.TextTest#trim");
+    expect(useRun.getState().temporary).toEqual([other.id]);
+    // The same test still reuses the saved configuration, whatever its id.
+    useRun.setState({ configs: [{ ...savedTest, id: "user:div", name: "Mine" }], temporary: [] });
+    expect(adoptTemporary(junitRunnerConfig("a.ArithTest", "div", "app/src/test/java/a/ArithTest.java", [])).name).toBe(
+      "Mine",
+    );
   });
 
   it("offer Save in the chooser while selected", async () => {

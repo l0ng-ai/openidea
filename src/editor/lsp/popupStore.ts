@@ -84,7 +84,8 @@ export interface ReformatOptions {
 export type LspPopup =
   | {
       kind: "importsOnPaste";
-      imports: string[];
+      /** Imports with the same `choice` are candidates for one name: at most one is selected. */
+      imports: { title: string; choice: number | null }[];
       onApply: (selected: number[]) => void;
       onClose: () => void;
     }

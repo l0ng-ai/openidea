@@ -461,6 +461,12 @@ export function Stream({
   const previousLength = useRef(offset + (entries?.length ?? 0));
   /** Scrolled away from the end: offer one click back to the latest message. */
   const [away, setAway] = useState(false);
+  const awayRef = useRef(false);
+  const setAwayIfChanged = useCallback((next: boolean) => {
+    if (awayRef.current === next) return;
+    awayRef.current = next;
+    setAway(next);
+  }, []);
   const [activeTurnRow, setActiveTurnRow] = useState<number | null>(null);
   // Opened at the end, the last entries come first and the earlier ones follow in batches:
   // reopening a long conversation paints at once. A kept offset needs them all.
@@ -510,17 +516,22 @@ export function Stream({
    * take it back without moving anything.
    */
   const slack = useRef(0);
+  // The bottom padding is fixed by the design tokens; reading it through getComputedStyle on
+  // every scroll event forced style recalc, so remember it for this stream element.
+  const paddingBottom = useRef<number | null>(null);
   const updateJumpVisibility = useCallback(
     (el: HTMLElement) => {
       // An upward gesture releases following before anything moves. Only offer a jump
       // when there is actual content below the viewport, excluding the fold spacer.
-      setAway(
+      const next =
         !follow.position.stick &&
-          el.scrollHeight - el.clientHeight - el.scrollTop >
-            (parseFloat(getComputedStyle(el).paddingBottom) || 0) + slack.current + 1,
-      );
+        el.scrollHeight - el.clientHeight - el.scrollTop >
+          (paddingBottom.current ?? (paddingBottom.current = parseFloat(getComputedStyle(el).paddingBottom) || 0)) +
+            slack.current +
+            1;
+      setAwayIfChanged(next);
     },
-    [follow],
+    [follow, setAwayIfChanged],
   );
   // Earlier entries are prepended above the view: remember where the first painted row is
   // so the content stays put and the scrollbar doesn't jump under the pointer.
@@ -775,7 +786,7 @@ export function Stream({
     if (sent) {
       if (slack.current !== 0) setSlack(0);
       follow.resume(el, latest.current.finding ? null : "send");
-      setAway(false);
+      setAwayIfChanged(false);
       setActiveTurnRow(null);
       return;
     }
@@ -785,9 +796,9 @@ export function Stream({
     if ((truncated || entries.length === 0) && el.scrollHeight - el.scrollTop - el.clientHeight < 40) {
       if (slack.current !== 0) setSlack(0);
       follow.resume(el);
-      setAway(false);
+      setAwayIfChanged(false);
     }
-  }, [follow, entries, revision, pending, visible, setSlack, offset]);
+  }, [follow, entries, revision, pending, visible, setSlack, offset, setAwayIfChanged]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || entries === null || !visible) return;
@@ -1003,10 +1014,10 @@ export function Stream({
       });
     } else if (typeof el.scrollTo === "function") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     else pinEnd(el);
-    setAway(false);
+    setAwayIfChanged(false);
     setActiveTurnRow(null);
     el.focus({ preventScroll: true });
-  }, [follow, pinEnd, setSlack]);
+  }, [follow, pinEnd, setSlack, setAwayIfChanged]);
   // Forks and undo apply to the task's own turns, not a subagent's conversation.
   // Streaming appends only change agent text, thoughts and tool output.
   const turns = useMemo(() => (entries && !subagent ? turnNumbers(entries) : null), [entries, subagent]);

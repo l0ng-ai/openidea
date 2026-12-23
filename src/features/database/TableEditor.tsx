@@ -3,7 +3,7 @@
  * a WHERE filter, and pending cell edits / added / deleted rows submitted
  * together in one transaction. Tables without a primary key are read-only.
  */
-import { canModifyTable } from "./objects";
+import { canModifyTable, columnReference } from "./objects";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import clsx from "clsx";
 import {
@@ -38,6 +38,7 @@ import {
   formatOrderBy,
   hasEdits,
   parseOrderBy,
+  duplicateRows,
   revertRows,
   rowsHaveEdits,
   type Cell,
@@ -286,6 +287,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
       return { ...e, deletes, inserts: e.inserts.filter((_, i) => !insertsGone.has(i)) };
     });
 
+  // Duplicate Row selects the first copy, scrolling to it: the copies go to the end of the page.
+  const [revealCell, setRevealCell] = useState<{ row: number; col: number } | null>(null);
+  const duplicateSelected = (rows: number[]) => {
+    const copy = names.flatMap((name, index) => (pk.includes(name) ? [] : [{ name, index }]));
+    if (!rows.length) return;
+    setRevealCell({ row: loaded + edits.inserts.length, col: copy[0]?.index ?? 0 });
+    setEdits((e) => duplicateRows(e, rows, copy, value));
+  };
+
   const submit = async () => {
     if (!page || !editable) return;
     try {
@@ -444,7 +454,11 @@ export function TableEditor({ input }: { input: EditorInput }) {
     input?.focus();
     input?.select();
   };
-  const addRow = () => setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
+  // The new row goes to the end of the page: it is selected and scrolled to.
+  const addRow = () => {
+    setRevealCell({ row: loaded + edits.inserts.length, col: 0 });
+    setEdits((e) => ({ ...e, inserts: [...e.inserts, new Map()] }));
+  };
   const showDdl = async () => {
     setDdlBusy(true);
     try {
@@ -470,6 +484,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
     previousPage: { enabled: () => canPrevious, run: previousPage },
     nextPage: { enabled: () => canNext, run: nextPage },
     addRow: { enabled: () => rowsEditable, run: addRow },
+    duplicateRows: { enabled: (rows) => rowsEditable && rows.length > 0, run: duplicateSelected },
     relatedRows: { enabled: (rows) => !!relatedPopup(rows), run: showRelated },
     exportData: {
       enabled: () => !!page,
@@ -725,11 +740,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
             rowCount={rowCount}
             fixedRows={loaded}
             revealColumn={revealColumn}
+            revealCell={revealCell}
             value={value}
             panel={panel}
             onPanelChange={setPanel}
             onSelectedRowsChange={onSelectedRowsChange}
             copyFormat={copyFormatOf(extractor)}
+            columnReference={(column) =>
+              columnReference(source?.driver ?? "sqlite", ref.schema, ref.table, column, ref.catalog)
+            }
             extractor={{
               value: extractor,
               onChange: setExtractor,
@@ -787,6 +806,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
               ...relatedMenu(rows),
               ...(editable
                 ? ([
+                    { kind: "action", action: "db.duplicateRows", arg: { rows, editor: handle } },
                     { kind: "action", action: "db.deleteRows", icon: "minus", arg: { rows, editor: handle } },
                     { kind: "action", action: "db.restoreRows", arg: { rows, editor: handle } },
                     { kind: "action", action: "db.revertSelected", icon: "revert", arg: { rows, editor: handle } },

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { ObjectDialogs } from "./ObjectDialogs";
-import { detailsKey, openDialog, useDatabase } from "./store";
+import { detailsKey, openDialog, schemasKey, tablesKey, useDatabase } from "./store";
 
 const column = (name: string, dataType: string, primaryKey = false) => ({
   name,
@@ -43,7 +43,7 @@ const rows = (group: string) =>
     .queryAllByRole("option")
     .map((o) => o.textContent);
 
-afterEach(() => useDatabase.setState({ dialog: null, details: {}, sources: [] } as never));
+afterEach(() => useDatabase.setState({ dialog: null, details: {}, tables: {}, schemas: {}, sources: [] } as never));
 
 describe("Modify Table's list (DataGrip)", () => {
   it("can be resized from its window corner", () => {
@@ -249,6 +249,171 @@ describe("Modify Table's list (DataGrip)", () => {
     fireEvent.mouseDown(within(screen.getByRole("group", { name: "Indexes" })).getByText("orders_code"));
     expect(screen.getByLabelText("Name")).toHaveProperty("disabled", true);
     expect(screen.getByRole("button", { name: "Drop Index" })).toHaveProperty("disabled", false);
+  });
+
+  it("adds and drops foreign keys of an existing table, previewing each statement", () => {
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "pg", driver: "postgres" }],
+      schemas: { [schemasKey("pg")]: { status: "ok", value: ["public"] } },
+      tables: {
+        [tablesKey("pg", "public")]: {
+          status: "ok",
+          value: [
+            { name: "customers", kind: "table" },
+            { name: "orders", kind: "table" },
+            { name: "order_totals", kind: "view" },
+          ],
+        },
+      },
+      details: {
+        [detailsKey("pg", "public", "orders")]: {
+          status: "ok",
+          value: {
+            columns: [column("id", "integer", true), column("customer_id", "integer"), column("note", "text")],
+            indexes: [{ name: "orders_pkey", unique: true, columns: ["id"], key: "primary" }],
+            foreignKeys: [
+              {
+                schema: "public",
+                table: "orders",
+                columns: ["note"],
+                refSchema: "public",
+                refTable: "customers",
+                refColumns: ["code"],
+                name: "orders_note_fk",
+                onDelete: "cascade",
+                onUpdate: "noAction",
+              },
+            ],
+            triggers: [],
+          },
+        },
+        [detailsKey("pg", "public", "customers")]: {
+          status: "ok",
+          value: {
+            columns: [column("id", "integer", true), column("code", "text")],
+            indexes: [],
+            foreignKeys: [],
+            triggers: [],
+          },
+        },
+      },
+    } as never);
+    openDialog({ kind: "modifyTable", id: "pg", schema: "public", table: "orders", focusColumn: "customer_id" });
+    render(<ObjectDialogs />);
+    const preview = () => screen.getByLabelText("Preview SQL").textContent;
+    // The open Select's list, not the dialog's own.
+    const popup = () => screen.getAllByRole("listbox").find((l) => l.getAttribute("aria-label") !== "Columns")!;
+    expect(rows("Foreign Keys")).toEqual(["orders_note_fk(note) → customers (code) ON DELETE CASCADE"]);
+
+    // A new key on the selected column, named after the table it references, which it pairs with that table's primary key.
+    fireEvent.click(screen.getByRole("button", { name: "Add Foreign Key" }));
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "orders_fk");
+    expect(preview()).toBe("-- no changes");
+    expect(rows("Foreign Keys").at(-1)).toBe("orders_fk(customer_id)");
+    fireEvent.click(screen.getByRole("button", { name: "Referenced table" }));
+    // Tables only, not views.
+    expect(within(popup()).queryByText("order_totals")).toBeNull();
+    fireEvent.click(within(popup()).getByText("customers"));
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "orders_customers_fk");
+    expect(screen.getByRole("button", { name: "Referenced column of customer_id" }).textContent).toContain("id");
+    fireEvent.click(screen.getByRole("button", { name: "On delete" }));
+    fireEvent.click(within(popup()).getByText("Set null"));
+
+    // The existing key can be dropped, not edited.
+    fireEvent.mouseDown(within(screen.getByRole("group", { name: "Foreign Keys" })).getByText("orders_note_fk"));
+    expect(screen.getByLabelText("Name")).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("button", { name: "Drop Foreign Key" }));
+
+    expect(preview()).toBe(
+      [
+        "alter table public.orders drop constraint orders_note_fk;",
+        "alter table public.orders add constraint orders_customers_fk foreign key (customer_id) references public.customers (id) on delete set null;",
+      ].join("\n"),
+    );
+  });
+
+  it("references a table of another schema, by the columns of its keys", () => {
+    const details = (columns: unknown[], indexes: unknown[] = []) => ({
+      status: "ok",
+      value: { columns, indexes, foreignKeys: [], triggers: [] },
+    });
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "pg", driver: "postgres" }],
+      schemas: { [schemasKey("pg")]: { status: "ok", value: ["public", "sales"] } },
+      tables: {
+        [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "orders", kind: "table" }] },
+        [tablesKey("pg", "sales")]: {
+          status: "ok",
+          value: [
+            { name: "customers", kind: "table" },
+            { name: "log", kind: "table" },
+          ],
+        },
+      },
+      details: {
+        [detailsKey("pg", "public", "orders")]: details([column("id", "integer"), column("customer_id", "integer")]),
+        [detailsKey("pg", "sales", "customers")]: details(
+          [column("id", "integer", true), column("code", "integer"), column("note", "text")],
+          [{ name: "customers_code_key", unique: true, columns: ["code"], key: "unique" }],
+        ),
+        [detailsKey("pg", "sales", "log")]: details([column("line", "text")]),
+      },
+    } as never);
+    openDialog({ kind: "modifyTable", id: "pg", schema: "public", table: "orders", focusColumn: "customer_id" });
+    render(<ObjectDialogs />);
+    const popup = () => screen.getAllByRole("listbox").find((l) => l.getAttribute("aria-label") !== "Columns")!;
+    const pick = (field: string, option: string) => {
+      fireEvent.click(screen.getByRole("button", { name: field }));
+      fireEvent.click(within(popup()).getByText(option));
+    };
+    const noKey = "This table has no primary or unique key to reference.";
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Foreign Key" }));
+    pick("Referenced schema", "sales");
+    pick("Referenced table", "log");
+    expect(screen.getByText(noKey)).toBeVisible();
+    pick("Referenced table", "customers");
+    expect(screen.queryByText(noKey)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Referenced column of customer_id" }));
+    expect(within(popup()).queryByText("note")).toBeNull();
+    fireEvent.click(within(popup()).getByText("code"));
+    expect(rows("Foreign Keys")).toEqual(["orders_customers_fk(customer_id) → sales.customers (code)"]);
+    expect(screen.getByLabelText("Preview SQL").textContent).toBe(
+      "alter table public.orders add constraint orders_customers_fk foreign key (customer_id) references sales.customers (code);",
+    );
+
+    // Another schema clears the table; this table itself offers the key it gets in the same change.
+    pick("Referenced schema", "public");
+    expect(screen.getByLabelText("Preview SQL").textContent).toBe("-- no changes");
+    pick("Referenced table", "orders");
+    expect(screen.getByText(noKey)).toBeVisible();
+    fireEvent.mouseDown(within(screen.getByRole("group", { name: "Columns" })).getByText("id"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Primary key" }));
+    fireEvent.mouseDown(within(screen.getByRole("group", { name: "Foreign Keys" })).getByText("orders_orders_fk"));
+    expect(screen.queryByText(noKey)).toBeNull();
+    expect(screen.getByLabelText("Preview SQL").textContent).toContain("references public.orders (id);");
+  });
+
+  it("scrolls an added key into view", () => {
+    const scrolled: string[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function () {
+      scrolled.push(this.textContent ?? "");
+    };
+    try {
+      open();
+      fireEvent.click(screen.getByRole("button", { name: "Add Index" }));
+      expect(scrolled.at(-1)).toContain("orders_index");
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("offers no foreign keys on SQLite, which cannot add or drop one", () => {
+    open();
+    expect(screen.queryByRole("button", { name: "Add Foreign Key" })).toBeNull();
+    fireEvent.mouseDown(within(screen.getByRole("group", { name: "Foreign Keys" })).getByText("(customer_id)"));
+    expect(screen.getByRole("button", { name: "Drop Foreign Key" })).toHaveProperty("disabled", true);
   });
 
   it("offers SQLite indexes but not keys on an existing table", () => {

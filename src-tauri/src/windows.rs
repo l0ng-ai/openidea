@@ -310,16 +310,22 @@ pub(crate) fn wake_dormant_window(app: &AppHandle, path: &Path, hidden: bool) ->
     reopen_saved_window_with(app, path, hidden)
 }
 
+/// The window that has the project saved at `path` open.
+pub(crate) fn saved_project_window(app: &AppHandle, path: &Path) -> Option<WebviewWindow> {
+    let Some(remote) = saved_remote(path) else { return find_project_window(app, path) };
+    let label = app.try_state::<AppState>()?.remote_dev.window_of(&remote.target, &remote.path)?;
+    app.get_webview_window(&label)
+}
+
 fn reopen_saved_window_with(app: &AppHandle, path: &Path, hidden: bool) -> IdeResult<Option<WebviewWindow>> {
     let Some(launch) = saved_project_launch(path) else {
         return Ok(None);
     };
+    if let Some(w) = saved_project_window(app, path) {
+        return Ok(Some(w));
+    }
     let placement = if hidden { TabPlacement::RestoreHidden } else { TabPlacement::Restore };
     if let Some(remote) = launch.remote.clone() {
-        let open = app.try_state::<AppState>().and_then(|s| s.remote_dev.window_of(&remote.target, &remote.path));
-        if let Some(w) = open.and_then(|label| app.get_webview_window(&label)) {
-            return Ok(Some(w));
-        }
         let title = remote
             .path
             .trim_end_matches('/')
@@ -328,9 +334,6 @@ fn reopen_saved_window_with(app: &AppHandle, path: &Path, hidden: bool) -> IdeRe
             .filter(|n| !n.is_empty() && *n != "~")
             .map(str::to_owned);
         return Ok(Some(create_window_for(app, title, launch, placement)?));
-    }
-    if let Some(w) = find_project_window(app, path) {
-        return Ok(Some(w));
     }
     if hidden {
         let title = path.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -393,19 +396,20 @@ pub struct WindowsState {
     /// Auxiliary windows being built: commands run in parallel, so a burst of the same request
     /// (Settings pressed repeatedly) would otherwise pass the already-open check together.
     creating: Mutex<HashSet<String>>,
-    /// Logical sizes remembered per [`AuxKind`] on macOS (`auxiliary-windows.json`), avoiding
+    /// Logical sizes remembered per [`AuxKind`] (`auxiliary-windows.json`), avoiding
     /// `tauri-plugin-window-state`'s physical-pixel scale-factor drift across mixed-DPI displays.
-    #[cfg(target_os = "macos")]
+    /// Linux keeps them with its other window sizes (`linux_window_state`).
+    #[cfg(not(target_os = "linux"))]
     aux_geometry: Mutex<Option<HashMap<String, AuxGeometry>>>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 const AUX_STATE_FILE: &str = "auxiliary-windows.json";
 /// How long an auxiliary window waits for the main thread to fit it over its parent.
 #[cfg(target_os = "macos")]
 const FIT_ON_MAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(not(target_os = "linux"), test))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AuxGeometry {
     pub width: f64,
@@ -1201,7 +1205,8 @@ pub fn cli_launch(args: &[String], cwd: &Path) -> IdeResult<Option<Launch>> {
         }
         path_launch_of(project, vec![file])
     } else if let Some(path) = request.path {
-        path_launch(canonical(&path)?)
+        let path = canonical(&path)?;
+        path_launch(if request.position.is_none() { project_folder(path) } else { path })
     } else {
         return Ok(None);
     };
@@ -2132,12 +2137,23 @@ pub fn plan_open_files(
     (steps, here)
 }
 
+/// The folder of an Unreal project opened by its `.uproject`, as dropping one on a window opens it;
+/// any other path as it is.
+fn project_folder(path: PathBuf) -> PathBuf {
+    match path.parent() {
+        Some(folder) if ide_workspace::unreal::is_project_file(&path) => folder.to_path_buf(),
+        _ => path,
+    }
+}
+
 /// Canonical existing `paths` with whether each is a folder; the others are logged and dropped.
-fn resolve(paths: Vec<PathBuf>) -> Vec<(PathBuf, bool)> {
+/// A project file asked for at a line (`positions`) opens as a file.
+fn resolve(paths: Vec<PathBuf>, positions: &[FilePosition]) -> Vec<(PathBuf, bool)> {
     paths
         .into_iter()
         .filter_map(|path| match ide_core::canonicalize(&path) {
             Ok(p) => {
+                let p = if positions.iter().any(|at| *at.path == *p) { p } else { project_folder(p) };
                 let is_dir = p.is_dir();
                 Some((p, is_dir))
             }
@@ -2169,7 +2185,7 @@ fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition
     let preferred = target_window(app).map(|w| w.label().to_owned());
     if let Err(error) = run_open_at(
         app,
-        plan_targets(resolve(existing), &window_holds_with_dormant(app, preferred.as_deref()), new_window),
+        plan_targets(resolve(existing, positions), &window_holds_with_dormant(app, preferred.as_deref()), new_window),
         positions,
         false,
     ) {
@@ -2262,7 +2278,7 @@ fn window_holds_with_dormant(app: &AppHandle, preferred: Option<&str>) -> Vec<(S
 /// Opens external paths while the app is starting, before `main` exists: it takes them as its launch.
 pub fn open_paths_at_launch(app: &AppHandle, paths: Vec<PathBuf>) {
     let main = pending_holds(app.state::<WindowsState>().pending(MAIN).as_ref());
-    run_open(app, plan_open(resolve(paths), &[(MAIN.to_owned(), main)]));
+    run_open(app, plan_open(resolve(paths, &[]), &[(MAIN.to_owned(), main)]));
 }
 
 fn run_open(app: &AppHandle, steps: Vec<OpenStep>) {
@@ -2702,13 +2718,13 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     config.title = aux.title.into();
     // Frameless on Windows and Linux like project windows (tauri.<os>.conf.json): the page draws
     // the title bar in the app theme instead of a system caption that follows the OS theme.
-    #[cfg(target_os = "macos")]
-    let macos_geom = aux_geometry_for(app, &windows, aux.kind, aux.size, aux.min_size);
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
+    let geometry = aux_geometry_for(app, &windows, aux.kind, aux.size, aux.min_size);
+    #[cfg(not(target_os = "linux"))]
     {
-        (config.width, config.height) = (macos_geom.width, macos_geom.height);
+        (config.width, config.height) = (geometry.width, geometry.height);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         (config.width, config.height) = aux.size;
     }
@@ -2766,16 +2782,24 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     #[cfg(target_os = "macos")]
     {
         if let Err(e) =
-            fit_over_parent(&window, &parent, (macos_geom.width, macos_geom.height), aux.min_size, macos_geom.maximized)
+            fit_over_parent(&window, &parent, (geometry.width, geometry.height), aux.min_size, geometry.maximized)
         {
             tracing::warn!("cannot fit {} window: {e}", aux.kind.name());
         }
-        track_auxiliary_geometry(&window, aux.kind, aux.size, aux.min_size);
     }
     #[cfg(not(target_os = "macos"))]
     if let Err(e) = place_over_parent(&window, &parent) {
         tracing::warn!("cannot place {} window: {e}", aux.kind.name());
     }
+    // After placement, which works on the restored frame.
+    #[cfg(target_os = "windows")]
+    if geometry.maximized
+        && let Err(e) = window.maximize()
+    {
+        tracing::warn!("cannot maximize {} window: {e}", aux.kind.name());
+    }
+    #[cfg(not(target_os = "linux"))]
+    track_auxiliary_geometry(&window, aux.kind, aux.size, aux.min_size);
     focus(&window);
     Ok(())
 }
@@ -3024,7 +3048,7 @@ pub fn open_connect_window(app: &AppHandle, parent: &WebviewWindow, background: 
     )
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(not(target_os = "linux"), test))]
 fn resolve_aux_geometry(saved: Option<AuxGeometry>, default_size: (f64, f64), min_size: (f64, f64)) -> AuxGeometry {
     match saved.filter(|g| g.width.is_finite() && g.height.is_finite() && g.width > 0.0 && g.height > 0.0) {
         Some(g) => {
@@ -3038,12 +3062,12 @@ fn resolve_aux_geometry(saved: Option<AuxGeometry>, default_size: (f64, f64), mi
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn aux_state_path(app: &AppHandle) -> Option<PathBuf> {
     ide_host::data_dirs::config_dir(&app.config().identifier).ok().map(|dir| dir.join(AUX_STATE_FILE))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn load_aux_geometry_map(path: &Path) -> HashMap<String, AuxGeometry> {
     std::fs::read(path)
         .ok()
@@ -3051,7 +3075,7 @@ fn load_aux_geometry_map(path: &Path) -> HashMap<String, AuxGeometry> {
         .unwrap_or_default()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn aux_geometry_for(
     app: &AppHandle,
     windows: &WindowsState,
@@ -3064,7 +3088,7 @@ fn aux_geometry_for(
     resolve_aux_geometry(map.get(kind.name()).copied(), default_size, min_size)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 pub fn flush_auxiliary_geometry(app: &AppHandle) {
     let Some(path) = aux_state_path(app) else { return };
     let Some(snapshot) = app.try_state::<WindowsState>().and_then(|w| w.aux_geometry.lock().clone()) else {
@@ -3086,25 +3110,39 @@ fn same_cocoa_frame(a: objc2_foundation::NSRect, b: objc2_foundation::NSRect) ->
         && (a.size.height - b.size.height).abs() <= 2.0
 }
 
+/// The logical content size of a window the user sees, and whether it is maximized; `None` while it
+/// is hidden, minimized or in full screen.
 #[cfg(target_os = "macos")]
+fn shown_aux_size(window: &WebviewWindow) -> Option<((f64, f64), bool)> {
+    objc2::MainThreadMarker::new()?;
+    let ns_win = unsafe { &*window.ns_window().ok()?.cast::<objc2_app_kit::NSWindow>() };
+    if !ns_win.isVisible()
+        || ns_win.isMiniaturized()
+        || ns_win.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen)
+    {
+        return None;
+    }
+    let frame = ns_win.frame();
+    let content = ns_win.contentRectForFrameRect(frame);
+    let maximized = ns_win.screen().is_some_and(|s| same_cocoa_frame(frame, s.visibleFrame()));
+    Some(((content.size.width, content.size.height), maximized))
+}
+
+#[cfg(target_os = "windows")]
+fn shown_aux_size(window: &WebviewWindow) -> Option<((f64, f64), bool)> {
+    if !window.is_visible().ok()? || window.is_minimized().ok()? || window.is_fullscreen().ok()? {
+        return None;
+    }
+    let size = window.inner_size().ok()?.to_logical::<f64>(window.scale_factor().ok()?);
+    Some(((size.width, size.height), window.is_maximized().ok()?))
+}
+
+#[cfg(not(target_os = "linux"))]
 fn track_auxiliary_geometry(window: &WebviewWindow, kind: AuxKind, default_size: (f64, f64), min_size: (f64, f64)) {
     let tracked = window.clone();
     window.on_window_event(move |event| match event {
         tauri::WindowEvent::Resized(_) => {
-            if objc2::MainThreadMarker::new().is_none() {
-                return;
-            }
-            let Ok(ptr) = tracked.ns_window() else { return };
-            let ns_win = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
-            if !ns_win.isVisible()
-                || ns_win.isMiniaturized()
-                || ns_win.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen)
-            {
-                return;
-            }
-            let frame = ns_win.frame();
-            let content = ns_win.contentRectForFrameRect(frame);
-            let maximized = ns_win.screen().is_some_and(|s| same_cocoa_frame(frame, s.visibleFrame()));
+            let Some((size, maximized)) = shown_aux_size(&tracked) else { return };
             let Some(state) = tracked.try_state::<WindowsState>() else { return };
             let mut guard = state.aux_geometry.lock();
             let map = guard.get_or_insert_with(|| {
@@ -3116,9 +3154,8 @@ fn track_auxiliary_geometry(window: &WebviewWindow, kind: AuxKind, default_size:
                 maximized: false,
             });
             entry.maximized = maximized;
-            if !maximized && content.size.width >= min_size.0 && content.size.height >= min_size.1 {
-                entry.width = content.size.width;
-                entry.height = content.size.height;
+            if !maximized && size.0 >= min_size.0 && size.1 >= min_size.1 {
+                (entry.width, entry.height) = size;
             }
         }
         tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
@@ -4485,6 +4522,21 @@ mod tests {
             plan_targets(vec![(dir, true), (file.clone(), false)], &windows, true),
             vec![OpenStep::Focus("main".into()), OpenStep::New(None, vec![file])]
         );
+    }
+
+    #[test]
+    fn an_unreal_project_file_opens_its_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = ide_core::canonicalize(temp.path()).unwrap();
+        let file = folder.join("Game.uproject");
+        std::fs::write(&file, "{}").unwrap();
+        let launch = |arg: String| cli_launch(&["openidea".into(), arg], &folder).unwrap().unwrap();
+        let opened = launch(file.display().to_string());
+        assert_eq!((opened.project, opened.files), (Some(folder.clone().into()), vec![]));
+        assert_eq!(resolve(vec![file.clone()], &[]), [(folder.clone(), true)]);
+        // Asked for at a line, it is a file to read.
+        let position = FilePosition { path: file.clone().into(), line: 2, column: 0 };
+        assert_eq!(resolve(vec![file.clone()], &[position]), [(file, false)]);
     }
 
     #[test]

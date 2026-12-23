@@ -11,6 +11,8 @@ const QUOTE_OR_COMMENT_RE = /^[>#]/;
 // Git trailer lines: `Token: value` or `Token #value` (`Signed-off-by:`, `Fixes: #12`,
 // `Closes #8325`), plus Conventional Commits' `BREAKING CHANGE:` footer.
 const TRAILER_RE = /^(?:BREAKING CHANGE|[A-Za-z][A-Za-z0-9-]*)(?::\s|\s#)/;
+/** A Markdown code fence: three or more backticks or tildes; backticks take no info string with a backtick. */
+const FENCE_RE = /^\s*(`{3,}(?!.*`)|~{3,})(.*)$/;
 
 function isPreservedBodyLine(line: string): boolean {
   if (line.trim() === "") return true;
@@ -41,7 +43,7 @@ function wrapParagraph(lines: readonly string[], limit: number): string[] {
 
 /**
  * Re-wraps prose paragraphs in the commit message body to `limit` columns at word boundaries.
- * Leaves the subject line, blank lines, indented blocks, list items, quotes/comments, and
+ * Leaves the subject line, blank lines, fenced and indented blocks, list items, quotes/comments, and
  * git trailer lines (`Signed-off-by:`, `Fixes: #12`, `Closes #8325`, `BREAKING CHANGE:`, …)
  * untouched, so the trailer block keeps its place at the end.
  */
@@ -50,6 +52,7 @@ export function reformatCommitMessage(message: string, limit: number): string {
   const lines = message.split("\n");
   const out: string[] = [lines[0]!];
   let paragraph: string[] = [];
+  let fence: string | null = null;
 
   const flush = () => {
     if (paragraph.length === 0) return;
@@ -59,7 +62,11 @@ export function reformatCommitMessage(message: string, limit: number): string {
 
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i]!;
-    if (isPreservedBodyLine(line)) {
+    const [, marker, info] = FENCE_RE.exec(line) ?? [];
+    const inFence = fence !== null;
+    if (fence === null) fence = marker ?? null;
+    else if (marker?.startsWith(fence) && !info!.trim()) fence = null;
+    if (inFence || marker || isPreservedBodyLine(line)) {
       flush();
       out.push(line);
     } else {

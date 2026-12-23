@@ -43,6 +43,11 @@ html[data-os="windows"] {
   --ui-platform-fonts:
     "Windows UI Kana", "Windows UI Bopomofo", "Microsoft YaHei UI", "Microsoft YaHei", "Microsoft JhengHei UI",
     "Microsoft JhengHei", "Yu Gothic UI", Meiryo, "Malgun Gothic", var(--ui-system-fonts);
+  /* On Chinese Windows `monospace` is NSimSun, whose bitmap glyphs look ragged in italic comments.
+     Consolas first: the CJK faces have proportional Latin letters. */
+  --font-mono:
+    "JetBrains Mono", "JetBrains Mono Variable", Consolas, "Windows UI Kana", "Windows UI Bopomofo", "Microsoft YaHei",
+    "Microsoft JhengHei", "Yu Gothic UI", Meiryo, "Malgun Gothic", monospace;
 }
 :root {
   /* Appearance › Glass. Solidity 0 is translucent, 1 is opaque. */
@@ -103,6 +108,8 @@ html[data-os="windows"] {
   --border-popup: #33353b;
   --border-strong: #40434a;
   --border-window: #40434a;
+  /* Outline of the editor and tool window islands; the built-in themes draw none. */
+  --border-island: transparent;
   --control-off: #5f6269;
 
   /* text */
@@ -688,6 +695,7 @@ html[data-os="windows"] {
   --border-popup: #d1d3d9;
   --border-strong: #d1d3d9;
   --border-window: #d1d3d9;
+  --border-island: transparent;
   --control-off: #c3c5cb;
 
   /* text */
@@ -1050,6 +1058,7 @@ html[data-os="windows"] {
   --border-popup: #55585f;
   --border-strong: #6f737a;
   --border-window: #6f737a;
+  --border-island: transparent;
   --control-off: #8b8e94;
 
   --fg-strong: #ffffff;
@@ -1426,6 +1435,7 @@ html[data-os="windows"] {
   --border-tab-selected-inactive: var(--palette-border);
   --border-button: var(--palette-border);
   --border-window: var(--palette-border);
+  --border-island: transparent;
   --border-popup: var(--palette-border);
   --border-tooltip: var(--palette-border);
   --border-strong: var(--palette-muted);

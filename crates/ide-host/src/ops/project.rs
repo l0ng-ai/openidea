@@ -53,15 +53,27 @@ pub fn own_name(root: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+fn primary_name(root: &Path, project_name: &str) -> String {
+    let custom = project_name.trim();
+    if custom.is_empty() {
+        root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    } else {
+        custom.to_owned()
+    }
+}
+
+/// The project title shown in window tabs and OS title bars, without running Unity/Unreal root
+/// directory scans or cloning the full settings tree.
+pub fn display_name(project: &Project) -> String {
+    let primary = project.settings.read_effective(|s| primary_name(&project.root, &s.general.project_name));
+    let workspace = ide_workspace::workspace::Workspace::load(&project.root).ok().flatten();
+    workspace.as_ref().map(|w| w.display_name(&project.root, &primary, own_name)).unwrap_or(primary)
+}
+
 pub fn info(project: &Project) -> ProjectInfo {
     // What plugins contribute stays out of what the window shows and writes back.
     let settings = project.settings.own();
-    let custom = settings.general.project_name.trim();
-    let primary = if custom.is_empty() {
-        project.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-    } else {
-        custom.to_owned()
-    };
+    let primary = primary_name(&project.root, &settings.general.project_name);
     let workspace = ide_workspace::workspace::Workspace::load(&project.root).ok().flatten();
     ProjectInfo {
         trusted: project.is_trusted(),
@@ -146,6 +158,15 @@ pub async fn settings_get_global(host: &Arc<Host>) -> Settings {
         .spawn_blocking(move || h.with_settings_sync_password(h.with_proxy_password(h.global_settings.effective())))
         .await
         .expect("settings_get_global worker")
+}
+
+/// The blocked agent commands the project's own settings file adds, without the user's and the
+/// built-in ones it is merged with. Fails when the file can't be read, so that an unknown list
+/// is never edited as an empty one.
+#[command(trust = always)]
+pub async fn settings_project_blocked_commands(host: &Arc<Host>, window: &str) -> IdeResult<Vec<String>> {
+    let project = host.project(window)?;
+    host.blocking(move || project.settings.project_blocked_commands()).await
 }
 
 /// Read the same host-wide value for the close dialog and the idle timer: another project's
@@ -238,7 +259,10 @@ pub async fn settings_set(
 /// Off the UI thread: Gradle source roots may walk the project for builds, slow on a share.
 #[command(trust = always, desktop_body = spawn)]
 pub fn project_roots(host: &Host, window: &str) -> IdeResult<ide_workspace::ProjectRoots> {
-    Ok(host.project(window)?.roots())
+    let project = host.project(window)?;
+    let mut roots = project.roots();
+    roots.linked_modules = project.linked_modules().into_iter().map(ide_core::IpcPath::from).collect();
+    Ok(roots)
 }
 
 /// A project attached to the window's project, with its own Project Structure.
@@ -1006,6 +1030,7 @@ ide_command::domain!(
     remote_idle_timeout_minutes,
     settings_get,
     settings_get_global,
+    settings_project_blocked_commands,
     settings_removed_theme,
     settings_set,
     settings_take_warnings,

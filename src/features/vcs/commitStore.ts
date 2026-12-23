@@ -45,6 +45,8 @@ export interface CommitState extends CommitAuthorDetails {
   messageChangelist: string;
   amend: boolean;
   amendPreview: AmendPreview | null;
+  /** With several repositories: Amend is reading their last commit messages. */
+  amendLoading: boolean;
   amendTarget: EarlierAmend | null;
   signOff: boolean;
   /** Commit Options › Run Git hooks. */
@@ -113,6 +115,7 @@ export const useCommit = create<CommitState>(() => ({
   messageChangelist: DEFAULT_LIST_ID,
   amend: false,
   amendPreview: null,
+  amendLoading: false,
   amendTarget: null,
   signOff: false,
   ...DEFAULT_COMMIT_AUTHOR,
@@ -156,6 +159,7 @@ export function sameCommitDraft(a: CommitState, b: CommitState): boolean {
     a.amendPreview === b.amendPreview &&
     a.amendTarget === b.amendTarget &&
     a.checks === b.checks &&
+    a.dialogList === b.dialogList &&
     a.excludedStagedRepos === b.excludedStagedRepos &&
     a.groupByRepo === b.groupByRepo &&
     a.excludedHunks === b.excludedHunks &&
@@ -441,6 +445,9 @@ function displayCommitDraft(update: Partial<CommitState>) {
 let amendData: { before: string; amend: string } | null = null;
 let amendAuthor: { before: CommitAuthorDetails; applied: string } | null = null;
 let amendRequest = 0;
+type Repositories = readonly (string | null)[];
+/** With several repositories: those whose message Amend loaded. */
+let amendSources: Repositories | null = null;
 
 /**
  * Amend checkbox, as in IDEA: checking it replaces the message
@@ -461,8 +468,10 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
     amend: on,
     amendPreview: on && previewRoot ? { root: previewRoot, status: "loading" } : null,
     amendTarget: on ? target : null,
+    amendLoading: on && !previewRoot,
     ...(on && { authorDate: null }),
   });
+  amendSources = null;
   if (!on) {
     const data = amendData;
     const original = amendAuthor;
@@ -485,6 +494,7 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
   const current = () => request === amendRequest && useCommit.getState().amend && useVcs.getState().root === project;
   let head = target?.commit;
   let messages = head ? [head.message] : [];
+  let loaded: Repositories = [];
   if (!head) {
     // As IDEA: the single root's HEAD; with several, the HEAD of each repository the included
     // files belong to (their messages joined), and none while nothing is included.
@@ -509,13 +519,15 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
       ),
     );
     if (previewRoot) head = heads[0];
+    else loaded = sources.filter((repo, i) => heads[i] && vcsKindOf(repo) === "git");
     messages = heads.flatMap((commit) => (commit ? [commit.message] : []));
   }
   if (!current()) return;
+  if (loaded.length && messages.some((m) => m.trim())) amendSources = loaded;
   const last = [...new Set(messages.map((m) => m.replace(/\s+$/, "")).filter((m) => m.trim()))].join("\n");
   const beforeMessage = useCommit.getState().message;
   if (last && beforeMessage.trim() !== last.trim()) {
-    if (!amendData) rememberMessage(beforeMessage);
+    if (beforeMessage !== amendData?.amend) rememberMessage(beforeMessage);
     amendData = { before: amendData?.before ?? beforeMessage, amend: last };
     useCommit.setState((s) => ({ message: last, focusTick: s.focusTick + 1 }));
   }
@@ -548,7 +560,20 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
     });
     return;
   }
-  if (current()) useCommit.setState({ amendPreview: null });
+  if (current()) useCommit.setState({ amendPreview: null, amendLoading: false });
+}
+
+/**
+ * The repositories Amend would rewrite now, when they are not `expected` (by default those the message
+ * was loaded from). Null too for an empty message: each commit keeps its own.
+ */
+export function otherAmendTargets(expected = amendSources): { sources: Repositories; targets: Repositories } | null {
+  const { amend, message } = useCommit.getState();
+  if (!amend || !amendSources || !expected || !message.trim()) return null;
+  const targets = currentPlan().repositories.filter((repo) => vcsKindOf(repo) === "git");
+  if (!targets.length || (targets.length === expected.length && targets.every((repo) => expected.includes(repo))))
+    return null;
+  return { sources: amendSources, targets };
 }
 
 /** With several repositories, those holding the included files; none while nothing is included. */
@@ -561,8 +586,9 @@ function resetAmendDraft() {
   const author = amendAuthor?.before;
   amendData = null;
   amendAuthor = null;
+  amendSources = null;
   amendRequest++;
-  return { amend: false, amendPreview: null, amendTarget: null, ...author };
+  return { amend: false, amendPreview: null, amendLoading: false, amendTarget: null, ...author };
 }
 
 /** The messages supplied by the commit workflow rather than typed into the draft. */
@@ -581,8 +607,8 @@ export function messageAfterCommit(committed: string, clear: boolean): string {
 }
 
 export function captureCommitDraft() {
-  const { message, messageChangelist: list } = useCommit.getState();
-  return { root: useVcs.getState().root, list, message, text: draftText() };
+  const { message, messageChangelist: list, excludedHunks, excludedHunkLines } = useCommit.getState();
+  return { root: useVcs.getState().root, list, message, excludedHunks, excludedHunkLines, text: draftText() };
 }
 
 /** Takes the message from Undo Commit into the list receiving its restored changes. */

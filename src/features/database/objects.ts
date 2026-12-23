@@ -3,7 +3,16 @@
  * Drop, Truncate, SQL Scripts › …, Modify Table, Copy Reference), per dialect.
  * Pure functions.
  */
-import type { DbColumnInfo, DbDriver, DbIndexInfo, DbPersistence, DbTableDetails, DbTableGrant } from "@/platform/ipc";
+import type {
+  DbColumnInfo,
+  DbDriver,
+  DbForeignKey,
+  DbIndexInfo,
+  DbPersistence,
+  DbReferentialAction,
+  DbTableDetails,
+  DbTableGrant,
+} from "@/platform/ipc";
 import { isReserved } from "./sql/dialect";
 
 export function quoteIdent(driver: DbDriver, name: string): string {
@@ -75,6 +84,21 @@ export function reference(driver: DbDriver, o: DbObjectRef): string {
   if (o.kind === "schema") return ident(driver, o.name);
   const q = qualifiedName(driver, o.schema, o.name);
   return o.kind === "column" && o.column ? `${q}.${ident(driver, o.column)}` : q;
+}
+
+/** Copy Reference of a column: catalog.schema.table.column with an attached catalog, else the tree's reference. */
+export function columnReference(
+  driver: DbDriver,
+  schema: string,
+  table: string,
+  column: string,
+  catalog?: string,
+): string {
+  if (!catalog) return reference(driver, { kind: "column", schema, name: table, column });
+  return [catalog, schema, table, column]
+    .filter((part) => part !== "")
+    .map((part) => quoteIdent(driver, part))
+    .join(".");
 }
 
 /** Snowflake has no indexes or triggers. */
@@ -447,6 +471,8 @@ export interface KeySupport {
   uniqueKey: boolean;
   /** Indexes, unique or not. */
   index: boolean;
+  /** Foreign keys. */
+  foreignKey: boolean;
 }
 
 export function keySupport(driver: DbDriver): KeySupport {
@@ -455,15 +481,15 @@ export function keySupport(driver: DbDriver): KeySupport {
     case "mysql":
     case "sqlServer":
     case "oracle":
-      return { primaryKey: true, uniqueKey: true, index: true };
+      return { primaryKey: true, uniqueKey: true, index: true, foreignKey: true };
     // SQLite's ALTER TABLE adds and drops no constraint (that takes rebuilding the table); a unique index does a unique key's work.
     case "sqlite":
-      return { primaryKey: false, uniqueKey: false, index: true };
-    // Snowflake has no indexes, and its unique keys (not enforced) are not read back.
+      return { primaryKey: false, uniqueKey: false, index: true, foreignKey: false };
+    // Snowflake has no indexes, and its unique and foreign keys (not enforced) are not read back.
     case "snowflake":
-      return { primaryKey: true, uniqueKey: false, index: false };
+      return { primaryKey: true, uniqueKey: false, index: false, foreignKey: false };
     default:
-      return { primaryKey: false, uniqueKey: false, index: false };
+      return { primaryKey: false, uniqueKey: false, index: false, foreignKey: false };
   }
 }
 
@@ -546,17 +572,146 @@ function primaryKeyChanged(columns: readonly ColumnDraft[]): boolean {
   return before.length !== after.length || before.some((k) => !after.includes(k));
 }
 
-/** The keys and indexes Modify Table edits: the primary key's constraint name, and the unique keys and indexes. */
+/**
+ * A foreign key of the Modify Table dialog; `original` is the one it started as (absent: new).
+ * An existing one is kept or dropped, not edited, as an index is.
+ */
+export interface ForeignKeyDraft {
+  key: number;
+  original: DbForeignKey | null;
+  name: string;
+  columns: string[];
+  /** The referenced table's schema; empty: the table's own. */
+  refSchema: string;
+  refTable: string;
+  /** The referenced column of each of `columns`, in the same order. */
+  refColumns: string[];
+  onDelete: DbReferentialAction;
+  onUpdate: DbReferentialAction;
+  dropped: boolean;
+}
+
+export function foreignKeyDraftOf(k: DbForeignKey, key: number): ForeignKeyDraft {
+  return {
+    key,
+    original: k,
+    name: k.name ?? "",
+    columns: [...k.columns],
+    refSchema: k.refSchema,
+    refTable: k.refTable,
+    refColumns: [...k.refColumns],
+    onDelete: k.onDelete ?? "noAction",
+    onUpdate: k.onUpdate ?? "noAction",
+    dropped: false,
+  };
+}
+
+/** Whether Modify Table can drop the existing foreign key `d`: it takes the constraint's name. */
+export function canAlterForeignKey(driver: DbDriver, d: ForeignKeyDraft): boolean {
+  return keySupport(driver).foreignKey && (!d.original || !!d.original.name);
+}
+
+/**
+ * The columns of the primary and unique keys of a table, which a foreign key can reference. A unique
+ * index counts as a key, except on Oracle, which takes constraints only.
+ */
+export function referenceableColumns(
+  driver: DbDriver,
+  columns: readonly Pick<DbColumnInfo, "name" | "primaryKey">[],
+  indexes: readonly Pick<DbIndexInfo, "unique" | "columns" | "key">[],
+): Set<string> {
+  return new Set([
+    ...columns.filter((c) => c.primaryKey).map((c) => c.name),
+    ...indexes.filter((i) => (driver === "oracle" ? i.key === "unique" : i.unique)).flatMap((i) => i.columns),
+  ]);
+}
+
+/**
+ * The actions a foreign key of `driver` can take on delete and on update, the default
+ * (`noAction`) first. Oracle has no `on update`, and no `restrict` or `set default`.
+ */
+export function referentialActions(driver: DbDriver): {
+  onDelete: DbReferentialAction[];
+  onUpdate: DbReferentialAction[];
+} {
+  switch (driver) {
+    case "postgres":
+    case "sqlite": {
+      const all: DbReferentialAction[] = ["noAction", "restrict", "cascade", "setNull", "setDefault"];
+      return { onDelete: all, onUpdate: all };
+    }
+    // InnoDB rejects `set default`.
+    case "mysql": {
+      const all: DbReferentialAction[] = ["noAction", "restrict", "cascade", "setNull"];
+      return { onDelete: all, onUpdate: all };
+    }
+    case "sqlServer": {
+      const all: DbReferentialAction[] = ["noAction", "cascade", "setNull", "setDefault"];
+      return { onDelete: all, onUpdate: all };
+    }
+    case "oracle":
+      return { onDelete: ["noAction", "cascade", "setNull"], onUpdate: [] };
+    default:
+      return { onDelete: [], onUpdate: [] };
+  }
+}
+
+const ACTION_SQL: Record<DbReferentialAction, string> = {
+  noAction: "no action",
+  restrict: "restrict",
+  cascade: "cascade",
+  setNull: "set null",
+  setDefault: "set default",
+};
+
+/** `on delete cascade` and the like; empty for `noAction`, the default (and the only one Oracle can't spell). */
+export function referentialActionSql(
+  when: "delete" | "update",
+  action: DbReferentialAction | null | undefined,
+): string {
+  return action && action !== "noAction" ? `on ${when} ${ACTION_SQL[action]}` : "";
+}
+
+/**
+ * `alter table … add [constraint name] foreign key` on `table` (Modify Table, Compare Structure's
+ * migration). A key referencing its own schema references `schema`, which may be another one.
+ */
+export function addForeignKeySql(
+  driver: DbDriver,
+  schema: string,
+  table: string,
+  k: Pick<DbForeignKey, "schema" | "columns" | "refSchema" | "refTable" | "refColumns" | "onDelete" | "onUpdate"> & {
+    name?: string | null;
+  },
+): string {
+  const ref = qualifiedName(driver, k.refSchema && k.refSchema !== k.schema ? k.refSchema : schema, k.refTable);
+  const named = k.name ? `constraint ${ident(driver, k.name)} ` : "";
+  const actions = [referentialActionSql("delete", k.onDelete), referentialActionSql("update", k.onUpdate)]
+    .filter(Boolean)
+    .map((a) => ` ${a}`)
+    .join("");
+  return `alter table ${qualifiedName(driver, schema, table)} add ${named}foreign key (${columnList(driver, k.columns)}) references ${ref} (${columnList(driver, k.refColumns)})${actions};`;
+}
+
+/** `alter table … drop` of `table`'s foreign key `name` (MySQL: `drop foreign key`). */
+export function dropForeignKeySql(driver: DbDriver, schema: string, table: string, name: string): string {
+  const what = driver === "mysql" ? "foreign key" : "constraint";
+  return `alter table ${qualifiedName(driver, schema, table)} drop ${what} ${ident(driver, name)};`;
+}
+
+/** The keys and indexes Modify Table edits: the primary key's constraint name, the unique keys, indexes and foreign keys. */
 export interface KeyEdits {
   /** The primary key's index, named as its constraint (PostgreSQL, SQL Server drop it by that name). */
   primaryKeyName?: string;
   indexes: readonly IndexDraft[];
+  foreignKeys?: readonly ForeignKeyDraft[];
 }
 
 /**
  * The statements dropping (`drops`, run before the column changes) and adding (`adds`, run
- * after them, with the columns' new names) the primary key, unique keys and indexes of `table`.
- * A changed primary key is dropped and added again.
+ * after them, with the columns' new names) the primary key, unique keys, indexes and foreign keys
+ * of `table`. A changed primary key is dropped and added again. Foreign keys are dropped first and
+ * added last, as one may reference a key of the same table.
  */
 function keySql(
   driver: DbDriver,
@@ -569,6 +724,9 @@ function keySql(
   const q = qualifiedName(driver, schema, table);
   const drops: string[] = [];
   const adds: string[] = [];
+  const foreignKeys = support.foreignKey ? (keys.foreignKeys ?? []) : [];
+  for (const d of foreignKeys)
+    if (d.original?.name && d.dropped) drops.push(dropForeignKeySql(driver, schema, table, d.original.name));
   const pk = columns.filter((c) => c.primaryKey && !c.dropped && c.name.trim()).map((c) => c.name.trim());
   if (canChangePrimaryKey(driver, columns, keys.primaryKeyName) && primaryKeyChanged(columns)) {
     if (columns.some((c) => c.original?.primaryKey))
@@ -607,17 +765,31 @@ function keySql(
         : `alter table ${q} add constraint ${ident(driver, d.name.trim())} unique (${columnList(driver, d.columns)});`,
     );
   }
+  for (const d of foreignKeys) {
+    const complete =
+      d.name.trim() &&
+      d.refTable &&
+      d.columns.length &&
+      d.refColumns.length === d.columns.length &&
+      d.refColumns.every(Boolean);
+    if (d.original || d.dropped || !complete) continue;
+    adds.push(addForeignKeySql(driver, schema, table, { ...d, schema, name: d.name.trim() }));
+  }
   return { drops, adds };
 }
 
-/** The unique keys and indexes added with New › Table, after its `create table`. */
+/** The unique keys, indexes and foreign keys added with New › Table, after its `create table`. */
 export function createTableKeySql(
   driver: DbDriver,
   schema: string,
   name: string,
   indexes: readonly IndexDraft[],
+  foreignKeys: readonly ForeignKeyDraft[] = [],
 ): string[] {
-  return keySql(driver, schema, name, [], { indexes: indexes.filter((d) => !d.original) }).adds;
+  return keySql(driver, schema, name, [], {
+    indexes: indexes.filter((d) => !d.original),
+    foreignKeys: foreignKeys.filter((d) => !d.original),
+  }).adds;
 }
 
 // ---- Table properties ----------------------------------------------------------
@@ -730,7 +902,7 @@ function propertySql(
  * The statements turning the table `table` into `name` with `columns`
  * (Modify Table): renames, added / dropped columns, and — PostgreSQL / MySQL /
  * Oracle / Snowflake — type, nullability, default and comment changes, and the table's comment;
- * with `keys`, the primary key, unique keys and indexes (see `keySupport`); with `properties`,
+ * with `keys`, the primary key, unique keys, indexes and foreign keys (see `keySupport`); with `properties`,
  * the owner, tablespace, storage options and persistence (see `propertySupport`).
  */
 export function alterTableSql(

@@ -200,7 +200,13 @@ fn interchangeable_servers_list_their_alternatives() {
     let java = ["java-analyzer", "jdtls", "kmp-lsp"];
     for name in java {
         assert_eq!(find(&list, name).alternatives, java);
-        assert_eq!(find(&list, name).languages, if name == "kmp-lsp" { &["Java", "Kotlin"][..] } else { &["Java"] });
+        let languages: &[&str] = match name {
+            // It completes Spring Boot configuration keys in YAML.
+            "java-analyzer" => &["Java", "YAML"],
+            "kmp-lsp" => &["Java", "Kotlin"],
+            _ => &["Java"],
+        };
+        assert_eq!(find(&list, name).languages, languages);
     }
     for name in ["kotlin-lsp", "kotlin-language-server"] {
         assert_eq!(find(&list, name).alternatives, ["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]);
@@ -271,6 +277,8 @@ fn rustup_proxy_without_component_is_missing() {
 #[cfg(unix)]
 #[test]
 fn managed_tools_win_over_path_and_report_manifest_versions() {
+    #[cfg(unix)]
+    let _serial = MARKSMAN_INSTALL.lock();
     let env = Env::new();
     env.script(&env.sys, "marksman", "echo 1.0.0");
     env.script(&env.root.join("marksman/bin"), "marksman", "echo 2.0.0");
@@ -813,6 +821,13 @@ printf '#!/bin/sh\necho %s\n' "$version" > "$prefix/node_modules/.bin/vue-langua
         .with_downloads(ToolDownloadSettings { vue_language_server_version: "3.1.2".into(), ..Default::default() });
     let install = |tools: &Tools| tools.install(vue::SERVER, &langs(), &CancellationToken::new(), &|_| {}).unwrap();
     let stable_info = install(&tools);
+    // The default server is installed, but neither isolated release is available yet.
+    for (selected, release) in [(&legacy, "3.0.x"), (&manual, "3.1.2")] {
+        let info = selected.info(vue::SERVER, &langs()).unwrap();
+        assert_eq!(info.status, ToolStatus::Missing);
+        let hint = info.install_hint.unwrap();
+        assert!(hint.contains(release) && !hint.contains("npm i -g"), "{hint}");
+    }
     let legacy_info = install(&legacy);
     let manual_info = install(&manual);
     assert_eq!(stable_info.version.as_deref(), Some("3.2.0"));
@@ -1946,7 +1961,7 @@ fn serve_marksman_release(env: &Env, version: &str, online: bool) {
 while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -A|-H|--retry|--connect-timeout|--speed-limit|--speed-time) shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
 case "$url" in
   https://api.github.com/*) /bin/cat '{json}';;
-  *) /bin/cp '{binary}' "$out";;
+  *) [ -z "$out" ] || /bin/cp '{binary}' "$out";;
 esac"#,
             json = json.display(),
             binary = binary.display()

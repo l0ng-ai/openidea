@@ -47,6 +47,7 @@ import { attachDocument } from "@/editor/core/model/attachment";
 import { DocumentManager, useDocMeta } from "@/editor/core/model/document";
 import { useProject } from "@/platform/project";
 import { DiffEditor } from "../DiffEditor";
+import { ContextMenuHost } from "@/ui";
 import { diffInput, type DiffData } from "../diffInput";
 import { stagedDocumentAtPath } from "../stagedDocument";
 import { useVcs } from "../store";
@@ -221,7 +222,7 @@ describe("a revision ↔ Your version diff when the revision moves", () => {
   it("unified: the deleted lines follow the new text, and the view stays", async () => {
     start("one\n", "one\ntwo\n");
     render(<DiffEditor input={diff("unified")} />);
-    await waitFor(() => expect(counter()).toContain("difference"));
+    await waitFor(() => expect(counter()).toContain("1 difference"));
     const [view] = editors();
     act(() => view!.dispatch({ selection: { anchor: 5 } }));
 
@@ -250,12 +251,18 @@ describe("a revision ↔ Your version diff when the revision moves", () => {
 
   it("Refresh asks the host to read the revision again", async () => {
     start("one\n", "one\ntwo\n");
-    render(<DiffEditor input={diff("split")} />);
+    render(
+      <>
+        <DiffEditor input={diff("split")} />
+        <ContextMenuHost />
+      </>,
+    );
     await waitFor(() => expect(leftText()).toBe("one\n"));
 
     // No repository event reached the window (a missed watcher event): Refresh is the way back.
     commitOutside("one\ntwo\n");
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.contextMenu(screen.getByRole("region", { name: /a.ts/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Refresh" }));
 
     await waitFor(() => expect(leftText()).toBe("one\ntwo\n"));
     await waitFor(() => expect(counter()).toContain("Contents are identical"));
@@ -263,7 +270,12 @@ describe("a revision ↔ Your version diff when the revision moves", () => {
 
   it("Refresh reloads the sides only after a slow host has read the revision", async () => {
     start("one\n", "one\ntwo\n");
-    render(<DiffEditor input={diff("split")} />);
+    render(
+      <>
+        <DiffEditor input={diff("split")} />
+        <ContextMenuHost />
+      </>,
+    );
     await waitFor(() => expect(leftText()).toBe("one\n"));
     await waitFor(() => expect(counter()).toContain("1 difference"));
     let answer = () => {};
@@ -271,7 +283,8 @@ describe("a revision ↔ Your version diff when the revision moves", () => {
     const loaded = probes;
 
     commitOutside("one\ntwo\n");
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.contextMenu(screen.getByRole("region", { name: /a.ts/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Refresh" }));
     await act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
     const reloadedEarly = probes - loaded;
     await act(async () => answer());
@@ -284,12 +297,22 @@ describe("a revision ↔ Your version diff when the revision moves", () => {
 
   it("Refresh still reloads the sides when the host cannot read the revision", async () => {
     start("one\n", "one\ntwo\n");
-    render(<DiffEditor input={diff("split")} />);
+    render(
+      <>
+        <DiffEditor input={diff("split")} />
+        <ContextMenuHost />
+      </>,
+    );
     await waitFor(() => expect(counter()).toContain("1 difference"));
-    hostAnswer = Promise.reject(new Error("no project"));
+    let rejectHost: (reason: Error) => void = () => {};
+    hostAnswer = new Promise((_, reject) => {
+      rejectHost = reject;
+    });
     const loaded = probes;
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.contextMenu(screen.getByRole("region", { name: /a.ts/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Refresh" }));
+    await act(async () => rejectHost(new Error("no project")));
 
     await waitFor(() => expect(probes).toBeGreaterThan(loaded));
     expect(leftText()).toBe("one\n");

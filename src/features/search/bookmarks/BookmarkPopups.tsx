@@ -38,8 +38,12 @@ import {
   assignMnemonic,
   bookmarkAt,
   bookmarkLabel,
+  checkBookmarkFiles,
   createList,
   describeBookmark,
+  isBookmarkMissing,
+  openBookmark,
+  targetKey,
   renameList,
   updateBookmarkData,
   validateListName,
@@ -193,7 +197,7 @@ export function bookmarkRows(
           ? { kind: "path", key: `p:${k}:${path}`, path, dir: false }
           : { kind: "file", key: `f:${k}:${path}`, path },
       );
-      for (const b of f.marks) rows.push({ kind: "mark", key: `b:${b.path}:${b.line}`, bookmark: b });
+      for (const b of f.marks) rows.push({ kind: "mark", key: `b:${b.path}:${b.line}:${b.created}`, bookmark: b });
     }
   };
   if (!lists.length) group(null, items, paths);
@@ -219,6 +223,9 @@ function BookmarksPopup() {
   const items = useBookmarks((s) => s.items);
   const paths = useBookmarks((s) => s.paths);
   const lists = useBookmarks((s) => s.lists);
+  const missing = useBookmarks((s) => s.missing);
+  // Files outside the project's folders change without an event.
+  useEffect(() => void checkBookmarkFiles(), []);
   const root = useProject((s) => s.project?.root ?? null);
   const rows = useMemo(() => bookmarkRows(items, paths, lists), [items, paths, lists]);
   const layout = useRef<HTMLDivElement>(null);
@@ -263,18 +270,20 @@ function BookmarksPopup() {
   );
   const jump = (r: Row | undefined) => {
     if (r?.kind !== "mark" && r?.kind !== "path") return;
-    close();
-    setTimeout(() => {
-      if (r.kind === "mark") void openLocation(r.bookmark.path, { line: r.bookmark.line, col: 0 });
-      else if (r.dir) void executeAction("navigate.selectInProjectView", r.path);
-      else void openLocation(r.path);
-    }, 0);
+    openBookmark(r.kind === "mark" ? r.bookmark : r, () => {
+      close();
+      setTimeout(() => {
+        if (r.kind === "mark") void openLocation(r.bookmark.path, { line: r.bookmark.line, col: 0 });
+        else if (r.dir) void executeAction("navigate.selectInProjectView", r.path);
+        else void openLocation(r.path);
+      }, 0);
+    });
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (selectedPath && (e.key === "Delete" || e.key === "Backspace")) {
       e.preventDefault();
-      updateBookmarkData((d) => ({ ...d, paths: d.paths.filter((p) => p.path !== selectedPath.path) }));
+      updateBookmarkData((d) => ({ ...d, paths: d.paths.filter((p) => targetKey(p) !== targetKey(selectedPath)) }));
       return;
     }
     if (e.key === "F2" && (selectedList || selected)) {
@@ -291,14 +300,20 @@ function BookmarksPopup() {
     }
   };
 
-  const fileLabel = (path: string, dir: boolean) => (
-    <span className={styles.fileRow}>
+  const unavailable = <span className={styles.srOnly}>{tx("unavailable")}</span>;
+  const fileLabel = (path: string, dir: boolean, gone = isBookmarkMissing(missing, { path, dir })) => (
+    <span
+      className={clsx(styles.fileRow, gone && styles.missing)}
+      title={gone ? `${path} · ${tx("unavailable")}` : undefined}
+    >
       <Icon name={dir ? "folder" : fileIconName(basename(path), path)} size={14} />
       <span className={styles.fileName}>{basename(path)}</span>
+      {gone && unavailable}
       <span className={styles.dim}>{root ? relPath(path) : path}</span>
     </span>
   );
-  const previewPath = selected?.path ?? (selectedPath && !selectedPath.dir ? selectedPath.path : null);
+  const target = selected ?? (selectedPath && !selectedPath.dir ? selectedPath : null);
+  const previewPath = target && !isBookmarkMissing(missing, target) ? target.path : null;
 
   return (
     <Dialog
@@ -348,13 +363,19 @@ function BookmarksPopup() {
               ) : r.kind === "path" ? (
                 fileLabel(r.path, r.dir)
               ) : r.kind === "mark" ? (
-                <span className={styles.markRow}>
+                <span
+                  className={clsx(styles.markRow, isBookmarkMissing(missing, r.bookmark) && styles.missing)}
+                  title={
+                    isBookmarkMissing(missing, r.bookmark) ? `${r.bookmark.path} · ${tx("unavailable")}` : undefined
+                  }
+                >
                   {r.bookmark.mnemonic ? (
                     <span className={styles.mnemonic}>{r.bookmark.mnemonic}</span>
                   ) : (
                     <Icon name="bookmark" size={14} />
                   )}
                   <span className={styles.markText}>{bookmarkLabel(r.bookmark) || <T>(empty line)</T>}</span>
+                  {isBookmarkMissing(missing, r.bookmark) && unavailable}
                   <span className={styles.lineNumber}>{r.bookmark.line + 1}</span>
                 </span>
               ) : null

@@ -22,38 +22,33 @@
   min-height: calc(var(--h-list-row) * 3);
   overflow: auto;
   scrollbar-gutter: stable;
-  scroll-padding-top: var(--h-list-row);
+  padding: var(--space-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-small);
+  outline: none;
 }
 
-.head,
+.table:focus-visible {
+  border-color: var(--focus-ring);
+}
+
 .row,
 .group {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: center;
-  padding: 0 var(--space-2);
-  min-height: var(--h-list-row);
-}
-
-.head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--bg-popup);
-  border-bottom: 1px solid var(--border);
-}
-
-.head .member {
-  color: var(--fg-muted);
-}
-
-.group > span {
   display: flex;
   align-items: center;
   gap: var(--space-1);
+  padding: 0 var(--space-2);
+  min-height: var(--h-list-row);
+  border-radius: var(--radius-selection);
+}
+
+.group {
   color: var(--fg-muted);
+}
+
+.row {
+  cursor: default;
+  user-select: none;
 }
 
 .row[data-grouped] {
@@ -64,22 +59,23 @@
   background: var(--bg-hover);
 }
 
-.member {
-  display: flex;
-  min-width: 0;
+.selected,
+.selected:hover {
+  background: var(--bg-list-selected);
+  color: var(--fg-strong);
 }
 
-.memberLabel {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
+.table:focus-visible .active {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
 }
 
-.memberLabel > svg {
+.icon {
   flex: none;
 }
 
 .label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

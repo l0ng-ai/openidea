@@ -24,13 +24,42 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
+import coreRaw from "virtual:icons-core";
 import styles from "./icons.module.css";
 
-const RAW = import.meta.glob<string>(["./expui/**/*.svg", "./openidea/**/*.svg", "./brands/*.svg"], {
-  query: "?raw",
-  import: "default",
-  eager: true,
-});
+const RAW: Record<string, string> = { ...coreRaw };
+let restLoading: Promise<void> | null = null;
+
+/**
+ * Loads the icon set's non-core SVGs (agent logos, toolbars, file types…) after start-up.
+ * The core set is synchronous so the first frame has its folder, tool window and file icons.
+ */
+export function loadAllIcons(): Promise<void> {
+  if (restLoading) return restLoading;
+  restLoading = import("virtual:icons-rest")
+    .then(({ default: rest }) => {
+      Object.assign(RAW, rest);
+      prepared.clear();
+      useFileIconRevision.setState((n) => n + 1, true);
+    })
+    .catch((error: unknown) => {
+      restLoading = null;
+      console.error("could not load icons", error);
+    });
+  return restLoading;
+}
+
+// Let every window (including auxiliary windows that never activate the feature list)
+// fetch the remaining icons after its first paint. Development and tests include the
+// whole set in the core module already.
+if (
+  typeof window !== "undefined" &&
+  typeof window.setTimeout === "function" &&
+  import.meta.env.MODE !== "development" &&
+  import.meta.env.MODE !== "test"
+) {
+  window.setTimeout(() => void loadAllIcons(), 150);
+}
 
 const ICONS = {
   "openidea-mark": "openidea/general/openideaMark",
@@ -157,6 +186,7 @@ const ICONS = {
   "file-razor": "openidea/fileTypes/razor",
   "file-freemarker": "openidea/fileTypes/freemarker",
   "file-t4": "openidea/fileTypes/t4",
+  "file-cfml": "openidea/fileTypes/cfml",
   "file-astro": "fileTypes/astro",
   "file-yaml": "fileTypes/yaml",
   "file-toml": "fileTypes/toml",
@@ -437,6 +467,7 @@ const ICONS = {
   grid: "openidea/general/grid",
   eyedropper: "openidea/general/eyedropper",
   archive: "openidea/general/archive",
+  cookie: "openidea/general/cookie",
   minimize: "general/openInToolWindow",
   "main-menu": "openidea/general/mainMenu",
   "window-minimize": "openidea/general/windowMinimize",
@@ -1452,6 +1483,7 @@ const EXT_ICONS = table({
   "file-razor": "cshtml razor",
   "file-freemarker": "ftl ftlh ftlx",
   "file-t4": "tt ttinclude",
+  "file-cfml": "cfc cfm cfs",
   "file-astro": "astro",
   "file-json":
     "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin xcstrings asmdef asmref",

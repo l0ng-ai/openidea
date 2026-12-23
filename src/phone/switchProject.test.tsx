@@ -267,7 +267,7 @@ it("keeps the light theme across connection switches and cold relaunch while the
   expect(document.documentElement.dataset.theme).toBe("dark");
   fireEvent.click(await screen.findByRole("button", { name: /Open app on Studio/ }));
   await screen.findByLabelText("Draft");
-  expect(document.documentElement.dataset.theme).toBe("light");
+  await waitFor(() => expect(document.documentElement.dataset.theme).toBe("light"));
   await switchToOrbit();
   await waitFor(() => expect(useActiveWorkspace.getState().current?.hostId).toBe("two"));
   expect(document.documentElement.dataset.theme).toBe("light");

@@ -1013,6 +1013,19 @@ async fn search_file_matches_fs_read_dir_for_ignored_names_excluded_folders_and_
     std::fs::write(attached.join(".openidea/settings.toml"), "[projectStructure]\nexcluded = [\"gen_ext\"]\n").unwrap();
     h.host.trust.decide(&attached, true, false).unwrap();
     ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();
+    // Attaching writes `workspace.json` and its ignore rule; the tree applies the rule once the
+    // watcher has heard of it, `search_file` at once.
+    let ignored = async || {
+        let entries = ide_host::ops::fs::fs_read_dir(&h.host, "main", h.root.join(".openidea")).await.unwrap();
+        entries.iter().any(|e| e.name == "workspace.json" && e.ignored)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while !ignored().await {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("workspace.json is ignored");
     let attached_shown = |rel: &str| attached.join(rel).to_string_lossy().replace('\\', "/");
 
     // Reference walk using `ops::fs::fs_read_dir` + `FileMask` (the exact source of truth).
@@ -1547,6 +1560,25 @@ async fn brave_mode_runs_tools_without_asking_only_from_the_global_settings() {
     .unwrap();
     assert!(!format!("{result:?}").contains("denied"), "{result:?}");
     assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_files_reports_the_managed_vue_release_missing_from_the_project() {
+    let h = Harness::new();
+    std::fs::write(h.root.join("package.json"), r#"{"dependencies":{"vue":"^2.7.16"}}"#).unwrap();
+    std::fs::write(h.root.join("src/App.vue"), "<template><div /></template>").unwrap();
+    h.trust().await;
+
+    let result = h.json("check_files", json!({"filePaths": ["src/App.vue"], "timeout": 5000})).await;
+    let vue = result["files"][0]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|server| server["name"] == "vue-language-server")
+        .expect("Vue language server");
+    assert_eq!(vue["status"], "missing", "{vue}");
+    let message = vue["message"].as_str().unwrap();
+    assert!(message.contains("3.0.x") && !message.contains("npm i -g"), "{message}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

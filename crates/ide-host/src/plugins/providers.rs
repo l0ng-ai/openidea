@@ -18,9 +18,19 @@
 //! label = "API key"
 //! description = "Create one at https://example.com/keys"
 //! ```
+//!
+//! And `[[contributes.secretGroups]]` (API 1.26): a namespace whose entries a plugin
+//! creates at runtime with `host::secret_set("<group>/<id>", …)`, usable as
+//! `{{secret:<group>/<id>}}`. Settings › Plugins shows one row per group.
+//!
+//! ```toml
+//! [[contributes.secretGroups]]
+//! name = "credential"
+//! label = "Connection passwords"
+//! ```
 
 use ide_extension::{
-    Capability, Disposable, ExtensionPoint, Package, Placement, Prepared, UiDecl, decode, validate_item_id,
+    Capability, Disposable, ExtensionPoint, Package, Placement, Prepared, UiDecl, UiStore, decode, validate_item_id,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -30,6 +40,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const POINT_ID: &str = "providers";
 pub const SECRETS_POINT: &str = "secrets";
+pub const SECRET_GROUPS_POINT: &str = "secretGroups";
 
 /// What a plugin can provide in the editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
@@ -330,6 +341,44 @@ pub(super) fn secret(_pkg: &Package, decl: toml::Value) -> Result<UiDecl, String
     Ok(UiDecl::new(d.name.clone(), d.label, json))
 }
 
+/// One `[[contributes.secretGroups]]` entry: a namespace the plugin fills
+/// at runtime with `host::secret_set("<name>/<id>", …)`.
+#[derive(Clone, Debug, Deserialize, Serialize, specta::Type)]
+pub struct SecretGroupDecl {
+    /// Names the group in the manifest and Settings; stable across releases.
+    pub name: String,
+    /// What the user is storing, in their own words.
+    pub label: String,
+    /// Where to get the values, or how they are used; may be empty.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+pub(super) fn secret_group(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    pkg.manifest.needs_api("contributes.secretGroups", 26)?;
+    let d: SecretGroupDecl = decode(SECRET_GROUPS_POINT, decl)?;
+    validate_item_id(&d.name, "secret group name")?;
+    if d.label.trim().is_empty() || d.label.len() > 128 || d.description.as_ref().is_some_and(|x| x.len() > 1024) {
+        return Err(format!("secret group {:?}: `label` 1–128 bytes, `description` up to 1 KiB", d.name));
+    }
+    let json = serde_json::to_value(&d).map_err(|e| e.to_string())?;
+    Ok(UiDecl::new(d.name.clone(), d.label, json))
+}
+
+/// True when `name` is a declared secret, or a `group/entry` pair whose
+/// group the plugin declares and whose entry is a valid id.
+pub(super) fn secret_name_ok(declared: &[String], groups: &[String], name: &str) -> bool {
+    declared.iter().any(|d| d == name)
+        || name.split_once('/').is_some_and(|(group, entry)| {
+            validate_item_id(entry, "secret group entry").is_ok() && groups.iter().any(|g| g == group)
+        })
+}
+
+/// The keys a plugin declares under one UI point.
+pub(super) fn ui_keys(ui: &UiStore, point: &str, plugin: &str) -> Vec<String> {
+    ui.items(point, Some(plugin)).into_iter().map(|c| c.key).collect()
+}
+
 // ---- dispatch ---------------------------------------------------------------
 
 use super::{LoadedPlugin, PluginEvent, PluginHost, PluginStatus};
@@ -451,6 +500,16 @@ impl PluginHost {
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
         self.edit_calls_plugins(self.document_plugins(kind, doc, keep), f)
     }
+    /// [`Self::document_calls`] for navigation the user waits for, with its longer deadlines.
+    pub(super) fn navigation_calls<R: Send + 'static>(
+        &self,
+        kind: ProviderKind,
+        doc: &ProviderDocument,
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> Vec<(Arc<LoadedPlugin>, R)> {
+        let deadlines = (self.limits.navigation_soft, self.limits.navigation_hard);
+        self.calls_plugins_late(self.document_plugins(kind, doc, |_| true), deadlines, f).0
+    }
     /// [`Self::document_calls`], plus the ids of the plugins whose call was dropped as late.
     pub(super) fn document_calls_late<R: Send + 'static>(
         &self,
@@ -484,7 +543,14 @@ impl PluginHost {
         plugins: Vec<Arc<LoadedPlugin>>,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
-        let (soft, hard) = (self.limits.edit_soft, self.limits.edit_hard);
+        self.calls_plugins_late(plugins, (self.limits.edit_soft, self.limits.edit_hard), f)
+    }
+    fn calls_plugins_late<R: Send + 'static>(
+        &self,
+        plugins: Vec<Arc<LoadedPlugin>>,
+        (soft, hard): (Duration, Duration),
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
         let queued: Vec<_> = plugins
             .into_iter()
             .filter_map(|plugin| {
@@ -688,12 +754,10 @@ impl PluginHost {
 
     pub fn provide_definition(&self, doc: &ProviderDocument, at: ide_core::Pos) -> Vec<Location> {
         let d = Arc::new(doc.clone());
-        self.edit_calls(ProviderKind::Definition, &doc.language, move |rt, timeout| {
-            rt.provide_definition(&d, at, timeout)
-        })
-        .into_iter()
-        .flat_map(|(_, locations)| locations)
-        .collect()
+        self.navigation_calls(ProviderKind::Definition, doc, move |rt, timeout| rt.provide_definition(&d, at, timeout))
+            .into_iter()
+            .flat_map(|(_, locations)| locations)
+            .collect()
     }
 
     pub fn provide_prepare_rename(

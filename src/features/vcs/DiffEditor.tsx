@@ -41,8 +41,10 @@ import {
   type DocumentAttachment,
   type WorkingCopyTarget,
 } from "@/editor/api";
-import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
-import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
+import { findChangedRanges } from "@/editor/core/cm/find";
+import { openExternalUrl } from "@/platform/openUrl";
+import { codeSoftWraps, whitespaceMarks } from "@/editor/core/cm/prefs";
+import { indentGuides } from "@/editor/core/cm/indentGuides";
 import { useDocMeta } from "@/editor/core/model/document";
 import { unifiedChunkRows } from "./chunkRows";
 import { smoothScrollIntoView } from "@/editor/core/cm/smoothScroll";
@@ -61,7 +63,7 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
-import { Button, Icon, IconButton, Select, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
+import { Button, Icon, IconButton, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
 import { registerSoftWrapSurface } from "@/workbench/softWrap";
 import {
   editorService,
@@ -75,6 +77,7 @@ import {
   cachedLanguageFor,
   changedLineGutters,
   diffOverview,
+  diffBreadcrumbs,
   diffWords,
   documentTooltips,
   firstLineOf,
@@ -104,8 +107,6 @@ import {
   transferChunk,
   type DiffMode,
   type DiffViewOptions,
-  type HighlightPolicy,
-  type IgnorePolicy,
 } from "./diffOptions";
 import {
   chainEntry,
@@ -906,12 +907,22 @@ function TwoPaneDiff({
   const canRevert = editableB && (indexSide ? canStageIndex : true);
   const ready = !!attached && !!statics && lang !== null && binary !== null;
 
-  // Soft wraps follow the editor's (Settings › Editor › General) unless toggled in the viewer settings.
-  const editorSoftWrap = useProject((s) => softWrapActive(s.settings?.editor?.softWrap, editorPrefs(s.settings), path));
-  const softWrap = opts.softWrap ?? editorSoftWrap;
+  const softWrap = opts.softWrap;
   // Wrapped parts hang at the line's indent, as in the editor ("Use original line's indent for wrapped parts").
   const softWrapIndent = useProject((s) => editorPrefs(s.settings).general.softWrapIndent);
   const wrapSlot = useMemo(() => new Compartment(), []);
+  const appearanceSlot = useMemo(() => new Compartment(), []);
+  const breadcrumbsSlot = useMemo(() => new Compartment(), []);
+  const breadcrumbsRef = useRef(opts.breadcrumbs);
+  breadcrumbsRef.current = opts.breadcrumbs;
+  const appearance = [
+    opts.showWhitespaces ? whitespaceMarks({ leading: true, inner: true, trailing: true }) : [],
+    opts.showIndentGuides ? indentGuides : [],
+    opts.showLineNumbers ? [] : EditorView.editorAttributes.of({ class: "cm-diffHideLineNumbers" }),
+  ];
+  const appearanceRef = useRef<Extension>(appearance);
+  appearanceRef.current = appearance;
+
   const softWrapRef = useRef(softWrap);
   softWrapRef.current = softWrap;
   const softWrapIndentRef = useRef(softWrapIndent);
@@ -1013,7 +1024,7 @@ function TwoPaneDiff({
     const collapseUnchanged = opts.collapse ? { margin: 3, minSize: 6 } : undefined;
     const diffConfig = ideaDiffConfig(opts.ignore, opts.highlight);
     // One side alone has no words to compare: IDEA tints its lines, without fragments.
-    const highlightChanges = opts.highlight === "words" && !single;
+    const highlightChanges = opts.highlight !== "lines" && opts.highlight !== "none" && !single;
     const side = (
       att: DocumentAttachment | null,
       editable: boolean,
@@ -1036,8 +1047,10 @@ function TwoPaneDiff({
       collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
       wrapSlot.of(codeSoftWraps(softWrapRef.current, softWrapIndentRef.current)),
+      appearanceSlot.of(appearanceRef.current),
+      breadcrumbsSlot.of(diffBreadcrumbs(att?.path, breadcrumbsRef.current)),
       // Esc closes the find bar before it collapses the selection (a found match); open popups go first.
-      Prec.high(keymap.of([{ key: "Escape", run: () => findEscape.current() }])),
+      Prec.high(keymap.of([{ key: "Escape", run: (view) => findEscape.current(view) }])),
       lang,
       blameSlot(),
       att?.extension ?? [],
@@ -1385,6 +1398,8 @@ function TwoPaneDiff({
     opts.ignore,
     opts.highlight,
     wrapSlot,
+    appearanceSlot,
+    breadcrumbsSlot,
     editableA,
     editableB,
     canRevert,
@@ -1441,6 +1456,23 @@ function TwoPaneDiff({
       return () => cancelAnimationFrame(frame);
     }
   }, [softWrap, softWrapIndent, wrapSlot, fit]);
+
+  useEffect(() => {
+    const views = viewsRef.current;
+    if (!views) return;
+    for (const view of [views.a, views.b]) {
+      if (view) view.dispatch({ effects: appearanceSlot.reconfigure(appearanceRef.current) });
+    }
+  }, [opts.showWhitespaces, opts.showLineNumbers, opts.showIndentGuides, appearanceSlot]);
+
+  useEffect(() => {
+    const views = viewsRef.current;
+    if (!views) return;
+    if (views.a)
+      views.a.dispatch({ effects: breadcrumbsSlot.reconfigure(diffBreadcrumbs(attached?.a?.path, opts.breadcrumbs)) });
+    const path = (views.unifiedOnLeft ? attached?.a : attached?.b)?.path;
+    views.b.dispatch({ effects: breadcrumbsSlot.reconfigure(diffBreadcrumbs(path, opts.breadcrumbs)) });
+  }, [opts.breadcrumbs, attached, breadcrumbsSlot]);
 
   useEffect(() => viewsRef.current?.panes?.setSync(opts.syncScroll), [opts.syncScroll]);
 
@@ -1702,18 +1734,6 @@ function TwoPaneDiff({
     return chunk ? { chunk, index } : undefined;
   };
 
-  const revertChunk = () => {
-    const views = viewsRef.current;
-    const cur = currentChunk(!!indexSide);
-    if (!views || !cur) return;
-    if (views.applyIndexChange) {
-      views.applyIndexChange(cur.chunk, "a");
-      return;
-    }
-    if (views.merge) applyChunk(views.merge, cur.index, "a");
-    else revertUnifiedChunk(views.b, cur.chunk);
-  };
-
   const stageChunk = async () => {
     const views = viewsRef.current;
     const cur = currentChunk(!!indexSide);
@@ -1747,59 +1767,69 @@ function TwoPaneDiff({
     }
   };
 
-  // Find (⌘F / ⌘R / ⌘G): the editor's find bar over the focused side.
-  const [find, setFind] = useState<{ side: Side; replace: boolean; seq: number } | null>(null);
+  // Find (⌘F / ⌘R / ⌘G): each side has the editor's find bar, with its own query and options, as in IDEA.
+  const [find, setFind] = useState<Partial<Record<Side, { replace: boolean; seq: number }>>>({});
   const findWatchers = useRef<Record<Side, Set<ViewUpdateFn>>>({ a: new Set(), b: new Set() });
-  const findEscape = useRef<() => boolean>(() => false);
-  /** The side the bar searches (the last one, once closed: closing clears its highlights). */
-  const findSide = useRef<Side>("b");
-  const findOpen = useRef(false);
-  /** The find bar's Search In Changes, for this diff (as IDEA keeps it in the diff's context). */
-  const searchInChanges = useRef(false);
+  const findEscape = useRef<(view: EditorView) => boolean>(() => false);
+  const findOpen = useRef<Record<Side, boolean>>({ a: false, b: false });
+  /** The bars' Search In Changes, kept while this diff is open. */
+  const searchInChanges = useRef<Record<Side, boolean>>({ a: false, b: false });
   const findId = useId();
   const viewOf = (s: Side) => (s === "a" && viewsRef.current?.a) || viewsRef.current?.b || null;
-  const findTarget = useMemo<FindTarget>(() => {
-    const sideOf = (): Side => {
-      const views = viewsRef.current;
-      return views?.a ? findSide.current : views ? mainSide(views) : "b";
-    };
-    return {
-      id: `diff:${findId}`,
-      view: () => (sideOf() === "a" && viewsRef.current?.a) || viewsRef.current?.b || null,
+  const findTargets = useMemo<Record<Side, FindTarget>>(() => {
+    const target = (s: Side): FindTarget => ({
+      id: `diff:${findId}:${s}`,
+      view: () => (s === "a" && viewsRef.current?.a) || viewsRef.current?.b || null,
       watch(fn) {
-        const set = findWatchers.current[sideOf()];
+        // The unified viewer's one editor reports as its main side.
+        const views = viewsRef.current;
+        const set = findWatchers.current[!views || views.a ? s : mainSide(views)];
         set.add(fn);
         return () => void set.delete(fn);
       },
-      isOpen: () => findOpen.current,
+      isOpen: () => findOpen.current[s],
       inChanges: {
-        get: () => searchInChanges.current,
-        set: (on) => void (searchInChanges.current = on),
+        get: () => searchInChanges.current[s],
+        set: (on) => void (searchInChanges.current[s] = on),
       },
-    };
+    });
+    return { a: target("a"), b: target("b") };
   }, [findId]);
   const editableSide = (s: Side) => (s === "a" ? editableA : editableB);
 
+  /** The side whose bar the keys use: in the unified viewer the bar shown, whichever side opened it. */
+  const activeFindSide = (views: Views): Side => {
+    if (views.a) return focusedSide.current;
+    const main = mainSide(views);
+    const other = main === "a" ? "b" : "a";
+    return !findOpen.current[main] && findOpen.current[other] ? other : main;
+  };
   const openFind = (replace: boolean) => {
     const views = viewsRef.current;
     if (!views) return;
-    const s = views.a ? focusedSide.current : mainSide(views);
-    if (findOpen.current && findSide.current !== s)
-      viewOf(findSide.current)?.dispatch({ effects: setFindOpen.of(false) });
-    findSide.current = s;
-    findOpen.current = true;
-    const withReplace = replace && editableSide(s);
-    seedFind(findTarget, withReplace);
-    setFind((f) => ({ side: s, replace: withReplace, seq: (f?.seq ?? 0) + 1 }));
+    const s = activeFindSide(views);
+    findOpen.current[s] = true;
+    const withReplace = replace && editableSide(views.a ? s : mainSide(views));
+    seedFind(findTargets[s], withReplace);
+    setFind((f) => ({ ...f, [s]: { replace: withReplace, seq: (f[s]?.seq ?? 0) + 1 } }));
   };
-  const closeFind = () => {
-    findOpen.current = false;
-    setFind(null);
-    viewOf(findSide.current)?.focus();
+  /** The sides whose bars show: the unified viewer has room and an editor for one. */
+  const findBars: Side[] = (unifiedOnLeft ? (["a", "b"] as const) : (["b", "a"] as const)).filter((s) => find[s]);
+  if (viewMode === "split") findBars.sort();
+  else findBars.splice(1);
+  const closeFind = (s: Side) => {
+    // The unified viewer shows one bar; the other side's, open since it was side by side, goes with it.
+    const closed: Side[] = viewsRef.current?.a ? [s] : ["a", "b"];
+    for (const side of closed) findOpen.current[side] = false;
+    setFind((f) => ({ ...f, ...Object.fromEntries(closed.map((side) => [side, undefined])) }));
+    viewOf(s)?.focus();
   };
-  findEscape.current = () => {
-    if (!findOpen.current) return false;
-    closeFind();
+  findEscape.current = (view) => {
+    const views = viewsRef.current;
+    if (!views) return false;
+    const s = views.a ? (view === views.a ? "a" : "b") : activeFindSide(views);
+    if (!findOpen.current[s]) return false;
+    closeFind(s);
     return true;
   };
   /** Select Opposite Diff Pane (⌃⇧⇥): the other side keeps its own caret, as in IDEA. */
@@ -1857,9 +1887,10 @@ function TwoPaneDiff({
     if (isStrokeOf(e, "find.inFile")) openFind(false);
     else if (isStrokeOf(e, "find.replaceInFile")) openFind(true);
     else if (isStrokeOf(e, "find.next") || isStrokeOf(e, "find.previous")) {
-      if (!findOpen.current) findSide.current = focusedSide.current;
-      if (!searchAgain(findTarget, isStrokeOf(e, "find.next"))) openFind(false);
-    } else if (e.key === "Escape" && findOpen.current) closeFind();
+      const views = viewsRef.current;
+      if (!views || !searchAgain(findTargets[activeFindSide(views)], isStrokeOf(e, "find.next"))) openFind(false);
+    } else if (e.key === "Escape" && (findOpen.current.a || findOpen.current.b))
+      closeFind(findOpen.current[focusedSide.current] ? focusedSide.current : findOpen.current.a ? "a" : "b");
     // Esc that nothing in the diff took (find bar, selection, completion) closes its tab, as in IDEA.
     else if (!plainEscape(e) || isPopupOpen() || !close()) return;
     e.preventDefault();
@@ -1911,7 +1942,7 @@ function TwoPaneDiff({
     else await openDiff(target, { preview: true });
   };
   const toolbarRef = useRef<HTMLDivElement | null>(null);
-  /** The viewer settings menu, under the toolbar's gear (`from`) or its start. */
+  /** The diff options menu, under the toolbar button (`from`) or its start. */
   const showSettings = (from?: HTMLElement) => {
     const r = (from ?? toolbarRef.current)?.getBoundingClientRect();
     const placementItems = diffPlacementMenuItems({
@@ -1923,55 +1954,14 @@ function TwoPaneDiff({
       },
       onClose,
     });
+    const hiddenViewerControls = (toolbarRef.current?.parentElement?.clientWidth ?? 0) <= 520;
     showContextMenu({ x: r ? r.left + (from ? 0 : 8) : 120, y: r ? r.bottom : 120 }, [
-      { kind: "header", label: "Viewer" },
       {
-        id: "split",
-        label: "Side-by-side Viewer",
-        checked: viewMode === "split",
-        disabled: single,
-        run: () => setOpts({ mode: "split" }),
-      },
-      {
-        id: "unified",
-        label: "Unified Viewer",
-        checked: viewMode === "unified",
-        disabled: single,
-        run: () => setOpts({ mode: "unified" }),
-      },
-      { kind: "separator" },
-      {
-        id: "ignore",
-        label: "Ignore Whitespace",
-        submenu: IGNORE_OPTIONS.map((o) => ({
-          id: o.value,
-          label: o.label,
-          checked: opts.ignore === o.value,
-          run: () => setOpts({ ignore: o.value }),
-        })),
-      },
-      {
-        id: "highlight",
-        label: "Highlighting",
-        submenu: HIGHLIGHT_OPTIONS.map((o) => ({
-          id: o.value,
-          label: o.label,
-          checked: opts.highlight === o.value,
-          run: () => setOpts({ highlight: o.value }),
-        })),
-      },
-      { kind: "separator" },
-      {
-        id: "collapse",
-        label: "Collapse Unchanged Fragments",
-        checked: opts.collapse,
-        run: () => setOpts({ collapse: !opts.collapse }),
-      },
-      {
-        id: "softWrap",
-        label: "Use Soft Wraps",
-        checked: softWrap,
-        run: () => setOpts({ softWrap: !softWrap }),
+        id: "align",
+        label: "Align Changes In Side-by-Side Diff",
+        checked: aligned,
+        disabled: viewMode !== "split" || fit,
+        run: () => setOpts({ alignChanges: !opts.alignChanges }),
       },
       {
         id: "sync",
@@ -1980,29 +1970,118 @@ function TwoPaneDiff({
         disabled: viewMode !== "split",
         run: () => setOpts({ syncScroll: !opts.syncScroll }),
       },
-      {
-        id: "align",
-        label: "Align Changes",
-        checked: aligned,
-        disabled: viewMode !== "split" || fit,
-        run: () => setOpts({ alignChanges: !opts.alignChanges }),
-      },
-      ...(placementItems.length ? [{ kind: "separator" } as const, ...placementItems] : []),
-      // A tab of one file of a change: show every file of it in one scrollable tab instead.
-      ...(input_.chain && input_.chain.length > 1 && !input_.embedded && onClose
+      ...placementItems,
+      ...(!placementItems.length &&
+      !isReviewDiff(data) &&
+      getAction("vcs.showDiffInNewWindow") &&
+      auxiliaryWindow()?.kind !== "diff"
         ? [
-            { kind: "separator" } as const,
             {
-              id: "allInOne",
-              label: "Show All Files in One Diff View",
-              checked: false,
+              id: "openDiffWindow",
+              label: "Show Diff in Separate Window",
+              icon: "external-link",
               run: () => {
-                setAllInOneDiff(true);
-                void openDiff(input_).then(() => onClose());
+                void Promise.resolve(indexDoc?.save())
+                  .then(() => executeAction("vcs.showDiffInNewWindow", deletedOneSided ? input_ : data))
+                  .catch(() => {});
               },
             },
           ]
         : []),
+      { kind: "separator" },
+      { kind: "header", label: "Ignore Differences" },
+      ...IGNORE_OPTIONS.map((o) => ({
+        id: `ignore-${o.value}`,
+        label: o.label,
+        checked: opts.ignore === o.value,
+        run: () => setOpts({ ignore: o.value }),
+      })),
+      { kind: "separator" },
+      { kind: "header", label: "Highlighting Differences" },
+      ...HIGHLIGHT_OPTIONS.map((o) => ({
+        id: `highlight-${o.value}`,
+        label: o.label,
+        checked: opts.highlight === o.value,
+        run: () => setOpts({ highlight: o.value }),
+      })),
+      { kind: "separator" },
+      {
+        id: "editorSettings",
+        label: "Appearance",
+        submenu: [
+          {
+            id: "whitespaces",
+            label: "Show Whitespaces",
+            checked: opts.showWhitespaces,
+            run: () => setOpts({ showWhitespaces: !opts.showWhitespaces }),
+          },
+          {
+            id: "lineNumbers",
+            label: "Show Line Numbers",
+            checked: opts.showLineNumbers,
+            run: () => setOpts({ showLineNumbers: !opts.showLineNumbers }),
+          },
+          {
+            id: "indentGuides",
+            label: "Show Indent Guides",
+            checked: opts.showIndentGuides,
+            run: () => setOpts({ showIndentGuides: !opts.showIndentGuides }),
+          },
+          { id: "softWrap", label: "Soft-Wrap", checked: softWrap, run: () => setOpts({ softWrap: !softWrap }) },
+          { kind: "separator" },
+          { kind: "header", label: "Breadcrumbs" },
+          ...(
+            [
+              ["top", "Top"],
+              ["bottom", "Bottom"],
+              ["hidden", "Don't Show"],
+            ] as const
+          ).map(([breadcrumbs, label]) => ({
+            id: `breadcrumbs-${breadcrumbs}`,
+            label,
+            checked: opts.breadcrumbs === breadcrumbs,
+            run: () => setOpts({ breadcrumbs }),
+          })),
+        ],
+      },
+      ...(hiddenViewerControls
+        ? [
+            { kind: "separator" } as const,
+            {
+              id: "viewer",
+              label: "Viewer",
+              submenu: [
+                ...(!single
+                  ? [
+                      {
+                        id: "split",
+                        label: "Side-by-side Viewer",
+                        checked: viewMode === "split",
+                        run: () => setOpts({ mode: "split" }),
+                      },
+                      {
+                        id: "unified",
+                        label: "Unified Viewer",
+                        checked: viewMode === "unified",
+                        run: () => setOpts({ mode: "unified" }),
+                      },
+                    ]
+                  : []),
+                {
+                  id: "collapse",
+                  label: "Collapse Unchanged Fragments",
+                  checked: opts.collapse,
+                  run: () => setOpts({ collapse: !opts.collapse }),
+                },
+              ],
+            },
+          ]
+        : []),
+      {
+        id: "help",
+        label: "Help",
+        run: () => void openExternalUrl("https://openidea.sh/en/guide/vcs#diff-viewer"),
+      },
       ...contribs.flatMap((c) => {
         const items = c.settingsItems?.() ?? [];
         return items.length ? [{ kind: "separator" } as const, ...items] : [];
@@ -2103,6 +2182,45 @@ function TwoPaneDiff({
       originalRow ? [] : findUsagesItems(hit, pos),
       inclusion,
       blameItems(viewer, pane),
+      [
+        ...(canStage
+          ? [
+              {
+                label: "Stage Change (git add hunk)",
+                icon: "plus",
+                disabled: !chunkInfo.count || busy,
+                run: () => void stageChunk(),
+              },
+            ]
+          : []),
+        ...(canUnstage
+          ? [
+              {
+                label: "Unstage Change",
+                icon: "minus",
+                disabled: !chunkInfo.count || busy,
+                run: () => {
+                  const cur = currentChunk(true);
+                  if (cur) viewsRef.current?.applyIndexChange?.(cur.chunk, "a");
+                },
+              },
+            ]
+          : []),
+      ],
+      [
+        { label: "Refresh", icon: "refresh", run: () => void (gitlink ? refreshNow() : refresh()) },
+        ...(input_.chain && input_.chain.length > 1 && !input_.embedded && onClose
+          ? [
+              {
+                label: "Show All Files in One Diff View",
+                run: () => {
+                  setAllInOneDiff(true);
+                  void openDiff(input_).then(() => onClose());
+                },
+              },
+            ]
+          : []),
+      ],
     ].filter((g) => g.length);
     if (!groups.length) return;
     e.preventDefault();
@@ -2278,8 +2396,21 @@ function TwoPaneDiff({
             size="small"
             onClick={() => step(1)}
           />
+          {hasSource && (
+            <>
+              <span className={styles.sep} />
+              <IconButton
+                icon="edit"
+                title="Jump to Source"
+                shortcut={shortcutLabel("diff.jumpToSource")}
+                size="small"
+                onClick={jumpToSource}
+              />
+            </>
+          )}
           {input_.chain && (
             <>
+              <span className={styles.sep} />
               <IconButton
                 icon="arrow-left"
                 title="Compare Previous File"
@@ -2294,6 +2425,8 @@ function TwoPaneDiff({
                   className={styles.filesCounter}
                   aria-haspopup="dialog"
                   aria-expanded={!!filesAnchor}
+                  disabled={position.count <= 1}
+                  title={tx("Go to Changed File")}
                   onClick={(e) => setFilesAnchor(e.currentTarget)}
                 >
                   {position.count === 1 ? tx("1 file") : filesCounter(position.index + 1, position.count)}
@@ -2318,112 +2451,21 @@ function TwoPaneDiff({
               />
             </>
           )}
-          {hasSource && (
-            <IconButton
-              icon="edit"
-              title="Jump to Source"
-              shortcut={shortcutLabel("diff.jumpToSource")}
-              size="small"
-              onClick={jumpToSource}
-            />
-          )}
           <span className={styles.sep} />
-          {canSwap && (
-            <IconButton icon="swap-panels" title="Swap Sides" size="small" onClick={() => void swapSides()} />
-          )}
-          <IconButton
-            icon="diff-side-by-side"
-            className={styles.inlineOption}
-            title="Side-by-side Viewer"
-            size="small"
-            pressed={viewMode === "split"}
-            disabled={single}
-            onClick={() => setOpts({ mode: "split" })}
-          />
-          <IconButton
-            icon="diff-unified"
-            className={styles.inlineOption}
-            title="Unified Viewer"
-            size="small"
-            pressed={viewMode === "unified"}
-            disabled={single}
-            onClick={() => setOpts({ mode: "unified" })}
-          />
-          <span className={styles.sep} />
-          <Select<IgnorePolicy>
-            className={styles.select}
-            value={opts.ignore}
-            options={IGNORE_OPTIONS}
-            onChange={(ignore) => setOpts({ ignore })}
-            aria-label="Ignore whitespace"
-          />
-          <Select<HighlightPolicy>
-            className={styles.select}
-            value={opts.highlight}
-            options={HIGHLIGHT_OPTIONS}
-            onChange={(highlight) => setOpts({ highlight })}
-            aria-label="Highlighting"
-          />
           <IconButton
             icon="collapse-all"
-            className={styles.inlineOption}
+            className={styles.leftInlineOption}
             title="Collapse Unchanged Fragments"
             size="small"
             pressed={opts.collapse}
             onClick={() => setOpts({ collapse: !opts.collapse })}
           />
-          {viewMode === "split" && (
-            <IconButton
-              icon="lock"
-              className={styles.inlineOption}
-              title="Synchronize Scrolling"
-              size="small"
-              pressed={opts.syncScroll}
-              onClick={() => setOpts({ syncScroll: !opts.syncScroll })}
-            />
-          )}
-          {(canRevert || canStage || canUnstage) && (
+          {canSwap && (
             <>
               <span className={styles.sep} />
-              {canRevert && (
-                <IconButton
-                  icon="revert"
-                  title="Revert Change"
-                  size="small"
-                  disabled={!chunkInfo.count || (!!indexSide && busy)}
-                  onClick={revertChunk}
-                />
-              )}
-              {canStage && (
-                <IconButton
-                  icon="plus"
-                  title="Stage Change (git add hunk)"
-                  size="small"
-                  disabled={!chunkInfo.count || busy}
-                  onClick={() => void stageChunk()}
-                />
-              )}
-              {canUnstage && (
-                <IconButton
-                  icon="minus"
-                  title="Unstage Change"
-                  size="small"
-                  disabled={!chunkInfo.count || busy}
-                  onClick={() => {
-                    const cur = currentChunk(true);
-                    if (cur) viewsRef.current?.applyIndexChange?.(cur.chunk, "a");
-                  }}
-                />
-              )}
+              <IconButton icon="swap-panels" title="Swap Sides" size="small" onClick={() => void swapSides()} />
             </>
           )}
-          <span className={styles.sep} />
-          <IconButton
-            icon="refresh"
-            title="Refresh"
-            size="small"
-            onClick={() => void (gitlink ? refreshNow() : refresh())}
-          />
           <div className={styles.statusTools}>
             <span className={styles.count}>
               {gitlink && (
@@ -2475,29 +2517,27 @@ function TwoPaneDiff({
                 onClick={() => void showInExternalTool()}
               />
             )}
-            {!isReviewDiff(data) && getAction("vcs.showDiffInNewWindow") && auxiliaryWindow()?.kind !== "diff" && (
-              <IconButton
-                icon="external-link"
-                title="Show Diff in New Window"
-                size="small"
-                onClick={() => {
-                  void Promise.resolve(indexDoc?.save())
-                    .then(() => executeAction("vcs.showDiffInNewWindow", deletedOneSided ? input_ : data))
-                    .catch(() => {});
-                }}
-              />
-            )}
-            {auxiliaryWindow()?.kind === "diff" && getAction("vcs.showDiffInEditorTab") && (
-              <IconButton
-                icon="editor-only"
-                title="Show Diff in Editor Tab"
-                size="small"
-                onClick={() => void executeAction("vcs.showDiffInEditorTab")}
-              />
+            {!single && (
+              <div className={`${styles.viewerModes} ${styles.inlineOption}`} role="group" aria-label={tx("Viewer")}>
+                <IconButton
+                  icon="diff-side-by-side"
+                  title="Side-by-side Viewer"
+                  size="small"
+                  pressed={viewMode === "split"}
+                  onClick={() => setOpts({ mode: "split" })}
+                />
+                <IconButton
+                  icon="diff-unified"
+                  title="Unified Viewer"
+                  size="small"
+                  pressed={viewMode === "unified"}
+                  onClick={() => setOpts({ mode: "unified" })}
+                />
+              </div>
             )}
             <IconButton
-              icon="settings"
-              title="Settings"
+              icon="more"
+              title="Diff Options"
               shortcut={shortcutLabel("diff.showSettings")}
               size="small"
               aria-haspopup="menu"
@@ -2583,26 +2623,27 @@ function TwoPaneDiff({
           </Button>
         </div>
       )}
-      {find && ready && (
-        <div
-          className={clsx(
-            styles.findRow,
-            viewMode === "split" && styles.findRowSplit,
-            viewMode === "split" && find.side === "b" && styles.findRowRight,
-          )}
-        >
-          <FindPanel
-            target={findTarget}
-            version={`${viewsGen}:${find.side}`}
-            replace={find.replace}
-            seq={find.seq}
-            onReplaceShown={
-              editableSide(viewMode === "split" ? find.side : unifiedOnLeft ? "a" : "b")
-                ? (replace) => setFind((f) => f && { ...f, replace })
-                : undefined
-            }
-            onClose={closeFind}
-          />
+      {ready && findBars.length > 0 && (
+        <div className={clsx(styles.findRow, viewMode === "split" && styles.findRowSplit)}>
+          {findBars.map((s) => (
+            <div key={s} data-side={s}>
+              <FindPanel
+                target={findTargets[s]}
+                version={viewsGen}
+                replace={find[s]!.replace}
+                seq={find[s]!.seq}
+                onFocus={() => {
+                  focusedSide.current = s;
+                }}
+                onReplaceShown={
+                  editableSide(viewMode === "split" ? s : unifiedOnLeft ? "a" : "b")
+                    ? (replace) => setFind((f) => (f[s] ? { ...f, [s]: { ...f[s], replace } } : f))
+                    : undefined
+                }
+                onClose={() => closeFind(s)}
+              />
+            </div>
+          ))}
         </div>
       )}
       {binary ? (

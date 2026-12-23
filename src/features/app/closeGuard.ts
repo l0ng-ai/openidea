@@ -377,13 +377,29 @@ async function processNames(deps: CloseDeps): Promise<string[]> {
   return [...new Set(await deps.runningProcesses().catch(() => []))].filter(Boolean);
 }
 
+/** How long a close waits for the project's host: one that never answers must not keep the window open. */
+export const HOST_ANSWER_MS = 5_000;
+
+/** `answer`, or `fallback` when it fails or the host doesn't give it in time. */
+async function answerOr<T, F>(answer: Promise<T>, fallback: F): Promise<T | F> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<F>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), HOST_ANSWER_MS);
+  });
+  try {
+    return await Promise.race([answer.catch(() => fallback), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** On failure ask about both running processes and drafts that might stay behind. */
 async function isShared(deps: CloseDeps): Promise<boolean | null> {
-  return deps.projectShared ? deps.projectShared().catch(() => null) : false;
+  return deps.projectShared ? answerOr(deps.projectShared(), null) : false;
 }
 
 async function agentTasksForClose(deps: CloseDeps): Promise<readonly RunningAgentTask[]> {
-  return (await deps.runningAgentTasks?.().catch(() => [])) ?? [];
+  return deps.runningAgentTasks ? answerOr(deps.runningAgentTasks(), []) : [];
 }
 
 let closing = false;
@@ -604,7 +620,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean | "quit"> {
 
 async function discardRemoteChanges() {
   // Unlike an unexpected transport loss, Don't Save must not keep these buffers for reattachment.
-  await Promise.all([...dirtyDocumentIds()].map((doc) => call(commands.docClose(doc))));
+  await answerOr(Promise.all([...dirtyDocumentIds()].map((doc) => call(commands.docClose(doc)))), null);
 }
 
 /**

@@ -6,6 +6,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentEvent, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { EditorShownProvider } from "@/workbench/contributions";
 import { conversationRows } from "./session/conversationRows";
 import { SessionEditor } from "./SessionEditor";
 import { canUpdateEntryInPlace, SESSION_KIND, sessionKey } from "./model";
@@ -518,5 +519,35 @@ describe("streaming into a long conversation", () => {
         { type: "thought", text: "ab", startedMs: 200 },
       ),
     ).toBe(false);
+  });
+
+  it("does not re-render finished replies when switching away from and back to a kept-alive tab", async () => {
+    useProject.setState({ settings: { agents: { smoothText: true } } as never });
+    const entries = history(10);
+    harness.tasks = [{ ...task, status: "ready" }];
+    harness.tauri = true;
+    await connect();
+    harness.tauri = false;
+    useAgents.setState({ entries: new Map([[task.id, entries]]) });
+
+    const { rerender } = render(
+      <EditorShownProvider value={true}>
+        <SessionEditor input={input} />
+      </EditorShownProvider>,
+    );
+    await screen.findByText("Reply 9");
+
+    harness.replies.clear();
+    rerender(
+      <EditorShownProvider value={false}>
+        <SessionEditor input={input} />
+      </EditorShownProvider>,
+    );
+    rerender(
+      <EditorShownProvider value={true}>
+        <SessionEditor input={input} />
+      </EditorShownProvider>,
+    );
+    expect([...harness.replies.entries()]).toEqual([]);
   });
 });

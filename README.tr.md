@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · Türkçe · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · Türkçe · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
 </p>
 
 <p align="center">
@@ -80,7 +80,7 @@ bak. Eklenti API'si hâlâ önizleme aşamasında.
 
 - WeChat grubu, katılmak için kodu okut:
 
-  <img src=".github/assets/wechat-group-8.png" alt="WeChat grubu QR kodu" width="200">
+  <img src=".github/assets/wechat-group-9.png" alt="WeChat grubu QR kodu" width="200">
 
 - Katkıda bulunmak için: [CONTRIBUTING.md](CONTRIBUTING.md) ve [katkıcı belgeleri](https://openidea.sh/en/contribute/setup).
 

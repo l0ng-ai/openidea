@@ -12,6 +12,7 @@ import {
   StateEffect,
   StateField,
   Text,
+  type ChangeSet,
   type Extension,
   type Line,
   type Range,
@@ -607,14 +608,33 @@ export function backendFoldingChanged(update: ViewUpdate): boolean {
  * The folded chip is an in-flow widget drawn at the fold start, which for header-line folds is
  * the same position as the zero-width anchors of the line-end annotations (`codeLens.ts`, inline
  * blame, plugin messages). Their absolutely positioned boxes park a fixed offset past those
- * anchors, so a chip drawn after them paints under (over) the hint. Each consumer measures the
- * chip and steps past it, but only when the chip follows its anchor in the DOM — a chip earlier
- * in the line (mid-line import folds) already sits before the anchor and cannot overlap.
+ * anchors, so a chip drawn after them — and any in-flow content kept after it by an IDEA-style
+ * fold — paints under (over) the hint. Each consumer measures that width and steps past it, but
+ * only when the chip follows its anchor in the DOM — a chip earlier in the line (mid-line import
+ * folds) already sits before the anchor and cannot overlap.
  */
 export function foldChipWidth(el: HTMLElement): number {
   const chip = el.closest(".cm-line")?.querySelector(".cm-foldPlaceholder");
   if (!chip || !(el.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING)) return 0;
-  return Math.round(chip.getBoundingClientRect().width);
+  let width = chip.getBoundingClientRect().width;
+  for (let node = chip.nextSibling; node; node = node.nextSibling) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (!node.textContent?.trim()) continue;
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        width += range.getBoundingClientRect().width || 0;
+      } catch {
+        // Environments without Range layout geometry contribute 0.
+      }
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      const sibling = node as Element;
+      const position = getComputedStyle(sibling).position;
+      if (position === "absolute" || position === "fixed") continue;
+      width += sibling.getBoundingClientRect().width;
+    }
+  }
+  return Math.round(width);
 }
 
 // Long image payloads would occupy thousands of soft-wrapped rows before the first editor measure.
@@ -640,40 +660,52 @@ export function markdownImageFolds(state: EditorState) {
 }
 
 type Fold = { from: number; to: number };
+type ArrowDirection = "open" | "closed" | "bottom";
+
+/**
+ * What an arrow folds. With the range in the arrow itself, an edit above a fold made every
+ * arrow below the caret a new arrow on each keystroke, and so a new element, though the
+ * chevron looks the same. The gutter plugin moves the target in place instead: an arrow is
+ * the same arrow, and keeps its element, while it points at the same target.
+ */
+class FoldTarget {
+  constructor(
+    readonly direction: ArrowDirection,
+    public fold: Fold,
+  ) {}
+}
+
+const targetKey = (direction: ArrowDirection, fold: Fold) => `${direction}:${fold.from}:${fold.to}`;
 
 class FoldArrow extends GutterMarker {
   constructor(
-    readonly fold: Fold,
-    readonly direction: "open" | "closed" | "bottom",
+    readonly target: FoldTarget,
     readonly visibility: FoldingOutlineVisibility,
   ) {
     super();
   }
 
   eq(other: FoldArrow): boolean {
-    return (
-      this.direction === other.direction &&
-      this.visibility === other.visibility &&
-      this.fold.from === other.fold.from &&
-      this.fold.to === other.fold.to
-    );
+    return this.target === other.target;
   }
 
   toDOM(view: EditorView) {
-    const bottom = this.direction === "bottom";
-    const open = this.direction !== "closed";
+    const bottom = this.target.direction === "bottom";
+    const open = this.target.direction !== "closed";
     const el = chevron(open, this.visibility, true);
     if (bottom) el.classList.replace("cm-openidea-foldOpen", "cm-openidea-foldBottom");
     el.addEventListener("mousedown", (e) => e.preventDefault());
     el.addEventListener("click", () => {
+      // Where the fold is now: an edit above may have moved it since this element was built.
+      const fold = this.target.fold;
       if (!bottom) {
-        view.dispatch({ effects: (open ? foldEffect : unfoldEffect).of(this.fold) });
+        view.dispatch({ effects: (open ? foldEffect : unfoldEffect).of(fold) });
       } else {
         // Keep the surviving header where the reader clicked the closing line.
         const y = el.getBoundingClientRect().top - view.scrollDOM.getBoundingClientRect().top;
         dispatchFolding(view, [
-          foldEffect.of(this.fold),
-          EditorView.scrollIntoView(this.fold.from, { y: "start", yMargin: Math.max(0, y) }),
+          foldEffect.of(fold),
+          EditorView.scrollIntoView(fold.from, { y: "start", yMargin: Math.max(0, y) }),
         ]);
       }
       view.focus();
@@ -711,6 +743,9 @@ function foldingGutter(visibility: FoldingOutlineVisibility): Extension {
       serviceHeaders = new Map<number, Set<number>>();
       nextLine = 1;
       cancelIdle?: () => void;
+      /** The targets of the arrows drawn last, by where their folds are. */
+      private targets = new Map<string, FoldTarget>();
+      private drawn = new Set<string>();
 
       constructor(view: EditorView) {
         this.marks = this.build(view);
@@ -733,9 +768,32 @@ function foldingGutter(visibility: FoldingOutlineVisibility): Extension {
           servicesChanged ||
           update.transactions.some((tr) => tr.effects.some((e) => e.is(refreshFoldEnds)))
         ) {
+          this.move(update.changes);
           this.marks = this.build(update.view);
           this.schedule(update.view);
         }
+      }
+
+      /** Carries each target to where the edit put its fold, so an arrow whose fold only moved is kept. */
+      private move(changes: ChangeSet) {
+        const moved = new Map<string, FoldTarget>();
+        for (const target of this.targets.values()) {
+          // As CodeMirror moves a folded range: the start stays before an insertion at it, the end goes after.
+          target.fold = {
+            from: changes.mapPos(target.fold.from, -1),
+            to: changes.mapPos(target.fold.to, 1),
+          };
+          moved.set(targetKey(target.direction, target.fold), target);
+        }
+        this.targets = moved;
+      }
+
+      private arrow(fold: Fold, direction: ArrowDirection): FoldArrow {
+        const key = targetKey(direction, fold);
+        this.drawn.add(key);
+        let target = this.targets.get(key);
+        if (!target) this.targets.set(key, (target = new FoldTarget(direction, fold)));
+        return new FoldArrow(target, visibility);
       }
 
       destroy() {
@@ -795,13 +853,14 @@ function foldingGutter(visibility: FoldingOutlineVisibility): Extension {
         const bottoms = new Map<number, Fold>();
         const folded = foldedRanges(state);
         const ends = backendEnds(state);
+        this.drawn.clear();
         for (const block of view.viewportLineBlocks) {
           let closed: Fold | null = null;
           folded.between(block.from, block.to, (from, to) => {
             if (!closed || from < closed.from || (from === closed.from && to > closed.to)) closed = { from, to };
           });
           if (closed) {
-            marks.push(new FoldArrow(closed, "closed", visibility).range(block.from));
+            marks.push(this.arrow(closed, "closed").range(block.from));
             continue;
           }
           visible.add(block.from);
@@ -827,12 +886,14 @@ function foldingGutter(visibility: FoldingOutlineVisibility): Extension {
           const line = state.doc.lineAt(from);
           const fold = foldable(state, line.from, line.to);
           if (!fold || isFolded(state, fold)) continue;
-          if (visible.has(from)) marks.push(new FoldArrow(fold, "open", visibility).range(from));
+          if (visible.has(from)) marks.push(this.arrow(fold, "open").range(from));
           const end = state.doc.lineAt(fold.to).from;
           if (state.facet(foldService).length > 1 && end !== from) this.remember(end, from);
           if (end !== from && visible.has(end) && fold.from > (bottoms.get(end)?.from ?? -1)) bottoms.set(end, fold);
         }
-        for (const [end, fold] of bottoms) marks.push(new FoldArrow(fold, "bottom", visibility).range(end));
+        for (const [end, fold] of bottoms) marks.push(this.arrow(fold, "bottom").range(end));
+        // A target no arrow shows any more is not carried along.
+        for (const key of this.targets.keys()) if (!this.drawn.has(key)) this.targets.delete(key);
         return RangeSet.of(marks, true);
       }
     },

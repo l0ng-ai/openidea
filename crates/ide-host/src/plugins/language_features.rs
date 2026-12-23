@@ -246,13 +246,23 @@ impl PluginHost {
         out
     }
     pub fn language_implementation(&self, doc: &ProviderDocument, at: Pos) -> Vec<ide_plugin::Location> {
+        self.implementations(doc, at, false)
+    }
+    /// [`Self::language_implementation`] for the gutter markers, under the editing budget.
+    pub fn language_implementation_markers(&self, doc: &ProviderDocument, at: Pos) -> Vec<ide_plugin::Location> {
+        self.implementations(doc, at, true)
+    }
+    fn implementations(&self, doc: &ProviderDocument, at: Pos, markers: bool) -> Vec<ide_plugin::Location> {
         let mut out = Vec::new();
         for (d, _bounds) in self.feature_documents(doc, Some(at)) {
             let snapshot = d.clone();
             let d = Arc::new(d);
-            let results = self.document_calls(ProviderKind::Implementation, &snapshot, move |rt, t| {
-                rt.language_implementation(&d, at, t)
-            });
+            let call = move |rt: &mut ide_plugin::Runtime, t| rt.language_implementation(&d, at, t);
+            let results = if markers {
+                self.document_calls(ProviderKind::Implementation, &snapshot, call)
+            } else {
+                self.navigation_calls(ProviderKind::Implementation, &snapshot, call)
+            };
             for (p, items) in results {
                 for i in items {
                     let _ = &p;
@@ -267,7 +277,7 @@ impl PluginHost {
         for (d, _bounds) in self.feature_documents(doc, Some(at)) {
             let snapshot = d.clone();
             let d = Arc::new(d);
-            let results = self.document_calls(ProviderKind::TypeDefinition, &snapshot, move |rt, t| {
+            let results = self.navigation_calls(ProviderKind::TypeDefinition, &snapshot, move |rt, t| {
                 rt.language_type_definition(&d, at, t)
             });
             for (p, items) in results {

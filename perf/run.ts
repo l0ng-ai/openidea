@@ -101,7 +101,13 @@ interface Capture {
   profile?: string;
 }
 
-async function runOnce(browser: Browser, url: string, scenario: Scenario, capture: Capture = {}): Promise<Metrics> {
+async function runOnce(
+  browser: Browser,
+  browserPid: number | null,
+  url: string,
+  scenario: Scenario,
+  capture: Capture = {},
+): Promise<Metrics> {
   let context: BrowserContext | undefined;
   let finished = false;
   const execute = async () => {
@@ -114,14 +120,14 @@ async function runOnce(browser: Browser, url: string, scenario: Scenario, captur
       await withDeadline(context.close(), 5000, "late context close");
       throw new Error("trial already ended");
     }
-    await context.addInitScript(installInPage);
+    await context.addInitScript(installInPage, { activity: scenario.activity ?? false });
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
     const cdp = await context.newCDPSession(page);
     await cdp.send("Performance.enable");
     if (cpu > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpu });
-    const h = new Harness(page, cdp);
+    const h = new Harness(page, cdp, browserPid);
     if (!scenario.blank) await h.load();
     if (capture.trace) await browser.startTracing(page, { screenshots: true });
     if (capture.profile) {
@@ -204,7 +210,7 @@ async function main() {
         try {
           const last = i === warmup + runs - 1;
           // oxlint-disable-next-line no-await-in-loop -- trials share one browser and run warmup-then-measured in order, stopping on first failure
-          const metrics = await runOnce(runtime.browser, serving.url, s, {
+          const metrics = await runOnce(runtime.browser, runtime.pid, serving.url, s, {
             trace: args.trace && last ? join(OUT, "traces", `${s.id}.json`) : undefined,
             profile: args.profile && last ? join(OUT, "profiles", `${s.id}.cpuprofile`) : undefined,
           });

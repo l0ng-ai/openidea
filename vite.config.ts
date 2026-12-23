@@ -1,9 +1,60 @@
 /// <reference types="vitest/config" />
 import { build as viteBuild, defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
+
+/**
+ * Splits the icon SVG strings into a small core set used by the first frame and the rest,
+ * loaded after start-up. Bundling all ~1300 SVGs into the entry eagerly costs every window
+ * parsing ~1.5 MB of scripts before it can paint.
+ */
+function iconsPlugin(eager: boolean): Plugin {
+  const root = fileURLToPath(new URL("./src/ui", import.meta.url));
+  const walk = (dir: string, out: string[] = []): string[] => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file, out);
+      else if (entry.name.endsWith(".svg")) out.push(file);
+    }
+    return out;
+  };
+  const directories = ["expui", "openidea", "brands"];
+  const core = [
+    "expui/nodes/",
+    "expui/toolwindows/",
+    "expui/general/",
+    "openidea/nodes/",
+    "openidea/toolwindows/",
+    "openidea/general/",
+    "openidea/projects/",
+  ];
+  const coreFiles = new Set(["expui/fileTypes/text.svg", "expui/fileTypes/unknown.svg"]);
+  return {
+    name: "openidea:icons",
+    resolveId(id) {
+      if (id === "virtual:icons-core" || id === "virtual:icons-rest") return `\0${id}`;
+      return null;
+    },
+    load(id) {
+      if (id !== "\0virtual:icons-core" && id !== "\0virtual:icons-rest") return null;
+      const rest = id.endsWith("icons-rest");
+      const icons: Record<string, string> = {};
+      for (const directory of directories) {
+        for (const file of walk(path.join(root, directory))) {
+          const rel = path.relative(root, file).split(path.sep).join("/");
+          const inCore = eager || core.some((prefix) => rel.startsWith(prefix)) || coreFiles.has(rel);
+          // In core mode every icon is synchronous (tests, dev); in production the rest are lazy.
+          if (rest ? inCore : !inCore) continue;
+          icons[`./${rel}`] = readFileSync(file, "utf8");
+        }
+      }
+      return `export default ${JSON.stringify(icons)};`;
+    },
+  };
+}
 
 const host = process.env.TAURI_DEV_HOST;
 const webServer = process.env.OPENIDEA_WEB_SERVER;
@@ -75,7 +126,7 @@ function mdxGuestBundlePlugin(): Plugin {
   };
 }
 
-export default defineConfig(() => ({
+export default defineConfig(({ mode }) => ({
   // Relative asset URLs keep both desktop bundles and reverse-proxied web deployments subpath-agnostic.
   base: "./",
   // WebKit needs the phone viewport before it paints the splash or measures the safe areas.
@@ -86,7 +137,7 @@ export default defineConfig(() => ({
         : "width=device-width, initial-scale=1.0",
     ),
   },
-  plugins: [react(), mdxGuestBundlePlugin()],
+  plugins: [iconsPlugin(mode !== "production" && mode !== "perf"), react(), mdxGuestBundlePlugin()],
   resolve: {
     alias: [
       { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },

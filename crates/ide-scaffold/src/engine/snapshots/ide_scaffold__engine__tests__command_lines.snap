@@ -50,6 +50,8 @@ flask:
 flutter:
   - flutter create --template app --project-name my_app --no-pub --org com.example .
   - flutter pub get
+gleam:
+  - gleam new . --name my_app --template erlang
 go:
   - go mod init example.com/my-app
 haskell:

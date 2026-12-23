@@ -24,11 +24,7 @@ export function MarkdownPage() {
   const [runCommands] = useSetting<boolean>("languages.markdown.runCommands");
   const [directory, setDirectory] = useSetting<"project" | "file" | null>("languages.markdown.commandDirectory");
 
-  useSettingFocus(
-    "previewFontSize",
-    fontRowRef,
-    () => document.getElementById(id),
-  );
+  useSettingFocus("previewFontSize", fontRowRef, () => document.getElementById(id));
 
   return (
     <>

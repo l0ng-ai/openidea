@@ -257,6 +257,10 @@ pub struct VcsRoot {
     #[serde(default)]
     #[specta(optional)]
     pub has_tags: Option<bool>,
+    /// The project was just opened and is still searched for nested repositories: more may follow.
+    #[serde(default)]
+    #[specta(optional)]
+    pub searching: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -536,10 +540,10 @@ fn per_repo(
 ) -> IdeResult<()> {
     let groups = project.repos().group(paths);
     if groups.is_empty() {
-        return project.with_repo_recorded(None, recorded, |r| f(r, paths));
+        return project.with_repo_paths_recorded(None, paths, recorded, |r| f(r, paths));
     }
     for (repo, paths) in groups {
-        project.with_repo_recorded(Some(repo.root()), recorded, |r| f(r, &paths))?;
+        project.with_repo_paths_recorded(Some(repo.root()), &paths, recorded, |r| f(r, &paths))?;
     }
     Ok(())
 }
@@ -689,6 +693,7 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
         unavailable: true,
         refs_version: None,
         has_tags: None,
+        searching: false,
     }
 }
 
@@ -711,6 +716,8 @@ pub async fn vcs_refresh_roots(host: &Host, window: &str) -> IdeResult<()> {
 #[command(trust = always)]
 pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
     let project = host.project(window)?;
+    // Read before the repositories: `false` means the list below is the search's result.
+    let searching = !project.repositories_searched();
     let repos = project.repos();
     let backends = project.backends();
     let trusted = project.is_trusted();
@@ -782,6 +789,7 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     unavailable: false,
                     refs_version,
                     has_tags,
+                    searching,
                 }
             })
             .collect();

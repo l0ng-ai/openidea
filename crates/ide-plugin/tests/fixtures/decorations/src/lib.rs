@@ -3,12 +3,15 @@
 //! declared command.
 
 use openidea_plugin::{
-    ActionableDecoration, CardAction, DecorationColors, Error, Invocation, MarkdownDecoration, Plugin, Position, Range,
-    StyledDecoration, host, register_plugin,
+    ActionableDecoration, CardAction, DecorationColors, DecorationFont, DecorationFontFamily, DecorationFontStyle,
+    DecorationFontWeight, Error, Event, EventKind, FontDecoration, FontInlineLabel, Invocation, MarkdownDecoration,
+    Plugin, Position, Range, StyledDecoration, host, register_plugin,
 };
 
 #[derive(Default)]
-struct Decorations;
+struct Decorations {
+    seen: Vec<String>,
+}
 
 impl Plugin for Decorations {
     fn run_command(&mut self, id: &str, _ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
@@ -74,7 +77,8 @@ impl Plugin for Decorations {
                 )?;
                 Ok(None)
             }
-            // Publishes an actionable set the host must refuse: `<mode> <path>`.
+            // Publishes an actionable set the host must refuse: `<mode> <path>`. A number as the
+            // mode publishes that many actions, which API 1.26 allows up to 8.
             "actionable-bad" => {
                 let arg = arg.ok_or_else(|| Error::Invalid("expected <mode> <path>".into()))?;
                 let (mode, path) =
@@ -88,7 +92,9 @@ impl Plugin for Decorations {
                 };
                 let actions = match mode {
                     "undeclared" => vec![action("no-such-command", "Go", None)],
-                    "five" => (0..5).map(|i| action("continue", &format!("A{i}"), None)).collect(),
+                    count if count.parse::<usize>().is_ok() => {
+                        (0..count.parse().unwrap()).map(|i| action("continue", &format!("A{i}"), None)).collect()
+                    }
                     "empty-label" => vec![action("continue", "", None)],
                     "big-label" => vec![action("continue", &"x".repeat(65), None)],
                     "control-label" => vec![action("continue", "Go\u{85}", None)],
@@ -118,7 +124,135 @@ impl Plugin for Decorations {
                 host::clear_decorations("example")?;
                 Ok(None)
             }
+            "subscribe-problems-paths" => host::subscribe(EventKind::ProblemsChangedPaths).map(|()| None),
+            "subscribe-problems" => host::subscribe(EventKind::ProblemsChanged).map(|()| None),
+            "drain-problems" => Ok(Some(std::mem::take(&mut self.seen).join("\n"))),
+            "read-problems" => {
+                let path = arg.filter(|p| !p.is_empty());
+                Ok(Some(format!("{:?}", host::problems(path)?)))
+            }
+            "fonts" => {
+                let path = arg.ok_or_else(|| Error::Invalid("a project file path is required".into()))?;
+                host::set_font_decorations(
+                    path,
+                    "example",
+                    &[
+                        FontDecoration {
+                            range: Range::new(Position::new(0, 0), Position::new(0, 1)),
+                            style: "highlight".into(),
+                            hover: Some("font".into()),
+                            after: Some(" font".into()),
+                            markdown_hover: None,
+                            colors: None,
+                            actions: vec![],
+                            font: Some(DecorationFont {
+                                family: Some(DecorationFontFamily::Editor),
+                                size_percent: Some(150),
+                                weight: Some(DecorationFontWeight::Bold),
+                                style: Some(DecorationFontStyle::Italic),
+                            }),
+                        },
+                        FontDecoration {
+                            range: Range::new(Position::new(0, 1), Position::new(0, 2)),
+                            style: String::new(),
+                            hover: None,
+                            after: None,
+                            markdown_hover: None,
+                            colors: None,
+                            actions: vec![],
+                            font: Some(DecorationFont {
+                                weight: Some(DecorationFontWeight::Semibold),
+                                ..Default::default()
+                            }),
+                        },
+                        FontDecoration {
+                            range: Range::new(Position::new(0, 2), Position::new(0, 3)),
+                            style: "highlight".into(),
+                            hover: None,
+                            after: None,
+                            markdown_hover: None,
+                            colors: None,
+                            actions: vec![],
+                            font: Some(DecorationFont::default()),
+                        },
+                    ],
+                )?;
+                Ok(None)
+            }
+            "label-fonts" => {
+                let path = arg.ok_or_else(|| Error::Invalid("a project file path is required".into()))?;
+                host::set_font_labels(
+                    path,
+                    "example",
+                    &[
+                        FontInlineLabel {
+                            position: Position::new(0, 0),
+                            text: "a".into(),
+                            colors: Some(DecorationColors {
+                                foreground: Some("#101010".into()),
+                                background: Some("#fafafa".into()),
+                            }),
+                            font: Some(DecorationFont {
+                                family: Some(DecorationFontFamily::Ui),
+                                size_percent: Some(80),
+                                weight: Some(DecorationFontWeight::Medium),
+                                style: Some(DecorationFontStyle::Normal),
+                            }),
+                        },
+                        FontInlineLabel {
+                            position: Position::new(0, 4),
+                            text: "s".into(),
+                            colors: None,
+                            font: Some(DecorationFont {
+                                style: Some(DecorationFontStyle::Italic),
+                                ..Default::default()
+                            }),
+                        },
+                    ],
+                )?;
+                Ok(None)
+            }
+            // Publishes a typography set the host must refuse: `<mode> <path>`.
+            "fonts-bad" => {
+                let arg = arg.ok_or_else(|| Error::Invalid("expected <mode> <path>".into()))?;
+                let (mode, path) =
+                    arg.split_once(' ').ok_or_else(|| Error::Invalid("expected <mode> <path>".into()))?;
+                let size = match mode {
+                    "small" => 49,
+                    "large" => 201,
+                    other => return Err(Error::Invalid(format!("unknown mode {other}"))),
+                };
+                host::set_font_decorations(
+                    path,
+                    "example",
+                    &[FontDecoration {
+                        range: Range::new(Position::new(0, 0), Position::new(0, 1)),
+                        style: "highlight".into(),
+                        hover: None,
+                        after: None,
+                        markdown_hover: None,
+                        colors: None,
+                        actions: vec![],
+                        font: Some(DecorationFont { size_percent: Some(size), ..Default::default() }),
+                    }],
+                )?;
+                Ok(None)
+            }
             other => Err(Error::NotFound(format!("command {other}"))),
+        }
+    }
+
+    fn handle_events(&mut self, events: &[Event], _inv: &Invocation) {
+        for event in events {
+            match event {
+                Event::ProblemsChangedPaths(change) => {
+                    self.seen.push(format!("paths:{}:{}", change.full, change.paths.join(",")));
+                }
+                Event::Other { kind, data } if kind == "problems-changed" => {
+                    self.seen.push(format!("legacy:{data}"));
+                }
+                _ => {}
+            }
         }
     }
 }

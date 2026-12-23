@@ -1,13 +1,14 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { ensureSyntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import { history, redo, undo } from "@codemirror/commands";
 import { validateEditorExtras } from "@/platform/editorSettings";
 import { copiedText } from "../clipboardHistory";
 import { dispatchPaste } from "./clipboard";
 import { findLanguageDescription, loadSupport } from "./languages";
 import { prefsExtension } from "./prefs";
+import { stringClipboard } from "./stringClipboard";
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((view) => view.destroy()));
@@ -63,8 +64,156 @@ async function make(mode: string, language: string, marked: string, settings: un
 describe("string clipboard", () => {
   it.each(modes)("%s escapes ordinary pastes into a string", async (mode, language) => {
     const view = await make(mode, language, 'value = "|"');
-    dispatchPaste(view, 'say "hi"\\path\nnext');
-    expect(view.state.doc.toString()).toBe('value = "say \\"hi\\"\\\\path\\nnext"');
+    dispatchPaste(view, 'say "hi"\\path\tnext');
+    expect(view.state.doc.toString()).toBe('value = "say \\"hi\\"\\\\path\\tnext"');
+  });
+
+  it.each(modes.filter(([, language]) => !/script$/.test(language)))(
+    "%s keeps a multi-line paste in one string",
+    async (mode, language) => {
+      const view = await make(mode, language, 'value = "|"');
+      dispatchPaste(view, "one\n  two\n");
+      expect(view.state.doc.toString()).toBe('value = "one\\n  two\\n"');
+    },
+  );
+
+  describe.each([
+    ["JavaScript", "javascript"],
+    ["TypeScript", "typescript"],
+  ])("multi-line paste into a %s string", (mode, language) => {
+    const paste = async (source: string, text: string, settings?: unknown) => {
+      const view = await make(mode, language, source, settings);
+      dispatchPaste(view, text);
+      return view;
+    };
+
+    it.each(["none", "indentBlock", "indentEachLine"])(
+      "joins the lines with + and keeps their indentation in the value (reformat: %s)",
+      async (reformatOnPaste) => {
+        const view = await paste('const script = "|";', "if (ready) {\n  run();\n}", {
+          smartKeys: { reformatOnPaste },
+        });
+        const expected = 'const script = "if (ready) {\\n" +\n  "  run();\\n" +\n  "}";';
+        expect(view.state.doc.toString()).toBe(expected);
+        expect(view.state.selection.main.head).toBe(expected.length - 2);
+        expect(undo(view)).toBe(true);
+        expect(view.state.doc.toString()).toBe('const script = "";');
+      },
+    );
+
+    it("keeps the value: text around the caret, blank lines, quotes, backslashes", async () => {
+      const text = `\n'a' "b"\n\n\\d\t\u2028\r\n  end`;
+      const view = await paste("f('before |after')", text);
+      let value: unknown;
+      new Function("f", view.state.doc.toString())((v: unknown) => (value = v));
+      expect(value).toBe(`before ${text.replace("\r\n", "\n")}after`);
+      expect(view.state.doc.lines).toBe(5);
+    });
+
+    it("indents from the line of the string", async () => {
+      const view = await paste("{\n    f('|');\n}", "a\nb");
+      expect(view.state.doc.toString()).toBe("{\n    f('a\\n' +\n      'b');\n}");
+    });
+
+    it("doesn't split one line with a trailing line break", async () => {
+      const view = await paste('value = "|x"', "one\n");
+      expect(view.state.doc.toString()).toBe('value = "one\\nx"');
+    });
+
+    it("splits a paste in a document with CRLF line endings", async () => {
+      const view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({
+          doc: 'value = ""',
+          selection: { anchor: 9 },
+          extensions: [
+            (await loadSupport(findLanguageDescription(mode, "")!))!,
+            EditorState.lineSeparator.of("\r\n"),
+            stringClipboard(language),
+          ],
+        }),
+      });
+      views.push(view);
+      dispatchPaste(view, "one\r\ntwo");
+      expect(view.state.doc.toJSON()).toEqual(['value = "one\\n" +', '  "two"']);
+    });
+
+    it.each([
+      'f("|")',
+      'x = ["|"]',
+      'x = { key: "|" }',
+      'x = a + "|" + b',
+      'x = a && "|"',
+      'x = a === "|"',
+      'x = a ? "|" : b',
+      'x = () => "|"',
+      'x = (a = "|") => a',
+      "x = `${'|'}`",
+      'class A { a = "|" }',
+      'export default "|"',
+      'x = a["|"]',
+    ])("splits where a concatenation fits: %s", async (source) => {
+      const quote = source[source.indexOf("|") - 1]!;
+      const view = await paste(source, "one\ntwo");
+      const split = `one\\n${quote} +\n  ${quote}two`;
+      expect(view.state.doc.toString()).toBe(source.replace(/\|(?=["'])/, () => split));
+    });
+
+    it.each([
+      ['x = "abc|".split("a");', 'x = "abcone\\ntwo".split("a");'],
+      ['x = "abc|" * 3;', 'x = "abcone\\ntwo" * 3;'],
+      ['x = "abc|";', 'x = "abcone\\n" +\n  "two";'],
+    ])("sees what follows the string where the document isn't parsed yet: %s", async (source, expected) => {
+      const before = "f(1);\n".repeat(1000);
+      const at = source.indexOf("|");
+      const view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({
+          doc: before + source.replace("|", "") + "\n" + before,
+          selection: { anchor: before.length + at },
+          extensions: [(await loadSupport(findLanguageDescription(mode, "")!))!, stringClipboard(language)],
+        }),
+      });
+      views.push(view);
+      expect(syntaxTreeAvailable(view.state, before.length)).toBe(false);
+      // The parser's time budget must not run out on a slow machine.
+      const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+      dispatchPaste(view, "one\ntwo");
+      clock.mockRestore();
+      expect(view.state.sliceDoc(before.length, before.length + expected.length)).toBe(expected);
+    });
+
+    it.each([
+      'x = "|".split("a")',
+      'x = "|"[0]',
+      'x = a - "|"',
+      'x = typeof "|"',
+      'import a from "|"',
+      'export * from "|"',
+      'x = { "|": 1 }',
+      'const { "|": a } = b',
+      'class A { "|" = 1 }',
+      '"|";',
+    ])("keeps one string where a concatenation would change the code: %s", async (source) => {
+      const view = await paste(source, "one\ntwo");
+      expect(view.state.doc.toString()).toBe(source.replace(/\|(?=["'])/, "one\\ntwo"));
+    });
+  });
+
+  it.each(['let a: "|"', 'x = "|" as const', 'x = "|"!', 'enum E { A = "|" }', 'f<"|">()'])(
+    "keeps one string in TypeScript-only positions: %s",
+    async (source) => {
+      const view = await make("TypeScript", "typescript", source);
+      dispatchPaste(view, "one\ntwo");
+      expect(view.state.doc.toString()).toBe(source.replace("|", "one\\ntwo"));
+    },
+  );
+
+  it("keeps one string in a language embedded in JavaScript", async () => {
+    await loadSupport(findLanguageDescription("SQL", "")!);
+    const view = await make("JavaScript", "javascript", "const q = sql`SELECT '|'`;");
+    dispatchPaste(view, "one\ntwo");
+    expect(view.state.doc.toString()).toBe("const q = sql`SELECT 'one\\ntwo'`;");
   });
 
   it.each(modes)("%s unescapes copied string contents", async (mode, language) => {
@@ -74,7 +223,7 @@ describe("string clipboard", () => {
 
   it.each(modes)("%s round-trips pasted control characters and Unicode", async (mode, language) => {
     const view = await make(mode, language, 'value = "|"');
-    const text = "😀\0\x01\b\t\n\f\v\u2028\u2029$";
+    const text = "😀\0\x01\b\t\f\v\u2028\u2029$";
     dispatchPaste(view, text);
     expect(view.state.doc.lines).toBe(1);
     view.dispatch({ selection: { anchor: 9, head: view.state.doc.length - 1 } });
@@ -217,13 +366,13 @@ describe("string clipboard", () => {
 
   it("replaces a substring and preserves the caret, undo and redo", async () => {
     const view = await make("JavaScript", "javascript", 'value = "before «old» after"');
-    dispatchPaste(view, '😀"\nnext');
-    expect(view.state.doc.toString()).toBe('value = "before 😀\\"\\nnext after"');
+    dispatchPaste(view, '😀"\tnext');
+    expect(view.state.doc.toString()).toBe('value = "before 😀\\"\\tnext after"');
     expect(view.state.selection.main.head).toBe(view.state.doc.toString().indexOf(" after"));
     expect(undo(view)).toBe(true);
     expect(view.state.doc.toString()).toBe('value = "before old after"');
     expect(redo(view)).toBe(true);
-    expect(view.state.doc.toString()).toBe('value = "before 😀\\"\\nnext after"');
+    expect(view.state.doc.toString()).toBe('value = "before 😀\\"\\tnext after"');
   });
 
   it.each(['value = "a\\|nb"', 'value = "a«\\»nb"', 'value = "a\\u12|34b"'])(
@@ -254,10 +403,10 @@ describe("string clipboard", () => {
   it("handles native paste, copy, cut and rich copy consistently", async () => {
     const view = await make("JavaScript", "javascript", 'value = "|"');
     const paste = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(paste, "clipboardData", { value: { getData: () => 'say "hi"\nnext', files: [] } });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => 'say "hi"\tnext', files: [] } });
     view.focus();
     view.contentDOM.dispatchEvent(paste);
-    expect(view.state.doc.toString()).toBe('value = "say \\"hi\\"\\nnext"');
+    expect(view.state.doc.toString()).toBe('value = "say \\"hi\\"\\tnext"');
     view.dispatch({ selection: { anchor: 9, head: view.state.doc.length - 1 } });
     for (const type of ["copy", "cut"]) {
       const data = new Map<string, string>();
@@ -269,7 +418,7 @@ describe("string clipboard", () => {
         },
       });
       view.contentDOM.dispatchEvent(event);
-      expect(data.get("text/plain")).toBe('say "hi"\nnext');
+      expect(data.get("text/plain")).toBe('say "hi"\tnext');
       expect(data.has("text/html")).toBe(false);
     }
     expect(view.state.doc.toString()).toBe('value = ""');

@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { parseRemoteLocation } from "@/platform/remote";
+import { featuresReady, featuresReadyNow } from "@/platform/startupReadiness";
 import {
   useContributions,
   type ToolWindowAnchor,
@@ -368,6 +369,8 @@ function withoutDetachedSessions(ids: readonly string[]) {
 }
 
 function persist() {
+  // Tool windows register with their features; saving before all are in could drop them.
+  if (!featuresReadyNow()) return;
   const {
     scope,
     visible: current,
@@ -593,8 +596,21 @@ export function installToolWindowLayoutSync(): () => void {
   };
 }
 
+let syncWhenReadyScheduled = false;
+
 /** Moves visible windows to their areas and drops stale state after registrations or Open In change. */
 function syncLayout() {
+  // A window not registered yet is not stale; wait for the features that register the rest.
+  if (!featuresReadyNow()) {
+    if (!syncWhenReadyScheduled) {
+      syncWhenReadyScheduled = true;
+      void featuresReady().then(() => {
+        syncWhenReadyScheduled = false;
+        syncLayout();
+      });
+    }
+    return;
+  }
   const c = useContributions.getState();
   const s = useToolWindowLayout.getState();
   const reconciled = reconcile(s.visible, s.placements);

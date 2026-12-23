@@ -1,0 +1,14 @@
+id = "cfml"
+name = "CFML"
+extensions = ["cfc", "cfm"]
+line-comment = "//"
+block-comment = ["<!---", "--->"]
+indent = { tab-size = 4, insert-spaces = true }
+tree-sitter = "cfml"
+injections = true
+
+[[language-servers]]
+name = "clif"
+command = "clif"
+root-markers = [".cfmleditor.json", "box.json", "Application.cfc", "Application.cfm"]
+install-hint = "Install Clif in Settings › Languages & Frameworks › Language Servers"

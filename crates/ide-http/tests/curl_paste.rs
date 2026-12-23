@@ -165,6 +165,23 @@ async fn a_converted_command_sends_what_curl_sends() {
     assert!(failures.is_empty(), "{} of {} differ\n{}", failures.len(), COMMANDS.len(), failures.join("\n"));
 }
 
+/// The other way round, for URLs with the brackets cURL takes as patterns.
+#[tokio::test]
+async fn a_copied_command_sends_the_url_the_client_sends() {
+    if missing("curl") || missing("bash") {
+        eprintln!("skipped: no curl or bash on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for query in ["x=1,2", "filter[id]=1&page[size]=10", "id={1,2}", "x=[", "x=]", "x={", "x=}"] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let text = format!("GET http://{}/a?{query}\n", listener.local_addr().unwrap());
+        let command = ide_http::curl(&RunInput::new(&text, 0, None, None, None), &Default::default()).unwrap();
+        let expected = sent_by_the_client(dir.path(), &text, &listener).await.unwrap();
+        assert_eq!(sent_by_curl(dir.path(), &command, &listener).await, Some(expected), "{command}");
+    }
+}
+
 /// What a request file can't express stays as pasted.
 #[test]
 fn commands_that_cannot_be_expressed_are_not_converted() {

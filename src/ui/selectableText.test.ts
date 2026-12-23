@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { registerUrlHandler } from "@/platform/openUrl";
 import { usePlatform } from "@/platform/platformInfo";
 import { copyMenuFor, copySelectionOnKeyDown, copyText, selectableText, textFieldMenuFor } from "./selectableText";
 
@@ -50,11 +51,29 @@ describe("copyMenuFor", () => {
     if (selection !== "none") select(document.getElementById(selection)!);
     const node = target === "text" ? document.getElementById("nested")!.firstChild : document.getElementById(target);
     const items = copyMenuFor(node)!;
-    expect(items.map((i) => ("label" in i ? i.label : null))).toEqual(["Copy", "Copy Link Address"]);
+    expect(items.map((i) => ("label" in i ? i.label : null))).toEqual(["Copy", "Copy Link Address", "Open in Browser"]);
     const link = items[1]!;
     if ("run" in link) link.run?.();
     await Promise.resolve();
     expect(writeText).toHaveBeenCalledWith(url);
+  });
+
+  it("opens Open in Browser directly in the browser, bypassing registered plugin URL handlers", async () => {
+    const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
+    const handler = vi.fn(async () => true);
+    const off = registerUrlHandler({ id: "slack", hosts: ["acme.slack.com"], open: handler });
+    try {
+      const url = "https://acme.slack.com/archives/C01/p1";
+      mount(`<div class="${selectableText}"><a id="link" href="${url}">Thread</a></div>`);
+      const items = copyMenuFor(document.getElementById("link"))!;
+      const openInBrowser = items.find((i) => "label" in i && i.label === "Open in Browser")!;
+      if ("run" in openInBrowser) openInBrowser.run?.();
+      await Promise.resolve();
+      expect(handler).not.toHaveBeenCalled();
+      expect(windowOpen).toHaveBeenCalledWith(url, "_blank", "noopener");
+    } finally {
+      off();
+    }
   });
 
   it("keeps Copy on a link copying the selected text", async () => {

@@ -39,6 +39,8 @@ const MAX_KEY: usize = 256;
 /// Most status bar items per plugin.
 const MAX_STATUS_ITEMS: usize = 8;
 const MAX_CONTEXT_KEYS: usize = 100;
+/// Actions on one decoration's hover card (API 1.26; 4 before).
+const MAX_CARD_ACTIONS: usize = 8;
 /// Most diff text of a pending commit, all files together.
 const MAX_COMMIT_DIFF: usize = 1 << 20;
 /// How long a window may take to describe its pending commit (it saves editors first).
@@ -205,6 +207,18 @@ pub trait PluginWorkspace: Send + Sync {
     }
     /// Removes the Project Structure `plugin` contributes from every open project.
     fn clear_project_structure(&self, _plugin: &str) {}
+    /// Replaces the script libraries `plugin` contributes to the project at `root` and applies
+    /// them (API 1.26).
+    fn set_script_libraries(
+        &self,
+        _plugin: &str,
+        _root: &Path,
+        _libraries: ide_lsp::ScriptLibraries,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("no project is open".into()))
+    }
+    /// Removes the script libraries `plugin` contributes from the open projects whose root `keep` refuses.
+    fn retain_script_libraries(&self, _plugin: &str, _keep: &dyn Fn(&Path) -> bool) {}
     /// Current index of the project rooted at `root`; never reads disk or calls LSP.
     fn symbols(
         &self,
@@ -348,6 +362,33 @@ pub(crate) fn net_runtime() -> &'static tokio::runtime::Runtime {
             .build()
             .expect("plugin network runtime")
     })
+}
+
+/// Sends a request built by `PluginApi::http_request` and reads its whole body (at most
+/// [`MAX_RESPONSE`]), masking echoed secrets: `net.fetch` and `net.start`.
+async fn send_request(
+    builder: reqwest::RequestBuilder,
+    echoes: Option<Arc<ResponseSecrets>>,
+) -> Result<HttpResponse, HostError> {
+    let mut response = builder.send().await.map_err(|error| network_error(error, echoes.is_some()))?;
+    let status = response.status().as_u16();
+    let mut headers = response_headers(&response);
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| network_error(error, echoes.is_some()))? {
+        if body.len() + chunk.len() > MAX_RESPONSE {
+            return Err(HostError::Failed(format!("response larger than {} MiB", MAX_RESPONSE >> 20)));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if let Some(echoes) = echoes {
+        echoes.redact_headers(&mut headers)?;
+        if echoes.contains(&body) {
+            let mut redacted = Vec::new();
+            echoes.redact_prefix(&body, 0, &mut redacted)?;
+            body = redacted;
+        }
+    }
+    Ok(HttpResponse { status, headers, body })
 }
 
 #[derive(Debug)]
@@ -973,6 +1014,55 @@ fn pipe_ready(_pipe: &impl Read) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// Where a plugin's process call spent its time. A slow one is logged when it ends, however it
+/// ends: starting a process can wait for other work in the IDE or for the system.
+struct ProcessStages<'a> {
+    plugin: &'a str,
+    program: &'a str,
+    last: Instant,
+    approve: Duration,
+    prepare: Duration,
+    spawn: Duration,
+    run: Duration,
+}
+
+impl<'a> ProcessStages<'a> {
+    const SLOW_START: Duration = Duration::from_secs(1);
+    const SLOW_RUN: Duration = Duration::from_secs(5);
+
+    fn new(plugin: &'a str, program: &'a str) -> Self {
+        let none = Duration::ZERO;
+        Self { plugin, program, last: Instant::now(), approve: none, prepare: none, spawn: none, run: none }
+    }
+
+    fn lap(&mut self) -> Duration {
+        std::mem::replace(&mut self.last, Instant::now()).elapsed()
+    }
+
+    fn slow(&self, rest: Duration) -> bool {
+        self.approve + self.prepare + self.spawn >= Self::SLOW_START || self.run + rest >= Self::SLOW_RUN
+    }
+}
+
+impl Drop for ProcessStages<'_> {
+    fn drop(&mut self) {
+        // The stage that was under way: reading the output, or the one that failed.
+        let rest = self.last.elapsed();
+        if self.slow(rest) {
+            tracing::info!(
+                plugin = %self.plugin,
+                program = %self.program,
+                approve_ms = self.approve.as_millis() as u64,
+                prepare_ms = self.prepare.as_millis() as u64,
+                spawn_ms = self.spawn.as_millis() as u64,
+                run_ms = self.run.as_millis() as u64,
+                rest_ms = rest.as_millis() as u64,
+                "slow plugin process"
+            );
+        }
+    }
+}
+
 fn drain_captured_pipes(
     stdout: &CapturedPipe,
     stderr: &CapturedPipe,
@@ -1111,6 +1201,8 @@ pub(super) struct Shared {
     next_process: AtomicU64,
     connections: super::ipc::Connections,
     http_streams: super::http_stream::HttpStreams,
+    /// Requests started with `net.start`, in flight or waiting to be polled.
+    pub(super) net_requests: super::net_requests::NetRequests,
     pub loopbacks: RwLock<Arc<dyn super::auth::Service>>,
     process_shutdowns: Mutex<Vec<std::thread::JoinHandle<()>>>,
     pub(super) prompts: Mutex<HashMap<u64, PromptEntry>>,
@@ -1244,6 +1336,7 @@ impl Shared {
             next_process: AtomicU64::new(1),
             connections: super::ipc::Connections::default(),
             http_streams: super::http_stream::HttpStreams::default(),
+            net_requests: Default::default(),
             loopbacks: RwLock::new(Arc::new(super::auth::Loopbacks::default())),
             process_shutdowns: Mutex::default(),
             prompts: Mutex::default(),
@@ -1519,6 +1612,7 @@ impl Shared {
         self.kill_processes(plugin);
         self.connections.clear(plugin);
         self.http_streams.clear(plugin);
+        self.net_requests.clear(plugin);
         self.websockets.disconnect_plugin(plugin);
         self.setting_snapshots.lock().retain(|(_, p), _| p != plugin);
         let channels: Vec<_> = {
@@ -1730,8 +1824,7 @@ fn replace_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp =
         tempfile::Builder::new().prefix(".entry-").suffix(".tmp").tempfile_in(path.parent().expect("has parent"))?;
     tmp.write_all(bytes)?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    ide_core::replace::persist(tmp, path)
 }
 
 /// A key's file name: its hash, since keys may hold any character.
@@ -4091,6 +4184,15 @@ impl HostApi for PluginApi {
         workspace.set_project_structure(self.id(), root, structure)
     }
 
+    fn set_script_libraries(&self, root: &Path, libraries: ide_plugin::ScriptLibraries) -> Result<(), HostError> {
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let libraries = super::project_structure::checked_script_libraries(libraries)?;
+        workspace.set_script_libraries(self.id(), root, libraries)
+    }
+
     fn build_maven_projects(&self, root: &Path) -> Result<Vec<ide_plugin::MavenProjectInfo>, HostError> {
         self.require_api("`build.maven-projects`", 23)?;
         let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
@@ -4247,38 +4349,44 @@ impl HostApi for PluginApi {
     fn fetch(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpResponse, HostError> {
         let timeout = request.timeout;
         let (builder, echoes) = self.http_request(request)?;
-        let builder = builder.timeout(timeout);
+        let send = send_request(builder.timeout(timeout), echoes);
         let cancel = cancel.clone();
         net_runtime().block_on(async move {
-            let send = async {
-                let response = builder.send().await.map_err(|error| network_error(error, echoes.is_some()))?;
-                let status = response.status().as_u16();
-                let mut headers = response_headers(&response);
-                let mut body = Vec::new();
-                let mut response = response;
-                while let Some(chunk) =
-                    response.chunk().await.map_err(|error| network_error(error, echoes.is_some()))?
-                {
-                    if body.len() + chunk.len() > MAX_RESPONSE {
-                        return Err(HostError::Failed(format!("response larger than {} MiB", MAX_RESPONSE >> 20)));
-                    }
-                    body.extend_from_slice(&chunk);
-                }
-                if let Some(echoes) = echoes {
-                    echoes.redact_headers(&mut headers)?;
-                    if echoes.contains(&body) {
-                        let mut redacted = Vec::new();
-                        echoes.redact_prefix(&body, 0, &mut redacted)?;
-                        body = redacted;
-                    }
-                }
-                Ok(HttpResponse { status, headers, body })
-            };
             tokio::select! {
                 r = send => r,
                 () = cancel.cancelled() => Err(HostError::Cancelled),
             }
         })
+    }
+
+    fn fetch_start(&self, request: HttpRequest, client: Option<&str>, timer: Option<String>) -> Result<u64, HostError> {
+        self.shared.net_requests.check(self.id())?;
+        let timeout = request.timeout;
+        let (builder, echoes) = self.http_request(request)?;
+        let send = send_request(builder.timeout(timeout), echoes);
+        let shared = Arc::downgrade(&self.shared);
+        let plugin = self.id().to_owned();
+        let client = client.map(str::to_owned);
+        self.shared.net_requests.start(self.id(), send, move || {
+            // The plugin's own completion timer, due now: delivered like any `events.schedule` one.
+            let (Some(id), Some(shared)) = (timer, shared.upgrade()) else { return false };
+            if client.as_deref().is_some_and(|c| shared.client_closed(c)) {
+                return false;
+            }
+            let mut timers = shared.timers.lock();
+            let mine = timers.entry(plugin).or_default();
+            mine.retain(|t| t.id != id);
+            mine.push(Timer { id, due: Instant::now(), client });
+            true
+        })
+    }
+
+    fn fetch_poll(&self, id: u64) -> Result<Option<Result<HttpResponse, HostError>>, HostError> {
+        self.shared.net_requests.poll(self.id(), id)
+    }
+
+    fn fetch_cancel(&self, id: u64) {
+        self.shared.net_requests.cancel(self.id(), id);
     }
 
     fn fetch_stream(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpStreamHead, HostError> {
@@ -4465,10 +4573,21 @@ impl HostApi for PluginApi {
     }
 
     fn secret_set(&self, name: &str, value: Option<&str>) -> Result<(), HostError> {
-        if !self.shared.ui.items(super::providers::SECRETS_POINT, Some(self.id())).iter().any(|s| s.key == name) {
+        if !super::providers::secret_name_ok(
+            &super::providers::ui_keys(&self.shared.ui, super::providers::SECRETS_POINT, self.id()),
+            &super::providers::ui_keys(&self.shared.ui, super::providers::SECRET_GROUPS_POINT, self.id()),
+            name,
+        ) {
             return Err(HostError::NotFound(format!("undeclared secret {name:?}")));
         }
-        self.shared.secrets.read().set(self.id(), name, value).map_err(HostError::Failed)
+        let store = self.shared.secrets.read().clone();
+        if value.is_some()
+            && store.get(self.id(), name).is_none()
+            && store.names(self.id()).len() >= super::MAX_SECRETS_PER_PLUGIN
+        {
+            return Err(HostError::Failed(format!("plugin stores at most {} secrets", super::MAX_SECRETS_PER_PLUGIN)));
+        }
+        store.set(self.id(), name, value).map_err(HostError::Failed)
     }
     fn begin_loopback(&self, client: &str, path: &str) -> Result<(u64, String), HostError> {
         self.begin_loopback_port(client, path, 0)
@@ -4549,13 +4668,16 @@ impl HostApi for PluginApi {
             .and_then(|o| o.max_output_bytes)
             .map(|b| (b as usize).clamp(1 << 10, MAX_ALLOWED_OUTPUT))
             .unwrap_or(MAX_OUTPUT);
+        let mut stages = ProcessStages::new(self.id(), &cmd.program);
         self.require_process_trust(cmd.approval_root.as_deref())?;
         let binary = self.approved_program_in_project(&cmd.program, cwd.or(cmd.approval_root.as_deref()))?;
+        stages.approve = stages.lap();
         let cwd = self.spawn_dir(cwd);
         let mut command = StdCommand::new(&binary);
         ide_core::process::prepare(&mut command);
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
+        stages.prepare = stages.lap();
         let mut child = command
             .args(&cmd.args)
             .current_dir(&cwd)
@@ -4564,6 +4686,7 @@ impl HostApi for PluginApi {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| HostError::Failed(format!("{}: {e}", binary.display())))?;
+        stages.spawn = stages.lap();
         if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
             std::thread::spawn(move || {
                 use std::io::Write;
@@ -4596,6 +4719,7 @@ impl HostApi for PluginApi {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        stages.run = stages.lap();
         if let Err(err) = drain_captured_pipes(&stdout_cap, &stderr_cap, cancel, deadline) {
             stop_readers(&stop, &stdout_cap, &stderr_cap, stdout_thread, stderr_thread);
             return Err(err);
@@ -5478,10 +5602,23 @@ impl PluginApi {
         items
             .iter_mut()
             .for_each(|d| d.colors = d.colors.take().filter(|c| c.foreground.is_some() || c.background.is_some()));
-        // Hover-card actions (API 1.21): bounded, and each command must be one the plugin declares.
+        // Typography (API 1.26): a size outside 50-200% is rejected; an empty override is dropped.
         for item in &items {
+            if let Some(size) = item.font.as_ref().and_then(|f| f.size_percent)
+                && !(50..=200).contains(&size)
+            {
+                return Err(HostError::Invalid("decoration font size must be 50-200 percent".into()));
+            }
+        }
+        items.iter_mut().for_each(|d| d.font = d.font.take().filter(|f| !f.is_empty()));
+        // Hover-card actions (API 1.21): bounded, and each command must be one the plugin declares.
+        // Up to 4 are buttons; API 1.26 allows 8, the card showing those past 3 in a More Actions menu.
+        for item in &items {
+            if item.actions.len() > MAX_CARD_ACTIONS {
+                return Err(HostError::Invalid(format!("at most {MAX_CARD_ACTIONS} actions per decoration")));
+            }
             if item.actions.len() > 4 {
-                return Err(HostError::Invalid("at most 4 actions per decoration".into()));
+                self.require_api("more than 4 actions per decoration", 26)?;
             }
             for a in &item.actions {
                 if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
@@ -5514,9 +5651,11 @@ impl PluginApi {
         }) {
             return Err(HostError::Invalid("a label is 1-8 characters on one line".into()));
         }
-        // An item with its own colors (API 1.17) may leave the style empty, and so may a label.
+        // An item with its own colors (API 1.17) may leave the style empty, and so may a
+        // label or a typography override (API 1.26).
         items.retain(|d| {
-            decoration_style(&d.style) || (d.style.is_empty() && (d.colors.is_some() || d.label.is_some()))
+            decoration_style(&d.style)
+                || (d.style.is_empty() && (d.colors.is_some() || d.label.is_some() || d.font.is_some()))
         });
         if items.iter().any(|d| d.range.start > d.range.end) {
             return Err(HostError::Invalid("reversed decoration range".into()));
