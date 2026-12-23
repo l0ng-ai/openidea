@@ -27,11 +27,13 @@ import { loadExceptionClasses } from "./breakpoints/exceptionClasses";
 import { loadJsBreakpoints, watchPageSessions } from "./js/eventBreakpoints";
 import { watchNetworkSessions } from "./js/networkSessions";
 import { loadResponseOverrides, watchOverrideSessions } from "./js/responseOverrides";
+import { installInlineWatchEvaluation, loadInlineWatches, moveInlineWatches } from "./inlineWatches";
 import { loadPinnedFields } from "./pinnedFields";
 import { watchProfiledSessions } from "./js/profile";
 import { loadSpecialBreakpoints, moveSpecial } from "./breakpoints/special";
 import { breakpointGutter } from "./editor/breakpointGutter";
 import { executionPoint } from "./editor/execution";
+import { inlineWatches } from "./editor/inlineWatch";
 import { runToCursorInlay } from "./editor/runToCursor";
 import { installSmartStepPicking, smartStepTargets } from "./editor/smartStep";
 import { exceptionBreakpointIntention } from "./editor/exceptionBreakpointIntention";
@@ -91,6 +93,7 @@ export function activate(): () => void {
   });
   loadWatches(useProject.getState().project?.root ?? null);
   loadPinnedFields(useProject.getState().project?.root ?? null);
+  loadInlineWatches(useProject.getState().project?.root ?? null);
   publishContext();
   loadBreakpoints(useProject.getState().project?.root ?? null);
   loadExceptionBreakpoints(useProject.getState().project?.root ?? null);
@@ -134,6 +137,7 @@ export function activate(): () => void {
         if (s?.status !== "paused") return [];
         return [
           { kind: "action", action: "debug.evaluate" },
+          { kind: "action", action: "debug.addInlineWatch" },
           ...(canTraceStream(s) ? [{ kind: "action" as const, action: "debug.traceStreamChain" }] : []),
         ];
       },
@@ -158,6 +162,7 @@ export function activate(): () => void {
       extensions: (ctx) => [
         breakpointGutter(ctx),
         executionPoint(ctx),
+        inlineWatches(ctx),
         runToCursorInlay(ctx),
         valueTooltip(),
         selectionValueTooltip(),
@@ -166,9 +171,10 @@ export function activate(): () => void {
         exceptionBreakpointIntention(ctx),
       ],
       // Notebook code cells: breakpoints and the execution line (Debug Cell).
-      cellExtensions: (ctx) => [breakpointGutter(ctx), executionPoint(ctx)],
+      cellExtensions: (ctx) => [breakpointGutter(ctx), executionPoint(ctx), inlineWatches(ctx)],
       findPreviewExtensions: breakpointGutter,
     }),
+    installInlineWatchEvaluation(),
     installSmartStepPicking(),
     installFlutterHotReloadOnSave(),
     installBuildHotSwap(),
@@ -176,6 +182,7 @@ export function activate(): () => void {
     onFilesMoved((moves) => {
       moveBreakpoints(moves);
       moveSpecial(moves);
+      moveInlineWatches(moves);
       moveBreakpointPopover(moves);
     }),
     onIdeEvent("debug", (e) => {
@@ -202,6 +209,7 @@ export function activate(): () => void {
         resetSessions();
         loadWatches(root);
         loadPinnedFields(root);
+        loadInlineWatches(root);
         loadBreakpoints(root);
         loadExceptionBreakpoints(root);
         loadExceptionClasses(root);

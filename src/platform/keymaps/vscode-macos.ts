@@ -437,6 +437,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "debug.jumpToTypeSource": [],
   "debug.markObject": [],
   "debug.pinToTop": [],
+  "debug.addInlineWatch": [],
   "debug.jumpToSource": [],
   "debug.evaluate": [],
   "debug.rerun": [],
