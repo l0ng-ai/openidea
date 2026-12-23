@@ -53,6 +53,14 @@ describe("negatePythonCondition", () => {
     expect(negatePythonCondition("not (a, b)")).toBe("(a, b)");
   });
 
+  it("negates a conditional, a lambda and an unparenthesized := as a whole", () => {
+    expect(negatePythonCondition("a or b if c else d")).toBe("not (a or b if c else d)");
+    expect(negatePythonCondition("not a if c else d")).toBe("not (not a if c else d)");
+    expect(negatePythonCondition("x := a or b")).toBe("not (x := a or b)");
+    expect(negatePythonCondition("(x := a or b) and c")).toBe("not (x := a or b) or not c");
+    expect(negatePythonCondition("lambda: a or b")).toBe("not (lambda: a or b)");
+  });
+
   it("flips comparisons and membership tests", () => {
     expect(negatePythonCondition("a == b")).toBe("a != b");
     expect(negatePythonCondition("a != b")).toBe("a == b");

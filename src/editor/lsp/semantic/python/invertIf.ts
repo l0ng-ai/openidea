@@ -128,16 +128,19 @@ function unwrapParens(text: string): string {
 
 const COMPARISON = /\b(?:is\s+not|not\s+in|is|in)\b|==|!=|<=|>=|<>|<|>/g;
 
+/** Whether the masked expression binds looser than `or`: a conditional, a lambda, a `:=` or a tuple. */
+const isLoose = (masked: string) =>
+  masked.includes(",") || masked.includes(":=") || /\b(?:lambda|for|yield|if)\b/.test(masked);
+
 function topPrecedence(text: string): number {
   if (isWrapped(text)) return ATOM;
   const s = text.trim();
   const masked = maskPython(s);
+  if (isLoose(masked)) return LOW;
   if (/\bor\b/.test(masked)) return OR;
   if (/\band\b/.test(masked)) return AND;
   if (/^not(?![A-Za-z0-9_])/.test(s)) return NOT;
   if ([...masked.matchAll(COMPARISON)].length) return COMPARE;
-  if (masked.includes(",") || masked.includes(":=") || /\b(?:lambda|for|yield)\b/.test(masked)) return LOW;
-  if (/\bif\b/.test(masked) && /\belse\b/.test(masked)) return LOW;
   return ATOM;
 }
 
@@ -233,6 +236,8 @@ interface Negated {
 function negate(text: string): Negated {
   const s = unwrapParens(text);
   const masked = maskPython(s);
+  // The `or` of `a or b if c else d` belongs to the conditional: only the whole can be negated.
+  if (isLoose(masked)) return { code: `not (${s})`, prec: NOT };
   for (const [word, joinWord, prec] of [
     ["or", "and", AND],
     ["and", "or", OR],
