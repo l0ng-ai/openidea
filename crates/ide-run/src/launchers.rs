@@ -173,20 +173,23 @@ fn one_in_outputs(
     outputs: &[PathBuf],
     shape: impl Fn(&[&str]) -> bool,
 ) -> LaunchedTarget {
+    one_matching(view, root, |exe| {
+        outputs.iter().any(|dir| {
+            let Ok(relative) = exe.strip_prefix(dir) else { return false };
+            let Some(parts) = relative.iter().map(|p| p.to_str()).collect::<Option<Vec<_>>>() else {
+                return false;
+            };
+            shape(&parts)
+        })
+    })
+}
+
+fn one_matching(view: &ProcessView<'_>, root: u32, matches: impl Fn(&Path) -> bool) -> LaunchedTarget {
     let mut level = vec![root];
     let mut found = None;
     for depth in 0..=MAX_DEPTH {
         for &pid in &level {
-            if view.matches(pid, |exe| {
-                outputs.iter().any(|dir| {
-                    let Ok(relative) = exe.strip_prefix(dir) else { return false };
-                    let Some(parts) = relative.iter().map(|p| p.to_str()).collect::<Option<Vec<_>>>() else {
-                        return false;
-                    };
-                    shape(&parts)
-                })
-            }) && found.replace(pid).is_some()
-            {
+            if view.matches(pid, &matches) && found.replace(pid).is_some() {
                 return Pending;
             }
         }
@@ -283,24 +286,17 @@ impl Launcher for GoRun {
         &["go"]
     }
 
-    fn output_dirs(&self, _config: &RunConfig, _cwd: &Path, _project: &Path, env: EnvLookup<'_>) -> Vec<PathBuf> {
-        let tmp = env("GOTMPDIR").or_else(|| env("TMPDIR")).map_or_else(std::env::temp_dir, PathBuf::from);
-        match ide_core::canonicalize(&tmp) {
-            Ok(resolved) if resolved != tmp => vec![tmp, resolved],
-            _ => vec![tmp],
-        }
-    }
-
-    fn program(&self, view: &ProcessView<'_>, root: u32, launch: &RunLaunch, _: &mut WalkState) -> LaunchedTarget {
+    fn program(&self, view: &ProcessView<'_>, root: u32, _: &RunLaunch, _: &mut WalkState) -> LaunchedTarget {
         let numbered = |part: &str, prefix: &str| {
             part.strip_prefix(prefix).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         };
-        one_in_outputs(
-            view,
-            root,
-            &launch.outputs,
-            |parts| matches!(parts, [build, package, "exe", _] if numbered(build, "go-build") && numbered(package, "b")),
-        )
+        one_matching(view, root, |exe| {
+            let mut parts = exe.iter().rev().map_while(|part| part.to_str());
+            parts.next().is_some()
+                && parts.next() == Some("exe")
+                && parts.next().is_some_and(|p| numbered(p, "b"))
+                && parts.next().is_some_and(|p| numbered(p, "go-build"))
+        })
     }
 }
 
@@ -525,15 +521,6 @@ mod tests {
     }
 
     #[test]
-    fn go_falls_back_to_the_runs_temp_dir() {
-        let mut cfg = config("go");
-        cfg.env.insert("GOTMPDIR".into(), String::new());
-        cfg.env.insert("TMPDIR".into(), "/scratch".into());
-        let go = pick(&cfg, false, "/work", "/work");
-        assert_eq!(target(&go, &[(1, 0, "go"), (2, 1, "/scratch/go-build123/b001/exe/app")]), Process(2));
-    }
-
-    #[test]
     fn a_build_script_is_never_the_program() {
         for path in ["/work/target/debug/build/x-1/build-script-build", "/work/target/debug/deps/test"] {
             assert_eq!(target(&launch("cargo"), &[(1, 0, "cargo"), (2, 1, path)]), Pending);
@@ -656,17 +643,35 @@ mod tests {
     }
 
     #[test]
-    fn go_run_targets_the_built_program() {
-        for (tmp, app) in [
-            ("/tmp", "/tmp/go-build123/b001/exe/main"),
-            ("/private/tmp", "/private/tmp/go-build123/b002/exe/main"),
-            (r"C:\Users\u\AppData\Local\Temp", r"C:\Users\u\AppData\Local\Temp\go-build123\b001\exe\main.exe"),
+    fn go_run_finds_the_built_program_with_the_system_environment_off() {
+        let mut cfg = config("go");
+        cfg.extras.include_system_env = false;
+        let go = RunLaunch::for_config(&cfg, Path::new("/work"));
+        assert_eq!(target(&go, &[(1, 0, "go"), (2, 1, "/tmp/go-build123/b001/exe/app")]), Process(2));
+    }
+
+    #[test]
+    fn go_run_recognizes_the_build_folder_without_reading_the_environment() {
+        let cfg = config("go");
+        let cwd = Path::new("/work");
+        let go = pick_launch(&crate::process::invocation(&cfg, cwd), &cfg, cwd, cwd, &|key| panic!("read {key}"));
+        for app in [
+            "/scratch/go-build123/b001/exe/app",
+            "/private/tmp/go-build123/b002/exe/main",
+            r"C:\Users\u\AppData\Local\Temp\go-build9\b001\exe\app.exe",
         ] {
-            let mut cfg = config("go");
-            cfg.env.insert("GOTMPDIR".into(), tmp.into());
-            let go = pick(&cfg, false, "/work", "/work");
-            assert_eq!(target(&go, &[(1, 0, "go"), (2, 1, app)]), Process(2));
+            assert_eq!(target(&go, &[(1, 0, "go"), (2, 1, app)]), Process(2), "{app}");
         }
+    }
+
+    #[test]
+    fn go_run_needs_exactly_one_matching_process_in_its_tree() {
+        let go = launch("go");
+        let app = "/tmp/go-build123/b001/exe/app";
+        let rows = [(1, 0, "go"), (2, 0, app), (3, 1, "wrapper"), (4, 3, app), (5, 1, "/other/go-build9/b2/exe/other")];
+        assert_eq!(target(&go, &rows[..3]), Pending);
+        assert_eq!(target(&go, &rows[..4]), Process(4));
+        assert_eq!(target(&go, &rows), Pending);
     }
 
     #[cfg(unix)]
@@ -691,15 +696,17 @@ mod tests {
 
     #[test]
     fn go_run_never_measures_other_children() {
-        let mut cfg = config("go");
-        cfg.env.insert("GOTMPDIR".into(), "/tmp".into());
+        let go = launch("go");
         for child in [
             "/usr/bin/git",
             "/tmp/go-build123/bad/exe/app",
             "/tmp/go-build/b001/exe/app",
-            "/other/go-build1/b001/exe/app",
+            "/tmp/go-build1/exe/app",
+            "/tmp/go-build1/b/exe/app",
+            "/tmp/go-build1/b001/exe/app/other",
+            "/usr/local/bin/app",
         ] {
-            assert_eq!(target(&pick(&cfg, false, "/work", "/work"), &[(1, 0, "go"), (2, 1, child)]), Pending);
+            assert_eq!(target(&go, &[(1, 0, "go"), (2, 1, child)]), Pending, "{child}");
         }
     }
 
