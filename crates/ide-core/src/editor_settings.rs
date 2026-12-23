@@ -338,6 +338,10 @@ pub struct SmartKeysSettings {
     pub insert_doc_stub: bool,
     /// JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`.
     pub close_javadoc_tags: bool,
+    /// JSON › Insert missing comma on Enter: Enter after a property adds the comma it lacks.
+    pub json_comma_on_enter: bool,
+    /// JSON › Automatically add quotes to property names when typing ':'.
+    pub json_quote_names: bool,
     /// Python › Insert 'self' when defining a method: `(` after a method's name adds `self` or `cls`.
     pub insert_python_self: bool,
     /// Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`.
@@ -390,6 +394,8 @@ impl Default for SmartKeysSettings {
             smart_indent: true,
             insert_doc_stub: true,
             close_javadoc_tags: true,
+            json_comma_on_enter: true,
+            json_quote_names: true,
             insert_python_self: true,
             backspace_unindent: "autoindent".into(),
             cycle_case: CycleCaseSettings::default(),

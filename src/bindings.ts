@@ -21993,6 +21993,10 @@ export type SmartKeysSettings = {
 	insertDocStub?: boolean,
 	/**  JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`. */
 	closeJavadocTags?: boolean,
+	/**  JSON › Insert missing comma on Enter: Enter after a property adds the comma it lacks. */
+	jsonCommaOnEnter?: boolean,
+	/**  JSON › Automatically add quotes to property names when typing ':'. */
+	jsonQuoteNames?: boolean,
 	/**  Python › Insert 'self' when defining a method: `(` after a method's name adds `self` or `cls`. */
 	insertPythonSelf?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */

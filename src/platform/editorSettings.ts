@@ -274,6 +274,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     smartIndent: true,
     insertDocStub: true,
     closeJavadocTags: true,
+    jsonCommaOnEnter: true,
+    jsonQuoteNames: true,
     insertPythonSelf: true,
     backspaceUnindent: "autoindent",
     /** The styles Cycle Identifier Case goes through. */

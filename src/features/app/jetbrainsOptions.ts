@@ -73,6 +73,15 @@ export const CODE_INSIGHT_FLAGS: Record<string, Mapped> = {
   AUTO_POPUP_PARAMETER_INFO: ["editor.completion.parameterInfo", "Show the parameter info popup in"],
 };
 
+/** `<component name="JsonEditorOptions">`: on/off options. */
+export const JSON_FLAGS: Record<string, Mapped> = {
+  COMMA_ON_ENTER: ["editor.smartKeys.jsonCommaOnEnter", "Insert missing comma on Enter"],
+  AUTO_QUOTE_PROP_NAME: [
+    "editor.smartKeys.jsonQuoteNames",
+    "Automatically add quotes to property names when typing ':'",
+  ],
+};
+
 /** `<component name="CodeInsightSettings">`: numbers. */
 export const CODE_INSIGHT_NUMBERS: Record<string, Mapped> = {
   JAVADOC_INFO_DELAY: ["editor.completion.documentationDelay", "Show the documentation popup in"],
