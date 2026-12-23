@@ -501,10 +501,7 @@ describe("Find Usages in File syntax fallback and text search", () => {
       "a non-local identifier",
       () => ok<Locals>({ status: "notLocal", name: "name", range: NAME_REF, reason: "topLevel" }),
     ],
-    [
-      "an ambiguous local",
-      () => ok<Locals>(local(NAME_DEF, [NAME_REF], { certain: false, conflicts: [NAME_DEF] })),
-    ],
+    ["an ambiguous local", () => ok<Locals>(local(NAME_DEF, [NAME_REF], { certain: false, conflicts: [NAME_DEF] }))],
   ];
 
   it.each(unresolvedLocals)(
