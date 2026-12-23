@@ -37,6 +37,7 @@ tree-sitter.workspace = true
 tree-sitter-java = "0.23.5"
 
 [target.'cfg(unix)'.dependencies]
+ide-workspace.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
