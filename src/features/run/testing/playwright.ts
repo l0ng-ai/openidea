@@ -12,6 +12,7 @@ const SUMMARY_RE = /^\s+(\d+) (passed|failed|flaky|skipped|did not run|interrupt
 const TITLE_LOCATION_RE = /^(.+):(\d+):(\d+)$/;
 const DURATION_RE = /\s\((\d+(?:\.\d+)?(?:ms|s|m|h))\)$/;
 const RETRY_RE = /\s\(retry #\d+\)$/;
+const TAGS_RE = /^(.*?\S)((?: @\S+)+)$/;
 
 /** A printed test title: `[project] › file:line:col › describe › test`. */
 export interface PlaywrightTitle {
@@ -48,6 +49,15 @@ export function playwrightTitles(path: readonly string[]): string[] {
   return path.slice(playwrightProject(path) === null ? 1 : 2);
 }
 
+/**
+ * The title without the tags at its end. Playwright prints there the ones declared by the test and its describe
+ * blocks (`{ tag: "@smoke" }`); tags written in the title itself look the same.
+ */
+export function splitPlaywrightTags(title: string): { title: string; tags: string[] } {
+  const m = TAGS_RE.exec(title);
+  return m ? { title: m[1]!, tags: m[2]!.trim().split(" ") } : { title, tags: [] };
+}
+
 function markStatus(mark: string): Exclude<TestStatus, "running"> {
   if (mark === "✓" || mark === "ok") return "passed";
   return mark === "-" ? "skipped" : "failed";
@@ -81,11 +91,14 @@ export function playwrightParser(): TestOutputParser {
       if (result && title) {
         // Failures print at the end, or after their test with PLAYWRIGHT_LIST_PRINT_FAILURES_INLINE.
         failure = null;
+        const { title: untagged, tags } = splitPlaywrightTags(title.path.at(-1)!);
+        const titles = tags.map((_, i) => [untagged, ...tags.slice(0, i)].join(" ")).reverse();
         events.push({
           type: "result",
           path: title.path,
           status: markStatus(result[1]!),
           durationMs: parseDuration(duration?.[1]),
+          ...(titles.length ? { titles } : {}),
         });
         events.push({
           type: "location",
