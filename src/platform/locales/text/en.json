@@ -3709,6 +3709,8 @@
   "Manage Providers": "Manage Providers",
   "Manage User Secrets": "Manage User Secrets",
   "Manage its own database sources and store their passwords in trusted projects": "Manage its own database sources and store their passwords in trusted projects",
+  "Enable feature {name} in code analysis": "Enable feature {name} in code analysis",
+  "Disable feature {name} in code analysis": "Disable feature {name} in code analysis",
   "Managed in {location}": "Managed in {location}",
   "Managed version {version} in {location}": "Managed version {version} in {location}",
   "Manual only": "Manual only",

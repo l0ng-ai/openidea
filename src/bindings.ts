@@ -21123,6 +21123,11 @@ export type RustSettings = {
 	checkCommand?: string,
 	/**  Extra arguments for rustfmt (rust-analyzer `rustfmt.extraArgs`), space-separated. */
 	rustfmtArgs?: string,
+	/**
+	 *  The Cargo features code is analysed with (rust-analyzer `cargo.features`), by package name;
+	 *  a package without an entry has its `default` feature.
+	 */
+	cargoFeatures?: { [key in string]: string[] },
 };
 
 /**  A function, mixin or variable a Sass stylesheet gets from another file. */
