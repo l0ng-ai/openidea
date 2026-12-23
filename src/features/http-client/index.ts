@@ -61,6 +61,7 @@ import type { EndpointEntry } from "@/workbench/contributions";
 import { registerAspnetEndpointProvider } from "./aspnet/routeIndex";
 import { registerGoEndpointProvider } from "./go/routeIndex";
 import { registerJaxrsEndpointProvider } from "./jaxrs/routeIndex";
+import { registerMicronautEndpointProvider } from "./micronaut/routeIndex";
 import { registerNodeEndpointProvider } from "./node/routeIndex";
 import { registerPhpEndpointProvider } from "./php/routeIndex";
 import { registerPythonEndpointProvider } from "./python/routeIndex";
@@ -177,6 +178,7 @@ export function activate(): () => void {
     }),
     registerSpringEndpointProvider(),
     registerJaxrsEndpointProvider(),
+    registerMicronautEndpointProvider(),
     registerPythonEndpointProvider(),
     registerPhpEndpointProvider(),
     registerAspnetEndpointProvider(),
