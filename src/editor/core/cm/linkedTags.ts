@@ -17,7 +17,7 @@
  * already different (malformed markup) nothing follows: the tags stay as they are.
  */
 import { StateEffect, StateField, EditorState, type Extension, type Transaction } from "@codemirror/state";
-import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { isExternalChange } from "@/editor/api";
 
@@ -164,14 +164,21 @@ function findCounterpart(
   // even if `LanguageState.apply` left an overlay tree unfinished.
   if (state.field(unclosedOpenTags).some((s) => edit.from > s.from && edit.to < s.to)) return null;
   let name = tagNameAround(tree, edit.from, edit.to);
+  const ensureName = (upto: number) => {
+    const synced = ensureSyntaxTree(state, Math.min(state.doc.length, upto), Infinity);
+    if (!synced) return;
+    tree = synced;
+    name = tagNameAround(tree, edit.from, edit.to);
+  };
   // If `LanguageState.apply` / `init` interrupted `parseMixed` before mounting the overlay at
   // `edit.to`, finish parsing just through `edit.to` before concluding we're outside a tag.
-  if (!name && !syntaxTreeAvailable(state, edit.to) && looksLikeTagNameEdit(state, edit.from)) {
-    const synced = ensureSyntaxTree(state, edit.to, Infinity);
-    if (synced) {
-      tree = synced;
-      name = tagNameAround(tree, edit.from, edit.to);
-    }
+  // `syntaxTree(state)` can lag behind an earlier `ensureSyntaxTree` on this state, so check the
+  // tree we were handed rather than only `syntaxTreeAvailable`.
+  if (!name && looksLikeTagNameEdit(state, edit.from)) ensureName(edit.to);
+  if (name && !isComplete(name.parent)) {
+    // The initial 20 ms parse can stop inside the opening tag; finish through its delimiter so
+    // the tag is complete and its element can extend to find the counterpart.
+    ensureName(state.doc.lineAt(edit.to).to + 1);
   }
   if (!name) return null;
   let other = counterpartName(name);
@@ -181,9 +188,7 @@ function findCounterpart(
     const parseLimit = clippedParseLimit(state.doc.length, edit.to);
     const mountRoot = treeRootOf(element);
     if (element.to >= mountRoot.to && mountRoot.to < parseLimit && mountCanExtend(mountRoot, tree.length)) {
-      const extended = syntaxTreeAvailable(state, parseLimit)
-        ? ensureSyntaxTree(state, parseLimit, 0)
-        : ensureSyntaxTree(state, parseLimit, Infinity);
+      const extended = ensureSyntaxTree(state, parseLimit, Infinity);
       if (extended) {
         tree = extended;
         name = tagNameAround(tree, edit.from, edit.to);

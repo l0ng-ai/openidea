@@ -473,6 +473,25 @@ describe("linked html tags", () => {
       }
     });
 
+    it("restores the pair when the initial parse stopped before the opening tag", async () => {
+      const php = await languages.find((l) => l.name === "PHP")!.load();
+      const doc = `<[main]>\n${"<section><?php echo $item->name; ?></section>\n".repeat(250)}</main>`;
+      const realNow = Date.now;
+      let clock = 0;
+      let w;
+      try {
+        // Advance the clock past the 20 ms init parse budget so the initial tree is nearly empty.
+        Date.now = () => realNow() + ++clock * 100;
+        w = makeWith([php, linkedTags], doc);
+      } finally {
+        Date.now = realNow;
+      }
+      backspace(w);
+      expect(w.state.doc.toString().endsWith("</>"), "PHP empty").toBe(true);
+      type(w, "article");
+      expect(w.state.doc.toString().endsWith("</article>"), "PHP restore").toBe(true);
+    });
+
     it("renames HTML inside PHP templates while leaving PHP code and strings alone", async () => {
       const php = await languages.find((l) => l.name === "PHP")!.load();
       const tpl = makeWith([php, linkedTags], '<div| class="<?= $cls ?>"><?php echo $x; ?></div>');
