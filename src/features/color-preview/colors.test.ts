@@ -25,6 +25,48 @@ describe("findColors", () => {
     expect(texts(colors.join("; "), "css")).toEqual(colors);
   });
 
+  it("accepts none for a missing component", () => {
+    const colors = [
+      "oklch(0.7 0 none)",
+      "oklab(NONE none 0.1 / none)",
+      "lch(50% 0 none/.5)",
+      "lab(none 40 59.5)",
+      "hwb(none 30% 40%)",
+      "rgb(none 128 0)",
+      "rgb(255 none 0 / none)",
+      "hsl(none 0% 50%)",
+      "hsla(120deg none 50% / 0.5)",
+      "color-mix(in oklch, oklch(0.7 0 none), red)",
+    ];
+    for (const color of colors) expect(texts(`  color: ${color};`, "css")).toEqual([color]);
+    // Not with commas, a unit or as part of a word.
+    for (const invalid of [
+      "rgb(none, 0, 0)",
+      "rgb(0 0 0, none)",
+      "hsl(120, none, 50%)",
+      "oklch(0.7, 0, none)",
+      "oklch(0.7 0 none%)",
+      "oklch(0.7 0 nonedeg)",
+      "rgb(0 0none 0)",
+      "rgb(none)",
+    ])
+      expect(texts(`  color: ${invalid};`, "css"), invalid).toEqual([]);
+  });
+
+  it("reads none in rgb() and hsl() as zero", () => {
+    const read = (text: string) => cssColor(findColors(`color: ${text}`, "css", isName)[0]!);
+    expect(read("rgb(none 128 none / none)")).toBe("rgb(0 128 0 / 0)");
+    expect(read("hsl( none None 50%)")).toBe("hsl(0 0% 50%)");
+    expect(read("hsl(120 none 50% / none)")).toBe("hsl(120 0% 50% / 0%)");
+    // In the unit of the other channels, not the alpha's.
+    expect(read("rgb(none 50% 50%)")).toBe("rgb(0% 50% 50%)");
+    expect(read("rgb(none 128 0 / 50%)")).toBe("rgb(0 128 0 / 50%)");
+    expect(read("hsl(120 none 50)")).toBe("hsl(120 0 50)");
+    expect(read("hsl(120 none none)")).toBe("hsl(120 0% 0%)");
+    expect(read("rgb(1 2 3)")).toBe("rgb(1 2 3)");
+    expect(read("oklch(0.7 0 none)")).toBe("oklch(0.7 0 none)");
+  });
+
   it("finds every format in style sheets", () => {
     expect(texts("  background-color: #1b766c;", "css")).toEqual(["#1b766c"]);
     expect(texts("  border: 1px solid #FFF8;", "scss")).toEqual(["#FFF8"]);
@@ -235,6 +277,8 @@ describe("formatColor", () => {
     expect(formatColor([1, 2, 3, 0.5], match("rgba(0, 0, 0, .5)", "rgb"))).toBe("rgba(1, 2, 3, 0.5)");
     expect(formatColor([1, 2, 3, 1], match("rgb(0 0 0 / 50%)", "rgb"))).toBe("rgb(1 2 3 / 1)");
     expect(formatColor([255, 0, 0, 1], match("hsl(0, 0%, 0%)", "hsl"))).toBe("hsl(0, 100%, 50%)");
+    expect(formatColor([1, 2, 3, 1], match("rgb(none 0 0)", "rgb"))).toBe("rgb(1 2 3)");
+    expect(formatColor([1, 2, 3, 1], match("rgb(none 0 0 / 50%)", "rgb"))).toBe("rgb(1 2 3 / 1)");
   });
 });
 

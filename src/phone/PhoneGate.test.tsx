@@ -12,6 +12,7 @@ import {
   phoneConnect,
   phoneDisconnect,
   phoneForget,
+  phoneNetworkChange,
   phonePair,
   phoneStatus,
   previewPairing,
@@ -40,6 +41,7 @@ vi.mock("./route", async (original) => ({
   phonePair: vi.fn(),
   previewPairing: vi.fn(),
   cancelPhoneConnect: vi.fn(async () => null),
+  phoneNetworkChange: vi.fn(async () => null),
   invokeOn: vi.fn(async () => null),
   releaseChannels: vi.fn(async () => null),
   routeToDesktop: vi.fn(),
@@ -549,4 +551,24 @@ it("can cancel a stalled reconnect and ignores its late success", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await act(async () => finish());
   expect(screen.getByRole("button", { name: "Connect" })).toBeVisible();
+});
+
+it("notifies the phone endpoint on foreground resume and online events", async () => {
+  vi.mocked(phoneStatus).mockResolvedValue({ desktops: [], hosts: [], connected: false });
+  mount();
+  await screen.findByRole("button", { name: "Scan QR Code" });
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(phoneNetworkChange).not.toHaveBeenCalled();
+  hidden.mockReturnValue(false);
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(phoneNetworkChange).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    window.dispatchEvent(new Event("online"));
+  });
+  expect(phoneNetworkChange).toHaveBeenCalledTimes(2);
 });

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { findOutputLinks, joinPath, type OutputLink } from "./links";
+import { findJvmLoggerLinks, findOutputLinks, joinPath, type OutputLink } from "./links";
 
 function files(text: string) {
   return findOutputLinks(text)
@@ -432,5 +432,38 @@ describe("joinPath", () => {
       ])
         expect(joinPath(base, path), `${path} from ${base}`).toMatch(/^\/[^/]/);
     }
+  });
+});
+
+describe("logger classes", () => {
+  const classes = (text: string) => findJvmLoggerLinks(text).map((link) => text.slice(link.start, link.end));
+
+  it("reads the class name in the usual log layouts", () => {
+    // Spring Boot, Logback's default, Log4j with the method and the line, and with the method alone.
+    expect(classes("2026-01-02T10:00:00.1+08:00  INFO 7 --- [main] c.acme.shop.ShopApplication   : Started")).toEqual([
+      "c.acme.shop.ShopApplication",
+    ]);
+    expect(classes("10:00:00.123 [main] DEBUG com.acme.OrderService$Item -- saved")).toEqual([
+      "com.acme.OrderService$Item",
+    ]);
+    expect(classes("[WARN ] c.a.OrderService.save(OrderService.java:42) - slow")).toEqual(["c.a.OrderService"]);
+    expect(classes("INFO c.t.c.m.m.M.selectDrawingFilesByMbNoList - [debug,143]")).toEqual(["c.t.c.m.m.M"]);
+    expect(classes("INFO [com.acme.Заказы] открыт")).toEqual(["com.acme.Заказы"]);
+  });
+
+  it("takes the line from the link after the class", () => {
+    const [link] = findJvmLoggerLinks("INFO com.acme.OrderService.save(OrderService.kt:42) - started");
+    expect(link).toMatchObject({ target: { className: "com.acme.OrderService", line: 42 } });
+  });
+
+  it("leaves other dotted text and the pass over streaming output alone", () => {
+    expect(classes("INFO https://a.example.com/x.Y config.yaml v1.2.Final /srv/app.Main 10.0.0.1")).toEqual([]);
+    expect(findOutputLinks("INFO com.acme.OrderService - started")).toEqual([]);
+  });
+
+  it("reads a long line of dotted names in linear time", () => {
+    const started = performance.now();
+    findJvmLoggerLinks(`INFO ${"a.".repeat(1900)}`);
+    expect(performance.now() - started).toBeLessThan(200);
   });
 });

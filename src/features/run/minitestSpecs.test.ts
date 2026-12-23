@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
 import { gutterTestState } from "./runGutter";
 import { detectRunTargets, targetConfig } from "./targets";
 import { TestResults } from "./testing/results";
-import { clearTestStates, recordTestStates } from "./testing/states";
+import { clearTestStates, onTestStatesChanged, recordTestStates } from "./testing/states";
 
 const FILE = "test/cart_test.rb";
 
@@ -65,7 +65,7 @@ const filterArg = (name: string, base = RUBY, src = SRC) =>
 
 /** The `Class#method` names the filter of a target selects, as Minitest reads it. */
 const selects = (name: string, tests: string[], src = SRC) => {
-  const re = new RegExp(/\/(.*)\//.exec(filterArg(name, RUBY, src)!)![1]!);
+  const re = new RegExp(/\/(.*)\//.exec(filterArg(name, RUBY, src)!)![1]!, "u");
   return tests.filter((t) => re.test(t));
 };
 
@@ -185,7 +185,80 @@ describe("Minitest::Spec run targets", () => {
       "HostTest#test_lists_all_(x)",
     ];
     expect(selects("HostTest::images#lists  all (x)", tests, src)).toEqual(tests.slice(0, 3));
-    expect(filterArg("HostTest#test_top", RUBY, src)).toBe("--name=HostTest#test_top");
+  });
+
+  describe("Rails' tests of a class", () => {
+    const src = `class HostTest < ActiveSupport::TestCase
+  test "ships  the order (now)" do
+  end
+  test "404 page" do
+  end
+  test "page" do
+  end
+  def test_plain
+  end
+end
+`;
+    // Printed for this file without and with minitest-spec-rails 7.4.1.
+    const plain = ["test_ships_the_order_(now)", "test_404_page", "test_page", "test_plain"];
+    const numbered = ["test_0001_ships  the order (now)", "test_0002_404 page", "test_0003_page", "test_plain"];
+    const full = (tests: string[]) => tests.map((t) => `HostTest#${t}`);
+
+    it("run under both of their names", () => {
+      expect(names(src)).toEqual(["HostTest", ...full(plain)]);
+      for (const run of [plain, numbered])
+        for (const at of [0, 1, 2])
+          expect(selects(`HostTest#${plain[at]}`, [...full(run), "HostTest::a#test_0003_page"], src)).toEqual([
+            `HostTest#${run[at]}`,
+          ]);
+      expect(filterArg("HostTest#test_plain", RUBY, src)).toBe("--name=HostTest#test_plain");
+    });
+
+    it("show the newest result when a test added above changes the number", () => {
+      const state = () => gutterTestState(target("HostTest#test_page", src), FILE);
+      const listener = vi.fn();
+      const off = onTestStatesChanged(listener);
+      for (const [number, status] of [
+        ["0003", "failed"],
+        ["0004", "passed"],
+        ["0003", "failed"],
+      ] as const) {
+        const results = new TestResults();
+        results.apply([{ type: "result", path: ["HostTest", `test_${number}_page`], status }]);
+        recordTestStates(results);
+        expect(state()).toBe(status);
+      }
+      expect(listener).toHaveBeenCalledTimes(3);
+      off();
+    });
+
+    it("tell apart names that differ in an emoji", () => {
+      const emoji =
+        'class T < ActiveSupport::TestCase\n  test "party 🎉" do\n  end\n  test "party 🚀" do\n  end\nend\n';
+      const tests = ["T#test_party_🎉", "T#test_party_🚀", "T#test_0001_party 🎉", "T#test_0002_party 🚀"];
+      expect(selects("T#test_party_🎉", tests, emoji)).toEqual([tests[0], tests[2]]);
+    });
+
+    it("show the last result under both of their names, wherever a failure is located", () => {
+      for (const run of [plain, numbered]) {
+        clearTestStates();
+        const results = new TestResults();
+        for (const [at, test] of run.entries()) {
+          const path = ["HostTest", test];
+          results.apply([
+            { type: "result", path, status: at === 1 ? "failed" : "passed" },
+            { type: "location", path, location: { path: "/app/test/helper.rb", line: 2, resolve: "path" } },
+          ]);
+        }
+        recordTestStates(results);
+        expect(plain.map((t) => gutterTestState(target(`HostTest#${t}`, src), FILE))).toEqual([
+          "passed",
+          "failed",
+          "passed",
+          "passed",
+        ]);
+      }
+    });
   });
 
   it("reads on after a heredoc that isn't indented", () => {
@@ -259,8 +332,8 @@ end
 
   it("escapes text that isn't ASCII, which Ruby reads as bytes outside a UTF-8 locale", () => {
     const src = 'describe "é" do\n  it "ж 🎉!" do\n  end\nend\n';
-    expect(filterArg("é#ж 🎉!", RUBY, src)).toBe(String.raw`--name=/^\u00e9#test_\d+_\u0436\x20.{1,2}\x21$/`);
-    expect(selects("é#ж 🎉!", ["é#test_0001_ж 🎉!", "é#test_0001_ж !"], src)).toHaveLength(1);
+    expect(filterArg("é#ж 🎉!", RUBY, src)).toBe(String.raw`--name=/^\u00e9#test_\d+_\u0436\x20\u{1f389}\x21$/`);
+    expect(selects("é#ж 🎉!", ["é#test_0001_ж 🎉!", "é#test_0001_ж 🚀!", "é#test_0001_ж !"], src)).toHaveLength(1);
   });
 
   it("runs examples without a description with their group", () => {
