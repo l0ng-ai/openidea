@@ -313,10 +313,13 @@ impl PluginHost {
         Ok(())
     }
     pub(super) fn post_owned_event(&self, plugin: &str, client: &str, event: WorkbenchEvent) {
+        self.post_owned_event_at(plugin, client, event, Instant::now());
+    }
+
+    pub(super) fn post_owned_event_at(&self, plugin: &str, client: &str, event: WorkbenchEvent, now: Instant) {
         if self.shared.client_closed(client) {
             return;
         }
-        let now = Instant::now();
         let mut queues = self.queues.lock();
         let queue = queues.entry((plugin.into(), Some(client.into()))).or_insert_with(|| EventQueue {
             since: now,
@@ -325,7 +328,11 @@ impl PluginHost {
             files_source: None,
         });
         queue.last_event = now;
+        let metrics = matches!(event, WorkbenchEvent::RunMetrics(_));
         queue.events.push(event);
+        if metrics {
+            queue.limit();
+        }
     }
 }
 
