@@ -12,6 +12,19 @@ HTTP 客户端运行写在 `.http` 和 `.rest` 文件里的请求，格式与 In
 - 任何以 `.http` 或 `.rest` 结尾的文件都可以。
 - 在字符串字面量中，或在 JSON、YAML、TOML、`.properties`、`.env` 文件中的 `http://` 或 `https://` URL 上按 `Alt+Enter`，会提供 **在 HTTP 客户端中生成请求**：向该 URL 的 `GET` 请求会追加到草稿文件 `generated-requests.http` 并打开它。插值的名称会变成变量（`${id}` 写成 `{{id}}`）。
 
+在可以开始请求的行上，可以用[实时模板](/zh/guide/templates#实时模板)写出请求。输入缩写后按 `⇥` / `Tab`：
+
+| 缩写   | 请求                                     |
+| ------ | ---------------------------------------- |
+| `gtr`  | `GET`                                    |
+| `gtrp` | 带查询参数的 `GET`                       |
+| `ptr`  | 带 JSON 请求体的 `POST`                  |
+| `ptrp` | 带表单参数的 `POST`                      |
+| `fptr` | 从文件读取请求体的 `POST`                |
+| `mptr` | 带 `multipart/form-data` 请求体的 `POST` |
+
+在另一个请求下方，先单独输入一行 `###`：在此之前，该行属于上面的请求。
+
 ## 语法
 
 ```http

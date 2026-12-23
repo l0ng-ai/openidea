@@ -12,6 +12,19 @@ The HTTP client runs requests written in `.http` and `.rest` files, in the same 
 - Any file ending in `.http` or `.rest` works.
 - `Alt+Enter` on an `http://` or `https://` URL in a string literal, or in a JSON, YAML, TOML, `.properties` or `.env` file, offers **Generate Request in HTTP Client**: a `GET` request to the URL is added to the scratch file `generated-requests.http`, which opens. Interpolated names become variables (`${id}` is written as `{{id}}`).
 
+On a line where a request can start, a [live template](/en/guide/templates#live-templates) writes one. Type its abbreviation and press `⇥` / `Tab`:
+
+| Abbreviation | Request                                  |
+| ------------ | ---------------------------------------- |
+| `gtr`        | `GET`                                    |
+| `gtrp`       | `GET` with query parameters              |
+| `ptr`        | `POST` with a JSON body                  |
+| `ptrp`       | `POST` with form parameters              |
+| `fptr`       | `POST` with the body from a file         |
+| `mptr`       | `POST` with a `multipart/form-data` body |
+
+Below another request, type `###` on its own line first: until then the line belongs to that request.
+
 ## Syntax
 
 ```http
