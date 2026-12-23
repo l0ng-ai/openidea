@@ -58,6 +58,11 @@ export function commitFromContext({ arg }: Pick<ActionContext, "arg"> = {}) {
   const selection = (explicit ?? (fromLocalChanges ? useCommit.getState().selection : [])).map(stripSlash);
   const { status } = useVcs.getState();
   const modal = isModalCommit();
+  // With the dialog already open, Commit… only focuses its message: its checkboxes are the user's choice.
+  if (modal && explicit === null && !selection.length && useCommit.getState().dialogList !== null) {
+    useCommit.setState((s) => ({ focusTick: s.focusTick + 1 }));
+    return;
+  }
   if (explicit !== null || modal)
     useCommit.setState({ checks: explicit !== null || selection.length ? includeOnly(status, selection) : new Map() });
   const first = modal ? firstSelectedChange(status, selection) : undefined;
