@@ -271,6 +271,68 @@ done[       OK ] Out.Last (0 ms)
     });
   });
 
+  it("starts a GoogleTest suite's first test after set-up output without a newline", () => {
+    // From GoogleTest 1.15.2, shortened.
+    const { events, results } = run(
+      "gtest",
+      `[==========] Running 5 tests from 3 test suites.
+[----------] Global test environment set-up.
+[----------] 2 tests from S
+connecting...[ RUN      ] S.First
+hi[       OK ] S.First (0 ms)
+[ RUN      ] S.Second
+[  FAILED  ] S.Second (0 ms)
+closing[----------] 2 tests from S (0 ms total)
+
+[----------] 1 test from Typed/0, where TypeParam = int
+connecting...[ RUN      ] Typed/0.Works
+x[       OK ] Typed/0.Works (0 ms)
+closing[----------] 1 test from Typed/0 (0 ms total)
+
+[----------] 2 tests from Nums/P
+opening
+connecting...[ RUN      ] Nums/P.Even/0
+[       OK ] Nums/P.Even/0 (2 ms)
+[ RUN      ] Nums/P.Even/1
+[  FAILED  ] Nums/P.Even/1, where GetParam() = 3 (0 ms)
+closing[----------] 2 tests from Nums/P (0 ms total)
+
+[----------] Global test environment tear-down
+env down[==========] 5 tests from 3 test suites ran. (0 ms total)`,
+    );
+    expect(statuses(results)).toEqual({
+      "S > First": "passed",
+      "S > Second": "failed",
+      "Typed/0 > Works": "passed",
+      "Nums/P > Even/0": "passed",
+      "Nums/P > Even/1": "failed",
+    });
+    expect(results.node(["S", "First"]).output).toEqual(["hi"]);
+    expect(events.filter((e) => e.type === "start")).toHaveLength(5);
+  });
+
+  it("does not start tests that the set-up or tear-down of a GoogleTest suite or environment prints", () => {
+    const text = [
+      "[----------] Global test environment set-up.",
+      "child: [----------] 1 test from Env",
+      "child: [ RUN      ] Env.Test",
+      "child: [       OK ] Env.Test (0 ms)",
+      "[----------] 1 test from S",
+      "child: [----------] 1 test from Other",
+      "child: [ RUN      ] Other.Test",
+      "child: [       OK ] Other.Test (0 ms)",
+      "ready[ RUN      ] S.First",
+      "[       OK ] S.First (0 ms)",
+      "child: [ RUN      ] S.First",
+      "child: [  FAILED  ] S.First (0 ms)",
+      "[----------] 1 test from S (0 ms total)",
+      "late: [ RUN      ] S.First",
+    ];
+    const { events, results } = run("gtest", text.join("\n"));
+    expect(statuses(results)).toEqual({ "S > First": "passed" });
+    expect(events.filter((e) => e.type === "start")).toHaveLength(1);
+  });
+
   it("reads Catch2's TeamCity reporter, at the failed assertion", () => {
     const { events, results } = run("catch2", CATCH2);
     expect(statuses(results)).toEqual({
