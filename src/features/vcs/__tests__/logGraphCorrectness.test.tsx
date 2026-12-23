@@ -1,7 +1,7 @@
 import type { Commit } from "@/bindings";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { collapseLinear, computeGraph, hideLongEdges, linearizeMerges } from "../graph";
+import { collapseLinear, computeGraph, hideLongEdges, laneColor, linearizeMerges } from "../graph";
 import { GraphCell } from "../log/GraphCell";
 import { toLogChanges } from "../logChanges";
 import { DEFAULT_LOG_OPTIONS } from "../logOptions";
@@ -184,6 +184,30 @@ describe("graph projections", () => {
     const next = computeGraph([commit("tag-tip", [], ["tag: release"]), main, commit("base")]).rows[1]!;
     expect(next.color).toBe(old.color);
     expect(next.lane).toBe(old.lane);
+  });
+
+  it("draws the hovered edge above its chain and both above unrelated edges", () => {
+    const row = {
+      lane: 0,
+      color: 0,
+      up: [
+        { from: 0, to: 0, color: 0, edge: "a\0b" },
+        { from: 1, to: 1, color: 1, edge: "c\0d" },
+        { from: 2, to: 2, color: 2, edge: "e\0f" },
+      ],
+      down: [],
+      width: 3,
+    };
+    const { container } = render(
+      <GraphCell
+        row={row}
+        interactive={false}
+        activeColor={"e\0f"}
+        highlighted={new Set(["a\0b", "e\0f"])}
+      />,
+    );
+    const strokes = [...container.querySelectorAll("path")].map((path) => path.getAttribute("stroke"));
+    expect(strokes).toEqual([laneColor(1), laneColor(0), laneColor(2)]);
   });
 
   it("targets the exact incoming fragment instead of the row or its reused colour", () => {

@@ -42,6 +42,13 @@ export function GraphCell({
   const height = useRowHeight(ROW);
   const cy = height / 2;
   const width = row.width * LANE;
+  // Hovered and highlighted edges are drawn last so crossings never hide them.
+  const rank = (s: GraphSegment) =>
+    s.edge != null && activeColor === s.edge
+      ? 2
+      : s.edge != null && highlighted?.has(s.edge)
+        ? 1
+        : 0;
   const draw = (s: GraphSegment, i: number, up: boolean) => {
     const fromX = x(s.fromX ?? s.from);
     const toX = x(s.toX ?? s.to);
@@ -53,7 +60,7 @@ export function GraphCell({
         key={interactive ? undefined : `${up ? "u" : "d"}${i}`}
         d={path}
         stroke={laneColor(s.color)}
-        strokeWidth={s.edge != null && (activeColor === s.edge || highlighted?.has(s.edge)) ? 2.8 : 1.4}
+        strokeWidth={rank(s) > 0 ? 2.8 : 1.4}
         pointerEvents="none"
         strokeLinecap={s.dashed ? "butt" : "square"}
         strokeDasharray={s.dashed ? "2 2" : undefined}
@@ -120,8 +127,12 @@ export function GraphCell({
       aria-label={tx("Commit graph")}
       onMouseLeave={() => onHover?.(null)}
     >
-      {row.up.map((s, i) => draw(s, i, true))}
-      {row.down.map((s, i) => draw(s, i, false))}
+      {[
+        ...row.up.map((s, i) => ({ s, i, up: true, order: i })),
+        ...row.down.map((s, i) => ({ s, i, up: false, order: row.up.length + i })),
+      ]
+        .sort((a, b) => rank(a.s) - rank(b.s) || a.order - b.order)
+        .map(({ s, i, up }) => draw(s, i, up))}
       <g
         role={onNode ? "button" : undefined}
         tabIndex={onNode ? -1 : undefined}
