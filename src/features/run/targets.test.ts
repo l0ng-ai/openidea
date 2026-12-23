@@ -741,10 +741,128 @@ describe("php (PHPUnit)", () => {
       [6, "test", "CalcTest/subtracts"],
       [7, "test", "CalcTest/testMultiply"],
       [11, "test", "CalcTest/divides"],
+      [19, "test", "CalcTest/implicit"],
     ]);
     const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
     const run = targetConfig(targets[1]!, rel, [phpunit], source);
     expect(run?.args).toEqual(["--filter", "/(CalcTest::adds( with data set .*)?)$/", rel]);
+  });
+
+  it("finds methods without a modifier or after an attribute, but not functions outside the class body", () => {
+    const source = [
+      "<?php",
+      "class CalcTest extends TestCase",
+      "{",
+      "    function testImplicit() { $this->assertSame('}', close()); }",
+      "    static function testStatic() {}",
+      "    #[Test] public function attribute() {}",
+      "    #[Test] #[TestWith([1, 'a]'])] function attributes(int $a, string $b) {}",
+      "    /** @test */ function documented() {}",
+      "    #[Test] private function hidden() {}",
+      "    function afterHidden() {}",
+      "    public function testNested()",
+      "    {",
+      "        function testInner() {}",
+      "        $source = <<<PHP",
+      "class Generated {",
+      "    public function testGenerated() {}",
+      "PHP;",
+      "        new class { function testAnonymous() {} };",
+      "        new class {",
+      "            function testInAnonymous() {}",
+      "        };",
+      "    }",
+      "    /*",
+      "    function testCommented() {}",
+      "    */",
+      "    function testLast() {}",
+      "}",
+      "function testTopLevel() {}",
+      "final class EmptyTest extends TestCase {}",
+      "function testAfterEmpty() {}",
+    ].join("\n");
+    expect(pick(detectRunTargets(source, "tests/CalcTest.php"))).toEqual([
+      [1, "suite", "CalcTest"],
+      [3, "test", "CalcTest/testImplicit"],
+      [4, "test", "CalcTest/testStatic"],
+      [5, "test", "CalcTest/attribute"],
+      [6, "test", "CalcTest/attributes"],
+      [7, "test", "CalcTest/documented"],
+      [10, "test", "CalcTest/testNested"],
+      [25, "test", "CalcTest/testLast"],
+      [28, "suite", "EmptyTest"],
+    ]);
+  });
+
+  it("keeps markers off the methods after generated code, and reads past inline HTML", () => {
+    const source = [
+      "<?php",
+      "class PageTest extends TestCase {",
+      "    public function testGenerates() {",
+      "        $code = <<<'PHP'",
+      "    #[Test]",
+      "    /** @test */",
+      "    public function generated() {}",
+      "PHP;",
+      "    }",
+      "    public function helper() {}",
+      "    /*",
+      "    #[Test]",
+      "    public function old() {}",
+      "    */",
+      "    public static function provider() {}",
+      "    public function testHtml() { ?>",
+      "        <p>Don't panic {</p>",
+      "    <?php }",
+      "    public function testAfterHtml() {}",
+      "    #[Test]",
+      "    #[TestWith([",
+      "        [1],",
+      "    ])]",
+      "    function rows(array $row) {}",
+      "    #[TestWith([[1, 2], 3])] function testSum(array $a, int $b) {}",
+      "}",
+      "interface Named {",
+      "    function testName();",
+      "}",
+    ].join("\n");
+    expect(pick(detectRunTargets(source, "tests/PageTest.php"))).toEqual([
+      [1, "suite", "PageTest"],
+      [2, "test", "PageTest/testGenerates"],
+      [15, "test", "PageTest/testHtml"],
+      [18, "test", "PageTest/testAfterHtml"],
+      [23, "test", "PageTest/rows"],
+      [24, "test", "PageTest/testSum"],
+    ]);
+  });
+
+  it("ends a line comment at ?> and a class at its closing brace", () => {
+    const source = [
+      "<?php",
+      "class PageTest extends TestCase {",
+      "    public function testStyles() { // styles ?>",
+      "        <style>",
+      "        #id {",
+      "            color: red;",
+      "        }",
+      "        </style>",
+      "    <?PHP # end ?>",
+      "    <p>Don't</p>",
+      "    <?php }",
+      "    // Really? Yes",
+      "    public function testAfterStyles() {}",
+      "}",
+      "final class EmptyTest extends TestCase { use Helpers; }",
+      "interface Named {",
+      "    function testName();",
+      "}",
+    ].join("\n");
+    expect(pick(detectRunTargets(source, "tests/PageTest.php"))).toEqual([
+      [1, "suite", "PageTest"],
+      [2, "test", "PageTest/testStyles"],
+      [12, "test", "PageTest/testAfterStyles"],
+      [14, "suite", "EmptyTest"],
+    ]);
   });
 
   it("runs uppercase #[Test] methods even when the method shares the class name", () => {
