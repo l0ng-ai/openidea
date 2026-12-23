@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { getSchema, type JSONContent } from "@tiptap/react";
 import {
-  draftSpacing,
   markdownToTipTapDoc,
   minimalTextDiff,
+  parseWithLayout,
   tipTapDocToMarkdown,
   type MarkdownBlockLineRange,
 } from "./markdownCodec";
@@ -304,13 +304,18 @@ describe("Markdown <-> TipTap JSON codec", () => {
 
 it("preserves a prompt's blank lines and adjacent blocks during rich text edits", () => {
   const prompt = "\n/weekly_digest\n\n\n## Notes\n- Read `SUMMARY.md`\n\n";
-  const blocks: string[] = [];
-  const doc = markdownToTipTapDoc(prompt, blocks);
-  const spacing = draftSpacing(prompt, blocks, doc);
+  const { doc, layout } = parseWithLayout(prompt);
   doc.content![1]!.content![0]!.text = "Review";
-  expect(tipTapDocToMarkdown(doc, true, (i) => (i === 1 ? undefined : blocks[i]), spacing)).toBe(
+  const matches = doc.content!.map((_, index) => ({ index, same: index !== 1 }));
+  expect(tipTapDocToMarkdown(doc, true, { layout: layout!, matches, draft: true })).toBe(
     prompt.replace("Notes", "Review"),
   );
+});
+
+it("keeps a command typed into an empty prompt literal", () => {
+  const { layout } = parseWithLayout("");
+  const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "/my_skill" }] }] };
+  expect(tipTapDocToMarkdown(doc, false, { layout, matches: [undefined], draft: true })).toBe("/my_skill");
 });
 
 it("records 0-based source line ranges for top-level blocks and list items during parse and serialize", () => {
@@ -344,7 +349,7 @@ it("records 0-based source line ranges for top-level blocks and list items durin
   ]);
 
   const serializedLines: MarkdownBlockLineRange[] = [];
-  const serialized = tipTapDocToMarkdown(doc, false, undefined, undefined, serializedLines);
+  const serialized = tipTapDocToMarkdown(doc, false, undefined, serializedLines);
   const reparsedLines: MarkdownBlockLineRange[] = [];
   markdownToTipTapDoc(serialized, undefined, reparsedLines);
   expect(serializedLines).toEqual(reparsedLines);

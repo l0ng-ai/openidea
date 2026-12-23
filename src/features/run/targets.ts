@@ -18,10 +18,20 @@ import { goTestParts, withoutGoSelection } from "./goArguments";
 import { cargoDirTarget, contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
 import { djangoLabel, djangoTestsOf } from "./djangoTypes";
 import { unittestAt, unittestSelection } from "./testing/pythonUnittest";
+import { scalaClassBody, scalaSpecs } from "./scalaSpecs";
 import { scanJvmTargets, simpleClassName, stripCommentsAndStrings } from "./jvmTargets";
 import { escapeRegExp } from "./testing/rerun";
 import { pestFilter, phpunitArgs, phpunitFilter } from "./testing/phpunit";
 import { frameworkFor } from "./testing";
+import {
+  rubyHeredocLines,
+  rubyRegexpSource,
+  specExample,
+  specExamplePattern,
+  specGroup,
+  specGroupPattern,
+  type SpecName,
+} from "./minitestSpecs";
 import { withNodeTestNamePattern } from "./testing/nodeTest";
 import { cypressSelection, cypressSpecs } from "./testing/cypress";
 
@@ -49,12 +59,16 @@ export interface RunTarget {
   doctest?: boolean;
   /** Ruby: a `module` suite, which runs the tests of every class declared inside it. */
   rubyModule?: boolean;
+  /** Ruby: regexp source over the `Class#method` names of a Minitest `describe` group or `it` example. */
+  rubySpec?: string;
   pest?: boolean;
   /** JVM: a JUnit `@Test` method (sbt's JUnit interfaces select one test by its name). */
   junit?: boolean;
   scalaFramework?: "munit" | "scalatest";
   /** Groovy: a Spock specification or one of its feature methods. */
   spock?: boolean;
+  /** ScalaTest's spec styles: the full names of the tests a test or scope (`"A Stack" when {`) runs. */
+  scalaTests?: string[];
 }
 
 /** Above this size we skip detection (generated / minified files). */
@@ -302,14 +316,31 @@ const isRubyTestClass = (name: string, superclass: string | undefined) =>
  * Minitest / Test::Unit: test classes, the modules that hold them (run together) and their
  * `def test_*` methods (ActiveSupport's `test "does x" do` is `test_does_x`). Frames are tracked
  * by indentation, as Python's are. Results name a class by its full name (`Outer::InnerTest`).
+ * With `specs`, Minitest's `describe` groups and their `it` examples too.
  */
-function rubyTargets(lines: string[]): RunTarget[] {
-  const frames: Array<{ indent: number; name: string; test: boolean; at: number; hasTests: boolean }> = [];
+function rubyTargets(lines: string[], specs: boolean): RunTarget[] {
+  const frames: Array<{
+    indent: number;
+    name: string;
+    test: boolean;
+    at: number;
+    hasTests: boolean;
+    /** A `describe` group: its full name, null when it is only known at run time. */
+    group?: SpecName | null;
+    /** A test class with examples: the regexp sources of the names they run under. */
+    specs?: string[];
+  }> = [];
   const out: Array<RunTarget & { frame?: (typeof frames)[number] }> = [];
-  const fullName = () => frames.map((f) => f.name).join("::");
+  // Groups are no namespace for the constants declared inside them.
+  const fullName = () =>
+    frames
+      .filter((f) => f.group === undefined)
+      .map((f) => f.name)
+      .join("::");
+  const text = rubyHeredocLines(lines);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    if (!line.trim() || /^\s*#/.test(line)) continue;
+    if (!line.trim() || /^\s*#/.test(line) || text.has(i)) continue;
     const indent = indentOf(line);
     while (frames.length && frames[frames.length - 1]!.indent >= indent) frames.pop();
     const decl = /^\s*(class|module)\s+([A-Z]\w*(?:::[A-Z]\w*)*)(?:\s*<\s*([\w:]+))?/.exec(line);
@@ -328,6 +359,54 @@ function rubyTargets(lines: string[]): RunTarget[] {
       continue;
     }
     const owner = frames[frames.length - 1];
+    const group = specs
+      ? specGroup(
+          line,
+          frames.filter((f) => f.group === undefined && !f.test).map((f) => f.name),
+        )
+      : null;
+    if (group) {
+      let name = group.name;
+      if (name && owner?.group !== undefined)
+        name = owner.group && {
+          text: `${owner.group.text}::${name.text}`,
+          source: `${owner.group.source}::${name.source}`,
+        };
+      else if (name && owner?.test) {
+        // Minitest before 5.25.2 leaves the class out of the name.
+        (owner.specs ??= [fullName()]).push(name.source);
+        name = { text: `${fullName()}::${name.text}`, source: `(?:${fullName()}::)?${name.source}` };
+      }
+      const frame = { indent, name: "", test: false, at: i, hasTests: false, group: name };
+      frames.push(frame);
+      if (name)
+        out.push({
+          line: i,
+          kind: "suite",
+          name: name.text,
+          path: [name.text],
+          rubySpec: specGroupPattern(name.source),
+          frame,
+        });
+      continue;
+    }
+    const example = specs && owner && (owner.group || owner.test) ? specExample(line, !!owner.group) : null;
+    if (example) {
+      // The names of groups leave out the modules around them, so those can't run the examples.
+      const cls = frames.findLastIndex((f) => f.test);
+      frames.forEach((f, at) => (f.hasTests ||= f.group !== undefined || at <= cls));
+      if (cls >= 0) frames[cls]!.specs ??= [fullName()];
+      if (example === "unnamed") continue;
+      const holder = owner!.group ?? { text: fullName(), source: fullName() };
+      out.push({
+        line: i,
+        kind: "test",
+        name: `${holder.text}#${example.text}`,
+        path: [holder.text, example.text],
+        rubySpec: specExamplePattern(holder.source, example),
+      });
+      continue;
+    }
     if (!owner?.test) continue;
     const [, quote, literal = ""] = /^\s*test\s*\(?\s*(["'])((?:\\.|(?!\1)[^\\])+)\1/.exec(line) ?? [];
     const method =
@@ -337,12 +416,14 @@ function rubyTargets(lines: string[]): RunTarget[] {
         .replace(/\s+/g, "_")
         .replace(/^(?=.)/, "test_");
     if (method && method !== "test_") {
-      for (const f of frames) f.hasTests = true;
+      for (const f of frames) f.hasTests ||= f.group === undefined;
       out.push({ line: i, kind: "test", name: `${fullName()}#${method}`, path: [fullName(), method] });
     }
   }
   // A class or module that holds no tests is noise.
-  return out.filter((t) => t.kind !== "suite" || t.frame?.hasTests).map(({ frame: _frame, ...t }) => t);
+  return out
+    .filter((t) => t.kind !== "suite" || t.frame?.hasTests)
+    .map(({ frame, ...t }) => (frame?.specs ? { ...t, rubySpec: specGroupPattern(...frame.specs) } : t));
 }
 
 /**
@@ -351,10 +432,11 @@ function rubyTargets(lines: string[]): RunTarget[] {
  */
 function rubyTestFilter(test: string, shell: boolean): string {
   if (/^[\w\u0080-\uffff:#?!.,-]+$/.test(test)) return test;
-  const escaped = test.replace(/[^\w\u0080-\uffff:#]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
-  // Inside double quotes `sh` and `cmd` leave `^`, `$/` and `\x` alone.
-  return shell ? `"/^${escaped}$/"` : `/^${escaped}$/`;
+  return rubyRegexpFilter(`^${rubyRegexpSource(test)}$`, shell);
 }
+
+/** Inside double quotes `sh` and `cmd` leave `^`, `$/` and `\x` alone. */
+const rubyRegexpFilter = (source: string, shell: boolean) => (shell ? `"/${source}/"` : `/${source}/`);
 
 /** Java / Kotlin: classes and methods with binary class names (see `jvmTargets.ts`). */
 function javaKotlinTargets(text: string, relPath: string): RunTarget[] {
@@ -418,12 +500,16 @@ function jvmTargets(lines: string[], relPath: string): RunTarget[] {
 
 /**
  * Scala: line-based like Groovy's, plus the test styles sbt runs — JUnit `@Test def`s and
- * `test("name")` suites (ScalaTest's FunSuite and MUnit's FunSuite share that form).
+ * `test("name")` suites (ScalaTest's FunSuite and MUnit's FunSuite share that form). ScalaTest's
+ * spec styles nest and wrap, so `scalaSpecs` reads them.
  * Keep the owning class and framework on each target: a source file can contain several suites.
  */
 function scalaTargets(lines: string[]): RunTarget[] {
   const out: RunTarget[] = [];
-  const code = stripCommentsAndStrings(lines.join("\n")).split("\n");
+  const text = lines.join("\n");
+  const masked = stripCommentsAndStrings(text);
+  const code = masked.split("\n");
+  let offset = 0;
   let pkg = "";
   let imports = "";
   let suite: RunTarget | undefined;
@@ -432,6 +518,8 @@ function scalaTargets(lines: string[]): RunTarget[] {
   let bodyDepth = 0;
   for (let i = 0; i < code.length; i++) {
     const line = code[i]!;
+    const start = offset;
+    offset += line.length + 1;
     const trimmed = line.trim();
     if (!trimmed) continue;
     const before = depth;
@@ -456,6 +544,24 @@ function scalaTargets(lines: string[]): RunTarget[] {
             ? "scalatest"
             : undefined;
       suite = { line: i, kind: "suite", name, path: [name], className: pkg + name, scalaFramework };
+      const body = scalaFramework === "scalatest" && scalaClassBody(masked, start + line.search(/\S/));
+      const specs = body ? scalaSpecs(text, masked, body.start, body.end) : [];
+      if (specs.length) out.push(suite);
+      let at = start;
+      let specLine = i;
+      for (const { pos, path, tests } of specs) {
+        for (; at < pos; at++) if (masked[at] === "\n") specLine++;
+        // One icon a line, for the outermost: a scope written on one line runs its tests.
+        if (out.at(-1)!.line === specLine) continue;
+        out.push({
+          ...suite,
+          line: specLine,
+          kind: tests ? "suite" : "test",
+          name: `${name}.${path.join(" ")}`,
+          path: [name, ...path],
+          scalaTests: tests ?? [path.join(" ")],
+        });
+      }
       continue;
     }
     if (!suite || before !== bodyDepth) continue;
@@ -626,7 +732,9 @@ export function detectRunTargets(
     }
     case "ruby":
       // RSpec files (`spec/`) are not Minitest.
-      return /(^|\/)test_[^/]*\.rb$|_test\.rb$|(^|\/)tests?\//.test(relPath) ? rubyTargets(lines) : [];
+      return /(^|\/)test_[^/]*\.rb$|_test\.rb$|(^|\/)tests?\//.test(relPath)
+        ? rubyTargets(lines, !/_spec\.rb$/.test(relPath))
+        : [];
     default:
       return [];
   }
@@ -690,7 +798,11 @@ export function targetConfig(
     // One test needs the framework's filter after sbt's `--`; without one the whole suite would
     // run, which a single test's run is not, so there is none.
     const extra: string[] = [];
-    if (target.kind === "test") {
+    if (target.scalaTests) {
+      // ScalaTest's `-t` takes one exact name; its substring filter (`-z`) could match other scopes.
+      if (target.scalaTests.some((name) => /[\r\n;]/.test(name))) return null;
+      extra.push("--", ...target.scalaTests.map((name) => `-t ${JSON.stringify(name)}`));
+    } else if (target.kind === "test") {
       const name = target.path[target.path.length - 1]!;
       // `--tests=` takes a regular expression (junit-interface: `--tests=<REGEXPS>`), so the
       // name's metacharacters are escaped into a literal match.
@@ -705,10 +817,12 @@ export function targetConfig(
       } else if (target.scalaFramework === "scalatest") extra.push("--", "-t", JSON.stringify(name));
       else return null;
     }
-    const shortName = target.kind === "suite" ? target.path[target.path.length - 1]! : target.name;
+    const shortName =
+      target.kind === "suite" && !target.scalaTests ? target.path[target.path.length - 1]! : target.name;
     return {
       ...file,
-      id: `context:target:${file.id}:${target.path.join("/")}`,
+      // A scope's tests are part of what it runs: with others, it's another configuration.
+      id: ["context:target", file.id, target.path.join("/"), ...(target.scalaTests ?? [])].join(":"),
       name: shortName,
       args: withLast(file.args, (task) => [task.split(" ")[0], target.className, ...extra].join(" ")),
       env: { ...file.env },
@@ -717,8 +831,8 @@ export function targetConfig(
   if (target.className && (file.kind === "maven" || file.kind === "gradle")) {
     const method = target.kind === "test" ? target.path[target.path.length - 1] : undefined;
     // A Scala framework test name (`test("…")`) is not a JVM method: Gradle's `--tests` and
-    // Surefire's `#method` select methods, so one such test has no run of its own.
-    if (method && /\.scala$/.test(relPath) && !target.junit) return null;
+    // Surefire's `#method` select methods, so one such test (or scope) has no run of its own.
+    if (target.scalaTests || (method && /\.scala$/.test(relPath) && !target.junit)) return null;
     // Spock compiles a feature to a method of another name: the builds select it by the feature's name,
     // OpenIDEA's JUnit runner can't.
     if (target.spock) {
@@ -820,8 +934,9 @@ export function targetConfig(
       // Minitest's `--name=`: `Class#test_x` names one test exactly, a regexp the rest. The `=` form is one
       // argument: rake's test loader would `require` the value of `-n x`.
       const full = target.path[0]!;
-      const pattern =
-        target.kind === "test"
+      const pattern = target.rubySpec
+        ? rubyRegexpFilter(target.rubySpec, file.kind === "rake")
+        : target.kind === "test"
           ? rubyTestFilter(`${full}#${target.path[1]}`, file.kind === "rake")
           : target.rubyModule
             ? `/^${full}::/`

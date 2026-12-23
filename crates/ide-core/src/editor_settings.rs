@@ -308,6 +308,8 @@ impl Default for EditorTabsSettings {
 pub struct SmartKeysSettings {
     /// Home moves caret to first non-whitespace character.
     pub smart_home: bool,
+    /// End on blank line moves caret to indent position.
+    pub end_on_blank_line: bool,
     /// Use "CamelHumps" words.
     pub camel_humps: bool,
     pub pair_brackets: bool,
@@ -329,6 +331,8 @@ pub struct SmartKeysSettings {
     /// Advanced Settings: linewise paste `above` the caret | `caret` | `trim` at mid-line.
     pub line_paste_mode: String,
     pub escape_on_paste: bool,
+    /// JavaScript: typing `${` in a quoted string turns it into a template string.
+    pub template_string_on_brace: bool,
     pub smart_indent: bool,
     /// Enter › Insert documentation comment stub: Enter after `/**` closes the comment.
     pub insert_doc_stub: bool,
@@ -338,6 +342,8 @@ pub struct SmartKeysSettings {
     pub json_comma_on_enter: bool,
     /// JSON › Automatically add quotes to property names when typing ':'.
     pub json_quote_names: bool,
+    /// Python › Insert 'self' when defining a method: `(` after a method's name adds `self` or `cls`.
+    pub insert_python_self: bool,
     /// Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`.
     pub backspace_unindent: String,
     /// The styles Cycle Identifier Case goes through.
@@ -370,6 +376,7 @@ impl Default for SmartKeysSettings {
     fn default() -> Self {
         Self {
             smart_home: true,
+            end_on_blank_line: false,
             camel_humps: false,
             pair_brackets: true,
             pair_quotes: true,
@@ -383,11 +390,13 @@ impl Default for SmartKeysSettings {
             select_copied_line: true,
             line_paste_mode: "above".into(),
             escape_on_paste: true,
+            template_string_on_brace: true,
             smart_indent: true,
             insert_doc_stub: true,
             close_javadoc_tags: true,
             json_comma_on_enter: true,
             json_quote_names: true,
+            insert_python_self: true,
             backspace_unindent: "autoindent".into(),
             cycle_case: CycleCaseSettings::default(),
         }

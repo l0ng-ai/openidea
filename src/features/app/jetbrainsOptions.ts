@@ -53,6 +53,7 @@ export const EDITOR_NUMBERS: Record<string, Mapped> = {
 
 /** `<component name="CodeInsightSettings">`: on/off options. */
 export const CODE_INSIGHT_FLAGS: Record<string, Mapped> = {
+  SMART_END_ACTION: ["editor.smartKeys.endOnBlankLine", "End on blank line moves caret to indent position"],
   AUTOINSERT_PAIR_BRACKET: ["editor.smartKeys.pairBrackets", "Insert paired brackets (), [], {}"],
   AUTOINSERT_PAIR_QUOTE: ["editor.smartKeys.pairQuotes", "Insert pair quote"],
   SURROUND_SELECTION_ON_QUOTE_TYPED: [

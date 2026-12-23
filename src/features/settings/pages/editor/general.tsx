@@ -884,6 +884,7 @@ const SMART_KEYS = editorPage({
     "brackets",
     "quotes",
     "home",
+    "end",
     "camel humps",
     "copy",
     "cut",
@@ -903,6 +904,7 @@ const SMART_KEYS = editorPage({
     {
       items: [
         { t: "check", key: `${P}.smartKeys.smartHome`, label: "Home moves caret to first non-whitespace character" },
+        { t: "check", key: `${P}.smartKeys.endOnBlankLine`, label: "End on blank line moves caret to indent position" },
         {
           t: "check",
           key: `${P}.smartKeys.pairBrackets`,
@@ -1007,6 +1009,20 @@ const SMART_KEYS = editorPage({
           label: "Automatically add quotes to property names when typing ':'",
         },
       ],
+    },
+    {
+      title: "JavaScript",
+      items: [
+        {
+          t: "check",
+          key: `${P}.smartKeys.templateStringOnBrace`,
+          label: "Automatically replace string literal with template string on typing '${'",
+        },
+      ],
+    },
+    {
+      title: "Python",
+      items: [{ t: "check", key: `${P}.smartKeys.insertPythonSelf`, label: "Insert 'self' when defining a method" }],
     },
     {
       title: "Cycle Identifier Case",
