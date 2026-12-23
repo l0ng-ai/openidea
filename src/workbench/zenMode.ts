@@ -5,6 +5,7 @@
  */
 import { create } from "zustand";
 import { registerAction, type Action } from "@/platform/actions";
+import { getContext } from "@/platform/context";
 import { commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
 import { setDistractionFree, useDistractionFree } from "./distractionFree";
@@ -14,6 +15,18 @@ export const ZEN_MODE_ACTION = "view.toggleZenMode";
 /** This window's full-screen state, kept current by `installZenMode`. */
 export const useFullscreen = create<{ on: boolean }>(() => ({ on: false }));
 
+/** Whether leaving Presentation Mode turns full screen off, unless a Zen Mode entered in it (`zen`) still needs it. */
+export const presentationFullscreen = { owned: false, zen: false };
+
+/** Full screen only flips, so its changes run one after another: each reads the state the last one left. */
+let fullscreenChange: Promise<void> = Promise.resolve();
+
+export function changeFullscreen(change: () => Promise<void>): Promise<void> {
+  const done = fullscreenChange.then(change);
+  fullscreenChange = done.catch(() => {});
+  return done;
+}
+
 export function isZenMode(): boolean {
   return useDistractionFree.getState().active && useFullscreen.getState().on;
 }
@@ -22,7 +35,7 @@ function zenModeTitle(active: boolean): string {
   return active ? "Exit Zen Mode" : "Enter Zen Mode";
 }
 
-async function readFullscreen(): Promise<boolean> {
+export async function readFullscreen(): Promise<boolean> {
   return isTauri() ? commands.windowIsFullscreen() : document.fullscreenElement === document.documentElement;
 }
 
@@ -31,7 +44,7 @@ async function syncFullscreen() {
   if (on !== useFullscreen.getState().on) useFullscreen.setState({ on });
 }
 
-async function setFullscreen(on: boolean) {
+export async function setFullscreen(on: boolean) {
   if ((await readFullscreen()) === on) return;
   if (isTauri()) await commands.windowToggleFullscreen();
   else if (on) await document.documentElement.requestFullscreen?.();
@@ -43,12 +56,15 @@ async function setFullscreen(on: boolean) {
 let pending: Promise<void> | null = null;
 
 export function toggleZenMode(): Promise<void> {
-  pending ??= (async () => {
+  pending ??= changeFullscreen(async () => {
     await syncFullscreen();
     const on = !isZenMode();
     setDistractionFree(on);
-    await setFullscreen(on);
-  })().finally(() => (pending = null));
+    const presenting = getContext().presentationMode === true;
+    presentationFullscreen.zen = presenting && on;
+    if (presenting && !on) presentationFullscreen.owned = true;
+    else await setFullscreen(on);
+  }).finally(() => (pending = null));
   return pending;
 }
 
