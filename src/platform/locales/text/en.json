@@ -8515,5 +8515,18 @@
   "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.": "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.",
   "Conversation exported": "Conversation exported",
   "Cannot export conversation": "Cannot export conversation",
-  "This task has no messages to export": "This task has no messages to export"
+  "This task has no messages to export": "This task has no messages to export",
+  "Check RegExp": "Check RegExp",
+  "RegExp:": "RegExp:",
+  "Regular expression": "Regular expression",
+  "Sample:": "Sample:",
+  "Sample text": "Sample text",
+  "Matches the whole sample": "Matches the whole sample",
+  "Matches an empty string in the sample": "Matches an empty string in the sample",
+  "Matches part of the sample: {text}": "Matches part of the sample: {text}",
+  "No match": "No match",
+  "Invalid expression: {message}": "Invalid expression: {message}",
+  "Can't check: the IDE's web view doesn't support {syntax}": "Can't check: the IDE's web view doesn't support {syntax}",
+  "Stopped: the match takes too long (possibly catastrophic backtracking)": "Stopped: the match takes too long (possibly catastrophic backtracking)",
+  "Could not run the check": "Could not run the check"
 }
