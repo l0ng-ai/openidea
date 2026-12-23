@@ -2919,6 +2919,7 @@ mod tests {
 
     fn sample_task(id: &str, provider: &str) -> AgentTask {
         AgentTask {
+            turn_ended: false,
             project_root: None,
             id: id.into(),
             title: format!("Task {id}"),

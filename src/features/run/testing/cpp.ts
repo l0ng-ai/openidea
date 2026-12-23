@@ -245,25 +245,42 @@ export interface CppTestDeclaration {
   macro: string;
 }
 
-const GTEST_DECL = /^\s*(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P|FRIEND_TEST)\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)/;
-const CASE_DECL =
-  /^\s*(TEST_CASE|SCENARIO|TEST_CASE_METHOD|TEMPLATE_TEST_CASE|DOCTEST_TEST_CASE)\s*\(\s*(?:[\w:]+\s*,\s*)?"((?:[^"\\]|\\.)*)"/;
+/** The string literals of a test name: a long one is wrapped into several that the compiler joins. */
+const NAME = String.raw`((?:"(?:[^"\\\n]|\\.)*"\s*)+)`;
+/** A fixture class: `Fix`, `Fix<int>` or, with a comma, `(Fix<int, char>)`. */
+const FIXTURE = String.raw`(?:[^"(),]+|\s*\([^"()]*\)\s*)`;
+/** GoogleTest's macros, those that take a name first, and those that take a fixture before it. */
+const TEST_DECL = new RegExp(
+  String.raw`^[ \t]*(?:` +
+    [
+      String.raw`(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P)\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)`,
+      String.raw`((?:DOCTEST_)?TEST_CASE(?:_TEMPLATE(?:_DEFINE)?)?|SCENARIO|TEMPLATE_(?:PRODUCT_|LIST_)?TEST_CASE(?:_SIG)?)\s*\(\s*${NAME}`,
+      String.raw`((?:DOCTEST_)?TEST_CASE_FIXTURE|TEST_CASE_METHOD|TEST_CASE_PERSISTENT_FIXTURE|SCENARIO_METHOD|TEMPLATE_(?:PRODUCT_|LIST_)?TEST_CASE_METHOD(?:_SIG)?)\s*\(${FIXTURE},\s*${NAME}`,
+    ].join("|") +
+    ")",
+  "gm",
+);
 
-/** `TEST(Suite, Name)` and the like, and `TEST_CASE("name")`, in `content`. */
+/** The text of adjacent string literals. */
+const joinLiterals = (source: string) =>
+  [...source.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]!.replace(/\\(.)/g, "$1")).join("");
+
+/** `TEST(Suite, Name)` and the like, and `TEST_CASE("name")`, in `content`; their arguments may be wrapped. */
 export function cppTestDeclarations(content: string): CppTestDeclaration[] {
   const out: CppTestDeclaration[] = [];
-  content.split("\n").forEach((text, line) => {
-    const g = GTEST_DECL.exec(text);
-    if (g && g[1] !== "FRIEND_TEST") {
-      out.push({ line, path: [g[2]!, g[3]!], macro: g[1]! });
-      return;
+  let line = 0;
+  let from = 0;
+  for (const m of content.matchAll(TEST_DECL)) {
+    line += content.slice(from, m.index).split("\n").length - 1;
+    from = m.index;
+    if (m[1]) {
+      out.push({ line, path: [m[2]!, m[3]!], macro: m[1] });
+      continue;
     }
-    const c = CASE_DECL.exec(text);
-    if (c) {
-      const name = c[2]!.replace(/\\(.)/g, "$1");
-      out.push({ line, path: [c[1] === "SCENARIO" ? `Scenario: ${name}` : name], macro: c[1]! });
-    }
-  });
+    const macro = (m[4] ?? m[6])!;
+    const name = joinLiterals((m[5] ?? m[7])!);
+    out.push({ line, path: [macro.startsWith("SCENARIO") ? `Scenario: ${name}` : name], macro });
+  }
   return out;
 }
 
@@ -291,10 +308,13 @@ export function cppTestFilter(framework: CppFramework, test: CppTestDeclaration)
     case "catch2": {
       const spec = escapeSpec(first!, /[\\,[\]*"~]/g);
       // TEMPLATE_TEST_CASE("name", …, int, float) registers `name - int`, `name - float`.
-      return [test.macro === "TEMPLATE_TEST_CASE" ? `${spec} - *` : spec];
+      return [test.macro.startsWith("TEMPLATE_") ? `${spec} - *` : spec];
     }
-    case "doctest":
-      return [`--test-case=${escapeSpec(first!, /[\\,*?]/g)}`];
+    case "doctest": {
+      const spec = escapeSpec(first!, /[\\,*?]/g);
+      // TEST_CASE_TEMPLATE("name", T, int, float) registers `name<int>`, `name<float>`.
+      return [`--test-case=${test.macro.includes("TEST_CASE_TEMPLATE") ? `${spec}<*` : spec}`];
+    }
     case "ctest":
       return [];
   }

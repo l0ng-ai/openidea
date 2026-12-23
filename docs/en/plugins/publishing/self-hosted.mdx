@@ -23,11 +23,12 @@ With `--publisher`, `--name` and `--key`, `index`:
 
 Without a key, `index` lists every package in the folder, each checked against the publishers the index already has. A package from a publisher the index doesn't know is refused.
 
-| Option                | Meaning                                                                                                                      |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `--out FILE`          | Write the index somewhere other than `<dir>/index.json`                                                                      |
-| `--download-base URL` | Write absolute download URLs (`<URL>/<file>`), so each version stays where it was first published                            |
-| `--previous-key F`    | The publisher's earlier key, which endorses the new `--key` (see [key rotation](/en/plugins/publishing/policy#key-rotation)) |
+| Option                                     | Meaning                                                                                                                      |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `--out FILE`                               | Write the index somewhere other than `<dir>/index.json`                                                                      |
+| `--download-base URL`                      | Write absolute download URLs (`<URL>/<file>`), so each version stays where it was first published                            |
+| `--screenshots DIR --screenshots-base URL` | Write the plugins' screenshots to `DIR`, served at `URL`, instead of `<dir>/screenshots` next to the index                   |
+| `--previous-key F`                         | The publisher's earlier key, which endorses the new `--key` (see [key rotation](/en/plugins/publishing/policy#key-rotation)) |
 
 `index` refuses to rewrite an index in a newer format than the tool writes; update `openidea-plugin` first.
 

@@ -71,6 +71,41 @@ describe("findOutputLinks", () => {
     expect(files("/Users/Work in Progress/test.php:15")).toMatchObject([{ path: "/Users/Work in Progress/test.php" }]);
   });
 
+  it.each([
+    ["/Users/me/My%20Project/index.mjs", "/Users/me/My Project/index.mjs"],
+    ["/w/%5Bx%5D%20(%C3%A9)%25/index.mjs", "/w/[x] (é)%/index.mjs"],
+    ["/C:/Users/me/My%20Project/index.mjs", "C:/Users/me/My Project/index.mjs"],
+    ["/w/app/[id]/page.mjs", "/w/app/[id]/page.mjs"],
+    ["/w/my%20app/server", "/w/my app/server"],
+  ])("decodes the file URL file://%s", (encoded, path) => {
+    const url = `file://${encoded}`;
+    const at = { path, line: 3, col: 9, resolve: "path", text: `${url}:3:9` };
+    expect(files(`    at ${url}:3:9`)).toEqual([at]);
+    expect(files(`    at async run (${url}:3:9)`)).toEqual([at]);
+    expect(files(`${url}:3`)).toEqual([{ path, line: 3, col: undefined, resolve: "path", text: `${url}:3` }]);
+  });
+
+  it("finds every encoded file URL in a line, but not one inside a web address", () => {
+    expect(files("file:///a%20b/x.mjs:1:2 file:///a%20b/y.mjs:3:4 src/z.ts:5:6")).toMatchObject([
+      { path: "/a b/x.mjs", line: 1 },
+      { path: "/a b/y.mjs", line: 3 },
+      { path: "src/z.ts", line: 5 },
+    ]);
+    expect(files("https://example.org/?u=file:///a%20b/x.mjs:1:2")).toEqual([]);
+    expect(files("see file:///a%20b/x.mjs")).toEqual([]);
+  });
+
+  it("does not link a file URL cut short or run into the next path", () => {
+    expect(files("file:///w/10:30/x.mjs:3:9")).toMatchObject([{ path: "30/x.mjs", line: 3 }]);
+    expect(files("file:///w/a.mjs?t=170:3:9")).toEqual([]);
+    expect(files("见file:///w/a.ts，src/c.ts:3")).toMatchObject([{ path: "src/c.ts", line: 3 }]);
+    expect(files("e: file:///w/a%20b.kt:3:5: error")).toMatchObject([{ path: "/w/a b.kt", line: 3, col: 5 }]);
+  });
+
+  it("does not decode a file URL with a broken escape", () => {
+    expect(files("file:///w/100%/a.mjs:1:2")).toMatchObject([{ path: "/a.mjs" }]);
+  });
+
   it("stops at earlier file names and URLs without coordinates", () => {
     expect(files("MyApp/src/main.ts failed on test.ts:10")).toMatchObject([{ path: "test.ts" }]);
     expect(files("https://example.org/log failed on test.ts:10")).toMatchObject([{ path: "test.ts" }]);

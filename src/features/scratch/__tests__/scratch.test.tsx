@@ -144,6 +144,30 @@ describe("scratch language from a selection", () => {
     );
   });
 
+  it("keeps the language of code that looks like another language", () => {
+    const langs = [
+      ...["typescript", "typescriptreact", "vue", "csharp", "kotlin", "swift", "cpp", "python"],
+      ...["javascript", "java", "go", "c", "html", "sql", "markdown"],
+    ].map((id) => ({ id, name: id, ext: id, extensions: [id] }));
+    const infer = (language: string, text: string) =>
+      scratchLanguageForSelection(source(language, "/p/file"), text, langs)?.id;
+
+    expect(infer("typescript", 'import { a } from "./a";\nconst b: number = a;')).toBe("typescript");
+    expect(infer("typescriptreact", '<div className="a">{name}</div>')).toBe("typescriptreact");
+    expect(infer("vue", "<script setup>\nconst a = 1;\n</script>")).toBe("vue");
+    expect(infer("csharp", "public class Foo : Bar { }")).toBe("csharp");
+    expect(infer("kotlin", "private class Foo(val a: Int)")).toBe("kotlin");
+    expect(infer("swift", "func greet(name: String) -> String { name }")).toBe("swift");
+    expect(infer("cpp", '#include "widget.h"')).toBe("cpp");
+    expect(infer("python", "with Session() as session:\n    session.execute(select(User))")).toBe("python");
+
+    // Prose says nothing about the fragment, and a string in code can hold a query or a page.
+    expect(infer("markdown", "func main() {}")).toBe("go");
+    expect(infer("markdown", "with recent (id) as (\n  select id from users\n)\nselect * from recent")).toBe("sql");
+    expect(infer("java", "SELECT id FROM users")).toBe("sql");
+    expect(infer("java", "<div>Hello</div>")).toBe("html");
+  });
+
   it("matches every source extension, including compound and upper-case extensions", () => {
     expect(scratchLanguageForSelection(source("unknown", "/p/types.PYI"), "value = 42", SELECTION_LANGS)?.id).toBe(
       "python",

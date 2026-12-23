@@ -135,6 +135,12 @@ const INLINE_MARKER = /(?:^|\s)(?:\/\/|\/\*|<!--|#|--|\{-|\(\*)/;
 // whitespace or the keyword, which drops `${a}//${b}`, `url(//cdn`, `(//|#)` and `f(x)//2`, and only while the
 // comment is open, which drops `f(/* a */b)`.
 const GLUED_MARKER = /[;,(){}]\/\/(?:\s|$)|[;,({[]\/\*(?!.*?\*\/)(?:[\s*]|$)|><!--(?!.*?-->)/;
+// Template comments while open: Jinja/Twig/Django `{# #}`, Razor `@* *@`, JSP `<%-- --%>`, FreeMarker `<#-- -->`,
+// Blade `{{-- --}}`, ERB `<%# %>`. `{#` needs whitespace after it, which drops Svelte's `{#if`, shell's `${#TODO}`
+// and JS's `{#TODO = 1`, and no `{` before it (Handlebars `{{# `).
+const TEMPLATE_MARKER =
+  /(?:^|[^{])\{#-?\s(?!.*?#\})|@\*(?=\s|$)(?!.*?\*@)|<%-?#(?=\s|$)(?!.*?%>)|<%--(?=\s|$)(?!.*?--%>)|<#--(?=\s|$)(?!.*?-->)|\{\{--(?=\s|$)(?!.*?--\}\})/;
+const TEMPLATE_END = /\s*(?:-?#\}|\*@|--\}\}|-{0,2}%>)\s*$/;
 const LINE_START_MARKER = /^\s*(?:\*|;|%|"""|''')/;
 // A long line the backend truncated (ide-search line.rs, `textOffset > 0`) doesn't start at the real line
 // start, so neither rule can apply: any marker counts, a false positive rather than a missed TODO.
@@ -142,7 +148,7 @@ const LENIENT_MARKER = /(\/\/|\/\*|<!--|#|--|\{-|\(\*|\*|;|%|"""|''')/;
 
 export function looksLikeComment(prefix: string, truncated = false): boolean {
   if (truncated) return LENIENT_MARKER.test(prefix);
-  return INLINE_MARKER.test(prefix) || GLUED_MARKER.test(prefix) || LINE_START_MARKER.test(prefix);
+  return [INLINE_MARKER, GLUED_MARKER, TEMPLATE_MARKER, LINE_START_MARKER].some((marker) => marker.test(prefix));
 }
 
 /** The keyword may bring the marker itself: `#TODO`, `//@todo`. */
@@ -153,9 +159,10 @@ function inComment(prefix: string, keyword: string, truncated: boolean): boolean
   return false;
 }
 
-function cleanText(text: string): string {
+function cleanText(text: string, prefix: string): string {
   // Brackets and separators may follow `*/`: JSX `{/* TODO */}`, `f(/* TODO */);`.
-  return text.replace(/\s*(\*\/[\s)\]};,]*|-->|-\}|\*\)|"""|''')\s*$/, "").replace(/\s+$/, "");
+  const cleaned = text.replace(/\s*(\*\/[\s)\]};,]*|-->|-\}|\*\)|"""|''')\s*$/, "").replace(/\s+$/, "");
+  return TEMPLATE_MARKER.test(prefix) ? cleaned.replace(TEMPLATE_END, "") : cleaned;
 }
 
 function patternFor(s: TodoSettings, matched: string): TodoPattern | undefined {
@@ -180,7 +187,7 @@ export function itemsFromMatches(fm: FileMatches, s: TodoSettings): TodoItem[] {
         line: lm.line,
         col: lm.textOffset + start,
         keyword: p.keyword.trim(),
-        text: cleanText(lm.text.slice(start)),
+        text: cleanText(lm.text.slice(start), lm.text.slice(0, start)),
       });
     }
   }
@@ -213,7 +220,7 @@ export function scanText(path: string, text: string, s: TodoSettings): TodoItem[
       line,
       col: idx - lineStart,
       keyword: p.keyword.trim(),
-      text: cleanText(text.slice(idx, previewEnd)),
+      text: cleanText(text.slice(idx, previewEnd), text.slice(lineStart, idx)),
     });
   }
   return out;

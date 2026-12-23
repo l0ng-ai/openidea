@@ -1,5 +1,5 @@
 /** Link detection in terminal lines: URLs and `path:line[:col]` file locations. */
-import { CJK_PUNCTUATION } from "@/platform/urlText";
+import { CJK_PUNCTUATION, fileUrlTarget } from "@/platform/urlText";
 
 export type TerminalLink =
   | { kind: "url"; start: number; end: number; text: string; url: string }
@@ -17,10 +17,21 @@ const URL_RE = new RegExp(`\\b(?:https?:\\/\\/[^\\s<>"'\`${CJK_PUNCTUATION}]+|fi
 
 // `src/main.rs:10:5`, `./a/b.ts:3`, `/abs/x.py:12`, `foo.go(12,3)`, `Foo.kt:22`,
 // and Windows paths: `src\main.rs:10:5`, `.\main.go:5:2`, `C:\p\Program.cs(10,5)`.
-// Names after a separator may hold any letters (`src/组件/App.tsx:12`, `C:\Users\José\a.js:3`). The first
-// name stays ASCII: CJK text runs into a path without a space (`在src/a.ts:3行`).
-const FILE_RE =
-  /((?:(?:(?:[A-Za-z]:|~|\.{1,2})?[\\/]|~?[\w.@+-]+[\\/])(?:[\p{L}\p{M}\w.@+-]+[\\/])*[\p{L}\p{M}\w@+-][\p{L}\p{M}\w.@+-]*|(?:~|\.{1,2})?[\w@+-][\w.@+-]*)\.[A-Za-z][\w]{0,9})(?::(\d+)(?::(\d+))?|\((\d+)(?:[,:](\d+))?\))/gu;
+// Names after a separator may hold any letters (`src/组件/App.tsx:12`, `C:\Users\José\a.js:3`) and balanced
+// brackets (`app/(shop)/[...slug]/page.tsx:3`). The first name stays plain ASCII: CJK text and `[tag]` prefixes
+// run into a path without a space (`在src/a.ts:3行`).
+const BRACKETED = String.raw`[\p{L}\p{M}\w.@+,=-]+`;
+// `(3,5)` and `(3)` are the line and column of the name before them.
+const GROUP = String.raw`(?:\[(?:${BRACKETED}|\[${BRACKETED}\])\]|\((?!\d+(?:,\d+)?\))${BRACKETED}\))`;
+const DIR = String.raw`(?:[\p{L}\p{M}\w.@+-]|${GROUP})+[\\/]`;
+const NAME = String.raw`(?:[\p{L}\p{M}\w@+-]|${GROUP})(?:[\p{L}\p{M}\w.@+-]|${GROUP})*`;
+// Matched first, without a path, so that a bundler's label isn't read as a folder:
+// `turbopack:///[project]/src/a.ts`, `webpack://_N_E/(rsc)/./src/a.ts`.
+const BUNDLER_LABEL = String.raw`:\/\/[\p{L}\p{M}\w.@+\/-]*${GROUP}`;
+const FILE_RE = new RegExp(
+  String.raw`${BUNDLER_LABEL}|((?:(?:(?:[A-Za-z]:|~|\.{1,2})?[\\/]|~?[\w.@+-]+[\\/])(?:${DIR})*${NAME}|(?:~|\.{1,2})?[\w@+-][\w.@+-]*)\.[A-Za-z][\w]{0,9})(?::(\d+)(?::(\d+))?|\((\d+)(?:[,:](\d+))?\))`,
+  "gu",
+);
 
 /** Strips trailing punctuation that is almost never part of a URL (keeps balanced parens). */
 export function trimUrl(url: string): string {
@@ -43,24 +54,6 @@ export function trimUrl(url: string): string {
     }
     return out;
   }
-}
-
-/**
- * A `file://` URL (compiler output such as Kotlin's `file:///src/A.kt:15:56`) as a file location:
- * it opens in the editor, on the machine the terminal runs on, like a plain path.
- */
-function fileUrlTarget(url: string): { path: string; line?: number; col?: number } | null {
-  const m = /^file:\/\/[^/]*(\/.*?)(?::(\d+)(?::(\d+))?)?$/i.exec(url);
-  if (!m) return null;
-  let path: string;
-  try {
-    path = decodeURIComponent(m[1]!);
-  } catch {
-    return null;
-  }
-  // `file:///C:/x` is the Windows path `C:/x`.
-  if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
-  return { path, line: m[2] ? Number(m[2]) : undefined, col: m[3] ? Number(m[3]) : undefined };
 }
 
 function scanUrls(text: string): TerminalLink[] {
@@ -91,6 +84,7 @@ export function findTerminalLinks(text: string): TerminalLink[] {
   for (const token of text.matchAll(/\S+/g)) {
     if (!/[:(]\d/.test(token[0])) continue;
     for (const m of token[0].matchAll(FILE_RE)) {
+      if (!m[1]) continue;
       const start = token.index + m.index;
       if (start > 0 && /[\w/.~-]/.test(text[start - 1]!)) continue;
       const end = start + m[0].length;
@@ -102,7 +96,7 @@ export function findTerminalLinks(text: string): TerminalLink[] {
         start,
         end,
         text: m[0],
-        path: m[1]!,
+        path: m[1],
         line: Number.isFinite(line) ? line : undefined,
         col: colRaw ? Number(colRaw) : undefined,
       });

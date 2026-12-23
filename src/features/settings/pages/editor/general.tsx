@@ -7,7 +7,12 @@
  */
 import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
-import { MAX_CODE_INSIGHT_FILE_SIZE_MB, OPT_IN_GUTTER_ICON_GROUPS, gutterIconGroupOn } from "@/platform/editorSettings";
+import {
+  MAX_CODE_INSIGHT_FILE_SIZE_MB,
+  MAX_VERTICAL_SCROLL_OFFSET,
+  OPT_IN_GUTTER_ICON_GROUPS,
+  gutterIconGroupOn,
+} from "@/platform/editorSettings";
 import { commands, isTauri } from "@/platform/ipc";
 import { Checkbox, Icon, Radio, type IconName } from "@/ui";
 import { Row, SearchLabel, Select } from "../../components/Form";
@@ -187,6 +192,31 @@ const GENERAL = editorPage({
           options: [
             { value: "center", label: "Prefer scrolling editor canvas to keep caret line centered" },
             { value: "minimize", label: "Prefer moving caret line to minimize editor scrolling" },
+          ],
+        },
+        {
+          t: "number",
+          key: `${P}.general.verticalScrollOffset`,
+          label: "Vertical scroll offset",
+          min: 0,
+          max: MAX_VERTICAL_SCROLL_OFFSET,
+          hint: "Lines to keep visible above and below the caret.",
+        },
+      ],
+    },
+    {
+      title: "Caret Movement",
+      items: [
+        {
+          t: "select",
+          key: `${P}.general.wordMoveStops`,
+          label: "When moving by words",
+          options: [
+            { value: "current", label: "Jump to the current word boundaries" },
+            { value: "neighbor", label: "Jump to the next/previous word boundaries" },
+            { value: "start", label: "Always jump to the word start" },
+            { value: "end", label: "Always jump to the word end" },
+            { value: "both", label: "Stop at both word boundaries" },
           ],
         },
       ],
@@ -529,6 +559,12 @@ const COMPLETION = editorPage({
           key: `${P}.completion.parameterInfo`,
           label: "Show the parameter info popup in",
           inline: ms(`${P}.completion.parameterInfoDelay`),
+        },
+        {
+          t: "check",
+          key: `${P}.completion.showFullMethodSignatures`,
+          label: "Show full method signatures",
+          hint: "Show the method name and return type in the parameter info popup.",
         },
       ],
     },
@@ -956,6 +992,10 @@ const SMART_KEYS = editorPage({
           label: "Escape text on paste in string literals",
         },
       ],
+    },
+    {
+      title: "JavaDoc",
+      items: [{ t: "check", key: `${P}.smartKeys.closeJavadocTags`, label: "Automatically insert closing tag" }],
     },
     {
       title: "Cycle Identifier Case",

@@ -69,7 +69,9 @@ fn rust_module_prefix(rel: &str) -> Vec<String> {
     parts
 }
 
-re!(RUST_TEST_ATTR, r"^#\[(?:[\w:]+::)?test\b|^#\[(?:tokio|async_std|actix_rt|rstest|test_case)(?:::\w+)?\b");
+re!(RUST_TEST_ATTR, r"^#\[(?:(?:[\w:]+::)?(?:test|rstest)|test_case(?:::\w+)?)\s*[\](]");
+// A whole `#[…]` attribute, with one level of brackets inside.
+re!(RUST_ATTR, r"^#\[(?:[^\[\]]|\[[^\[\]]*\])*\]\s*");
 re!(RUST_CFG_TEST, r"^#\[cfg\(test\)\]");
 re!(RUST_FN, r"^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)");
 re!(RUST_MOD, r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{");
@@ -85,14 +87,16 @@ fn rust_targets(lines: &[&str], rel: &str) -> Vec<Target> {
     for (i, raw) in lines.iter().enumerate() {
         let line = code_only(raw);
         let trimmed = line.trim();
-        if RUST_TEST_ATTR.is_match(trimmed) {
-            pending_test = true;
-        }
-        if RUST_CFG_TEST.is_match(trimmed) {
-            pending_cfg_test = true;
+        // The line after its leading attributes.
+        let mut item = trimmed;
+        loop {
+            pending_test |= RUST_TEST_ATTR.is_match(item);
+            pending_cfg_test |= RUST_CFG_TEST.is_match(item);
+            let Some(attr) = RUST_ATTR.find(item) else { break };
+            item = &item[attr.end()..];
         }
         let mod_path = || prefix.iter().cloned().chain(mods.iter().map(|m| m.0.clone())).collect::<Vec<_>>();
-        if let Some(f) = RUST_FN.captures(trimmed) {
+        if let Some(f) = RUST_FN.captures(item) {
             let name = f[1].to_owned();
             if pending_test {
                 let mut path = mod_path();
@@ -103,7 +107,7 @@ fn rust_targets(lines: &[&str], rel: &str) -> Vec<Target> {
             }
             pending_test = false;
             pending_cfg_test = false;
-        } else if let Some(m) = RUST_MOD.captures(trimmed) {
+        } else if let Some(m) = RUST_MOD.captures(item) {
             let name = m[1].to_owned();
             let mut path = mod_path();
             path.push(name.clone());
@@ -1212,6 +1216,60 @@ mod tests {
             [(1, Kind::Test, "foo/bar/x".into())]
         );
         assert!(detect("fn main() {}", "src/lib.rs").is_empty());
+    }
+
+    #[test]
+    fn rust_async_main_is_a_program() {
+        for attr in ["#[tokio::main]", "#[tokio::main(flavor = \"current_thread\")]", "#[async_std::main]"] {
+            let src = format!("{attr}\nasync fn main() {{}}\nfn next() {{}}");
+            assert_eq!(pick(&detect(&src, "src/main.rs")), [(1, Kind::Main, String::new())], "{attr}");
+            assert!(detect(&src, "src/lib.rs").is_empty(), "{attr}");
+        }
+        assert!(detect("#[rstest::fixture]\nfn x() {}", "src/lib.rs").is_empty());
+        for attr in [
+            "#[tokio::test(flavor = \"multi_thread\")]",
+            "#[::core::prelude::v1::test]",
+            "#[rstest]",
+            "#[rstest::rstest]",
+            "#[test_case(1, 2; \"adds\")]",
+            "#[test_case::test_case(1)]",
+        ] {
+            let src = format!("{attr}\nfn x() {{}}");
+            assert_eq!(pick(&detect(&src, "src/lib.rs")), [(1, Kind::Test, "x".into())], "{attr}");
+        }
+    }
+
+    #[test]
+    fn rust_attributes_on_the_line_of_their_item() {
+        let src = [
+            "#[tokio::main] async fn main() {}",
+            "mod plain {",
+            "    #[test] fn a() {}",
+            "}",
+            "#[cfg(test)] mod checks {",
+            "    #[test] #[ignore] pub fn b() {}",
+            "    #[rstest] #[case([1, 2])] fn c(#[case] v: [u8; 2]) {}",
+            "    #[inline] fn helper() {}",
+            "    #[test] /* slow */",
+            "    fn d() {}",
+            "    #[rstest]",
+            "    #[case(\"](http://x)\")]",
+            "    fn e(#[case] s: &str) {}",
+            "}",
+        ]
+        .join("\n");
+        assert_eq!(
+            pick(&detect(&src, "src/main.rs")),
+            [
+                (0, Kind::Main, String::new()),
+                (2, Kind::Test, "plain/a".into()),
+                (4, Kind::Suite, "checks".into()),
+                (5, Kind::Test, "checks/b".into()),
+                (6, Kind::Test, "checks/c".into()),
+                (9, Kind::Test, "checks/d".into()),
+                (12, Kind::Test, "checks/e".into()),
+            ]
+        );
     }
 
     #[test]

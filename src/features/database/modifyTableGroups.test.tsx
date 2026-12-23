@@ -394,6 +394,52 @@ describe("Modify Table's list (DataGrip)", () => {
     expect(screen.getByLabelText("Preview SQL").textContent).toContain("references public.orders (id);");
   });
 
+  it("adds and drops check constraints, previewing each statement", () => {
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "pg", driver: "postgres" }],
+      details: {
+        [detailsKey("pg", "public", "lines")]: {
+          status: "ok",
+          value: {
+            columns: [column("id", "integer", true), column("qty", "integer")],
+            indexes: [],
+            foreignKeys: [],
+            triggers: [],
+            checks: [{ name: "lines_check", expression: "(qty > 0)" }],
+          },
+        },
+      },
+    } as never);
+    openDialog({ kind: "modifyTable", id: "pg", schema: "public", table: "lines" });
+    render(<ObjectDialogs />);
+    const preview = () => screen.getByLabelText("Preview SQL").textContent;
+    expect(rows("Checks")).toEqual(["lines_check(qty > 0)"]);
+
+    // Its name keeps clear of the existing check's, and it needs an expression.
+    fireEvent.click(screen.getByRole("button", { name: "Add Check" }));
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "lines_check_2");
+    expect(preview()).toBe("-- no changes");
+    fireEvent.change(screen.getByLabelText("Expression"), { target: { value: "qty between 1 and 99" } });
+
+    // The existing check can be dropped, not edited.
+    fireEvent.mouseDown(within(screen.getByRole("group", { name: "Checks" })).getByText("lines_check"));
+    expect(screen.getByLabelText("Expression")).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("button", { name: "Drop Check" }));
+    expect(preview()).toBe(
+      [
+        "alter table public.lines drop constraint lines_check;",
+        "alter table public.lines add constraint lines_check_2 check (qty between 1 and 99);",
+      ].join("\n"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Keep Check" }));
+
+    // A new one is removed from the list instead.
+    fireEvent.mouseDown(within(screen.getByRole("group", { name: "Checks" })).getByText("lines_check_2"));
+    fireEvent.click(screen.getByRole("button", { name: "Drop Check" }));
+    expect(rows("Checks")).toEqual(["lines_check(qty > 0)"]);
+    expect(preview()).toBe("-- no changes");
+  });
+
   it("scrolls an added key into view", () => {
     const scrolled: string[] = [];
     const original = Element.prototype.scrollIntoView;
@@ -409,9 +455,10 @@ describe("Modify Table's list (DataGrip)", () => {
     }
   });
 
-  it("offers no foreign keys on SQLite, which cannot add or drop one", () => {
+  it("offers no foreign keys or checks on SQLite, which cannot add or drop one", () => {
     open();
     expect(screen.queryByRole("button", { name: "Add Foreign Key" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add Check" })).toBeNull();
     fireEvent.mouseDown(within(screen.getByRole("group", { name: "Foreign Keys" })).getByText("(customer_id)"));
     expect(screen.getByRole("button", { name: "Drop Foreign Key" })).toHaveProperty("disabled", true);
   });

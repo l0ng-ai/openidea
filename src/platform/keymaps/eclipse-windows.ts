@@ -131,6 +131,7 @@ export const eclipseWindows: Record<string, string[]> = {
   "editor.moveToPageTop": [],
   "editor.moveToPageBottom": [],
   "code.quickDocumentation": ["Shift+Ctrl+Space", "F2"],
+  "code.externalDocumentation": ["Shift+F2"],
   "db.quickDoc": ["Shift+Ctrl+Space", "F2"],
   "localHistory.recentChanges": [],
   "localHistory.showSelectionHistory": [],

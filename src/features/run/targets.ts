@@ -9,6 +9,8 @@
 import { inTripleQuotes, pythonBodyLine, pythonTargets } from "./pythonTargets";
 import { goTargets } from "./goTargets";
 import { csharpTargets } from "./csharpTargets";
+import { jsTargets } from "./jsTargets";
+import { spockFilter, spockTargets } from "./spockTargets";
 import { formatArgs } from "./configs";
 import type { RunConfig } from "@/platform/ipc";
 import { applicationConfig, junitRunnerConfig, jvmTestConfig, runsJunitInIde } from "./application";
@@ -28,6 +30,8 @@ export type TargetKind = "main" | "test" | "suite" | "generate";
 export interface RunTarget {
   /** 0-based line of the declaration. */
   line: number;
+  /** 0-based last line of the declaration, when its title is below `line` (after an `it.each` table). */
+  endLine?: number;
   kind: TargetKind;
   /** Display name (`adds_numbers`, `math > adds`). */
   name: string;
@@ -49,6 +53,8 @@ export interface RunTarget {
   /** JVM: a JUnit `@Test` method (sbt's JUnit interfaces select one test by its name). */
   junit?: boolean;
   scalaFramework?: "munit" | "scalatest";
+  /** Groovy: a Spock specification or one of its feature methods. */
+  spock?: boolean;
 }
 
 /** Above this size we skip detection (generated / minified files). */
@@ -89,6 +95,10 @@ function rustModulePrefix(relPath: string): string[] {
   return parts;
 }
 
+const RUST_TEST_ATTR = /^#\[(?:(?:[\w:]+::)?(?:test|rstest)|test_case(?:::\w+)?)\s*[\](]/;
+/** A whole `#[…]` attribute, with one level of brackets inside. */
+const RUST_ATTR = /^#\[(?:[^[\]]|\[[^[\]]*\])*\]\s*/;
+
 function rustTargets(
   lines: string[],
   relPath: string,
@@ -110,11 +120,17 @@ function rustTargets(
     const raw = lines[i]!;
     const line = codeOnly(raw);
     const trimmed = line.trim();
-    if (/^#\[(?:[\w:]+::)?test\b|^#\[(?:tokio|async_std|actix_rt|rstest|test_case)(?:::\w+)?\b/.test(trimmed))
-      pendingTest = true;
-    if (/^#\[cfg\(test\)\]/.test(trimmed)) pendingCfgTest = true;
-    const fn = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/.exec(trimmed);
-    const mod = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{/.exec(trimmed);
+    /** The line after its leading attributes. */
+    let item = trimmed;
+    for (;;) {
+      if (RUST_TEST_ATTR.test(item)) pendingTest = true;
+      if (/^#\[cfg\(test\)\]/.test(item)) pendingCfgTest = true;
+      const attr = RUST_ATTR.exec(item);
+      if (!attr) break;
+      item = item.slice(attr[0].length);
+    }
+    const fn = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/.exec(item);
+    const mod = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{/.exec(item);
     if (fn) {
       const modPath = [...prefix, ...mods.map((m) => m.name)];
       if (pendingTest) out.push({ line: i, kind: "test", name: fn[1]!, path: [...modPath, fn[1]!] });
@@ -145,31 +161,6 @@ function rustTargets(
       t.kind !== "suite" ||
       out.some((o) => o.kind === "test" && o.path.length > t.path.length && t.path.every((p, k) => o.path[k] === p)),
   );
-}
-
-/**
- * Jest / Vitest `describe` / `test` / `it` (Mocha's `specify` and Jasmine's `fdescribe` / `fit` /
- * `xdescribe` / `xit` too), and Playwright's `test.describe` and modifiers.
- */
-const JS_RE =
-  /^(\s*)(test\.describe|[fx]?describe|suite|context|test|[fx]?it|specify)\b(?:\.(?:only|skip|todo|concurrent|failing|sequential|fixme|fail|serial|parallel))*(\.each\s*(?:\(.*?\)|`[^`]*`))?\s*\(\s*(['"`])((?:\\.|(?!\4).)*)\4/;
-
-function jsTargets(lines: string[]): RunTarget[] {
-  const out: RunTarget[] = [];
-  const stack: Array<{ indent: number; name: string }> = [];
-  for (let i = 0; i < lines.length; i++) {
-    const m = JS_RE.exec(lines[i]!);
-    if (!m) continue;
-    const indent = indentOf(m[1]!);
-    while (stack.length && stack[stack.length - 1]!.indent >= indent) stack.pop();
-    const name = m[5]!.replace(/\\(.)/g, "$1");
-    const parameterized = !!m[3] || (m[4] === "`" && name.includes("${")) || /%[sdifjo#%p]|\$\w+/.test(name);
-    const path = [...stack.map((s) => s.name), name];
-    const isSuite = m[2]!.endsWith("describe") || m[2] === "suite" || m[2] === "context";
-    out.push({ line: i, kind: isSuite ? "suite" : "test", name: path.join(" > "), path, parameterized });
-    if (isSuite) stack.push({ indent, name });
-  }
-  return out;
 }
 
 /** PHPUnit: classes named `*Test` / extending `TestCase`, and `test*` methods or `#[Test]` / `@test` ones. */
@@ -338,9 +329,13 @@ function rubyTargets(lines: string[]): RunTarget[] {
     }
     const owner = frames[frames.length - 1];
     if (!owner?.test) continue;
+    const [, quote, literal = ""] = /^\s*test\s*\(?\s*(["'])((?:\\.|(?!\1)[^\\])+)\1/.exec(line) ?? [];
     const method =
       /^\s*def\s+(test_\w*[?!]?)/.exec(line)?.[1] ??
-      (/^\s*test\s*\(?\s*(["'])(.+?)\1/.exec(line)?.[2] ?? "").replace(/\s+/g, "_").replace(/^(?=.)/, "test_");
+      literal
+        .replace(quote === "'" ? /\\(['\\])/g : /\\(["'\\])/g, "$1")
+        .replace(/\s+/g, "_")
+        .replace(/^(?=.)/, "test_");
     if (method && method !== "test_") {
       for (const f of frames) f.hasTests = true;
       out.push({ line: i, kind: "test", name: `${fullName()}#${method}`, path: [fullName(), method] });
@@ -348,6 +343,17 @@ function rubyTargets(lines: string[]): RunTarget[] {
   }
   // A class or module that holds no tests is noise.
   return out.filter((t) => t.kind !== "suite" || t.frame?.hasTests).map(({ frame: _frame, ...t }) => t);
+}
+
+/**
+ * Minitest's `--name=` value for one test. It takes text between two slashes as a regexp, and rake puts
+ * TESTOPTS on a shell command line, so any other punctuation goes into a regexp as `\xNN`.
+ */
+function rubyTestFilter(test: string, shell: boolean): string {
+  if (/^[\w\u0080-\uffff:#?!.,-]+$/.test(test)) return test;
+  const escaped = test.replace(/[^\w\u0080-\uffff:#]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+  // Inside double quotes `sh` and `cmd` leave `^`, `$/` and `\x` alone.
+  return shell ? `"/^${escaped}$/"` : `/^${escaped}$/`;
 }
 
 /** Java / Kotlin: classes and methods with binary class names (see `jvmTargets.ts`). */
@@ -378,7 +384,7 @@ function javaKotlinTargets(text: string, relPath: string): RunTarget[] {
   });
 }
 
-/** Groovy: line-based (JUnit-style annotations only). */
+/** Groovy: line-based (JUnit-style annotations; Spock specifications are in `spockTargets.ts`). */
 function jvmTargets(lines: string[], relPath: string): RunTarget[] {
   const out: RunTarget[] = [];
   const stem = (relPath.split("/").pop() ?? relPath).replace(/\.[^.]+$/, "");
@@ -584,7 +590,7 @@ export function detectRunTargets(
 ): RunTarget[] {
   if (text.length > MAX_SCAN) return [];
   const lines = text.split("\n");
-  if (specDirectory && /(^|\/)spec\//.test(relPath) && targetLanguage(relPath) === "js") return jsTargets(lines);
+  if (specDirectory && /(^|\/)spec\//.test(relPath) && targetLanguage(relPath) === "js") return jsTargets(text);
   switch (targetLanguage(relPath)) {
     case "csharp":
       return csharpTargets(text);
@@ -593,7 +599,7 @@ export function detectRunTargets(
     case "js":
       return /\.(test|spec|cy)\.[cm]?[jt]sx?$|(^|\/)__tests__\//.test(relPath) ||
         (testDirectory && /(^|\/)test\//.test(relPath))
-        ? jsTargets(lines)
+        ? jsTargets(text)
         : [];
     case "python": {
       const strings = inTripleQuotes(lines);
@@ -611,9 +617,13 @@ export function detectRunTargets(
         : [];
     case "go":
       return goTargets(text).filter((t) => t.kind === "main" || t.kind === "generate" || /_test\.go$/.test(relPath));
-    case "jvm":
+    case "jvm": {
       if (/\.(java|kts?)$/.test(relPath)) return javaKotlinTargets(text, relPath);
-      return /\.scala$/.test(relPath) ? scalaTargets(lines) : jvmTargets(lines, relPath);
+      if (/\.scala$/.test(relPath)) return scalaTargets(lines);
+      const spock = spockTargets(text);
+      const junit = jvmTargets(lines, relPath).filter((t) => !spock.some((s) => s.line === t.line));
+      return [...spock, ...junit].sort((a, b) => a.line - b.line);
+    }
     case "ruby":
       // RSpec files (`spec/`) are not Minitest.
       return /(^|\/)test_[^/]*\.rb$|_test\.rb$|(^|\/)tests?\//.test(relPath) ? rubyTargets(lines) : [];
@@ -626,8 +636,8 @@ export function detectRunTargets(
 export function jsNamePattern(target: RunTarget): string {
   const full = target.path.join(" ");
   let pattern = escapeRegExp(full);
-  // `test.each` placeholders (%s, $name, ${…}) match anything.
-  pattern = pattern.replace(/%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\$\w+/g, ".*");
+  // `test.each` placeholders (%s, $name, $user.name, ${…}) match anything.
+  pattern = pattern.replace(/%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\\\$\w+(?:\\\.\w+)*/g, ".*");
   return target.kind === "suite" ? `^${pattern}` : `^${pattern}$`;
 }
 
@@ -709,6 +719,12 @@ export function targetConfig(
     // A Scala framework test name (`test("…")`) is not a JVM method: Gradle's `--tests` and
     // Surefire's `#method` select methods, so one such test has no run of its own.
     if (method && /\.scala$/.test(relPath) && !target.junit) return null;
+    // Spock compiles a feature to a method of another name: the builds select it by the feature's name,
+    // OpenIDEA's JUnit runner can't.
+    if (target.spock) {
+      const config = jvmTestConfig(file, target.className, method && spockFilter(method, file.kind));
+      return config && { ...config, name: target.name };
+    }
     return runsJunitInIde(file, content)
       ? junitRunnerConfig(target.className, method, relPath, configs)
       : jvmTestConfig(file, target.className, method);
@@ -801,11 +817,15 @@ export function targetConfig(
     }
     case "rake":
     case "ruby": {
-      // Minitest's `--name=`: `Class#test_x` names one test exactly, a regexp (no `$`, which a shell would
-      // eat) the rest. The `=` form is one argument: rake's test loader would `require` the value of `-n x`.
+      // Minitest's `--name=`: `Class#test_x` names one test exactly, a regexp the rest. The `=` form is one
+      // argument: rake's test loader would `require` the value of `-n x`.
       const full = target.path[0]!;
       const pattern =
-        target.kind === "test" ? `${full}#${target.path[1]}` : target.rubyModule ? `/^${full}::/` : `/^${full}#/`;
+        target.kind === "test"
+          ? rubyTestFilter(`${full}#${target.path[1]}`, file.kind === "rake")
+          : target.rubyModule
+            ? `/^${full}::/`
+            : `/^${full}#/`;
       return file.kind === "rake"
         ? named([...file.args, `TESTOPTS=--name=${pattern}`])
         : named([...file.args, `--name=${pattern}`]);

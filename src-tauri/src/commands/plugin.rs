@@ -10,7 +10,7 @@ use ide_extension::ActivationEvent;
 use ide_host::plugins::intellij::{self, InstalledIntellijTheme, IntellijThemeSource};
 use ide_host::plugins::{
     ActiveTheme, CatalogPlugin, Consent, EventKind, HostWorkspace, InstallPreview, PackageFile, PluginEvent,
-    PluginHost, PluginInfo, PluginsSnapshot,
+    PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
 };
 use ide_plugin::Limits;
 use parking_lot::Mutex;
@@ -643,6 +643,24 @@ pub async fn plugin_market_download(state: State<'_, AppState>, id: String) -> I
     blocking(move || host.download_market_plugin(&id)).await
 }
 
+/// The screenshots of a marketplace plugin, downloaded and checked.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_market_screenshots(state: State<'_, AppState>, id: String) -> IdeResult<Vec<PluginScreenshot>> {
+    let host = state.plugins.clone();
+    blocking(move || host.market_screenshots(&id)).await
+}
+
+/// The screenshots of an installed plugin, from its package.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_screenshots(state: State<'_, AppState>, plugin_id: String) -> IdeResult<Vec<PluginScreenshot>> {
+    let host = state.plugins.clone();
+    blocking(move || host.installed_screenshots(&plugin_id)).await
+}
+
 /// Unpacks a package file (`.oiplugin` or `.zip`); returns the folder for the install page.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -852,6 +870,7 @@ ide_command::desktop_domain!(
     plugin_log_tab_spawn,
     plugin_market,
     plugin_market_download,
+    plugin_market_screenshots,
     plugin_market_url,
     plugin_net_setting_host,
     plugin_preview_install,
@@ -860,6 +879,7 @@ ide_command::desktop_domain!(
     plugin_release_package_preview,
     plugin_revoke_net_host,
     plugin_roll_back,
+    plugin_screenshots,
     plugin_secrets,
     plugin_set_capability,
     plugin_set_enabled,
