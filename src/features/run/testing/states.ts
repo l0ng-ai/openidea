@@ -68,6 +68,26 @@ export function clearTestStates() {
 const norm = (s: string, jvm: boolean) =>
   (jvm ? jvmMethodName(s).replace(/\s*\[.*\]$/, "") : s.replace(/\s*(\(.*\)|\[.*\])$/, "")).trim();
 
+/** What Vitest prints after a name: `2ms (retry x1)`, `(repeat x2)`, and the test count of a suite, `(3)`. */
+const REPORTED_RE = /(?: \d+(?:\.\d+)?m?s)?(?: \((?:(?:retry|repeat) x)?\d+\))+$/;
+/** CTest's `TEST_SUFFIX`: `adds [asan]`. */
+const SUFFIX_RE = /\s*(?:\([^()]*\)|\[[^[\]]*\])$/;
+/** The end of a title that reads as the duration Jest prints after it: `waits (500 ms)`. */
+const DURATION_RE = /\s+\(\d+(?:\.\d+)?\s?m?s\)$/;
+/** Filled in per run: `adds (%i)`, `adds ($a)`, `adds ($#)` in a table; `adds (${a})`, Ruby's `adds (#{a})` in a string. */
+const PLACEHOLDER_RE = /%[sdifjoOp#$%]|\$[\w{#]|#\{/;
+
+/** Whether a result has the title as its name, which CTest's `TEST_PREFIX` may qualify (`unit.adds`) when it has no file. */
+const sameTitle = (name: string, title: string, rooted: boolean) =>
+  name === title || (!rooted && name.endsWith(`.${title}`));
+
+/** Whether a result that isn't named exactly like the title can still be its test: `parse (a)` is not `parse (b)`. */
+function titleMatches(a: string, b: string, rooted: boolean): boolean {
+  if (sameTitle(a, b, rooted) || a.replace(REPORTED_RE, "") === b || a === b.replace(DURATION_RE, "")) return true;
+  if (PLACEHOLDER_RE.test(b) && norm(a, false) === norm(b, false)) return true;
+  return !rooted && sameTitle(a.replace(SUFFIX_RE, ""), b, rooted);
+}
+
 function segmentMatches(result: string, target: string, jvm: boolean): boolean {
   const a = norm(result, jvm);
   const b = norm(target, jvm);
@@ -103,6 +123,8 @@ export interface StateQuery {
   file?: string;
   /** A test in a JVM language (Java, Kotlin, Groovy, Scala). */
   jvm?: boolean;
+  /** Tests are named by text (`test("parse (a)")`) rather than by an identifier that results add parameters to. */
+  titles?: boolean;
   /**
    * Ruby: matches the `Class#method` results of a Minitest `describe` group or `it` example, in place of
    * `path`. Other files have groups of the same name, so a result located outside `file` is not theirs.
@@ -112,14 +134,22 @@ export interface StateQuery {
   instances?: RegExp;
 }
 
-/** Whether a result's test path is the gutter target's. */
-export function matchesTarget(result: string[], { path, file, jvm = false, spec, instances }: StateQuery): boolean {
+/** Whether a result's test path is the gutter target's; `exact`: with the very titles of the source. */
+export function matchesTarget(
+  result: string[],
+  { path, file, jvm = false, titles, spec, instances }: StateQuery,
+  exact = false,
+): boolean {
   if (spec) return result.length === 2 && spec.names.test(result.join("#"));
   // GoogleTest results are `[Suite, Name]`; Catch2 and doctest put the name last, under the executable or suite.
   if (instances) return result.length >= path.length && instances.test(result.slice(-path.length).join("."));
   if (!path.length || result.length < path.length) return false;
   const offset = result.length - path.length;
-  if (!path.every((p, i) => segmentMatches(result[offset + i]!, p, jvm))) return false;
+  const matches = (r: string, p: string) => {
+    if (!titles) return segmentMatches(r, p, jvm);
+    return (exact ? sameTitle : titleMatches)(r.trim(), p.trim(), file !== undefined);
+  };
+  if (!path.every((p, i) => matches(result[offset + i]!, p))) return false;
   return file === undefined || (offset > 0 && sameFile(result[0]!, file));
 }
 
@@ -129,12 +159,16 @@ export function matchesTarget(result: string[], { path, file, jvm = false, spec,
  */
 export function testState(query: StateQuery): TestState | null {
   if (!query.path.length) return null;
-  let passed = false;
-  for (const e of entries.values()) {
-    if (!matchesTarget(e.path, query)) continue;
-    if (query.spec && e.file && !sameFile(e.file, query.spec.file)) continue;
-    if (e.state === "failed") return "failed";
-    passed = true;
-  }
-  return passed ? "passed" : null;
+  const stateOf = (exact: boolean): TestState | null => {
+    let passed = false;
+    for (const e of entries.values()) {
+      if (!matchesTarget(e.path, query, exact)) continue;
+      if (query.spec && e.file && !sameFile(e.file, query.spec.file)) continue;
+      if (e.state === "failed") return "failed";
+      passed = true;
+    }
+    return passed ? "passed" : null;
+  };
+  // `sizes (big)` may be `sizes` with a suffix, unless there is a result for `sizes` itself.
+  return (query.titles ? stateOf(true) : null) ?? stateOf(false);
 }
