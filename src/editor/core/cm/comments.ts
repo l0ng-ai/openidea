@@ -553,12 +553,12 @@ function lineCommentStart(state: EditorState, pos: number, token: string): numbe
 }
 
 /** Languages whose `///` (and Rust's `//!`) line comments are documentation. */
-const DOC_LINE_COMMENT_LANGS = new Set(["rust", "csharp", "dart", "swift", "fsharp", "fsharp.signature"]);
+const DOC_LINE_COMMENT_LANGS = new Set(["rust", "csharp", "java", "dart", "swift", "fsharp", "fsharp.signature"]);
 
 /**
  * Enter at the end of a `///` / `//!` documentation line continues the documentation on the
- * next line (`/// |`), as RustRover and Rider do; plain `//` comments end there. In C# the text
- * after the caret goes along, so a split `<summary></summary>` stays documentation.
+ * next line (`/// |`), as RustRover and Rider do; plain `//` comments end there. In C# and
+ * Java the text after the caret goes along, so a split `<summary></summary>` stays documentation.
  */
 export function enterAfterDocLineComment(language: string): Command {
   return (view) => {
@@ -570,7 +570,9 @@ export function enterAfterDocLineComment(language: string): Command {
     const rest = state.sliceDoc(pos, line.to);
     const m = /^([ \t]*)(\/\/\/|\/\/!)(?!\/)/.exec(line.text);
     if (!m || (m[2] === "//!" && language !== "rust")) return false;
-    if (rest.trim() && (language !== "csharp" || pos < line.from + m[0].length)) return false;
+    if (rest.trim() && ((language !== "csharp" && language !== "java") || pos < line.from + m[0].length)) return false;
+    // The lines of a text block can start with `///` too.
+    if (language === "java" && lineCommentStart(state, pos, "///") < 0) return false;
     const insert = `${state.lineBreak}${m[1]}${m[2]} `;
     view.dispatch({
       changes: { from: pos, to: rest.trim() ? pos + leadingWs(rest) : line.to, insert },

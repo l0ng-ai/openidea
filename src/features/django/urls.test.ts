@@ -271,6 +271,20 @@ a += [path("", v, name="late")]
     expect(urlNameAt(`reverse("a", args=["b"])`, 20)).toBeNull();
   });
 
+  it("finds the name given by keyword", () => {
+    const at = (text: string, part = "shop:") => urlNameAt(text, text.indexOf(part) + 1)?.name;
+    expect(at(`reverse(viewname="shop:product", args=[1])`)).toBe("shop:product");
+    expect(at(`reverse_lazy(viewname = 'shop:product')`)).toBe("shop:product");
+    expect(at(`redirect(to="shop:product")`)).toBe("shop:product");
+    expect(at(`resolve_url(\n    to="shop:product",\n)`)).toBe("shop:product");
+    // Other keywords, also those of the other functions, aren't the name.
+    expect(at(`redirect(viewname="shop:product")`)).toBeUndefined();
+    expect(at(`reverse(to="shop:product")`)).toBeUndefined();
+    expect(at(`reverse(urlconf="shop:urls")`)).toBeUndefined();
+    expect(at(`reverse(viewname == "shop:product")`)).toBeUndefined();
+    expect(at(`send(to="shop:product")`)).toBeUndefined();
+  });
+
   it("navigates to the pattern and completes the names", async () => {
     ipc.files = { "/p/shop/urls.py": SHOP };
     const text = `x = 1\nurl = reverse(\n    "shop:product")`;
@@ -283,6 +297,9 @@ a += [path("", v, name="late")]
     const result = await urlCompletion(new CompletionContext(state, state.doc.length, true));
     expect(result?.from).toBe(9);
     expect(result?.options.map((o) => o.label)).toEqual(["shop:products", "shop:product"]);
+    const keyword = EditorState.create({ doc: `redirect(to="shop:pr` });
+    const byKeyword = await urlCompletion(new CompletionContext(keyword, keyword.doc.length, true));
+    expect(byKeyword).toMatchObject({ from: 13, options: result!.options });
   });
 
   it("finds the folders with manage.py", async () => {

@@ -67,7 +67,8 @@ function spread<T>(tops: Array<[T, string]>, below: Map<T, Array<{ to: T; space:
   return ways;
 }
 
-const CALL = /\b(?:reverse|reverse_lazy|redirect|resolve_url)\(\s*$/;
+/** Up to the name: `reverse(`, `reverse(viewname=`, `redirect(to=`. */
+const CALL = /\b(?:(?:reverse|reverse_lazy)\(\s*(?:viewname\s*=\s*)?|(?:redirect|resolve_url)\(\s*(?:to\s*=\s*)?)$/;
 
 export function parseUrls(path: string, text: string): UrlModule {
   const { code, bare } = masks(text);
