@@ -234,6 +234,14 @@ const OWN_MODES = [
       return new LanguageSupport(StreamLanguage.define(shellInterpolation(shell)));
     },
   }),
+  LanguageDescription.of({
+    name: "Perl",
+    load: async () => {
+      const { perl } = await import("@codemirror/legacy-modes/mode/perl");
+      const { perlParser } = await import("./perl");
+      return new LanguageSupport(StreamLanguage.define(perlParser(perl)));
+    },
+  }),
   ...(["Kotlin", "Scala", "Dart", "Groovy", "C#"] as const).map((name) =>
     LanguageDescription.of({
       name,
