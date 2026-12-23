@@ -3,11 +3,18 @@
  * (`before_action :load_user`, `if: :admin?`) and controller actions in `config/routes.rb`
  * (`to: "users#index"`, `resources :users`).
  */
-import { pluralize } from "./conventions";
+import { plurals } from "./conventions";
 
 export type RailsReference =
   | { kind: "method"; name: string; from: number; to: number }
-  | { kind: "action"; resource: string; action: string | null; from: number; to: number };
+  | {
+      kind: "action";
+      /** The names its controller may have. */
+      resources: string[];
+      action: string | null;
+      from: number;
+      to: number;
+    };
 
 /** Class-level calls whose symbol arguments name methods of the class. */
 const CALLBACK =
@@ -30,7 +37,7 @@ export function railsReferenceAt(text: string, offset: number, routes: boolean):
       if (col > m.index && col < m.index + m[0].length - 1)
         return {
           kind: "action",
-          resource: m[2]!,
+          resources: [m[2]!],
           action: m[3]!,
           from: start + m.index + 1,
           to: start + m.index + m[0].length - 1,
@@ -43,7 +50,7 @@ export function railsReferenceAt(text: string, offset: number, routes: boolean):
         if (col >= from && col < from + s[0].length)
           return {
             kind: "action",
-            resource: r[1] === "resource" ? pluralize(s[1]!) : s[1]!,
+            resources: r[1] === "resource" ? plurals(s[1]!) : [s[1]!],
             action: null,
             from: start + from + 1,
             to: start + from + s[0].length,
