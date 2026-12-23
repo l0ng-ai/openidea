@@ -19060,6 +19060,12 @@ export type PomCompletionOption = {
 	/**  The text the completion inserts (`org.example.lib`, `example-lib`, `1.2.0`). */
 	label: string,
 	detail: string | null,
+	/**  Owning `<groupId>` when completing `<artifactId>`, for backfilling a missing or empty sibling. */
+	groupId?: string | null,
+	/**  Suggested `<version>` when completing `<artifactId>`, for backfilling a missing or empty sibling. */
+	version?: string | null,
+	/**  Whether `<dependencyManagement>` already manages this coordinate's version. */
+	managed?: boolean,
 };
 
 /**
