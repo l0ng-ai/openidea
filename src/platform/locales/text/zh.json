@@ -11923,7 +11923,7 @@
   "Supertypes": "超类型",
   "Supertypes of {name}": "{name} 的超类型",
   "Supervision tree": "监督树",
-  "Supported: set options, map / nmap / imap / vmap / noremap variants, let mapleader, source, and :action / <Action>() mappings that run IDE actions. :w saves, :q closes the editor tab.": "支持：set 选项、map / nmap / imap / vmap / noremap 等映射、let mapleader、source，以及运行 IDE 操作的 :action / <Action>() 映射。:w 保存，:q 关闭编辑器标签页。",
+  "Supported: set options, map / nmap / imap / vmap / noremap variants, let mapleader / maplocalleader, source, and :action / <Action>() mappings that run IDE actions. :w saves, :q closes the editor tab.": "支持：set 选项、map / nmap / imap / vmap / noremap 等映射、let mapleader / maplocalleader、source，以及运行 IDE 操作的 :action / <Action>() 映射。:w 保存，:q 关闭编辑器标签页。",
   "Suppress for class": "对类抑制",
   "Suppress for function": "对函数抑制",
   "Suppress for statement": "对语句抑制",
