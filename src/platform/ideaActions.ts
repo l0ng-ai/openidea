@@ -58,6 +58,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   CommentByBlockComment: "code.commentBlock",
   ShowIntentionActions: "code.showIntentions",
   QuickJavaDoc: "code.quickDocumentation",
+  ExternalDocumentation: "code.externalDocumentation",
   QuickImplementations: "code.quickDefinition",
   ParameterInfo: "code.parameterInfo",
   CodeCompletion: "code.completion",
