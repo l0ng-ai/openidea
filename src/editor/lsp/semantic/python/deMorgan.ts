@@ -86,7 +86,7 @@ function adopt(parent: Expr, ...children: Expr[]): Expr {
 
 const isChain = (expr: Expr | undefined): expr is Logical => expr?.kind === "and" || expr?.kind === "or";
 
-function hasError(node: SyntaxNode): boolean {
+export function hasError(node: SyntaxNode): boolean {
   if (node.nextSibling?.type.isError || node.prevSibling?.type.isError) return true;
   let error = false;
   node.cursor().iterate((n) => {

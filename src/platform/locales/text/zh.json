@@ -4874,6 +4874,8 @@
   "Flash the taskbar or Dock icon when an agent waits for an answer": "智能体等待回答时闪烁任务栏或程序坞图标",
   "Flask server": "Flask 服务器",
   "Flip 'if-else'": "翻转 if-else",
+  "Flip '{0}'": "翻转“{0}”",
+  "Flip '{0}' to '{1}'": "将“{0}”翻转为“{1}”",
   "Flat": "平铺",
   "Float": "浮动",
   "Flush Agent Breakpoints": "同步智能体断点",

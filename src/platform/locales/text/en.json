@@ -2705,6 +2705,8 @@
   "Flash the taskbar or Dock icon when an agent waits for an answer": "Flash the taskbar or Dock icon when an agent waits for an answer",
   "Flask server": "Flask server",
   "Flip 'if-else'": "Flip 'if-else'",
+  "Flip '{0}'": "Flip '{0}'",
+  "Flip '{0}' to '{1}'": "Flip '{0}' to '{1}'",
   "Abbreviation, e.g.": "Abbreviation, e.g.",
   "Surround with Emmet": "Surround with Emmet",
   "Surround with an Emmet abbreviation": "Surround with an Emmet abbreviation",
