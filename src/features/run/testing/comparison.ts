@@ -4,6 +4,7 @@
  */
 import { tx } from "@/platform/i18n";
 import type { TestNode } from "./results";
+import { unittestComparison } from "./unittestComparison";
 
 export interface Comparison {
   expected: string;
@@ -59,6 +60,9 @@ function untilClosing(text: string, open: "<" | "[", close: ">" | "]"): string |
 }
 
 export function parseComparison(output: readonly string[]): Comparison | null {
+  // First, as the values it prints may hold lines the others look for.
+  const unittest = unittestComparison(output);
+  if (unittest) return unittest;
   // Output lines reach the parsers with ANSI escapes already stripped.
   const lines = output;
   const text = lines.join("\n");
