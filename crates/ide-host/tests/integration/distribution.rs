@@ -299,6 +299,7 @@ fn signed(
         notes: None,
         notes_locales: Default::default(),
         downloads: None,
+        rating: None,
         featured: false,
         suggest: vec![],
     };

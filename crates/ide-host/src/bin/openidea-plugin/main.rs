@@ -665,6 +665,7 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                 notes: docs.change_notes.filter(|n| !n.trim().is_empty()),
                 notes_locales: docs.change_notes_locales,
                 downloads: None,
+                rating: None,
                 featured: false,
                 suggest: Vec::new(),
             })

@@ -1,6 +1,7 @@
 //! The optional OpenIDEA account. Signing in happens in the web browser; this computer keeps
 //! only the session's token, in the OS credential store. Nothing in the IDE requires it.
 
+pub mod reviews;
 mod service;
 mod sign_in;
 
@@ -50,57 +51,16 @@ pub struct AccountIdentity {
 pub struct AccountSession {
     pub id: String,
     pub device_name: String,
-    /// Unix time, to the day.
+    /// Unix milliseconds, to the day.
     #[specta(type = specta_typescript::Number)]
-    pub last_used_ms: u64,
+    pub last_used_at: u64,
     /// This computer.
     pub current: bool,
 }
 
-/// The service's answers, before they get the names the UI uses.
-mod wire {
-    use super::{AccountIdentity, AccountProfile, AccountSession};
-    use serde::Deserialize;
-
-    #[derive(Deserialize)]
-    pub struct Me {
-        id: String,
-        display_name: String,
-        avatar_url: Option<String>,
-        banned: bool,
-        identities: Vec<AccountIdentity>,
-    }
-
-    impl From<Me> for AccountProfile {
-        fn from(me: Me) -> Self {
-            Self {
-                id: me.id,
-                display_name: me.display_name,
-                avatar_url: me.avatar_url,
-                banned: me.banned,
-                identities: me.identities,
-            }
-        }
-    }
-
-    #[derive(Deserialize)]
-    pub struct Sessions {
-        pub sessions: Vec<Session>,
-    }
-
-    #[derive(Deserialize)]
-    pub struct Session {
-        id: String,
-        device_name: String,
-        last_used_at: u64,
-        current: bool,
-    }
-
-    impl From<Session> for AccountSession {
-        fn from(s: Session) -> Self {
-            Self { id: s.id, device_name: s.device_name, last_used_ms: s.last_used_at, current: s.current }
-        }
-    }
+#[derive(Deserialize)]
+struct Sessions {
+    sessions: Vec<AccountSession>,
 }
 
 /// The token, once read from the credential store.
@@ -164,9 +124,14 @@ impl Account {
     }
 
     /// Sends a request of the signed-in user; `None` when nobody is, or not any more.
-    async fn send(&self, method: Method, path: &str) -> IdeResult<Option<reqwest::Response>> {
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> IdeResult<Option<reqwest::Response>> {
         let Some(token) = self.token() else { return Ok(None) };
-        match self.service.send(method, path, Some(&token), None).await {
+        match self.service.send(method, path, Some(&token), body).await {
             Ok(response) => Ok(Some(response)),
             Err(Refusal { status: Some(401), .. }) => {
                 self.expired(&token);
@@ -215,17 +180,15 @@ impl Account {
     }
 
     pub async fn profile(&self) -> IdeResult<Option<AccountProfile>> {
-        match self.send(Method::GET, "/v1/me").await? {
-            Some(response) => service::json::<wire::Me>(response).await.map(|me| Some(me.into())),
+        match self.send(Method::GET, "/v1/me", None).await? {
+            Some(response) => service::camel_case(response).await.map(Some),
             None => Ok(None),
         }
     }
 
     pub async fn sessions(&self) -> IdeResult<Vec<AccountSession>> {
-        match self.send(Method::GET, "/v1/sessions").await? {
-            Some(response) => service::json::<wire::Sessions>(response)
-                .await
-                .map(|list| list.sessions.into_iter().map(Into::into).collect()),
+        match self.send(Method::GET, "/v1/sessions", None).await? {
+            Some(response) => service::camel_case::<Sessions>(response).await.map(|list| list.sessions),
             None => Ok(Vec::new()),
         }
     }
@@ -236,19 +199,19 @@ impl Account {
         if session.is_empty() || !session.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
             return Err(ide_core::IdeError::invalid("not a session id"));
         }
-        self.send(Method::DELETE, &format!("/v1/sessions/{session}")).await.map(drop)
+        self.send(Method::DELETE, &format!("/v1/sessions/{session}"), None).await.map(drop)
     }
 
     /// Everything the service keeps about the account, as formatted JSON.
     pub async fn export(&self) -> IdeResult<String> {
-        let response = self.send(Method::GET, "/v1/me/export").await?.ok_or_else(signed_out)?;
+        let response = self.send(Method::GET, "/v1/me/export", None).await?.ok_or_else(signed_out)?;
         let data: serde_json::Value = service::json(response).await?;
         serde_json::to_string_pretty(&data).map_err(|e| ide_core::IdeError::internal(e.to_string()))
     }
 
     /// Deletes the account with everything it wrote.
     pub async fn delete(&self) -> IdeResult<()> {
-        self.send(Method::DELETE, "/v1/me").await?.ok_or_else(signed_out)?;
+        self.send(Method::DELETE, "/v1/me", None).await?.ok_or_else(signed_out)?;
         self.forget();
         Ok(())
     }

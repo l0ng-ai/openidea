@@ -259,7 +259,7 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<Unpacked, String> {
 
 // ---- index -------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Index {
     pub format: u32,
@@ -323,8 +323,17 @@ pub struct PluginIcon {
     pub dark: Option<String>,
 }
 
+/// The average of a plugin's reviews (1–5 stars) and how many there are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexRating {
+    #[specta(type = specta_typescript::Number)]
+    pub average: f64,
+    pub count: u32,
+}
+
 /// A published plugin version.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexEntry {
     pub id: String,
@@ -368,6 +377,9 @@ pub struct IndexEntry {
     /// Downloads of the plugin's packages, as counted by whoever serves them.
     #[serde(default)]
     pub downloads: Option<u64>,
+    /// What its reviews add up to, once there are enough of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<IndexRating>,
     /// Picked by the marketplace's maintainers.
     #[serde(default)]
     pub featured: bool,
@@ -746,6 +758,7 @@ mod tests {
             notes: None,
             notes_locales: BTreeMap::new(),
             downloads: None,
+            rating: None,
             featured: false,
             suggest: Vec::new(),
         }

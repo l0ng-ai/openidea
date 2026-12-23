@@ -1,7 +1,8 @@
-//! Settings › Account: the optional OpenIDEA account, kept on this computer also when a
-//! window shows a remote project.
+//! The optional OpenIDEA account (Settings › Account) and the plugin reviews written with it,
+//! kept on this computer also when a window shows a remote project.
 
 use crate::state::AppState;
+use ide_account::reviews::{OwnReview, ReportReason, ReportTarget, ReviewPage, ReviewSort};
 use ide_account::{Account, AccountProfile, AccountSession};
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeEvent, IdeResult, RequestId};
@@ -94,6 +95,71 @@ pub async fn account_delete(state: State<'_, AppState>) -> IdeResult<()> {
     Ok(())
 }
 
+/// A page of a marketplace plugin's reviews; `cursor` continues after the page before.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_reviews(
+    state: State<'_, AppState>,
+    plugin: String,
+    sort: ReviewSort,
+    cursor: Option<String>,
+) -> IdeResult<ReviewPage> {
+    account(&state)?.reviews(&plugin, sort, cursor.as_deref()).await
+}
+
+/// The signed-in user's own review of a plugin; `None` when nobody is signed in.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_own_review(state: State<'_, AppState>, plugin: String) -> IdeResult<Option<OwnReview>> {
+    account(&state)?.own_review(&plugin).await
+}
+
+/// Writes or replaces the user's review; `version` is the plugin version they use.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_review_save(
+    state: State<'_, AppState>,
+    plugin: String,
+    rating: u8,
+    body: String,
+    version: String,
+    language: Option<String>,
+) -> IdeResult<()> {
+    account(&state)?.save_review(&plugin, rating, &body, &version, language.as_deref()).await
+}
+
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_review_delete(state: State<'_, AppState>, plugin: String) -> IdeResult<()> {
+    account(&state)?.delete_review(&plugin).await
+}
+
+/// Answers a review as the plugin's publisher; without a `body` the answer is deleted.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_review_reply(state: State<'_, AppState>, review: String, body: Option<String>) -> IdeResult<()> {
+    account(&state)?.reply(&review, body.as_deref()).await
+}
+
+/// Reports a review, or the reply to it, to the moderators.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_review_report(
+    state: State<'_, AppState>,
+    review: String,
+    target: ReportTarget,
+    reason: ReportReason,
+    details: String,
+) -> IdeResult<()> {
+    account(&state)?.report(&review, target, reason, &details).await
+}
+
 ide_command::desktop_domain!(
     account_available,
     account_delete,
@@ -103,4 +169,10 @@ ide_command::desktop_domain!(
     account_sessions,
     account_sign_in,
     account_sign_out,
+    plugin_own_review,
+    plugin_review_delete,
+    plugin_review_reply,
+    plugin_review_report,
+    plugin_review_save,
+    plugin_reviews,
 );

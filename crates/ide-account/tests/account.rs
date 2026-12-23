@@ -1,6 +1,7 @@
 //! The account against a stand-in service on this computer.
 
 use ide_account::Account;
+use ide_account::reviews::{ReportReason, ReportTarget, ReviewSort};
 use ide_core::CancellationToken;
 use ide_core::error::ErrorKind;
 use std::io::{Read, Write};
@@ -173,4 +174,46 @@ async fn signs_out_and_can_be_cancelled_without_the_service() {
 async fn revokes_only_what_looks_like_a_session() {
     let (account, _dir) = account("http://127.0.0.1:1");
     assert_eq!(account.revoke("../me").await.unwrap_err().kind, ErrorKind::InvalidInput);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_reviews_without_an_account_and_writes_them_with_one() {
+    const REVIEW: &str = r#"{"id":"r1","rating":4,"body":"Good","language":null,"plugin_version":"1.0.0","author":{"display_name":"Bob","avatar_url":null},"created_at":1700000000000,"updated_at":1700000000000,"reply":null"#;
+    let (url, requests) = service(|request| {
+        let line = request.lines().next().unwrap();
+        if line.starts_with("GET /v1/plugins/alice.arthas/reviews?") {
+            let rating = r#"{"count":1,"average":null,"distribution":[0,0,0,1,0]}"#;
+            (200, format!(r#"{{"rating":{rating},"reviews":[{REVIEW}}}],"next_cursor":"4_1700_r1"}}"#))
+        } else if line.starts_with("GET /v1/plugins/alice.arthas/me ") {
+            (200, format!(r#"{{"review":{REVIEW},"hidden":true}},"owner":false}}"#))
+        } else if line.starts_with("GET /v1/plugins/new.plugin/me ") {
+            (200, r#"{"review":null,"owner":true}"#.into())
+        } else {
+            standard(request)
+        }
+    });
+    let last = || requests.lock().unwrap().last().unwrap().clone();
+    let (account, _dir) = account(&url);
+    let page = account.reviews("alice.arthas", ReviewSort::Lowest, Some("4_1700_r1")).await.unwrap();
+    assert!(last().starts_with("GET /v1/plugins/alice.arthas/reviews?sort=lowest&cursor=4_1700_r1 "));
+    assert!(!last().to_lowercase().contains("authorization"));
+    assert_eq!((page.rating.count, page.reviews[0].author.display_name.as_str()), (1, "Bob"));
+    assert_eq!(page.next_cursor.as_deref(), Some("4_1700_r1"));
+    assert_eq!(account.own_review("alice.arthas").await.unwrap(), None);
+    let refused = account.save_review("alice.arthas", 5, "Hi", "1.0.0", None).await.unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::PermissionDenied);
+
+    sign_in(&account).await;
+    let own = account.own_review("alice.arthas").await.unwrap().unwrap();
+    assert!(own.hidden && !own.owner && own.review.is_some());
+    let own = account.own_review("new.plugin").await.unwrap().unwrap();
+    assert!(own.owner && own.review.is_none());
+    account.save_review("alice.arthas", 5, " Hi ", "1.0.0", Some("zh-CN")).await.unwrap();
+    assert!(last().starts_with("PUT /v1/plugins/alice.arthas/review "));
+    assert!(last().contains(r#""body":"Hi""#) && last().contains(r#""language":"zh-CN""#));
+    account.reply("r1", None).await.unwrap();
+    assert!(last().starts_with("DELETE /v1/reviews/r1/reply "));
+    account.report("r1", ReportTarget::Reply, ReportReason::OffTopic, "").await.unwrap();
+    assert!(last().contains(r#""reason":"off-topic""#) && last().contains(r#""target":"reply""#));
+    assert!(account.reviews("../../me", ReviewSort::Newest, None).await.is_err());
 }

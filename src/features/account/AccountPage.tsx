@@ -3,12 +3,13 @@
  * computers it is signed in on, and its data. Everything here applies at once.
  */
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { AccountProfile, RequestId, AccountSession } from "@/bindings";
+import type { AccountProfile, AccountSession } from "@/bindings";
 import { formatPrettyDay } from "@/platform/dateFormat";
 import { save } from "@/platform/dialog";
 import { tx } from "@/platform/i18n";
-import { call, commands, isCancelled, nextRequestId, onIdeEvent } from "@/platform/ipc";
+import { call, commands, isCancelled, onIdeEvent } from "@/platform/ipc";
 import { Button, Spinner, T } from "@/ui";
+import { AccountPicture, SignInProgress, useAccountSignIn } from "@/workbench/account";
 import { confirm } from "@/workbench/messages";
 import styles from "./AccountPage.module.css";
 
@@ -78,7 +79,7 @@ export function AccountPage() {
         <>
           <Section title="Account">
             <div className={styles.profile}>
-              <Picture profile={state.profile} />
+              <AccountPicture name={state.profile.displayName} url={state.profile.avatarUrl} size={40} />
               <div className={styles.names}>
                 <span className={styles.name}>{state.profile.displayName}</span>
                 {state.profile.identities.map((i) => (
@@ -122,61 +123,20 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Picture({ profile }: { profile: AccountProfile }) {
-  const [failed, setFailed] = useState(false);
-  return (
-    <span className={styles.picture} aria-hidden>
-      {profile.avatarUrl && !failed ? (
-        <img src={profile.avatarUrl} alt="" draggable={false} onError={() => setFailed(true)} />
-      ) : (
-        (profile.displayName.trim()[0] ?? "?").toUpperCase()
-      )}
-    </span>
-  );
-}
-
 function SignIn({ run }: { run: Run }) {
-  const [request, setRequest] = useState<RequestId | null>(null);
-  const waiting = useRef<RequestId | null>(null);
-  const cancel = () => {
-    if (waiting.current !== null) void commands.cancelRequest(waiting.current);
-  };
-  // Leaving the page gives the sign-in up: nothing would show how it ended.
-  useEffect(() => cancel, []);
-
-  const signIn = () =>
-    run(async () => {
-      const id = nextRequestId();
-      waiting.current = id;
-      setRequest(id);
-      try {
-        await call(commands.accountSignIn(id));
-      } finally {
-        waiting.current = null;
-        setRequest(null);
-      }
-    });
-
+  const { waiting, signIn, cancel } = useAccountSignIn();
   return (
     <Section title="Account">
       <p className={styles.text}>
         <T>Sign in to rate and review plugins. Everything else in OpenIDEA works without an account.</T>
       </p>
       <div className={styles.actions}>
-        {request === null ? (
-          <Button variant="primary" onClick={() => void signIn()}>
+        {waiting ? (
+          <SignInProgress onCancel={cancel} />
+        ) : (
+          <Button variant="primary" onClick={() => void run(signIn)}>
             Sign In with GitHub…
           </Button>
-        ) : (
-          <>
-            <Spinner size={14} label={tx("Finish signing in in your web browser.")} />
-            <span aria-hidden>
-              <T>Finish signing in in your web browser.</T>
-            </span>
-            <Button autoFocus onClick={cancel}>
-              Cancel
-            </Button>
-          </>
         )}
       </div>
       <p className={styles.hint}>
@@ -216,7 +176,7 @@ function Computers({ run }: { run: Run }) {
               <div className={styles.names}>
                 <span className={styles.name}>{s.deviceName}</span>
                 <span className={styles.hint}>
-                  {s.current ? tx("This computer") : tx`Last used: ${formatPrettyDay(s.lastUsedMs)}`}
+                  {s.current ? tx("This computer") : tx`Last used: ${formatPrettyDay(s.lastUsedAt)}`}
                 </span>
               </div>
               {!s.current && (
