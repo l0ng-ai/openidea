@@ -12,6 +12,7 @@ import { whenSynced, type EditorDocContext } from "@/editor/api";
 import { call, commands, isTauri, type DocumentLink } from "@/platform/ipc";
 import { onOtherShare } from "@/platform/paths";
 import { openExternalUrl } from "@/platform/openUrl";
+import { CJK_PUNCTUATION } from "@/platform/urlText";
 import { executeAction } from "@/platform/actions";
 import { editorService } from "@/workbench/contributions";
 import { lspRequest } from "./lsp";
@@ -74,7 +75,8 @@ export function linkReference(
 
 // --- references found in the text -------------------------------------------
 
-const URL_RE = /\b(?:https?:\/\/|mailto:)[^\s"'`<>()[\]{}]+[^\s"'`<>()[\]{},.;:!?]/g;
+const URL_END = `\\s"'\`<>()[\\]{}${CJK_PUNCTUATION}`;
+const URL_RE = new RegExp(`\\b(?:https?:\\/\\/|mailto:)[^${URL_END}]+[^${URL_END},.;:!?]`, "g");
 const QUOTED_RE = /"([^"\\\n]*)"|'([^'\\\n]*)'|`([^`\\\n]*)`/g;
 /** Unquoted targets: Markdown `[x](path)` / `![x](path "title")`, CSS `url(path)`. */
 const BARE_RE = /\]\(([^()\s]+)(?:\s+"[^"]*")?\)|\burl\(\s*([^()'"\s]+)\s*\)/g;
