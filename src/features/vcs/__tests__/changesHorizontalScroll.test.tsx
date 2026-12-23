@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -17,9 +17,10 @@ const NAME = "some_long_service_implementation_with_a_very_long_name.ts";
 describe("changes tree width (#6080)", () => {
   beforeEach(() => {
     localStorage.clear();
+    vi.restoreAllMocks();
     useProject.setState({
       project: { name: "p", root: "/p", trusted: true, isGit: true, settings: {} } as never,
-      settings: {} as never,
+      settings: { vcs: { git: { stagingArea: true }, commit: { nonModal: true } } } as never,
     });
     useVcs.setState({
       root: "/p",
@@ -45,4 +46,59 @@ describe("changes tree width (#6080)", () => {
     const row = screen.getByText(NAME).closest("[data-row]") as HTMLElement;
     expect(row.className).toMatch(/wideRow/);
   });
+
+  it("breaks any clipped row out of the pane while hovered, without selecting it", () => {
+    mockRects();
+    render(<ChangesTree mode="commit" />);
+    const tree = screen.getByRole("tree", { name: "Changes" });
+    const row = screen.getByText(NAME).closest("[data-row]") as HTMLElement;
+    expect(row).toHaveAttribute("aria-selected", "false");
+    fireEvent.pointerEnter(row, { clientX: 60, clientY: 50 });
+    expect(row).toHaveAttribute("data-tree-popout");
+    expect(row.className).toMatch(/popout/);
+    expect(tree.parentElement).toHaveAttribute("data-row-popout");
+    fireEvent.pointerLeave(row);
+    expect(row).not.toHaveAttribute("data-tree-popout");
+    expect(tree.parentElement).not.toHaveAttribute("data-row-popout");
+  });
+
+  it("drops row tooltips where a clipped row breaks out on hover instead", () => {
+    render(<ChangesTree mode="commit" />);
+    const row = screen.getByText(NAME).closest("[data-row]") as HTMLElement;
+    expect(row.querySelector("[data-no-tooltip]")).not.toBeNull();
+    expect(row.querySelector("[data-tooltip-clipped]")).toBeNull();
+    expect(screen.getByText(NAME)).not.toHaveAttribute("data-tooltip");
+  });
+
+  it("keeps the stage action in its place and reveals it when hovered there", () => {
+    mockRects();
+    render(<ChangesTree mode="commit" />);
+    const row = screen.getByText(NAME).closest("[data-row]") as HTMLElement;
+    const action = row.querySelector("[data-row-action]") as HTMLElement;
+    expect(action).not.toBeNull();
+    // Hovering the row body breaks it out.
+    fireEvent.pointerEnter(row, { clientX: 60, clientY: 50 });
+    expect(row).toHaveAttribute("data-tree-popout");
+    // Moving onto the action's place retracts the row instead of hiding the action behind it.
+    fireEvent.pointerMove(row, { clientX: 220, clientY: 50 });
+    expect(row).not.toHaveAttribute("data-tree-popout");
+    // Entering the row at the action's place shows the action without breaking out first.
+    fireEvent.pointerLeave(row);
+    fireEvent.pointerEnter(row, { clientX: 220, clientY: 50 });
+    expect(row).not.toHaveAttribute("data-tree-popout");
+    // Moving back into the row body breaks it out again.
+    fireEvent.pointerMove(row, { clientX: 60, clientY: 50 });
+    expect(row).toHaveAttribute("data-tree-popout");
+    expect(action).toBeInTheDocument();
+  });
 });
+
+/** A clipped file row in a 240px tree with its stage button at the pane's right edge. */
+function mockRects() {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.getAttribute("role") === "tree") return new DOMRect(0, 0, 240, 300);
+    if (this.hasAttribute("data-row-action")) return new DOMRect(210, 42, 20, 20);
+    if (this.hasAttribute("data-row")) return new DOMRect(12, 40, 600, 24);
+    return new DOMRect(0, 0, 0, 0);
+  });
+}

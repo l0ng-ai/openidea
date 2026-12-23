@@ -530,6 +530,12 @@ const COMPLETION = editorPage({
           label: "Show the parameter info popup in",
           inline: ms(`${P}.completion.parameterInfoDelay`),
         },
+        {
+          t: "check",
+          key: `${P}.completion.showFullMethodSignatures`,
+          label: "Show full method signatures",
+          hint: "Show the method name and return type in the parameter info popup.",
+        },
       ],
     },
   ],

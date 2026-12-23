@@ -3,8 +3,16 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { javascript } from "@codemirror/lang-javascript";
 import { completedSyntaxState } from "@/test/syntax";
-import { expandEmmetAtCaret, updateTag } from "../emmet/editor";
-import { enclosingTag, expandAt, loadEmmet, syntaxAt, updateTagEdits, type TextEdit } from "../emmet/model";
+import { expandEmmetAtCaret, surroundSyntax, updateTag } from "../emmet/editor";
+import {
+  enclosingTag,
+  expandAt,
+  loadEmmet,
+  syntaxAt,
+  updateTagEdits,
+  wrapWithAbbreviation,
+  type TextEdit,
+} from "../emmet/model";
 
 beforeAll(() => loadEmmet());
 
@@ -78,6 +86,157 @@ describe("emmet expansion", () => {
     const css = { type: "stylesheet", syntax: "css" } as const;
     expect(expandAt("  m10", 5, css)!.snippet).toBe("margin: 10px;");
     expect(expandAt("  123", 5, css)).toBeNull();
+  });
+});
+
+describe("surround with emmet", () => {
+  const html = { type: "markup", syntax: "html" } as const;
+  const wrap = (abbreviation: string, text: string) => wrapWithAbbreviation(abbreviation, text, html);
+
+  it("puts the text into the innermost element", () => {
+    expect(wrap("section>div.card", "<p>\n  hi\n</p>")).toBe(
+      '<section>\n\t<div class="card">\n\t\t<p>\n\t\t  hi\n\t\t</p>\n\t</div>\n</section>',
+    );
+    expect(wrap("b", "x")).toBe("<b>x</b>");
+  });
+
+  it("repeats an element with * per line, without indentation and blank lines", () => {
+    expect(wrap("ul>li.i$*", "one\n\n    two")).toBe(
+      '<ul>\n\t<li class="i1">one</li>\n\t<li class="i2">two</li>\n</ul>',
+    );
+    expect(wrap("ul>li[title=$#]*", "one\ntwo")).toBe(
+      '<ul>\n\t<li title="one">${1}</li>\n\t<li title="two">${2}</li>\n</ul>',
+    );
+  });
+
+  it("doesn't take a counted or literal * for the repeat per line", () => {
+    expect(wrap("ul>li*2", "one\ntwo")).toBe("<ul>\n\t<li>${1}</li>\n\t<li>\n\t\tone\n\t\ttwo\n\t</li>\n</ul>");
+    for (const literal of ["p{a*b}", "p[title=a*b]", "p{\\*}"])
+      expect(wrap(literal, "one\n  two")).toContain("one\n\t  two");
+  });
+
+  it("keeps a tab stop for the href unless the text is a link", () => {
+    expect(wrap("a", "x")).toBe('<a href="${1}">x</a>');
+    expect(wrap("a", "https://example.com/a")).toBe('<a href="https://example.com/a">https://example.com/a</a>');
+    expect(wrap("a", "me@example.com")).toBe('<a href="mailto:me@example.com">me@example.com</a>');
+  });
+
+  it("escapes snippet syntax in the text", () => {
+    expect(wrap("p", "${1:x} #{y} \\{z")).toBe("<p>$\\{1:x\\} #\\{y\\} \\\\{z</p>");
+  });
+
+  it("escapes quotes in an attribute only", () => {
+    expect(wrap("li[title=$#]>{$#}", 'say "hi"')).toBe('<li title="say &quot;hi&quot;">say "hi"</li>');
+    expect(wrap("b", '<i a="b">x</i>')).toContain('<i a="b">x</i>');
+  });
+
+  it("refuses what is not an abbreviation or has no place for the text", () => {
+    for (const bad of [
+      "",
+      "  ",
+      "div)",
+      "hello world",
+      "123",
+      "<b>",
+      "lorem",
+      "!",
+      "html:5",
+      "doc",
+      "c",
+      "cc:ie",
+      "{x}",
+    ])
+      expect(wrap(bad, "x"), bad).toBeNull();
+    for (const empty of ["br", "div>img", "ul>li*>input", "p+hr"]) expect(wrap(empty, "x"), empty).toBeNull();
+    expect(wrap("img[alt=$#]", "x")).toBe('<img src="${1}" alt="x">');
+  });
+
+  it("limits the counts, not the lines", () => {
+    const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i}`).join("\n");
+    expect(wrap("p*999999999", "x")).toBeNull();
+    expect(wrap("ul*9999>li*9999", "x")).toBeNull();
+    expect(wrap("ul*>li*", lines(2000))).toBeNull();
+    expect(wrap("ul>li*", lines(12_000))!.match(/<li>line \d+<\/li>/g)).toHaveLength(12_000);
+    expect(wrap("table>tr*>td*3", lines(400))!.match(/line \d+/g)).toHaveLength(400);
+  });
+
+  it("applies to markup only", () => {
+    /** The syntax offered for the text between the bars; one bar is a caret, on its whole line. */
+    const at = (language: string, marked: string) => {
+      const [before, inside, after] = marked.split("|");
+      const doc = marked.replaceAll("|", "");
+      const extensions = language === "typescriptreact" ? [javascript({ jsx: true, typescript: true })] : [];
+      const anchor = before!.length;
+      const selected = after !== undefined;
+      const state = completedSyntaxState(
+        EditorState.create({
+          doc,
+          extensions,
+          selection: { anchor, head: selected ? anchor + inside!.length : anchor },
+        }),
+      );
+      const to = selected ? anchor + inside!.length : state.doc.lineAt(anchor).to;
+      return surroundSyntax(state, language, anchor, to)?.syntax ?? null;
+    };
+    for (const [language, doc] of [
+      ["html", "<body>|<p>x</p>|</body>"],
+      ["html", "<p>a > |b|</p>"],
+      ["html", "<ul>\n|<li>a\n<li>b|\n</ul>"],
+      ["html", "<div>\n|<p>x<br></p>\n</div>"],
+      ["vue", "<template>\n  |text\n</template>"],
+      ["vue", "<p>{{ a }} |b|</p>"],
+      ["vue", "<p>|{{ a }}|</p>"],
+      ["svelte", "<p>|{a}| b</p>"],
+      ["svelte", "{#if a > b}|<b>x</b>|{/if}"],
+      ["svelte", "{#if a < b}\n  |<p>x</p>\n{/if}"],
+      ["svelte", "|{#if a}x{/if}|"],
+      ["svelte", '|<Link href="/">Home</Link>'],
+      ["vue", "<p>{{ a < c }} |b|</p>"],
+      ["django-html", "{% if a %}\n|<p>{{ a }}</p>\n{% endif %}"],
+    ] as const)
+      expect(at(language, doc), doc).toBe("html");
+    for (const [language, doc] of [
+      ["html", '<p class="|x|"></p>'],
+      ["html", '<p title="a > |b|"></p>'],
+      ["html", "<style>\n.a { |color: red| }</style>"],
+      ["html", '|<div class="a">\n  <p>x</p>\n</div>'],
+      ["html", "<div>\n|</div>"],
+      ["html", '|<div\n  class="a"\n></div>'],
+      ["html", "|<b>x</b><p cl|ass='a'></p>"],
+      ["html", "|<!-- a\nb -->"],
+      ["vue", "<p>\n  |{{ f(\n  a) }}\n</p>"],
+      ["svelte", "|{#if ok}\n  x\n{/if}"],
+      ["django-html", "|{% if ok %}\n  x\n{% endif %}"],
+      ["vue", '<button @click="() => |go()|">x</button>'],
+      ["vue", "<p>{{ |user| }}</p>"],
+      ["svelte", "{#if |ok|}x{/if}"],
+      ["svelte", "<button on:click={() => |go()|}>x</button>"],
+      ["css", ".a { |color: red| }"],
+      ["typescript", "|f();|"],
+    ] as const)
+      expect(at(language, doc), doc).toBeNull();
+    for (const jsx of [
+      "const a = |<p>x</p>|;",
+      "const a = |<><p/></>|;",
+      "const a = <div>|<p/>|</div>;",
+      "const a = <div>|<p/> and {x}|</div>;",
+      "const a = <div>some |te|xt</div>;",
+      "const a = <div>|{x}|</div>;",
+      "const a = <div>\n  |text\n</div>;",
+    ])
+      expect(at("typescriptreact", jsx), jsx).toBe("jsx");
+    for (const code of [
+      "|const a = <p>x</p>;|",
+      "const a = |<p>x</p>;|",
+      "const a = [\n  |<Item />,\n];",
+      "const a = <div>|<p>x|</p></div>;",
+      "const a = <div>|text</div>|;",
+      "const a = (\n  |<div>\n    x\n  </div>\n);",
+      "const a = <p |id='x'|/>;",
+      "const a = <p id=|{x}|/>;",
+      "f(|x|)",
+    ])
+      expect(at("typescriptreact", code), code).toBeNull();
   });
 });
 

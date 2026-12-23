@@ -98,6 +98,7 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.inlineCompletion.previous": ["Alt+["],
   "code.parameterInfo": ["Ctrl+P"],
   "code.quickDocumentation": ["Ctrl+Q"],
+  "code.externalDocumentation": ["Shift+F1"],
   "code.quickDefinition": ["Ctrl+Shift+I"],
   "code.showIntentions": ["Alt+Enter"],
   "code.applyQuickFix": ["Alt+Shift+Enter"],

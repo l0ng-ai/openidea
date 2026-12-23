@@ -548,6 +548,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             ),
             act("code.parameterInfo", "Parameter Info"),
             act("code.quickDocumentation", "Quick Documentation"),
+            act("code.externalDocumentation", "External Documentation"),
             act("code.expressionTypeInfo", "Expression Type Info"),
             act("code.showErrorDescription", "Error Description"),
             act("editor.contextInfo", "Context Info"),

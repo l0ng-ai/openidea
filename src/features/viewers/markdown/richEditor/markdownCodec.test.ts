@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getSchema } from "@tiptap/react";
+import { getSchema, type JSONContent } from "@tiptap/react";
 import {
   draftSpacing,
   markdownToTipTapDoc,
@@ -77,6 +77,40 @@ describe("Markdown <-> TipTap JSON codec", () => {
     expect(markdownToTipTapDoc(tipTapDocToMarkdown(doc, false))).toEqual(doc);
   });
 
+  it("puts spaces at the edge of bold, italic, or struck text outside the delimiters", () => {
+    const bold = { type: "bold" };
+    const italic = { type: "italic" };
+    const strike = { type: "strike" };
+    const markdown = (...content: JSONContent[]) =>
+      tipTapDocToMarkdown({ type: "doc", content: [{ type: "paragraph", content }] }, false);
+
+    const typed = markdown({ type: "text", text: "Note ", marks: [bold] }, { type: "text", text: "read this" });
+    expect(typed).toBe("**Note** read this");
+    expect(markdownToTipTapDoc(typed).content?.[0]?.content?.[0]).toEqual({
+      type: "text",
+      text: "Note",
+      marks: [bold],
+    });
+    expect(
+      markdown(
+        { type: "text", text: "a" },
+        { type: "text", text: " b ", marks: [italic] },
+        { type: "text", text: "c" },
+        { type: "text", text: " d", marks: [strike] },
+      ),
+    ).toBe("a *b* c ~~d~~");
+    expect(
+      markdown(
+        { type: "text", text: "a ", marks: [bold] },
+        { type: "text", text: "b ", marks: [bold, italic] },
+        { type: "text", text: "c" },
+      ),
+    ).toBe("**a *b*** c");
+    expect(
+      markdown({ type: "text", text: "a" }, { type: "text", text: " ", marks: [bold] }, { type: "text", text: "b" }),
+    ).toBe("a b");
+  });
+
   it("keeps resized images editable beside ordinary images and inside links", () => {
     const tag = '<img src="./diagram.png" alt="Flow" title="Overview" width="240">';
     const md = `${tag}\n![Original](./diagram.png)\n\nSee [${tag}](guide.md).\n`;
@@ -121,6 +155,24 @@ describe("Markdown <-> TipTap JSON codec", () => {
 
     const doc = markdownToTipTapDoc(md);
     expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("keeps task items with blank lines, code blocks, and nested lists intact", () => {
+    const loose = markdownToTipTapDoc("- [ ] Write docs\n\n- [x] Ship it\n");
+    expect(tipTapDocToMarkdown(loose)).toBe("- [ ] Write docs\n- [x] Ship it\n");
+
+    const source = [
+      "- [ ] Install",
+      "",
+      "  ```sh",
+      "  pnpm install",
+      "  ```",
+      "- [x] Test",
+      "  - unit",
+      "  - [ ] e2e",
+      "",
+    ].join("\n");
+    expect(tipTapDocToMarkdown(markdownToTipTapDoc(source))).toBe(source);
   });
 
   it("round-trips blockquotes, horizontal rules, fenced code blocks, and display math", () => {

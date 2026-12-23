@@ -67,6 +67,7 @@ pub mod remote;
 pub mod remote_host;
 mod run_detectors;
 pub mod run_targets;
+mod screenshots;
 pub mod search;
 mod semantic_tokens;
 mod skills;
@@ -96,6 +97,7 @@ pub use market::{
 pub use points::{COMMANDS, CommandDecl, register_builtin_points};
 pub use providers::{ProviderKind, set_editor_providers};
 pub(crate) use providers::{RenameEdits, editor_plugin_host, editor_providers as editor_providers_for};
+pub use screenshots::{PluginScreenshot, plugin_screenshots, write_bundle as write_screenshot_bundle};
 pub(crate) use semantic_tokens::merge as merge_semantic_tokens;
 pub use theme::{ThemeDef, ThemeKind};
 pub use types::*;
@@ -3731,14 +3733,18 @@ impl PluginHost {
         self.plugins.read().values().any(|p| p.dir() == dir)
     }
 
-    /// Validates the manifest's icon, docs and every declaration of `pkg`; the
-    /// icon and doc files join the package files the declarations reference.
+    /// Validates the manifest's icon, docs, screenshots and every declaration of `pkg`;
+    /// their files join the package files the declarations reference.
     fn prepare(&self, pkg: &Package) -> Result<ide_extension::PreparedSet, String> {
         plugin_icon(pkg)?;
         let docs = plugin_docs(pkg)?;
+        plugin_screenshots(pkg)?;
+        let screenshots = pkg.manifest.screenshots.iter().map(|s| &s.path);
         let mut set = self.registry.prepare(pkg)?;
         check_setting_grants(pkg)?;
-        for file in [&pkg.manifest.icon, &pkg.manifest.icon_dark].into_iter().flatten().chain(&docs.files) {
+        for file in
+            [&pkg.manifest.icon, &pkg.manifest.icon_dark].into_iter().flatten().chain(&docs.files).chain(screenshots)
+        {
             if !set.files.contains(file) {
                 set.files.push(file.clone());
             }
@@ -4582,6 +4588,7 @@ impl PluginHost {
             homepage: m.homepage.clone(),
             change_notes: p.docs.change_notes.clone(),
             change_notes_locales: p.docs.change_notes_locales.clone(),
+            screenshots: m.screenshots.len(),
             icon: p.icon.clone(),
             java_agent: self.java_agents.for_plugin(&m.id).map(|agent| {
                 let pin = self
@@ -4781,6 +4788,7 @@ fn placeholder_manifest(dir: &Path) -> Manifest {
         declared_categories: Vec::new(),
         icon: None,
         icon_dark: None,
+        screenshots: Vec::new(),
         engine: ide_extension::ENGINE_VERSION.into(),
         legacy: false,
         wasm: None,

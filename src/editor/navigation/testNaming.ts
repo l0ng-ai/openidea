@@ -2,9 +2,10 @@
  * Go to Test / Go to Test Subject (⇧⌘T) naming conventions, per language:
  * JVM / .NET `FooTest`, `FooTests`, `TestFoo`; Go `foo_test.go`; Python
  * `test_foo.py`, `foo_test.py`; JS/TS `foo.test.ts`, `foo.spec.ts`; Ruby
- * `foo_spec.rb`, `foo_test.rb`; C/C++ `foo_test.cc`, `test_foo.c`; Rust
- * integration tests `tests/foo.rs` (unit tests live in the file's
- * `#[cfg(test)] mod`). Pure: no IPC.
+ * `foo_spec.rb`, `foo_test.rb`; Dart `foo_test.dart`; Elixir `foo_test.exs`
+ * for `foo.ex`; C/C++ `foo_test.cc`, `test_foo.c`; Rust integration tests
+ * `tests/foo.rs` (unit tests live in the file's `#[cfg(test)] mod`). Pure: no
+ * IPC.
  */
 
 export interface SplitName {
@@ -14,7 +15,8 @@ export interface SplitName {
 }
 
 const JS_EXT = /\.(?:[cm]?[jt]sx?)$/;
-const JVM_EXT = /\.(java|kt|kts|scala|groovy|cs|fs|vb|swift|dart|php)$/;
+const JVM_EXT = /\.(java|kt|kts|scala|groovy|cs|fs|vb|swift|php)$/;
+const ELIXIR_EXT = /\.exs?$/;
 const C_EXT = /\.(c|cc|cpp|cxx|h|hpp|m|mm)$/;
 
 export function splitName(name: string): SplitName {
@@ -26,7 +28,7 @@ export function splitName(name: string): SplitName {
 export function isTestName(name: string): boolean {
   const { stem, ext } = splitName(name);
   if (/^\.(test|spec)$/.test(splitName(stem).ext) && JS_EXT.test(ext)) return true;
-  if (ext === ".go") return stem.endsWith("_test");
+  if (ext === ".go" || ext === ".dart" || ext === ".exs") return stem.endsWith("_test");
   if (ext === ".py") return stem.startsWith("test_") || stem.endsWith("_test") || stem === "conftest";
   if (ext === ".rb") return stem.endsWith("_spec") || stem.endsWith("_test");
   if (JVM_EXT.test(name))
@@ -39,7 +41,9 @@ export function isTestName(name: string): boolean {
 export function testNamesFor(name: string): string[] {
   const { stem, ext } = splitName(name);
   if (JS_EXT.test(name)) return [`${stem}.test${ext}`, `${stem}.spec${ext}`];
-  if (ext === ".go") return [`${stem}_test.go`];
+  if (ext === ".go" || ext === ".dart") return [`${stem}_test${ext}`];
+  // ExUnit runs `.exs` scripts, whatever the module's own extension.
+  if (ELIXIR_EXT.test(ext)) return [`${stem}_test.exs`];
   if (ext === ".py") return [`test_${stem}.py`, `${stem}_test.py`];
   if (ext === ".rb") return [`${stem}_spec.rb`, `${stem}_test.rb`];
   if (ext === ".rs") return [`${stem}.rs`, `${stem}_test.rs`, `${stem}_tests.rs`];
@@ -58,6 +62,11 @@ export function subjectNamesFor(name: string): string[] {
     // `foo.test.ts` may test `foo.tsx` / `foo.js` too.
     return [...new Set([`${base}${ext}`, ...[".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs"].map((e) => `${base}${e}`)])];
   }
+  if (ext === ".dart" || ELIXIR_EXT.test(ext)) {
+    const base = stem.endsWith("_test") ? stem.slice(0, -"_test".length) : "";
+    if (!base) return [];
+    return ext === ".dart" ? [`${base}.dart`] : [`${base}.ex`, `${base}.exs`];
+  }
   const out: string[] = [];
   const strip = (s: string) => out.push(`${s}${ext}`);
   if (ext === ".go" || ext === ".py" || ext === ".rb" || ext === ".rs" || C_EXT.test(name)) {
@@ -71,6 +80,33 @@ export function subjectNamesFor(name: string): string[] {
   for (const suffix of ["Tests", "Test", "IT", "Spec"])
     if (stem.endsWith(suffix) && stem.length > suffix.length) strip(stem.slice(0, -suffix.length));
   if (/^Test[A-Z0-9_]/.test(stem)) strip(stem.slice(4));
+  return [...new Set(out)];
+}
+
+/** Python test method names a subject method `name` gets (`foo` → `test_foo`). */
+export function testMethodNamesFor(name: string): string[] {
+  const base = name === "__init__" ? "init" : name;
+  return [base.startsWith("test_") ? base : `test_${base}`];
+}
+
+/** Python subject method names a test method `name` may test (`test_foo` → `foo`). */
+export function subjectMethodNamesFor(name: string): string[] {
+  if (!name.startsWith("test_") || name.length <= 5) return [];
+  const base = name.slice(5);
+  return base === "init" ? ["init", "__init__"] : [base];
+}
+
+/** Python test class names for a subject class (`TaskList` → `TestTaskList`, `TaskListTest`). */
+export function testClassNamesFor(name: string): string[] {
+  return [...new Set([`Test${name}`, `${name}Test`])];
+}
+
+/** Subject class names for a Python test class (`TestTaskList` → `TaskList`). */
+export function subjectClassNamesFor(name: string): string[] {
+  const out: string[] = [];
+  if (name.startsWith("Test") && name.length > 4) out.push(name.slice(4));
+  for (const suffix of ["Tests", "Test"])
+    if (name.endsWith(suffix) && name.length > suffix.length) out.push(name.slice(0, -suffix.length));
   return [...new Set(out)];
 }
 

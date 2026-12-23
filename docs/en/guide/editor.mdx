@@ -83,6 +83,10 @@ In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Refo
 
 On an attribute of an HTML, XML or JSX tag, **Show Context Actions** (`⌥↵` / `Alt+Enter`) offers **Put attributes on separate lines**, which lines the attributes up under the first one, and **Put attributes on one line**. It also works in templates and components such as Vue, Svelte and Twig files. **Put attributes on one line** is not offered when an attribute's value spans several lines, and neither is offered when the tag has a comment or a template tag among its attributes.
 
+In an XML or JSX element without content, **Show Context Actions** › **Collapse empty tag** turns `<a></a>` into `<a/>`. It also works on components in Vue, Svelte and Astro files. HTML elements in those files and in HTML are left alone, and so is an element with whitespace between its tags, except a line break in JSX and components, which has no effect there.
+
+In the text of an HTML or XML element, **Show Context Actions** › **Split current tag** closes the element at the caret and opens another one with the same attributes, except the id: `<p>one| two</p>` becomes `<p>one</p><p> two</p>`. It also works in Vue and Svelte files. It is not offered where the result would be invalid, such as in the root of an XML file or on `v-else`, and in an HTML, Vue or Svelte element whose own text has braces or template tags, such as `{{#if}}`, `{#if}` or `<% %>`, unless they are a Vue or Angular `{{ }}` interpolation.
+
 On a number in Java, JavaScript or TypeScript, **Show Context Actions** (`⌥↵` / `Alt+Enter`) writes an integer in another base (**Convert to hex**, **binary**, **octal** or **decimal**) and adds or removes the underscores between digit groups (`1000000` ↔ `1_000_000`).
 
 Brackets and quotes are paired as you type, and typing a quote or bracket over a selection surrounds it. These and other typing aids (smart Home, Tab out of a closing bracket, a `;` typed before a closing `)` moving to the end of the statement, smart indent on Enter, documentation comment stubs, what Backspace does with indentation, reformat on paste) are under **Settings › Editor › General › Smart Keys**.

@@ -81,12 +81,34 @@ function lastSegment(path: string): string | null {
   return m ? m[1]! : null;
 }
 
+/** Words that end in `s` but aren't plurals, besides `-ss`, `-us` and `-sis`. */
+const NOT_PLURAL = new Set(
+  (
+    "alias ans atlas axios axis bias canvas chaos cls cosmos debris dns gas has his https iris kubernetes news pos " +
+    "postgres redis series species sys this tls yes"
+  ).split(" "),
+);
+
+/** Plural endings, first match wins. */
+const SINGULARS: [RegExp, string][] = [
+  [/^(brownie|cache|calorie|cookie|die|genie|headache|lie|movie|niche|pie|rookie|selfie|tie|zombie)s$/, "$1"],
+  [/ies$/, "y"],
+  [/^(analy|cri|diagno|hypothe|parenthe|synop|synthe|the)ses$/, "$1sis"],
+  [/^(ind|vert)ices$/, "$1ex"],
+  [/^matrices$/, "matrix"],
+  [/^quizzes$/, "quiz"],
+  [/(ss|sh|ch|x)es$/, "$1"],
+  [/^(alias|atlas|bias|bonus|bus|campus|canvas|census|corpus|focus|gas|lens|nexus|radius|status|virus)es$/, "$1"],
+  [/^(echo|hero|potato|tomato|veto|zero)es$/, "$1"],
+  [/^(cal|hal|lea|loa|shel|thie|wol)ves$/, "$1f"],
+  [/^(kni|li|wi)ves$/, "$1fe"],
+  [/s$/, ""],
+];
+
 function singular(word: string): string | null {
-  if (/ies$/.test(word)) return word.slice(0, -3) + "y";
-  if (/(ss|us)$/.test(word)) return null;
-  if (/(sh|ch|x)es$/.test(word)) return word.slice(0, -2);
-  if (/s$/.test(word) && word.length > 2) return word.slice(0, -1);
-  return null;
+  if (word.length < 3 || /(ss|us|sis)$/.test(word) || NOT_PLURAL.has(word)) return null;
+  const rule = SINGULARS.find(([plural]) => plural.test(word));
+  return rule ? word.replace(rule[0], rule[1]) : null;
 }
 
 export interface SuggestInput {

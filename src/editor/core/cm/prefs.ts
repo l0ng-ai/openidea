@@ -77,6 +77,8 @@ import {
 } from "./smartKeys";
 import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
+import { emptyTag } from "./emptyTag";
+import { splitTag } from "./splitTag";
 import { tagAttributes } from "./tagAttributes";
 import { textDrag } from "./textDrag";
 import { splitStringPaste, stringClipboard } from "./stringClipboard";
@@ -811,8 +813,9 @@ const surroundWithAngles = EditorView.inputHandler.of((view, from, to, text) => 
 
 /**
  * Languages whose parser builds `@lezer/html`, `@lezer/xml`, or JSX / TSX
- * tag trees, where simultaneous `<tag></tag>` editing and splitting or joining
- * a tag's attributes work from the syntax tree without a language server.
+ * tag trees, where simultaneous `<tag></tag>` editing, splitting or joining a
+ * tag's attributes and collapsing an empty tag work from the syntax tree without
+ * a language server.
  * Angular and Thymeleaf templates carry the `html` backend id; token-based
  * modes (`erb`, `blade`) have no syntax tree and stay out.
  */
@@ -1121,7 +1124,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
   // Thymeleaf, JSP, Django, Jinja, Twig, FreeMarker, PHP, Razor, Astro), and JSX / TSX.
   // Token-based modes (ERB, Blade) have no syntax tree, so they stay out.
   if (!o.readOnly && k.simultaneousTagEditing && MARKUP_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
-  if (!o.readOnly && MARKUP_LANGUAGES.has(o.language ?? "")) out.push(tagAttributes);
+  if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language)) out.push(tagAttributes, emptyTag(o.language));
+  if (!o.readOnly && o.language) out.push(splitTag(o.language));
   if (!o.readOnly && k.reformatBlockOnTypingBrace) {
     const cs = prefs.codeStyle;
     out.push(

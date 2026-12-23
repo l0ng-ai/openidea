@@ -176,6 +176,7 @@
   "menu.code.moveLineUp": "上移行",
   "menu.code.optimizeImports": "优化导入",
   "menu.code.parameterInfo": "参数信息",
+  "menu.code.externalDocumentation": "外部文档",
   "menu.code.quickDocumentation": "快速文档",
   "menu.code.reformat": "重新格式化代码",
   "menu.code.rearrange": "重新排列代码",

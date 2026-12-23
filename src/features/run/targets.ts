@@ -338,9 +338,13 @@ function rubyTargets(lines: string[]): RunTarget[] {
     }
     const owner = frames[frames.length - 1];
     if (!owner?.test) continue;
+    const [, quote, literal = ""] = /^\s*test\s*\(?\s*(["'])((?:\\.|(?!\1)[^\\])+)\1/.exec(line) ?? [];
     const method =
       /^\s*def\s+(test_\w*[?!]?)/.exec(line)?.[1] ??
-      (/^\s*test\s*\(?\s*(["'])(.+?)\1/.exec(line)?.[2] ?? "").replace(/\s+/g, "_").replace(/^(?=.)/, "test_");
+      literal
+        .replace(quote === "'" ? /\\(['\\])/g : /\\(["'\\])/g, "$1")
+        .replace(/\s+/g, "_")
+        .replace(/^(?=.)/, "test_");
     if (method && method !== "test_") {
       for (const f of frames) f.hasTests = true;
       out.push({ line: i, kind: "test", name: `${fullName()}#${method}`, path: [fullName(), method] });
@@ -348,6 +352,17 @@ function rubyTargets(lines: string[]): RunTarget[] {
   }
   // A class or module that holds no tests is noise.
   return out.filter((t) => t.kind !== "suite" || t.frame?.hasTests).map(({ frame: _frame, ...t }) => t);
+}
+
+/**
+ * Minitest's `--name=` value for one test. It takes text between two slashes as a regexp, and rake puts
+ * TESTOPTS on a shell command line, so any other punctuation goes into a regexp as `\xNN`.
+ */
+function rubyTestFilter(test: string, shell: boolean): string {
+  if (/^[\w\u0080-\uffff:#?!.,-]+$/.test(test)) return test;
+  const escaped = test.replace(/[^\w\u0080-\uffff:#]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+  // Inside double quotes `sh` and `cmd` leave `^`, `$/` and `\x` alone.
+  return shell ? `"/^${escaped}$/"` : `/^${escaped}$/`;
 }
 
 /** Java / Kotlin: classes and methods with binary class names (see `jvmTargets.ts`). */
@@ -801,11 +816,15 @@ export function targetConfig(
     }
     case "rake":
     case "ruby": {
-      // Minitest's `--name=`: `Class#test_x` names one test exactly, a regexp (no `$`, which a shell would
-      // eat) the rest. The `=` form is one argument: rake's test loader would `require` the value of `-n x`.
+      // Minitest's `--name=`: `Class#test_x` names one test exactly, a regexp the rest. The `=` form is one
+      // argument: rake's test loader would `require` the value of `-n x`.
       const full = target.path[0]!;
       const pattern =
-        target.kind === "test" ? `${full}#${target.path[1]}` : target.rubyModule ? `/^${full}::/` : `/^${full}#/`;
+        target.kind === "test"
+          ? rubyTestFilter(`${full}#${target.path[1]}`, file.kind === "rake")
+          : target.rubyModule
+            ? `/^${full}::/`
+            : `/^${full}#/`;
       return file.kind === "rake"
         ? named([...file.args, `TESTOPTS=--name=${pattern}`])
         : named([...file.args, `--name=${pattern}`]);
