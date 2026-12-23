@@ -5,6 +5,7 @@ import { registerAction } from "@/platform/actions";
 import { useI18n } from "@/platform/i18n";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import * as openUrl from "@/platform/openUrl";
+import * as clipboard from "@/platform/clipboard";
 import { usePlatform } from "@/platform/platformInfo";
 import "./semantic/kotlin";
 
@@ -983,6 +984,32 @@ describe("hover documentation", () => {
     expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
     created.destroy();
     view.destroy();
+  });
+
+  it("shows and copies the import statement of the current entry only", async () => {
+    const copy = vi.spyOn(clipboard, "writeClipboardText").mockResolvedValue();
+    const statement = (value: string | null) => vi.fn(async () => value);
+    const first = { ...text("first"), importStatement: statement("from shop.pricing import total") };
+    const doc = hoverDoc(first, vi.fn());
+    doc.setState({ entries: [first, text("second"), { ...text("third"), importStatement: statement(null) }] });
+    const onResize = vi.fn();
+    const el = document.body.appendChild(document.createElement("div"));
+    await act(async () => void mountHoverDoc(el, doc, onResize));
+    expect(frame(el).textContent).toContain("from shop.pricing import total");
+    expect(onResize).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Copy Import Statement" }));
+    expect(copy).toHaveBeenCalledWith("from shop.pricing import total");
+    // The copy button is gone on the next page: the view keeps the keyboard.
+    screen.getByRole("button", { name: "Copy Import Statement" }).focus();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(frame(el)).toHaveFocus();
+    await act(async () => void fireEvent.keyDown(frame(el), { key: "ArrowLeft" }));
+    for (const next of ["second", "third"]) {
+      // oxlint-disable-next-line no-await-in-loop -- one history step after the other
+      await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Forward" })));
+      expect(frame(el).textContent).toContain(next);
+      expect(screen.queryByRole("button", { name: "Copy Import Statement" })).toBeNull();
+    }
   });
 
   it("walks its history with ← / →; Edit Source closes the hover", async () => {

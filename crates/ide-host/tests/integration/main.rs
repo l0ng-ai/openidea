@@ -46,6 +46,7 @@ mod maven_reload_all;
 mod mcp;
 mod mcp_secrets;
 mod nav_inheritance;
+mod nav_string_keys;
 #[cfg(windows)]
 mod network_images;
 mod open_project;

@@ -84,6 +84,7 @@ import { componentRegistration, globalComponentRegistration, tagNameAt } from ".
 import { cancelRequest, streamSearch } from "@/platform/textSearch";
 import { javaPackageAt, javaPackageDir } from "./javaPackageNavigation";
 import { propertyKeyAt, propertyKeyTargets } from "./propertyKeyNavigation";
+import { STRING_KEY_LANGUAGES, stringKeyTargets } from "./stringKeyNavigation";
 import {
   SYNTAX_NOTE,
   declarationFallback,
@@ -153,6 +154,7 @@ export async function navigateTo(loc: Location) {
 
 const CLANGD_LANGUAGES = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
 const CLANGD_SYNTAX_NOTE = "Based on syntax and the project index";
+const NAME_MATCH_NOTE = "Matched by name only";
 const C_HEADER = /\.(?:h|hh|hpp|hxx|h\+\+)$/i;
 
 /** `pki_check_bin` for `.../pki_check_bin.h`: the stem a source counterpart shares. */
@@ -390,7 +392,7 @@ export async function locationItems(
 }
 
 /** "Choose Implementation of foo (3 found)". */
-export function chooserTitle(kind: GotoKind, name: string | null, count: number, fromSyntax = false): string {
+export function chooserTitle(kind: GotoKind, name: string | null, count: number | string, fromSyntax = false): string {
   if (kind === "implementation" && !fromSyntax)
     return name ? tx`Choose Implementation of ${name} (${count} found)` : tx`Choose Implementation (${count} found)`;
   return `${TITLES[kind]}${name ? ` of ${name}` : ""} (${count} found${fromSyntax ? ", based on syntax" : ""})`;
@@ -1192,6 +1194,27 @@ async function gotoResolved(
         return;
       }
     }
+    if (declaration && !fromSyntax && !doc.virtual && STRING_KEY_LANGUAGES.has(doc.language)) {
+      const keys = await stringKeyTargets(doc.doc, pos, superseded);
+      if (superseded()) return;
+      if (keys?.targets.length === 1 && !keys.limitHit) {
+        await navigateWithNote(keys.targets[0]!, NAME_MATCH_NOTE);
+        return;
+      }
+      if (keys) {
+        const items = await locationItems(keys.targets);
+        if (superseded()) return;
+        const count = keys.targets.length;
+        openPopup({
+          kind: "list",
+          anchor: caretAnchor(view, offset),
+          title: chooserTitle(kind, keys.name, keys.limitHit ? `${count}+` : count, true),
+          items,
+          pin: pinToFind(keys.name, keys.targets),
+        });
+        return;
+      }
+    }
     // The server only checks this file's syntax: say why instead of just "not found".
     const reason = serverDown ? null : outsideProjectReason(doc.path);
     showHint(
@@ -1250,14 +1273,8 @@ async function gotoResolved(
     return;
   }
   if (locs.length === 1) {
-    await navigateTo(locs[0]!);
-    // After the editor applied the navigation's selection (which dismisses hints).
-    if (fromSyntax)
-      setTimeout(() => {
-        if (superseded()) return;
-        const target = activeEditor()?.view;
-        if (target) showHint(target, syntaxNote, { timeout: 2500 });
-      }, 150);
+    if (fromSyntax) await navigateWithNote(locs[0]!, syntaxNote);
+    else await navigateTo(locs[0]!);
     return;
   }
   const name = nameAt(view, offset);
@@ -1271,6 +1288,21 @@ async function gotoResolved(
     items,
     pin: pinToFind(name ?? "", locs),
   });
+}
+
+/**
+ * Opens `target` and shows `note` in its editor, once that applied the navigation's selection
+ * (which dismisses hints), unless another go-to gesture started. The editor navigated from may
+ * be gone by then.
+ */
+async function navigateWithNote(target: Location, note: string) {
+  const gesture = gestures;
+  await navigateTo(target);
+  setTimeout(() => {
+    if (gestures !== gesture) return;
+    const view = activeEditor()?.view;
+    if (view) showHint(view, note, { timeout: 2500 });
+  }, 150);
 }
 
 const WEB_LANGUAGES = new Set(["html", "jinja-html", "gohtml", "css", "scss", "less", "vue", "svelte"]);
