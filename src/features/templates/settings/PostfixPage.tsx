@@ -88,6 +88,7 @@ function CustomPostfixEditor({ template: t }: { template: CustomPostfixTemplate 
 function PostfixPreview({ template }: { template: PostfixTemplate }) {
   const preview = expandTemplate(template, {
     predefined: { EXPR: EXAMPLE_EXPRESSION, TYPE: "Type", PAT: "pattern" },
+    fns: { expressionText: () => EXAMPLE_EXPRESSION },
   }).preview;
   return (
     <section className={styles.postfixPreview} aria-label={tx("Template preview")}>
