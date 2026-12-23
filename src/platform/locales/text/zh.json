@@ -6063,6 +6063,8 @@
   "Java agents of {list} were not added: they load only in local projects.": "未添加 {list} 的 Java 代理：Java 代理只加载到本地项目中。",
   "Java archives": "Java 归档文件",
   "Java build process heap size (MB)": "Java 构建进程堆大小（MB）",
+  "Java build process VM options": "Java 构建进程 VM 选项",
+  "Added to the JVM options in .mvn/jvm.config when the IDE's javac server starts. -XX:ActiveProcessorCount=4 limits how many CPU cores it uses.": "IDE 的 javac 服务启动时，追加在 .mvn/jvm.config 的 JVM 选项之后。例如 -XX:ActiveProcessorCount=4 限制它使用的 CPU 核心数。",
   "Java compiler output must be inside its module: {output}": "Java 编译输出必须位于所属模块目录内：{output}",
   "Java executable": "Java 可执行文件",
   "Java formatter configuration unavailable": "Java 格式化配置不可用",

@@ -1290,6 +1290,11 @@ export const commands = {
 	 */
 	fsImageSize: (path: string) => typedError<[number, number] | null, IdeError>(__TAURI_INVOKE("fs_image_size", { path })),
 	/**
+	 *  The language an editor of `path` would use: the user's file types, the name, then the start of
+	 *  the first line. Reads the file's head only.
+	 */
+	fsLanguage: (path: string) => typedError<LanguageId, IdeError>(__TAURI_INVOKE("fs_language", { path })),
+	/**
 	 *  Opens a project file with its default application (Office, PDF readers). The checks run here,
 	 *  in the backend, instead of widening the webview's opener permissions: the window must be a
 	 *  trusted local project and the file must lie inside it.
@@ -2579,7 +2584,7 @@ export const commands = {
 	/**  Lines every install from this manifest starts with (its indexes, constraints, hash mode). */
 	options: string[],
 } | null, IdeError>(__TAURI_INVOKE("python_requirements", { doc, request })),
-	/**  Every Flask / FastAPI source of the project, for the request-path index. */
+	/**  Every Flask / FastAPI / Django route source of the project, for the request-path index. */
 	pythonRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("python_route_sources")),
 	/**  Recently opened files, most recent first (⌘E). */
 	recentFiles: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("recent_files")),
@@ -8162,6 +8167,8 @@ export type BuildSettings = {
 	focusToolWindow?: string,
 	/**  Maximum heap (MB) for the IDE's resident javac server. Unset keeps the project's JVM options. */
 	javacHeapMb?: number | null,
+	/**  JVM options for the IDE's resident javac server, after the project's `.mvn/jvm.config`. */
+	javacVmOptions?: string,
 	/**
 	 *  Build an Xcode project in the background when xcode-build-server has no build log to read
 	 *  yet, so cross-file code insight works before the first Run.

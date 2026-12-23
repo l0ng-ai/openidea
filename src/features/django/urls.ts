@@ -24,7 +24,7 @@ export interface UrlModule {
   path: string;
   app: string | null;
   names: Array<{ name: string; range: Range }>;
-  /** `include("x.urls", namespace=…)`, `include(("x.urls", "app"))`. */
+  /** `include("x.urls", namespace=…)`, `include("x.urls", "ns")`, `include(("x.urls", "app"))`. */
   includes: Array<{ module: string; namespace: string | null; app: string | null }>;
 }
 
@@ -32,24 +32,28 @@ const CALL = /\b(?:reverse|reverse_lazy|redirect|resolve_url)\(\s*$/;
 
 export function parseUrls(path: string, text: string): UrlModule {
   const { code } = masks(text);
-  const app = /^app_name\s*=\s*["']([^"'\n]+)["']/m.exec(code)?.[1] ?? null;
+  const app = /^app_name\s*(?::[^=\n]+)?=\s*["']([^"'\n]+)["']/m.exec(code)?.[1] ?? null;
   const names: UrlModule["names"] = [];
   const includes: UrlModule["includes"] = [];
   for (const c of pyCalls(text, ["path", "re_path", "url", "include"])) {
-    const kw = (key: string) => c.args.find((a) => a.key === key);
+    // `*args` may stand for any number of arguments: positions from it on are unknown.
+    const star = c.args.findIndex((a) => !a.key && a.value.startsWith("*"));
+    const param = (key: string, index: number) =>
+      c.args.find((a) => a.key === key) ?? c.args.find((a, i) => !a.key && i === index && (star < 0 || i < star));
     if (c.name === "include") {
       const first = c.args[0];
       const tuple = first && !first.key && /^\(\s*(.+?)\s*,\s*(.+?)\s*,?\s*\)$/s.exec(first.value);
       const module = first && !first.key && pyString(tuple ? tuple[1]! : first.value);
-      const ns = kw("namespace");
+      const ns = param("namespace", 1);
       if (module)
         includes.push({ module, namespace: ns ? pyString(ns.value) : null, app: tuple ? pyString(tuple[2]!) : null });
       continue;
     }
-    const arg = kw("name");
+    // `path(route, view, kwargs=None, name=None)`
+    const arg = param("name", 3);
     const name = arg && pyString(arg.value);
     if (!arg || !name) continue;
-    const from = arg.from + arg.value.indexOf(name);
+    const from = arg.from + arg.value.search(/["']/) + 1;
     const start = position(text, from);
     names.push({ name, range: { start, end: { line: start.line, col: start.col + name.length } } });
   }

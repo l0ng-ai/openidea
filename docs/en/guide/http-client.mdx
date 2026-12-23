@@ -179,16 +179,28 @@ Flask and FastAPI routes are indexed too, from the Python files that import eith
 
 - Flask: `@app.route(path, methods=[...])`, `@app.get` / `post` / `put` / `patch` / `delete` and `app.add_url_rule(...)`, on the app and on blueprints, with the blueprint's `url_prefix` or the one `register_blueprint(...)` gives it.
 - FastAPI: `@app.get` / `post` / `put` / `patch` / `delete` / `head` / `options` and `@app.api_route(path, methods=[...])`, on the app and on `APIRouter`s, with the router's `prefix` plus the one `include_router(...)` adds, through nested routers and sub-applications (`app.mount(...)`).
-- Blueprints and routers registered from another module are followed through its imports. A path, prefix or method list may be a module constant or a settings attribute (`settings.API_V1_STR` with `settings = Settings()`); a route whose path or prefix is only known at runtime (an f-string, a computed value) is left out rather than shown under a wrong URL.
+- Blueprints and routers registered from another module are followed through its imports, also when a package's `__init__.py` passes them on. A path, prefix or method list may be a module constant or a settings attribute (`settings.API_V1_STR` with `settings = Settings()`); a route whose path or prefix is only known at runtime (an f-string, a computed value) is left out rather than shown under a wrong URL.
 - Only decorators on a known app, blueprint or router count, so `@mock.patch(...)` in a test is not a route.
 - Path parameters are written `{name}` (Flask's `<int:id>` becomes `{id}`). The routes show in the **Endpoints** tab of Search Everywhere, complete in `.http` files, and a request URL navigates to its view function.
 - Each route gets an **Open in HTTP Client** gutter icon, which follows the file as you type; the request goes to `http://127.0.0.1:5000` (Flask) or `http://127.0.0.1:8000` (FastAPI).
+
+### Django
+
+Django routes are indexed too, from the project's URLconfs (virtualenvs and excluded folders are skipped):
+
+- The `path()`, `re_path()` and `url()` entries of `urlpatterns`, under the prefixes of the `include()`s that lead to them. An `include()` may name a module, or be given an imported module or a list of patterns.
+- URLs start at the `ROOT_URLCONF` of the settings, so a URLconf that nothing includes shows no routes. Without a `ROOT_URLCONF` in the project (a reusable app), they start at each URLconf that no other one includes.
+- `urlpatterns` may be put together with `+`, `+=`, `append`, `extend` and `*other`. Under `i18n_patterns()` the language is a parameter, `/{language_code}/about/`; with `prefix_default_language=False` the URL is the default language's, without a prefix.
+- Parameters are written `{name}` (`<int:pk>` and `(?P<pk>\d+)` become `{pk}`), an unnamed group of a regular expression `{var}`.
+- A route is left out rather than shown under a wrong URL when its path is only known at runtime (an f-string, `settings.BASE_PATH`) or its regular expression has no single form (`a|b`). Routes of installed packages, the admin and Django REST framework routers (`router.urls`) are not listed.
+- Django sends requests of any method to the view, so routes show the method `*` and generate a `GET` request.
+- The routes show in the **Endpoints** tool window and the **Endpoints** tab of Search Everywhere, and complete in `.http` files. Each gets an **Open in HTTP Client** gutter icon, which follows the file as you type; the request goes to `http://127.0.0.1:8000`, where `manage.py runserver` listens.
 
 ### Laravel and Symfony
 
 Laravel and Symfony routes are indexed too, from the PHP and YAML files that declare them (`vendor`, `node_modules`, Symfony's `var`, Laravel's `storage` and excluded folders are skipped):
 
-- Laravel: `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view`, and `Route::resource` / `apiResource` with their `only` and `except`, in the files of a `routes` folder and in any file that imports the `Route` facade. The prefixes and controllers of the groups around a route are added (`Route::prefix('admin')->group(…)`, `Route::group(['prefix' => …], …)`, `Route::controller(…)`), and the routes of `routes/api.php` go under `/api`.
+- Laravel: `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view` / `redirect`, and `Route::resource` / `apiResource` / `singleton` / `apiSingleton` (or a list of them, `Route::apiResources([…])`) with their `only`, `except`, `parameters` and `shallow`, in the files of a `routes` folder and in any file that imports the `Route` facade. The prefixes and controllers of the groups around a route are added (`Route::prefix('admin')->group(…)`, `Route::group(['prefix' => …], …)`, `Route::controller(…)`), and the routes of `routes/api.php` go under `/api`.
 - Symfony: `#[Route]` attributes and `@Route` annotations on a controller's methods, with the path and methods of the one on the class, and an attribute's localized route once for each of its paths; an invokable controller's own route; and the routes of `config/routes.yaml` and `config/routes/*.yaml` that have a `path` and a `controller`.
 - A route whose path is only known at runtime (a variable, a concatenation) is left out rather than shown under a wrong URL. A prefix that another file adds is not known: a `Route::prefix()` in a service provider, or a YAML `resource:` import with a `prefix`.
 - Path parameters are written `{name}` (Laravel's `{user?}` and `{post:slug}` become `{user}` and `{post}`). The routes show in the **Endpoints** tab of Search Everywhere and complete in `.http` files.

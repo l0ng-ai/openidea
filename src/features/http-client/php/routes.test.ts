@@ -88,6 +88,194 @@ Route::apiResource('categories', CategoryController::class);
     ]);
   });
 
+  it("reads a resource's parameter names, shallow nesting and options array", () => {
+    const routes = parse(
+      "routes/web.php",
+      `<?php
+Route::resource('photos.comments', CommentController::class)->shallow()->only(['index', 'show', 'edit']);
+Route::resource('admin/teams.user-roles', RoleController::class, ['only' => ['show'], 'parameters' => ['teams' => 'group']]);
+Route::resource('users', UserController::class)->parameters(['users' => 'admin-user'])->only('show');
+Route::resource('posts.tags', TagController::class)->parameter('posts', 'article')->only('show');
+Route::resource('files.versions', VersionController::class, ['shallow' => false, 'only' => 'show']);
+Route::apiResource('songs', SongController::class)->only(['index', 'edit']);
+Route::apiResource('notes', NoteController::class, ['only' => null, 'except' => ['store', 'show', 'update', 'destroy']]);
+Route::resource('drafts', DraftController::class, ['only' => self::ACTIONS])->except('create', 'store', 'edit', 'update', 'destroy');
+Route::resource('v1.0/items', ItemController::class)->only('index');
+`,
+    );
+    expect(shown(routes)).toEqual([
+      "GET /photos/{photo}/comments CommentController::index",
+      "GET /comments/{comment} CommentController::show",
+      "GET /comments/{comment}/edit CommentController::edit",
+      "GET /admin/teams/{group}/user-roles/{user_role} RoleController::show",
+      "GET /users/{admin_user} UserController::show",
+      "GET /posts/{article}/tags/{tag} TagController::show",
+      "GET /files/{file}/versions/{version} VersionController::show",
+      "GET /songs SongController::index",
+      "GET /songs/{song}/edit SongController::edit",
+      "GET /notes NoteController::index",
+      "GET /drafts DraftController::index",
+      "GET /drafts/{draft} DraftController::show",
+      "GET /v1.0/items ItemController::index",
+    ]);
+  });
+
+  it("names a resource's parameter as Str::singular does", () => {
+    const names = {
+      addresses: "address",
+      statuses: "status",
+      status: "status",
+      access: "access",
+      categories: "category",
+      boxes: "box",
+      buses: "bus",
+      houses: "house",
+      courses: "course",
+      caches: "cache",
+      cookies: "cookie",
+      movies: "movie",
+      archives: "archive",
+      wives: "wife",
+      shelves: "shelf",
+      people: "person",
+      children: "child",
+      media: "medium",
+      data: "data",
+      series: "series",
+      analyses: "analysis",
+      indices: "index",
+      graves: "grave",
+      alumni: "alumnus",
+      "user-data": "user_datum",
+      nurseries: "nursery",
+    };
+    for (const [name, parameter] of Object.entries(names)) {
+      const routes = parse("routes/web.php", `<?php\nRoute::resource('${name}', C::class)->only('show');`);
+      expect(shown(routes)).toEqual([`GET /${name}/{${parameter}} C::show`]);
+    }
+  });
+
+  it("reads lists of resources, each where it is declared", () => {
+    const routes = parse(
+      "routes/api.php",
+      `<?php
+Route::apiResources([
+    'photos' => PhotoController::class,
+    // 'old' => OldController::class,
+    "posts" => PostController::class,
+    $name => DynamicController::class,
+], ['only' => ['index']]);
+Route::resources(array('tags' => TagController::class), ['except' => ['index', 'create', 'store', 'edit', 'update']]);
+Route::apiResources($resources);
+`,
+    );
+    expect(shown(routes)).toEqual([
+      "GET /api/photos PhotoController::index",
+      "GET /api/posts PostController::index",
+      "GET /api/tags/{tag} TagController::show",
+      "DELETE /api/tags/{tag} TagController::destroy",
+    ]);
+    expect(routes.map((r) => [r.line, r.col])).toEqual([
+      [2, 4],
+      [4, 4],
+      [7, 23],
+      [7, 23],
+    ]);
+  });
+
+  it("reads singletons and redirects", () => {
+    const routes = parse(
+      "routes/web.php",
+      `<?php
+Route::singleton('profile', ProfileController::class);
+Route::singleton('photos.thumbnail', ThumbnailController::class)->creatable()->except('edit');
+Route::apiSingleton('avatar', AvatarController::class)->destroyable();
+Route::singleton('users.badge', BadgeController::class, ['shallow' => true]);
+Route::apiSingletons(['cover' => CoverController::class]);
+Route::redirect('/here', '/there');
+Route::permanentRedirect('/old', '/new');
+`,
+    );
+    expect(shown(routes)).toEqual([
+      "GET /profile ProfileController::show",
+      "GET /profile/edit ProfileController::edit",
+      "PUT /profile ProfileController::update",
+      "GET /photos/{photo}/thumbnail ThumbnailController::show",
+      "PUT /photos/{photo}/thumbnail ThumbnailController::update",
+      "GET /photos/{photo}/thumbnail/create ThumbnailController::create",
+      "POST /photos/{photo}/thumbnail ThumbnailController::store",
+      "DELETE /photos/{photo}/thumbnail ThumbnailController::destroy",
+      "GET /avatar AvatarController::show",
+      "PUT /avatar AvatarController::update",
+      "DELETE /avatar AvatarController::destroy",
+      "GET /users/{user}/badge BadgeController::show",
+      "GET /badge/edit BadgeController::edit",
+      "PUT /badge BadgeController::update",
+      "GET /cover CoverController::show",
+      "PUT /cover CoverController::update",
+      "* /here",
+      "* /old",
+    ]);
+  });
+
+  it("leaves out the routes under a prefix known only at runtime", () => {
+    const routes = parse(
+      "routes/web.php",
+      `<?php
+Route::prefix(config('admin.path'))->group(function () {
+    Route::get('/users', [UserController::class, 'index']);
+    Route::prefix('reports')->group(function () {
+        Route::get('/daily', DailyReport::class);
+    });
+});
+Route::group(['prefix' => $locale], function () {
+    Route::resource('pages', PageController::class);
+});
+Route::group(['prefix' => 'v' . VERSION], function () { Route::get('/ping', fn () => 1); });
+Route::group($attributes, function () { Route::get('/unknown', fn () => 1); });
+Route::group([...$attributes, 'as' => 'x.'], function () { Route::get('/unknown', fn () => 1); });
+Route::group(['as' => 'x.'] + $attributes, function () { Route::get('/unknown', fn () => 1); });
+Route::group([Key::PREFIX => 'x'], function () { Route::get('/unknown', fn () => 1); });
+Route::group(['prefix' => null], function () { Route::get('/null', fn () => 1); });
+Route::group(attributes: ['middleware' => ['auth']], routes: function () { Route::get('/named', fn () => 1); });
+Route::group(array_merge(['prefix' => 'a'], ['prefix' => 'b']), function () { Route::get('/last', fn () => 1); });
+Route::group(array_merge($attributes, ['prefix' => $x]), function () { Route::get('/unknown', fn () => 1); });
+Route::group(array_merge($attributes, ['prefix' => 'merged']), function () { Route::get('/kept', fn () => 1); });
+Route::prefix("$tenant/api")->get('/status', fn () => 1);
+Route::group(['middleware' => ['prefix' => $x]], function () { Route::get('/kept', fn () => 1); });
+Route::group(array('prefix' => 'legacy'), function () { Route::get('/kept', fn () => 1); });
+Route::get('/after', fn () => 1);
+`,
+    );
+    expect(shown(routes)).toEqual([
+      "GET /null",
+      "GET /named",
+      "GET /b/last",
+      "GET /merged/kept",
+      "GET /kept",
+      "GET /legacy/kept",
+      "GET /after",
+    ]);
+  });
+
+  it("gives a resource the prefix of its group, not one chained before it, as Laravel does", () => {
+    const routes = parse(
+      "routes/web.php",
+      `<?php
+Route::prefix('admin')->resource('photos', PhotoController::class)->only('index');
+Route::prefix($locale)->singleton('profile', ProfileController::class)->only('show');
+Route::prefix('admin')->group(function () {
+    Route::resource('posts', PostController::class)->only('index');
+});
+`,
+    );
+    expect(shown(routes)).toEqual([
+      "GET /photos PhotoController::index",
+      "GET /profile ProfileController::show",
+      "GET /admin/posts PostController::index",
+    ]);
+  });
+
   it("leaves out what a comment, a string or another class named Route holds, and paths known only at runtime", () => {
     const routes = parse(
       "routes/web.php",
