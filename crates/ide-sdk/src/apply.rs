@@ -354,6 +354,11 @@ pub fn maven_command(root: &Path, s: &Settings) -> Option<PathBuf> {
             None => tracing::warn!("Maven daemon is enabled but mvnd was not found; building with mvn"),
         }
     }
+    plain_maven(root, s)
+}
+
+/// [`maven_command`] without the Maven Daemon.
+fn plain_maven(root: &Path, s: &Settings) -> Option<PathBuf> {
     let Some(p) = setting_path(root, &s.languages.java.maven.home) else {
         if root.join("mvnw").is_file() || root.join("mvnw.cmd").is_file() {
             return None;
@@ -1672,6 +1677,14 @@ pub fn configure_server_with_trust(
         && let Some(dir) = pinned::pinned_gleam_dir(server_root)
     {
         path_dirs.push(dir);
+    }
+
+    // These import the build by running `mvn` and `gradle` from `PATH` when the project has no
+    // wrapper: give them the ones the IDE's own builds use.
+    if trusted && ["kotlin-lsp", "kotlin-language-server", "metals"].contains(&name) {
+        let gradle = resolve_gradle_command(root, server_root, s, false);
+        let tools = [plain_maven(root, s), Some(gradle).filter(|p| p.is_file())];
+        path_dirs.extend(tools.iter().flatten().filter_map(|tool| tool.parent()).map(Path::to_path_buf));
     }
 
     if name == "jdtls" {

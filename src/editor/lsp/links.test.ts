@@ -68,6 +68,11 @@ describe("text references", () => {
     expect(textReference(text, offset)).toMatchObject({ kind: "url", url: "https://example.com/a?b=1" });
   });
 
+  it("ends a URL at CJK punctuation", () => {
+    const { text, offset } = at("// 参见 https://exa|mple.com/a，然后重试");
+    expect(textReference(text, offset)).toMatchObject({ kind: "url", url: "https://example.com/a" });
+  });
+
   it("finds quoted paths in any language", () => {
     const { text, offset } = at('df = open("data/x|.csv")');
     expect(textReference(text, offset)).toMatchObject({ kind: "path", value: "data/x.csv" });
