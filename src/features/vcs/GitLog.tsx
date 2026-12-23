@@ -16,6 +16,7 @@ import {
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { useSelectionVisibility } from "@/ui/useSelectionBoundary";
 import { spanStyle } from "@/ui/ansi";
+import { usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { LocalChangesView, StashContent, tabItems, useStashTabCounts } from "./CommitView";
@@ -190,7 +191,8 @@ export function GitToolWindow() {
 export function LogView() {
   const scope = useContext(LogIdContext);
   const shown = useGitLog((s) => s.shownLog);
-  const active = !scope || scope === shown;
+  const paneShown = usePaneShown();
+  const active = (!scope || scope === shown) && paneShown;
   const version = useVcs((s) => s.version);
   const refsVersion = useVcs((s) => s.refsVersion);
   const commits = useGitLog((s) => s.commits);
@@ -290,7 +292,7 @@ export function LogView() {
     };
   }, [repo, repoKey, refsVersion, serverRefsToken, readOnly, scope, statusLoaded, storeLoading]);
   useEffect(() => {
-    if (!readOnly) return;
+    if (!readOnly || !active) return;
     let live = true;
     let externalVersion: string | null = null;
     let refsVersionSupported = typeof commands.vcsRefsVersion === "function";
@@ -335,7 +337,7 @@ export function LogView() {
       live = false;
       clearInterval(timer);
     };
-  }, [repo, readOnly, scope]);
+  }, [repo, readOnly, scope, active]);
 
   // On mount, when the window switches to another project and when another of its
   // repositories is selected (its branches are needed to notice its refs moving).
