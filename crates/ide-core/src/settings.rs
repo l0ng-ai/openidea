@@ -2466,6 +2466,9 @@ pub struct RustSettings {
     pub check_command: String,
     /// Extra arguments for rustfmt (rust-analyzer `rustfmt.extraArgs`), space-separated.
     pub rustfmt_args: String,
+    /// The Cargo features code is analysed with (rust-analyzer `cargo.features`), by package name;
+    /// a package without an entry has its `default` feature.
+    pub cargo_features: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for RustSettings {
@@ -2477,6 +2480,7 @@ impl Default for RustSettings {
             check_on_the_fly: false,
             check_command: "check".into(),
             rustfmt_args: String::new(),
+            cargo_features: BTreeMap::new(),
         }
     }
 }
