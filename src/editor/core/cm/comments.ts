@@ -461,6 +461,12 @@ function commentEachLine(view: EditorView): boolean {
   return true;
 }
 
+/** The comments of HTML and of Go's HTML templates. */
+const MARKUP_COMMENTS = new Map([
+  ["<!--", "-->"],
+  ["{{/*", "*/}}"],
+]);
+
 /** Markup comments cannot nest. Keep existing blocks intact when wrapping live lines. */
 function toggleMarkupLines(view: EditorView, ranges: { from: number; to: number }[]): boolean {
   const { state } = view;
@@ -469,7 +475,7 @@ function toggleMarkupLines(view: EditorView, ranges: { from: number; to: number 
   const wrap: ChangeSpec[] = [];
   for (const { from, to } of ranges) {
     const pair = commentPairs(state, from)[0];
-    if (pair?.open !== "<!--" || pair.close !== "-->") return false;
+    if (!pair || MARKUP_COMMENTS.get(pair.open) !== pair.close) return false;
     const text = doc.sliceString(from, to);
     const last = doc.lineAt(to).number;
     for (let n = doc.lineAt(from).number; n <= last; n++) {
@@ -478,7 +484,10 @@ function toggleMarkupLines(view: EditorView, ranges: { from: number; to: number 
       const start = line.from + leadingWs(line.text);
       if (!text.startsWith(pair.open, start - from)) {
         if (line.text.includes(pair.open) || line.text.includes(pair.close)) return false;
-        wrap.push({ from: start, insert: "<!-- " }, { from: line.from + line.text.trimEnd().length, insert: " -->" });
+        wrap.push(
+          { from: start, insert: `${pair.open} ` },
+          { from: line.from + line.text.trimEnd().length, insert: ` ${pair.close}` },
+        );
         continue;
       }
       const inner = start - from + pair.open.length;

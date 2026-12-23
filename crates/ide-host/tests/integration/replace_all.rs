@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use ide_core::{Pos, RequestId};
+use ide_core::{Pos, Range, RequestId, TextEdit};
 use ide_host::{Host, ops};
 use ide_search::{ReplaceEvent, ReplaceSummary, ReplaceTarget, SearchQuery, SearchScope};
 use std::sync::{Arc, Mutex};
@@ -196,6 +196,56 @@ async fn replace_all_saves_open_buffers_without_unsaved_changes() {
     assert_eq!(std::fs::read_to_string(&stale_path).unwrap(), "TOKEN\nexternal\n", "the external change is kept");
     assert_eq!(project.documents.text_snapshot(stale).unwrap().text, "DONE\n");
     assert!(project.documents.is_dirty(stale).unwrap(), "the replacement stays unsaved");
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replace_reports_edits_retained_in_an_open_buffer_after_a_save_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let open = root.join("open.txt");
+    let saved = root.join("saved.txt");
+    let before = "needle first\nneedle second\n";
+    let after = "😀\nfirst\nneedle second\n";
+    for path in [&open, &saved] {
+        std::fs::write(path, before).unwrap();
+    }
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    let project = host.project("main").unwrap();
+    let doc = project.documents.open(&open).unwrap().id;
+    project.documents.set_encoding(doc, "windows-1252", true).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let out = events.clone();
+    ops::search::replace_in_files(
+        &host,
+        "main",
+        RequestId::next(),
+        query(r"needle (first)\n", true),
+        r"😀\n$1\n".into(),
+        false,
+        vec![
+            ReplaceTarget { path: open.clone().into(), only: None, skip: None },
+            ReplaceTarget { path: saved.clone().into(), only: None, skip: None },
+        ],
+        false,
+        ops::Channel::new(move |event| out.lock().unwrap().push(event)),
+    )
+    .await
+    .unwrap();
+
+    let expected = [TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(1, 0)), new_text: "😀\nfirst\n".into() }];
+    assert!(matches!(events.lock().unwrap().as_slice(), [
+        ReplaceEvent::Failed { edits: failed, .. },
+        ReplaceEvent::File { edits: applied, .. },
+        ReplaceEvent::Done { summary },
+    ] if failed == &expected && applied == &expected && summary.failed == 1 && summary.replacements == 1));
+    assert_eq!(project.documents.text_snapshot(doc).unwrap().text, after);
+    assert_eq!(std::fs::read_to_string(&open).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), after);
     host.close_project("main");
 }
 

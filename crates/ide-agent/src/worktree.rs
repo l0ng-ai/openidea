@@ -1806,6 +1806,16 @@ fn has_link_copy(copy: &Path) -> bool {
 /// Files larger than this that were changed before the task keep no copy: they can't be rolled back.
 const SAVED_MAX: u64 = 8 * 1024 * 1024;
 const COPY_PASS_MAX: u64 = 256 * 1024 * 1024;
+/// Untracked files a checkpoint keeps copies of. Thousands of small ones fit the byte budget but
+/// take minutes to copy, and the agent's first prompt waits for them.
+const UNTRACKED_COPIES_MAX: usize = 5_000;
+/// Folders a package manager or a build tool can fill again: a repository that doesn't ignore them
+/// has them in its snapshot, but their files are not worth a copy.
+const REGENERATED_DIRS: &[&str] = &["node_modules", ".gradle", ".next", ".venv", "__pycache__"];
+
+fn is_regenerated(rel: &str) -> bool {
+    rel.rsplit_once('/').is_some_and(|(folder, _)| folder.split('/').any(|part| REGENERATED_DIRS.contains(&part)))
+}
 
 pub(crate) fn saved_name(rel: &str) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -1848,6 +1858,7 @@ pub(crate) fn save_before(cwd: &Path, snapshot: &CheckoutSnapshot, dir: &Path) -
 
 /// Copies the files of `before` that can be copied into `dir`, under the names `copy_name` gives
 /// (its last argument: whether the file is a link). Returns those saved and, of them, the links.
+/// Untracked files that are regenerated or too many are left out; rolling one back is refused.
 pub(crate) fn save_checkpoint_copies(
     root: &Path,
     before: &BTreeMap<String, Stamp>,
@@ -1869,11 +1880,13 @@ pub(crate) fn save_checkpoint_copies_cancellable(
     let mut saved = BTreeSet::new();
     let mut links = BTreeSet::new();
     let mut candidates = Vec::new();
+    let mut untracked_left = UNTRACKED_COPIES_MAX;
     for (rel, stamp) in before {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(IdeError::cancelled());
         }
-        if stamp.is_none() {
+        let is_untracked = untracked.contains(rel);
+        if stamp.is_none() || is_untracked && is_regenerated(rel) {
             continue;
         }
         let path = root.join(rel);
@@ -1885,6 +1898,7 @@ pub(crate) fn save_checkpoint_copies_cancellable(
         }
         if if link { has_link_copy(&copy) } else { copy.is_file() } {
             saved.insert(rel.clone());
+            untracked_left = untracked_left.saturating_sub(is_untracked.into());
             continue;
         }
         // A link is kept as the target it names, which costs nothing of the budget.
@@ -1892,7 +1906,7 @@ pub(crate) fn save_checkpoint_copies_cancellable(
             && (link || meta.is_file() && meta.len() <= SAVED_MAX)
         {
             let len = if link { 0 } else { meta.len() };
-            candidates.push((untracked.contains(rel), len, rel, path, copy, link));
+            candidates.push((is_untracked, len, rel, path, copy, link));
         }
     }
     candidates.sort_unstable_by_key(|(untracked, len, rel, ..)| (*untracked, *len, *rel));
@@ -1900,11 +1914,11 @@ pub(crate) fn save_checkpoint_copies_cancellable(
     let mut remaining = COPY_PASS_MAX;
     let mut skipped = 0;
     let mut skipped_bytes = 0u64;
-    for (_, len, rel, path, copy, link) in candidates {
+    for (is_untracked, len, rel, path, copy, link) in candidates {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(IdeError::cancelled());
         }
-        if len > remaining {
+        if len > remaining || is_untracked && untracked_left == 0 {
             skipped += 1;
             skipped_bytes = skipped_bytes.saturating_add(len);
             continue;
@@ -1913,6 +1927,7 @@ pub(crate) fn save_checkpoint_copies_cancellable(
         let kept = if link { keep_copy(&path, &copy) } else { copy_checkpoint(&path, &copy, dir, len) };
         if kept.is_ok() {
             remaining -= len;
+            untracked_left = untracked_left.saturating_sub(is_untracked.into());
             saved.insert(rel.clone());
         }
     }
@@ -5111,6 +5126,54 @@ mod tests {
             let file = changes.iter().find(|c| c.rel_path == "sub/c.txt").unwrap();
             restore(&f.repo, rev.as_deref(), file, &before, None).unwrap_err();
             assert_eq!(std::fs::read_to_string(f.outside.join("c.txt")).unwrap(), "theirs\n");
+        }
+    }
+
+    #[test]
+    fn checkpoints_leave_out_copies_of_regenerated_and_excess_untracked_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = ide_core::canonicalize(tmp.path()).unwrap();
+        let repo = workspace.join("repo-a");
+        std::fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("node_modules/pkg/tracked.js"), "base\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        std::fs::write(repo.join("node_modules/pkg/tracked.js"), "patched\n").unwrap();
+        std::fs::write(repo.join("node_modules/pkg/index.js"), "dependency\n").unwrap();
+        std::fs::create_dir_all(repo.join("bin")).unwrap();
+        std::fs::write(repo.join("bin/deploy.sh"), "mine\n").unwrap();
+
+        let snapshot = snapshot_with_untracked(&workspace).unwrap();
+        let dependency = "repo-a/node_modules/pkg/index.js";
+        // Still in the snapshot: otherwise it would count as made by the agent.
+        assert!(snapshot.before.contains_key(dependency));
+        let copies = tempfile::tempdir().unwrap();
+        let save = |snapshot: &CheckoutSnapshot| {
+            save_checkpoint_copies(&workspace, &snapshot.before, &snapshot.untracked, copies.path(), |rel, _, _| {
+                saved_name(rel)
+            })
+            .unwrap()
+            .0
+        };
+        let own = ["repo-a/bin/deploy.sh", "repo-a/node_modules/pkg/tracked.js"].map(str::to_owned);
+        assert_eq!(save(&snapshot), BTreeSet::from(own.clone()));
+        let task = TaskBase::Local { cwd: workspace.clone(), start: None };
+        std::fs::write(workspace.join(dependency), "changed\n").unwrap();
+        let error = plan_restore(&task, &snapshot.before, Some(copies.path()), None).err().expect("no copy to restore");
+        assert!(error.message.contains(dependency), "{}", error.message);
+        assert_eq!(std::fs::read_to_string(workspace.join(dependency)).unwrap(), "changed\n");
+
+        for n in 0..UNTRACKED_COPIES_MAX {
+            std::fs::write(repo.join(format!("bin/{n:05}.tmp")), "").unwrap();
+        }
+        let snapshot = snapshot_with_untracked(&workspace).unwrap();
+        assert_eq!(snapshot.untracked.len(), UNTRACKED_COPIES_MAX + 2);
+        // The copies of an earlier turn count too.
+        for _ in 0..2 {
+            let saved = save(&snapshot);
+            assert_eq!(saved.iter().filter(|rel| snapshot.untracked.contains(*rel)).count(), UNTRACKED_COPIES_MAX);
+            assert!(own.iter().all(|rel| saved.contains(rel)));
         }
     }
 

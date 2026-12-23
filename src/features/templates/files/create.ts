@@ -128,6 +128,12 @@ async function siblingGoPackage(directory: string): Promise<string | null> {
   }
 }
 
+/** The text of the go.mod in `directory`, "" when it has none. */
+async function goModOf(directory: string): Promise<string> {
+  if (!isTauri()) return "";
+  return call(commands.fsReadText(`${directory}/go.mod`)).catch(() => "");
+}
+
 // `Gradle` / `<module>/Gradle` marks the source sets a Gradle sync reported (ide-host `with_gradle_roots`).
 const JVM_BUILD = /(^|\/)(Gradle|pom\.xml|build\.gradle(\.kts)?|\.classpath)$/;
 
@@ -195,7 +201,10 @@ export async function packageFor(t: FileTemplate, directory: string): Promise<st
   const root = useProject.getState().project?.root ?? null;
   const style = packageStyleFor(t);
   if (style === "jvm") return inferJvmPackage(directory, root, packageRoots());
-  if (style === "go") return inferGoPackage(directory, root, await siblingGoPackage(directory));
+  if (style === "go") {
+    const sibling = await siblingGoPackage(directory);
+    return inferGoPackage(directory, root, sibling, sibling ? "" : await goModOf(directory));
+  }
   if (style === "php") return composerNamespace(directory, root);
   if (style === "csharp") return (await csharpNamespace(directory, root)).name;
   return "";

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  fallbackSubjectNamesFor,
+  fallbackTestNamesFor,
   isTestName,
   newTestName,
   rankCandidates,
@@ -38,6 +40,9 @@ describe("test naming conventions (Go to Test)", () => {
     ["lexer.rs", ["lexer.rs"]],
     ["counter_test.dart", ["counter.dart"]],
     ["math_test.exs", ["math.ex", "math.exs"]],
+    ["foo_unittest.cc", ["foo.cc"]],
+    ["test_foo.hxx", ["foo.hxx"]],
+    ["KernelTest.cu", ["Kernel.cu"]],
     ["_test.exs", []],
     ["test_helper.exs", []],
   ])("%s → subjects", (name, subjects) => {
@@ -46,6 +51,33 @@ describe("test naming conventions (Go to Test)", () => {
 
   it("JS/TS tests may test any script extension", () => {
     expect(subjectNamesFor("foo.spec.ts").slice(0, 3)).toEqual(["foo.ts", "foo.tsx", "foo.js"]);
+  });
+
+  it("a C/C++ header is tested from a source file", () => {
+    for (const ext of ["h", "hh", "hpp", "hxx"]) {
+      const names = testNamesFor(`foo.${ext}`);
+      expect(names.slice(0, 3)).toEqual(["foo_test.cpp", "test_foo.cpp", "foo_unittest.cpp"]);
+      expect(names).toEqual(expect.arrayContaining(["foo_test.cc", "test_foo.c", "foo_unittest.cxx", "foo_test.mm"]));
+      expect(new Set(names).size).toBe(names.length);
+      expect(fallbackTestNamesFor(`foo.${ext}`)).toEqual([
+        [`foo_test.${ext}`, `test_foo.${ext}`, `foo_unittest.${ext}`],
+      ]);
+      expect(newTestName(`foo.${ext}`)).toBe("foo_test.cpp");
+    }
+    expect(newTestName("foo.cc")).toBe("foo_test.cc");
+  });
+
+  it("falls back to other extensions of the same language only", () => {
+    expect(fallbackTestNamesFor("foo.c")[0]).toEqual(expect.arrayContaining(["foo_test.cc", "test_foo.cpp"]));
+    expect(fallbackTestNamesFor("Button.tsx")[0]).toEqual(
+      expect.arrayContaining(["Button.test.ts", "Button.spec.ts", "Button.test.jsx"]),
+    );
+    expect(fallbackSubjectNamesFor("foo.test.ts")).toEqual([["foo.cts", "foo.cjs"]]);
+    for (const name of ["Foo.java", "foo.go", "foo.py", "foo.rs", "README"]) {
+      expect(fallbackTestNamesFor(name), name).toEqual([]);
+      expect(fallbackSubjectNamesFor(name), name).toEqual([]);
+    }
+    expect(fallbackSubjectNamesFor("foo.cc")).toEqual([]);
   });
 
   it("recognises test file names", () => {

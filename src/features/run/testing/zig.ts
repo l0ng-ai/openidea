@@ -5,9 +5,16 @@ import type { TestEvent, TestOutputParser } from "./types";
 const PROGRESS_RE = /^(\d+)\/(\d+)\s+(.+?)\.\.\.(.*)$/;
 // `…/src/tally.zig:22:5: 0x… in test.total of nothing is zero (test)` — error-return trace frames.
 const FRAME_RE = /^\s*(.+\.zig):(\d+):(\d+): 0x[0-9a-fA-F]+ in /;
+// Any frame with a position, a C one too: the next line is its source.
+const POSITION_RE = /^\s*.+:\d+:\d+: 0x[0-9a-fA-F]+ in /;
 const SUMMARY_RE = /^(\d+) passed(?:; (\d+) skipped)?(?:; (\d+) failed)?\.?$/;
 const BUILD_SUMMARY_RE = /^Build Summary: .*?(\d+)\/\d+ tests passed(?: \((\d+) failed\))?/;
 const STEP_RE = /^\s*\+- run [^()]*?(\d+) pass(?:, (\d+) skip)?(?:, (\d+) fail)? \(\d+ total\)/;
+// The runner's last line, after the last test's status.
+const END_RE = /^(?:All (\d+) tests passed|(\d+) passed; (\d+) skipped; (\d+) failed)\.$/;
+// `[SafeAllocator] (err): leaked [addr: …` — printed after the status of a test that leaked.
+const LEAK_RE = /^\[\w+\] \(err\): .*\bleaked\b/;
+const BARE_STATUS_RE = /^(?:OK|SKIP|FAIL \(.*\))$/;
 const FAILED_RE = /^error: '(.+)' failed:$/;
 // Frames inside the toolchain's standard library (`<zig>/lib/std/…`; stage3 builds `/lib/zig/std/…`).
 const STD_LIB_RE = /\/lib\/(?:zig\/)?std\//;
@@ -23,6 +30,29 @@ interface Awaiting {
   frames: Frame[];
 }
 
+interface Status {
+  status: "passed" | "skipped" | "failed";
+  /** What the test printed before the status on its line. */
+  output: string;
+}
+
+interface Running extends Awaiting {
+  index: number;
+  total: number;
+  /** The last line that ended like a status: the test's own print, unless the runner moves on after it. */
+  status: Status | null;
+  /** That line, until it is known whether it belongs to the output. */
+  held: string | null;
+  /** A stack trace followed the status. */
+  tracing: boolean;
+  /** The previous line was a stack frame, so this one is its source line. */
+  afterFrame: boolean;
+  /** A trace came right after `FAIL (…)`: a late line of stdout must not replace the failure. */
+  confirmed: boolean;
+  /** Frames from here on are where leaked memory was allocated. */
+  leaked: boolean;
+}
+
 /** `tally.test.total adds the prices` → module `tally`, name `total adds the prices` (the last `.test.` wins). */
 function splitName(full: string): { stem: string | null; name: string } {
   const at = full.lastIndexOf(".test.");
@@ -31,20 +61,20 @@ function splitName(full: string): { stem: string | null; name: string } {
 
 /**
  * The runner writes the status right after whatever the test printed, on the same line
- * (`…boomOK`) or, when the print ended in a newline, alone on the next one.
+ * (`…boomOK`) or, when the print ended in a newline, alone on the next one. A test can print
+ * a line that ends the same way, so only the last one before the next test counts.
  */
-function statusOf(text: string): { status: "passed" | "skipped" | "failed"; output: string } | null {
+function statusOf(text: string): Status | null {
   const trimmed = text.replace(/\s+$/, "");
   if (trimmed.endsWith("OK")) return { status: "passed", output: trimmed.slice(0, -2) };
   if (trimmed.endsWith("SKIP")) return { status: "skipped", output: trimmed.slice(0, -4) };
-  const failed = /^(.*)FAIL(?: \([^)]*\))?$/.exec(trimmed);
+  const failed = /^(.*)FAIL \(.*\)$/.exec(trimmed);
   return failed ? { status: "failed", output: failed[1]! } : null;
 }
 
 export function zigParser(): TestOutputParser {
-  let pending: Awaiting | null = null;
+  let pending: Running | null = null;
   let block: Awaiting | null = null;
-  let trace: Awaiting | null = null;
 
   const pathOf = (stem: string | null, name: string) => (stem ? [stem, name] : [name]);
   const location = (events: TestEvent[], path: string[], frames: Frame[]) => {
@@ -56,6 +86,54 @@ export function zigParser(): TestOutputParser {
         path,
         location: { path: frame.path, line: frame.line, col: frame.col, resolve: "path" },
       });
+  };
+  const print = (events: TestEvent[], path: string[], line: string) => {
+    if (line) events.push({ type: "output", path, line });
+  };
+  /** A line of the running test: its output, its status, or the trace after the status. */
+  const running = (events: TestEvent[], test: Running, line: string) => {
+    const source = test.afterFrame;
+    test.afterFrame = false;
+    const status = test.confirmed || (source && !BARE_STATUS_RE.test(line)) ? null : statusOf(line);
+    const frame = POSITION_RE.test(line);
+    const leak = test.status !== null && LEAK_RE.test(line);
+    if (test.status && test.held !== null) {
+      print(events, test.path, frame || leak ? test.status.output : test.held);
+      test.held = null;
+      test.confirmed = frame && test.status.status === "failed";
+    }
+    if (leak) test.leaked = true;
+    if (status) {
+      test.status = status;
+      test.held = line;
+      test.tracing = false;
+      test.leaked = false;
+    } else if (frame) {
+      const m = FRAME_RE.exec(line);
+      if (m && !test.leaked) test.frames.push({ path: m[1]!, line: Number(m[2]), col: Number(m[3]) });
+      test.afterFrame = true;
+      test.tracing = test.status !== null;
+    } else if (test.tracing) {
+      print(events, test.path, line.trim());
+    } else {
+      events.push({ type: "output", path: test.path, line });
+    }
+  };
+  /** The runner has moved on: the last status was the test's result. */
+  const settle = (events: TestEvent[], test: Running) => {
+    if (!test.status) return;
+    if (test.held !== null) print(events, test.path, test.status.output);
+    events.push({ type: "result", path: test.path, status: test.status.status });
+    if (test.status.status === "failed") location(events, test.path, test.frames);
+  };
+  /** The output ended or another test binary began: a printed `OK` is no result, as when the test panics after it. */
+  const cutShort = (events: TestEvent[], test: Running) => {
+    if (test.status?.status === "failed" && (test.held !== null || test.confirmed)) settle(events, test);
+    else if (test.held !== null) print(events, test.path, test.held);
+  };
+  const isEnd = (test: Running, line: string) => {
+    const m = test.index === test.total ? END_RE.exec(line) : null;
+    return !!m && Number(m[1] ?? Number(m[2]) + Number(m[3]) + Number(m[4])) === test.total;
   };
   /** A failed test's error-return trace: indented source lines and frames, up to the next unindented line. */
   const traced = (events: TestEvent[], text: Awaiting, line: string): boolean => {
@@ -81,36 +159,25 @@ export function zigParser(): TestOutputParser {
         if (traced(events, block, line)) return events;
         block = null;
       }
-      // After a `zig test` FAIL: the error-return trace follows on the next lines.
-      if (trace) {
-        if (traced(events, trace, line)) return events;
-        trace = null;
-      }
-      if (pending && (m = /^(OK|SKIP|FAIL(?: \([^)]*\))?)$/.exec(line))) {
-        const status = m[1] === "OK" ? "passed" : m[1] === "SKIP" ? "skipped" : "failed";
-        events.push({ type: "result", path: pending.path, status });
-        // A failure's trace follows on the next lines; the summary must not become its output.
-        trace = status === "failed" ? pending : null;
-        pending = null;
-        return events;
-      }
-      if (pending && (m = FRAME_RE.exec(line))) {
-        pending.frames.push({ path: m[1]!, line: Number(m[2]), col: Number(m[3]) });
-        return events;
-      }
       if ((m = PROGRESS_RE.exec(line))) {
+        const index = Number(m[1]);
+        const total = Number(m[2]);
+        if (pending) (total === pending.total && index > pending.index ? settle : cutShort)(events, pending);
         const { stem, name } = splitName(m[3]!);
-        pending = { path: pathOf(stem, name), frames: [] };
+        pending = {
+          path: pathOf(stem, name),
+          frames: [],
+          index,
+          total,
+          status: null,
+          held: null,
+          tracing: false,
+          afterFrame: false,
+          confirmed: false,
+          leaked: false,
+        };
         events.push({ type: "start", path: pending.path });
-        const status = statusOf(m[4]!);
-        if (status) {
-          if (status.output) events.push({ type: "output", path: pending.path, line: status.output });
-          events.push({ type: "result", path: pending.path, status: status.status });
-          trace = status.status === "failed" ? pending : null;
-          pending = null;
-        } else if (m[4]) {
-          events.push({ type: "output", path: pending.path, line: m[4] });
-        }
+        if (m[4]) running(events, pending, m[4]);
         return events;
       }
       if ((m = FAILED_RE.exec(line))) {
@@ -119,9 +186,15 @@ export function zigParser(): TestOutputParser {
         events.push({ type: "result", path: block.path, status: "failed" });
         return events;
       }
+      if (pending?.status && isEnd(pending, line)) {
+        settle(events, pending);
+        pending = null;
+      } else if (pending && BUILD_SUMMARY_RE.test(line)) {
+        cutShort(events, pending);
+        pending = null;
+      }
       if (pending) {
-        // Anything else before the status is the running test's output (prints, panic text).
-        events.push({ type: "output", path: pending.path, line });
+        running(events, pending, line);
         return events;
       }
       if ((m = SUMMARY_RE.exec(line))) {
@@ -135,9 +208,9 @@ export function zigParser(): TestOutputParser {
     },
     end() {
       const events: TestEvent[] = [];
-      if (trace) {
-        location(events, trace.path, trace.frames);
-        trace = null;
+      if (pending) {
+        cutShort(events, pending);
+        pending = null;
       }
       if (block) {
         location(events, block.path, block.frames);

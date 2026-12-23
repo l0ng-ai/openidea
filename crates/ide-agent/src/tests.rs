@@ -1323,7 +1323,9 @@ async fn a_memory_notice_without_the_capability_lands_as_plain_agent_text() {
     wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
     let entries = mgr.entries(&task.id, None).unwrap();
     assert!(
-        entries.contains(&AgentEntry::Agent { text: "[Jcode memory injected: 3 memories, 2100 chars]".into() }),
+        entries.iter().any(
+            |e| matches!(e, AgentEntry::Agent { text, .. } if text == "[Jcode memory injected: 3 memories, 2100 chars]")
+        ),
         "{entries:?}"
     );
     assert!(!entries.iter().any(|e| matches!(e, AgentEntry::Notice { .. })));
@@ -1476,7 +1478,7 @@ async fn text_the_agent_sends_before_the_prompt_is_not_part_of_the_reply() {
         .unwrap()
         .into_iter()
         .filter_map(|e| match e {
-            AgentEntry::Agent { text } => Some(text),
+            AgentEntry::Agent { text, .. } => Some(text),
             _ => None,
         })
         .collect();
@@ -1507,7 +1509,7 @@ async fn ephemeral_task_drops_text_sent_before_the_prompt() {
         .unwrap()
         .into_iter()
         .filter_map(|e| match e {
-            AgentEntry::Agent { text } => Some(text),
+            AgentEntry::Agent { text, .. } => Some(text),
             _ => None,
         })
         .collect();
@@ -2157,7 +2159,7 @@ async fn a_task_runs_asks_for_permission_and_survives_a_restart() {
     let kinds: Vec<String> = entries
         .iter()
         .map(|e| match e {
-            AgentEntry::User { text, .. } | AgentEntry::Agent { text } => text.clone(),
+            AgentEntry::User { text, .. } | AgentEntry::Agent { text, .. } => text.clone(),
             AgentEntry::Tool { title, .. } => title.clone(),
             AgentEntry::Permission { chosen, .. } => format!("permission: {}", chosen.clone().unwrap_or_default()),
             other => format!("{other:?}"),
@@ -2209,7 +2211,10 @@ async fn a_task_runs_asks_for_permission_and_survives_a_restart() {
             }
             _ => None,
         });
-        assert_eq!(last_entry, Some((4, AgentEntry::Agent { text: "chose yes".into() })));
+        assert!(
+            matches!(&last_entry, Some((4, AgentEntry::Agent { text, sent_ms: Some(_) })) if text == "chose yes"),
+            "{last_entry:?}"
+        );
         // The turn's end is recorded on the message that started it.
         assert!(events.iter().any(|e| matches!(
             e,
@@ -2231,7 +2236,11 @@ async fn a_task_runs_asks_for_permission_and_survives_a_restart() {
     wait_for(&mgr2, &task.id, AgentStatus::Ready).await;
     let entries = mgr2.entries(&task.id, None).unwrap();
     assert_eq!(entries.len(), 7);
-    assert_eq!(entries[6], AgentEntry::Agent { text: "second turn".into() });
+    assert!(
+        matches!(&entries[6], AgentEntry::Agent { text, sent_ms: Some(_) } if text == "second turn"),
+        "{:?}",
+        entries[6]
+    );
     assert!(agent2.calls.lock().contains(&"session/load".to_owned()));
     // The chosen settings are re-applied to the reloaded session.
     let calls = agent2.calls.lock().clone();
@@ -2369,7 +2378,7 @@ async fn saving_a_large_task_does_not_hold_up_readers() {
     let path = task_file(tmp.path(), &task.id);
     for i in 0..24 {
         let text = format!("output {i}: \"quoted\"\n").repeat(40_000);
-        handle.state.lock().history.conversation.main.push(AgentEntry::Agent { text });
+        handle.state.lock().history.conversation.main.push(AgentEntry::Agent { text, sent_ms: None });
     }
     let entries = handle.state.lock().history.conversation.main.entries.clone();
     let started = std::time::Instant::now();
@@ -2464,7 +2473,13 @@ async fn concurrent_saves_keep_the_newest_state_of_each_task() {
         let task = idle_task(&mgr, name).await;
         let handle = mgr.task(&task.id).unwrap();
         // Long enough that a save takes a while between the copy and the write.
-        handle.state.lock().history.conversation.main.push(AgentEntry::Agent { text: "text ".repeat(60_000) });
+        handle
+            .state
+            .lock()
+            .history
+            .conversation
+            .main
+            .push(AgentEntry::Agent { text: "text ".repeat(60_000), sent_ms: None });
         tasks.push((name, handle, task_file(tmp.path(), &task.id)));
     }
     // "<name> <n>", n growing with every change made under the state lock.
@@ -2607,7 +2622,13 @@ async fn subagent_updates_do_not_clone_or_rewrite_the_full_task() {
     let task = idle_task(&mgr, "subagent persist").await;
     let handle = mgr.task(&task.id).unwrap();
     let path = task_file(tmp.path(), &task.id);
-    handle.state.lock().history.conversation.main.push(AgentEntry::Agent { text: "transcript ".repeat(20_000) });
+    handle
+        .state
+        .lock()
+        .history
+        .conversation
+        .main
+        .push(AgentEntry::Agent { text: "transcript ".repeat(20_000), sent_ms: None });
     handle.persist();
     let writes = saves(&path);
     let copies = task_file_copies(&task.id);
@@ -2636,10 +2657,10 @@ async fn subagent_updates_do_not_clone_or_rewrite_the_full_task() {
         _ => None,
     });
     assert_eq!(card.as_deref(), Some("tick 39"));
-    assert_eq!(
-        restored.conversation.saved_subagents().into_iter().find(|s| s.id == "c1").unwrap().entries[0],
-        AgentEntry::Agent { text: "working".into() }
-    );
+    assert!(matches!(
+        &restored.conversation.saved_subagents().into_iter().find(|s| s.id == "c1").unwrap().entries[0],
+        AgentEntry::Agent { text, sent_ms: Some(_) } if text == "working"
+    ));
     handle.persist();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let card =
@@ -2819,7 +2840,7 @@ async fn manager_can_run_new_turns_after_shutdown_replaces_an_interrupted_turn()
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     let entries = mgr.entries(&task.id, None).unwrap();
     assert!(
-        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "second turn")),
+        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "second turn")),
         "follow-up turn on the same manager after shutdown should succeed: {entries:?}"
     );
     assert!(
@@ -3734,7 +3755,12 @@ async fn cursor_shows_output_before_session_new_replies() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         agent.say("arbitrary", "startup");
-        while !mgr.entries(&task.id, None).unwrap().contains(&AgentEntry::Agent { text: "startup".into() }) {
+        while !mgr
+            .entries(&task.id, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "startup"))
+        {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -3757,7 +3783,10 @@ async fn cursor_routes_child_output_before_updating_the_parent() {
         task.on_update(Some("child"), &update);
     }
     task.on_update(Some("child"), &agent_chunk(" two"));
-    assert_eq!(mgr.entries(&task.id, Some("child".into())).unwrap(), [AgentEntry::Agent { text: "one two".into() }]);
+    assert!(matches!(
+        mgr.entries(&task.id, Some("child".into())).unwrap().as_slice(),
+        [AgentEntry::Agent { text, sent_ms: Some(_) }] if text == "one two"
+    ));
     assert!(!task.turn_started.load(Ordering::Acquire));
     let s = task.state.lock();
     assert_eq!(s.task.config, config);
@@ -3786,9 +3815,9 @@ async fn cursor_routes_replay_by_the_requested_session() {
         assert_eq!(task.replay_complete.load(Ordering::Acquire), v2);
         assert!(task.loading_session.lock().is_none());
         let entries = mgr.entries(&task.id, None).unwrap();
-        assert_eq!(entries[0], AgentEntry::Agent { text: "startup".into() });
+        assert_eq!(entries[0], AgentEntry::Agent { text: "startup".into(), sent_ms: None });
         assert!(matches!(&entries[1], AgentEntry::User { text, .. } if text == "earlier question"), "{entries:?}");
-        assert_eq!(entries[2], AgentEntry::Agent { text: "replayed history".into() });
+        assert_eq!(entries[2], AgentEntry::Agent { text: "replayed history".into(), sent_ms: None });
     }
 }
 
@@ -3890,7 +3919,7 @@ async fn only_cursor_drops_unknown_sessions_while_the_parent_is_connected() {
         let after = mgr.entries(&task.id, None).unwrap();
         let current = task.state.lock().task.clone();
         if provider == "claude" {
-            assert!(matches!(after.last(), Some(AgentEntry::Agent { text }) if text.ends_with("stray")));
+            assert!(matches!(after.last(), Some(AgentEntry::Agent { text, .. }) if text.ends_with("stray")));
             assert_eq!(current.model.as_deref(), Some("other"));
             assert_eq!(current.usage.unwrap().used, 900);
             continue;
@@ -3902,17 +3931,17 @@ async fn only_cursor_drops_unknown_sessions_while_the_parent_is_connected() {
         assert!(!task.turn_started.load(Ordering::Acquire));
         task.on_update(Some("s1"), &cursor_spawn("unknown"));
         task.on_update(Some("unknown"), &agent_chunk("child"));
-        assert_eq!(
-            mgr.entries(&task.id, Some("unknown".into())).unwrap(),
-            [AgentEntry::Agent { text: "child".into() }]
-        );
+        assert!(matches!(
+            mgr.entries(&task.id, Some("unknown".into())).unwrap().as_slice(),
+            [AgentEntry::Agent { text, .. }] if text == "child"
+        ));
         task.on_update(None, &agent_chunk("parent"));
         task.live.lock().as_ref().unwrap().peer.kill();
         task.on_update(Some("new"), &agent_chunk(" again"));
-        assert_eq!(
+        assert!(matches!(
             mgr.entries(&task.id, None).unwrap().last(),
-            Some(&AgentEntry::Agent { text: "parent again".into() })
-        );
+            Some(AgentEntry::Agent { text, .. }) if text == "parent again"
+        ));
     }
 }
 
@@ -3983,7 +4012,7 @@ fn cursor_subagent_updates() -> Vec<(String, Value)> {
 
 fn check_cursor_child(entries: &[AgentEntry]) {
     assert!(
-        matches!(entries, [AgentEntry::Tool { id, .. }, AgentEntry::Agent { text }]
+        matches!(entries, [AgentEntry::Tool { id, .. }, AgentEntry::Agent { text, .. }]
         if id == "read" && text == "Found tests.rs"),
         "{entries:?}"
     );
@@ -4115,15 +4144,20 @@ async fn subagents_get_their_own_conversation() {
         assert_eq!(*status, AgentSubagentStatus::Done);
         assert_eq!((prompt.as_deref(), reply.as_deref()), (Some("Find the lexer"), Some("lexer.rs")));
         assert_eq!((*tools, activity.as_deref()), (1, Some("Read lexer.rs")));
-        assert!(main.contains(&AgentEntry::Agent { text: "Found it".into() }));
+        assert!(main.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "Found it")));
         assert!(!main.iter().any(|e| matches!(e, AgentEntry::Tool { .. })));
         let sub = mgr.entries(&task.id, Some("c1".into())).unwrap();
         assert!(matches!(&sub[0], AgentEntry::Tool { title, .. } if title == "Read lexer.rs"));
-        assert_eq!(sub[1], AgentEntry::Agent { text: "It is in lexer.rs".into() });
+        assert!(matches!(&sub[1], AgentEntry::Agent { text, .. } if text == "It is in lexer.rs"));
     };
     // Updates can trail the end of the turn.
     for _ in 0..500 {
-        if mgr.entries(&task.id, None).unwrap().contains(&AgentEntry::Agent { text: "Found it".into() }) {
+        if mgr
+            .entries(&task.id, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "Found it"))
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -4952,7 +4986,7 @@ async fn qwen_questions_answer_by_index_beside_the_submit_option() {
 
     let entries = mgr.entries(&task.id, None).unwrap();
     let expected = format!("answered selected proceed_once {}", json!({"0": "Postgres", "1": "Disk, Memory"}));
-    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == &expected)), "{entries:?}");
+    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == &expected)), "{entries:?}");
     assert!(
         entries
             .iter()
@@ -4994,7 +5028,7 @@ async fn skipped_qwen_questions_cancel_the_request() {
 
     let entries = mgr.entries(&task.id, None).unwrap();
     assert!(
-        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "answered cancelled none null")),
+        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "answered cancelled none null")),
         "{entries:?}"
     );
     assert!(
@@ -5024,7 +5058,7 @@ async fn cancelling_resolves_the_open_permission_and_delete_forgets_the_task() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     let entries = mgr.entries(&task.id, None).unwrap();
     assert!(entries.iter().any(|e| matches!(e, AgentEntry::Permission { chosen: Some(c), .. } if c == "Cancelled")));
-    assert_eq!(entries.last(), Some(&AgentEntry::Agent { text: "chose none".into() }));
+    assert!(matches!(entries.last(), Some(AgentEntry::Agent { text, .. }) if text == "chose none"));
     assert_eq!(mgr.task(&task.id).unwrap().state.lock().task.model.as_deref(), Some("big"), "the agent's default");
 
     mgr.delete(&task.id, false, false).await.unwrap();
@@ -5274,12 +5308,15 @@ async fn a_session_without_history_takes_it_from_the_replay_before_the_first_mes
             matches!(&entries[0], AgentEntry::User { text, sent_ms: None, .. } if text == "earlier question"),
             "{entries:?}"
         );
-        assert_eq!(entries[1], AgentEntry::Agent { text: "replayed history".into() }, "{entries:?}");
+        assert_eq!(entries[1], AgentEntry::Agent { text: "replayed history".into(), sent_ms: None }, "{entries:?}");
         assert!(
             matches!(&entries[2], AgentEntry::User { text, sent_ms: Some(_), .. } if text == "again"),
             "{entries:?}"
         );
-        assert_eq!(entries.last(), Some(&AgentEntry::Agent { text: "second turn".into() }), "{entries:?}");
+        assert!(
+            matches!(entries.last(), Some(AgentEntry::Agent { text, sent_ms: Some(_) }) if text == "second turn"),
+            "{entries:?}"
+        );
     }
     assert_eq!(saved_task(&path).unwrap().1, 4);
 
@@ -5515,7 +5552,8 @@ async fn a_native_rollback_keeps_the_remaining_subagents_messages() {
     assert!(
         mgr.entries(&task.id, Some("worker".into()))
             .unwrap()
-            .contains(&AgentEntry::Agent { text: "still working".into() })
+            .iter()
+            .any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "still working"))
     );
 }
 
@@ -5532,7 +5570,8 @@ async fn a_failed_codex_rollback_keeps_the_subagents_messages() {
         assert!(
             mgr.entries(&task.id, Some(child.into()))
                 .unwrap()
-                .contains(&AgentEntry::Agent { text: "still here".into() })
+                .iter()
+                .any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "still here"))
         );
     }
 }
@@ -5568,10 +5607,10 @@ async fn a_new_session_after_rollback_can_reuse_a_dropped_subagent_id() {
             .iter()
             .any(|e| matches!(e, AgentEntry::Subagent { id, .. } if id == "dropped"))
     );
-    assert_eq!(
-        mgr.entries(&task.id, Some("dropped".into())).unwrap(),
-        [AgentEntry::Agent { text: "new worker".into() }]
-    );
+    assert!(matches!(
+        mgr.entries(&task.id, Some("dropped".into())).unwrap().as_slice(),
+        [AgentEntry::Agent { text, .. }] if text == "new worker"
+    ));
 }
 
 async fn check_rollback_stops_subagents(no_native_rollback: bool) {
@@ -5905,7 +5944,14 @@ async fn forks_rollbacks_and_steering() {
             "state": {"state": "idle", "stopReason": "end_turn"}}),
         );
     }
-    handle.state.lock().history.conversation.main.entries.insert(0, AgentEntry::Agent { text: "Welcome".into() });
+    handle
+        .state
+        .lock()
+        .history
+        .conversation
+        .main
+        .entries
+        .insert(0, AgentEntry::Agent { text: "Welcome".into(), sent_ms: None });
     let rewinds = agent.calls.lock().iter().filter(|c| c.starts_with("_openidea/rollback")).count();
     let first = mgr.rollback(&task.id, 0, false).await.unwrap().unwrap();
     assert_eq!(first.text, "again");
@@ -7109,7 +7155,7 @@ async fn bypass_approvals_keeps_both_question_dialects_pending_but_allows_permis
                     .any(|entry| matches!(entry, AgentEntry::Permission { questions, .. } if questions.is_empty())),
                 "{entries:?}"
             );
-            assert!(entries.iter().any(|entry| matches!(entry, AgentEntry::Agent { text } if text == "chose yes")));
+            assert!(entries.iter().any(|entry| matches!(entry, AgentEntry::Agent { text, .. } if text == "chose yes")));
             mgr.shutdown();
         }
     }
@@ -7159,7 +7205,7 @@ async fn an_agent_form_is_answered_declined_or_cancelled_even_when_approvals_are
         mgr.respond(&task.id, id, reply.map(str::to_owned)).unwrap();
         wait_for(&mgr, &task.id, AgentStatus::Ready).await;
         let entries = mgr.entries(&task.id, None).unwrap();
-        assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == said)), "{entries:?}");
+        assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == said)), "{entries:?}");
         assert!(
             entries.iter().any(|e| matches!(e, AgentEntry::Permission { chosen: Some(c), .. } if c == chosen)),
             "{entries:?}"
@@ -7211,7 +7257,7 @@ async fn a_question_tool_form_is_asked_as_questions() {
         mgr.respond(&task.id, id, Some(reply.to_owned())).unwrap();
         wait_for(&mgr, &task.id, AgentStatus::Ready).await;
         let entries = mgr.entries(&task.id, None).unwrap();
-        assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == said)), "{entries:?}");
+        assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == said)), "{entries:?}");
         mgr.shutdown();
     }
 }
@@ -7278,7 +7324,7 @@ async fn an_explicit_ask_waits_for_the_user_in_every_mode() {
         wait_for(&mgr, &task.id, AgentStatus::Ready).await;
         let entries = mgr.entries(&task.id, None).unwrap();
         assert!(
-            entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "explicit chose no")),
+            entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "explicit chose no")),
             "{choice}: {entries:?}"
         );
     }
@@ -7313,7 +7359,7 @@ async fn agents_without_an_approving_setting_follow_the_client_approval_choice()
                 let entries = mgr.entries(&task.id, None).unwrap();
                 let allowed = entries
                     .iter()
-                    .filter(|e| matches!(e, AgentEntry::Agent { text } if text.contains("chose yes")))
+                    .filter(|e| matches!(e, AgentEntry::Agent { text, .. } if text.contains("chose yes")))
                     .count();
                 assert_eq!(allowed, 2, "{provider}");
                 assert!(
@@ -7354,7 +7400,7 @@ async fn new_acp_client_approvals_ask_until_the_user_chooses_bypass() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     let entries = mgr.entries(&task.id, None).unwrap();
     assert_eq!(
-        entries.iter().filter(|e| matches!(e, AgentEntry::Agent { text } if text.contains("chose yes"))).count(),
+        entries.iter().filter(|e| matches!(e, AgentEntry::Agent { text, .. } if text.contains("chose yes"))).count(),
         2
     );
     // Only the first request waited in ask mode; the second ran under bypass without adding a row.
@@ -7459,7 +7505,7 @@ async fn a_full_access_mode_approves_tool_requests() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     assert!(agent.calls.lock().iter().any(|c| c.ends_with("\"full-access\"")));
     let entries = mgr.entries(&task.id, None).unwrap();
-    assert!(entries.iter().any(|entry| matches!(entry, AgentEntry::Agent { text } if text == "chose yes")));
+    assert!(entries.iter().any(|entry| matches!(entry, AgentEntry::Agent { text, .. } if text == "chose yes")));
     assert!(!entries.iter().any(|entry| matches!(entry, AgentEntry::Permission { .. })), "{entries:?}");
 
     // Choosing Full Access while the request is already waiting also approves it.
@@ -7555,7 +7601,7 @@ async fn an_allow_all_permissions_option_approves_tool_requests() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     assert!(agent.calls.lock().iter().any(|c| c.ends_with("\"on\"")));
     let entries = mgr.entries(&task.id, None).unwrap();
-    assert!(entries.iter().any(|entry| matches!(entry, AgentEntry::Agent { text } if text == "chose yes")));
+    assert!(entries.iter().any(|entry| matches!(entry, AgentEntry::Agent { text, .. } if text == "chose yes")));
     assert!(!entries.iter().any(|entry| matches!(entry, AgentEntry::Permission { .. })), "{entries:?}");
     mgr.shutdown();
 }
@@ -8728,7 +8774,7 @@ async fn a_growing_tool_output_is_not_sent_whole_on_every_flush() {
 #[test]
 fn streamed_text_is_sent_as_appends() {
     let mut streamed = Streamed::default();
-    let agent = |t: &str| AgentEntry::Agent { text: t.into() };
+    let agent = |t: &str| AgentEntry::Agent { text: t.into(), sent_ms: None };
     let first = entry_event("t", &mut streamed, None, 3, &agent("Hé")).unwrap();
     assert!(matches!(first, AgentEvent::Entry { index: 3, .. }), "the first sight of a message is whole");
     let next = entry_event("t", &mut streamed, None, 3, &agent("Hé 👋 there")).unwrap();
@@ -10727,7 +10773,7 @@ async fn prompt_optimization_denies_even_whitelisted_commands_and_omits_mcp() {
     let task = mgr.create(optimization_request("big", "read-only")).await.unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     let entries = mgr.entries(&task.id, None).unwrap();
-    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "chose none")), "{entries:?}");
+    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "chose none")), "{entries:?}");
     assert!(mgr.set_config(&task.id, "model", "small".into()).await.is_err());
     assert!(mgr.prompt(&task.id, text("another turn"), false).await.is_err());
     assert!(agent.mcp_calls.lock().iter().all(|(_, servers)| servers.is_empty()));
@@ -10781,7 +10827,7 @@ async fn security_policy_auto_approves_whitelist_and_rejects_blacklist() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     let entries = mgr.entries(&task.id, None).unwrap();
     assert!(
-        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text.contains("chose yes"))),
+        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text.contains("chose yes"))),
         "{entries:?}"
     );
     assert!(
@@ -10809,7 +10855,7 @@ async fn security_policy_auto_approves_whitelist_and_rejects_blacklist() {
     wait_for(&mgr, &blocked_task.id, AgentStatus::Ready).await;
     let blocked_entries = mgr.entries(&blocked_task.id, None).unwrap();
     assert!(
-        blocked_entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text.contains("chose no"))),
+        blocked_entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text.contains("chose no"))),
         "{blocked_entries:?}"
     );
     assert!(
@@ -10857,7 +10903,7 @@ async fn security_policy_never_auto_approves_a_request_that_only_reads_like_a_co
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     let entries = mgr.entries(&task.id, None).unwrap();
     assert!(
-        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "escalation chose no")),
+        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "escalation chose no")),
         "{entries:?}"
     );
 }
@@ -12151,8 +12197,8 @@ async fn manual_resume_appends_recovery_turn_drains_queue_and_dismiss_clears_sta
         e,
         AgentEntry::User { steered: false, recovery: Some(InterruptionReason::WindowClose), .. }
     )));
-    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "resumed cleanly")));
-    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "second turn")));
+    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "resumed cleanly")));
+    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "second turn")));
 
     // Dismissing an interrupted task clears its interrupted & unread state without sending a prompt.
     let task2 = mgr2
@@ -12192,7 +12238,7 @@ async fn interrupted_during_starting_before_session_new_resumes_original_prompt_
     let user_entries: Vec<_> = entries.iter().filter(|e| matches!(e, AgentEntry::User { .. })).collect();
     assert_eq!(user_entries.len(), 1, "original unsent prompt replayed without duplicating user entries");
     assert!(matches!(user_entries[0], AgentEntry::User { text, recovery: None, .. } if text == "again"));
-    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "second turn")));
+    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "second turn")));
     mgr2.shutdown();
 }
 
@@ -12408,7 +12454,7 @@ async fn transient_network_outage_probes_with_zero_prompts_and_auto_resumes_when
     )));
     // The failed turn produced nothing, so the agent may never have seen it: the prompt is sent again.
     assert_eq!(agent.prompts.lock()[1][0]["text"], "again");
-    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "second turn")));
+    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "second turn")));
     mgr.shutdown();
 }
 
@@ -12451,9 +12497,10 @@ async fn cursor_capacity_retry_pauses_after_three_continuations_and_resumes_on_r
             .skip(1)
             .all(|p| p[0]["text"].as_str().unwrap().contains("Inspect the current workspace"))
     );
-    assert!(
-        matches!(mgr.entries(&task.id, None).unwrap().last(), Some(AgentEntry::Agent { text }) if text == "resumed cleanly")
-    );
+    assert!(matches!(
+        mgr.entries(&task.id, None).unwrap().last(),
+        Some(AgentEntry::Agent { text, .. }) if text == "resumed cleanly"
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -12489,7 +12536,7 @@ async fn a_cursor_failure_before_any_output_retries_and_resumes_with_the_origina
     assert!(prompts.iter().all(|p| p[0]["text"] == "again"), "{prompts:?}");
     drop(prompts);
     let entries = mgr.entries(&task.id, None).unwrap();
-    assert!(matches!(entries.last(), Some(AgentEntry::Agent { text }) if text == "second turn"));
+    assert!(matches!(entries.last(), Some(AgentEntry::Agent { text, .. }) if text == "second turn"));
     assert_eq!(entries.iter().filter(|e| matches!(e, AgentEntry::User { recovery: None, .. })).count(), 1);
 }
 
@@ -12953,7 +13000,7 @@ async fn create_batch_isolates_worktrees_copies_worktreeinclude_and_triggers_aut
         "judge automatically denies permission requests: {judge_entries:?}"
     );
     assert!(
-        judge_entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "chose no")),
+        judge_entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "chose no")),
         "agent received rejection for permission request: {judge_entries:?}"
     );
     mgr.shutdown();
@@ -14497,7 +14544,7 @@ async fn url_elicitation_accept_decline_cancel_and_complete() {
         mgr.respond(&task.id, id, reply.map(str::to_owned)).unwrap();
         wait_for(&mgr, &task.id, AgentStatus::Ready).await;
         let entries = mgr.entries(&task.id, None).unwrap();
-        assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == said)), "{entries:?}");
+        assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == said)), "{entries:?}");
         assert!(
             entries.iter().any(|e| matches!(e, AgentEntry::Permission { chosen: Some(c), .. } if c == chosen)),
             "{entries:?}"
@@ -14523,7 +14570,7 @@ async fn url_elicitation_accept_decline_cancel_and_complete() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     let entries = mgr.entries(&task.id, None).unwrap();
     assert!(
-        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == r#"url {"action":"accept"}"#)),
+        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == r#"url {"action":"accept"}"#)),
         "{entries:?}"
     );
     assert!(
@@ -14658,7 +14705,9 @@ async fn v2_session_resume_sends_replay_from_and_initial_config_options() {
     assert!(elapsed < Duration::from_millis(500), "replay_complete should wake without sleeping: {elapsed:?}");
     let entries = mgr.entries(&imported.id, None).unwrap();
     assert!(
-        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text.contains("replayed history"))),
+        entries
+            .iter()
+            .any(|e| matches!(e, AgentEntry::Agent { text, sent_ms: None } if text.contains("replayed history"))),
         "{entries:?}"
     );
     mgr.shutdown();
@@ -15297,7 +15346,10 @@ async fn saved_subagents_accept_missing_and_unknown_fields() {
         let mgr = manager(tmp.path(), Arc::default());
         let _down = ShutDown(&mgr);
         assert_eq!(mgr.entries(&id, None).unwrap(), cards);
-        assert_eq!(mgr.entries(&id, Some("child".into())).unwrap(), [AgentEntry::Agent { text: "Found it".into() }]);
+        assert!(matches!(
+            mgr.entries(&id, Some("child".into())).unwrap().as_slice(),
+            [AgentEntry::Agent { text, sent_ms: Some(_) }] if text == "Found it"
+        ));
     }
 }
 
@@ -15437,4 +15489,77 @@ async fn subagent_links_survive_a_restart() {
 #[tokio::test(flavor = "multi_thread")]
 async fn subagent_links_survive_a_restart_from_the_sidecar() {
     check_saved_subagent_link(true).await;
+}
+
+/// Marking a task read/unread updates listeners immediately without synchronously cloning or
+/// rewriting the task file, coalesces rapid toggles, and still persists within `SAVE_DELAY`.
+#[tokio::test(flavor = "multi_thread")]
+async fn mark_read_defers_and_coalesces_persistence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    let task = idle_task(&mgr, "unread coalesce").await;
+    let handle = mgr.task(&task.id).unwrap();
+    let path = task_file(tmp.path(), &task.id);
+    handle.state.lock().task.unread = true;
+    handle.persist();
+    let before_saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(before_saved["task"]["unread"], json!(true));
+
+    let events = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let seen = events.clone();
+    let id = task.id.clone();
+    mgr.subscribe_as(
+        "unread-watcher",
+        Arc::new(move |ev| {
+            if let AgentEvent::Task { task: t } = ev
+                && t.id == id
+            {
+                seen.lock().push(t.unread);
+            }
+        }),
+    );
+
+    let writes = saves(&path);
+    let copies = task_file_copies(&task.id);
+
+    mgr.mark_read(&task.id).unwrap();
+    mgr.set_unread(&task.id, true).unwrap();
+    mgr.mark_read(&task.id).unwrap();
+
+    assert_eq!(*events.lock(), vec![false, true, false]);
+    assert_eq!(saves(&path), writes, "set_unread must not write the task file synchronously");
+    assert_eq!(task_file_copies(&task.id), copies, "set_unread must not clone the task file synchronously");
+
+    let deadline = std::time::Instant::now() + SAVE_DELAY * 8;
+    loop {
+        if saves(&path) > writes {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "deferred unread save did not flush");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(saves(&path), writes + 1, "rapid unread toggles should coalesce into one write");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(!saved["task"]["unread"].as_bool().unwrap_or(false));
+}
+
+/// An immediate shutdown right after `mark_read` still flushes the cleared unread flag to disk.
+#[tokio::test(flavor = "multi_thread")]
+async fn mark_read_flushes_on_immediate_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let task = idle_task(&mgr, "unread shutdown").await;
+    let handle = mgr.task(&task.id).unwrap();
+    handle.state.lock().task.unread = true;
+    handle.persist();
+
+    mgr.mark_read(&task.id).unwrap();
+    mgr.shutdown();
+
+    let reopened = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&reopened);
+    let tasks = reopened.subscribe_as("", Arc::new(|_| {}));
+    let restored = tasks.iter().find(|t| t.id == task.id).unwrap();
+    assert!(!restored.unread);
 }

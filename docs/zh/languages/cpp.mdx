@@ -57,7 +57,7 @@ C/C++ 的实时模板包括 `main`、`fori`、`iter`（基于范围的 `for`）�
 
 ### 生成
 
-在 C++ 类或结构体中，**生成…**（`⌘N` / `Alt+Insert`）提供 **构造函数**、**Getter**、**Setter**、**Getter 和 Setter**、**相等运算符**（`operator==` 与 `operator!=`）和 **流输出运算符**（`operator<<`，需要时添加 `#include <ostream>`），与 clangd 自己的生成操作并列。字段在对话框中选择，成员以内联方式写在类末尾的 `public:` 段中。访问器按去掉 `m_`、`_` 前缀或末尾 `_` 的字段名命名（`getName`、`isEnabled`、`setName`），标量和指针按值返回，其他类型按 `const &` 返回。
+在 C++ 类或结构体中，**生成…**（`⌘N` / `Alt+Insert`）提供 **构造函数**、**Getter**、**Setter**、**Getter 和 Setter**、**相等运算符**（`operator==` 与 `operator!=`）和 **流输出运算符**（`operator<<`，需要时添加 `#include <ostream>`），与 clangd 自己的生成操作并列。字段在对话框中选择，成员以内联方式写在类末尾的 `public:` 段中。访问器按去掉 `m_`、`_` 前缀或末尾 `_` 的字段名命名（`getName`、`isEnabled`、`setName`），标量和指针按值返回，其他类型按 `const &` 返回。构造函数和 setter 按值接收 `std::unique_ptr` 等仅可移动的类型，并将其移动到字段中；`std::mutex`、`std::atomic` 等既不能复制也不能移动的字段不会列出。数组字段的 getter 返回指向首元素的指针，相等运算符逐个元素比较，但数组没有 setter，也不作为构造函数参数，且不会列入 `operator<<`；`std::function` 字段不支持这些运算符，因此不会列入其中。多维数组和函数指针不会列出。
 
 ### Apple 自带的 clangd
 

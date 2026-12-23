@@ -16,6 +16,8 @@ root-markers = ["composer.json", ".phpactor.json", "index.php"]
 install-hint = "npm i -g intelephense"
 # Intelephense applies the PHP version only to documents it parses after reading it.
 resync-on-configuration = true
+# Names suggested for properties and promoted parameters: its own default is snake_case.
+initialization-options = { completion = { propertyCase = "camel" } }
 
 [[language-servers]]
 name = "phpantom"

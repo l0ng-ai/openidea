@@ -1,6 +1,6 @@
 id = "terraform"
 name = "Terraform"
-extensions = ["tf", "tofu", "tftest.hcl"]
+extensions = ["tf", "tofu"]
 filenames = [".terraformrc", "terraform.rc"]
 line-comment = "#"
 block-comment = ["/*", "*/"]
