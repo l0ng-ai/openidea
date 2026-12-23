@@ -78,6 +78,16 @@ The command exits with `0` once OpenIDEA has accepted the request, and with `1` 
 
 The GUI executable and the operating system's file associations keep working without the command.
 
+## Links
+
+An installed OpenIDEA registers the `openidea://` scheme, so a link opens a file at a line, for example from an error page or a terminal:
+
+```text
+openidea://open?file=/home/me/app/src/Index.php&line=215&column=3
+```
+
+`file` must be an absolute path (percent-encode spaces and other special characters); `line` and `column` start at 1 and are optional. A running OpenIDEA opens the file in its window; otherwise the app starts and opens it. The scheme is registered by the installer (Windows), the app bundle (macOS) and the desktop entry (Linux packages); a development build does not register it.
+
 ## Other command-line tools
 
 - `openidea-server` runs OpenIDEA's backend on a remote machine for remote development. See [openidea-server](/en/guide/remote/server).

@@ -78,6 +78,7 @@ pub fn diff_paths(args: &[String], cwd: &Path) -> Option<Vec<PathBuf>> {
 }
 
 pub fn parse(args: &[String], cwd: &Path) -> Result<Request, String> {
+    let args = expand_links(args);
     let (mut path, mut file, mut line, mut column) = (None, None, None, None);
     let mut positional = false;
     let mut args = args.iter().skip(1);
@@ -114,6 +115,58 @@ pub fn parse(args: &[String], cwd: &Path) -> Result<Request, String> {
     Ok(Request { path, file, position: line.map(|l| (l - 1, column.unwrap_or(1) - 1)) })
 }
 
+/// The scheme the installed app registers with the system: `openidea://open?file=<absolute path>&line=<n>&column=<n>`.
+pub const LINK_SCHEME: &str = "openidea";
+
+/// The link as the equivalent `--file`, `--line` and `--column` options. `None` unless it
+/// names an absolute file, so a web page cannot make the IDE resolve a path of its own.
+fn link_options(arg: &str) -> Option<Vec<String>> {
+    let url = tauri::Url::parse(arg).ok()?;
+    if url.scheme() != LINK_SCHEME || url.host_str() != Some("open") {
+        return None;
+    }
+    let (mut file, mut line, mut column) = (None, None, None);
+    for (key, value) in url.query_pairs() {
+        let number = || value.parse::<u32>().ok().filter(|n| *n > 0);
+        match &*key {
+            "file" => file = Some(value.to_string()),
+            "line" => line = number(),
+            "column" => column = number(),
+            _ => {}
+        }
+    }
+    let file = file.filter(|file| Path::new(file).is_absolute())?;
+    let mut options = vec!["--file".to_owned(), file];
+    if let Some(line) = line {
+        options.extend(["--line".to_owned(), line.to_string()]);
+        options.extend(column.into_iter().flat_map(|column| ["--column".to_owned(), column.to_string()]));
+    }
+    Some(options)
+}
+
+fn is_link(arg: &str) -> bool {
+    arg.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case(LINK_SCHEME))
+}
+
+/// Replaces every `openidea://` argument with its options; a malformed link is dropped, so
+/// the launch just brings the app forward.
+fn expand_links(args: &[String]) -> Vec<String> {
+    let mut options = true;
+    args.iter()
+        .enumerate()
+        .flat_map(|(i, arg)| {
+            options &= arg != "--";
+            if i == 0 || !options || !is_link(arg) {
+                return vec![arg.clone()];
+            }
+            link_options(arg).unwrap_or_else(|| {
+                tracing::warn!("ignoring an unsupported openidea:// link");
+                Vec::new()
+            })
+        })
+        .collect()
+}
+
 fn absolute(base: &Path, path: &Path) -> PathBuf {
     if path.is_absolute() { path.to_owned() } else { base.join(path) }
 }
@@ -136,6 +189,34 @@ mod tests {
             &std::iter::once("openidea").chain(args.iter().copied()).map(str::to_owned).collect::<Vec<_>>(),
             Path::new("/work"),
         )
+    }
+
+    #[test]
+    fn a_link_opens_the_file_at_its_line() {
+        let r = request(&["openidea://open?file=/srv/app/Index%20Controller.php&line=215&column=3"]).unwrap();
+        assert_eq!(r.file, Some(PathBuf::from("/srv/app/Index Controller.php")));
+        assert_eq!(r.position, Some((214, 2)));
+        let r = request(&["openidea://open?file=/srv/app/a.php"]).unwrap();
+        assert_eq!((r.file, r.position), (Some(PathBuf::from("/srv/app/a.php")), None));
+    }
+
+    #[test]
+    fn a_link_without_an_absolute_file_is_ignored() {
+        for link in [
+            "openidea://open?file=a.php&line=2",
+            "openidea://open?line=2",
+            "openidea://other?file=/a.php",
+            "openidea://open?file=",
+        ] {
+            assert_eq!(request(&[link]), Ok(Request::default()), "{link}");
+        }
+    }
+
+    #[test]
+    fn links_after_the_end_of_options_stay_paths() {
+        let r = request(&["--", "openidea://open?file=/a.php"]).unwrap();
+        assert_eq!(r.file, None);
+        assert!(r.path.is_some());
     }
 
     #[test]

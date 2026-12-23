@@ -11,6 +11,8 @@
 //! (`settings-main`, `comparison-project-2-3`, `diff-main-0`); their [`Launch`] says what to show.
 
 mod cli;
+#[cfg(target_os = "macos")]
+pub use cli::LINK_SCHEME;
 #[cfg(windows)]
 mod single_instance;
 #[cfg(windows)]
