@@ -34,6 +34,7 @@ import mobile from "@/workbench/mobile/MobileShell.module.css";
 import { hostLabels, isPairedDesktop, type PhoneHost, type Workspace } from "@/platform/phoneWorkspace";
 import { canonicalizeWorkspaces, type WorkspaceGroup } from "./catalog";
 import { PageBar, PhoneBrand } from "./connections";
+import { PullToRefresh } from "./PullToRefresh";
 import gate from "./PhoneGate.module.css";
 import styles from "./WorkspaceViews.module.css";
 
@@ -456,6 +457,7 @@ export interface ProjectsViewProps {
   onAllow: (w: Workspace) => void;
   onFolder: (host: PhoneHost) => void;
   onConnections: () => void;
+  onRefresh?: () => Promise<void>;
   onDismiss?: () => void;
 }
 
@@ -495,6 +497,7 @@ function ProjectsBody({
   onAllow,
   onFolder,
   onConnections,
+  onRefresh,
   onDismiss,
 }: ProjectsViewProps) {
   const t = useTx();
@@ -623,7 +626,12 @@ function ProjectsBody({
         </div>
       )}
 
-      <div className={styles.list} onScroll={() => setRevealed(undefined)}>
+      <PullToRefresh
+        className={styles.list}
+        disabled={!online || !onRefresh}
+        onRefresh={onRefresh}
+        onScroll={() => setRevealed(undefined)}
+      >
         {!trimmed && (
           <div className={styles.actionsSection}>
             <button
@@ -705,7 +713,7 @@ function ProjectsBody({
             )}
           </div>
         )}
-      </div>
+      </PullToRefresh>
 
       {choosingHost && (
         <Sheet title={t("Open Project")} onDismiss={() => setChoosingHost(false)}>

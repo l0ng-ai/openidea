@@ -391,6 +391,19 @@ a:hover {
   display: none;
 }
 
+/* Phone touch ergonomics: remove native WebView tap flash, prevent double-tap zoom delay on
+   controls, and keep overscroll inside scrollable panes rather than bouncing the fixed shell. */
+:root[data-form-factor="phone"] {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+:root[data-form-factor="phone"] body {
+  overscroll-behavior: none;
+}
+:root[data-form-factor="phone"] :is(button, a[href], summary, [role="button"], [role="tab"], [role="link"]) {
+  touch-action: manipulation;
+}
+
 /* Plugin foreground pairs. The mark sets only these two variables; this rule
    is the only place that turns them into a colour. Light uses the light pair.
    Dark and high-contrast dark use the dark pair. */

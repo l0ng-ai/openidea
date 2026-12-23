@@ -52,6 +52,7 @@ describe("installSwipe", () => {
     const move = touch("touchmove", 205, 305);
     expect(move.defaultPrevented).toBe(true);
     expect(page.style.translate).toBe("200px 0");
+    expect(page.style.getPropertyValue("--swipe-progress")).toBe("0.500");
     touch("touchend", 205, 305);
     vi.advanceTimersByTime(400);
     expect(complete).toHaveBeenCalledOnce();

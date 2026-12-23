@@ -9,6 +9,8 @@ export function installPhoneViewport(win: Window = window): () => void {
   const root = win.document.documentElement;
   const vv = win.visualViewport;
   if (!vv) return () => {};
+  let lastHeight = "";
+  let lastKeyboard: boolean | null = null;
   const fit = () => {
     // iOS keeps screen dimensions in portrait order even after the webview rotates.
     // Android can resize innerHeight itself when the keyboard opens.
@@ -21,9 +23,15 @@ export function installPhoneViewport(win: Window = window): () => void {
     // On iOS the first visualViewport measurement can still exclude the safe areas.
     // Pinning that height in pixels leaves the webview short even after viewport-fit takes effect.
     const height = keyboard ? `${Math.round(vv.height)}px` : "100vh";
-    root.style.height = height;
-    root.style.setProperty("--visible-height", height);
-    root.toggleAttribute("data-keyboard", keyboard);
+    if (height !== lastHeight) {
+      lastHeight = height;
+      root.style.height = height;
+      root.style.setProperty("--visible-height", height);
+    }
+    if (keyboard !== lastKeyboard) {
+      lastKeyboard = keyboard;
+      root.toggleAttribute("data-keyboard", keyboard);
+    }
     if (win.scrollX || win.scrollY) win.scrollTo(0, 0);
   };
   fit();

@@ -275,10 +275,12 @@ impl Phone {
         self.endpoint
             .get_or_try_init(|| async {
                 let key = self.identity_key()?;
-                // Some webviews never report going offline. Bound a silent link without
-                // imposing a deadline on long-running commands over a healthy connection.
+                // Some webviews never report going offline, and mobile NATs drop idle UDP flows.
+                // Keep-alive maintains healthy links across idle reading while max_idle_timeout
+                // bounds silent drops without imposing a deadline on long-running commands.
                 let transport = iroh::endpoint::QuicTransportConfig::builder()
-                    .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(10_000).into()))
+                    .keep_alive_interval(Duration::from_secs(5))
+                    .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(15_000).into()))
                     .build();
                 ide_pair::endpoint_builder(key, &self.relays())
                     .transport_config(transport)
@@ -933,6 +935,34 @@ async fn remote_invoke(
     }
 }
 
+/// Notifies the iroh endpoint that the device's network interface changed (e.g. Wi-Fi <-> 5G),
+/// prompting immediate socket/relay rebinding instead of waiting for QUIC idle timeout.
+#[tauri::command]
+async fn phone_network_changed(phone: State<'_, Phone>) -> Reply<()> {
+    if let Some(endpoint) = phone.endpoint.get() {
+        endpoint.network_change().await;
+    }
+    Ok(())
+}
+
+/// Triggers subtle native haptic feedback on mobile devices (respecting system preferences).
+#[tauri::command]
+async fn phone_haptic(app: AppHandle, kind: String) -> Reply<()> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::plugin::PluginHandle;
+        app.state::<PluginHandle<tauri::Wry>>()
+            .run_mobile_plugin_async("haptic", json!({ "kind": kind }))
+            .await
+            .map_err(|e| failure("unavailable", e))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, kind);
+        Ok(())
+    }
+}
+
 /// Matches Android's native system bars to the workbench theme.
 #[tauri::command]
 async fn phone_system_bars(app: AppHandle, color: [u8; 3]) -> Reply<()> {
@@ -1003,7 +1033,9 @@ pub fn run() {
             ssh::phone_ssh_probe,
             ssh::phone_ssh_pair,
             remote_invoke,
-            phone_system_bars
+            phone_system_bars,
+            phone_haptic,
+            phone_network_changed
         ])
         .run(tauri::generate_context!())
         .expect("error while running the OpenIDEA phone app");

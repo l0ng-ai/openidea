@@ -8,7 +8,18 @@ import {
   serverStopped,
   type PhoneSession,
 } from "./route";
-import { phoneParticipants, usePhoneRecovery } from "./session";
+import { phoneParticipants, usePhoneRecovery, type RecoveryPhase } from "./session";
+import type { AndroidNetworkChangeDetail } from "./androidEvents";
+
+const CONNECTING_DELAY_MS = 2_000;
+const SLOW_DELAY_MS = 15_000;
+const FAILED_DELAY_MS = 30_000;
+const MIN_BACKOFF_MS = 1_000;
+const MAX_BACKOFF_MS = 5_000;
+
+function jitter(ms: number): number {
+  return Math.round(ms * (0.85 + Math.random() * 0.15));
+}
 
 /**
  * Own one outage. A new route may serve ordinary commands only once its project matches.
@@ -26,7 +37,7 @@ export function recoverPhone(
   const project = useProject.getState().project!;
   let stopped = false;
   let failed = false;
-  let delay = 1000;
+  let delay = MIN_BACKOFF_MS;
   let attempt: AbortController | undefined;
   let reconnecting = previous;
   let timer: number | undefined;
@@ -49,7 +60,9 @@ export function recoverPhone(
     clearTimers();
     attempt?.abort();
     window.removeEventListener("online", wake);
-    document.removeEventListener("visibilitychange", wake);
+    window.removeEventListener("offline", onOffline);
+    window.removeEventListener("openidea:network-change", onAndroidNetwork);
+    document.removeEventListener("visibilitychange", onVisibility);
     unsubscribe();
     usePhoneRecovery.setState({ current: null });
   }
@@ -58,8 +71,18 @@ export function recoverPhone(
     stop();
     leave();
   }
-  function show(phase: "silent" | "connecting" | "slow" | "failed" | "stopped") {
-    usePhoneRecovery.setState({ current: { phase, leave: switchProject, retry: () => start(phase === "stopped") } });
+  function retryNow(startServer = false) {
+    if (stopped) return;
+    // Allow forcing a fresh attempt during slow/stalled weak-network states too.
+    if (attempt) {
+      pause();
+    }
+    start(startServer);
+  }
+  function show(phase: RecoveryPhase) {
+    usePhoneRecovery.setState({
+      current: { phase, leave: switchProject, retry: () => retryNow(phase === "stopped") },
+    });
   }
   function fail(phase: "failed" | "stopped" = "failed") {
     failed = true;
@@ -67,19 +90,54 @@ export function recoverPhone(
     pause();
     show(phase);
   }
+  function armDeadlines() {
+    clearTimers();
+    if (!navigator.onLine) {
+      deadlines = [window.setTimeout(() => show("offline"), CONNECTING_DELAY_MS)];
+      return;
+    }
+    deadlines = [
+      window.setTimeout(() => show("connecting"), CONNECTING_DELAY_MS),
+      window.setTimeout(() => show("slow"), SLOW_DELAY_MS),
+      window.setTimeout(() => fail("failed"), FAILED_DELAY_MS),
+    ];
+  }
   function start(startServer = false) {
     if (stopped || attempt) return;
     takenOver = false;
-    show(failed ? "connecting" : "silent");
+    const hadVisible = usePhoneRecovery.getState().current !== null;
     failed = false;
-    delay = 1000;
-    clearTimers();
-    deadlines = [
-      window.setTimeout(() => show("connecting"), 2000),
-      window.setTimeout(() => show("slow"), 15000),
-      window.setTimeout(fail, 30000),
-    ];
+    delay = MIN_BACKOFF_MS;
+    if (!navigator.onLine) {
+      show(hadVisible ? "offline" : "silent");
+      if (!hadVisible && !document.hidden) armDeadlines();
+      else clearTimers();
+      return;
+    }
+    show(hadVisible ? "connecting" : "silent");
+    if (!document.hidden) armDeadlines();
     void tryConnect(startServer);
+  }
+  function onOffline() {
+    if (stopped || takenOver) return;
+    const phase = usePhoneRecovery.getState().current?.phase;
+    if (phase === "stopped") return;
+    clearTimers();
+    pause();
+    failed = false;
+    if (phase && phase !== "silent") show("offline");
+    else if (!document.hidden) armDeadlines();
+  }
+  function onVisibility() {
+    if (stopped || takenOver) return;
+    const phase = usePhoneRecovery.getState().current?.phase;
+    if (phase === "stopped") return;
+    if (document.hidden) {
+      // Do not burn through the failure timeout while the app is backgrounded.
+      clearTimers();
+      return;
+    }
+    wake();
   }
   function wake() {
     if (
@@ -90,13 +148,19 @@ export function recoverPhone(
       usePhoneRecovery.getState().current?.phase === "stopped"
     )
       return;
-    if (failed) start();
-    else void tryConnect();
+    const phase = usePhoneRecovery.getState().current?.phase;
+    if (failed || phase === "offline" || deadlines.length === 0) {
+      if (attempt) pause();
+      start();
+    } else {
+      void tryConnect();
+    }
   }
   function schedule() {
+    if (stopped || failed || !navigator.onLine || document.hidden) return;
     window.clearTimeout(timer);
-    timer = window.setTimeout(tryConnect, delay);
-    delay = Math.min(5000, delay * 2);
+    timer = window.setTimeout(tryConnect, jitter(delay));
+    delay = Math.min(MAX_BACKOFF_MS, delay * 2);
   }
   async function tryConnect(startServer = false) {
     if (attempt || failed || stopped || document.hidden || !navigator.onLine) return;
@@ -122,14 +186,32 @@ export function recoverPhone(
       if (signal.aborted) return;
       if (previous.host && previous.transport === "ssh" && serverStopped(error)) return fail("stopped");
       pause();
+      if (!navigator.onLine) {
+        clearTimers();
+        show("offline");
+        return;
+      }
       schedule();
+    }
+  }
+  function onAndroidNetwork(event: Event) {
+    const detail = (event as CustomEvent<AndroidNetworkChangeDetail>).detail;
+    if (!detail) return;
+    if (!detail.online) {
+      onOffline();
+    } else if (detail.changed) {
+      // A fresh interface (e.g. Wi-Fi <-> 5G) invalidates any half-open socket attempt: restart immediately.
+      if (attempt) pause();
+      wake();
     }
   }
   const unsubscribe = useProject.subscribe((s) => {
     if (s.project?.root !== project.root) stop();
   });
   window.addEventListener("online", wake);
-  document.addEventListener("visibilitychange", wake);
+  window.addEventListener("offline", onOffline);
+  window.addEventListener("openidea:network-change", onAndroidNetwork);
+  document.addEventListener("visibilitychange", onVisibility);
   if (takenOver) fail();
   else {
     pause();

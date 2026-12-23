@@ -18,6 +18,73 @@
   gap: var(--space-3);
   color: var(--fg-muted);
 }
+.skeletonList {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+}
+.skeletonRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2);
+  border-radius: var(--radius-selection);
+}
+.skeletonAvatar,
+.skeletonTitle,
+.skeletonDetail {
+  display: block;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  animation: skeletonPulse 1.6s ease-in-out infinite;
+}
+.skeletonAvatar {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+}
+.skeletonLines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+.skeletonTitle {
+  width: 64%;
+  height: 13px;
+}
+.skeletonRow:nth-child(2) .skeletonTitle {
+  width: 50%;
+}
+.skeletonRow:nth-child(3) .skeletonTitle {
+  width: 72%;
+}
+.skeletonRow:nth-child(4) .skeletonTitle {
+  width: 44%;
+}
+.skeletonDetail {
+  width: 36%;
+  height: 11px;
+  opacity: 0.7;
+}
+.skeletonRow:nth-child(2) .skeletonDetail {
+  width: 28%;
+}
+.skeletonRow:nth-child(3) .skeletonDetail {
+  width: 42%;
+}
+@keyframes skeletonPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
 .sheetMeta {
   padding: var(--space-2) var(--space-3) 0;
   color: var(--fg-secondary);
@@ -120,6 +187,7 @@
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: var(--space-1) var(--space-1) var(--space-4);
 }
 .sectionHead {
@@ -165,6 +233,9 @@
   gap: var(--space-0-5);
   background: var(--bg-island);
   transition: translate 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.swipeContent[data-swiping] {
+  will-change: translate;
 }
 .swiped .swipeContent {
   translate: -76px 0;

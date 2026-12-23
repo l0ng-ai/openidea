@@ -26,6 +26,8 @@ export interface SwipeOptions {
   target: () => HTMLElement | null;
   /** Runs once the element has slid out. */
   complete: () => void;
+  /** Called with normalized progress (0..1) while dragging and settling. */
+  onProgress?: (progress: number) => void;
 }
 
 interface Sample {
@@ -57,14 +59,22 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
   const direction = options.direction === "negative" ? -1 : 1;
   const along = (t: Touch) => direction * (horizontal ? t.clientX - start!.clientX : t.clientY - start!.clientY);
   const across = (t: Touch) => (horizontal ? t.clientY - start!.clientY : t.clientX - start!.clientX);
-  const place = (target: HTMLElement, d: number) => {
+  const place = (target: HTMLElement, d: number, size = 0) => {
     const offset = direction * d;
     target.style.translate = horizontal ? `${offset}px 0` : `0 ${offset}px`;
+    if (size > 0) {
+      const progress = Math.max(0, Math.min(1, d / size));
+      target.style.setProperty("--swipe-progress", progress.toFixed(3));
+      options.onProgress?.(progress);
+    }
   };
   const reset = (target: HTMLElement) => {
     target.style.removeProperty("translate");
     target.style.removeProperty("transition");
+    target.style.removeProperty("will-change");
+    target.style.removeProperty("--swipe-progress");
     target.removeAttribute("data-swiping");
+    options.onProgress?.(0);
   };
   const stopTracking = () => {
     start = null;
@@ -118,7 +128,7 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
     // Match the finger's release speed at the start of the curve and stop without overshooting.
     const ease = `cubic-bezier(0.33, ${Math.min(1, (0.33 * speed * duration) / remaining)}, 0.67, 1)`;
     target.style.transition = `translate ${duration}ms ${ease}`;
-    place(target, done ? size : 0);
+    place(target, done ? size : 0, size);
     target.addEventListener("transitionend", onTransition);
   };
   const onCancel = () => {
@@ -157,6 +167,7 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
       if (!el) return stopTracking();
       offset = direction * takeOverEntrance(el, horizontal);
       el.dataset.swiping = options.axis;
+      el.style.willChange = "translate";
       el.style.transition = "none";
     }
     e.preventDefault();
@@ -164,7 +175,8 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
     samples.push({ d, t: now });
     samples = samples.filter((s) => now - s.t < 100);
     position = Math.max(0, offset + d);
-    place(el, position);
+    const size = horizontal ? el.offsetWidth : el.offsetHeight;
+    place(el, position, size);
   };
   const onEnd = (event: Event) => {
     const touch = (event as TouchEvent).changedTouches[0];
