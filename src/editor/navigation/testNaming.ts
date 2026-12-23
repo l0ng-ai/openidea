@@ -74,6 +74,33 @@ export function subjectNamesFor(name: string): string[] {
   return [...new Set(out)];
 }
 
+/** Python test method names a subject method `name` gets (`foo` → `test_foo`). */
+export function testMethodNamesFor(name: string): string[] {
+  const base = name === "__init__" ? "init" : name;
+  return [base.startsWith("test_") ? base : `test_${base}`];
+}
+
+/** Python subject method names a test method `name` may test (`test_foo` → `foo`). */
+export function subjectMethodNamesFor(name: string): string[] {
+  if (!name.startsWith("test_") || name.length <= 5) return [];
+  const base = name.slice(5);
+  return base === "init" ? ["init", "__init__"] : [base];
+}
+
+/** Python test class names for a subject class (`TaskList` → `TestTaskList`, `TaskListTest`). */
+export function testClassNamesFor(name: string): string[] {
+  return [...new Set([`Test${name}`, `${name}Test`])];
+}
+
+/** Subject class names for a Python test class (`TestTaskList` → `TaskList`). */
+export function subjectClassNamesFor(name: string): string[] {
+  const out: string[] = [];
+  if (name.startsWith("Test") && name.length > 4) out.push(name.slice(4));
+  for (const suffix of ["Tests", "Test"])
+    if (name.endsWith(suffix) && name.length > suffix.length) out.push(name.slice(0, -suffix.length));
+  return [...new Set(out)];
+}
+
 /** Common leading path segments of two `/`-separated paths. */
 function sharedPrefix(a: string, b: string): number {
   const x = a.split("/");

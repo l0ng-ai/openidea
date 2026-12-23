@@ -4,7 +4,11 @@ import {
   newTestName,
   rankCandidates,
   rustTestModuleOffset,
+  subjectClassNamesFor,
+  subjectMethodNamesFor,
   subjectNamesFor,
+  testClassNamesFor,
+  testMethodNamesFor,
   testNamesFor,
 } from "./testNaming";
 
@@ -77,5 +81,29 @@ describe("test naming conventions (Go to Test)", () => {
     const text = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n}\n";
     expect(rustTestModuleOffset(text)).toBe(text.indexOf("#[cfg"));
     expect(rustTestModuleOffset("fn a() {}")).toBeNull();
+  });
+
+  it.each([
+    ["foo", ["test_foo"]],
+    ["__init__", ["test_init"]],
+    ["test_helpers", ["test_helpers"]],
+  ])("Python method %s → test methods", (name, tests) => {
+    expect(testMethodNamesFor(name)).toEqual(tests);
+  });
+
+  it.each([
+    ["test_foo", ["foo"]],
+    ["test_init", ["init", "__init__"]],
+    ["helper", []],
+    ["test_", []],
+  ])("Python test method %s → subject methods", (name, subjects) => {
+    expect(subjectMethodNamesFor(name)).toEqual(subjects);
+  });
+
+  it("pairs Python test classes with their subject classes", () => {
+    expect(testClassNamesFor("TaskList")).toEqual(["TestTaskList", "TaskListTest"]);
+    expect(subjectClassNamesFor("TestTaskList")).toEqual(["TaskList"]);
+    expect(subjectClassNamesFor("TaskListTest")).toEqual(["TaskList"]);
+    expect(subjectClassNamesFor("TaskList")).toEqual([]);
   });
 });

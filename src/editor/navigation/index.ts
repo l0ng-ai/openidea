@@ -20,7 +20,7 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { editorService } from "@/workbench/contributions";
 import { fileIconName } from "@/ui";
 import { registerRelatedProvider, relatedItems } from "@/editor/relatedProviders";
-import { createTestFor, gotoTestOrSubject, type TestNavDeps } from "./gotoTest";
+import { createTestFor, gotoTestOrSubject, methodAtCaretInOutline, type TestNavDeps } from "./gotoTest";
 import { componentFileItems } from "./componentFiles";
 import { createPythonTest } from "./pythonCreateTest";
 import { headerSourceItems, switchHeaderSource } from "./headerSource";
@@ -151,8 +151,9 @@ function testDeps(view: EditorView, ctx: EditorDocContext): TestNavDeps {
     roots: () => currentRoots(),
     findByName: async (name) =>
       (await call(commands.findFiles(name, 50))).filter((m) => basename(m.path) === name).map((m) => m.path),
-    open: async (path, offset) => {
-      const selection = offset !== undefined && path === ctx.path ? offsetToPos(view.state.doc, offset) : undefined;
+    open: async (path, target) => {
+      const selection =
+        typeof target === "number" ? (path === ctx.path ? offsetToPos(view.state.doc, target) : undefined) : target;
       await editorService().openFile(path, { selection, focus: true });
     },
     choose: (title, items) =>
@@ -175,6 +176,13 @@ function testDeps(view: EditorView, ctx: EditorDocContext): TestNavDeps {
       const outline = await call(commands.docOutline(ctx.doc));
       return topLevelTypeAt(outline, offsetToPos(view.state.doc, view.state.selection.main.head))?.name ?? null;
     },
+    methodAtCaret: async () => {
+      await whenSynced(view);
+      const outline = await outlineOf(ctx.doc);
+      const method = methodAtCaretInOutline(outline, offsetToPos(view.state.doc, view.state.selection.main.head));
+      return method;
+    },
+    outline: (path) => withDoc(path, outlineOf),
     createPythonTest: (req) =>
       void createPythonTest(view, ctx, req).catch((e) => showHint(view, String(e), { tone: "error" })),
     createTest: ({ directory, name, extension }) =>
