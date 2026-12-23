@@ -29,6 +29,8 @@ export type TestEvent =
       durationMs?: number;
       /** Name used by the test runner's XML report when it differs from the path's method identity. */
       reportName?: string;
+      /** Titles the test may have in the source when its printed name ends with tags (Playwright), longest first. */
+      titles?: string[];
       /** Expected and actual values the runner reported with a failure, for Show Diff. */
       comparison?: Comparison;
     }

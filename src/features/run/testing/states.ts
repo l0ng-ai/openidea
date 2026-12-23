@@ -35,20 +35,38 @@ function toState(s: TestStatus | null): TestState | null {
   return s === "passed" || s === "failed" ? s : null;
 }
 
+/**
+ * The test a title belongs to when several may have it: the one whose printed tags the others all have too.
+ * Undefined when there is none: of `adds @a` and `adds @b`, either may be titled `adds`.
+ */
+function closestToTitle(candidates: readonly TestNode[]): TestNode | undefined {
+  const within = (a: string, b: string) => {
+    const words = b.split(" ");
+    return a.split(" ").every((word) => words.includes(word));
+  };
+  return candidates.find((n) => candidates.every((other) => other === n || within(n.name, other.name)));
+}
+
 /** Records the outcome of every finished test and suite of a run (newer runs win). */
 export function recordTestStates(results: Pick<TestResults, "roots">) {
   let changed = false;
-  const visit = (n: TestNode) => {
-    const state = toState(nodeStatus(n));
-    if (state) {
-      const key = n.path.join(SEP);
+  const visit = (nodes: readonly TestNode[]) => {
+    const titled = new Map<string, TestNode[]>();
+    for (const node of nodes)
+      for (const title of [node.name, ...(node.titles ?? [])]) titled.set(title, [...(titled.get(title) ?? []), node]);
+    for (const [title, candidates] of titled) {
+      const node = closestToTitle(candidates);
+      const state = node && toState(nodeStatus(node));
+      if (!state) continue;
+      const path = [...node.path.slice(0, -1), title];
+      const key = path.join(SEP);
       if (entries.get(key)?.state !== state) changed = true;
-      const file = n.location?.resolve === "path" ? n.location.path : undefined;
-      entries.set(key, { path: n.path, state, file });
+      const file = node.location?.resolve === "path" ? node.location.path : undefined;
+      entries.set(key, { path, state, file });
     }
-    n.children.forEach(visit);
+    for (const node of nodes) visit(node.children);
   };
-  results.roots.forEach(visit);
+  visit(results.roots);
   if (!changed) return;
   version++;
   for (const l of listeners) l();
