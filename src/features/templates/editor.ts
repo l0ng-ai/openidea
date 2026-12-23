@@ -37,6 +37,7 @@ import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor
 import {
   bodyFromText,
   calledFunctions,
+  dedentSelection,
   expandTemplate,
   applicableTemplates,
   usesSelection,
@@ -55,11 +56,13 @@ import {
 } from "./postfix/model";
 import { usePostfixSettings } from "./postfix/store";
 import { showChooser, type ChooserItem } from "./popup/store";
-import { expandEmmetAtCaret } from "./emmet/editor";
-import { hasEmmet, loadEmmet } from "./emmet/model";
+import { promptAbbreviation } from "./emmet/AbbreviationDialog";
+import { expandEmmetAtCaret, surroundSyntax } from "./emmet/editor";
+import { hasEmmet, loadEmmet, wrapWithAbbreviation, type EmmetSyntax } from "./emmet/model";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import { applySnippet, escapeSnippet, nextLiveSnippetField, snippetFieldMoved } from "@/editor/core/cm/linkedSnippet";
 import { charAround } from "@/platform/codePoints";
+import { tx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { knownUser, loadUserName } from "./userName";
 
@@ -457,11 +460,31 @@ export async function surroundTarget(
 }
 
 export const CONFIGURE_TEMPLATES_KEY = "\u0000configure";
+const EMMET_KEY = "\u0000emmet";
+
+/** Wraps `from..to` with the abbreviation the user enters. */
+async function surroundWithEmmet(view: EditorView, from: number, to: number, indent: string, syntax: EmmetSyntax) {
+  const { doc } = view.state;
+  const text = dedentSelection(view.state.sliceDoc(from, to), indent).join("\n");
+  // The prompt checks what is typed with the engine.
+  await loadEmmet();
+  const abbreviation = await promptAbbreviation({
+    title: "Surround with Emmet",
+    label: tx("Abbreviation, e.g."),
+    example: "ul>li*",
+    valid: (value) => wrapWithAbbreviation(value, text, syntax) !== null,
+  });
+  view.focus();
+  const wrapped = abbreviation && wrapWithAbbreviation(abbreviation, text, syntax);
+  if (!wrapped || view.state.doc !== doc || view.state.readOnly) return;
+  view.dispatch({ selection: EditorSelection.range(from, to) });
+  applySnippet(view, [{ from, to, snippet: `${wrapped}\${0}` }]);
+}
 
 /**
  * ⌥⌘T: wraps the selection (or, without one, `target` — the statement at the
  * caret — or the current line). As in IDEA the popup lists the language's
- * surrounders (mnemonics 1–9, 0, A–Z), then the `$SELECTION$` live templates
+ * surrounders (mnemonics 1–9, 0, A–Z), then the `$SELECTION$` live templates, Emmet in markup
  * and "Configure Live Templates…".
  */
 export function surroundWith(
@@ -492,8 +515,22 @@ export function surroundWith(
   const lines = !selected || (from === first.from + indent.length && !state.sliceDoc(to, last.to).trim());
   const inline = selected && first.number === last.number && !!selection.trim();
   const surrounders = templatesOnly ? [] : surroundersFor(language, { lines, inline });
-  const entries = surroundEntries(surrounders, templates);
-  const byId = new Map<string, Surrounder | LiveTemplate>([...surrounders, ...templates].map((x) => [x.id, x]));
+  const emmet = selection.trim() ? surroundSyntax(state, language, from, to) : null;
+  const wrappers: LiveTemplate[] = emmet
+    ? [
+        ...templates,
+        {
+          id: EMMET_KEY,
+          group: "",
+          abbrev: "Emmet",
+          description: tx("Surround with an Emmet abbreviation"),
+          body: "",
+          contexts: [],
+        },
+      ]
+    : templates;
+  const entries = surroundEntries(surrounders, wrappers);
+  const byId = new Map<string, Surrounder | LiveTemplate>([...surrounders, ...wrappers].map((x) => [x.id, x]));
   const items: ChooserItem[] = [];
   for (const e of entries) {
     if (e.kind === "template" && !templatesOnly && !items.some((i) => i.section))
@@ -529,6 +566,10 @@ export function surroundWith(
       }
       const t = byId.get(item.key);
       if (!t || view.state.sliceDoc(from, to) !== selection) return;
+      if (emmet && item.key === EMMET_KEY) {
+        void surroundWithEmmet(view, from, to, indent, emmet);
+        return;
+      }
       view.dispatch({ selection: EditorSelection.range(from, to) });
       void expandInto(view, t, from, to, { selection, selectionIndent: indent });
     },

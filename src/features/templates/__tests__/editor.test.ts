@@ -11,6 +11,7 @@ vi.mock("@/editor/refactor/introduce", async (original) => ({
   ...(await original<typeof import("@/editor/refactor/introduce")>()),
   hoistRefusal: vi.fn(async () => null),
 }));
+vi.mock("../emmet/AbbreviationDialog", () => ({ promptAbbreviation: vi.fn() }));
 import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
@@ -35,9 +36,11 @@ import {
   saveAsLiveTemplate,
   surroundWith,
   templateCompletionSource,
+  templateDoc,
   templateEditorExtension,
   templatesAt,
 } from "../editor";
+import { promptAbbreviation } from "../emmet/AbbreviationDialog";
 import { userNameFromPath } from "../userName";
 import { closeChooser, useChooser } from "../popup/store";
 import { lspDoc } from "@/editor/lsp/lsp";
@@ -756,6 +759,86 @@ describe("surround with", () => {
     surroundWith(v);
     const labels = useChooser.getState().request!.items.map((i) => i.label);
     expect(labels).toEqual(["(expr)", "!(expr)"]);
+  });
+});
+
+describe("surround with emmet", () => {
+  /** The document after wrapping `selected` with `abbreviation`, `|` at the caret. */
+  async function wrap(
+    doc: string,
+    selected: string,
+    abbreviation: string | null,
+    whilePrompted = (_: EditorView) => {},
+  ) {
+    const from = doc.indexOf(selected);
+    view = new EditorView({
+      doc,
+      selection: { anchor: from, head: from + selected.length },
+      extensions: [templateDoc.of({ path: "/p/index.html", language: "html" }), indentUnit.of("  ")],
+    });
+    surroundWith(view, null, true);
+    const req = useChooser.getState().request!;
+    vi.mocked(promptAbbreviation).mockImplementationOnce(async () => {
+      whilePrompted(view!);
+      return abbreviation;
+    });
+    req.onPick(
+      req.items.find((i) => i.label === "Emmet")!,
+      "",
+    );
+    await vi.waitFor(() => expect(promptAbbreviation).toHaveBeenCalled());
+    await tick();
+    const text = view.state.doc.toString();
+    const { from: start, to: end } = view.state.selection.main;
+    return start === end ? `${text.slice(0, start)}|${text.slice(start)}` : text;
+  }
+  afterEach(() => vi.mocked(promptAbbreviation).mockReset());
+
+  it("wraps the selected lines at their indentation", async () => {
+    expect(await wrap("<nav>\n  Home\n  About\n</nav>", "  Home\n  About\n", "ul>li*")).toBe(
+      "<nav>\n  <ul>\n    <li>Home</li>\n    <li>About</li>\n  </ul>|\n</nav>",
+    );
+    expect(await wrap("<nav>\n  <p>\n    x\n  </p>\n</nav>", "<p>\n    x\n  </p>", "div.a")).toBe(
+      '<nav>\n  <div class="a">\n    <p>\n      x\n    </p>\n  </div>|\n</nav>',
+    );
+  });
+
+  it("puts the caret into an empty attribute, within the line", async () => {
+    expect(await wrap("<p>see here now</p>", "here", "a")).toBe('<p>see <a href="|">here</a> now</p>');
+  });
+
+  it("keeps braces and backslashes of the selection", async () => {
+    const code = "{{ a }} ${1:b} \\{c";
+    expect(await wrap(`<p>${code}</p>`, code, "b")).toBe(`<p><b>${code}</b>|</p>`);
+  });
+
+  it("changes nothing when cancelled, or when the document changed meanwhile", async () => {
+    expect(await wrap("<p>x</p>", "x", null)).toBe("<p>x</p>");
+    expect(await wrap("<p>x</p>", "x", "b", (v) => v.dispatch({ changes: { from: 0, insert: "y" } }))).toBe(
+      "y<p>x</p>",
+    );
+  });
+
+  it("is listed after the live templates in both popups, in markup only", () => {
+    const labels = (language: string, doc: string, templatesOnly: boolean) => {
+      view?.destroy();
+      view = new EditorView({ doc, extensions: templateDoc.of({ path: "/p/a", language }) });
+      surroundWith(view, null, templatesOnly);
+      return useChooser
+        .getState()
+        .request!.items.filter((i) => !i.section)
+        .map((i) => [i.mnemonic, i.label]);
+    };
+    for (const only of [true, false])
+      expect(labels("html", "text", only)).toEqual([
+        ["T", "T"],
+        ["E", "Emmet"],
+        [undefined, "Configure Live Templates…"],
+      ]);
+    // Nothing to wrap on a blank line.
+    expect(labels("html", "  ", true).map(([, label]) => label)).not.toContain("Emmet");
+    expect(labels("css", "a {}", true)).toEqual([]);
+    expect(labels("java", "f();", false).map(([, label]) => label)).not.toContain("Emmet");
   });
 });
 

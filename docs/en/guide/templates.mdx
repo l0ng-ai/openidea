@@ -27,7 +27,7 @@ Unknown or ambiguous contexts are skipped, not treated as global. Macro expressi
 
 ### Surround With
 
-Select code and press `⌥⌘T` / `Ctrl+Alt+T`. The list starts with the language's wrappers (`if`, `while`, `try` and so on), followed by live templates that use `$SELECTION$`. **Surround with Live Template…** shows only the latter.
+Select code and press `⌥⌘T` / `Ctrl+Alt+T`. The list starts with the language's wrappers (`if`, `while`, `try` and so on), followed by live templates that use `$SELECTION$`. **Surround with Live Template…** shows only the latter. In markup, both also offer [Emmet](#emmet).
 
 ## Postfix completion
 
@@ -49,6 +49,8 @@ To add your own, select a language there and click **+**: give the key, a descri
 ## Emmet
 
 In HTML, Vue, Svelte, JSX and TSX files, and in CSS, SCSS, Less and Sass, `⇥` / `Tab` expands Emmet abbreviations, for example `ul>li*3` or `m10`. In markup files, the editor context menu also has **Update Tag with Emmet**, which rewrites the tag at the caret from an abbreviation.
+
+To wrap markup in new tags, select it, press `⌥⌘J` / `Ctrl+Alt+J`, choose **Emmet** and enter an abbreviation. The selection goes into the innermost element: `section>div.card` puts it in the `div`. A `*` without a number repeats the element for each selected line, so `ul>li*` turns lines of text into a list.
 
 **Next Emmet Edit Point** (`⌃⌥→` / `Alt+Shift+]`) and **Previous Emmet Edit Point** (`⌃⌥←` / `Alt+Shift+[`) move the caret between the places in HTML, XML and JSX markup still to be filled in: empty attribute values, adjacent tags such as `<li></li>`, and blank lines in the content.
 
