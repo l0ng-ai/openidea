@@ -48,6 +48,17 @@ fn api_with_version(dir: &Path, pins: Arc<RwLock<HashMap<(String, String), Progr
     PluginApi { pkg: Package::new(manifest, dir.to_path_buf()), shared }
 }
 
+fn pending_prompt(api: &PluginApi) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(id) = api.shared.prompts.lock().keys().next().copied() {
+            return id;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn net_questions_are_exclusive_throttled_and_cancelled() {
     let dir = tempfile::tempdir().unwrap();
@@ -76,14 +87,7 @@ fn net_questions_are_exclusive_throttled_and_cancelled() {
         let cancel = CancellationToken::new();
         std::thread::scope(|scope| {
             let run = scope.spawn(|| api.net_ask(&subject, Some("main"), "::1", &cancel));
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let id = loop {
-                if let Some(id) = api.shared.prompts.lock().keys().next().copied() {
-                    break id;
-                }
-                assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(10));
-            };
+            let id = pending_prompt(&api);
             assert_eq!(api.net_ask(&subject, Some("other"), "other.example", &cancel).unwrap(), None);
             if let Some(answer) = answer {
                 assert!(api.shared.answer_prompt(id, Some(answer)));
@@ -932,6 +936,54 @@ fn start_stream_cancellation_terminates_child() {
     api.release_process(id);
 }
 
+fn grant_process(api: &PluginApi, subject: &Subject, cap: &Capability) {
+    api.shared.ledger.lock().confirm(
+        &ide_extension::ledger::Request {
+            subject: subject.clone(),
+            plugin_id: api.id(),
+            version: "1.0.0",
+            package_hash: "h",
+            required: vec![cap.clone()],
+            optional: vec![],
+        },
+        &[],
+        BTreeMap::new(),
+    );
+}
+
+#[test]
+fn program_state_approval_rechecks_consent_and_enables_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (api, make) = test_proc_api(tmp.path());
+    let cmd = make("exit 0", "exit 0");
+    let cap = Capability::Process(cmd.program.clone());
+    let subject = Subject::Installed(api.id().into());
+    let path = api.shared.pins.write().remove(&(api.id().into(), cap.to_string())).unwrap().path;
+    *api.shared.path_var.write() = Arc::new(move || Some(path.parent().unwrap().as_os_str().to_owned()));
+    let cancel = CancellationToken::new();
+    let approve = || api.approve_program(&subject, &cmd.program, "main", &cancel);
+    let confirm = |revoke: bool| {
+        std::thread::scope(|scope| {
+            let call = scope.spawn(approve);
+            let prompt = pending_prompt(&api);
+            if revoke {
+                api.shared.ledger.lock().set(&subject, &cap, false);
+            }
+            assert!(api.shared.answer_prompt(prompt, Some(vec!["allow".into()])));
+            call.join().unwrap()
+        })
+    };
+    grant_process(&api, &subject, &cap);
+    assert!(matches!(confirm(true), Err(HostError::Denied(_))));
+    assert!(api.approved_program(&cmd.program).is_err());
+    grant_process(&api, &subject, &cap);
+    confirm(false).unwrap();
+    assert_eq!(api.program_state(&subject, &cmd.program, None).unwrap(), ProgramState::Ready);
+    assert!(matches!(approve(), Err(HostError::Invalid(_))));
+    let id = api.start_process(cmd, None, Some("main")).unwrap();
+    api.release_process(id);
+}
+
 #[test]
 fn programs_run_only_as_approved() {
     let tmp = tempfile::tempdir().unwrap();
@@ -943,8 +995,7 @@ fn programs_run_only_as_approved() {
     // Allowed while the program was missing: say how to fix it rather than "not granted".
     let err = api.approved_program("lint").unwrap_err().to_string();
     assert!(
-        err.contains("was not found on PATH when this permission was allowed")
-            && err.contains("clear process:lint in Settings › Plugins and select it again"),
+        err.contains("was not found on PATH when this permission was allowed") && err.contains("Reset executable"),
         "{err}"
     );
 
@@ -1319,6 +1370,38 @@ mod workbench_tests {
             })
         }
     }
+    #[test]
+    fn program_state_follows_the_effective_pin_and_live_grant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let api = api(root, true, None);
+        let subject = Subject::Installed(api.id().into());
+        let cap = Capability::Process("lint".into());
+        let state = |cwd| api.program_state(&subject, "lint", cwd).unwrap();
+        assert_eq!(state(None), ProgramState::NotGranted);
+        assert!(matches!(
+            api.approve_program(&subject, "lint", "main", &CancellationToken::new()),
+            Err(HostError::Denied(_))
+        ));
+        grant_process(&api, &subject, &cap);
+        let tool = root.join("lint");
+        assert_eq!(state(None), ProgramState::NotApproved);
+        std::fs::write(&tool, "installed").unwrap();
+        assert_eq!(state(None), ProgramState::NotApproved);
+        let key = (api.id().into(), cap.to_string(), root.to_owned());
+        api.shared.project_pins.write().insert(key, ProgramPin::approve(&tool).unwrap());
+        assert_eq!(state(Some(root)), ProgramState::Ready);
+        assert_eq!(state(None), ProgramState::NotApproved);
+        std::fs::write(&tool, "replaced").unwrap();
+        api.shared.pins.write().insert((api.id().into(), cap.to_string()), ProgramPin::approve(&tool).unwrap());
+        assert_eq!(state(Some(root)), ProgramState::Changed);
+        assert_eq!(state(None), ProgramState::Ready);
+        std::fs::remove_file(&tool).unwrap();
+        assert_eq!(state(None), ProgramState::Changed);
+        api.shared.ledger.lock().set(&subject, &cap, false);
+        assert_eq!(state(Some(root)), ProgramState::NotGranted);
+    }
+
     #[test]
     fn restricted_invocation_denies_process_even_without_a_project_cwd() {
         let tmp = tempfile::tempdir().unwrap();

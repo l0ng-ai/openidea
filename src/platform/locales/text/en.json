@@ -564,6 +564,7 @@
   "Allow tool call?": "Allow tool call?",
   "Allow unencrypted HTTP": "Allow unencrypted HTTP",
   "Allow {name} to connect to {host}?": "Allow {name} to connect to {host}?",
+  "Allow {name} to run {selected} on the remote host? This is equivalent to running arbitrary code on that host.": "Allow {name} to run {selected} on the remote host? This is equivalent to running arbitrary code on that host.",
   "Allow {name} to run {selected}? This is equivalent to running arbitrary code on this machine.": "Allow {name} to run {selected}? This is equivalent to running arbitrary code on this machine.",
   "Allowed for this session": "Allowed for this session",
   "Allowed once": "Allowed once",

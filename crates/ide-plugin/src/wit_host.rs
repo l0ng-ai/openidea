@@ -3043,6 +3043,44 @@ fn to_process_options(opts: process::ProcessOptions) -> crate::types::ProcessOpt
 }
 
 impl process::Host for StoreData {
+    fn program_state(
+        &mut self,
+        program: String,
+        cwd: Option<Resource<ProjectRes>>,
+    ) -> Fallible<process::ProgramStatus> {
+        use crate::ProgramState;
+        use process::ProgramStatus;
+        if self.require(Capability::Process(program.clone())).is_err() {
+            return Ok(Ok(ProgramStatus::NotGranted));
+        }
+        let root = self.cwd_of(cwd)?.or_else(|| self.invocation.workspace_root.clone());
+        Ok(self
+            .host
+            .program_state(&self.subject, &program, root.as_deref())
+            .map(|state| match state {
+                ProgramState::NotGranted => ProgramStatus::NotGranted,
+                ProgramState::NotApproved => ProgramStatus::NotApproved,
+                ProgramState::Changed => ProgramStatus::Changed,
+                ProgramState::Ready => ProgramStatus::Ready,
+            })
+            .map_err(to_wit))
+    }
+
+    fn approve_program(&mut self, program: String) -> Fallible<process::ProgramStatus> {
+        let Some(client) = self.invocation.client.as_deref().filter(|_| self.user_invoked && self.interactive) else {
+            return Ok(Err(wit::Error::Invalid("requires a user action in a window".into())));
+        };
+        if let Err(error) = self.require(Capability::Process(program.clone())) {
+            return Ok(Err(error));
+        }
+        let started = Instant::now();
+        let result = self.host.approve_program(&self.subject, &program, client, &self.cancel.token());
+        let waited = started.elapsed();
+        self.deadline += waited;
+        self.call_started += waited;
+        Ok(result.map(|()| process::ProgramStatus::Ready).map_err(to_wit))
+    }
+
     fn run(
         &mut self,
         program: String,
