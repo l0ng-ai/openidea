@@ -308,7 +308,21 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
               )}
             </pre>
           ))}
-        {tab === "headers" && r && <HeaderTable headers={r.headers} />}
+        {tab === "headers" && r && (
+          <>
+            <HeaderTable headers={r.headers} />
+            {r.headers.length > 0 && (
+              <details className={styles.rawHeaders}>
+                <summary>
+                  <T>Raw headers</T>
+                </summary>
+                <pre className={clsx(styles.pre, styles.rawHeadersText)} aria-label={tx("Raw response headers")}>
+                  {r.headers.map(([k, v]) => `${k}: ${v}`).join("\n")}
+                </pre>
+              </details>
+            )}
+          </>
+        )}
         {tab === "tests" && (ex.script || ex.preScript) && <TestsTab script={ex.script} preScript={ex.preScript} />}
         {tab === "request" && (
           <pre className={styles.pre}>
