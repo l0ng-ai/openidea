@@ -805,6 +805,64 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn debug_start_samples_only_local_launches() {
+        use crate::{Host, HostConfig, ops, tests::MinimalDebugLauncher};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let mut host = Host::new(HostConfig::for_test(&base));
+        let pid = i32::MAX as u32;
+        host.debugger =
+            ide_dap::DebugManager::with_launcher(host.languages.clone(), Arc::new(MinimalDebugLauncher(Some(pid))));
+        let host = host.shared();
+        host.open_project("main", &root).unwrap();
+        host.set_project_trust(&root, true, false).await.unwrap();
+        let plugins = Arc::new(
+            PluginHost::new(base.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Default::default()).unwrap(),
+        );
+        host.set_plugin_host(&plugins);
+        let mut tick = debug_ticks(&plugins);
+        let launch = |extra_json| ide_dap::LaunchConfig {
+            name: "app".into(),
+            adapter: "codelldb".into(),
+            request: "launch".into(),
+            program: Some("/bin/true".into()),
+            args: vec![],
+            cwd: Some(root.clone().into()),
+            env: Default::default(),
+            extra_json,
+        };
+        let remote = Some(serde_json::json!({"debugServer": "10.0.0.5:4711"}).to_string());
+        for extra in [remote, None] {
+            let local = extra.is_none();
+            let session = ops::debug::debug_start(&host, "main", launch(extra)).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while host.debugger.debuggee_pid(session).unwrap() != Some(pid) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let events = tick();
+            if local {
+                let expected = format!("debug-{}", session.0);
+                assert!(
+                    matches!(
+                        events.as_slice(),
+                        [RunMetricsEvent::Started { id, .. }, RunMetricsEvent::Sample { id: sample, .. }]
+                        if id == &expected && sample == &expected
+                    ),
+                    "{events:?}"
+                );
+            } else {
+                assert!(events.is_empty(), "{events:?}");
+            }
+        }
+    }
+
     #[test]
     fn debug_terminated_ends_the_series() {
         use ide_core::IdeEvent;
