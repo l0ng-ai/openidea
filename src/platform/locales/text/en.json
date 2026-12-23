@@ -8805,6 +8805,7 @@
   "Show Reviews": "Show Reviews",
   "Check RegExp": "Check RegExp",
   "Simplify dependency specification": "Simplify dependency specification",
+  "Replace with regular string literal": "Replace with regular string literal",
   "Replace with shorthand '{0}'": "Replace with shorthand '{0}'",
   "Replace '{0}' with '{1}'": "Replace '{0}' with '{1}'",
   "RegExp:": "RegExp:",
