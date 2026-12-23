@@ -221,6 +221,69 @@ directive @auth on FIELD_DEFINITION
     ]);
     expect(schemaStats(project!).types).toBe(3);
   });
+
+  const missing = (schema: string) => {
+    const [project] = discoverSchemas("/p", [], [{ path: "/p/s.graphql", ...analyzeSchema(schema) }]);
+    return unresolvedTypes(project!).map(({ diagnostic: d }) => [d.message.split("'")[1], d.range.start]);
+  };
+
+  it("does not take directives and their arguments as types", () => {
+    const schema = `
+directive @auth(requires: Role = ADMIN) repeatable on OBJECT | FIELD_DEFINITION
+enum Role { ADMIN }
+interface Node { id: ID! }
+type User implements Node @key(fields: "id", resolvable: false) @auth(requires: ADMIN) { id: ID! }
+type Query @auth(rule: {role: ADMIN}) {
+  me(id: ID @auth(requires: ADMIN)): User @auth (
+    requires: ADMIN
+  )
+  gone: Missing @cacheControl(maxAge: 5, scope: PRIVATE)
+}
+extend union Found @tag(name: "x")
+extend union Found @tag(name: "y") = User | Gone
+`;
+    expect(missing(schema)).toEqual([
+      ["Missing", { line: 9, col: 8 }],
+      ["Gone", { line: 12, col: 44 }],
+    ]);
+    expect(analyzeSchema(schema).stats).toEqual({ types: 3, inputs: 0, enums: 1, directives: 1 });
+  });
+
+  it("does not take the fields of a default value as types, and reads on after it", () => {
+    const schema = `
+enum Status { ACTIVE }
+input Filter { status: Status = ACTIVE, inner: Filter = {status: ACTIVE} }
+type Query {
+  users(filter: Filter = {inner: {status: ACTIVE}}, any: [Filter!] = [{status: ACTIVE}, {}]): String
+  gone: Missing
+}
+`;
+    expect(missing(schema)).toEqual([["Missing", { line: 5, col: 8 }]]);
+  });
+
+  it.each([
+    ["a default value", "type Query { a(f: F = {s: ): Int }\ninput F { s(x: Int): Int }", ["Query", "F"]],
+    ["a directive's arguments", "type A { a: ID @x(r: B }\ntype C { c(x: ID): ID }", ["A", "C"]],
+    ["a directive on a scalar", "scalar A @x(\ntype C { c(x: ID): ID }", ["A", "C"]],
+    ["a directive's name", "scalar A @\ntype C { c: ID }", ["A", "C"]],
+  ])("keeps the definitions below %s that is still being typed", (_what, schema, defined) => {
+    expect(analyzeSchema(schema).defined).toEqual(defined);
+  });
+
+  it("does not read an enum value named like a keyword as a definition", () => {
+    expect(analyzeSchema("enum Shape { union @deprecated circle square }").defined).toEqual(["Shape"]);
+  });
+
+  it("reads an escaped triple quote as part of a description", () => {
+    const schema = `
+"""
+Write \\""" to quote: type Fake { a: Nope }
+"""
+type Query { a: Int }
+`;
+    expect(missing(schema)).toEqual([]);
+    expect(analyzeSchema(schema).defined).toEqual(["Query"]);
+  });
 });
 
 const file = (path: string): SchemaFile => ({
