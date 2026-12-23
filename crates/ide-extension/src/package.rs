@@ -406,6 +406,12 @@ pub struct IndexEntry {
     /// The manifest's `[[screenshots]]`, in a file of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshots: Option<ScreenshotBundle>,
+    /// First listing of this plugin in the registry, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<u64>,
+    /// First listing of this particular version, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
     /// Picked by the marketplace's maintainers.
     #[serde(default)]
     pub featured: bool,
@@ -786,9 +792,22 @@ mod tests {
             downloads: None,
             rating: None,
             screenshots: None,
+            published_at: None,
+            updated_at: None,
             featured: false,
             suggest: Vec::new(),
         }
+    }
+
+    #[test]
+    fn listing_dates_round_trip_through_the_index() {
+        let mut json = serde_json::to_value(entry("acme.a", "acme")).unwrap();
+        assert!(json.get("publishedAt").is_none() && json.get("updatedAt").is_none());
+        json["publishedAt"] = 1700000000.into();
+        json["updatedAt"] = 1700010000.into();
+        let plugin: IndexEntry = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!((plugin.published_at, plugin.updated_at), (Some(1700000000), Some(1700010000)));
+        assert_eq!(serde_json::to_value(plugin).unwrap(), json);
     }
 
     #[test]

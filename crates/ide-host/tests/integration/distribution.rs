@@ -301,6 +301,8 @@ fn signed(
         downloads: None,
         rating: None,
         screenshots: None,
+        published_at: None,
+        updated_at: None,
         featured: false,
         suggest: vec![],
     };
@@ -494,11 +496,13 @@ fn the_marketplace_offers_the_newest_version_this_ide_can_load() {
     let (_, old) = signed_hello(&market, "1.0.0", &key, &f.host);
     let (_, new) = signed_hello(&market, "2.0.0", &key, &f.host);
     let next_major = ide_extension::ENGINE_VERSION.split('.').next().unwrap().parse::<u64>().unwrap() + 1;
-    let new = IndexEntry { engine: format!("^{next_major}.0"), ..new };
+    let old = IndexEntry { published_at: Some(100), updated_at: Some(200), ..old };
+    let new = IndexEntry { engine: format!("^{next_major}.0"), published_at: Some(100), updated_at: Some(300), ..new };
     f.host.set_market_url(Some(write_index(&market, &key, vec![old.clone(), new.clone()], vec![], false)));
 
     let listed = f.host.refresh_market().unwrap();
     assert_eq!((listed.len(), listed[0].entry.version.as_str(), listed[0].compatible), (1, "1.0.0", true));
+    assert_eq!((listed[0].entry.published_at, listed[0].entry.updated_at), (Some(100), Some(200)));
     let dir = f.host.download_market_plugin("acme.hello").unwrap();
     assert_eq!(f.host.preview_install(&dir).unwrap().version, "1.0.0");
 
