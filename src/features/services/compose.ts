@@ -120,6 +120,7 @@ const dir = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/"))) 
 
 export function isDockerfile(path: string): boolean {
   const name = base(path);
+  if (/\.(dockerignore|containerignore)$/i.test(name)) return false;
   return /^(Dockerfile|Containerfile)(\.[\w.-]+)?$/i.test(name) || /\.(dockerfile|containerfile)$/i.test(name);
 }
 
