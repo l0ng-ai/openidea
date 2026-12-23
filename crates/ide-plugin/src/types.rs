@@ -1904,3 +1904,10 @@ pub struct PluginDatabaseQueryResult {
     pub has_more: bool,
     pub elapsed_ms: u64,
 }
+
+/// Optional text for an editor tab; neither field changes the document identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct EditorTabPresentation {
+    pub title: Option<String>,
+    pub tooltip: Option<String>,
+}

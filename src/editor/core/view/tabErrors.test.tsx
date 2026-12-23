@@ -31,6 +31,7 @@ afterEach(() => {
   cleanup();
   useTabs.setState(original, true);
   setFileDecorations("problems", new Map());
+  setFileDecorations("plugin-tab-titles", new Map());
 });
 
 describe("editor tabs of files with errors", () => {
@@ -53,5 +54,36 @@ describe("editor tabs of files with errors", () => {
 
     act(() => setFileDecorations("problems", new Map()));
     expect(label("a.ts").className).not.toMatch(/error/);
+  });
+});
+
+describe("contributed editor tab titles", () => {
+  it("uses the custom title and keeps the original path and tab identity", () => {
+    const tabs = [file("a/module.yaml"), file("b/libs.catalog")];
+    act(() =>
+      useTabs.setState({
+        layout: { kind: "pane", paneId: "p1" },
+        panes: { p1: { id: "p1", tabs, active: tabs[0]!.id, mru: [tabs[0]!.id] } },
+        activePane: "p1",
+        closed: [],
+      }),
+    );
+    render(<EditorAreaView />);
+    expect(label("module.yaml")).toBeTruthy();
+    act(() =>
+      setFileDecorations(
+        "plugin-tab-titles",
+        new Map(tabs.map((t) => [t.input.path!, { pluginTabTitle: "module: app", pluginTabTooltip: t.input.path }])),
+      ),
+    );
+    const labels = screen.getAllByRole("tab").map((t) => t.textContent);
+    expect(labels).toEqual(
+      expect.arrayContaining([expect.stringContaining("module: app"), expect.stringContaining("module: app")]),
+    );
+    expect(new Set(labels).size).toBe(2);
+    expect(useTabs.getState().panes.p1!.tabs).toEqual(tabs);
+    act(() => setFileDecorations("plugin-tab-titles", new Map()));
+    expect(label("module.yaml")).toBeTruthy();
+    expect(label("libs.catalog")).toBeTruthy();
   });
 });
