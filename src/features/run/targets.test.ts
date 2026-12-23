@@ -1260,6 +1260,117 @@ describe("scala test targets", () => {
     ]);
   });
 
+  it("finds the tests of a suite whose heading spans lines", () => {
+    const src = [
+      "package com.acme", // 0
+      "import org.scalatest.funsuite.AnyFunSuite", // 1
+      "class CalcTest", // 2
+      "    extends AnyFunSuite", // 3
+      "    // Shared setup", // 4
+      "    with Matchers", // 5
+      "    with BeforeAndAfterEach {", // 6
+      '  test("adds") {', // 7
+      '    test("inner") {}', // 8
+      "  }", // 9
+      '  test("subs") {}', // 10
+      "}", // 11
+      'test("outside") {}', // 12
+      "class WiredTest(", // 13
+      "    port: Int = { 1 },", // 14
+      ") extends AnyFunSuite", // 15
+      "{", // 16
+      '  test("wired") {}', // 17
+      "}", // 18
+      "class Marker", // 19
+      "", // 20
+      "class IndentedTest", // 21
+      "    extends AnyFunSuite,", // 22
+      "      Matchers:", // 23
+      '  test("indented") {}', // 24
+      'test("dedented") {}', // 25
+    ];
+    const found = detectRunTargets(src.join("\n"), rel);
+    expect(pick(found)).toEqual([
+      [2, "suite", "CalcTest"],
+      [7, "test", "CalcTest/adds"],
+      [10, "test", "CalcTest/subs"],
+      [13, "suite", "WiredTest"],
+      [17, "test", "WiredTest/wired"],
+      [21, "suite", "IndentedTest"],
+      [24, "test", "IndentedTest/indented"],
+    ]);
+    expect(detectRunTargets(src.join("\r\n"), rel)).toEqual(found);
+  });
+
+  it("keeps an indented suite going past the classes nested in it", () => {
+    const src = [
+      "class CalcTest extends AnyFunSuite:", // 0
+      "  @nowarn class Fake extends Service", // 1
+      '  test("adds") {}', // 2
+      "  class Other", // 3
+      "      extends AnyFunSuite:", // 4
+      '    test("nested") {}', // 5
+      "  object Braces extends Service {", // 6
+      "    def run() = {}", // 7
+      "  }", // 8
+      '  test("subs") {}', // 9
+      "class NextTest extends AnyFunSuite:", // 10
+      '  test("next") {}', // 11
+    ].join("\n");
+    expect(pick(detectRunTargets(src, rel))).toEqual([
+      [0, "suite", "CalcTest"],
+      [2, "test", "CalcTest/adds"],
+      [9, "test", "CalcTest/subs"],
+      [10, "suite", "NextTest"],
+      [11, "test", "NextTest/next"],
+    ]);
+  });
+
+  it("reads the framework and JUnit tests of a suite whose heading spans lines", () => {
+    const munit = [
+      "package a",
+      "class WrapTest",
+      "  extends munit.FunSuite",
+      "  with Fixtures {",
+      '  test("x") {}',
+      "}",
+    ];
+    expect(detectRunTargets(munit.join("\n"), rel).map((t) => [t.line, t.scalaFramework])).toEqual([
+      [1, "munit"],
+      [4, "munit"],
+    ]);
+    const junit = [
+      "class WrapTest",
+      "    extends Base",
+      "    with Fixtures {",
+      "  @Test",
+      "  def adds(): Unit = {}",
+      "}",
+    ];
+    expect(detectRunTargets(junit.join("\n"), rel).map((t) => [t.line, t.junit])).toEqual([
+      [0, undefined],
+      [4, true],
+    ]);
+  });
+
+  it("finds suites with annotations on the class's line", () => {
+    for (const annotation of [
+      "@DoNotDiscover",
+      "@RunWith(classOf[JUnitRunner])",
+      '@org.scalatest.Ignore @Tagged("a (b", f(1)) final',
+    ])
+      expect(
+        pick(detectRunTargets(`${annotation} class CalcTest extends AnyFunSuite {\n  test("x") {}\n}`, rel)),
+      ).toEqual([
+        [0, "suite", "CalcTest"],
+        [1, "test", "CalcTest/x"],
+      ]);
+    // Not a suite of its own: only its subclasses run.
+    expect(
+      detectRunTargets('@DoNotDiscover abstract class Base extends AnyFunSuite {\n  test("x") {}\n}', rel),
+    ).toEqual([]);
+  });
+
   it("finds JUnit @Test defs and marks them", () => {
     const targets = detectRunTargets(junitSrc, "src/test/scala/JUnitScalaTest.scala");
     expect(pick(targets)).toEqual([
