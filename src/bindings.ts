@@ -9637,6 +9637,18 @@ export type CustomColorScheme_Serialize = {
 	attributes: { [key in string]: TextAttributesOverride_Serialize },
 };
 
+/**  A user-defined file type: highlighting by words and comment delimiters, without a language server. */
+export type CustomFileType = {
+	name?: string,
+	lineComment?: string,
+	/**  Block comments need both delimiters. */
+	blockCommentStart?: string,
+	blockCommentEnd?: string,
+	/**  Up to four keyword groups, each with its own colour. */
+	keywords?: string[][],
+	ignoreCase?: boolean,
+};
+
 /**  A named profile made with Copy. */
 export type CustomInspectionProfile = {
 	name?: string,
@@ -12741,6 +12753,8 @@ export type FileSettings = {
 	localHistoryMaxMb?: number,
 	/**  File Types › Recognized File Types: the user's changes, by language id. */
 	fileTypes?: { [key in string]: FileTypeAssociation },
+	/**  File types the user defined, by language id; their patterns are in `file_types`. */
+	customFileTypes?: { [key in string]: CustomFileType },
 	/**  Override File Type: file (project-relative and `/`-separated, or absolute) → language id. */
 	fileTypeOverrides?: { [key in string]: string },
 	/**
