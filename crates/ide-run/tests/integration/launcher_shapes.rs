@@ -1,4 +1,4 @@
-use ide_run::launchers::{LaunchedTarget, ProcessView, launched_target};
+use ide_run::launchers::{LaunchedTarget, ProcessView, WalkState, launched_target};
 use ide_run::{ProcessManager, StartOptions, detect};
 use ide_workspace::memory::{ProcessTable, exe_path};
 use std::fs;
@@ -35,10 +35,11 @@ fn check(tool: &str, kind: &str, task: &str, exe: &str, files: &[(&str, &str)]) 
     let info = pm.start(&root, &config, &StartOptions::default(), Arc::new(|_| {}), Box::new(|_| {})).unwrap();
     let deadline = Instant::now() + Duration::from_secs(120);
     let mut matched = false;
+    let mut state = WalkState::default();
     while Instant::now() < deadline {
         let Some((pid, launch)) = pm.measured(info.id) else { break };
         let table = ProcessTable::snapshot();
-        let target = launched_target(&ProcessView::new(&table, &exe_path), pid, &launch);
+        let target = launched_target(&ProcessView::new(&table, &exe_path), pid, &launch, &mut state);
         println!("{tool} {target:?}\npid ppid name exe");
         for p in table.tree(pid) {
             if let Some(row) = table.get(p) {
@@ -96,19 +97,29 @@ fn main() {
     );
 }
 
-#[test]
-#[ignore = "runs a local npm project"]
-fn npm() {
+fn npm_script(package: &str) {
     check(
         "npm",
         "npm",
         "run",
         "node",
         &[
-            ("package.json", r#"{"name":"probe","scripts":{"start":"node app.js && echo done"}}"#),
+            ("package.json", package),
             ("app.js", "require('fs').writeFileSync('app.pid', String(process.pid)); setTimeout(() => {}, 20000);"),
         ],
     );
+}
+
+#[test]
+#[ignore = "runs a local npm project"]
+fn npm() {
+    npm_script(r#"{"name":"probe","scripts":{"start":"node app.js && echo done"}}"#);
+}
+
+#[test]
+#[ignore = "runs a local npm project"]
+fn npm_single_command() {
+    npm_script(r#"{"name":"probe","scripts":{"start":"node app.js"}}"#);
 }
 
 #[test]

@@ -14,7 +14,7 @@ use criterion::{BenchmarkGroup, Criterion, black_box, criterion_group, criterion
 use ide_core::{LanguageId, RunId};
 use ide_host::plugins::{Consent, PluginHost};
 use ide_plugin::{Invocation, Limits, RunMetricsEvent};
-use ide_run::{RunConfig, launchers::Launch};
+use ide_run::{RunConfig, launchers::RunLaunch};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -164,7 +164,7 @@ fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
             allow_parallel: false,
             extras: Default::default(),
         };
-        let launch = Arc::new(Launch::for_config(&config, tmp.path()));
+        let launch = Arc::new(RunLaunch::for_config(&config, tmp.path()));
         for (id, child) in (1..).zip(&children) {
             let pid = child.id();
             let launch = launch.clone();
