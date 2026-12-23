@@ -69,6 +69,7 @@ OpenIDEA 每天检查一次它安装的服务器和调试器是否有新版本�
 - **导航 › 相关符号…** 跳到按约定与当前文件相关的文件：C、C++、Objective-C 的头文件和源文件，以及 Rails 中控制器动作与其视图、视图与其动作、控制器与其辅助模块和模型、模型与其控制器和迁移，以及 JavaScript / TypeScript 组件与同一文件夹中同名的文件（Angular 组件的模板、样式和 spec，或其 `templateUrl` / `styleUrls`；`Button.tsx` 与 `Button.module.css`、`Button.test.tsx`、`Button.stories.tsx`）。有多个目标时显示选择列表。
 - 在 Rails 中，**转到声明** 还能从回调里的方法符号（`before_action :load_user`、`if: :admin?`）跳到对应的 `def`，从 `config/routes.rb` 里的控制器动作（`to: "users#index"`、`resources :users`）跳到控制器。
 - 在 GitHub 工作流和 `action.yml` 文件中，对 `uses:` 的值执行 **转到声明**，会打开仓库中的 action 或可复用工作流（`./.github/actions/setup`），或该版本在 GitHub 上的页面（`actions/checkout@v4`）。
+- 在 GitHub 工作流中，`needs:` 里的作业名称可以补全，对其执行 **转到声明** 会跳转到该作业。没有对应作业的名称，以及互相循环等待的作业，会报告为错误（**设置 › 编辑器 › 检查 › GitHub Actions**）。
 
 按名称跳转到文件、类和符号，见 [搜索与导航](/zh/guide/search)。
 
