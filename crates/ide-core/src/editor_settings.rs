@@ -325,6 +325,8 @@ pub struct SmartKeysSettings {
     pub smart_indent: bool,
     /// Enter › Insert documentation comment stub: Enter after `/**` closes the comment.
     pub insert_doc_stub: bool,
+    /// JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`.
+    pub close_javadoc_tags: bool,
     /// Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`.
     pub backspace_unindent: String,
     /// The styles Cycle Identifier Case goes through.
@@ -372,6 +374,7 @@ impl Default for SmartKeysSettings {
             escape_on_paste: true,
             smart_indent: true,
             insert_doc_stub: true,
+            close_javadoc_tags: true,
             backspace_unindent: "autoindent".into(),
             cycle_case: CycleCaseSettings::default(),
         }
