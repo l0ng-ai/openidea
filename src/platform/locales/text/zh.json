@@ -15547,6 +15547,7 @@
   "Show Reviews": "查看评价",
   "Check RegExp": "检查正则表达式",
   "Simplify dependency specification": "简化依赖声明",
+  "Replace with regular string literal": "替换为常规字符串字面量",
   "Replace with shorthand '{0}'": "替换为简写属性“{0}”",
   "Replace '{0}' with '{1}'": "将“{0}”替换为“{1}”",
   "RegExp:": "正则表达式:",
