@@ -102,7 +102,7 @@ describe("formatSql", () => {
     ["sqlite", "select a == b, a << 2, x'ff', 1e-6, ?1, $name from t"],
     ["sqlServer", "select N'é', 1e-6, @@rowcount, a !< 3 from #order join ##all on 1 = 1"],
     ["oracle", "select s.serial#, n'é', 1e-6, a ^= b, 2 ** 3 from t s"],
-    ["duckdb", "select a ** 2, a == b, 1e-6, a @> b from t"],
+    ["duckdb", "select a ** 2, a == b, 1e-6, a @> b, id = $user_id from t"],
   ] as const)("keeps the parts of one %s token together", (driver, sql) => {
     const once = formatted(sql, driver);
     expect(once.replace(/\s+/g, " ")).toBe(sql.replace(/\s+/g, " ").replace("a->>'", "a ->> '"));

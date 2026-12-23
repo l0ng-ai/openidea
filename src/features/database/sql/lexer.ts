@@ -147,8 +147,9 @@ export function lex(text: string, driver: SqlDriver = "sqlite"): Lexed {
         push("string", i, to);
         i = to;
       } else {
+        // `$1` (positional) — and, in DuckDB, `$name` (named) parameters.
         let j = i + 1;
-        while (j < n && /\d/.test(text[j]!)) j++;
+        while (j < n && (/\d/.test(text[j]!) || (duckdb && WORD_PART.test(text[j]!)))) j++;
         push("param", i, j);
         i = j;
       }

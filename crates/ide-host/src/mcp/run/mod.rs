@@ -4,6 +4,7 @@ pub(crate) mod agent;
 pub(crate) mod agent_tools;
 mod build;
 pub(crate) mod configs;
+mod js_calls;
 mod output;
 mod process;
 mod targets;

@@ -8,8 +8,11 @@ export interface ScriptCell {
 const MARKER = /^#\s?%%(.*)$/;
 // The first line of a cell that `codeCell` commented out for its cell magic.
 const COMMENTED_MAGIC = /^# %%[a-z!]/i;
-// Lines a plain `python` can't run: IPython magics, shell escapes, help.
+// Statements a plain `python` can't run: IPython magics, shell escapes and help, alone or assigned.
 const IPYTHON_LINE = /^\s*[%!?]/;
+const IPYTHON_VALUE = /^=\s*[%!]/;
+const TRAILING_HELP = /^\?\??\s*$/;
+const BLOCK = /^\s*(?:if|elif|else|for|while|with|try|except|finally|def|class|async|case)\b/;
 
 function commented(text: string): string {
   return text
@@ -18,38 +21,76 @@ function commented(text: string): string {
     .join("\n");
 }
 
+interface Statement {
+  /** Its last line. */
+  end: number;
+  /** Only IPython can run it. */
+  ipython: boolean;
+  /** Length of the block header it follows on the same line, as in `if x: out = !ls`. */
+  header?: number;
+}
+
+function statementAt(lines: string[], start: number): Statement {
+  // A magic or shell command runs on over lines that end with a backslash, whatever quotes it has.
+  const command = (at: number) => {
+    while (at < lines.length - 1 && lines[at]!.endsWith("\\")) at++;
+    return { end: at, ipython: true };
+  };
+  if (IPYTHON_LINE.test(lines[start]!)) return command(start);
+  const block = BLOCK.test(lines[start]!);
+  let header = 0;
+  let offset = 0;
+  let depth = 0;
+  let quote = "";
+  for (let at = start; at < lines.length; at++) {
+    const line = lines[at]!;
+    let continued = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      if (ch === "\\") {
+        continued = ++i === line.length;
+      } else if (quote) {
+        if (line.startsWith(quote, i)) {
+          i += quote.length - 1;
+          quote = "";
+        }
+      } else if (ch === "#") break;
+      else if (ch === '"' || ch === "'") {
+        quote = line.startsWith(ch.repeat(3), i) ? ch.repeat(3) : ch;
+        i += quote.length - 1;
+      } else if ("([{".includes(ch)) depth++;
+      else if (")]}".includes(ch) && depth) depth--;
+      else if (depth) continue;
+      else if (ch === "=" && IPYTHON_VALUE.test(line.slice(i))) return { ...command(at), header };
+      else if (ch === ":" && block && !header && line[i + 1] !== "=") header = offset + i + 1;
+      else if (ch === "?" && TRAILING_HELP.test(line.slice(i))) return { end: at, ipython: true };
+    }
+    offset += line.length + 1;
+    if (!continued && quote.length === 1) quote = "";
+    if (!depth && !quote && !continued) return { end: at, ipython: false };
+  }
+  return { end: lines.length - 1, ipython: false };
+}
+
+const indentOf = (line: string) => line.length - line.trimStart().length;
+
 function codeCell(source: string): string {
   // A cell magic (`%%bash`, `%%html`) makes the whole cell something other than Python.
   if (source.trimStart().startsWith("%%")) return commented(source);
-  // IPython escapes start a statement, not a line continued by brackets or a backslash.
-  let depth = 0;
-  let quote = "";
-  let continued = false;
-  return source
-    .split("\n")
-    .map((line) => {
-      if (!depth && !quote && !continued && IPYTHON_LINE.test(line)) return `# ${line}`;
-      continued = false;
-      for (let i = 0; i < line.length; i++) {
-        const ch = line[i]!;
-        if (ch === "\\") {
-          continued = ++i === line.length;
-        } else if (quote) {
-          if (line.startsWith(quote, i)) {
-            i += quote.length - 1;
-            quote = "";
-          }
-        } else if (ch === "#") break;
-        else if (ch === '"' || ch === "'") {
-          quote = line.startsWith(ch.repeat(3), i) ? ch.repeat(3) : ch;
-          i += quote.length - 1;
-        } else if ("([{".includes(ch)) depth++;
-        else if (")]}".includes(ch) && depth) depth--;
-      }
-      if (!continued && quote.length === 1) quote = "";
-      return line;
-    })
-    .join("\n");
+  const lines = source.split("\n");
+  const base = indentOf(lines.find((line) => /^\s*[^\s#]/.test(line)) ?? "");
+  const out: string[] = [];
+  for (let start = 0; start < lines.length;) {
+    const { end, ipython, header } = statementAt(lines, start);
+    const text = lines.slice(start, end + 1).join("\n");
+    const indent = header ? header + indentOf(text.slice(header)) : indentOf(text);
+    if (!ipython) out.push(text);
+    // It may be all there is in an `if` or `try` block, which can't be left empty.
+    else if (header || indent > base) out.push(`${text.slice(0, indent)}pass  ${commented(text.slice(indent))}`);
+    else out.push(commented(text));
+    start = end + 1;
+  }
+  return out.join("\n");
 }
 
 export function notebookToScript(cells: ScriptCell[]): string {
@@ -83,6 +124,66 @@ function commentedMagicEnd(lines: string[], at: number): number {
   return end;
 }
 
+/**
+ * The Markdown or raw cell from line `at` on whose text is one triple-quoted string, as Jupytext and
+ * VS Code also accept; null if there is anything else in it. Like Jupytext, leaves escapes as written.
+ */
+function quotedCell(lines: string[], at: number): { source: string; end: number } | null {
+  while (at < lines.length && !lines[at]!.trim()) at++;
+  const open = /^[rR]?("""|''')/.exec(lines[at] ?? "");
+  if (!open) return null;
+  const quote = open[1]!;
+  const closeIn = (line: string) => {
+    for (const token of line.matchAll(/\\.|"""|'''/g)) if (token[0] === quote) return token.index;
+    return -1;
+  };
+  const text: string[] = [];
+  let line = lines[at]!.slice(open[0].length);
+  let close = closeIn(line);
+  while (close < 0) {
+    text.push(line);
+    if (++at >= lines.length) return null;
+    line = lines[at]!;
+    close = closeIn(line);
+  }
+  text.push(line.slice(0, close));
+  let end = at + 1;
+  while (end < lines.length && !lines[end]!.trim()) end++;
+  if (line.slice(close + quote.length).trim() || (end < lines.length && !MARKER.test(lines[end]!))) return null;
+  return { source: trimBlank(text), end };
+}
+
+/** The quotes of the string that goes on after `line`, which starts inside one opened by `quote`, if any. */
+function openQuote(line: string, quote: string): string {
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === "\\") {
+      if (++i === line.length) return quote;
+    } else if (quote) {
+      if (line.startsWith(quote, i)) {
+        i += quote.length - 1;
+        quote = "";
+      }
+    } else if (ch === "#") break;
+    else if (ch === '"' || ch === "'") {
+      quote = line.startsWith(ch.repeat(3), i) ? ch.repeat(3) : ch;
+      i += quote.length - 1;
+    }
+  }
+  return quote.length === 3 ? quote : "";
+}
+
+/** The last line of the string that code line `start` leaves open; `start` if none or it never closes. */
+function stringEnd(lines: string[], start: number): number {
+  if (IPYTHON_LINE.test(lines[start]!)) return start;
+  let quote = "";
+  for (let at = start; at < lines.length; at++) {
+    quote = openQuote(lines[at]!, quote);
+    if (!quote) return at;
+  }
+  return start;
+}
+
 export function scriptToCells(text: string): ScriptCell[] {
   const cells: ScriptCell[] = [];
   let type = "code";
@@ -99,7 +200,10 @@ export function scriptToCells(text: string): ScriptCell[] {
     const line = all[i]!;
     const marker = MARKER.exec(line);
     if (!marker) {
-      lines.push(line);
+      // A marker inside a string is text, as in Jupytext.
+      const end = type === "code" ? stringEnd(all, i) : i;
+      while (i < end) lines.push(all[i++]!);
+      lines.push(all[end]!);
       continue;
     }
     flush();
@@ -110,7 +214,14 @@ export function scriptToCells(text: string): ScriptCell[] {
         ? "raw"
         : "code";
     lines = [];
-    marked = true;
+    // A marker inside the string is text, so the cell is read up to the closing quotes.
+    const quoted = type === "code" ? null : quotedCell(all, i + 1);
+    marked = !quoted;
+    if (quoted) {
+      cells.push({ cellType: type, source: quoted.source });
+      i = quoted.end - 1;
+      continue;
+    }
     // `# %%bash` right under a bare `# %%` is that cell's magic, not a marker.
     const end = rest ? -1 : commentedMagicEnd(all, i + 1);
     if (end >= 0) {

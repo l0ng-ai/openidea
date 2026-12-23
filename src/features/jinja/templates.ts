@@ -1,8 +1,8 @@
 /**
  * Template names in Jinja2 `extends` / `include` / `import` / `from` tags and in Flask's,
- * FastAPI's and Django's rendering calls (and Django's `template_name`): completion and go to
- * definition. A name resolves against the project's `templates` folders, as Flask's and
- * Starlette's loaders and Django's app directories loader do.
+ * FastAPI's and Django's rendering calls (and Django's `inclusion_tag`, `template_name` and admin
+ * templates): completion and go to definition. A name resolves against the project's `templates`
+ * folders, as Flask's and Starlette's loaders and Django's app directories loader do.
  */
 import { EditorState, type Extension } from "@codemirror/state";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
@@ -19,14 +19,21 @@ const LIMIT = 5000;
 const TAG =
   /\{%[-+]?\s*(?:(?:extends|include)(?:\s*|\s*[[(](?:\s*(["'])[^"'\n]*\1\s*,)*\s*|\s(?:(?!%\})[\s\S])*?\belse\s+)|(?:import|from)\s*)$/;
 const CALL =
-  /(?:\b(?:render_template|stream_template|get_template|get_or_select_template|select_template|render_to_string)\(\s*(?:template_name(?:_or_list)?\s*=\s*)?(?:\[(?:\s*(["'])[^"'\n]*\1\s*,)*\s*)?|\bTemplateResponse\(\s*(?:(?:request\s*,\s*)?(?:name\s*=\s*)?|request\s*=\s*\w+\s*,\s*name\s*=\s*)|(?:^|[^\w.]|\bshortcuts\.)render\(\s*[\w.]+\s*,\s*(?:template_name\s*=\s*)?(?:\[(?:\s*(["'])[^"'\n]*\2\s*,)*\s*)?|\btemplate_name\s*=\s*)$/;
+  /(?:\b(?:render_template|stream_template|get_template|get_or_select_template|select_template|render_to_string)\(\s*(?:template_name(?:_or_list)?\s*=\s*)?(?:\[(?:\s*(["'])[^"'\n]*\1\s*,)*\s*)?|\bTemplateResponse\(\s*(?:(?:[\w.]*\brequest\s*,\s*)?(?:(?:name|template)\s*=\s*)?|request\s*=\s*[\w.]+\s*,\s*(?:name|template)\s*=\s*)|(?:^|[^\w.]|\bshortcuts\.)render\(\s*[\w.]+\s*,\s*(?:template_name\s*=\s*)?(?:\[(?:\s*(["'])[^"'\n]*\2\s*,)*\s*)?|\binclusion_tag\(\s*(?:filename\s*=\s*)?)$/;
+/** Django's attributes and parameters that hold a template name: its views', forms' and admin's. */
+const DJANGO_NAME =
+  "(?:(?:(?:html_)?email_|subject_)?template_name|(?:add_form|change_form|change_list|change_user_password|delete_confirmation|delete_selected_confirmation|object_history|popup_response|index|app_index|login|logout|password_change|password_change_done)_template)";
+/** Its annotation. Commas only inside brackets: a comma outside them starts the next parameter. */
+const TYPE = `[\\w .|"']+(?:\\[[^\\n=:()]*\\][\\w .|"']*)?`;
+/** A name given a value, with an annotation only where a declaration can stand. */
+const ASSIGNED = new RegExp(`(?:\\b${DJANGO_NAME}|(?:^|[\\n(,])\\s*${DJANGO_NAME}\\s*:${TYPE})\\s*=\\s*$`);
 
 export const isTemplateSource = (language: string) =>
   language === "jinja" || language === "jinja-html" || language === "python";
 
 /** Whether a string opening right after `before` names a template. */
 const namesTemplate = (language: string, before: string) =>
-  (language === "python" ? CALL : TAG).test(before.slice(-LOOKBACK));
+  (language === "python" ? [CALL, ASSIGNED] : [TAG]).some((re) => re.test(before.slice(-LOOKBACK)));
 
 /** The template name string around `offset` of `text`. */
 export function templateNameAt(

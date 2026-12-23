@@ -10,6 +10,8 @@ import { cargoTargetsForFile, invalidateCargoTargets, loadCargoTargets, watchCar
 import { activate } from "./index";
 import { runGutter } from "./runGutter";
 import { useRun } from "./store";
+import { TestResults } from "./testing/results";
+import { clearTestStates, recordTestStates } from "./testing/states";
 
 const { isTauri, runCargoTargets, cancelRequest } = vi.hoisted(() => ({
   isTauri: vi.fn(() => false),
@@ -233,5 +235,42 @@ describe("runGutter", () => {
     await loadCargoTargets(path);
     expect(cargoTargetsForFile(path)).toEqual([]);
     expect(runCargoTargets).toHaveBeenCalledTimes(4);
+  });
+
+  it("matches the results of a C++ test by its new macro when only that changed", async () => {
+    const path = `${ROOT}/test/unit_test.cpp`;
+    const exe: RunConfig = {
+      id: "cmake:unit",
+      name: "unit",
+      kind: "cmake-application",
+      command: `${ROOT}/build/unit`,
+      args: [],
+      cwd: null,
+      env: {},
+      detected: true,
+      isTest: true,
+      debugAdapter: null,
+      testRunner: "gtest",
+      params: { cmakeSources: "test/unit_test.cpp" },
+    };
+    useRun.setState({ configs: [exe] });
+    const view = new EditorView({
+      doc: "TEST_F(Param, Even) {}\n",
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "cpp", uiMode: null, readOnly: false })],
+    });
+    const icon = () => view.dom.querySelector('[role="button"][aria-label^="Run"] svg')?.getAttribute("data-icon");
+    try {
+      await expect.poll(icon).toBe("gutter-run");
+      const results = new TestResults();
+      results.apply([{ type: "result", path: ["Nums/Param", "Even/0"], status: "passed" }]);
+      recordTestStates(results);
+      expect(icon()).toBe("gutter-run");
+      view.dispatch({ changes: { from: 0, to: "TEST_F".length, insert: "TEST_P" } });
+      await expect.poll(icon).toBe("gutter-run-passed");
+    } finally {
+      view.destroy();
+      clearTestStates();
+    }
   });
 });

@@ -249,6 +249,14 @@ describe("Go package of a new file", () => {
     for (const [name, text] of Object.entries(siblings)) files.set(`/p/store/${name}`, text);
     expect(await packageFor(go, "/p/store")).toBe(expected);
   });
+
+  it("reads the module of a major version folder", async () => {
+    files.set("/p/store/v3/go.mod", "module example.com/store/v3\n");
+    expect(await packageFor(go, "/p/store/v3")).toBe("store");
+    files.set("/p/store/v3/db.go", "package storage\n");
+    expect(await packageFor(go, "/p/store/v3")).toBe("storage");
+    expect(await packageFor(go, "/p/api/v3")).toBe("v3");
+  });
 });
 
 describe("Rust modules", () => {

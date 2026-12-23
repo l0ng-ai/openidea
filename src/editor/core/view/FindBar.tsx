@@ -17,7 +17,7 @@ import clsx from "clsx";
 import type { EditorView } from "@codemirror/view";
 import { Button, IconButton, Menu, SearchField, T, type MenuItem } from "@/ui";
 import { SEARCH_CONTEXTS, rememberSearch } from "@/platform/search";
-import { charAround } from "@/platform/codePoints";
+import { identifierAround } from "@/platform/codePoints";
 import { editorController, useFindBars, useTabs } from "../controller";
 import {
   countMatches,
@@ -284,9 +284,6 @@ export function searchAgain(target: FindTarget, forward: boolean): boolean {
   return true;
 }
 
-/** Java identifier characters, which IDEA's Find Word at Caret reads as the word. */
-const IDENTIFIER_CHAR = /[\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}\p{Sc}]/u;
-
 /** IDEA's Find Word at Caret / Find Previous Word at Caret on the active editor of `paneId`. */
 export function findWordAtCaretInPane(paneId: string, forward: boolean) {
   const tabId = activeTab(paneId);
@@ -305,12 +302,10 @@ export function findWordAtCaret(target: FindTarget, forward: boolean): boolean {
   let { from, to } = state.selection.main;
   if (from === to) {
     const line = state.doc.lineAt(from);
-    let start = from - line.from;
-    let end = start;
-    while (start > 0 && IDENTIFIER_CHAR.test(charAround(line.text, start - 1))) start--;
-    while (end < line.length && IDENTIFIER_CHAR.test(charAround(line.text, end))) end++;
-    from = line.from + start;
-    to = line.from + end;
+    const span = identifierAround(line.text, from - line.from);
+    if (!span) return false;
+    from = line.from + span.from;
+    to = line.from + span.to;
   }
   if (from === to || to - from >= MAX_QUERY) return false;
   const search = state.sliceDoc(from, to);

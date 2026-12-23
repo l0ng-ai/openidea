@@ -386,10 +386,10 @@ function FindInFilesDialog() {
         query,
         replacement: s.replacement,
         preserveCase: s.preserveCase,
-        targets: allInScope ? skipTargets(rows, marks) : replaceTargets(usages),
+        targets: allInScope ? skipTargets(marks) : replaceTargets(usages),
         allInScope,
       },
-      setProgress,
+      { onProgress: setProgress },
     );
     setRunning(run);
     try {
