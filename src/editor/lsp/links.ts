@@ -8,7 +8,7 @@
  */
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { anchorLine } from "@/editor/anchorProviders";
+import { anchorLine } from "@/editor/navigationProviders";
 import { whenSynced, type EditorDocContext } from "@/editor/api";
 import { call, commands, isTauri, type DocumentLink } from "@/platform/ipc";
 import { onOtherShare } from "@/platform/paths";

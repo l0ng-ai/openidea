@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState, Text } from "@codemirror/state";
-import { registerAnchorProvider } from "@/editor/anchorProviders";
+import { registerAnchorProvider } from "@/editor/navigationProviders";
 import type { commands } from "@/platform/ipc";
 
 const isTauri = vi.hoisted(() => vi.fn(() => true));
