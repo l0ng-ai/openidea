@@ -109,6 +109,10 @@ export function buildTodoQuery(s: TodoSettings, scope: SearchScope = { kind: "pr
 // `*` `;` `%` `"""` `'''` are code characters too, so they count only at the line start (LINE_START_MARKER).
 // The default pattern matches a TODO anywhere inside a comment, so the keyword need not lead it.
 const INLINE_MARKER = /(?:^|\s)(?:\/\/|\/\*|<!--|#|--|\{-|\(\*)/;
+// Openers right after code: `foo();//TODO`, `{// TODO`, JSX `{/* TODO */}`, `</div><!-- TODO -->`. Only before
+// whitespace or the keyword, which drops `${a}//${b}`, `url(//cdn`, `(//|#)` and `f(x)//2`, and only while the
+// comment is open, which drops `f(/* a */b)`.
+const GLUED_MARKER = /[;,(){}]\/\/(?:\s|$)|[;,({[]\/\*(?!.*?\*\/)(?:[\s*]|$)|><!--(?!.*?-->)/;
 const LINE_START_MARKER = /^\s*(?:\*|;|%|"""|''')/;
 // A long line the backend truncated (ide-search line.rs, `textOffset > 0`) doesn't start at the real line
 // start, so neither rule can apply: any marker counts, a false positive rather than a missed TODO.
@@ -116,11 +120,12 @@ const LENIENT_MARKER = /(\/\/|\/\*|<!--|#|--|\{-|\(\*|\*|;|%|"""|''')/;
 
 export function looksLikeComment(prefix: string, truncated = false): boolean {
   if (truncated) return LENIENT_MARKER.test(prefix);
-  return INLINE_MARKER.test(prefix) || LINE_START_MARKER.test(prefix);
+  return INLINE_MARKER.test(prefix) || GLUED_MARKER.test(prefix) || LINE_START_MARKER.test(prefix);
 }
 
 function cleanText(text: string): string {
-  return text.replace(/\s*(\*\/|-->|-\}|\*\)|"""|''')\s*$/, "").replace(/\s+$/, "");
+  // Brackets and separators may follow `*/`: JSX `{/* TODO */}`, `f(/* TODO */);`.
+  return text.replace(/\s*(\*\/[\s)\]};,]*|-->|-\}|\*\)|"""|''')\s*$/, "").replace(/\s+$/, "");
 }
 
 function patternFor(s: TodoSettings, matched: string): TodoPattern | undefined {
