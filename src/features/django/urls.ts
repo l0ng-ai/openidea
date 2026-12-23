@@ -28,7 +28,8 @@ export interface UrlModule {
   includes: Array<{ module: string; namespace: string | null; app: string | null }>;
 }
 
-const CALL = /\b(?:reverse|reverse_lazy|redirect|resolve_url)\(\s*$/;
+/** Up to the name: `reverse(`, `reverse(viewname=`, `redirect(to=`. */
+const CALL = /\b(?:(?:reverse|reverse_lazy)\(\s*(?:viewname\s*=\s*)?|(?:redirect|resolve_url)\(\s*(?:to\s*=\s*)?)$/;
 
 export function parseUrls(path: string, text: string): UrlModule {
   const { code } = masks(text);
