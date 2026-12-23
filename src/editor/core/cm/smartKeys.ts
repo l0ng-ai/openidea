@@ -181,7 +181,7 @@ export const tabOut: Extension = tabOutScopes;
 
 // --- closing quote ---------------------------------------------------------------------------
 
-/** `quote` at `pos` closes the string literal the caret is in (typed or not, the pair's end). */
+/** `quote` at `pos` closes the string literal or attribute value the caret is in (typed or not, the pair's end). */
 export function closesStringAt(state: EditorState, pos: number, quote: string): boolean {
   if (state.sliceDoc(pos, pos + 1) !== quote) return false;
   for (
@@ -190,25 +190,28 @@ export function closesStringAt(state: EditorState, pos: number, quote: string): 
     n = n.parent
   ) {
     if (n.to > pos + 1) break;
-    if (n.to === pos + 1 && n.from < pos && /String|Char|Template|Rune/.test(n.type.name)) return true;
+    if (n.to !== pos + 1 || n.from >= pos) continue;
+    if (/String|Char|Template|Rune/.test(n.type.name)) return true;
+    // Vue and Angular parse the value as code, so it is the attribute that tells.
+    if (n.type.name === "Attribute" && /^[^=]*=\s*(["'])/.exec(state.sliceDoc(n.from, pos))?.[1] === quote) return true;
   }
   return false;
 }
 
-/** Typing a quote right before the closing quote of a string literal steps over it, as in IDEA. */
+/** Typing a quote right before the closing quote of a string literal or attribute value steps over it, as in IDEA. */
 export const skipClosingQuote = EditorView.inputHandler.of((view, _from, _to, text) => {
   if (!/^["'`]$/.test(text) || view.state.readOnly) return false;
   const { state } = view;
   const sel = state.selection;
   if (!sel.ranges.every((r) => r.empty && closesStringAt(state, r.head, text))) return false;
-  view.dispatch({
-    selection: EditorSelection.create(
-      sel.ranges.map((r) => EditorSelection.cursor(r.head + 1)),
-      sel.mainIndex,
-    ),
-    scrollIntoView: true,
-    userEvent: "input.type",
-  });
+  // The quote replaces itself, as in closeBrackets(): Vim's `.` drops an insert the caret moved out of.
+  view.dispatch(
+    state.changeByRange((r) => ({
+      changes: { from: r.head, to: r.head + 1, insert: text },
+      range: EditorSelection.cursor(r.head + 1),
+    })),
+    { scrollIntoView: true, userEvent: "input.type" },
+  );
   return true;
 });
 
