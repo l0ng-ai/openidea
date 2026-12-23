@@ -114,6 +114,12 @@ With the caret on the `if` keyword or the condition of an `if` statement whose t
 
 With the caret on the `?` or `:` of a conditional expression, it offers **Replace '?:' with 'if else'**. The expression must be returned, assigned, the value of a single declared variable (`const x = a ? b : c` becomes `let x;` and an `if`), or a statement of its own. Neither is offered when a comment would get lost, for `??=`, `||=` and `&&=`, or when the condition may change what is assigned to, as in `if (next()) list[i] = 1; else list[i] = 2;`.
 
+### Switch and if
+
+With the caret on the `switch` keyword or the value in parentheses after it, `⌥⏎` / `Alt+Enter` offers **Replace 'switch' with 'if'**: each `case` becomes a `===` test and `default` the `else`. In a `switch (true)`, a `case a > b` becomes `if (a > b)`. It is not offered when a case falls through to the next or has a `break` in the middle, when one case uses a variable that another declares, or when several cases compare a value that a call computes, as in `switch (next())`.
+
+With the caret on the `if` keyword or its condition, it offers **Replace 'if' with 'switch'** when the conditions, joined by `||` or `else if`, compare the same expression with two or more values by `===`. It is not offered when a `break` in a branch ends a loop around the `if`. Neither is offered when a comment would get lost.
+
 ### Biome lint
 
 In a Biome project, Biome's diagnostics show in the editor and the Problems tool window, and `⌥⏎` / `Alt+Enter` offers its quick fixes and suppressions. Biome's safe fixes (`source.fixAll.biome`) run with **Code › Code Cleanup** and, when **Settings › Tools › Actions on Save › Run code cleanup** is on, on save. When Biome's formatter is enabled, its fix-all formats the file too.

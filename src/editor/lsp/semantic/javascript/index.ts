@@ -11,6 +11,7 @@ import { conditionalIntentions } from "./conditional";
 import { deMorganIntentions } from "./deMorgan";
 import { flipIfIntentions } from "./flipIf";
 import { numberLiteralIntentions } from "../numberLiterals";
+import { switchIfIntentions } from "./switchIf";
 
 const decoratorTypes = new WeakMap<NodeSet, number>();
 
@@ -206,6 +207,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...deMorganIntentions(view),
     ...conditionalIntentions(view),
     ...numberLiteralIntentions(view, "javascript"),
+    ...switchIfIntentions(view),
   ],
 };
 
