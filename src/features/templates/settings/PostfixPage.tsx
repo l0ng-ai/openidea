@@ -290,13 +290,7 @@ export function PostfixPage() {
           </div>
           <div className={styles.toolbar}>
             <IconButton icon="plus" size="small" title="Add Template" onClick={add} />
-            <IconButton
-              icon="copy"
-              size="small"
-              title="Duplicate Template"
-              disabled={!selected}
-              onClick={duplicate}
-            />
+            <IconButton icon="copy" size="small" title="Duplicate Template" disabled={!selected} onClick={duplicate} />
             <IconButton icon="minus" size="small" title="Remove Template" disabled={!selectedCustom} onClick={remove} />
           </div>
           <div
@@ -337,9 +331,7 @@ export function PostfixPage() {
                     title={t.description}
                     onClick={() => select(t.id)}
                   >
-                    <span className={clsx(styles.mono, t.id in settings.overrides && styles.modified)}>
-                      .{t.key}
-                    </span>
+                    <span className={clsx(styles.mono, t.id in settings.overrides && styles.modified)}>.{t.key}</span>
                     <span className={styles.itemDetail}>{t.description}</span>
                   </button>
                 </div>
