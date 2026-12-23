@@ -155,6 +155,8 @@ OpenIDEA 每天检查一次它安装的服务器和调试器是否有新版本�
 static final String FIND = "SELECT id, total FROM orders WHERE customer_id = ?";
 ```
 
+将光标放在字符串中，**显示上下文操作**（`⌥↵` / `Alt+Enter`）› **注入语言…** 会为所选语言写入这条注释：写在上一行，或紧贴写在调用或对象中靠后的字符串之前。**取消注入语言** 会删除该注释。两者适用于 Java、JavaScript、TypeScript、Python、Go、Rust、C、C++、PHP 和 YAML；在 Kotlin 中，以及注解或模板标签已指定语言时，不提供这两项。
+
 ## 不工作时怎么排查
 
 - 先看状态栏的 **语言服务** 微件：服务器可能还在启动、启动失败，或者没有安装。
