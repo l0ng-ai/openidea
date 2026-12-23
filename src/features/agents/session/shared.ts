@@ -89,7 +89,7 @@ function folderPrefix(dir: string): RegExp | null {
 }
 
 /** Whether `a` and `b` name the same folder (Windows: either separator, any letter case). */
-function sameFolder(a: string, b: string): boolean {
+export function sameFolder(a: string, b: string): boolean {
   const norm = (p: string) => (windowsPath(p) ? p.replace(/[\\/]+/g, "/").toLowerCase() : p).replace(/\/+$/, "");
   return norm(a) === norm(b);
 }
