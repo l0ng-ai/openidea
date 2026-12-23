@@ -10,7 +10,9 @@
 //! - `run_metrics_tick_8_resolved`: read and queue samples from eight running programs.
 //! - `run_metrics_tick_8_pending`: search one process snapshot for eight Cargo launches.
 
-use criterion::{BenchmarkGroup, Criterion, black_box, criterion_group, criterion_main, measurement::WallTime};
+use criterion::{
+    BatchSize, BenchmarkGroup, Criterion, black_box, criterion_group, criterion_main, measurement::WallTime,
+};
 use ide_core::{LanguageId, RunId};
 use ide_host::plugins::{Consent, PluginHost};
 use ide_plugin::{Invocation, Limits, RunMetricsEvent};
@@ -172,9 +174,12 @@ fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
         }
 
         let mut now = Instant::now();
+        let drain = || {
+            assert!(host.wait_events(Duration::from_secs(5)));
+            invoke("drain").unwrap()
+        };
         host.flush_events_at(now);
-        assert!(host.wait_events(Duration::from_secs(5)));
-        let events: Vec<RunMetricsEvent> = serde_json::from_str(&invoke("drain").unwrap()).unwrap();
+        let events: Vec<RunMetricsEvent> = serde_json::from_str(&drain()).unwrap();
         if command == "cargo" {
             assert!(events.is_empty());
         } else {
@@ -183,10 +188,17 @@ fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
         }
 
         g.bench_function(name, |b| {
-            b.iter(|| {
-                now += Duration::from_secs(1);
-                host.sample_run_metrics_at(now);
-            })
+            b.iter_batched(
+                || {
+                    if command != "cargo" {
+                        drain();
+                    }
+                    now += Duration::from_secs(1);
+                    now
+                },
+                |tick| host.sample_run_metrics_at(tick),
+                BatchSize::PerIteration,
+            )
         });
     }
     for child in &mut children {
