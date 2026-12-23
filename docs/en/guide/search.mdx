@@ -18,6 +18,7 @@ Press `Shift` twice to open Search Everywhere. All the commands above open the s
 
 - **All** shows the best matches of every kind in sections, plus **Endpoints**: HTTP routes of web frameworks, found by request path (`/api/users`, optionally prefixed with a method such as `POST`) or by controller and method name. With an empty query it lists recent files and recent actions.
 - Matching is fuzzy: `usrctl` finds `UserController`. For files you can add a line and column, as in `Main.kt:42`, `Main.kt:42:5`, `Main.kt#L42` or `Main.kt on line 42`, and you can paste an absolute path or a `file://` URL.
+- **All** is also a calculator: type `1024 * 1024` or `sqrt(2) / 2` and the first row shows the result; `↵` / `Enter` copies it. It knows `+ - * / ^`, parentheses, `sqrt`, `sin`, `cos` and `tan` (in degrees), and `0x` and `0b` numbers.
 - **Classes**, **Files** and **Symbols** search the project by default. Check **Include non-project items** (or press the tab's shortcut again) to include libraries and other files outside the project. When nothing matches in the project, the search widens by itself.
 - The scope menu narrows results to **All Places**, **Project Files**, **Project Production Files** or **Project Test Files**.
 - **Actions** finds every command by name, including settings pages and toggles; **Include disabled actions** also lists commands that don't apply right now. Running an action from here is the same as using its menu item or shortcut.

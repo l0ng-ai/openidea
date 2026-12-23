@@ -9891,6 +9891,7 @@
   "Result pages": "结果分页",
   "Result {n}": "结果 {n}",
   "Result {n}-{index}": "结果 {n}-{index}",
+  "Result: {value}": "结果：{value}",
   "Results": "结果",
   "Resumable agents restart automatically on your next message. 0 keeps them running until archived, the window closes, or OpenIDEA quits.": "支持恢复会话的智能体会在下次发送消息时自动重启。设为 0 则一直保持运行，直到任务归档、窗口关闭或退出 OpenIDEA。",
   "Resume": "继续",
