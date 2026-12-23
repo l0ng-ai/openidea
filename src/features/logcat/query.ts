@@ -9,8 +9,11 @@
  *   message:boom         the message contains "boom"
  *   pid:4242             the process (or thread) id is 4242
  *   level:error          the level is error (or `level:warn,error`, names or letters)
+ *   is:crash             lines of an app crash, Java or native
+ *   is:stacktrace        lines of a Java stack trace, whatever their level
  *   -tag:chatty          "not": drops matching lines
  *   a b                  both, implicitly and-ed (`&` works too)
+ *   tag:a tag:b          either: repeating a field without an operator or-s its terms
  *   a|b                  either, or-ed
  *   (a|b) -c             grouping
  *   message~:^Tile.*     a case-insensitive regular expression
@@ -21,7 +24,7 @@
  */
 import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
 
-export type QueryField = "tag" | "package" | "process" | "subsystem" | "message" | "pid" | "level" | "text";
+export type QueryField = "tag" | "package" | "process" | "subsystem" | "message" | "pid" | "level" | "is" | "text";
 
 export interface QueryTerm {
   field: QueryField;
@@ -55,6 +58,7 @@ const FIELD_ALIASES: Record<string, QueryField> = {
   msg: MESSAGE_FIELD,
   pid: "pid",
   level: "level",
+  is: "is",
 };
 
 const LEVEL_NAMES: Record<string, LogcatLevel> = {
@@ -75,6 +79,20 @@ const LEVEL_NAMES: Record<string, LogcatLevel> = {
   f: "fatal",
   unknown: "unknown",
 };
+
+/** Lines `is:` selects. Every line of a crash or a trace is a log line of its own, so each is judged alone. */
+const LINE_KINDS: Record<string, (line: LogcatLine) => boolean> = {
+  // The runtime logs an uncaught exception as AndroidRuntime; a native crash is logged by libc and debuggerd (DEBUG).
+  crash: ({ level, tag }) =>
+    tag === "AndroidRuntime"
+      ? level === "error" || level === "fatal"
+      : level === "fatal" && (tag === "libc" || tag === "DEBUG"),
+  stacktrace: ({ message }) => STACK_TRACE_LINE.test(message),
+};
+
+/** A frame, `Caused by: …`, `… 12 more`, or the exception a trace starts with (`java.io.IOException: closed`). */
+const STACK_TRACE_LINE =
+  /^\s*(?:at [^\s()]+\.[^\s()]+\(|(?:Caused by|Suppressed): |\.{3} \d+ more$|(?:[\w$]+\.)+[\w$]*(?:Exception|Error)(?::|$))/;
 
 class QueryError extends Error {}
 
@@ -123,14 +141,26 @@ class Parser {
 
   private and(): QueryNode | null {
     const nodes: QueryNode[] = [];
+    // Terms by field since the last `&`: a repeated field matches any of its values.
+    const fields = new Map<QueryField, number>();
     for (;;) {
       const next = this.peek();
       if (next === "" || next === "|" || next === ")") break;
       if (next === "&") {
         this.index++;
+        fields.clear();
         continue;
       }
-      nodes.push(this.unary());
+      const node = this.unary();
+      const field = node.kind === "term" && next !== "(" && node.term.field !== "text" ? node.term.field : null;
+      const at = field && fields.get(field);
+      if (at != null) {
+        const same = nodes[at]!;
+        nodes[at] = { kind: "or", nodes: same.kind === "or" ? [...same.nodes, node] : [same, node] };
+        continue;
+      }
+      if (field) fields.set(field, nodes.length);
+      nodes.push(node);
     }
     if (!nodes.length) return null;
     return nodes.length === 1 ? nodes[0]! : { kind: "and", nodes };
@@ -210,7 +240,7 @@ function packageOf(line: LogcatLine): string | null {
 function termMatcher(term: QueryTerm, mine: readonly string[]): (line: LogcatLine) => boolean {
   const value = term.value.toLowerCase();
   const named = term.field === "level" ? levels(term.value) : null;
-  const pattern = term.regex && term.field !== "level" ? new RegExp(term.value, "i") : null;
+  const pattern = term.regex && term.field !== "level" && term.field !== "is" ? new RegExp(term.value, "i") : null;
 
   const hit = (text: string): boolean => {
     if (!term.regex) return value.length === 0 ? text.length === 0 : text.toLowerCase().includes(value);
@@ -241,6 +271,11 @@ function termMatcher(term: QueryTerm, mine: readonly string[]): (line: LogcatLin
       return (line) => line.pid === Number(term.value) || line.tid === Number(term.value);
     case "level":
       return (line) => named!.has(line.level);
+    case "is": {
+      const kind = Object.hasOwn(LINE_KINDS, value) ? LINE_KINDS[value] : undefined;
+      if (!kind) throw new QueryError(`Unknown value “${term.value}” for is:`);
+      return kind;
+    }
     case "text": {
       const hash = value.startsWith("#") ? value.slice(1) : null;
       return (line) =>
@@ -275,9 +310,9 @@ const cache = new Map<string, LogFilter>();
 
 /**
  * How the query uses `package:mine` (which needs the project's applicationIds): as a filter
- * every line must pass (`"filter"`), elsewhere such as negated or in an OR (`"other"`), or not.
+ * every line must pass (`"filter"`), under a "not" (`"negated"`), elsewhere such as in an OR (`"other"`), or not.
  */
-export function mineUse(query: string): "filter" | "other" | "none" {
+export function mineUse(query: string): "filter" | "negated" | "other" | "none" {
   let node: QueryNode | null;
   try {
     node = new Parser(query.trim()).parse();
@@ -289,24 +324,27 @@ export function mineUse(query: string): "filter" | "other" | "none" {
   const anyMine = (n: QueryNode): boolean =>
     isMine(n) ||
     (n.kind === "not" ? anyMine(n.node) : n.kind === "and" || n.kind === "or" ? n.nodes.some(anyMine) : false);
+  const negated = (n: QueryNode): boolean =>
+    n.kind === "not" ? anyMine(n.node) : (n.kind === "and" || n.kind === "or") && n.nodes.some(negated);
   // Every line must pass a term reached through ANDs only.
   const required = (n: QueryNode): boolean => isMine(n) || (n.kind === "and" && n.nodes.some(required));
   if (!node) return "none";
   // A query that does not compile passes every line, whatever it names.
   if (required(node)) return compileQuery(query).error ? "other" : "filter";
+  if (negated(node)) return "negated";
   return anyMine(node) ? "other" : "none";
 }
 
 /**
- * The query restricted to the project's app: the rest of it in parentheses, unless it already
- * uses `package:mine` some other way (negated, in an OR), which the app filter replaces.
+ * The query restricted to the project's app: the rest of it in parentheses, unless it leaves
+ * the app out (`-package:mine`), which the app filter replaces.
  */
 export function withMine(query: string): string {
   const use = mineUse(query);
   if (use === "filter") return query;
   const rest = query.trim();
   const grouped = `package:mine (${closeQuote(rest)})`;
-  return rest && use === "none" && !compileQuery(grouped).error ? grouped : "package:mine";
+  return rest && use !== "negated" && !compileQuery(grouped).error ? grouped : "package:mine";
 }
 
 /** Closes a quote left open at the end, which would otherwise swallow the closing parenthesis. */

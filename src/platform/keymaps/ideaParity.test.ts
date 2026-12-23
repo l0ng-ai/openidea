@@ -182,6 +182,8 @@ describe("IDEA keymap parity", () => {
     ["code.saveAsLiveTemplate", [], []],
     ["navigate.customRegion", ["Meta+Alt+."], ["Ctrl+Alt+."]],
     ["navigate.showFilePath", ["Meta+Alt+F12"], ["Ctrl+Alt+F12"]],
+    ["emmet.nextEditPoint", ["Ctrl+Alt+Right"], ["Alt+Shift+]"]],
+    ["emmet.previousEditPoint", ["Ctrl+Alt+Left"], ["Alt+Shift+["]],
     ["navigate.nextHighlightedUsage", ["Ctrl+Alt+Down"], ["Ctrl+Alt+Down"]],
     ["analyze.inspectFile", ["Alt+Shift+I"], ["Alt+Shift+I"]],
     ["project.copyElement", ["F5"], ["F5"]],

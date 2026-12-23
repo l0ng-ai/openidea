@@ -232,7 +232,7 @@ export function LogcatView() {
           placeholder="Filter, e.g. tag:glide -message:bitmap level:error"
           aria-label={"Filter log lines"}
           title={
-            "tag: · package: · package:mine · process: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history"
+            "tag: · package: · package:mine · process: · message: · pid: · level: · is:crash · is:stacktrace · -term · a|b · (a|b) -c · message~:regex · ↑ for history"
           }
           invalid={filterError !== null}
           value={query}
