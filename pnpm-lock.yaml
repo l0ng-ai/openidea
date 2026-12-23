@@ -92,6 +92,9 @@ importers:
       '@lezer/common':
         specifier: ^1.5.6
         version: 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
+      '@lezer/go':
+        specifier: ^1.0.1
+        version: 1.0.1
       '@lezer/highlight':
         specifier: ^1.2.5
         version: 1.2.5

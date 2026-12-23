@@ -27,12 +27,14 @@ mod import;
 mod jacoco;
 mod lcov;
 mod plan;
+mod report;
 mod simplecov;
 mod xccov;
 
 pub use coveragepy::is_data_file;
 pub use import::{import, import_data};
 pub use plan::{is_php_test, prepare};
+pub use report::write_report;
 
 use ide_core::{IdeError, IdeResult, IpcPath};
 use ide_run::RunConfig;

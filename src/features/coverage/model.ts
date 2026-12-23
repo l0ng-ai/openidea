@@ -201,7 +201,8 @@ function mergeFile(a: FileCoverage, b: FileCoverage, blocks: boolean): FileCover
     const all = complete(other) || complete(l);
     byLine.set(l.line, {
       line: l.line,
-      hits: other.hits + l.hits,
+      // The backend counts hits in 32 bits.
+      hits: Math.min(other.hits + l.hits, 0xffffffff),
       branchesTotal: all ? 0 : Math.max(other.branchesTotal, l.branchesTotal),
       // Suites only count branches, so which ones each run took is unknown: at least the larger count.
       branchesCovered: all ? 0 : Math.max(other.branchesCovered, l.branchesCovered),

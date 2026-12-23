@@ -340,6 +340,8 @@ pub struct CommitSettings {
     pub cleanup: bool,
     /// Apply Ruff's safe lint fixes before composing the commit, independently of formatting.
     pub fix_on_commit: bool,
+    /// Apply the fixes `go fix` suggests to Go files before composing the commit.
+    pub go_fix: bool,
     pub blank_line_after_subject: bool,
     pub limit_subject: bool,
     pub subject_limit: u32,
@@ -382,6 +384,7 @@ impl Default for CommitSettings {
             optimize_imports: false,
             cleanup: false,
             fix_on_commit: false,
+            go_fix: false,
             blank_line_after_subject: true,
             limit_subject: true,
             subject_limit: 72,

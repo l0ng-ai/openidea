@@ -171,3 +171,27 @@ test("Coverage follows the active editor tab and opens the selected file from it
   await expect(selected).toHaveAccessibleName(/^Report32\.ts/);
   await expect(tree).toBeFocused();
 });
+
+test("Generate Coverage Report saves the shown suite from a narrow tool window", async ({ workbench: page }) => {
+  await importCoverage(page, 280);
+  const coverage = page.getByRole("region", { name: "Coverage", exact: true });
+  const button = coverage.getByRole("button", { name: /^Generate Coverage Report/ });
+  await expect(button).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => {
+    window.__ipc.handlers.coverage_write_report = ({ name, dir }) => {
+      document.title = `${name} ${dir}`;
+      return `${dir}/index.html`;
+    };
+  });
+  await button.click();
+  const dialog = page.getByRole("dialog", { name: "Generate Coverage Report" });
+  const directory = dialog.getByRole("textbox", { name: "Output directory:" });
+  await expect(directory).toBeFocused();
+  await expect(directory).toHaveValue(/\/htmlReport$/);
+  await directory.fill("/tmp/report");
+  await dialog.getByRole("checkbox", { name: "Open generated HTML in browser" }).uncheck();
+  await directory.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveTitle("coverage.lcov /tmp/report");
+  await expect(page.getByText("Coverage report generated")).toBeVisible();
+});

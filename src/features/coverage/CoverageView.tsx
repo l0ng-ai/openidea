@@ -64,6 +64,7 @@ export function CoverageHeaderActions() {
     <>
       <IconButton icon="folder-open" size="small" action="coverage.importReport" />
       <IconButton icon="list" size="small" action="coverage.manageReports" />
+      <IconButton icon="export" size="small" action="coverage.generateReport" />
       <IconButton
         icon={visible ? "close" : "eye"}
         size="small"

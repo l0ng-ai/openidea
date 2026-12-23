@@ -772,6 +772,12 @@ export const commands = {
 	 *  or which tool is missing.
 	 */
 	coveragePrepare: (config: RunConfig_Deserialize) => typedError<CoveragePrepared_Serialize, IdeError>(__TAURI_INVOKE("coverage_prepare", { config })),
+	/**
+	 *  Writes an HTML report of `suite`, shown as `name`, into `dir` (relative to the project, or `~/…`)
+	 *  and returns its index page. Only files of the project get a page with their source: an imported
+	 *  report can name any file of this machine.
+	 */
+	coverageWriteReport: (suite: CoverageSuite, name: string, dir: IpcPath) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("coverage_write_report", { suite, name, dir })),
 	/**  Every Cucumber source of the project (its folder and the content roots outside it). */
 	cucumberSources: () => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources")),
 	/**  The Cucumber sources among `paths`, without walking the project. */
@@ -1373,11 +1379,15 @@ export const commands = {
 	gitCredentialForget: (key: string) => __TAURI_INVOKE<void>("git_credential_forget", { key }),
 	/**  Settings › Git › Saved credentials: `scheme://host` of every saved entry. */
 	gitCredentials: () => __TAURI_INVOKE<string[]>("git_credentials"),
+	/**  The edits `go fix` makes to a Go text snapshot, without writing the file. */
+	goFixText: (path: string, text: string, request: RequestId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("go_fix_text", { path, text, request })),
 	/**
 	 *  Uploads `text` as a snippet to the Go Playground, where anyone with the link can read it,
 	 *  and returns the snippet's page.
 	 */
 	goPlaygroundShare: (text: string) => typedError<string, IdeError>(__TAURI_INVOKE("go_playground_share", { text })),
+	/**  Every `net/http` / Gin / Chi / Gorilla mux route source of the project, for the request-path index. */
+	goRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("go_route_sources")),
 	/**  The resolved dependency tree of a Gradle project for one configuration (Dependency Analyzer). */
 	gradleDependencies: (gradlePath: string, configuration: string, offline: boolean, request: RequestId, buildDir: string | null) => typedError<GradleDependency[], IdeError>(__TAURI_INVOKE("gradle_dependencies", { gradlePath, configuration, offline, request, buildDir })),
 	gradleLinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_link_projects", { paths })),
@@ -1892,6 +1902,11 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("maven_dependency_completion", { doc, offset, request })),
 	/**  Where the direct dependency `dependency` of the Maven module `pom` is declared. */
 	mavenDependencyDeclaration: (pom: string, dependency: ArtifactKey) => typedError<Location, IdeError>(__TAURI_INVOKE("maven_dependency_declaration", { pom, dependency })),
+	/**
+	 *  Duplicate `<dependency>` declarations in a Maven POM, scoped per `<dependencies>` block and
+	 *  resolved with inherited parent properties and active profiles. Cancel with `cancel_request(request)`.
+	 */
+	mavenDuplicateDependencies: (pom: string, request: RequestId) => typedError<PomDuplicateDependency[], IdeError>(__TAURI_INVOKE("maven_duplicate_dependencies", { pom, request })),
 	/**  Update direct dependencies in one undoable edit against the POM the picker displayed. */
 	mavenEditStarters: (path: string, stamp: string, selected: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("maven_edit_starters", { path, stamp, selected })),
 	/**
@@ -3154,6 +3169,11 @@ export const commands = {
 	 *  is never edited as an empty one.
 	 */
 	settingsProjectBlockedCommands: () => typedError<string[], IdeError>(__TAURI_INVOKE("settings_project_blocked_commands")),
+	/**
+	 *  Whether the project's own settings file sets `key`, also to the value the user's settings
+	 *  have: the effective settings can't tell that from a project without its own.
+	 */
+	settingsProjectHas: (key: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("settings_project_has", { key })),
 	/**
 	 *  Import Settings… with a JetBrains `settings.zip` or an IDE's settings folder: reads it; the
 	 *  frontend maps and applies it.
@@ -8977,6 +8997,8 @@ export type CommitSettings = {
 	cleanup?: boolean,
 	/**  Apply Ruff's safe lint fixes before composing the commit, independently of formatting. */
 	fixOnCommit?: boolean,
+	/**  Apply the fixes `go fix` suggests to Go files before composing the commit. */
+	goFix?: boolean,
 	blankLineAfterSubject?: boolean,
 	limitSubject?: boolean,
 	subjectLimit?: number,
@@ -18963,6 +18985,26 @@ export type PomCompletionOption = {
 	/**  The text the completion inserts (`org.example.lib`, `example-lib`, `1.2.0`). */
 	label: string,
 	detail: string | null,
+};
+
+/**
+ *  A `<dependency>` element whose Maven management key (`groupId:artifactId:type[:classifier]`)
+ *  appears more than once in the same `<dependencies>` block.
+ */
+export type PomDuplicateDependency = {
+	/**  Range of the opening `<dependency>` tag (underlined by the diagnostic). */
+	openTag: Range,
+	/**  Range of the whole `<dependency>...</dependency>` element (deleted by the quick fix). */
+	element: Range,
+	/**  Human-readable Maven coordinate (`groupId:artifactId[:type][:classifier]`). */
+	coordinate: string,
+	/**
+	 *  Up to `MAX_DUPLICATE_OTHER_LINES` 1-based line numbers of other duplicate declarations
+	 *  in the same `<dependencies>` block.
+	 */
+	otherLines: number[],
+	/**  Number of additional distinct duplicate line numbers omitted beyond `other_lines`. */
+	extraOtherLines: number,
 };
 
 /**  What a go-to-declaration in a POM found, and where. */
