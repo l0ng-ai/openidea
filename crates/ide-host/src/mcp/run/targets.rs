@@ -607,12 +607,28 @@ const PHPUNIT_VALUE_OPTIONS: &[&str] = &[
 ];
 
 re!(PHPUNIT_RUNNER, r"(^|[/\\])(phpunit|pest)(\.phar|\.bat)?$");
+re!(PHP_COMMAND, r"(?i)(^|[/\\])php[\d.]*(\.exe)?$");
+
+/// Number of arguments up to and including the runner (`-d memory_limit=1G vendor/bin/phpunit`
+/// under `php`); PHPUnit's own options follow. Keep in sync with runnerLength in testing/phpunit.ts.
+fn phpunit_runner_len(command: &str, args: &[String]) -> usize {
+    if PHPUNIT_RUNNER.is_match(command) {
+        return 0;
+    }
+    let mut i = 0;
+    // PHP's `-d` and `-c` take a value, which may be attached (`-dmemory_limit=1G`).
+    if PHP_COMMAND.is_match(command) {
+        while let Some(arg) = args.get(i).filter(|a| a.starts_with('-')) {
+            i += if arg == "-d" || arg == "-c" { 2 } else { 1 };
+        }
+    }
+    if args.get(i).is_some_and(|a| PHPUNIT_RUNNER.is_match(a)) { i + 1 } else { 0 }
+}
 
 /// `args` running `target` (a file) and, when given, the `--filter` pattern in place of the
 /// command's own. PHPUnit stops reading options at the first path, so they all go before it.
-fn phpunit_args(args: &[String], target: String, filter: Option<String>) -> Vec<String> {
-    // The runner script when the command is `php`; PHPUnit's own options follow it.
-    let runner = usize::from(args.first().is_some_and(|a| PHPUNIT_RUNNER.is_match(a)));
+fn phpunit_args(command: &str, args: &[String], target: String, filter: Option<String>) -> Vec<String> {
+    let runner = phpunit_runner_len(command, args);
     let mut out = args[..runner].to_vec();
     let rest = &args[runner..];
     let mut i = 0;
@@ -985,7 +1001,7 @@ fn test_config_for(root: &Path, rel: &str, configs: &[RunConfig]) -> Option<RunC
         "npm" | "bun" if base.args.iter().any(|a| a == "--") => derived(&base, rel, with(&[file])),
         "npm" | "bun" => derived(&base, rel, with(&["--".into(), file])),
         "deno" | "pytest" | "python" => derived(&base, rel, with(&[file])),
-        "phpunit" => derived(&base, rel, phpunit_args(&base.args, file, None)),
+        "phpunit" => derived(&base, rel, phpunit_args(&base.command, &base.args, file, None)),
         // `python -m unittest <file>`; a `discover` selection gives way to the file.
         "unittest" => {
             let end = base.args.iter().position(|a| a == "discover").unwrap_or(base.args.len());
@@ -1149,7 +1165,7 @@ pub fn target_config(
                 let (name, describes) = target.path.split_last()?;
                 pest_filter(describes, Some(name))
             };
-            Some(named(phpunit_args(&file.args, rel_to_cwd(root, rel, &file), Some(filter))))
+            Some(named(phpunit_args(&file.command, &file.args, rel_to_cwd(root, rel, &file), Some(filter))))
         }
         // unittest names tests by dotted module path: `tests.test_calc.TestCalc.test_add`.
         "unittest" => Some(named(replace_last(file.args.clone(), |f| {
@@ -1926,6 +1942,18 @@ mod tests {
             c.args,
             ["vendor/bin/phpunit", "--filter", "/::it converts km\\/h to m\\/s( with data set .*)?$/", rel]
         );
+        // PHP's own options stay ahead of the runner.
+        let configs = vec![phpunit("php", &["-d", "memory_limit=1G", "vendor/bin/phpunit", "tests"])];
+        let c = context_config(root, rel, &configs, src).unwrap();
+        assert_eq!(c.args, ["-d", "memory_limit=1G", "vendor/bin/phpunit", rel]);
+        // A test directory named `phpunit` is not the runner.
+        let configs = vec![phpunit("vendor/bin/phpunit", &["tests/phpunit"])];
+        let c = context_config(root, rel, &configs, src).unwrap();
+        assert_eq!(c.args, [rel]);
+        // A wrapper takes PHPUnit's options, not PHP's.
+        let configs = vec![phpunit("vendor/bin/simple-phpunit", &["-c", "ci.xml", "tests/phpunit"])];
+        let c = context_config(root, rel, &configs, src).unwrap();
+        assert_eq!(c.args, ["-c", "ci.xml", rel]);
         // Only `*Test.php` files run as a whole; another PHP file under `tests/` keeps its run points.
         assert!(context_config(root, "tests/Pest.php", &configs, src).is_none());
     }
@@ -2167,7 +2195,7 @@ mod tests {
         let args: Vec<String> =
             ["vendor/bin/phpunit.phar", "-c", "phpunit.dist.xml", "--filter=old", "tests"].map(String::from).to_vec();
         assert_eq!(
-            phpunit_args(&args, "tests/CalcTest.php".into(), Some("/(CalcTest::.*)$/".into())),
+            phpunit_args("php", &args, "tests/CalcTest.php".into(), Some("/(CalcTest::.*)$/".into())),
             [
                 "vendor/bin/phpunit.phar",
                 "-c",
@@ -2178,7 +2206,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            phpunit_args(&args, "tests/CalcTest.php".into(), None),
+            phpunit_args("php", &args, "tests/CalcTest.php".into(), None),
             ["vendor/bin/phpunit.phar", "-c", "phpunit.dist.xml", "--filter=old", "tests/CalcTest.php"]
         );
     }

@@ -29,12 +29,19 @@ const location = (path: string[], at: { path: string; line: number }): TestEvent
 // ----------------------------------------------------------------- GoogleTest
 
 const GTEST_RUN = /\[ RUN {6}\] (.+)$/;
-/** Before a suite's tests; the line after them ends in a time instead. */
-const GTEST_SUITE = /^\[-{10}\] \d+ tests? from ([^\s,]+)(?:, where .*)?$/;
+/** Before a suite's tests; the line after them ends in a time instead. A typed suite's name can hold spaces and commas. */
+const GTEST_SUITE = /^\[-{10}\] \d+ tests? from (?!.* \(\d+ ms total\)$)(.+?)(?:, where .*)?$/;
+/** After a suite's tests, and after what its tear-down printed without a newline. */
+const GTEST_SUITE_END = /\[-{10}\] \d+ tests? from (.+) \(\d+ ms total\)$/;
 /** Around a suite's tests, and at the end of the run. */
 const GTEST_RULE = /^\[(?:-{10}|={10})\] /;
 const GTEST_VERDICT = /\[(?: {7}OK| {2}FAILED | {2}SKIPPED) \] /g;
 const GTEST_DONE = /^\[ +(OK|FAILED|SKIPPED) +\] (.+?)(?:, where .*?)?(?: \((\d+) ms\))?$/;
+/** What the summary calls a suite that failed outside its tests, and its leaf in the results tree. */
+const GTEST_SUITE_HOOKS = "SetUpTestSuite or TearDownTestSuite";
+const GTEST_SUITE_FAILED = new RegExp(`^\\[ {2}FAILED {2}\\] (.+): ${GTEST_SUITE_HOOKS}$`);
+/** `t.cpp:3: Failure`, MSVC's `t.cpp(3): error: …`, or an exception, which has no source line. */
+const GTEST_FAILURE = /(?::\d+|\(\d+\)|\bunknown file): (?:Failure|error)\b/;
 
 /** `Suite.Name` (`Prefix/Suite.Name/0` for value-parameterized tests) → `[Suite, Name]`. */
 function gtestPath(full: string): string[] {
@@ -54,6 +61,7 @@ function gtestVerdict(line: string, name: string): { at: number; done: RegExpExe
 /**
  * GoogleTest's console output: `[ RUN      ] Suite.Name`, its output, then `[       OK ]`,
  * `[  FAILED  ]` or `[  SKIPPED ]`. The summary that lists the failed tests again adds no output.
+ * What a suite's set-up and tear-down print goes to the suite, their failure to a leaf of its own.
  */
 export function gtestParser(): TestOutputParser {
   let current: { name: string; path: string[]; located: boolean } | null = null;
@@ -61,14 +69,17 @@ export function gtestParser(): TestOutputParser {
   let pending: TestEvent | null = null;
   // Tests with such a verdict: `[  FAILED  ]` after it, at the latest in the summary, still fails them.
   const unsure = new Map<string, string[]>();
-  // The suite whose first test comes next.
-  let suite: string | null = null;
+  /** The suite whose tests run: before its first test, and after a failure printed since the last one. */
+  let suite: { name: string; opening: boolean; failing: boolean } | null = null;
+  // What such suites printed from the failure on, until the summary tells whether they failed.
+  const failures = new Map<string, string[]>();
   /** The test that starts in `line`: after other text only one of `suite`, whose set-up printed without a newline. */
-  const started = (line: string): { name: string; path: string[] } | null => {
+  const started = (line: string): { name: string; path: string[]; before: string } | null => {
     const run = GTEST_RUN.exec(line);
     if (!run) return null;
     const path = gtestPath(run[1]!);
-    return run.index === 0 || (!current && path[0] === suite) ? { name: run[1]!, path } : null;
+    if (run.index > 0 && (current || !suite?.opening || path[0] !== suite.name)) return null;
+    return { name: run[1]!, path, before: line.slice(0, run.index) };
   };
   const settle = (): TestEvent[] => {
     if (!pending) return [];
@@ -76,23 +87,55 @@ export function gtestParser(): TestOutputParser {
     current = pending = null;
     return [result];
   };
+  /** The events of a line printed between `open`'s tests. */
+  const hookOutput = (open: NonNullable<typeof suite>, line: string): TestEvent[] => {
+    const path = [open.name];
+    const end = GTEST_SUITE_END.exec(line);
+    if (end?.[1] === open.name) {
+      suite = null;
+      return [{ type: "output", path, line: line.slice(0, end.index) }];
+    }
+    open.failing ||= GTEST_FAILURE.test(line);
+    if (!open.failing) return [{ type: "output", path, line }];
+    const lines = failures.get(open.name);
+    if (lines) lines.push(line);
+    else failures.set(open.name, [line]);
+    return [];
+  };
+  const hooksFailed = (name: string): TestEvent[] => {
+    const path = [name, GTEST_SUITE_HOOKS];
+    const lines = failures.get(name) ?? [];
+    failures.delete(name);
+    const at = lines.map((l) => (GTEST_FAILURE.test(l) ? sourceAt(l) : null)).find((a) => a);
+    return [
+      ...lines.map((line): TestEvent => ({ type: "output", path, line })),
+      ...(at ? [location(path, at)] : []),
+      { type: "result", path, status: "failed" },
+    ];
+  };
   return {
     feed(line) {
       const run = started(line);
       if (run) {
-        const settled = settle();
-        current = { ...run, located: false };
-        suite = null;
-        return [...settled, { type: "start", path: current.path }];
+        const { name, path, before } = run;
+        const events = settle();
+        if (suite && before) events.push(...hookOutput(suite, before));
+        current = { name, path, located: false };
+        if (suite) suite = { name: path[0]!, opening: false, failing: false };
+        return [...events, { type: "start", path }];
       }
       if ((pending || !current) && GTEST_RULE.test(line)) {
-        suite = GTEST_SUITE.exec(line)?.[1] ?? null;
+        const name = GTEST_SUITE.exec(line)?.[1];
+        suite = name ? { name, opening: true, failing: false } : null;
         return settle();
       }
       if (!current) {
         const late = GTEST_DONE.exec(line);
         const failed = late?.[1] === "FAILED" ? unsure.get(late[2]!) : undefined;
-        return failed ? [{ type: "result", path: failed, status: "failed" }] : [];
+        if (failed) return [{ type: "result", path: failed, status: "failed" }];
+        const hooks = GTEST_SUITE_FAILED.exec(line);
+        if (hooks) return hooksFailed(hooks[1]!);
+        return suite ? hookOutput(suite, line) : [];
       }
       const { name, path } = current;
       const verdict = gtestVerdict(line, name);
@@ -113,11 +156,14 @@ export function gtestParser(): TestOutputParser {
       return events;
     },
     end() {
+      const events = [...failures].flatMap(([name, lines]) =>
+        lines.map((line): TestEvent => ({ type: "output", path: [name], line })),
+      );
+      failures.clear();
       // A crash ends the test without a verdict.
-      if (!current) return [];
-      const path = current.path;
-      current = pending = null;
-      return [{ type: "result", path, status: "failed" }];
+      if (current) events.push({ type: "result", path: current.path, status: "failed" });
+      current = pending = suite = null;
+      return events;
     },
   };
 }

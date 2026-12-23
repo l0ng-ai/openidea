@@ -135,6 +135,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   ToggleBreakpointEnabled: "debug.toggleBreakpointEnabled",
   SaveAs: "file.saveAs",
   ExportToHTML: "file.exportToHtml",
+  GenerateDTD: "xml.generateDtd",
   SaveAll: "file.save",
   ConvertToWindowsLineSeparators: "file.lineSeparators.crLf",
   ConvertToUnixLineSeparators: "file.lineSeparators.lf",

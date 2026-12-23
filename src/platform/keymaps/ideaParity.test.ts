@@ -128,6 +128,8 @@ describe("IDEA keymap parity", () => {
     ["code.copyAsRichText", [], []],
     // ExportToHTML has no shortcut.
     ["file.exportToHtml", [], []],
+    // GenerateDTD has no shortcut.
+    ["xml.generateDtd", [], []],
     // ToggleZenMode has no shortcut.
     ["view.toggleZenMode", [], []],
     // TogglePresentationMode has no shortcut.

@@ -44,8 +44,20 @@ function isAndroidColor(line: string, from: number, to: number): boolean {
   );
 }
 
-/** The literal as CSS reads it: an alpha-first hex with its alpha moved to the end. */
+/** `text` with zeros for `none`, in the unit of the other channels: older engines reject a mix of the two. */
+function zeroed(text: string, format: "rgb" | "hsl"): string {
+  const channels = text.split("/")[0]!;
+  if (format === "rgb") return text.replace(/none/gi, channels.includes("%") ? "0%" : "0");
+  const plain = /\s[-+.\d]+(?:e[-+]?\d+)?(?=\s|\)|$)/i.test(channels.replace(/\(\s*\S+/, ""));
+  return text.replace(/\(\s*none/i, "(0").replace(/none/gi, plain ? "0" : "0%");
+}
+
+/**
+ * The literal as CSS reads it: an alpha-first hex with its alpha moved to the end, `none` in rgb()
+ * and hsl() as the zero it stands for (WebKit's computed color would keep the `none`).
+ */
 export function cssColor(color: ColorMatch): string {
+  if (color.format === "rgb" || color.format === "hsl") return zeroed(color.text, color.format);
   if (color.format === "int")
     return `#${(Number.parseInt(color.text.slice(2), 16) & 0xffffff).toString(16).padStart(6, "0")}`;
   if (!color.argb || (color.text.length !== 5 && color.text.length !== 9)) return color.text;
@@ -59,9 +71,11 @@ const PROSE = new Set(["markdown", "mdx", "plaintext", "text", "restructuredtext
 const HEX = String.raw`#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])`;
 const NUMBER = String.raw`[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?`;
 const ANGLE = String.raw`(?:deg|grad|rad|turn)`;
-const FUNCTION = String.raw`\b(?:rgba?\(\s*${NUMBER}%?|hsla?\(\s*${NUMBER}${ANGLE}?)(?:\s*[,\s]\s*${NUMBER}%?){2}(?:\s*[,/]\s*${NUMBER}%?)?\s*\)`;
+/** A component left out (`oklch(70% 0 none)`): CSS Color 4 reads it as zero. */
+const NONE = "none";
+const FUNCTION = String.raw`\b(?:rgba?\(\s*(?:${NUMBER}%?|${NONE})|hsla?\(\s*(?:${NUMBER}${ANGLE}?|${NONE}))(?:\s*[,\s]\s*(?:${NUMBER}%?|${NONE})){2}(?:\s*[,/]\s*(?:${NUMBER}%?|${NONE}))?\s*\)`;
 /** Modern color syntaxes: `oklch()` and friends keep the three-component shape; `color()` needs a color space (or custom property) id and `color-mix()` the `in` keyword, so plain `color(…)` calls don't match. */
-const MODERN_FUNCTION = String.raw`\b(?:oklch|oklab|lch|lab|hwb)\(\s*${NUMBER}(?:${ANGLE}|%)?(?:\s*[,\s]\s*${NUMBER}(?:%|${ANGLE})?){2}(?:\s*[,/]\s*${NUMBER}%?)?\s*\)`;
+const MODERN_FUNCTION = String.raw`\b(?:oklch|oklab|lch|lab|hwb)\(\s*(?:${NUMBER}(?:${ANGLE}|%)?|${NONE})(?:\s*[,\s]\s*(?:${NUMBER}(?:%|${ANGLE})?|${NONE})){2}(?:\s*[,/]\s*(?:${NUMBER}%?|${NONE}))?\s*\)`;
 const SPACES = String.raw`(?:srgb(?:-linear)?|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz(?:-d(?:50|65))?|--[\w-]+)`;
 const COLOR_FUNCTION = String.raw`\bcolor\(\s*${SPACES}\b[^()]*\)`;
 const MIX_FUNCTION = String.raw`\bcolor-mix\(\s*in\b(?:[^()]|\([^()]*\))*\)`;
@@ -140,6 +154,9 @@ export function findColors(line: string, language: string, isColorName: (word: s
       )
         continue;
       if (!isColorName(text)) continue;
+    } else if (/^(?!color-mix).*none/i.test(text) && text.includes(",")) {
+      // `none` belongs to the syntax without commas; with them the browser rejects the color.
+      continue;
     } else if (format === "hex" && !looseHex && !/["'`]$/.test(line.slice(0, from))) continue;
     const argb =
       format === "hex" &&
@@ -207,7 +224,7 @@ export function formatColor(rgba: Rgba, original: ColorMatch): string {
   const name = /^\w+/.exec(original.text)![0];
   const commas = original.text.includes(",");
   // The original's fourth component is its alpha.
-  const withAlpha = hasAlpha || (original.text.match(new RegExp(NUMBER, "g"))?.length ?? 0) > 3;
+  const withAlpha = hasAlpha || (original.text.match(new RegExp(`${NUMBER}|${NONE}`, "gi"))?.length ?? 0) > 3;
   const parts =
     original.format === "rgb"
       ? rgba.slice(0, 3).map((v) => String(Math.round(clamp(v, 0, 255))))
