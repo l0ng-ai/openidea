@@ -16,6 +16,7 @@ import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { useStore } from "zustand";
 import { IconButton, Menu, selectableText } from "@/ui";
+import { useDocumentationSettings, updateDocumentationSettings } from "@/platform/documentationSettings";
 import { useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { shortcutLabel, registerKeyClaim } from "@/platform/keymap";
@@ -26,6 +27,8 @@ import {
   linkSignatureTypes,
   moveDocPopupToWindow,
   prepareDocSignature,
+  setDocWindowPinned,
+  useDocWindowOptions,
   type DocHistory,
   type DocHost,
   type HoverDoc,
@@ -80,6 +83,9 @@ export function DomContent({
 export function DocView({ host, history, themeClasses }: { host: DocHost; history: DocHistory; themeClasses: string }) {
   const entry = history.entries[history.index];
   const tx = useTx();
+  const openInPopup = useDocumentationSettings((s) => s.openInPopup);
+  const autoUpdate = useDocumentationSettings((s) => s.autoUpdate);
+  const pinned = useDocWindowOptions((s) => s.pinned);
   const moreButton = useRef<HTMLButtonElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -284,13 +290,29 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
           <IconButton icon="external-link" size="small" title="External Documentation" onClick={openExternal} />
         )}
         {host === "window" && (
-          <IconButton
-            icon="search"
-            size="small"
-            title={tx("Find in Documentation")}
-            shortcut={shortcutLabel("find.inFile") || undefined}
-            onClick={openFind}
-          />
+          <>
+            <IconButton
+              icon="search"
+              size="small"
+              title={tx("Find in Documentation")}
+              shortcut={shortcutLabel("find.inFile") || undefined}
+              onClick={openFind}
+            />
+            <IconButton
+              icon="pin"
+              size="small"
+              title="Keep This Documentation"
+              pressed={pinned}
+              onClick={() => setDocWindowPinned(!pinned)}
+            />
+            <IconButton
+              icon="rerun-automatically"
+              size="small"
+              title="Auto-Update"
+              pressed={autoUpdate}
+              onClick={() => updateDocumentationSettings({ autoUpdate: !autoUpdate })}
+            />
+          </>
         )}
         {host === "popup" ? (
           <>
@@ -317,6 +339,12 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
                   run: () => moveDocPopupToWindow(host),
                 },
                 ...(externalUrl ? [{ label: "External Documentation", icon: "external-link", run: openExternal }] : []),
+                {
+                  label: "Open quick documentation in popup",
+                  checked: openInPopup,
+                  keepOpen: true,
+                  run: () => updateDocumentationSettings({ openInPopup: !openInPopup }),
+                },
                 { kind: "separator" },
                 {
                   label: "Back",

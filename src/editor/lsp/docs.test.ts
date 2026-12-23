@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import "./semantic/kotlin";
 import { loadMarkdown, renderMarkup } from "./markdown";
@@ -6,9 +6,104 @@ import { loadMarkdown, renderMarkup } from "./markdown";
 const signatureNameTarget = vi.fn(async (_decl: unknown, name: string, _lines: number) =>
   name === "Item" ? { path: "/w/src/model.rs", line: 4, col: 11 } : null,
 );
+const showToolWindow = vi.fn();
+const isToolWindowVisible = vi.fn(() => false);
 vi.mock("./docLinks/signature", () => ({ signatureNameTarget }));
+vi.mock("@/workbench/contributions", async (orig) => {
+  const actual = await orig<typeof import("@/workbench/contributions")>();
+  return {
+    ...actual,
+    toolWindowService: () => ({
+      show: showToolWindow,
+      hide: vi.fn(),
+      toggle: vi.fn(),
+      isVisible: isToolWindowVisible,
+    }),
+  };
+});
 
-const { linkSignatureTypes, prepareDocSignature } = await import("./docs");
+const {
+  docStep,
+  linkSignatureTypes,
+  prepareDocSignature,
+  moveDocPopupToWindow,
+  setDocWindowPinned,
+  showInDocWindow,
+  useDocWindow,
+  useDocWindowOptions,
+} = await import("./docs");
+const { closePopup, openPopup } = await import("./popupStore");
+
+const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }, language: null });
+
+afterEach(() => {
+  showToolWindow.mockClear();
+  isToolWindowVisible.mockReturnValue(false);
+  closePopup();
+  useDocWindow.setState({ entries: [], index: 0, themeClasses: "" });
+  useDocWindowOptions.setState({ pinned: false });
+});
+
+describe("Documentation tool window pin", () => {
+  it("keeps history, index and theme classes when new documentation is requested while pinned", () => {
+    useDocWindow.setState({ entries: [text("pinned")], index: 0, themeClasses: "cm-theme-dark" });
+    setDocWindowPinned(true);
+
+    showInDocWindow(text("new"), "cm-theme-light");
+    expect(useDocWindow.getState()).toEqual({
+      entries: [text("pinned")],
+      index: 0,
+      themeClasses: "cm-theme-dark",
+    });
+    expect(showToolWindow).not.toHaveBeenCalled();
+
+    setDocWindowPinned(false);
+    showInDocWindow(text("new"), "cm-theme-light");
+    expect(useDocWindow.getState()).toEqual({
+      entries: [text("pinned"), text("new")],
+      index: 1,
+      themeClasses: "cm-theme-light",
+    });
+    expect(showToolWindow).toHaveBeenCalledWith("documentation", false);
+  });
+
+  it("updates a visible Documentation window without showing or persisting it again", () => {
+    isToolWindowVisible.mockReturnValue(true);
+    useDocWindow.setState({ entries: [text("first")], index: 0, themeClasses: "cm-theme-dark" });
+
+    showInDocWindow(text("second"), "cm-theme-light");
+    expect(useDocWindow.getState()).toEqual({
+      entries: [text("first"), text("second")],
+      index: 1,
+      themeClasses: "cm-theme-light",
+    });
+    expect(showToolWindow).not.toHaveBeenCalled();
+
+    docStep("window", -1);
+    expect(useDocWindow.getState().index).toBe(0);
+    docStep("window", 1);
+    expect(useDocWindow.getState().index).toBe(1);
+  });
+
+  it("still moves an explicit popup history and theme into the tool window", () => {
+    openPopup({
+      kind: "doc",
+      anchor: { x: 0, y: 0 },
+      entries: [text("first"), text("second")],
+      index: 1,
+      themeClasses: "cm-theme-popup",
+    });
+    setDocWindowPinned(true);
+
+    expect(moveDocPopupToWindow()).toBe(true);
+    expect(useDocWindow.getState()).toEqual({
+      entries: [text("first"), text("second")],
+      index: 1,
+      themeClasses: "cm-theme-popup",
+    });
+    expect(showToolWindow).toHaveBeenCalledWith("documentation", true);
+  });
+});
 
 describe("signature names", () => {
   it("resolve in the signature blocks only, and look like links once they lead somewhere", async () => {

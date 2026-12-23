@@ -29,7 +29,7 @@ import { registerKeyClaim } from "@/platform/keymap";
 import { completionExtension, lookupTabClaim } from "./completion";
 import { inplaceRenameExtension } from "./inplaceRename";
 import { diagnosticsExtension, installDiagnosticsEvents } from "./diagnostics";
-import { hoverExtension } from "./hover";
+import { hoverExtension, installDocumentationAutoUpdate } from "./hover";
 import { parameterTabKeys, signatureExtension } from "./signature";
 import { navigationExtension, workingCopyNavigation } from "./navigation";
 import { intentionsExtension, registerClientCommand } from "./intentions";
@@ -200,6 +200,7 @@ export function activate(): () => void {
     installDiagnosticsEvents(),
     installAvailabilityEvents(),
     installConfigurationNavigationEvents(),
+    installDocumentationAutoUpdate(),
     registerEditorContribution({
       id: "lsp",
       order: 50,
