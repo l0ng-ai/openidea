@@ -193,11 +193,14 @@ mod tests {
 
     #[test]
     fn a_link_opens_the_file_at_its_line() {
-        let r = request(&["openidea://open?file=/srv/app/Index%20Controller.php&line=215&column=3"]).unwrap();
-        assert_eq!(r.file, Some(PathBuf::from("/srv/app/Index Controller.php")));
+        // A rooted path without a drive letter is not absolute on Windows.
+        let (root, encoded) = if cfg!(windows) { ("C:/srv/app", "C:/srv/app") } else { ("/srv/app", "/srv/app") };
+        let r =
+            request(&[&format!("openidea://open?file={encoded}/Index%20Controller.php&line=215&column=3")]).unwrap();
+        assert_eq!(r.file, Some(PathBuf::from(format!("{root}/Index Controller.php"))));
         assert_eq!(r.position, Some((214, 2)));
-        let r = request(&["openidea://open?file=/srv/app/a.php"]).unwrap();
-        assert_eq!((r.file, r.position), (Some(PathBuf::from("/srv/app/a.php")), None));
+        let r = request(&[&format!("openidea://open?file={encoded}/a.php")]).unwrap();
+        assert_eq!((r.file, r.position), (Some(PathBuf::from(format!("{root}/a.php"))), None));
     }
 
     #[test]
