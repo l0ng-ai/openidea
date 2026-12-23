@@ -309,6 +309,7 @@ const OWN_MODES = [
     load: () => import("./freemarker").then((m) => m.freemarker()),
   }),
   LanguageDescription.of({ name: "JSP", load: () => import("./jsp").then((m) => m.jsp()) }),
+  LanguageDescription.of({ name: "GSP", load: () => import("./gsp").then((m) => m.gsp()) }),
   LanguageDescription.of({
     name: "Razor",
     alias: ["razor", "cshtml", "aspnetcorerazor"],

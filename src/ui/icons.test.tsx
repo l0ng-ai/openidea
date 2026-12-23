@@ -334,6 +334,7 @@ describe("fileIconName", () => {
     ["index.jsp", "file-jsp"],
     ["footer.jspf", "file-jsp"],
     ["card.tag", "file-jsp"],
+    ["show.gsp", "file-gsp"],
     ["Index.cshtml", "file-razor"],
     ["Counter.razor", "file-razor"],
     ["orders.ftl", "file-freemarker"],
