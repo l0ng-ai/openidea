@@ -1194,6 +1194,7 @@ pub fn set_language_server_log_dir(dir: std::path::PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ide_dap::adapter::{AdapterIo, AdapterLauncher, AdapterSpec, LaunchFuture};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn detached_close_releases_the_project_before_a_reopen() {
@@ -1284,8 +1285,31 @@ mod tests {
         host.close_project(&held_b);
     }
 
+    pub(crate) struct MinimalDebugLauncher(pub Option<u32>);
+
+    impl AdapterLauncher for MinimalDebugLauncher {
+        fn launch(&self, _spec: AdapterSpec, _reuse: Option<u16>) -> LaunchFuture {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            tokio::spawn(minimal_debug_adapter(server, self.0));
+            let (r, w) = tokio::io::split(client);
+            Box::pin(async move {
+                Ok(AdapterIo {
+                    launch_after_configuration: false,
+                    reader: Box::new(r),
+                    writer: Box::new(w),
+                    child: None,
+                    port: None,
+                    stderr: Arc::default(),
+                    program_output: None,
+                    elevated: None,
+                })
+            })
+        }
+    }
+
     async fn minimal_debug_adapter<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
         stream: S,
+        process_id: Option<u32>,
     ) {
         use ide_jsonrpc::framing;
         use serde_json::{Value, json};
@@ -1323,6 +1347,15 @@ mod tests {
                     break;
                 }
             }
+            if cmd == "configurationDone"
+                && let Some(pid) = process_id
+            {
+                seq += 1;
+                let ev = json!({"seq": seq, "type": "event", "event": "process", "body": {"name": "app", "systemProcessId": pid}});
+                if framing::write_message(&mut w, &serde_json::to_vec(&ev).unwrap()).await.is_err() {
+                    break;
+                }
+            }
             if cmd == "disconnect" {
                 break;
             }
@@ -1331,8 +1364,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closing_project_during_debug_start_cancels_the_launch_and_keeps_other_windows() {
-        use ide_dap::adapter::{AdapterIo, AdapterLauncher, AdapterSpec, LaunchFuture};
-
         struct BlockingLauncher {
             blocked_cwd: PathBuf,
             entered: Arc<tokio::sync::Notify>,
@@ -1340,7 +1371,7 @@ mod tests {
         }
 
         impl AdapterLauncher for BlockingLauncher {
-            fn launch(&self, spec: AdapterSpec, _reuse: Option<u16>) -> LaunchFuture {
+            fn launch(&self, spec: AdapterSpec, reuse: Option<u16>) -> LaunchFuture {
                 let block = spec.cwd == self.blocked_cwd;
                 let entered = self.entered.clone();
                 let release = self.release.clone();
@@ -1349,19 +1380,7 @@ mod tests {
                         entered.notify_one();
                         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), release.notified()).await;
                     }
-                    let (client, server) = tokio::io::duplex(1 << 16);
-                    tokio::spawn(minimal_debug_adapter(server));
-                    let (r, w) = tokio::io::split(client);
-                    Ok(AdapterIo {
-                        launch_after_configuration: false,
-                        reader: Box::new(r),
-                        writer: Box::new(w),
-                        child: None,
-                        port: None,
-                        stderr: Arc::default(),
-                        program_output: None,
-                        elevated: None,
-                    })
+                    MinimalDebugLauncher(None).launch(spec, reuse).await
                 })
             }
         }
@@ -1431,29 +1450,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closing_project_during_cargo_debug_build_cancels_build_and_skips_adapter() {
-        use ide_dap::adapter::{AdapterIo, AdapterLauncher, AdapterSpec, LaunchFuture};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         struct CountingLauncher(Arc<AtomicUsize>);
 
         impl AdapterLauncher for CountingLauncher {
-            fn launch(&self, _spec: AdapterSpec, _reuse: Option<u16>) -> LaunchFuture {
+            fn launch(&self, spec: AdapterSpec, reuse: Option<u16>) -> LaunchFuture {
                 self.0.fetch_add(1, Ordering::SeqCst);
-                let (client, server) = tokio::io::duplex(1 << 16);
-                tokio::spawn(minimal_debug_adapter(server));
-                let (r, w) = tokio::io::split(client);
-                Box::pin(async move {
-                    Ok(AdapterIo {
-                        launch_after_configuration: false,
-                        reader: Box::new(r),
-                        writer: Box::new(w),
-                        child: None,
-                        port: None,
-                        stderr: Arc::default(),
-                        program_output: None,
-                        elevated: None,
-                    })
-                })
+                MinimalDebugLauncher(None).launch(spec, reuse)
             }
         }
 
@@ -1531,37 +1535,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stop_debug_sessions_on_exit_stops_sessions_of_every_window() {
-        use ide_dap::adapter::{AdapterIo, AdapterLauncher, AdapterSpec, LaunchFuture};
-
-        struct ExitLauncher;
-
-        impl AdapterLauncher for ExitLauncher {
-            fn launch(&self, _spec: AdapterSpec, _reuse: Option<u16>) -> LaunchFuture {
-                let (client, server) = tokio::io::duplex(1 << 16);
-                tokio::spawn(minimal_debug_adapter(server));
-                let (r, w) = tokio::io::split(client);
-                Box::pin(async move {
-                    Ok(AdapterIo {
-                        launch_after_configuration: false,
-                        reader: Box::new(r),
-                        writer: Box::new(w),
-                        child: None,
-                        port: None,
-                        stderr: Arc::default(),
-                        program_output: None,
-                        elevated: None,
-                    })
-                })
-            }
-        }
-
         let temp = tempfile::tempdir().unwrap();
         let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("proj");
         std::fs::create_dir(&root).unwrap();
 
         let mut host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
-        host.debugger = ide_dap::DebugManager::with_launcher(host.languages.clone(), Arc::new(ExitLauncher));
+        host.debugger =
+            ide_dap::DebugManager::with_launcher(host.languages.clone(), Arc::new(MinimalDebugLauncher(None)));
         let host = Arc::new(host);
         host.open_project("main", &root).unwrap();
         host.set_project_trust(&root, true, false).await.unwrap();
