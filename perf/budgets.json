@@ -22,9 +22,9 @@
     "feedback.gitLogContentMs": 900,
 
     "idle.cpuPct": 2,
-    "idle.timerWakesPerSec": 10,
+    "idle.timerWakesPerSec": 4,
     "idle.rafWakesPerSec": 1,
-    "idle.activeTimers": 10,
+    "idle.activeTimers": 2,
     "idle.activeIntervals": 2,
     "idle.activeRafs": 2,
     "idle.heapGrowthMb": 2,

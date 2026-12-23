@@ -138,6 +138,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   CopyPathWithLineNumber: "editor.copyPathWithLineNumber",
   CopyContentRootPath: "project.copyRelativePath",
   CopySourceRootPath: "project.copySourceRootPath",
+  JsonCopyPointer: "editor.copyJsonPointer",
   NewScratchFile: "file.newScratchFile",
   NewScratchBuffer: "file.newScratchBuffer",
   CloseContent: "editor.closeTab",

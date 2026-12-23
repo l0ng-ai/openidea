@@ -1545,7 +1545,7 @@ export async function revealInTree(
  * Expands `open` and selects node `key` in the Database tool window, showing it.
  * A node the tree doesn't show (filtered out, dropped) selects its nearest shown ancestor.
  */
-function selectInTree(open: string[], key: string) {
+export function selectInTree(open: string[], key: string) {
   useDatabase.setState((s) => ({
     treeExpanded: new Set([...s.treeExpanded, ...open]),
     treeReveal: { path: [...open, key], seq: (s.treeReveal?.seq ?? 0) + 1 },

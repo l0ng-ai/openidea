@@ -2221,6 +2221,19 @@ describe("Go test names (GoLand)", () => {
       expect(dirAt("pricing", own)!.config!.args).toEqual(["test", "-race", "./pricing/...", "-args", "-v"]);
     });
 
+    it("replaces the packages after a two-dash boolean flag", () => {
+      const own = [
+        cfg({
+          id: "go:own",
+          kind: "go",
+          command: "go",
+          args: ["test", "--race", "./cart", "--args", "-v"],
+          isTest: true,
+        }),
+      ];
+      expect(dirAt("pricing", own)!.config!.args).toEqual(["test", "--race", "./pricing/...", "--args", "-v"]);
+    });
+
     it("a Go Test form configuration gets the directory as its target", () => {
       const form = [
         cfg({
