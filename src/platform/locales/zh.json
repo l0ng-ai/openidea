@@ -274,6 +274,7 @@
   "menu.file.saveAs": "另存为…",
   "menu.file.save": "全部保存",
   "menu.templates.saveFileAsTemplate": "将文件另存为模板…",
+  "menu.markdown.exportHtml": "将 Markdown 文件导出为 HTML…",
   "menu.file.exportToHtml": "导出为 HTML…",
   "menu.file.projectStructure": "项目结构…",
   "menu.file.settings": "设置…",

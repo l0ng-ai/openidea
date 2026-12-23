@@ -133,6 +133,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   "Debugger.RemoveAllBreakpointsInFile": "debug.removeAllBreakpointsInFile",
   ToggleBreakpointEnabled: "debug.toggleBreakpointEnabled",
   SaveAs: "file.saveAs",
+  "Markdown.Export": "markdown.exportHtml",
   ExportToHTML: "file.exportToHtml",
   GenerateDTD: "xml.generateDtd",
   SaveAll: "file.save",

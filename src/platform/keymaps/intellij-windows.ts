@@ -500,6 +500,7 @@ export const intellijWindows: Record<string, string[]> = {
   "code.pasteAsPlainText": ["Ctrl+Alt+Shift+V"],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "markdown.exportHtml": [],
   "file.exportToHtml": [],
   "xml.generateDtd": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
