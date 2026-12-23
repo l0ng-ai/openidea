@@ -332,7 +332,8 @@ API 1.5 新增 `Project::notify(level, title, body, actions)`：只在该项目�
 
 `host::execute_command(id, arg)`（API 1.4，WIT `command-runner.execute`）在发起调用的窗口中执行稳定的 IDE
 动作 id 或 `plugin.<plugin-id>.<command-id>`。执行插件自己的命令无需权限；执行 IDE 动作和其他插件的命令需要
-高风险权限 `ide.commands`。IDE 动作返回 `None`，插件命令返回其结果。最多嵌套 8 层，且只能在窗口的命令或事件中调用。
+高风险权限 `ide.commands`。IDE 动作返回 `None`，插件命令返回其结果。最多嵌套 8 层，且只能在窗口的命令或事件中调用；
+经确认的 [MCP 工具](/zh/plugins/guides/mcp#调用如何执行)调用可以执行插件自己的执行器动作。
 
 ## 事件
 
