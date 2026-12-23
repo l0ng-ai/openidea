@@ -104,6 +104,10 @@ The **Imports** tab sets how the TypeScript server writes the imports it adds (a
 
 With the caret on the `if` keyword or the condition of an `if` statement that has an `else`, `⌥⏎` / `Alt+Enter` offers **Flip 'if-else'**: it swaps the branches and negates the condition (`a === 1 && !b` becomes `a !== 1 || b`). Comparisons such as `a < b` become `!(a < b)`, because `a >= b` is not the opposite when a value is `NaN` or `undefined`. An `else if` moves into braces. The action is not offered when a comment sits next to a branch rather than inside it.
 
+### De Morgan's laws
+
+With the caret on `&&` or `||`, `⌥⏎` / `Alt+Enter` offers **Replace '&&' with '||'** (or the reverse): `a && b` becomes `!(!a || !b)`, and `!(a && b)` becomes `!a || !b`. On `!(a && b)` it also works with the caret on the `!`. Where the value itself is used, as in `const x = a && b`, the action is offered only if the result is the same, that is, if both sides are comparisons or other booleans.
+
 ### Biome lint
 
 In a Biome project, Biome's diagnostics show in the editor and the Problems tool window, and `⌥⏎` / `Alt+Enter` offers its quick fixes and suppressions. Biome's safe fixes (`source.fixAll.biome`) run with **Code › Code Cleanup** and, when **Settings › Tools › Actions on Save › Run code cleanup** is on, on save. When Biome's formatter is enabled, its fix-all formats the file too.

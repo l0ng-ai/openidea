@@ -15341,6 +15341,7 @@
   "This task has no messages to export": "此任务没有可导出的消息",
   "Check RegExp": "检查正则表达式",
   "Replace with shorthand '{0}'": "替换为简写属性“{0}”",
+  "Replace '{0}' with '{1}'": "将“{0}”替换为“{1}”",
   "RegExp:": "正则表达式:",
   "Sample:": "示例:",
   "Sample text": "示例文本",

@@ -8560,6 +8560,7 @@
   "This task has no messages to export": "This task has no messages to export",
   "Check RegExp": "Check RegExp",
   "Replace with shorthand '{0}'": "Replace with shorthand '{0}'",
+  "Replace '{0}' with '{1}'": "Replace '{0}' with '{1}'",
   "RegExp:": "RegExp:",
   "Regular expression": "Regular expression",
   "Sample:": "Sample:",
