@@ -97,6 +97,7 @@ const UNTRANSLATED = new Set<string>([
   "Cargo",
   "CMake",
   "Flutter",
+  "Go Playground",
   "Prettier",
   "oxfmt",
   "Biome",

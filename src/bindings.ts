@@ -1368,6 +1368,11 @@ export const commands = {
 	gitCredentialForget: (key: string) => __TAURI_INVOKE<void>("git_credential_forget", { key }),
 	/**  Settings › Git › Saved credentials: `scheme://host` of every saved entry. */
 	gitCredentials: () => __TAURI_INVOKE<string[]>("git_credentials"),
+	/**
+	 *  Uploads `text` as a snippet to the Go Playground, where anyone with the link can read it,
+	 *  and returns the snippet's page.
+	 */
+	goPlaygroundShare: (text: string) => typedError<string, IdeError>(__TAURI_INVOKE("go_playground_share", { text })),
 	/**  The resolved dependency tree of a Gradle project for one configuration (Dependency Analyzer). */
 	gradleDependencies: (gradlePath: string, configuration: string, offline: boolean, request: RequestId, buildDir: string | null) => typedError<GradleDependency[], IdeError>(__TAURI_INVOKE("gradle_dependencies", { gradlePath, configuration, offline, request, buildDir })),
 	gradleLinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_link_projects", { paths })),
