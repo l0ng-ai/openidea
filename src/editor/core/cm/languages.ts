@@ -234,6 +234,10 @@ const OWN_MODES = [
       return new LanguageSupport(StreamLanguage.define(shellInterpolation(shell)));
     },
   }),
+  LanguageDescription.of({
+    name: "Swift",
+    load: () => import("./swift").then((m) => new LanguageSupport(m.swiftLanguage)),
+  }),
   ...(["Kotlin", "Scala", "Dart", "Groovy", "C#"] as const).map((name) =>
     LanguageDescription.of({
       name,
