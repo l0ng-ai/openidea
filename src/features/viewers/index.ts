@@ -47,7 +47,7 @@ import { MediaViewer } from "./MediaViewer";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
 import { registerMarkdownLiveSource } from "./markdown/live";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
-import type { LayoutMode } from "./layoutModes";
+import type { LayoutMode } from "@/workbench/layoutModes";
 import { registerSvgLiveSource } from "./svg/live";
 import { registerRstLiveSource } from "./rst/live";
 import { rstModes, RstLayoutActions } from "./rst/RstLayoutActions";

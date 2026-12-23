@@ -11,7 +11,7 @@ import { FloatingToolbar, SplitGroup, SplitHandle, SplitPanel } from "@/ui";
 import { imageInput } from "../fileKinds";
 import { ImageViewer } from "../ImageViewer";
 import { LayoutActions } from "../LayoutActions";
-import { createLayoutModes, modeOf } from "../layoutModes";
+import { createLayoutModes, modeOf } from "@/workbench/layoutModes";
 import { useLiveSvg } from "./live";
 import styles from "../markdown/Markdown.module.css";
 
