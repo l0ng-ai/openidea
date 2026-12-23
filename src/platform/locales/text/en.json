@@ -3731,6 +3731,8 @@
   "Merge From failed": "Merge From failed",
   "Merge From…": "Merge From…",
   "Merge Selected": "Merge Selected",
+  "Merged coverage: {name}": "Merged coverage: {name}",
+  "Select several reports to show their merged coverage.": "Select several reports to show their merged coverage.",
   "Merge Tag": "Merge Tag",
   "Merge and leave conflict markers in the files": "Merge and leave conflict markers in the files",
   "Merge automatically, skip files with conflicts": "Merge automatically, skip files with conflicts",
