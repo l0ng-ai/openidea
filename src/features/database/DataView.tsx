@@ -274,6 +274,7 @@ export interface DataViewProps extends Pick<
   | "sort"
   | "onSort"
   | "rowMenu"
+  | "columnReference"
   | "truncated"
   | "loadFull"
   | "initialScrollLeft"
@@ -532,6 +533,7 @@ export function DataView(props: DataViewProps) {
             sort={sort}
             onSort={onSort}
             copySelectedCells={copySelectedCells}
+            columnReference={props.columnReference}
             copyAs={extractor && ((rows) => sqlCopies(rows.map(at), extractor))}
             rowMenu={(rows, cols) => {
               const own = props.rowMenu?.(rows.map(at), cols) ?? [];
