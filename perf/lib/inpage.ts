@@ -9,6 +9,16 @@
  * sometimes defers that task by a whole frame, which shows up as fake jank.)
  */
 
+export interface ActivitySnapshot {
+  activeTimers: number;
+  activeIntervals: number;
+  activeRafs: number;
+  /** setTimeout / setInterval callbacks that ran since the last reset. */
+  timerWakes: number;
+  /** requestAnimationFrame callbacks that ran since the last reset. */
+  rafWakes: number;
+}
+
 export interface InPage {
   /** keydown → next frame, per key while `recordKeys` is on. */
   keyLatencies: number[];
@@ -20,6 +30,9 @@ export interface InPage {
   afterNextPaint(): Promise<number>;
   startFrames(): void;
   stopFrames(): number[];
+  /** Armed transition wait helpers (see below). */
+  activity(): ActivitySnapshot;
+  resetActivity(): void;
   /** Arms a current-input transition; unarmed waits remain navigation observations. */
   arm(): number;
   cancel(token: number): void;
@@ -37,6 +50,70 @@ export function installInPage() {
   if (w.__perf) return;
   let nextToken = 0;
   let operation: { token: number; input: number; capture?: () => void; cancel?: () => void } | null = null;
+
+  // Track active timers / animation frames and how often they wake while idle. Installed before
+  // the app loads, so callbacks the app schedules are counted; the native functions still run.
+  const activeTimers = new Set<number>();
+  const activeIntervals = new Set<number>();
+  const activeRafs = new Set<number>();
+  let timerWakes = 0;
+  let rafWakes = 0;
+  const nativeSetTimeout = window.setTimeout.bind(window);
+  const nativeClearTimeout = window.clearTimeout.bind(window);
+  const nativeSetInterval = window.setInterval.bind(window);
+  const nativeClearInterval = window.clearInterval.bind(window);
+  const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window);
+  const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+  window.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    let id = 0;
+    id = nativeSetTimeout(
+      (...cbArgs: unknown[]) => {
+        activeTimers.delete(id);
+        timerWakes++;
+        if (typeof handler === "function") (handler as (...a: unknown[]) => void)(...cbArgs);
+        else Function(String(handler))();
+      },
+      timeout,
+      ...args,
+    );
+    activeTimers.add(id);
+    return id;
+  }) as typeof window.setTimeout;
+  window.clearTimeout = ((id?: number) => {
+    if (id !== undefined) activeTimers.delete(id);
+    nativeClearTimeout(id);
+  }) as typeof window.clearTimeout;
+  window.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    const id = nativeSetInterval(
+      (...cbArgs: unknown[]) => {
+        timerWakes++;
+        if (typeof handler === "function") (handler as (...a: unknown[]) => void)(...cbArgs);
+        else Function(String(handler))();
+      },
+      timeout,
+      ...args,
+    );
+    activeIntervals.add(id);
+    return id;
+  }) as typeof window.setInterval;
+  window.clearInterval = ((id?: number) => {
+    if (id !== undefined) activeIntervals.delete(id);
+    nativeClearInterval(id);
+  }) as typeof window.clearInterval;
+  window.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+    let id = 0;
+    id = nativeRequestAnimationFrame((time) => {
+      activeRafs.delete(id);
+      rafWakes++;
+      callback(time);
+    });
+    activeRafs.add(id);
+    return id;
+  }) as typeof window.requestAnimationFrame;
+  window.cancelAnimationFrame = ((id: number) => {
+    activeRafs.delete(id);
+    nativeCancelAnimationFrame(id);
+  }) as typeof window.cancelAnimationFrame;
 
   const afterNextPaint = () =>
     new Promise<number>((resolve) =>
@@ -84,6 +161,19 @@ export function installInPage() {
       const f = h.frames ?? [];
       h.frames = null;
       return f;
+    },
+    activity() {
+      return {
+        activeTimers: activeTimers.size,
+        activeIntervals: activeIntervals.size,
+        activeRafs: activeRafs.size,
+        timerWakes,
+        rafWakes,
+      };
+    },
+    resetActivity() {
+      timerWakes = 0;
+      rafWakes = 0;
     },
     arm() {
       if (operation) throw new Error("a measurement is already armed");
