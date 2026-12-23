@@ -659,12 +659,12 @@ export function detectRunTargets(
   }
 }
 
-/** Jest / Vitest `-t` pattern for a test (full name = describe chain + name, space separated). */
-export function jsNamePattern(target: RunTarget): string {
-  const full = target.path.join(" ");
-  let pattern = escapeRegExp(full);
-  // `test.each` placeholders (%s, $name, $user.name, ${…}) match anything.
-  pattern = pattern.replace(/%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\\\$\w+(?:\\\.\w+)*/g, ".*");
+/** Name pattern for a test's full name: the describe chain and the name, joined by `separator` (a pattern). */
+export function jsNamePattern(target: RunTarget, separator = " "): string {
+  const pattern = target.path
+    // `test.each` placeholders (%s, $name, $user.name, ${…}) match anything.
+    .map((name) => escapeRegExp(name).replace(/%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\\\$\w+(?:\\\.\w+)*/g, ".*"))
+    .join(separator);
   return target.kind === "suite" ? `^${pattern}` : `^${pattern}$`;
 }
 
@@ -797,7 +797,8 @@ export function targetConfig(
     case "bun":
     case "deno":
     case "node":
-      return named([...file.args, "-t", jsNamePattern(target)]);
+      // Vitest 5 joins the names by " > ", the other runners by a space.
+      return named([...file.args, "-t", jsNamePattern(target, " (?:> )?")]);
     case "pytest":
     case "python": {
       const args = withLast(file.args, (f) => `${f}::${target.path.join("::")}`);

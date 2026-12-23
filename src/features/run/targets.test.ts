@@ -304,7 +304,7 @@ describe("targetConfig", () => {
       "test",
       "src/a.test.ts",
       "-t",
-      "^m adds$",
+      "^m (?:> )?adds$",
     ]);
     expect(first("class TestC:\n    def test_a(self): pass", "tests/test_c.py").args).toEqual([
       "tests/test_c.py::TestC::test_a",
