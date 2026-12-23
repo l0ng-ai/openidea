@@ -30,6 +30,9 @@ const JEST_SUMMARY_RE = /^Tests:\s+(.+?)\s*$/;
 const VITEST_SUMMARY_RE = /^\s*Tests\s+(.+?)\s+\((\d+)\)\s*$/;
 const DURATION_SUMMARY_RE = /^\s*(?:Time:|Duration)\s+([\d.]+\s*m?s)/;
 const TRAILING_DURATION_RE = /\s+\(?(\d+(?:\.\d+)?\s?m?s)\)?\s*$/;
+/** Vitest 3+ adds to a duration: `5ms (retry x1) (repeat x2) 12 MB heap used`, `0ms [why it was skipped]`. */
+const VITEST_NOTES_RE = /( \d+ms)(?: \(retry x\d+\))?(?: \(repeat x\d+\))?(?: \d+ MB heap used)?$/;
+const VITEST_SKIP_NOTE_RE = /^(.* \d+ms) \[.*\]$/;
 
 function markStatus(mark: string): Exclude<TestStatus, "running"> | null {
   if (PASS_MARKS.includes(mark)) return "passed";
@@ -153,6 +156,9 @@ function runParser(): TestOutputParser {
     return t;
   };
 
+  const withoutNotes = (body: string, skipped = false) =>
+    vitest < 3 ? body : body.replace(skipped ? VITEST_SKIP_NOTE_RE : VITEST_NOTES_RE, "$1");
+
   const startFailure = (path: string[]) => {
     failure = path;
     locationFound = false;
@@ -261,7 +267,7 @@ function runParser(): TestOutputParser {
 
       // Vitest: ` ❯ src/a.test.ts:5:13` (failure location) or ` ❯ src/a.test.ts (2 tests | 1 failed)`.
       if (mark === "❯" || mark === "→") {
-        const body = trimmed.slice(2);
+        const body = withoutNotes(trimmed.slice(2));
         if (locate(body, events)) return events;
         if ((m = VITEST_FILE_RE.exec(body))) {
           const node = fileNode(m[2]!, m[1]);
@@ -281,7 +287,7 @@ function runParser(): TestOutputParser {
       }
 
       if (status) {
-        let body = trimmed.slice(2);
+        let body = withoutNotes(trimmed.slice(2), status === "skipped");
         const durationMs = trailingDuration(body);
         body = body.replace(TRAILING_DURATION_RE, "");
         // Vitest file line: `✓ src/a.test.ts (3 tests) 5ms`. A test's title may look like one: they are indented more.
