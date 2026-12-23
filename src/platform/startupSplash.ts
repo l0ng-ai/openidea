@@ -5,7 +5,7 @@
  * settles with nothing to open).
  */
 let release!: () => void;
-let hold: Promise<void> = new Promise<void>((resolve) => {
+const hold: Promise<void> = new Promise<void>((resolve) => {
   release = resolve;
 });
 let released = false;
