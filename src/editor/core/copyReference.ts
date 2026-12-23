@@ -69,7 +69,18 @@ export function pythonModulePath(path: string, root: string | null): string {
   return parts.join(".");
 }
 
-const declared = (text: string, re: RegExp) => re.exec(text)?.[1] ?? null;
+/** Comments (`#` ones are PHP's, but for its `#[` attributes), and quoted text, which may contain their markers. */
+const COMMENT_OR_QUOTED = /\/\*[\s\S]*?\*\/|(?:\/\/|#(?!\[))[^\n]*|(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g;
+
+/** What `re` captures outside comments, whose text may read like a package clause. */
+const declared = (text: string, re: RegExp) =>
+  re.exec(text.replace(COMMENT_OR_QUOTED, (match, quote) => (quote ? match : "")))?.[1] ?? null;
+
+/** A package clause; a segment that is a keyword or has spaces is in backticks (Kotlin, Scala). */
+const JVM_PACKAGE = /^\s*package\s+((?:[\p{L}\p{M}\p{N}_$.]|`[^`\r\n]+`)+)/mu;
+
+/** The file's package as the JVM names it, without backticks. */
+const jvmPackage = (text: string) => declared(text, JVM_PACKAGE)?.replaceAll("`", "") ?? null;
 
 /** `method(int, String)` → `method`: a language server may bake the signature into a callable's name; IDEA's reference is the bare name. */
 export function declaredName(item: { name: string; kind: string }): string {
@@ -240,10 +251,9 @@ export function qualifiedReference(r: ReferenceInput): string {
   switch (r.language) {
     case "java":
     case "groovy":
-      return jvmReference(declared(r.text, /^\s*package\s+([\w.]+)\s*;?/m), chain);
     case "kotlin":
     case "scala":
-      return jvmReference(declared(r.text, /^\s*package\s+([\w.]+)/m), chain);
+      return jvmReference(jvmPackage(r.text), chain);
     case "csharp":
       return chain.join(".");
     case "rust":
@@ -251,7 +261,7 @@ export function qualifiedReference(r: ReferenceInput): string {
     case "python":
       return [pythonModulePath(r.path, r.root), ...chain].join(".");
     case "go": {
-      const pkg = declared(r.text, /^\s*package\s+(\w+)/m) ?? stem(r.path);
+      const pkg = declared(r.text, /^\s*package\s+([\p{L}\p{N}_]+)/mu) ?? stem(r.path);
       return [pkg, ...chain].join(".");
     }
     case "cpp":
@@ -259,7 +269,7 @@ export function qualifiedReference(r: ReferenceInput): string {
     case "objective-cpp":
       return chain.join("::");
     case "php":
-      return phpReference(declared(r.text, /^\s*namespace\s+([\w\\]+)\s*[;{]/m), chain);
+      return phpReference(declared(r.text, /^\s*namespace\s+([\p{L}\p{M}\p{N}_\\]+)\s*[;{]/mu), chain);
     // The configuration key, as Spring's `@Value("${server.port}")` names it (IDEA's YAML plugin).
     case "yaml":
       return chain.join(".");
