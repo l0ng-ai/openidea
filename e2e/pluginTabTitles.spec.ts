@@ -39,11 +39,15 @@ for (const theme of ["light", "dark"] as const) {
       },
       { first, second },
     );
-    await expect(tabs.getByRole("tab", { name: /app\/module: app/ })).toBeVisible();
-    await expect(tabs.getByRole("tab", { name: /lib\/module: app/ })).toBeVisible();
-    await expect(tabs.getByRole("tab", { name: /app\/module: app/ })).toHaveAttribute("data-tooltip", "App module");
+    await expect(tabs.getByRole("tab", { name: "app/ module: app", exact: true })).toBeVisible();
+    await expect(tabs.getByRole("tab", { name: "lib/ module: app", exact: true })).toBeVisible();
+    await expect(tabs.getByRole("tab", { name: "app/ module: app", exact: true })).toHaveAttribute(
+      "data-tooltip",
+      "App module",
+    );
     await page.screenshot({ path: info.outputPath("02-custom-title.png"), animations: "disabled" });
-    await tabs.getByRole("tab", { name: /app\/module: app/ }).click();
+    await tabs.getByRole("tab", { name: "app/ module: app", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: `Editor for ${first}` })).toBeVisible();
     await expect(page.locator(".cm-content").filter({ hasText: "module: app" })).toBeVisible();
     await page.evaluate(async () => {
       const path = "/src/workbench/contributions.ts";
