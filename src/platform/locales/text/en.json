@@ -8566,5 +8566,9 @@
   "Thank you. The moderators will look at your report.": "Thank you. The moderators will look at your report.",
   "Screenshots": "Screenshots",
   "Previous Screenshot": "Previous Screenshot",
-  "Next Screenshot": "Next Screenshot"
+  "Next Screenshot": "Next Screenshot",
+  "{name} reviewed {plugin}": "{name} reviewed {plugin}",
+  "{name} replied to your review of {plugin}": "{name} replied to your review of {plugin}",
+  "{count} new plugin reviews and replies": "{count} new plugin reviews and replies",
+  "Show Reviews": "Show Reviews"
 }

@@ -771,6 +771,7 @@ plugin_reload                                outside_restricted desktop      bin
 plugin_rendered_doc                          trusted            project_host bindings async
 plugin_review                                trusted            project_host bindings async
 plugin_review_delete                         always             desktop      bindings async
+plugin_review_news                           always             desktop      bindings async
 plugin_review_reply                          always             desktop      bindings async
 plugin_review_report                         always             desktop      bindings async
 plugin_review_save                           always             desktop      bindings async

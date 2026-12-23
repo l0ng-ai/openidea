@@ -2308,6 +2308,11 @@ export const commands = {
 	pluginRenderedDoc: (path: string, language: string, style: string, start: number, end: number, text: string, html: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("plugin_rendered_doc", { path, language, style, start, end, text, html })),
 	pluginReview: (pluginId: string, view: string, mount: string, request: ReviewRequest) => typedError<ReviewReply, IdeError>(__TAURI_INVOKE("plugin_review", { pluginId, view, mount, request })),
 	pluginReviewDelete: (plugin: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_review_delete", { plugin })),
+	/**
+	 *  Reviews of the user's plugins and replies to their reviews they haven't been told about; each
+	 *  goes to one window only.
+	 */
+	pluginReviewNews: () => typedError<ReviewNews[], IdeError>(__TAURI_INVOKE("plugin_review_news")),
 	/**  Answers a review as the plugin's publisher; without a `body` the answer is deleted. */
 	pluginReviewReply: (review: string, body: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_review_reply", { review, body })),
 	/**  Reports a review, or the reply to it, to the moderators. */
@@ -20441,6 +20446,21 @@ export type ReviewModel = {
 	toolbar: ViewButton[],
 	status: string | null,
 };
+
+/**  Something about the user's plugins or reviews they haven't been told yet. */
+export type ReviewNews = {
+	kind: ReviewNewsKind,
+	/**  The plugin's id. */
+	plugin: string,
+	/**  The name of whoever wrote it. */
+	from: string,
+};
+
+export type ReviewNewsKind = 
+/**  Somebody reviewed a plugin the user publishes. */
+"review" | 
+/**  A publisher replied to the user's review. */
+"reply";
 
 export type ReviewPage = {
 	rating: PluginRating,

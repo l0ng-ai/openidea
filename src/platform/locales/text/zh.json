@@ -15343,5 +15343,9 @@
   "Thank you. The moderators will look at your report.": "谢谢，管理员会查看你的举报。",
   "Screenshots": "截图",
   "Previous Screenshot": "上一张截图",
-  "Next Screenshot": "下一张截图"
+  "Next Screenshot": "下一张截图",
+  "{name} reviewed {plugin}": "{name} 评价了 {plugin}",
+  "{name} replied to your review of {plugin}": "{name} 回复了你对 {plugin} 的评价",
+  "{count} new plugin reviews and replies": "{count} 条新的插件评价和回复",
+  "Show Reviews": "查看评价"
 }

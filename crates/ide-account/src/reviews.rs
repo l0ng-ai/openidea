@@ -5,6 +5,7 @@ use ide_core::{IdeError, IdeResult};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::time::{Duration, Instant};
 
 /// What a plugin's reviews add up to.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -97,6 +98,50 @@ pub enum ReportReason {
     Other,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewNewsKind {
+    /// Somebody reviewed a plugin the user publishes.
+    Review,
+    /// A publisher replied to the user's review.
+    Reply,
+}
+
+/// Something about the user's plugins or reviews they haven't been told yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewNews {
+    pub kind: ReviewNewsKind,
+    /// The plugin's id.
+    pub plugin: String,
+    /// The name of whoever wrote it.
+    pub from: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Listed {
+    #[serde(flatten)]
+    news: ReviewNews,
+    created_at: u64,
+    read: bool,
+}
+
+#[derive(Deserialize)]
+struct Notifications {
+    notifications: Vec<Listed>,
+}
+
+/// When the news was last asked for, and up to when it was handed out.
+#[derive(Default)]
+pub(crate) struct News {
+    asked: Option<Instant>,
+    told: u64,
+}
+
+/// Every window asks; the service is asked for them all at most this often.
+const NEWS_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
 /// An id that becomes part of an address.
 fn segment(id: &str) -> IdeResult<&str> {
     let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
@@ -186,5 +231,27 @@ impl Account {
     ) -> IdeResult<()> {
         let report = json!({ "target": target, "reason": reason, "details": details.trim() });
         self.change(Method::POST, &format!("/v1/reviews/{}/reports", segment(review)?), Some(report)).await
+    }
+
+    /// The unread news, newest first, marked read: each is handed out once, whichever window or
+    /// computer asks first. Nothing is requested when nobody is signed in.
+    pub async fn take_news(&self) -> IdeResult<Vec<ReviewNews>> {
+        if !self.is_signed_in() {
+            return Ok(Vec::new());
+        }
+        let mut state = self.news.lock().await;
+        if state.asked.is_some_and(|at| at.elapsed() < NEWS_INTERVAL) {
+            return Ok(Vec::new());
+        }
+        state.asked = Some(Instant::now());
+        let Some(response) = self.send(Method::GET, "/v1/notifications", None).await? else { return Ok(Vec::new()) };
+        let Notifications { notifications } = service::camel_case(response).await?;
+        let told = state.told;
+        let unread: Vec<Listed> = notifications.into_iter().filter(|n| !n.read && n.created_at > told).collect();
+        if let Some(until) = unread.iter().map(|n| n.created_at).max() {
+            self.change(Method::POST, "/v1/notifications/read", Some(json!({ "until": until }))).await?;
+            state.told = until;
+        }
+        Ok(unread.into_iter().map(|n| n.news).collect())
     }
 }
