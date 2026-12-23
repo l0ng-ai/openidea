@@ -246,9 +246,9 @@ function scan(src: string, relPath: string, kotlin: boolean) {
     let d = 0;
     for (let k = i + 1; k < tokens.length; k++) {
       const pt = tokens[k]!.text;
-      if (pt === "(") d++;
-      else if (pt === ")" && --d === 0) break;
-      else params.push(pt);
+      if (pt === "(" && d++ === 0) continue;
+      if (pt === ")" && --d === 0) break;
+      params.push(pt);
     }
     const modifiers: string[] = [];
     for (let k = i - 1; k >= 0 && !MEMBER_END.has(tokens[k]!.text); k--) modifiers.push(tokens[k]!.text);
@@ -276,10 +276,16 @@ function scan(src: string, relPath: string, kotlin: boolean) {
         if (!frames[f - 1]!.annotations.includes("Nested")) break;
       }
     } else if (name === "main") {
-      const paramText = params.filter((p) => p !== "final").join(" ");
+      const paramText = withoutAnnotations(params)
+        .filter((p) => p !== "final")
+        .join(" ");
       const stringArgs =
-        /^(java\s*\.\s*lang\s*\.\s*)?String\s*(\[\s*]|\.\s*\.\s*\.)/.test(paramText) || paramText === "";
-      const kotlinArgs = /^\w+\s*:\s*Array\s*<\s*(out\s+)?String\s*>$/.test(paramText) || paramText === "";
+        /^(java \. lang \. )?String (\[ \] [^\s,]+|\. \. \. [^\s,]+|[^\s,]+ \[ \])$/.test(paramText) ||
+        paramText === "";
+      const kotlinArgs =
+        /^(\S+ : (kotlin \. )?Array < (out )?(kotlin \. )?String >|vararg \S+ : (kotlin \. )?String)( ,)?$/.test(
+          paramText,
+        ) || paramText === "";
       if (kotlin && kotlinArgs) {
         if (!owner) {
           const jvmName = /@file:JvmName\(\s*"([^"]+)"\s*\)/.exec(src)?.[1];
@@ -340,6 +346,27 @@ function scan(src: string, relPath: string, kotlin: boolean) {
     targets: [...suites, ...unique].sort((a, b) => a.line - b.line),
     candidates: candidates.filter((c) => !own.has(c.className)),
   };
+}
+
+/** Parameter tokens without their annotations (`@NotNull`, `@Named({"a"})`, the type-use `String @NonNull []`). */
+function withoutAnnotations(params: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < params.length; i++) {
+    if (params[i] !== "@") {
+      out.push(params[i]!);
+      continue;
+    }
+    i++;
+    // Only a dot before a name belongs to the annotation: `String @NonNull ... args`.
+    while (params[i + 1] === "." && isIdent(params[i + 2])) i += 2;
+    if (params[i + 1] !== "(") continue;
+    let d = 0;
+    for (i++; i < params.length; i++) {
+      if (params[i] === "(") d++;
+      else if (params[i] === ")" && --d === 0) break;
+    }
+  }
+  return out;
 }
 
 function hasModifier(tokens: Token[], at: number, modifier: string): boolean {
