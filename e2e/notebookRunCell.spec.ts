@@ -142,6 +142,24 @@ test("the run actions are in Find Action and act on the notebook behind it", asy
   expect(await runs(page)).toEqual(["load"]);
 });
 
+test("Run Above Cells and Run Cell and Below run a part of the notebook from Find Action", async ({
+  workbench: page,
+}) => {
+  await openNotebook(page);
+  const find = async (title: string) => {
+    await page.keyboard.press("Meta+Shift+A");
+    await page.keyboard.type(title);
+    await page.getByRole("option", { name: new RegExp(title) }).waitFor();
+    await page.keyboard.press("Enter");
+  };
+  await text(page, 3).click();
+  await find("Run Above Cells");
+  await expect.poll(() => runs(page)).toEqual(["load"]);
+  await text(page, 1).click();
+  await find("Run Cell and Below");
+  await expect.poll(() => runs(page)).toEqual(["load", "load", "total"]);
+});
+
 test("Markdown soft line breaks setting applies to notebook Markdown cells", async ({ workbench: page }) => {
   await openNotebook(page, "first line\nsecond line\nthird line\n\nhard one  \nhard two\n\nnext paragraph");
   const paragraphs = region(page, 2).locator("p");

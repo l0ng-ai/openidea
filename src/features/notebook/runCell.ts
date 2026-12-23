@@ -1,9 +1,11 @@
 /** Run Cell and its variants, with the keys of Jupyter. */
 import { closeCompletion } from "@codemirror/autocomplete";
+import type { NotebookCell } from "@/bindings";
 import { focusedCellEditor } from "@/editor/api";
 import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
-import { maybeEditorService } from "@/workbench/contributions";
+import { tx } from "@/platform/i18n";
+import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { existingNotebookSession, type NotebookSession, type NotebookView } from "./session";
 
 interface Focused {
@@ -75,6 +77,27 @@ async function runCell(next: Next) {
   else if (cell.cellType !== "code") session.reveal(cell.id, undefined, "auto", { view, target: "cell" });
 }
 
+/** Runs the code cells above the selected cell, or from it on. */
+function runCells(part: "above" | "below") {
+  const session = target()?.session;
+  if (!session) return;
+  const { running, frozen, snapshot } = session.getState();
+  if (!snapshot || running || frozen) return;
+  const editor = focusedCellEditor();
+  if (editor) closeCompletion(editor);
+  const selected = session.selectedCell;
+  const pick = (cells: NotebookCell[]) => {
+    const at = cells.findIndex((c) => (selected ? c.id === selected : c.cellType === "code"));
+    if (at < 0) {
+      // The selected cell is gone: falling back to the first one would run the whole notebook.
+      if (selected) notifications().notify({ level: "info", title: tx("Select a cell to run from") });
+      return [];
+    }
+    return part === "above" ? cells.slice(0, at) : cells.slice(at);
+  };
+  void session.execute(pick).catch((error) => session.report(error));
+}
+
 export function registerRunCellActions(): () => void {
   const shared = {
     category: "Run",
@@ -98,6 +121,18 @@ export function registerRunCellActions(): () => void {
       id: "notebook.runCellInsertBelow",
       title: "Run Cell and Insert Below",
       run: () => runCell("insert"),
+    },
+    {
+      ...shared,
+      id: "notebook.runAboveCells",
+      title: "Run Above Cells",
+      run: () => runCells("above"),
+    },
+    {
+      ...shared,
+      id: "notebook.runCellAndBelow",
+      title: "Run Cell and Below",
+      run: () => runCells("below"),
     },
   ]);
 }
