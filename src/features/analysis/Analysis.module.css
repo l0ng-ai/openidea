@@ -418,3 +418,46 @@
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
+
+/* Run Inspection by Name: filter + single-select list. */
+.inspectionFilter {
+  width: 100%;
+}
+.inspectionList {
+  display: flex;
+  flex-direction: column;
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+.inspectionRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 4px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.inspectionRow:last-child {
+  border-bottom: 0;
+}
+.inspectionRow:hover {
+  background: var(--bg-hover);
+}
+.inspectionRowActive {
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+}
+.inspectionRowDetail {
+  margin-left: auto;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}

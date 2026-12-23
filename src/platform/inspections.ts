@@ -610,6 +610,40 @@ export function applyProfileMixed<D extends Diagnostic>(profile: ProfileOverride
   return [...byProducer].flatMap(([p, list]) => applyProfile(profile, p, list));
 }
 
+/**
+ * `items` of `producer` with only the profile's severity remapping applied:
+ * an inspection turned off still reports, at the severity the profile sets
+ * for it (its code's own override winning over the producer's). Used by
+ * "Run Inspection by Name", which runs the chosen inspection whatever the
+ * profile says about it.
+ */
+export function applyProfileSeverity<D extends Diagnostic>(
+  profile: ProfileOverrides,
+  producer: string,
+  items: readonly D[],
+): readonly D[] {
+  const base = producerInspectionId(producer);
+  const own = profile[base];
+  const fallback = BUILTIN_BY_PRODUCER.get(producer)?.defaultLevel;
+  let changed = false;
+  const out: D[] = [];
+  for (const d of items) {
+    const code = d.code ? profile[codeInspectionId(base, d.code)] : undefined;
+    const level = code?.severity ?? own?.severity ?? fallback;
+    const severity = level ? levelSeverity(level) : d.severity;
+    if (level === "typo") {
+      changed = true;
+      out.push({ ...d, severity, typo: true });
+    } else if (severity !== d.severity) {
+      changed = true;
+      out.push({ ...d, severity });
+    } else {
+      out.push(d);
+    }
+  }
+  return changed ? out : items;
+}
+
 // --- profile in effect --------------------------------------------------------
 
 let cache: { raw: unknown; hasProject: boolean; id: ProfileId; value: ProfileOverrides } | null = null;
