@@ -680,6 +680,8 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                     s.download = format!("{screenshots_base}/{}", s.download);
                     s
                 }),
+                published_at: None,
+                updated_at: None,
                 featured: false,
                 suggest: Vec::new(),
             })

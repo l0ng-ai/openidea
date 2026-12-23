@@ -291,7 +291,7 @@ interface InvertibleIf {
   elseBody: SyntaxNode | null;
 }
 
-function hasSyntaxError(node: SyntaxNode): boolean {
+export function hasSyntaxError(node: SyntaxNode): boolean {
   let error = false;
   node.cursor().iterate((n) => {
     if (n.type.isError) {

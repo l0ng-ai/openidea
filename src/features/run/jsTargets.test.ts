@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { innermostTarget } from "./producers";
-import { detectRunTargets, jsNamePattern } from "./targets";
+import type { RunConfig } from "@/platform/ipc";
+import { detectRunTargets, jsNamePattern, targetConfig } from "./targets";
 
 const detect = (src: string) => detectRunTargets(src, "src/math.test.ts");
 const pick = (src: string) => detect(src).map((t) => [t.line, t.kind, t.path.join("/")]);
@@ -83,6 +84,43 @@ describe("JS/TS gutter targets", () => {
     expect(pattern("adds $a and $user.name.").test("adds 1 and Ann.")).toBe(true);
     expect(pattern("adds $a").test("adds")).toBe(false);
     expect(pattern("$a.").test("1x")).toBe(false);
+  });
+
+  it.each([
+    ["a space (Jest, Bun, Vitest 4)", " "],
+    ["Vitest 5's separator", " > "],
+  ])("selects a test by its full name joined by %s", (_, separator) => {
+    const src = [
+      "describe('math (a+b)', () => {",
+      "  describe.each([1])('v%i', () => {",
+      "    it('adds', () => {});",
+      "  });",
+      "  it('a > b', () => {});",
+      "});",
+    ].join("\n");
+    const npm: RunConfig = {
+      id: "npm:test",
+      name: "test",
+      kind: "npm",
+      command: "npm",
+      args: ["run", "test"],
+      cwd: "",
+      env: {},
+      detected: true,
+      isTest: true,
+      debugAdapter: null,
+    };
+    const names = [
+      ["math (a+b)", "v1", "adds"],
+      ["math (a+b)", "v1", "adds more"],
+      ["math (a+b)", "a > b"],
+      ["math (a+b)", "b"],
+    ].map((path) => path.join(separator));
+    const selected = detect(src).map((target) => {
+      const pattern = new RegExp(targetConfig(target, "src/math.test.ts", [npm])!.args.at(-1)!);
+      return names.flatMap((name, i) => (pattern.test(name) ? [i] : []));
+    });
+    expect(selected).toEqual([[0, 1, 2, 3], [0, 1], [0], [2]]);
   });
 
   it("joins the parts of a title", () => {

@@ -42,7 +42,7 @@ import { Screenshots } from "./Screenshots";
 import { RatingLabel } from "./Stars";
 import { CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
-import { formatDownloads, groupMarket, monogram, suggestedFor, suggestionPaths } from "./market";
+import { formatDownloads, groupMarket, type MarketSort, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
 import { localizeContributions, usePluginCatalogs, usePluginT } from "./pluginText";
 import { itemsOf, uiPoint } from "./projection";
@@ -1623,6 +1623,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedCatalogId, setSelectedCatalogId] = useState<string | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
+  const marketList = useRef<HTMLUListElement>(null);
   const [stacked, setStacked] = useState(false);
 
   useLayoutEffect(() => {
@@ -1642,6 +1643,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
     void refreshMarket(false);
   }, []);
   const [selectedMarketId, setSelectedMarketId] = useState<string | null>(null);
+  const [marketSort, setMarketSort] = useState<MarketSort>("relevance");
   const [category, setCategory] = useState<Category | "all">("all");
   // Opened as `plugins#themes` (Appearance › Get more themes): browse the marketplace's themes.
   const { focus, consume } = useSettingsPageFocus();
@@ -1674,10 +1676,16 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
     [market, query, category],
   );
   const suggestions = useSuggestions(market);
+  // Check the entire index so filtering never changes the selected order.
+  const canSort = (key: MarketSort) =>
+    key === "rating" || key === "updatedAt" || key === "publishedAt"
+      ? !!market?.some((entry) => entry[key] != null)
+      : true;
+  const sort = canSort(marketSort) ? marketSort : "relevance";
   const browsing = !query.trim() && category === "all";
   const groups = useMemo(
-    () => groupMarket(marketShown, query, browsing, suggestions),
-    [marketShown, query, browsing, suggestions],
+    () => groupMarket(marketShown, query, browsing, suggestions, sort),
+    [marketShown, query, browsing, suggestions, sort],
   );
   const marketOrder = [...groups.suggested, ...groups.featured, ...groups.community];
 
@@ -1745,6 +1753,29 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
     setSelectedId(id);
   };
 
+  const openSort = (e: MouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const choice = (key: MarketSort, label: string): MenuItem => ({
+      label,
+      checked: sort === key,
+      disabled: !canSort(key),
+      run: () => {
+        setMarketSort(key);
+        if (collapsed.has("community")) toggleGroup("community");
+        if (marketList.current) marketList.current.scrollTop = 0;
+      },
+    });
+    showContextMenu({ x: r.left, y: r.bottom + 2 }, [
+      { kind: "header", label: "Sort By" },
+      choice("relevance", tx("Relevance")),
+      choice("downloads", tx("Downloads")),
+      choice("name", tx("Name")),
+      choice("rating", tx("Rating")),
+      choice("updatedAt", tx("Updated")),
+      choice("publishedAt", tx("Newly Published")),
+    ]);
+  };
+
   const openGear = (e: MouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     showContextMenu(
@@ -1810,7 +1841,16 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
               aria-label="Filter plugins"
             />
             {tab === "marketplace" && (market?.length ?? 0) > 0 && (
-              <CategoryFilter market={market ?? []} value={category} onChange={setCategory} />
+              <div className={styles.marketFilters}>
+                <CategoryFilter market={market ?? []} value={category} onChange={setCategory} />
+                <IconButton
+                  icon="sort"
+                  title="Sort By"
+                  aria-haspopup="menu"
+                  tone={sort === "relevance" ? "default" : "accent"}
+                  onClick={openSort}
+                />
+              </div>
             )}
           </div>
           {tab === "installed" ? (
@@ -1825,7 +1865,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
               )}
             </ul>
           ) : (
-            <ul className={styles.list} aria-label={tx("Available plugins")}>
+            <ul ref={marketList} className={styles.list} aria-label={tx("Available plugins")}>
               {marketError && <li className={clsx(styles.listEmpty, styles.errorText)}>{marketError}</li>}
               <MarketGroup
                 idPrefix="suggested"

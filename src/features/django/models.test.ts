@@ -82,6 +82,140 @@ describe("Django field lookups", () => {
     expect(labels("shop.Tag", [])).toEqual(["pk", "id", "label"]);
   });
 
+  const shapes = (text: string) =>
+    parseModels(text, "shop").map((m) => [m.name, m.bases, m.fields.map((f) => f.name)] as const);
+
+  it("reads a class whose bases are on several lines", () => {
+    expect(
+      shapes(`class Coffee(
+    Named,  # the title
+    make_base(Priced, "a)"),
+    mixins.Stamped,
+    metaclass=Meta,
+):
+    price = models.DecimalField()
+
+
+class Tea(Named, Stamped
+):
+    origin = models.CharField()
+
+
+class Cup(
+    Named
+): pass
+`),
+    ).toEqual([
+      ["Coffee", ["Named", 'make_base(Priced, "a)")', "Stamped"], ["price"]],
+      ["Tea", ["Named", "Stamped"], ["origin"]],
+      ["Cup", ["Named"], []],
+    ]);
+  });
+
+  it("isn't misled by text and brackets at column 0", () => {
+    expect(
+      shapes(`"""
+class Example(models.Model):
+    fake = models.CharField()
+"""
+class Coffee(Named):
+    """
+Sold by the cup.
+"""
+    name = models.CharField(
+        max_length=10,
+)
+    price = models.DecimalField()
+other = models.CharField()
+
+
+class Broken(Named):
+    a = models.CharField(
+    b = models.CharField(default="x)
+    c = models.CharField(default="x)
+def helper():
+    d = models.CharField()
+
+
+class Open(Named
+
+
+class Tea(Named):
+    origin = models.CharField()
+`),
+    ).toEqual([
+      ["Coffee", ["Named"], ["name", "price"]],
+      ["Broken", ["Named"], ["a", "b", "c"]],
+      ["Open", [], []],
+      ["Tea", ["Named"], ["origin"]],
+    ]);
+  });
+
+  it("reads a relation's model from to=", () => {
+    const [category, coffee] = parseModels(
+      `class Category(models.Model):
+    parent = models.ForeignKey(on_delete=models.CASCADE, to="self")
+
+
+class Coffee(models.Model):
+    category = models.ForeignKey(to=Category, to_field="slug", on_delete=models.CASCADE)
+    tags = models.ManyToManyField(to="blog.Tag")
+    maker = models.ForeignKey(to_field="slug", on_delete=models.CASCADE)
+    size = models.CharField(to="self")
+`,
+      "shop",
+    );
+    expect(category!.fields.map((f) => f.to)).toEqual(["self"]);
+    expect(coffee!.fields.map((f) => f.to)).toEqual(["Category", "blog.Tag", undefined, undefined]);
+    const related = modelFields([category!, coffee!]);
+    expect(lookupOptions(related, "shop.Coffee", ["category", "parent"]).map((o) => o.label)).toContain("coffee");
+  });
+
+  it.each([
+    ["from django.db import models", "models.Model"],
+    ["from django.contrib.gis.db import models as gis", "gis.Model"],
+    ["import django.db.models", "django.db.models.Model"],
+    ["from django.db.models import CharField, Model", "Model"],
+    ["from django.db.models import (\n    CharField,\n    Model as Base,\n)", "Base"],
+  ])("keeps the fields of a project model named Model to itself: %s", (imports, base) => {
+    const cars = parseModels(`${imports}\n\nclass Car(${base}):\n    plate = models.CharField()\n`, "cars");
+    const parts = parseModels(
+      `from django.db import models\n\nclass Model(models.Model):\n    year = models.IntegerField()\n\nclass Base(models.Model):\n    x = models.IntegerField()\n`,
+      "cars",
+    );
+    expect(
+      modelFields([...parts, ...cars])
+        .get("cars.Car")!
+        .map((f) => f.name),
+    ).toEqual(["pk", "id", "plate"]);
+  });
+
+  it("still inherits from the project's own class named Model", () => {
+    const core = `from django.db import models as dj\n\nclass Model(dj.Model):\n    created = dj.DateTimeField()\n`;
+    const inherits = (text: string) =>
+      modelFields([...parseModels(core, "core"), ...parseModels(text, "shop")])
+        .get("shop.Coffee")!
+        .some((f) => f.name === "created");
+    expect(inherits("from core.models import Model\nclass Coffee(Model):\n    pass\n")).toBe(true);
+    expect(inherits("from core import models\nclass Coffee(models.Model):\n    pass\n")).toBe(true);
+    // Imported over Django's, or Django's only inside a function.
+    const django = "from django.db.models import Model";
+    expect(inherits(`${django}\nfrom core.models import Model\nclass Coffee(Model):\n    pass\n`)).toBe(true);
+    expect(inherits(`from core.models import Model\ndef f():\n    ${django}\nclass Coffee(Model):\n    pass\n`)).toBe(
+      true,
+    );
+    // Defined over the import in the same file.
+    const over = parseModels(
+      "from django.db.models import Model\nclass Model(Model):\n    created = DateTimeField()\nclass Coffee(Model):\n    pass\n",
+      "shop",
+    );
+    expect(
+      modelFields(over)
+        .get("shop.Coffee")!
+        .map((f) => f.name),
+    ).toContain("created");
+  });
+
   it("offers inherited fields, <fk>_id, and reverse relations by their query name", () => {
     expect(labels("shop.Coffee", [])).toEqual([
       "pk",
@@ -257,6 +391,16 @@ describe("project models", () => {
     };
     expect(await complete("/p/shop/views.py", "Product.objects.filter(")).toEqual(["pk", "id", "title"]);
     expect(await complete("/p/accounts/views.py", "User.objects.filter(")).toEqual(["pk", "id"]);
+  });
+
+  it("knows a model of a package by the base it imports from Django", async () => {
+    ipc.files = {
+      "/p/shop/models/__init__.py": "",
+      "/p/shop/models/product.py": `from django.db import models\n${model("Product", "objects = Manager()")}`,
+      "/p/shop/models/schema.py": model("Product", "name: str", "BaseModel"),
+      "/p/build/lib/shop/models.py": model("Product", "old = models.CharField()"),
+    };
+    expect(await complete("/p/shop/views.py", "Product.objects.filter(")).toEqual(["pk", "id"]);
   });
 
   it("takes the closest app that has the model", async () => {

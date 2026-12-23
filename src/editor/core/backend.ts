@@ -187,6 +187,7 @@ const EXT_LANG: Record<string, string> = {
   java: "java",
   cs: "csharp",
   py: "python",
+  rb: "ruby",
   php: "php",
   phtml: "php",
   php3: "php",
@@ -282,6 +283,15 @@ const MEM_LANGUAGES: LanguageInfo[] = [
     lineComment: "//",
     blockComment: ["/*", "*/"],
     indent: { tabSize: 4, insertSpaces: true },
+  },
+  {
+    id: "ruby",
+    name: "Ruby",
+    extensions: ["rb"],
+    uiMode: "Ruby",
+    lineComment: "#",
+    blockComment: null,
+    indent: { tabSize: 2, insertSpaces: true },
   },
   {
     id: "python",

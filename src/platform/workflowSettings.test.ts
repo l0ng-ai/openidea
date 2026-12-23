@@ -174,16 +174,24 @@ describe("validateWorkflow", () => {
       openToolWindow: "onError",
       focusToolWindow: "never",
       xcodeIndexBuild: true,
+      javacVmOptions: "",
       javacOptions: "",
     });
     expect(
       validateWorkflow({
-        build: { openToolWindow: "always", focusToolWindow: "always", xcodeIndexBuild: false, javacOptions: "-g" },
+        build: {
+          openToolWindow: "always",
+          focusToolWindow: "always",
+          xcodeIndexBuild: false,
+          javacVmOptions: "-Xss8m",
+          javacOptions: "-g",
+        },
       }).build,
     ).toEqual({
       openToolWindow: "always",
       focusToolWindow: "always",
       xcodeIndexBuild: false,
+      javacVmOptions: "-Xss8m",
       javacOptions: "-g",
     });
     expect(
