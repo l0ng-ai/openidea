@@ -78,8 +78,10 @@ and may not leave it. The other manifest fields are on [Manifest](/en/plugins/ma
   font settings keep working.
 - The conversation's layout is themeable through `--agent-conversation-width` and the
   `--agent-chat-*` variables of the `:root` block in `tokens.css`:
-  `--agent-conversation-width` sets the message column width (ignored while the **Fit
-  conversation to the window width** setting is on), `--agent-chat-line-height` and
+  `--agent-conversation-width` sets the message column of a chat at Normal width, and
+  `--agent-conversation-width-wide` at Wide (never narrower than Normal). Both are ignored at
+  Full Width, which chats without their own width use while the **Fit conversation to the
+  window width** setting is on. `--agent-chat-line-height` and
   `--agent-chat-line-height-phone` set the line height of message text, and
   `--agent-chat-row-gap`, `--agent-chat-process-gap`, `--agent-chat-block-gap`,
   `--agent-chat-list-gap`, `--agent-chat-head-gap`, `--agent-chat-agent-gap`,

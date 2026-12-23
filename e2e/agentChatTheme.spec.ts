@@ -189,3 +189,15 @@ test("a theme's tokens set the conversation width, spacing and line height", asy
   await expect.poll(async () => (await measure(page)).lineHeight).toBeCloseTo(1.55, 2);
   expect((await measure(page)).rowWidth).toBe(900);
 });
+
+test("Wide is never narrower than a theme's normal column", async ({ page }) => {
+  await page.setViewportSize({ width: 2200, height: 900 });
+  await openConversation(page);
+  await page
+    .locator("[data-testid='session-header']:visible")
+    .getByRole("button", { name: "Wide", exact: true })
+    .click();
+  await expect.poll(async () => (await measure(page)).rowWidth).toBe(1300);
+  await page.evaluate(() => document.documentElement.style.setProperty("--agent-conversation-width", "1500px"));
+  await expect.poll(async () => (await measure(page)).rowWidth).toBe(1500);
+});

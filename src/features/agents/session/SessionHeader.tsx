@@ -20,6 +20,7 @@ import { formatSentAt } from "../conversation";
 import { branchLabel, hasTaskTerminal, isBusy, sessionKey, statusLabel } from "../model";
 import { agentIcon, openComparison, openTask, useAgents } from "../store";
 import { taskMenu } from "../taskActions";
+import { ChatWidthActions } from "./ChatWidthActions";
 import { isExternalWorktreeTask, isWorktreeSession } from "../worktreePath";
 
 export function SessionHeader({
@@ -167,6 +168,7 @@ export function SessionHeader({
       </div>
 
       <div className={styles.sessionHeaderRight}>
+        <ChatWidthActions task={task} />
         {task.swarm?.member === "coordinator" && (
           <IconButton
             size="small"

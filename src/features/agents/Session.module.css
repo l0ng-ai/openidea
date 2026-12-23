@@ -31,12 +31,20 @@
 .fitWidth .stream {
   --session-content-width: 100%;
 }
+.wideWidth {
+  --session-content-width: max(var(--agent-conversation-width), var(--agent-conversation-width-wide));
+}
+.wideWidth .userMessage > .user,
+.wideWidth .userMessage > .editCard,
+.wideWidth .userMessage > .editNote,
+.wideWidth .userMessage > .editError,
 .fitWidth .userMessage > .user,
 .fitWidth .userMessage > .editCard,
 .fitWidth .userMessage > .editNote,
 .fitWidth .userMessage > .editError {
   max-width: var(--session-card-width);
 }
+.wideWidth .userMessage > .editCard,
 .fitWidth .userMessage > .editCard {
   width: var(--edit-width, var(--session-card-width));
 }
@@ -3181,6 +3189,14 @@
   flex: none;
   align-items: center;
   gap: var(--space-1);
+}
+
+.chatWidthActions {
+  display: flex;
+  align-items: center;
+}
+.session[data-within-normal-width] .chatWidthActions {
+  display: none;
 }
 
 /* Unified Activity bar attached above the composer (priority-ordered live state). */

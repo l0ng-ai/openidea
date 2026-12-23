@@ -47,6 +47,7 @@ import { FoldedContent } from "./session/Folds";
 import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
+import { useChatWidth } from "./chatWidth";
 import { Stream } from "./session/Stream";
 import { openSessionUsage, useObservabilityUi } from "./observabilityModel";
 import {
@@ -106,18 +107,41 @@ function syncSessionBreakpoints(el: HTMLElement, width: number) {
   }
 }
 
+/**
+ * Marks a session no wider than the Normal column, where every chat width looks the same. The
+ * column is themeable, so it is read rather than listed in `SESSION_WIDTH_BREAKPOINTS`.
+ */
+function syncWithinNormalWidth(el: HTMLElement, width: number) {
+  if (width <= 0) return;
+  const column = /^([\d.]+)px$/.exec(getComputedStyle(el).getPropertyValue("--agent-conversation-width").trim());
+  el.toggleAttribute("data-within-normal-width", !!column && width <= Number(column[1]));
+}
+
 function useSessionBreakpoints(ref: RefObject<HTMLDivElement | null>, active: boolean) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || !active) return;
-    syncSessionBreakpoints(el, el.clientWidth);
-    if (typeof ResizeObserver === "undefined") return;
+    const sync = (width: number) => {
+      syncSessionBreakpoints(el, width);
+      syncWithinNormalWidth(el, width);
+    };
+    sync(el.clientWidth);
+    // A theme may change the Normal column without resizing the session.
+    const theme = new MutationObserver(() => syncWithinNormalWidth(el, el.clientWidth));
+    theme.observe(el.ownerDocument.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-plugin-theme"],
+    });
+    if (typeof ResizeObserver === "undefined") return () => theme.disconnect();
     const ro = new ResizeObserver((entries) => {
       const width = entries[entries.length - 1]?.contentBoxSize?.[0]?.inlineSize ?? el.clientWidth;
-      syncSessionBreakpoints(el, width);
+      sync(width);
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      theme.disconnect();
+      ro.disconnect();
+    };
   }, [ref, active]);
 }
 
@@ -169,6 +193,8 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const [turnsRequest, setTurnsRequest] = useState(0);
   const [inputFocus, setInputFocus] = useState(0);
   const { fitWindowWidth } = useAgentSettings();
+  const chosenWidth = useChatWidth(task);
+  const chatWidth = phone ? (fitWindowWidth ? "full" : "normal") : chosenWidth;
   const sessionRoot = useRef<HTMLDivElement>(null);
   useSessionBreakpoints(sessionRoot, shown && !!task);
   const { fontZoom, zoomStyle, customChat, indicator } = useAgentFontZoomSurface(
@@ -225,7 +251,12 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   return (
     <div
       ref={sessionRoot}
-      className={clsx(styles.session, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
+      className={clsx(
+        styles.session,
+        docked && styles.docked,
+        chatWidth === "wide" && styles.wideWidth,
+        chatWidth === "full" && styles.fitWidth,
+      )}
       style={zoomStyle}
       data-agent-custom-chat={customChat ? "" : undefined}
       onFocusCapture={() => shown && setFocusedSession(session)}
@@ -265,6 +296,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
             findFocus={findFocus}
             turnsRequest={turnsRequest}
             fontZoom={fontZoom}
+            chatWidth={chatWidth}
             onCloseFind={() => setFinding(false)}
             drafts={drafts}
           />

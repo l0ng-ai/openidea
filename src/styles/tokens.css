@@ -65,6 +65,7 @@ html[data-os="windows"] {
      them, and the line height of message text. Themes may override them (plugins/themes.md);
      these are the built-in values. */
   --agent-conversation-width: 900px;
+  --agent-conversation-width-wide: 1300px;
   --agent-chat-line-height: 1.4;
   --agent-chat-line-height-phone: 1.55;
   --agent-chat-stream-padding: var(--space-3);

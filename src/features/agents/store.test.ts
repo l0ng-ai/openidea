@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentEvent, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
+import { setChatWidth, useChatWidths } from "./chatWidth";
 import { connect, disconnect, openHome, startTask, updateComposer, useAgents } from "./store";
 import { HOME } from "./storeState";
 
@@ -147,6 +148,15 @@ it("drops a task removed before the snapshot resolves", async () => {
   expect(useAgents.getState().unread.has("one")).toBe(false);
   expect(backend.closeInput).toHaveBeenCalledTimes(1);
   expect(backend.closeInput).toHaveBeenCalledWith("agent:one");
+});
+
+it("forgets the chat width of a removed task", async () => {
+  setChatWidth("one", "wide");
+  setChatWidth("two", "full");
+  backend.tasks = [task("one"), task("two")];
+  await connect();
+  backend.channel!.onmessage({ type: "removed", id: "one" });
+  expect(useChatWidths.getState().byTask).toEqual({ two: "full" });
 });
 
 it("keeps that status when connect resumes", async () => {

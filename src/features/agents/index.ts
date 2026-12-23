@@ -6,14 +6,14 @@
 import { createElement } from "react";
 import { onPhoneReconnect } from "@/phone/session";
 import { phoneServes } from "@/phone/route";
-import { registerActions } from "@/platform/actions";
+import { registerActions, type Action } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { projectLocation, useRemote } from "@/platform/remote";
 import { tx } from "@/platform/i18n";
 import { clearContext, setContext } from "@/platform/context";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { executeAction } from "@/platform/actions";
-import { Badge, lazyComponent, lazyWhen } from "@/ui";
+import { Badge, lazyComponent, lazyWhen, type IconName } from "@/ui";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { call, commands } from "@/platform/ipc";
 import {
@@ -118,6 +118,7 @@ import {
   trackComparisonAvailability,
   useAgentsHeaderMenu,
 } from "./taskActions";
+import { setChatWidth, trackChatWidthsElsewhere, type ChatWidth } from "./chatWidth";
 import { useTaskListOptions } from "./taskListOptions";
 import { sortTasksBy } from "./storeOrganize";
 import { installReadAloud } from "./readAloud";
@@ -185,6 +186,30 @@ function trackTabIcons(): () => void {
   });
 }
 
+/** The task an action is about: the one it was given, or the chat on screen. */
+function actionTask(arg: unknown): string | null {
+  if (typeof arg === "string") return arg;
+  const input = maybeEditorService()?.activeInput?.();
+  return input?.kind === SESSION_KIND ? (input.data as { task: string }).task : useAgents.getState().docked;
+}
+
+function chatWidthAction(id: string, title: string, width: ChatWidth, icon: IconName): Action {
+  return {
+    id,
+    title,
+    description: "Sets the width of the current agent chat, and the default for new chats.",
+    category: "Agents",
+    icon,
+    when: "projectOpen",
+    keywords: ["chat", "conversation", "width", "column", "layout"],
+    enabled: ({ arg }) => !!actionTask(arg),
+    run: ({ arg }) => {
+      const task = actionTask(arg);
+      if (task) setChatWidth(task, width);
+    },
+  };
+}
+
 /** A lightweight editor window has agents only once it shows a conversation. */
 const agentsHere = () => !auxiliaryWindow() || useAgents.getState().loaded;
 
@@ -206,6 +231,7 @@ export function activate(): () => void {
     trackTabIcons(),
     trackAgentPreferences(),
     trackRemovedElsewhere(),
+    trackChatWidthsElsewhere(),
     trackNetworkOnline(),
     onPhoneReconnect({
       async resume(signal) {
@@ -593,6 +619,9 @@ export function activate(): () => void {
         keyWhen: "agentEffortAvailable && !popupOpen",
         run: cycleFocusedEffort,
       },
+      chatWidthAction("agents.chatWidthNormal", "Normal Width", "normal", "chat-width-normal"),
+      chatWidthAction("agents.chatWidthWide", "Wide", "wide", "chat-width-wide"),
+      chatWidthAction("agents.chatWidthFull", "Full Width", "full", "chat-width-full"),
       {
         id: "agents.showUsage",
         title: "Show Agent Session Usage",
