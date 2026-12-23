@@ -108,10 +108,18 @@ function matchingBrace(masked: string, open: number): number {
   return -1;
 }
 
-/** Index of the first `ch` outside the brackets of `s`, or -1. `<` and `>` inside `()` or `[]` can be operators. */
+/** The name of an operator function written with angle brackets (`operator<`, `operator<<=`, `operator->`). */
+const ANGLE_OPERATOR = /\boperator\s*(?:<=>|<<?=?|>>?=?|->\*?)/y;
+
+/**
+ * Index of the first `ch` outside the brackets of `s`, or -1. `<` and `>` inside `()` or `[]`, and
+ * in the name of an operator function, are not brackets.
+ */
 function topLevel(s: string, ch: string): number {
   const open: string[] = [];
   for (let i = 0; i < s.length; i++) {
+    ANGLE_OPERATOR.lastIndex = i;
+    if (s[i] === "o" && ANGLE_OPERATOR.test(s)) i = ANGLE_OPERATOR.lastIndex;
     const c = s[i]!;
     if (c === ch && !open.length) return i;
     const inside = open.at(-1);
