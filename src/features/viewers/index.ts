@@ -8,6 +8,7 @@ import { registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { call, commands, isErrorKind } from "@/platform/ipc";
 import { activeEditor, intentionProviders, registerEditorContribution, useEditorRegistry } from "@/editor/api";
+import { registerLanguageSemantics } from "@/editor/lsp/semantic/languages";
 import { openWithSystemApp } from "@/platform/fileManager";
 import { onFileTypesChange } from "@/platform/fileTypes";
 import { basename, useProject } from "@/platform/project";
@@ -45,6 +46,7 @@ import { ImageViewer, toggleChessboard, toggleGrid, useImageViewers } from "./Im
 import { HexViewer } from "./HexViewer";
 import { MediaViewer } from "./MediaViewer";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
+import { markdownGenerateEntries } from "./markdown/generate";
 import { registerMarkdownLiveSource } from "./markdown/live";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
 import { reformatTableIntentions } from "./markdown/reformatTable";
@@ -212,6 +214,7 @@ function markdownActions(): Action[] {
 }
 
 export function activate(): () => void {
+  registerLanguageSemantics("markdown", { generate: markdownGenerateEntries });
   const disposers = [
     // Open tabs gain or lose the Markdown preview when File Types change.
     onFileTypesChange(() =>

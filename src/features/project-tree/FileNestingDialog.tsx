@@ -89,6 +89,9 @@ function FileNestingDialog() {
         <p className={styles.hint}>
           <T>Within a directory, a file nests under a parent when stripping the suffixes leaves the same name.</T>
         </p>
+        <p className={styles.hint}>
+          <T>In the child suffix, * matches any characters, e.g. .*.tsx.</T>
+        </p>
         <div className={styles.headerRow}>
           <span className={styles.headerLabel}>
             <T>Parent file suffix</T>

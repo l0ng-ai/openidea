@@ -997,6 +997,43 @@ fn maven_runner_jre_overrides_the_project_jdk() {
     }
 }
 
+/// #12492: a member attached to the workspace with no Maven JDK of its own runs on the primary
+/// project's; its own choices still win.
+#[test]
+fn a_workspace_member_inherits_the_maven_runner_jre() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let (primary, member) = (base.join("primary"), base.join("member"));
+    for jdk in ["primary/runner-jdk", "primary/project-jdk", "member/runner-jdk", "member/project-jdk"] {
+        fake_jdk(&base.join(jdk));
+    }
+    let settings = |runner: &str, jdk: &str| {
+        let mut s = Settings::default();
+        s.languages.java.maven.runner_jre = runner.into();
+        s.languages.java.jdk = jdk.into();
+        s
+    };
+    // (primary's runner JRE and JDK, member's runner JRE and JDK, the configuration's own, what it runs on)
+    for (p, m, own, expected) in [
+        (("runner-jdk", "project-jdk"), ("", ""), None, "primary/runner-jdk"),
+        (("", "project-jdk"), ("", ""), None, "primary/project-jdk"),
+        (("runner-jdk", ""), ("runner-jdk", ""), None, "member/runner-jdk"),
+        (("runner-jdk", ""), ("", "project-jdk"), None, "member/project-jdk"),
+        (("runner-jdk", ""), ("", ""), Some("member/explicit"), "member/explicit"),
+    ] {
+        let mut config = run("maven", "mvn", &["install"]);
+        config.id = if own.is_some() { "user-1" } else { "maven:goal:pom.xml:install" }.into();
+        config.detected = false;
+        if let Some(own) = own {
+            config.env.insert("JAVA_HOME".into(), base.join(own).to_string_lossy().into_owned());
+        }
+        let primary_settings = settings(p.0, p.1);
+        let fallback = Some((primary.as_path(), &primary_settings));
+        crate::apply::prepare_maven_run_in(&mut config, &member, fallback, &settings(m.0, m.1));
+        assert_eq!(config.env["JAVA_HOME"], base.join(expected).to_string_lossy(), "{p:?} {m:?}");
+    }
+}
+
 /// #2433: a `JAVA_HOME` an IDE-generated build-tool configuration carries came from Settings, so
 /// a corrected setting reaches the next run — also when an older version baked the value into a
 /// temporary configuration (and persisted it). A configuration of the user's own keeps its

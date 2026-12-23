@@ -376,6 +376,7 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         "supportsDataBreakpoints": true,
                         "supportsStepInTargetsRequest": true,
                         "supportsRestartFrame": true,
+                        "supportsGotoTargetsRequest": !unity,
                         "supportsReadMemoryRequest": script.read_memory,
                         "supportsDisassembleRequest": script.disassemble.is_some(),
                         "supportsSteppingGranularity": script.disassemble.is_some(),
@@ -487,6 +488,19 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
             "restartFrame" => {
                 ok!(msg, Value::Null);
                 send!(json!({"type": "event", "event": "stopped", "body": {"reason": "restart", "threadId": 1}}));
+            }
+            // Line 99 has no code, line 98 is one the adapter refuses to jump to.
+            "gotoTargets" => {
+                let line = msg["arguments"]["line"].as_i64().unwrap();
+                let targets = if line == 99 { json!([]) } else { json!([{"id": line, "label": "here", "line": line}]) };
+                ok!(msg, json!({"targets": targets}));
+            }
+            "goto" if msg["arguments"]["targetId"] == 98 => send!(
+                json!({"type": "response", "request_seq": msg["seq"], "command": "goto", "success": false, "message": "can't jump into the middle of a block"})
+            ),
+            "goto" => {
+                ok!(msg, Value::Null);
+                send!(json!({"type": "event", "event": "stopped", "body": {"reason": "goto", "threadId": 1}}));
             }
             "next" if script.refuse_next => {
                 send!(
@@ -2621,6 +2635,43 @@ async fn smart_step_into_and_reset_frame() {
     h.manager.restart_frame(id, 11).await.unwrap();
     assert_eq!(h.request("restartFrame")["arguments"], json!({"frameId": 11}));
     h.wait_event(|e| matches!(e, DebugEvent::Stopped { reason, .. } if reason == "restart")).await;
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn set_next_statement_moves_the_execution_point() {
+    let h = harness(Script::default());
+    let path = PathBuf::from("/p/a.py");
+    let id = h.start(config()).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    assert!(h.manager.capabilities(id).unwrap().goto_targets);
+
+    h.manager.set_next_statement(id, 1, path.clone(), 9).await.unwrap();
+    assert_eq!(
+        h.request("gotoTargets")["arguments"],
+        json!({"source": {"path": "/p/a.py", "name": "a.py"}, "line": 10})
+    );
+    assert_eq!(requests(&h, "goto"), [json!({"threadId": 1, "targetId": 10})]);
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { reason, .. } if reason == "goto")).await;
+    assert!(!h.commands().contains(&"continue".to_owned()));
+
+    let none = h.manager.set_next_statement(id, 1, path.clone(), 98).await.unwrap_err();
+    assert!(none.message.contains("line 99"), "{}", none.message);
+    assert_eq!(requests(&h, "goto").len(), 1, "no target, nothing to go to");
+
+    let refused = h.manager.set_next_statement(id, 1, path, 97).await.unwrap_err();
+    assert!(refused.message.contains("middle of a block"), "{}", refused.message);
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn set_next_statement_is_not_offered_for_codelldb() {
+    let h = harness(Script::default());
+    let id = h.start(LaunchConfig { adapter: "codelldb".into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    assert!(!h.manager.capabilities(id).unwrap().goto_targets);
+    h.manager.set_next_statement(id, 1, PathBuf::from("/p/a.rs"), 9).await.unwrap_err();
+    assert!(!h.commands().contains(&"gotoTargets".to_owned()));
     h.manager.stop(id).await.unwrap();
 }
 
