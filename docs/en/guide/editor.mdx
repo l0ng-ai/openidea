@@ -85,6 +85,8 @@ On an attribute of an HTML, XML or JSX tag, **Show Context Actions** (`⌥↵` /
 
 In an XML or JSX element without content, **Show Context Actions** › **Collapse empty tag** turns `<a></a>` into `<a/>`. It also works on components in Vue, Svelte and Astro files. HTML elements in those files and in HTML are left alone, and so is an element with whitespace between its tags, except a line break in JSX and components, which has no effect there.
 
+On a self-closing tag, **Show Context Actions** › **Expand tag** does the reverse: `<a/>` becomes `<a></a>`. It works in HTML too, where browsers ignore the slash and put what follows `<div/>` or `<script/>` inside the element. Elements that never have a closing tag, such as `<br/>`, are left alone, and so is an HTML tag that has its closing tag, as in `<div/>text</div>`.
+
 In the text of an HTML or XML element, **Show Context Actions** › **Split current tag** closes the element at the caret and opens another one with the same attributes, except the id: `<p>one| two</p>` becomes `<p>one</p><p> two</p>`. It also works in Vue and Svelte files. It is not offered where the result would be invalid, such as in the root of an XML file or on `v-else`, and in an HTML, Vue or Svelte element whose own text has braces or template tags, such as `{{#if}}`, `{#if}` or `<% %>`, unless they are a Vue or Angular `{{ }}` interpolation.
 
 On a number in Java, JavaScript or TypeScript, **Show Context Actions** (`⌥↵` / `Alt+Enter`) writes an integer in another base (**Convert to hex**, **binary**, **octal** or **decimal**) and adds or removes the underscores between digit groups (`1000000` ↔ `1_000_000`).

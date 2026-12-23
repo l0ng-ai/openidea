@@ -814,8 +814,8 @@ const surroundWithAngles = EditorView.inputHandler.of((view, from, to, text) => 
 /**
  * Languages whose parser builds `@lezer/html`, `@lezer/xml`, or JSX / TSX
  * tag trees, where simultaneous `<tag></tag>` editing, splitting or joining a
- * tag's attributes and collapsing an empty tag work from the syntax tree without
- * a language server.
+ * tag's attributes and collapsing or expanding an empty tag work from the syntax
+ * tree without a language server.
  * Angular and Thymeleaf templates carry the `html` backend id; token-based
  * modes (`erb`, `blade`) have no syntax tree and stay out.
  */
