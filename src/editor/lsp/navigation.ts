@@ -1269,7 +1269,7 @@ async function gotoResolved(
   });
 }
 
-const WEB_LANGUAGES = new Set(["html", "jinja-html", "css", "scss", "less", "vue", "svelte"]);
+const WEB_LANGUAGES = new Set(["html", "jinja-html", "gohtml", "css", "scss", "less", "vue", "svelte"]);
 
 const WEB_SIGIL: Record<WebReferenceKind, string> = { class: ".", id: "#", anchor: "#", cssVariable: "" };
 

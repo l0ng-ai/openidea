@@ -20,6 +20,7 @@ export const EDIT_POINT_LANGUAGES = [
   "freemarker",
   "django-html",
   "jinja-html",
+  "gohtml",
   "javascript",
   "javascriptreact",
   "typescriptreact",

@@ -108,6 +108,8 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 在方法名后输入 `(` 会自动补上第一个参数，光标停在它后面：普通方法为 `self`，`@classmethod`、`__new__`、`__init_subclass__` 和 `__class_getitem__` 为 `cls`，`@staticmethod` 不补。紧接着手动输入参数（例如习惯性地输入 `self`）会替换已插入的内容。可在 **设置 › 编辑器 › 常规 › 智能键** 的 **Python** 分组中关闭 **定义方法时插入 'self'**。
 
+在语句中间按 Enter 时，语句仍保持为一条。在表达式、元组或 `from … import` 的名称列表中，会为其加上圆括号并对齐新行：`total = price + tax` 变为 `total = (price +` / `tax)`。不能加圆括号的位置（例如 `assert` 中，或 `with` 的各项之间）会在行尾加上反斜杠。在括号内 Python 会自动续行，因此只换行。若要始终使用反斜杠，请在 **设置 › 编辑器 › 常规 › 智能键** 的 **Python** 分组中关闭 **断行时使用圆括号代替反斜杠**。
+
 ### 格式化
 
 **重新格式化代码**（`⌘⌥L` / `Ctrl+Alt+L`）使用 Ruff。在 **设置 › 语言和框架 › Ruff** 中可以设置 Ruff 路径、配置目录、**格式化工具**（**自动（优先语言服务器）** 或 Ruff）以及 **保存时格式化**。不指定配置目录时，Ruff 读取最近的 `pyproject.toml`（`[tool.ruff]`）、`ruff.toml` 或 `.ruff.toml`。项目和用户配置里都没有时，Ruff 按编辑器使用的缩进和行宽格式化：先看文件的 `.editorconfig`（`indent_size`、`indent_style`、`max_line_length`），再看 **设置 › 编辑器 › 代码样式 › Python** 中设置的缩进、制表符和硬换行。两处都没设置的值不会传给 Ruff，Ruff 仍用自己的默认值（4 个空格、88 列）。

@@ -328,6 +328,13 @@ const OWN_MODES = [
     load: () => import("./helm").then((m) => m.goTemplate()),
   }),
   LanguageDescription.of({
+    name: "Go HTML Template",
+    alias: ["gohtml"],
+    extensions: ["gohtml"],
+    filename: /\.html?\.gotmpl$/i,
+    load: () => import("./gohtml").then((m) => m.goHtml()),
+  }),
+  LanguageDescription.of({
     name: "Helm Template",
     alias: ["helm-template"],
     load: () => import("./helm").then((m) => m.helmTemplate()),

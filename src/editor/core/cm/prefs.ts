@@ -82,6 +82,7 @@ import { cdata } from "./cdata";
 import { rubyInterpolation } from "./rubyInterpolation";
 import { attributeQuotes } from "./attributeQuotes";
 import { pythonSelf } from "./pythonSelf";
+import { enterInPythonStatement } from "./pythonEnter";
 import { tagAttributes } from "./tagAttributes";
 import { backspaceYamlMarker, enterInYamlSequence } from "./yamlSequence";
 import { textDrag } from "./textDrag";
@@ -890,6 +891,7 @@ const MARKUP_LANGUAGES = new Set([
   "jsp",
   "django-html",
   "jinja-html",
+  "gohtml",
   "twig",
   "freemarker",
   "php",
@@ -1268,6 +1270,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
     if (k.smartIndent) keys.push({ key: "Enter", run: enterInYamlSequence });
     keys.push({ key: "Backspace", run: backspaceYamlMarker });
   }
+  if (!o.readOnly && o.language === "python")
+    keys.push({ key: "Enter", run: enterInPythonStatement(k.parenthesizePythonOnEnter, k.smartIndent) });
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });
   if (k.backspaceUnindent === "none") keys.push({ key: "Backspace", run: deleteCharBackwardStrict });
   else if (smartBackspaceApplies(k.backspaceUnindent, o.language)) keys.push({ key: "Backspace", run: smartBackspace });
