@@ -10,6 +10,7 @@ import { inTripleQuotes, pythonBodyLine, pythonTargets } from "./pythonTargets";
 import { goTargets } from "./goTargets";
 import { csharpTargets } from "./csharpTargets";
 import { jsTargets } from "./jsTargets";
+import { spockFilter, spockTargets } from "./spockTargets";
 import { formatArgs } from "./configs";
 import type { RunConfig } from "@/platform/ipc";
 import { applicationConfig, junitRunnerConfig, jvmTestConfig, runsJunitInIde } from "./application";
@@ -52,6 +53,8 @@ export interface RunTarget {
   /** JVM: a JUnit `@Test` method (sbt's JUnit interfaces select one test by its name). */
   junit?: boolean;
   scalaFramework?: "munit" | "scalatest";
+  /** Groovy: a Spock specification or one of its feature methods. */
+  spock?: boolean;
 }
 
 /** Above this size we skip detection (generated / minified files). */
@@ -381,7 +384,7 @@ function javaKotlinTargets(text: string, relPath: string): RunTarget[] {
   });
 }
 
-/** Groovy: line-based (JUnit-style annotations only). */
+/** Groovy: line-based (JUnit-style annotations; Spock specifications are in `spockTargets.ts`). */
 function jvmTargets(lines: string[], relPath: string): RunTarget[] {
   const out: RunTarget[] = [];
   const stem = (relPath.split("/").pop() ?? relPath).replace(/\.[^.]+$/, "");
@@ -614,9 +617,13 @@ export function detectRunTargets(
         : [];
     case "go":
       return goTargets(text).filter((t) => t.kind === "main" || t.kind === "generate" || /_test\.go$/.test(relPath));
-    case "jvm":
+    case "jvm": {
       if (/\.(java|kts?)$/.test(relPath)) return javaKotlinTargets(text, relPath);
-      return /\.scala$/.test(relPath) ? scalaTargets(lines) : jvmTargets(lines, relPath);
+      if (/\.scala$/.test(relPath)) return scalaTargets(lines);
+      const spock = spockTargets(text);
+      const junit = jvmTargets(lines, relPath).filter((t) => !spock.some((s) => s.line === t.line));
+      return [...spock, ...junit].sort((a, b) => a.line - b.line);
+    }
     case "ruby":
       // RSpec files (`spec/`) are not Minitest.
       return /(^|\/)test_[^/]*\.rb$|_test\.rb$|(^|\/)tests?\//.test(relPath) ? rubyTargets(lines) : [];
@@ -712,6 +719,12 @@ export function targetConfig(
     // A Scala framework test name (`test("…")`) is not a JVM method: Gradle's `--tests` and
     // Surefire's `#method` select methods, so one such test has no run of its own.
     if (method && /\.scala$/.test(relPath) && !target.junit) return null;
+    // Spock compiles a feature to a method of another name: the builds select it by the feature's name,
+    // OpenIDEA's JUnit runner can't.
+    if (target.spock) {
+      const config = jvmTestConfig(file, target.className, method && spockFilter(method, file.kind));
+      return config && { ...config, name: target.name };
+    }
     return runsJunitInIde(file, content)
       ? junitRunnerConfig(target.className, method, relPath, configs)
       : jvmTestConfig(file, target.className, method);
