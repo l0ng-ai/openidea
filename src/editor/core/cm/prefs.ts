@@ -77,7 +77,7 @@ import {
 import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
 import { textDrag } from "./textDrag";
-import { stringClipboard } from "./stringClipboard";
+import { splitStringPaste, stringClipboard } from "./stringClipboard";
 import { filterCopiedText } from "./clipboard";
 import { clipboardHistoryExtension } from "../clipboardHistory";
 import { hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
@@ -393,7 +393,7 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
   return [
     explicitZeroIndentLine,
     EditorState.transactionFilter.of((tr: Transaction) => {
-      if (!tr.isUserEvent("input.paste") || !tr.docChanged) return tr;
+      if (!tr.isUserEvent("input.paste") || !tr.docChanged || tr.annotation(splitStringPaste)) return tr;
       const start = tr.startState;
       const changes: Array<{ from: number; to: number; text: string }> = [];
       tr.changes.iterChanges((from, to, _fb, _tb, inserted) => changes.push({ from, to, text: inserted.toString() }));
