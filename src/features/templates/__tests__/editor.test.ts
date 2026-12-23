@@ -55,6 +55,7 @@ const MODES: Record<string, string> = {
   python: "Python",
   java: "Java",
   go: "Go",
+  csharp: "C#",
   php: "PHP",
   ruby: "Ruby",
 };
@@ -443,6 +444,74 @@ describe("Go postfix templates", () => {
 
   it("returns from the closest function literal", async () => {
     expect(await expand("run(func() (int, error) {\n\terr.rr", "func f() error")).toContain("return 0, err");
+  });
+});
+
+it.each([
+  ["return", "  return foo({\n    a,\n  });"],
+  ["try", "  try {\n    foo({\n      a,\n    });\n  } catch (e) {\n    \n  }"],
+])("keeps the indentation of a multi-line expression in .%s", async (key, expected) => {
+  const v = await editor("typescript", `  foo({\n    a,\n  }).${key}`);
+  expect(expandPostfixAtCaret(v)).toBe(true);
+  await tick();
+  expect(v.state.doc.toString()).toBe(expected);
+});
+
+describe("C# postfix templates", () => {
+  const expand = async (code: string, rest = "") => {
+    const before = `class A\n{\n    void F()\n    {\n        ${code}`;
+    const v = await editor("csharp", `${before}${rest}\n    }\n}\n`, before.length, [indentUnit.of("    ")]);
+    if (!expandPostfixAtCaret(v)) return null;
+    await tick();
+    const doc = v.state.doc.toString();
+    return doc.slice(before.length - code.length, doc.length - "\n    }\n}\n".length);
+  };
+  const block = (head: string) => `${head}\n        {\n            \n        }`;
+
+  it.each([
+    ["ok.if", block("if (ok)")],
+    ["!list.Contains(x).if", block("if (!list.Contains(x))")],
+    ["ok.else", block("if (!ok)")],
+    ["await IsOpenAsync().else", block("if (!(await IsOpenAsync()))")],
+    ["user.null", block("if (user == null)")],
+    ["user!.Name.notnull", block("if (user!.Name != null)")],
+    ["user.nn", block("if (user != null)")],
+    ["items.foreach", block("foreach (var item in items)")],
+    ["items.for", block("for (var i = 0; i < items.Length; i++)")],
+    ["items.forr", block("for (var i = items.Length - 1; i >= 0; i--)")],
+    ["await LoadAsync().for", block("for (var i = 0; i < (await LoadAsync()).Length; i++)")],
+    ["ok.while", block("while (ok)")],
+    ["kind.switch", block("switch (kind)")],
+    ["_gate.lock", block("lock (_gate)")],
+    ["File.OpenRead(path).using", block("using (var resource = File.OpenRead(path))")],
+    ["user.Name.to", " = user.Name;"],
+    ["args.Object.var", "var objectValue = args.Object;"],
+    ["new List<int>().var", "var list = new List<int>();"],
+    ["new Person { Name = n }.var", "var person = new Person { Name = n };"],
+    ["new { a, b }.var", "var value = new { a, b };"],
+    ["await client.GetAsync(url).var", "var getAsync = await client.GetAsync(url);"],
+    ['$"hi {name}".return', 'return $"hi {name}";'],
+    ["items\n            .ToList().var", "var toList = items\n            .ToList();"],
+    ["item.yield", "yield return item;"],
+    ["new InvalidOperationException().throw", "throw new InvalidOperationException();"],
+    ["var a = ok.not", "var a = !ok"],
+    ["var a = LoadAsync().await", "var a = await LoadAsync()"],
+    ["var a = b.par", "var a = (b)"],
+    ["var a = b.cast", "var a = (() b)"],
+    ["var a = b.arg", "var a = Method(b)"],
+    ["var a = StringBuilder.new", "var a = new StringBuilder()"],
+    ["var a = List<int>.typeof", "var a = typeof(List<int>)"],
+    ["var a = text.parse", "var a = int.Parse(text)"],
+    ["var a = text.tryparse", "var a = int.TryParse(text, out var value)"],
+  ])("expands %s", async (code, expected) => {
+    expect(await expand(code)).toBe(expected);
+  });
+
+  it("offers statements only where one can start, and nothing in strings and comments", async () => {
+    expect(await expand("var a = items.foreach")).toBeNull();
+    expect(await expand("return ok.if")).toBeNull();
+    expect(await expand('Log("ok.par', '");')).toBeNull();
+    expect(await expand("// ok.par")).toBeNull();
   });
 });
 

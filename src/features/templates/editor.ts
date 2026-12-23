@@ -604,7 +604,10 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
   const withAction = !!t.action && !!getAction(t.action) && !diffPane;
   const candidates = candidatesFor(t, target, withAction);
   const run = (c: PostfixTarget["candidates"][number]) => {
-    const expr = t.wrapCompound && isCompound(c.text) ? `(${c.text})` : c.text;
+    // The snippet indents every line after the first, but not to the level `$EXPR$` has in the body.
+    const indent = /^[ \t]*/.exec(view.state.doc.lineAt(c.from).text)![0];
+    const text = c.text.replaceAll(`\n${indent}`, `\n${/^(\t*).*\$EXPR\$/m.exec(t.body)?.[1] ?? ""}`);
+    const expr = t.wrapCompound && isCompound(c.text) ? `(${text})` : text;
     // The key may have grown since the target was computed (completion).
     const end = Math.max(target.end, view.state.selection.main.head);
     if (withAction) {
@@ -627,7 +630,7 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
       })();
       return;
     }
-    const values = t.values?.(c.text, { state: view.state, pos: c.from });
+    const values = t.values?.(text, { state: view.state, pos: c.from });
     void expandInto(view, t, c.from, end, { predefined: { EXPR: expr, ...values }, expression: c.text });
   };
   if (candidates.length <= 1) {
