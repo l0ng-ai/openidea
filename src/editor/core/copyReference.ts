@@ -1,7 +1,8 @@
 /**
  * Edit › Copy Reference (⌥⇧⌘C): with the caret on a declaration's name, its
  * fully qualified name, built from the file's outline and the language's module
- * conventions; a configuration key in `.properties` and YAML (`server.port`);
+ * conventions; a configuration key in `.properties` and YAML (`server.port`); a
+ * property's path in JSON (`servers[0].port`);
  * anywhere else `path:line`, as in IDEA.
  */
 import { writeClipboardText } from "@/platform/clipboard";
@@ -152,6 +153,84 @@ export function propertiesKeyAt(
     logical = null;
   }
   return null;
+}
+
+const JSON_LANGUAGES = ["json", "jsonc"];
+export const isJsonLanguage = (language: string) => JSON_LANGUAGES.includes(language);
+export const JSON_WHEN = JSON_LANGUAGES.map((id) => `editorLangId == ${id}`).join(" || ");
+
+/** Property names and array indices from the root of a JSON document down to a value. */
+export type JsonPath = (string | number)[];
+
+const JSON_TOKEN = /\s+|\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)|["'{}[\]:,]|[^\s"'{}[\]:,/]+|\//g;
+const COLON_NEXT = /\s*:/y;
+
+/** The end of the string that opens at `from`, at the latest the end of its line. */
+function jsonStringEnd(text: string, from: number): number {
+  for (let i = from + 1; i < text.length; i++) {
+    if (text[i] === "\n") return i;
+    if (text[i] === text[from]) return i + 1;
+    if (text[i] === "\\" && text[i + 1] !== "\n") i++;
+  }
+  return text.length;
+}
+
+function jsonName(token: string): string {
+  try {
+    if (token[0] === '"') return JSON.parse(token) as string;
+  } catch {
+    // An unclosed string or a bad escape: the name as written.
+  }
+  return token.replace(/^(["'])(.*?)\1?$/, "$2");
+}
+
+/**
+ * The property or array element at `offset`: on its name or value, or right after its comma at a
+ * line end; between entries, the object or array around them. Empty at the root. Allows comments,
+ * JSON5 names and a document that is still being typed.
+ */
+export function jsonPathAt(text: string, offset: number): JsonPath {
+  const open: { array: boolean; index: number; step: string | number | null; done: boolean }[] = [];
+  const path = () => open.flatMap((o) => o.step ?? []);
+  for (let from = 0, to = 0; from <= offset && from < text.length; from = to) {
+    JSON_TOKEN.lastIndex = from;
+    const first = JSON_TOKEN.exec(text)![0];
+    const quoted = first === '"' || first === "'";
+    to = quoted ? jsonStringEnd(text, from) : from + first.length;
+    const token = quoted ? text.slice(from, to) : first;
+    const parent = open.at(-1);
+    if (/^[\s/]/.test(token)) {
+      if (parent?.done && token.slice(0, offset - from).includes("\n")) parent.step = null;
+    } else if (token === ",") {
+      if (offset < to || (offset === to && /^\s?$/.test(text.slice(to, to + 1)))) return path();
+      if (parent) Object.assign(parent, { index: parent.index + 1, step: null, done: false });
+    } else if (token === "}" || token === "]") {
+      open.pop();
+      if (offset <= to) return path();
+    } else if (token !== ":") {
+      if (parent?.array) parent.step = parent.index;
+      const opens = token === "{" || token === "[";
+      COLON_NEXT.lastIndex = to;
+      // A name follows an entry; before a colon, it also ends an entry that has no value yet.
+      const name = parent && !parent.array && !opens && (parent.step === null || parent.done || COLON_NEXT.test(text));
+      if (name) parent.step = jsonName(token);
+      if (parent) parent.done = !name;
+      if (offset < to || (offset === to && !opens)) return path();
+      if (opens) open.push({ array: token === "[", index: 0, step: null, done: false });
+    }
+  }
+  return path();
+}
+
+/** `servers[0].port`; `$[0].port` when the root is an array, as in IDEA. */
+export function jsonReference(path: JsonPath): string {
+  const text = path.map((step) => (typeof step === "number" ? `[${step}]` : `.${step}`)).join("");
+  return typeof path[0] === "number" ? `$${text}` : text.slice(1);
+}
+
+/** `/servers/0/port` (RFC 6901). */
+export function jsonPointer(path: JsonPath): string {
+  return path.map((step) => `/${String(step).replaceAll("~", "~0").replaceAll("/", "~1")}`).join("");
 }
 
 export function qualifiedReference(r: ReferenceInput): string {
