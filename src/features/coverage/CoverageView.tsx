@@ -1,8 +1,8 @@
-/** Coverage tool window: one tab per recent suite, a sortable tree of directories and files. */
+/** Coverage tool window: one tab per recent suite (and one for merged suites), a sortable tree of directories and files. */
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
-import { useTx } from "@/platform/i18n";
+import { tx, useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { EmptyState, Icon, IconButton, Tabs, Tree, fileIconName, T } from "@/ui";
 import { editorService, localChangedPaths, useLocalChanges } from "@/workbench/contributions";
@@ -12,6 +12,7 @@ import { coverageTree, formatPercent, sortTree, type CoverageNode, type SortKey 
 import {
   activeSuite,
   closeSuite,
+  MERGED_ID,
   selectSuite,
   setCoverageVisible,
   setHideFullyCovered,
@@ -22,22 +23,25 @@ import styles from "./Coverage.module.css";
 
 export function CoverageTabs() {
   const suites = useCoverage((s) => s.suites);
-  const activeId = useCoverage((s) => s.activeId);
+  const active = useCoverage((s) => activeSuite(s));
   if (!suites.length) return null;
   return (
     <Tabs
       variant="compact"
       aria-label="Coverage suites"
       className={styles.tabs}
-      activeId={activeId}
+      activeId={active?.id ?? null}
       onSelect={selectSuite}
       onClose={closeSuite}
-      items={suites.map((s) => ({
+      items={(active?.id === MERGED_ID ? [active, ...suites] : suites).map((s) => ({
         id: s.id,
         label: s.name,
         verbatim: true,
         closable: true,
-        tooltip: `${s.data.runner}, ${new Date(s.createdAt).toLocaleTimeString()}`,
+        tooltip:
+          s.id === MERGED_ID
+            ? tx`Merged coverage: ${s.name}`
+            : `${s.data.runner}, ${new Date(s.createdAt).toLocaleTimeString()}`,
       }))}
     />
   );
@@ -45,7 +49,7 @@ export function CoverageTabs() {
 
 export function CoverageHeaderActions() {
   const visible = useCoverage((s) => s.visible);
-  const hasSuite = useCoverage((s) => !!s.activeId);
+  const hasSuite = useCoverage((s) => s.activeIds.length > 0);
   const hideCovered = useCoverage((s) => s.hideFullyCovered);
   const onlyModified = useCoverage((s) => s.showOnlyModified);
   const hasVcs = useLocalChanges((s) => !!s.provider);

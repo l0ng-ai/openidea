@@ -40,8 +40,10 @@ import {
   cursorLineStart,
   deleteCharBackwardStrict,
   insertNewlineKeepIndent,
+  selectLineBoundaryForward,
   selectLineStart,
 } from "@codemirror/commands";
+import { templateStringOnBrace } from "./templateString";
 import { markdownImages } from "./markdownImages";
 import { verticalScrollOffset } from "./scrollOffset";
 import { selectionMarks } from "./selectionMarks";
@@ -56,6 +58,7 @@ import { enterAfterDocLineComment, enterInLineComment, lineCommentStyle, type Li
 import { closeJavadocTag, enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
 import { renderDocComments } from "./renderedDocs";
 import {
+  cursorLineEnd,
   rustLifetimeQuote,
   skipClosingBracket,
   enterInStringLiteral,
@@ -68,12 +71,15 @@ import {
   tabOut,
   templateBrace,
 } from "./smartKeys";
+import { enterAfterJsonProperty, JSON_LANGUAGES, jsonNameQuotes } from "./jsonTyping";
 import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
 import { emptyTag } from "./emptyTag";
 import { splitTag } from "./splitTag";
 import { cdata } from "./cdata";
+import { rubyInterpolation } from "./rubyInterpolation";
 import { attributeQuotes } from "./attributeQuotes";
+import { pythonSelf } from "./pythonSelf";
 import { tagAttributes } from "./tagAttributes";
 import { textDrag } from "./textDrag";
 import { splitStringPaste, stringClipboard } from "./stringClipboard";
@@ -1108,7 +1114,11 @@ export function prefsExtension(o: PrefsOptions): Extension {
   out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
   // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
   if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
+  // Before the pairing of `${`, which would keep the quotes.
+  if (k.templateStringOnBrace && !o.readOnly)
+    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
+  if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
   if (!k.surroundSelection) out.push(Prec.highest(noSurround));
   else if (!o.readOnly) out.push(surroundWithAngles);
   // Before the closing quote handler, which would step over the pair's second quote.
@@ -1117,11 +1127,14 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (k.pairQuotes && !o.readOnly && o.language)
     out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
   if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
+  if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
   if (k.tabOutOfPair) out.push(tabOut);
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));
   // After the input handlers that only watch typing: a macro being recorded must see the `>`.
   if (!o.readOnly && k.closeJavadocTags && o.language === "java") out.push(Prec.low(closeJavadocTag));
+  const json = !o.readOnly && JSON_LANGUAGES.has(o.language ?? "");
+  if (json && k.jsonQuoteNames) out.push(jsonNameQuotes);
   // Simultaneous `<tag></tag>` editing, from the syntax tree: every mode backed by
   // `@lezer/html` or `@lezer/xml` (HTML, XML, Avalonia XAML, UXML, Vue, Svelte, Angular,
   // Thymeleaf, JSP, Django, Jinja, Twig, FreeMarker, PHP, Razor, Astro), and JSX / TSX.
@@ -1173,6 +1186,11 @@ export function prefsExtension(o: PrefsOptions): Extension {
       { key: "Home", run: cursorLineStart, shift: selectLineStart, preventDefault: true },
       { mac: "Mod-ArrowLeft", run: cursorLineStart, shift: selectLineStart, preventDefault: true },
     );
+  if (!o.readOnly && k.endOnBlankLine)
+    keys.push(
+      { key: "End", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
+      { mac: "Mod-ArrowRight", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
+    );
   if (!o.readOnly && k.insertDocStub) keys.push({ key: "Enter", run: enterInDocComment(o.language) });
   if (!o.readOnly && k.insertDocStub && o.language === "python")
     keys.push({ key: "Enter", run: enterInDocstring(() => editorPrefs().docstringFormat) });
@@ -1184,6 +1202,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
       { key: "Enter", run: enterInLineComment },
       { key: "Enter", run: enterInStringLiteral(o.language ?? "") },
     );
+  if (json && k.jsonCommaOnEnter) keys.push({ key: "Enter", run: enterAfterJsonProperty(k.smartIndent) });
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });
   if (k.backspaceUnindent === "none") keys.push({ key: "Backspace", run: deleteCharBackwardStrict });
   else if (smartBackspaceApplies(k.backspaceUnindent, o.language)) keys.push({ key: "Backspace", run: smartBackspace });

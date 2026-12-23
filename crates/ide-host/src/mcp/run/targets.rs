@@ -365,16 +365,33 @@ fn go_subtests(lines: &[&str], start: usize, test: &str) -> Vec<Target> {
 re!(PHP_CLASS, r"^\s*(?:final\s+|abstract\s+|readonly\s+)*class\s+(\w+)(?:\s+extends\s+([\w\\]+))?");
 re!(PHP_TEST_CLASS, r"Test$|TestCase$");
 re!(PHP_ABSTRACT, r"^\s*abstract\b");
-re!(PHP_TEST_MARK, r"#\[\s*(?:\\?PHPUnit\\Framework\\Attributes\\)?Test\s*[\],(]|@test\b");
-re!(PHP_PUBLIC_FUNCTION, r"^\s*(?:(?:final|static)\s+)*public\s+(?:(?:final|static)\s+)*function\s+(\w+)\s*\(");
-re!(PHP_MEMBER, r"^\s*(?:(?:final|static)\s+)*(?:public|private|protected|function|const)\b");
+re!(PHP_TEST_ATTRIBUTE, r"#\[\s*(?:\\?PHPUnit\\Framework\\Attributes\\)?Test\s*[\],(]");
+re!(PHP_TEST_ANNOTATION, r"@test\b");
+re!(PHP_METHOD, r"^\s*(?:(?:final|static)\s+)*(public\s+)?(?:(?:final|static)\s+)*function\s+(\w+)\s*\(");
+re!(PHP_MEMBER, r"^\s*(?:(?:final|static)\s+)*(?:public|private|protected|function|const)\b|[;{}]");
+
+re!(PHP_STRING, r#"'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*""#);
+re!(PHP_ATTRIBUTES, r"^\s*(?:#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\]]*\])*\])*\]\s*)+");
 
 /// PHPUnit: classes named `*Test` / extending `TestCase`, and `test*` methods or `#[Test]` / `@test` ones.
-fn phpunit_targets(lines: &[&str]) -> Vec<Target> {
+/// `source` is the text after `php_source`; `@test` is read from `lines`, as it is in a comment.
+fn phpunit_targets(lines: &[&str], source: &str) -> Vec<Target> {
     let mut out = Vec::new();
+    let code = PHP_STRING.replace_all(source, "\"\"");
     let mut class: Option<String> = None;
     let mut marked = false;
-    for (i, line) in lines.iter().enumerate() {
+    let mut depth = 0;
+    let mut members = 0;
+    for (i, full) in code.split('\n').enumerate() {
+        let line = &*PHP_ATTRIBUTES.replace(full, "");
+        let outer = depth;
+        for ch in line.chars() {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
         if let Some(c) = PHP_CLASS.captures(line) {
             let test = PHP_TEST_CLASS.is_match(&c[1]) || c.get(2).is_some_and(|e| e.as_str().ends_with("TestCase"));
             class = (test && !PHP_ABSTRACT.is_match(line)).then(|| c[1].to_owned());
@@ -388,22 +405,30 @@ fn phpunit_targets(lines: &[&str]) -> Vec<Target> {
                 });
             }
             marked = false;
+            members = outer + 1;
+            if depth == outer && line.contains('}') {
+                class = None;
+            }
             continue;
         }
-        let Some(class) = &class else { continue };
-        if PHP_TEST_MARK.is_match(line) {
+        let Some(name) = &class else { continue };
+        if PHP_TEST_ATTRIBUTE.is_match(full) || PHP_TEST_ANNOTATION.is_match(lines[i]) {
             marked = true;
-            continue;
         }
-        let method = PHP_PUBLIC_FUNCTION.captures(line);
+        let method = PHP_METHOD.captures(line);
+        // A method without a modifier is public too; deeper in the body the same line is a nested function.
         if let Some(m) = &method
-            && (marked || m[1].starts_with("test"))
+            && (m.get(1).is_some() || outer == members)
+            && (marked || m[2].starts_with("test"))
         {
-            let path = vec![class.clone(), m[1].to_owned()];
+            let path = vec![name.clone(), m[2].to_owned()];
             out.push(Target { line: i, kind: Kind::Test, name: path.join("::"), path, pest: false });
         }
         if method.is_some() || PHP_MEMBER.is_match(line) {
             marked = false;
+        }
+        if outer >= members && depth < members {
+            class = None;
         }
     }
     out
@@ -418,14 +443,14 @@ re!(
     PHP_TOKEN,
     concat!(
         r#"'(?:\\[\s\S]|[^'\\])*'?|"(?:\\[\s\S]|[^"\\])*"?"#,
-        r"|//.*|#(?:[^\[\n].*)?|/\*[\s\S]*?(?:\*/|\z)",
+        r"|//(?:[^?\n]|\?+[^?>\n])*|#(?:(?:[^\[?\n]|\?+[^?>\n])(?:[^?\n]|\?+[^?>\n])*)?|/\*[\s\S]*?(?:\*/|\z)|\?>[\s\S]*?(?:<\?(?:[pP][hH][pP]|=)|\z)",
         r#"|<<<[ \t]*['"]?[\w\x80-\x{10FFFF}]+['"]?\r?\n"#,
     )
 );
 re!(PHP_LABEL, r"(?m)^[ \t]*[\w\x80-\x{10FFFF}]+");
 
-/// Keep line numbers and single-line literals, skipping comments and document strings.
-fn pest_source(text: &str) -> String {
+/// Keep line numbers and single-line literals, skipping comments, document strings and inline HTML.
+fn php_source(text: &str) -> String {
     let mut source = String::new();
     let mut start = 0;
     let mut cursor = 0;
@@ -452,10 +477,9 @@ fn pest_source(text: &str) -> String {
 }
 
 /// Pest calls named by a string literal, nested by indentation.
-fn pest_targets(text: &str) -> Vec<Target> {
+fn pest_targets(source: &str) -> Vec<Target> {
     let mut out = Vec::new();
     let mut stack: Vec<(usize, String)> = Vec::new();
-    let source = pest_source(text);
     let mut offset = 0;
     for (i, line) in source.split_inclusive('\n').enumerate() {
         let rest = &source[offset..];
@@ -671,8 +695,9 @@ pub fn detect(text: &str, rel: &str) -> Vec<Target> {
         let test_file = rel.ends_with("_test.go");
         go_targets(&lines).into_iter().filter(|t| t.kind == Kind::Main || test_file).collect()
     } else if rel.ends_with(".php") && PHP_TEST_FILE.is_match(rel) {
-        let mut targets = phpunit_targets(&lines);
-        targets.extend(pest_targets(text));
+        let source = php_source(text);
+        let mut targets = phpunit_targets(&lines, &source);
+        targets.extend(pest_targets(&source));
         targets.sort_by_key(|t| t.line);
         targets
     } else {
@@ -733,7 +758,7 @@ pub fn enclosing(text: &str, rel: &str, line: usize) -> Vec<Target> {
     let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
     let mut out = detect(text, rel);
     // Document strings can contain unmatched quotes or braces. Mask them once for all Pest bodies.
-    let source = (out.iter().any(|t| t.pest) && text.contains("<<<")).then(|| pest_source(text));
+    let source = (out.iter().any(|t| t.pest) && text.contains("<<<")).then(|| php_source(text));
     let pest_lines = source.as_deref().map(|s| s.split('\n').collect::<Vec<_>>());
     out.retain(|t| {
         let body = if t.pest { pest_lines.as_deref().unwrap_or(&lines) } else { &lines };
@@ -1534,11 +1559,144 @@ mod tests {
                 (6, Kind::Test, "CalcTest/subtracts".into()),
                 (7, Kind::Test, "CalcTest/testMultiply".into()),
                 (11, Kind::Test, "CalcTest/divides".into()),
+                (19, Kind::Test, "CalcTest/implicit".into()),
             ]
         );
         let configs = [phpunit("vendor/bin/phpunit", &[])];
         let run = target_config(Path::new("/p"), &targets[1], rel, &configs, &src).unwrap();
         assert_eq!(run.args, ["--filter", "/(CalcTest::adds( with data set .*)?)$/", rel]);
+    }
+
+    #[test]
+    fn phpunit_methods_without_a_modifier_or_after_an_attribute() {
+        let src = [
+            "<?php",
+            "class CalcTest extends TestCase",
+            "{",
+            "    function testImplicit() { $this->assertSame('}', close()); }",
+            "    static function testStatic() {}",
+            "    #[Test] public function attribute() {}",
+            "    #[Test] #[TestWith([1, 'a]'])] function attributes(int $a, string $b) {}",
+            "    /** @test */ function documented() {}",
+            "    #[Test] private function hidden() {}",
+            "    function afterHidden() {}",
+            "    public function testNested()",
+            "    {",
+            "        function testInner() {}",
+            "        $source = <<<PHP",
+            "class Generated {",
+            "    public function testGenerated() {}",
+            "PHP;",
+            "        new class { function testAnonymous() {} };",
+            "        new class {",
+            "            function testInAnonymous() {}",
+            "        };",
+            "    }",
+            "    /*",
+            "    function testCommented() {}",
+            "    */",
+            "    function testLast() {}",
+            "}",
+            "function testTopLevel() {}",
+            "final class EmptyTest extends TestCase {}",
+            "function testAfterEmpty() {}",
+        ]
+        .join("\n");
+        assert_eq!(
+            pick(&detect(&src, "tests/CalcTest.php")),
+            [
+                (1, Kind::Suite, "CalcTest".into()),
+                (3, Kind::Test, "CalcTest/testImplicit".into()),
+                (4, Kind::Test, "CalcTest/testStatic".into()),
+                (5, Kind::Test, "CalcTest/attribute".into()),
+                (6, Kind::Test, "CalcTest/attributes".into()),
+                (7, Kind::Test, "CalcTest/documented".into()),
+                (10, Kind::Test, "CalcTest/testNested".into()),
+                (25, Kind::Test, "CalcTest/testLast".into()),
+                (28, Kind::Suite, "EmptyTest".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn phpunit_markers_and_methods_around_generated_code_and_html() {
+        let src = [
+            "<?php",
+            "class PageTest extends TestCase {",
+            "    public function testGenerates() {",
+            "        $code = <<<'PHP'",
+            "    #[Test]",
+            "    /** @test */",
+            "    public function generated() {}",
+            "PHP;",
+            "    }",
+            "    public function helper() {}",
+            "    /*",
+            "    #[Test]",
+            "    public function old() {}",
+            "    */",
+            "    public static function provider() {}",
+            "    public function testHtml() { ?>",
+            "        <p>Don't panic {</p>",
+            "    <?php }",
+            "    public function testAfterHtml() {}",
+            "    #[Test]",
+            "    #[TestWith([",
+            "        [1],",
+            "    ])]",
+            "    function rows(array $row) {}",
+            "    #[TestWith([[1, 2], 3])] function testSum(array $a, int $b) {}",
+            "}",
+            "interface Named {",
+            "    function testName();",
+            "}",
+        ]
+        .join("\n");
+        assert_eq!(
+            pick(&detect(&src, "tests/PageTest.php")),
+            [
+                (1, Kind::Suite, "PageTest".into()),
+                (2, Kind::Test, "PageTest/testGenerates".into()),
+                (15, Kind::Test, "PageTest/testHtml".into()),
+                (18, Kind::Test, "PageTest/testAfterHtml".into()),
+                (23, Kind::Test, "PageTest/rows".into()),
+                (24, Kind::Test, "PageTest/testSum".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn phpunit_line_comments_end_at_a_closing_tag_and_classes_at_their_brace() {
+        let src = [
+            "<?php",
+            "class PageTest extends TestCase {",
+            "    public function testStyles() { // styles ?>",
+            "        <style>",
+            "        #id {",
+            "            color: red;",
+            "        }",
+            "        </style>",
+            "    <?PHP # end ?>",
+            "    <p>Don't</p>",
+            "    <?php }",
+            "    // Really? Yes",
+            "    public function testAfterStyles() {}",
+            "}",
+            "final class EmptyTest extends TestCase { use Helpers; }",
+            "interface Named {",
+            "    function testName();",
+            "}",
+        ]
+        .join("\n");
+        assert_eq!(
+            pick(&detect(&src, "tests/PageTest.php")),
+            [
+                (1, Kind::Suite, "PageTest".into()),
+                (2, Kind::Test, "PageTest/testStyles".into()),
+                (12, Kind::Test, "PageTest/testAfterStyles".into()),
+                (14, Kind::Suite, "EmptyTest".into()),
+            ]
+        );
     }
 
     #[test]

@@ -1326,7 +1326,9 @@ async function followReferenceAt(
   if (!ref) return false;
   try {
     if (ref.kind === "file" && ref.path === doc.path && ref.fragment) {
-      const target = fragmentOffset(view.state.doc.toString(), doc.path, ref.fragment);
+      const text = view.state.doc;
+      const target = await fragmentOffset(text.toString(), doc.path, ref.fragment);
+      if (view.state.doc !== text || superseded()) return true;
       if (target !== null) {
         view.dispatch({ selection: EditorSelection.cursor(target), effects: EditorView.scrollIntoView(target) });
         view.focus();

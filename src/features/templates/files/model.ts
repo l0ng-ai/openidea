@@ -291,16 +291,64 @@ export function inferPhpNamespace(directory: string, psr4: ReadonlyArray<readonl
   return parts.every((p) => /^[A-Za-z_\x80-\uffff][\w\x80-\uffff]*$/.test(p)) ? parts.join("\\") : "";
 }
 
-/** A folder or project name as a C# identifier: other characters become `_`, as Rider does. */
+const CSHARP_KEYWORDS = new Set(
+  `abstract as base bool break byte case catch char checked class const continue decimal default delegate do double
+   else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is
+   lock long namespace new null object operator out override params private protected public readonly ref return sbyte
+   sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe
+   ushort using virtual void volatile while`.split(/\s+/),
+);
+
+/** A folder or project name as a C# identifier: other characters become `_`, as Rider does; keywords get an `@`. */
 function csharpIdentifier(s: string): string {
   const id = s.replace(/[^\p{L}\p{N}_]/gu, "_");
+  if (CSHARP_KEYWORDS.has(id)) return `@${id}`;
   return /^\p{N}/u.test(id) ? `_${id}` : id;
 }
 
-/** A .csproj's `<RootNamespace>`, else its file name (`My.App.csproj` → `My.App`). */
+/** `$(Name)`, with any `.Replace("a", "b")` calls on it. */
+const MSBUILD_PROPERTY = /\$\((\w+)((?:\.Replace\((["'])[^"'$]+\3,\s*(["'])[^"'$]*\4\))*)\)/gi;
+
+/** `value` with its MSBuild properties replaced; null when one isn't in `properties` or uses another function. */
+function expandProperties(value: string, properties: ReadonlyMap<string, string>): string | null {
+  const expanded = value.replace(MSBUILD_PROPERTY, (reference, name: string, calls: string) => {
+    let result = properties.get(name.toLowerCase());
+    if (result === undefined) return reference;
+    for (const [, , from, , to] of calls.matchAll(/(["'])([^"']+)\1,\s*(["'])([^"']*)\3/g))
+      result = result.replaceAll(from!, () => to!);
+    return result;
+  });
+  return expanded.includes("$(") ? null : expanded;
+}
+
+/**
+ * A .csproj's `<RootNamespace>`, else its file name (`My.App.csproj` → `My.App`), also when the
+ * namespace uses a property set outside the file (`Directory.Build.props`).
+ */
 export function csprojRootNamespace(text: string, fileName: string): string {
-  const explicit = /<RootNamespace>\s*([^<]*?)\s*<\/RootNamespace>/i.exec(text)?.[1];
-  const base = explicit || fileName.replace(/\.csproj$/i, "");
+  const project = fileName.replace(/\.csproj$/i, "");
+  const properties = new Map([
+    ["msbuildprojectname", project],
+    ["assemblyname", project],
+    ["rootnamespace", project],
+  ]);
+  const assigned = new Set<string>();
+  const root = new DOMParser().parseFromString(text.trim(), "application/xml").documentElement;
+  // MSBuild evaluates properties in file order: a later value may use, or replace, an earlier one.
+  for (const group of root.querySelectorAll("PropertyGroup")) {
+    if (group.closest("Target")) continue;
+    const conditional = group.parentElement !== root || group.hasAttribute("Condition");
+    for (const property of group.children) {
+      const name = property.localName.toLowerCase();
+      // Conditions aren't evaluated: a value under one only counts when the file has set no other.
+      if (assigned.has(name) && (conditional || property.hasAttribute("Condition"))) continue;
+      assigned.add(name);
+      const value = expandProperties(property.textContent.trim(), properties);
+      if (value === null) properties.delete(name);
+      else properties.set(name, value);
+    }
+  }
+  const base = properties.get("rootnamespace") || project;
   return base.split(".").filter(Boolean).map(csharpIdentifier).join(".");
 }
 
@@ -309,7 +357,8 @@ export function csprojRootNamespace(text: string, fileName: string): string {
  * else every target framework is .NET 6 or later. .NET Framework (Unity), .NET Standard and
  * .NET Core projects stay on C# 9 or earlier.
  */
-export function csprojFileScoped(text: string): boolean {
+export function csprojFileScoped(csproj: string): boolean {
+  const text = csproj.replace(/<!--[\s\S]*?-->/g, "");
   const lang = /<LangVersion>\s*([^<]*?)\s*<\/LangVersion>/i.exec(text)?.[1]?.toLowerCase();
   if (lang && /^(latest|latestmajor|preview)$/.test(lang)) return true;
   if (lang && /^\d+(\.\d+)?$/.test(lang)) return Number(lang) >= 10;

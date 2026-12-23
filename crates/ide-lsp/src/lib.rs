@@ -981,6 +981,13 @@ impl LspManager {
         *self.java_build_exclusions.write() = ide_vfs::ExcludeMatcher::new(globs);
     }
 
+    /// Whether `path`, a removed file or folder, held one of the [`Self::set_linked_build_roots`].
+    pub fn holds_linked_build(&self, path: &Path) -> bool {
+        let current = self.linked_build_roots.read();
+        let next = self.next_linked_build_roots.lock();
+        next.as_ref().unwrap_or(&current).iter().any(|build| build.starts_with(path))
+    }
+
     /// The Maven and Gradle builds inside the opened root ([`Self::linked_build_roots`]).
     pub fn set_linked_build_roots(&self, mut roots: Vec<PathBuf>) {
         roots.sort();
@@ -989,8 +996,9 @@ impl LspManager {
         let changed = {
             let servers = self.servers.lock();
             let mut current = self.linked_build_roots.write();
-            let changed = *current != roots;
-            if servers.iter().any(|s| s.name == "java-analyzer") {
+            // One build is served alike whether it is listed or not.
+            let changed = shared_builds(&current) != shared_builds(&roots);
+            if changed && servers.iter().any(|s| s.name == "java-analyzer") {
                 *self.next_linked_build_roots.lock() = Some(roots);
             } else {
                 *self.next_linked_build_roots.lock() = None;
@@ -1036,7 +1044,12 @@ impl LspManager {
                                 && s.root == self.project_root_for(build)
                                 && launch::marked_root(&s.root, &s.root, &s.config.root_markers).is_none()
                         })
-                        || (shared_builds(&roots).contains(&root) && s.root != self.project_root_for(&root))
+                        || {
+                            // Its files may belong to a build that appeared above it.
+                            let project = self.project_root_for(&root);
+                            let build = launch::marked_root(&project, &root, &s.config.root_markers);
+                            s.root != project && shared_builds(&roots).contains(&build.unwrap_or(root))
+                        }
                 })
         })
         .await;

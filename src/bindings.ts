@@ -14575,6 +14575,10 @@ export type IndexEntry_Deserialize = {
 	rating?: IndexRating | null,
 	/**  The manifest's `[[screenshots]]`, in a file of their own. */
 	screenshots?: ScreenshotBundle_Deserialize | null,
+	/**  First listing of this plugin in the registry, in Unix seconds. */
+	publishedAt?: number | null,
+	/**  First listing of this particular version, in Unix seconds. */
+	updatedAt?: number | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured?: boolean,
 	/**
@@ -14625,6 +14629,10 @@ export type IndexEntry_Serialize = {
 	rating?: IndexRating | null,
 	/**  The manifest's `[[screenshots]]`, in a file of their own. */
 	screenshots?: ScreenshotBundle_Serialize | null,
+	/**  First listing of this plugin in the registry, in Unix seconds. */
+	publishedAt?: number | null,
+	/**  First listing of this particular version, in Unix seconds. */
+	updatedAt?: number | null,
 	/**  Picked by the marketplace's maintainers. */
 	featured: boolean,
 	/**
@@ -20339,9 +20347,13 @@ export type Renamed = {
 	incomplete: ReferencesIncomplete | null,
 };
 
+/**
+ *  File events carry the edits in their original coordinates and document order, including
+ *  edits still in an open buffer after a save failure.
+ */
 export type ReplaceEvent = 
 /**  A file was changed (`replacements` > 0) or had nothing left to replace. */
-{ type: "file"; path: IpcPath; replacements: number; done: number; total: number } | { type: "failed"; path: IpcPath; message: string; done: number; total: number } | { type: "done"; summary: ReplaceSummary };
+{ type: "file"; path: IpcPath; replacements: number; edits: TextEdit[]; done: number; total: number } | { type: "failed"; path: IpcPath; message: string; edits: TextEdit[]; done: number; total: number } | { type: "done"; summary: ReplaceSummary };
 
 /**  Before / after text of one file for the Replace preview. */
 export type ReplacePreview = {
@@ -21983,6 +21995,8 @@ export type SkippedRunConfig = {
 export type SmartKeysSettings = {
 	/**  Home moves caret to first non-whitespace character. */
 	smartHome?: boolean,
+	/**  End on blank line moves caret to indent position. */
+	endOnBlankLine?: boolean,
 	/**  Use "CamelHumps" words. */
 	camelHumps?: boolean,
 	pairBrackets?: boolean,
@@ -22004,11 +22018,21 @@ export type SmartKeysSettings = {
 	/**  Advanced Settings: linewise paste `above` the caret | `caret` | `trim` at mid-line. */
 	linePasteMode?: string,
 	escapeOnPaste?: boolean,
+	/**  JavaScript: typing `${` in a quoted string turns it into a template string. */
+	templateStringOnBrace?: boolean,
 	smartIndent?: boolean,
 	/**  Enter › Insert documentation comment stub: Enter after `/**` closes the comment. */
 	insertDocStub?: boolean,
 	/**  JavaDoc › Automatically insert closing tag: typing `<b>` in a Javadoc comment adds `</b>`. */
 	closeJavadocTags?: boolean,
+	/**  Ruby: `#` typed in a string that interpolates starts `#{}`. */
+	rubyInterpolationOnHash?: boolean,
+	/**  JSON › Insert missing comma on Enter: Enter after a property adds the comma it lacks. */
+	jsonCommaOnEnter?: boolean,
+	/**  JSON › Automatically add quotes to property names when typing ':'. */
+	jsonQuoteNames?: boolean,
+	/**  Python › Insert 'self' when defining a method: `(` after a method's name adds `self` or `cls`. */
+	insertPythonSelf?: boolean,
 	/**  Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`. */
 	backspaceUnindent?: string,
 	/**  The styles Cycle Identifier Case goes through. */

@@ -252,6 +252,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
   },
   smartKeys: {
     smartHome: true,
+    endOnBlankLine: false,
     camelHumps: false,
     pairBrackets: true,
     pairQuotes: true,
@@ -268,9 +269,16 @@ export const EDITOR_EXTRA_DEFAULTS = {
     /** Advanced Settings: linewise paste above the caret, at the caret, or trimmed at mid-line. */
     linePasteMode: "above" as LinePasteMode,
     escapeOnPaste: true,
+    /** JavaScript: typing `${` in a quoted string turns it into a template string. */
+    templateStringOnBrace: true,
     smartIndent: true,
     insertDocStub: true,
     closeJavadocTags: true,
+    /** Ruby: `#` typed in a string that interpolates starts `#{}`. */
+    rubyInterpolationOnHash: false,
+    jsonCommaOnEnter: true,
+    jsonQuoteNames: true,
+    insertPythonSelf: true,
     backspaceUnindent: "autoindent",
     /** The styles Cycle Identifier Case goes through. */
     cycleCase: { snake: true, screaming: true, kebab: true, camel: true, pascal: true },
