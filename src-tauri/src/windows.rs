@@ -2771,6 +2771,13 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     if let Err(e) = place_over_parent(&window, &parent) {
         tracing::warn!("cannot place {} window: {e}", aux.kind.name());
     }
+    // After placement, which works on the restored frame.
+    #[cfg(target_os = "windows")]
+    if geometry.maximized
+        && let Err(e) = window.maximize()
+    {
+        tracing::warn!("cannot maximize {} window: {e}", aux.kind.name());
+    }
     #[cfg(not(target_os = "linux"))]
     track_auxiliary_geometry(&window, aux.kind, aux.size, aux.min_size);
     focus(&window);
