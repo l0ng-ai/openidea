@@ -78,7 +78,7 @@ export function installDraftRevision(): () => void {
   const offCommit = useCommit.subscribe((s, p) => {
     // Amend is Git's: once only another system's files are checked, it goes, with the message
     // it loaded (the checkbox is hidden then; the commit would be a plain Subversion one).
-    if (s.amend && s.checks !== p.checks && !commitTargetsGit()) void setAmend(false);
+    if (!s.committingHunk && s.amend && s.checks !== p.checks && !commitTargetsGit()) void setAmend(false);
     if (!sameCommitDraft(s, p)) {
       revision++;
       invalidateReview();

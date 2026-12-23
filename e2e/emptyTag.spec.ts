@@ -2,7 +2,7 @@ import { expect, stubDesktop, test } from "./fixtures";
 
 const PATH = "/dev/acme-api/src/Card.tsx";
 
-test("collapses an empty tag from the context actions", async ({ workbench: page }) => {
+test("collapses an empty tag from the context actions and expands it again", async ({ workbench: page }) => {
   await page.evaluate(async (path) => {
     const backend = "/src/editor/core/backend.ts";
     const text = 'export const card = <Card id="a"></Card>;\n';
@@ -24,5 +24,10 @@ test("collapses an empty tag from the context actions", async ({ workbench: page
   await page.keyboard.press("Alt+Enter");
   await page.getByRole("option", { name: "Collapse empty tag" }).click();
   await expect(editor.locator(".cm-line").first()).toHaveText('export const card = <Card id="a" />;');
+  await expect(editor).toBeFocused();
+
+  await page.keyboard.press("Alt+Enter");
+  await page.getByRole("option", { name: "Expand tag" }).click();
+  await expect(editor.locator(".cm-line").first()).toHaveText('export const card = <Card id="a"></Card>;');
   await expect(editor).toBeFocused();
 });

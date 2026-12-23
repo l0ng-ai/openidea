@@ -417,6 +417,7 @@ describe("catalogs", () => {
     "INSERT",
     "pg_restore",
     "psql",
+    "JavaDoc",
     "JavaScript",
     "TypeScript",
     "Vue Router",
