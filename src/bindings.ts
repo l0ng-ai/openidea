@@ -22980,6 +22980,7 @@ export type TerminalSettings = {
 	env?: { [key in string]: string },
 	/**  Shell command line; empty = the login shell. */
 	shellPath?: string,
+	/**  Name of new tabs; empty = "Local", or the host's name in a remote window. */
 	tabName?: string,
 	/**
 	 *  Title a program sets (OSC 0/2) as the tab's name: `running` (while a command runs),

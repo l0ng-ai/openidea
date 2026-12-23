@@ -224,6 +224,17 @@ describe("New Terminal Tab in Editor", () => {
     expect(runtime.nextTabName).toHaveBeenCalledWith([], "devbox");
   });
 
+  it("uses a typed Local in a remote window as is", async () => {
+    useProject.setState({ settings: { terminal: { tabName: "Local" } } as never });
+    useRemote.setState({ session: { host: "devbox", os: "linux", root: "/repo", commands: [] } as never });
+    try {
+      await openNewTerminalInEditor();
+    } finally {
+      useRemote.setState({ session: null });
+    }
+    expect(runtime.nextTabName).toHaveBeenCalledWith([], "Local");
+  });
+
   it("uses an explicit directory when passed and does nothing without a project or directory", async () => {
     await openNewTerminalInEditor("/repo/packages/api");
     expect(runtime.nextTabName).toHaveBeenCalledWith([], "api");
