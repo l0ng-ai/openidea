@@ -10032,7 +10032,7 @@
   "Python Console output": "Вывод консоли Python",
   "Console variables": "Переменные консоли",
   "Values are available while the program is paused": "Значения доступны, пока выполнение программы приостановлено",
-  "Not a pandas DataFrame or Series, or a numpy array": "Не является pandas DataFrame или Series, либо массивом numpy",
+  "Not a pandas or polars DataFrame or Series, or a numpy array": "Не является pandas или polars DataFrame или Series, либо массивом numpy",
   "A {n}-dimensional array can't be shown as a table: view a 2-D slice, e.g. a[0]": "{n}-мерный массив нельзя отобразить в виде таблицы: откройте двумерный срез, например a[0]",
   "Table view of {label}": "Табличное представление {label}",
   "Shape ({shape})": "Размерность ({shape})",
