@@ -969,3 +969,47 @@ describe("terminal tab spinner state (#3831)", () => {
     session.dispose();
   });
 });
+
+describe("composed text", () => {
+  const initialPlatform = usePlatform.getState();
+  afterEach(() => {
+    usePlatform.setState(initialPlatform);
+    ipc.commands.termWrite.mockReset();
+  });
+
+  it.each(["windows", "linux", "macos"])("sends every one of the same syllables typed in a row on %s", async (os) => {
+    usePlatform.setState({ os });
+    ipc.commands.termWrite.mockReset();
+    ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "zsh" });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const session = new TerminalSession({ key: `s-ime-${os}`, cwd: "/repo", onChange() {}, onFocus() {} });
+    Object.defineProperty(session.host, "offsetWidth", { configurable: true, get: () => 400 });
+    Object.defineProperty(session.host, "offsetHeight", { configurable: true, get: () => 300 });
+    // jsdom has no canvas for the marks beside the scrollbar.
+    session.term.options.scrollbar = { width: 0 };
+    try {
+      session.attach(container);
+      await session.start();
+      await vi.waitFor(() => expect(session.term.textarea).toBeTruthy());
+      const textarea = session.term.textarea!;
+      const fire = (type: string, data: string) =>
+        textarea.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+      fire("compositionstart", "");
+      for (const last of [false, false, true]) {
+        fire("compositionupdate", "ㅋ");
+        textarea.value += "ㅋ";
+        fire("compositionend", "ㅋ");
+        // Korean input begins the next syllable right after the one it ends.
+        if (!last) fire("compositionstart", "");
+        // oxlint-disable-next-line no-await-in-loop -- xterm sends each syllable from a timer
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      const sent = () => ipc.commands.termWrite.mock.calls.map((c) => c[1] as string).join("");
+      await vi.waitFor(() => expect(sent()).toBe("ㅋㅋㅋ"));
+    } finally {
+      session.dispose();
+      container.remove();
+    }
+  });
+});
