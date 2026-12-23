@@ -116,6 +116,10 @@ export function capabilityDescription(cap: CapabilityInfo): string {
     const server = cap.id.slice(4);
     return tx`Send requests to the ${server} language server, which reads and changes the project's files`;
   }
+  if (cap.id.startsWith("url.handle:")) {
+    const host = cap.id.slice("url.handle:".length);
+    return tx`Open ${host} links you click inside the IDE instead of the browser`;
+  }
   return tx(cap.description);
 }
 

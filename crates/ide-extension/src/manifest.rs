@@ -465,6 +465,12 @@ impl Manifest {
                     "`java.agent` comes from `[[contributes.javaAgents]]`: remove it from [capabilities]".into()
                 );
             }
+            if matches!(cap, Capability::UrlHandle(_)) {
+                return Err(
+                    "`url.handle:<host>` comes from `[[contributes.urlHandlers]]`: remove it from [capabilities]"
+                        .into(),
+                );
+            }
         }
         if let Some(dark) = &self.icon_dark {
             if self.icon.is_none() {
@@ -574,13 +580,28 @@ impl Manifest {
 
     /// Capabilities the plugin's contributions bring without being listed under `[capabilities]`:
     /// `java.agent` from `[[contributes.javaAgents]]`, `project.read` from
-    /// `[[contributes.documentIndexers]]` (the extension points in `ide-host` add them to the grant).
+    /// `[[contributes.documentIndexers]]`, and `url.handle:<host>` from
+    /// `[[contributes.urlHandlers]]` (the extension points in `ide-host` add them to the grant).
     pub fn derived_capabilities(&self) -> Vec<Capability> {
-        [("javaAgents", Capability::JavaAgent), ("documentIndexers", Capability::ProjectRead)]
-            .into_iter()
-            .filter(|(point, _)| self.contributes.contains_key(*point))
-            .map(|(_, cap)| cap)
-            .collect()
+        let mut out: Vec<Capability> =
+            [("javaAgents", Capability::JavaAgent), ("documentIndexers", Capability::ProjectRead)]
+                .into_iter()
+                .filter(|(point, _)| self.contributes.contains_key(*point))
+                .map(|(_, cap)| cap)
+                .collect();
+        for decl in self.declarations("urlHandlers") {
+            if let Some(hosts) = decl.get("hosts").and_then(toml::Value::as_array) {
+                for raw in hosts.iter().filter_map(toml::Value::as_str) {
+                    if let Ok(host) = crate::capability::valid_url_handler_host(raw) {
+                        let cap = Capability::UrlHandle(host);
+                        if !out.contains(&cap) {
+                            out.push(cap);
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Declared capabilities and any additional ones from validated contributions,
@@ -923,13 +944,28 @@ required = [\"lsp:phoxite\"]
 
     #[test]
     fn capability_reasons_explain_capabilities_that_contributions_bring() {
-        let src = |rest: &str| format!("{}{rest}", BASE.replace("^1.2", "^1.19"));
+        let src = |rest: &str| format!("{}{rest}", BASE.replace("^1.2", "^1.26"));
         let reason = "[capabilities.reasons]\n\"java.agent\" = \"Captures the SQL MyBatis runs.\"\n";
         let agent = "[[contributes.javaAgents]]\npath = \"agent.jar\"\n";
         let m = Manifest::parse(&src(&format!("{reason}{agent}"))).unwrap();
         assert_eq!(m.derived_capabilities(), [Capability::JavaAgent]);
         assert_eq!(m.capabilities.reason(&Capability::JavaAgent), Some("Captures the SQL MyBatis runs."));
         assert!(err(&src(reason)).contains("nor comes from a contribution"), "no javaAgents declaration");
+
+        let url_reason = "[capabilities.reasons]\n\"url.handle:*.slack.com\" = \"Opens Slack links in tabs.\"\n";
+        let handler = "[[contributes.urlHandlers]]\nhosts = [\"*.Slack.com\", \"app.slack.com\"]\ncommand = \"open\"\n";
+        let m = Manifest::parse(&src(&format!("{url_reason}{handler}"))).unwrap();
+        assert_eq!(
+            m.derived_capabilities(),
+            [Capability::UrlHandle("*.slack.com".into()), Capability::UrlHandle("app.slack.com".into())]
+        );
+        assert_eq!(
+            m.capabilities.reason(&Capability::UrlHandle("*.slack.com".into())),
+            Some("Opens Slack links in tabs.")
+        );
+        assert!(err(&src(url_reason)).contains("nor comes from a contribution"), "no urlHandlers declaration");
+        let direct = "[capabilities]\noptional = [\"url.handle:*.slack.com\"]\n";
+        assert!(err(&src(direct)).contains("contributes.urlHandlers"));
     }
 
     #[test]
