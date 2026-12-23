@@ -5037,6 +5037,7 @@
   "Reformat Code…": "Reformat Code…",
   "Reformat Commit Message": "Reformat Commit Message",
   "Reformat block on typing '}'": "Reformat block on typing '}'",
+  "Reformat table": "Reformat table",
   "Reformat with": "Reformat with",
   "Reformat with Biome": "Reformat with Biome",
   "Reformat with Black": "Reformat with Black",
