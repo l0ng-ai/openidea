@@ -140,6 +140,7 @@ enum StartedFetch {
 
 #[derive(Default)]
 struct State {
+    input_method: Option<InputMethodSnapshot>,
     capabilities: Vec<String>,
     root: Option<String>,
     other_projects: Vec<String>,
@@ -1333,6 +1334,11 @@ impl MockHost {
     /// The UI language [`crate::host::locale`] reports (`en` by default).
     pub fn set_locale(&self, tag: &str) {
         self.state.borrow_mut().locale = Some(tag.into());
+    }
+
+    /// Input source returned by the mock desktop; `None` by default.
+    pub fn set_input_method(&self, snapshot: Option<InputMethodSnapshot>) {
+        self.state.borrow_mut().input_method = snapshot;
     }
 
     /// The appearance [`crate::host::appearance`] reports ([`Appearance::Light`] by default).
@@ -3126,6 +3132,13 @@ pub mod current {
                 s.debounce_ms.insert(kind.to_owned(), ms);
             }
             Ok(())
+        })
+    }
+
+    pub fn current_input_method() -> Result<Option<InputMethodSnapshot>, Error> {
+        with(|s| {
+            require(s, "events.input")?;
+            Ok(s.input_method.clone())
         })
     }
 

@@ -160,7 +160,10 @@ fn schedule_remote_sync(app: &AppHandle) {
 /// the background (no Wasm is instantiated until an activation event).
 pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host::Host>) -> IdeResult<Arc<PluginHost>> {
     let projects = Arc::downgrade(project_host);
-    let app = app.clone();
+    // The existing event sink owns the desktop reference. An optional input reader only borrows it.
+    let app = Arc::new(app.clone());
+    #[cfg(any(windows, target_os = "macos"))]
+    let input_app = Arc::downgrade(&app);
     let sink = move |client: Option<&str>, event: PluginEvent| {
         if matches!(event, PluginEvent::CommandsChanged)
             && app.try_state::<crate::state::AppState>().is_some_and(|s| !s.remote_dev.all().is_empty())
@@ -220,6 +223,8 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
         limits: Limits::default(),
         timing: Default::default(),
     })?;
+    #[cfg(any(windows, target_os = "macos"))]
+    super::input_method::install_reader(input_app, &host);
     Ok(host)
 }
 

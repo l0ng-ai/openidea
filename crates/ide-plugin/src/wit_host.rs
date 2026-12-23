@@ -2321,6 +2321,25 @@ pub(crate) fn commit_draft_to_wit(d: crate::types::CommitDraft) -> commit::Commi
 }
 
 impl events::Host for StoreData {
+    fn current_input_method(&mut self) -> Fallible<Option<events::InputMethodSnapshot>> {
+        let read = || {
+            self.require(Capability::InputEvents)?;
+            self.host.require_api("current input method", 26).map_err(to_wit)?;
+            let Some(client) = self.client() else { return Ok(None) };
+            self.host
+                .current_input_method(client)
+                .map(|snapshot| {
+                    snapshot.map(|s| events::InputMethodSnapshot {
+                        source_id: s.source_id,
+                        language: s.language,
+                        ime_open: s.ime_open,
+                    })
+                })
+                .map_err(to_wit)
+        };
+        Ok(read())
+    }
+
     fn subscribe(&mut self, kind: String) -> Fallible<()> {
         let Some(kind) = EventKind::parse(&kind) else {
             return Ok(Err(wit::Error::Invalid(format!("no event kind {kind:?} in this OpenIDEA"))));

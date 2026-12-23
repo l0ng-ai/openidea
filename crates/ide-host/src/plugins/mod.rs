@@ -409,6 +409,10 @@ pub struct InstallPreview {
     pub needs_consent: bool,
 }
 
+/// Snapshot reader installed by the local desktop. The caller supplies only its own window id.
+pub type InputMethodReader =
+    Arc<dyn Fn(&str) -> Result<Option<ide_plugin::InputMethodSnapshot>, ide_plugin::HostError> + Send + Sync>;
+
 type ProjectPolicy = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 /// (plugin, window) of a batch of workbench events.
 type QueueKey = (String, Option<String>);
@@ -1248,6 +1252,11 @@ impl PluginHost {
     /// The light/dark appearance of the windows' theme, as `appearance()` reports it to plugin code.
     pub fn set_ui_appearance(&self, appearance: ide_plugin::Appearance) {
         *self.shared.appearance.write() = appearance;
+    }
+
+    /// Register a local desktop reader; remote and headless hosts leave it unset.
+    pub fn set_input_method_reader(&self, reader: InputMethodReader) {
+        *self.shared.input_method_reader.write() = Some(reader);
     }
 
     pub fn ui_appearance(&self) -> ide_plugin::Appearance {

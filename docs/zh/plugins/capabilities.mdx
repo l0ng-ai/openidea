@@ -83,6 +83,10 @@ optional = ["net:127.0.0.1", "clipboard.read"]
 | `ipc:<path>`             | 高   | 项目所在机器上的本地 Unix 套接字或 Windows 命名管道                                                                                                                                                                     | 1.4                        |
 | `ide.commands`           | 高   | 像用户亲自选择一样运行任意 IDE 操作或其他插件的命令，包括运行程序、提交和推送。插件自己的命令不受此限制。                                                                                                               | 1.4                        |
 
+`host::current_input_method()`（API 1.26）同样需要 `events.input`。它只读取调用窗口当前的系统输入源，
+不订阅事件，也不切换键盘。无桌面的宿主、无调用窗口或窗口未处于前台时返回 `None`；未授权则返回权限错误。
+输入源 ID 是不透明标识符；语言和输入法开启状态在平台无法报告时为空。
+
 **API** 一列是声明该能力时清单最低可以兼容的插件 API。例如声明了 `net.http:` 的清单必须要求 `engines.openidea = "^1.4"` 或更高，否则安装和 `openidea-plugin check` 都会拒绝。
 
 ## 进程

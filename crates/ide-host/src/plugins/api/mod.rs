@@ -1191,6 +1191,7 @@ type SettingSnapshots = BTreeMap<(Option<String>, String), BTreeMap<String, Stri
 pub(super) struct Shared {
     pub sink: Arc<dyn PluginEventSink>,
     pub websockets: super::websocket::WebSocketHub,
+    pub(super) input_method_reader: RwLock<Option<super::InputMethodReader>>,
     pub workspace: RwLock<Option<Arc<dyn PluginWorkspace>>>,
     /// `<plugins>/.data`: one directory per plugin id.
     pub data_dir: PathBuf,
@@ -1323,6 +1324,7 @@ impl Shared {
             http_environments: RwLock::default(),
             sink: sink.clone(),
             websockets: super::websocket::WebSocketHub::new(sink.clone()),
+            input_method_reader: RwLock::default(),
             workspace: RwLock::new(None),
             secrets: RwLock::new(Arc::new(FileSecretStore { dir: data_dir.clone() })),
             pins,
@@ -4760,6 +4762,15 @@ impl HostApi for PluginApi {
             return Err(HostError::Failed(format!("{} stdout exceeded 16 MiB limit", cmd.program)));
         }
         Ok(ProcessOutput { status: status.code(), stdout, stderr })
+    }
+
+    fn current_input_method(&self, client: &str) -> Result<Option<ide_plugin::InputMethodSnapshot>, HostError> {
+        // Never hold the registration lock while the desktop samples its UI thread.
+        let reader = self.shared.input_method_reader.read().clone();
+        match reader {
+            Some(read) => read(client),
+            None => Ok(None),
+        }
     }
 
     fn subscribe(&self, kind: EventKind) {
