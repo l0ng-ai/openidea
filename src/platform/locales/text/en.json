@@ -4946,6 +4946,8 @@
   "Ran {count} commands": "Ran {count} commands",
   "Rate": "Rate",
   "Raw Markdown": "Raw Markdown",
+  "Raw headers": "Raw headers",
+  "Raw response headers": "Raw response headers",
   "Razor Component": "Razor Component",
   "Razor File": "Razor File",
   "Razor Page": "Razor Page",

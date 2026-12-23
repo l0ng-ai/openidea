@@ -9028,6 +9028,8 @@
   "Rate": "速率",
   "Raw": "原始内容",
   "Raw Markdown": "原始 Markdown",
+  "Raw headers": "原始标头",
+  "Raw response headers": "原始响应标头",
   "Raw or unknown cell; original content is preserved read-only.": "原始或未知类型的单元格；原始内容以只读方式保留。",
   "Razor Component": "Razor 组件",
   "Razor File": "Razor 文件",
