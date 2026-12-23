@@ -5,6 +5,8 @@
 
 use crate::adapter;
 use ide_core::{IdeError, IdeResult};
+#[cfg(unix)]
+use ide_workspace::memory::exe_path;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::Path;
@@ -310,10 +312,11 @@ pub fn list_processes() -> IdeResult<Vec<RawProcess>> {
         .filter_map(split)
         .filter(|(pid, _)| *pid != me)
         .map(|(pid, args)| {
-            let exe = exe_path(pid)
-                .or_else(|| exes.get(&pid).cloned())
-                .or_else(|| std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.display().to_string()))
-                .unwrap_or_else(|| args.split_whitespace().next().unwrap_or_default().to_owned());
+            let exe = exe_path(pid).map(|p| p.display().to_string()).or_else(|| exes.get(&pid).cloned());
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let exe =
+                exe.or_else(|| std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.display().to_string()));
+            let exe = exe.unwrap_or_else(|| args.split_whitespace().next().unwrap_or_default().to_owned());
             RawProcess { pid, exe, args }
         })
         .collect())
@@ -433,20 +436,6 @@ mod windows_processes {
         };
         Some(String::from_utf16_lossy(text))
     }
-}
-
-/// The full executable path: `comm` keeps a relative path a process was started with.
-#[cfg(target_os = "macos")]
-pub(crate) fn exe_path(pid: u32) -> Option<String> {
-    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: the buffer holds `PROC_PIDPATHINFO_MAXSIZE` bytes, as the call requires.
-    let n = unsafe { libc::proc_pidpath(i32::try_from(pid).ok()?, buf.as_mut_ptr().cast(), buf.len() as u32) };
-    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) fn exe_path(_pid: u32) -> Option<String> {
-    None
 }
 
 /// Node's default inspector port, which `SIGUSR1` opens.
@@ -718,6 +707,13 @@ mod tests {
         assert!(status.success());
         assert!(is_go_binary(bin.to_str().unwrap()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_executable_path_is_available_as_a_native_path() {
+        let path = exe_path(std::process::id()).unwrap();
+        assert_eq!(path.canonicalize().unwrap(), std::env::current_exe().unwrap().canonicalize().unwrap());
     }
 
     #[cfg(unix)]

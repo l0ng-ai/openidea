@@ -4635,6 +4635,7 @@ dependencies = [
  "ide-jvm-inspect",
  "ide-language",
  "ide-run",
+ "ide-workspace",
  "libc",
  "memchr",
  "memmap2",

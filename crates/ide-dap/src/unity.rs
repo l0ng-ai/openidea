@@ -122,9 +122,9 @@ fn is_unity_editor(pid: u32) -> bool {
 /// A crashed Editor leaves `EditorInstance.json` behind, and its process id can be reused.
 #[cfg(unix)]
 fn is_unity_editor(pid: u32) -> bool {
-    #[cfg(target_os = "macos")]
-    let exe = crate::attach::exe_path(pid).map(PathBuf::from);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let exe = ide_workspace::memory::exe_path(pid);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
     exe.is_some_and(|path| path.file_name().is_some_and(|name| name == "Unity"))
 }
