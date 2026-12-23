@@ -80,6 +80,9 @@ pub(crate) fn record_import_state(server: &Server, generation: u64, params: &Val
     server.set_import_state(generation, ImportState { finished: params["phase"] == "FINISHED", failed });
 }
 
+const MAVEN_MISSING: &str = "Maven could not be started: set Maven home path in Settings › Build, Execution, Deployment › Maven, \
+     or install Maven on PATH.";
+
 /// Why the running import fails, picked from the build tool's output as it streams by.
 #[derive(Default)]
 pub(crate) struct ImportCause {
@@ -104,6 +107,10 @@ impl ImportCause {
     fn read_line(&mut self, line: &str) {
         if std::mem::take(&mut self.gradle_heading) {
             return self.keep(line, true);
+        }
+        // Neither on `PATH` nor chosen in the settings: the server's message is only the command line.
+        if line.contains("Cannot run program \"mvn") {
+            return self.keep(MAVEN_MISSING, true);
         }
         if line == "* What went wrong:" {
             self.gradle_heading = true;
@@ -327,6 +334,11 @@ mod tests {
                 "Plugin [id: 'x'] was not found",
             ),
             (&["[INFO] BUILD SUCCESS"], "Failed to import project"),
+            (
+                &["Failed to install the Maven import plugin: Cannot execute [mvn, install:install-file] in /p: \
+                   Cannot run program \"mvn\" (in directory \"/p\"): Exec failed, error: 2 (No such file or directory)"],
+                MAVEN_MISSING,
+            ),
         ] {
             let body = failure(lines);
             assert!(body.contains(&format!("imported. {cause}\n")), "{body}");
