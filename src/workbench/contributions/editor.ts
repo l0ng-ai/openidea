@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useRef, type ComponentType, type 
 import { PaneShownProvider, usePaneShown } from "@/ui/paneShown";
 import type { Location, SymbolKind } from "@/bindings";
 import type { DragData } from "@/ui/pointerDrag";
+import { call, commands, type FileProbe } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { create } from "zustand";
 
@@ -175,6 +176,29 @@ export const EditorTabIdProvider = EditorTabId.Provider;
 /** Unique `Tab.id` of the enclosing custom editor tab, or `null` outside an editor pane. */
 export const useEditorTabId = () => useContext(EditorTabId);
 
+export interface EditorOutlineNode {
+  id: string;
+  label: string;
+  detail?: string;
+  children: EditorOutlineNode[];
+}
+
+export interface EditorOutline {
+  nodes: EditorOutlineNode[];
+  navigate: (id: string) => void;
+}
+
+export const useEditorOutlines = create<{ byTab: ReadonlyMap<string, EditorOutline> }>(() => ({ byTab: new Map() }));
+
+export function setEditorOutline(tabId: string, outline: EditorOutline | null) {
+  useEditorOutlines.setState(({ byTab }) => {
+    const next = new Map(byTab);
+    if (outline) next.set(tabId, outline);
+    else next.delete(tabId);
+    return { byTab: next };
+  });
+}
+
 // Split panes can share the same input, while each tab has its own view state.
 const viewTitles = new Map<string, { input: EditorInput; title: string }>();
 
@@ -204,6 +228,11 @@ export function registerEditorTabViewTitle(tabId: string, input: EditorInput, ti
 export interface FileEditorResolutionContext {
   /** Commit is synchronous: no close/project transition may interleave with tab insertion. */
   onAdmission(commit: () => void, rollback: () => Promise<void>): void;
+  /**
+   * Probes `path` once per resolution (and shares an in-flight probe across concurrent opens
+   * without caching settled results across subsequent opens).
+   */
+  probe(): Promise<FileProbe>;
 }
 
 export interface FileEditorResolution {
@@ -278,9 +307,24 @@ export function firstMatchedFileEditorCandidate(path: string): string | undefine
   return undefined;
 }
 
+const inFlightFileProbes = new Map<string, Promise<FileProbe>>();
+
+function sharedFileProbe(path: string): Promise<FileProbe> {
+  let pending = inFlightFileProbes.get(path);
+  if (!pending) {
+    pending = call(commands.fsProbe(path)).finally(() => {
+      if (inFlightFileProbes.get(path) === pending) inFlightFileProbes.delete(path);
+    });
+    inFlightFileProbes.set(path, pending);
+  }
+  return pending;
+}
+
 /** The non-text editor input for `path`, or null for the text editor. Provider failures fall through. */
 export async function resolveFileEditor(path: string): Promise<FileEditorResolution | null> {
   const providers = fileEditorCandidates(path);
+  let resolvedProbe: Promise<FileProbe> | undefined;
+  const probe = () => (resolvedProbe ??= sharedFileProbe(path));
   for (const p of providers) {
     const acquisitions: Array<{ commit: () => void; rollback: () => Promise<void> }> = [];
     let admitted = false;
@@ -298,6 +342,7 @@ export async function resolveFileEditor(path: string): Promise<FileEditorResolut
       // oxlint-disable-next-line no-await-in-loop -- providers are asked in order; the first to resolve wins and acquires resources
       const input = await p.resolve(path, {
         onAdmission: (commit, release) => acquisitions.push({ commit, rollback: release }),
+        probe,
       });
       if (input)
         return {

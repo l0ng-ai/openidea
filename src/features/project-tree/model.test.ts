@@ -208,8 +208,11 @@ describe("buildModel", () => {
     });
 
     it("marks file symlinks as files, not folders", () => {
-      const m = buildModel(ROOT, withLinks, DEFAULT_TREE_OPTIONS);
+      const empty = entry("/r/empty.txt", "symlink", { size: 0, targetKind: "file" });
+      const links = listings({ "/r": [entry("/r/link.txt", "symlink", { size: 12, targetKind: "file" }), empty] });
+      const m = buildModel(ROOT, links, DEFAULT_TREE_OPTIONS);
       expect(m.byKey.get("/r/link.txt")).toMatchObject({ dir: false, symlink: true });
+      expect(m.byKey.get("/r/empty.txt")).toMatchObject({ dir: false, symlink: true });
     });
 
     it("keeps the link marker when a link heads a compacted chain", () => {

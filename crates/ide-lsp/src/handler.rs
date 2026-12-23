@@ -350,6 +350,7 @@ impl ClientHandler {
     fn kotlin_import_log(&self, mgr: &LspManager, params: &Value) {
         let text = params.get("message").and_then(Value::as_str).unwrap_or_default();
         tracing::debug!(server = ?self.server.id, generation = self.generation, "[{}] import: {text}", self.server.name);
+        self.server.import_cause.lock().read(params);
         let step = crate::kotlin_lsp::import_step(text);
         // The reader thread is outside the runtime: read the clock `watch_progress` compares with.
         let _clock = mgr.runtime.enter();
@@ -378,6 +379,22 @@ impl ClientHandler {
                 body: Some(body),
             });
         }
+    }
+
+    /// Says once per server start why kotlin-lsp could not import the project.
+    fn kotlin_import_failure(&self, mgr: &LspManager, params: &Value) {
+        let Some(body) = crate::kotlin_lsp::import_failure(params, &self.server.import_cause.lock()) else { return };
+        if self.server.initialized_gen(self.generation).is_none()
+            || !mgr.first_message(&self.server.name, &format!("import failure {}: {body}", self.generation))
+        {
+            return;
+        }
+        tracing::warn!(server = ?self.server.id, generation = self.generation, "[{}] {body}", self.server.name);
+        mgr.sink().emit(IdeEvent::Notify {
+            level: NotifyLevel::Warning,
+            title: "Kotlin project import failed".into(),
+            body: Some(body),
+        });
     }
 
     /// Ends every running task of a tsserver that died at its heap limit: the process
@@ -487,6 +504,16 @@ impl ClientHandler {
         // A late answer for an older version of the text is shown, but isn't fresh (`check_files`).
         let obsolete =
             params.version.is_some_and(|v| mgr.docs.lock().values().any(|d| d.path == path && d.version > v));
+        let enc = self.encoding();
+        if self.server.name == crate::dockerfile::LEGACY_SERVER {
+            let doc_text = mgr.text_for_path(&path);
+            crate::dockerfile::sanitize_diagnostics(
+                &self.server.name,
+                doc_text.as_deref(),
+                enc,
+                &mut params.diagnostics,
+            );
+        }
         let Some(shown) = self.server.with_live_generation(self.generation, |_| {
             if obsolete {
                 self.server.set_obsolete_diagnostics(path.clone(), params.diagnostics)
@@ -496,7 +523,7 @@ impl ClientHandler {
         }) else {
             return;
         };
-        let Some(event) = mgr.diagnostics_event(&self.server, path, shown, self.encoding()) else {
+        let Some(event) = mgr.diagnostics_event(&self.server, path, shown, enc) else {
             return;
         };
         if self
@@ -695,11 +722,17 @@ impl ClientHandler {
                         .unwrap_or(&options)
                         .clone(),
                     // Servers that take settings under `initializationOptions.settings`
-                    // (jdtls) ask for the same sections later.
-                    Some(section) => [&options, options.get("settings").unwrap_or(&Value::Null)]
+                    // (jdtls) ask for the same sections later. A section can be in both places:
+                    // Pyright asks only for `python`, whose interpreter is at the top and whose
+                    // `analysis` is under `settings` (#11280).
+                    Some(section) => [options.get("settings").unwrap_or(&Value::Null), &options]
                         .into_iter()
-                        .find_map(|base| section.split('.').try_fold(base, |v, key| v.get(key)))
+                        .filter_map(|base| section.split('.').try_fold(base, |v, key| v.get(key)))
                         .cloned()
+                        .reduce(|mut under, top| {
+                            merge(&mut under, top);
+                            under
+                        })
                         .unwrap_or(Value::Null),
                     None if self.server.name == "eslint" => {
                         let mut settings = options.clone();
@@ -944,7 +977,8 @@ impl Handler for ClientHandler {
                 self.kotlin_import_log(&mgr, &params)
             }
             "intellij/workspaceImportState" if self.server.name == crate::kotlin_lsp::KOTLIN_LSP => {
-                crate::kotlin_lsp::record_import_state(&self.server, self.generation, &params)
+                crate::kotlin_lsp::record_import_state(&self.server, self.generation, &params);
+                self.kotlin_import_failure(&mgr, &params);
             }
             "language/status" if self.server.name == "jdtls" && params["type"] == "ServiceReady" => {
                 if self.server.initialized_gen(self.generation).is_some()

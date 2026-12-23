@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { fireEvent, render } from "@testing-library/react";
-import { activateFeatures } from "@/features";
+import { activateFeatures, featuresReady } from "@/features";
+import { getAction } from "@/platform/actions";
 import { useContributions } from "@/workbench/contributions";
 import {
   Icon,
@@ -22,9 +23,12 @@ import {
 
 describe("tool window icons", () => {
   let dispose: () => void = () => {};
-  beforeAll(() => {
+  beforeAll(async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     dispose = activateFeatures();
+    await featuresReady();
+    // Settings loads the language status widgets asynchronously in development.
+    await vi.waitFor(() => expect(getAction("python.interpreterPopup")).toBeDefined());
   });
   afterAll(() => {
     dispose();
@@ -334,6 +338,9 @@ describe("fileIconName", () => {
     ["orders.ftl", "file-freemarker"],
     ["Model.tt", "file-t4"],
     ["Shared.ttinclude", "file-t4"],
+    ["Application.cfc", "file-cfml"],
+    ["index.cfm", "file-cfml"],
+    ["build.cfs", "file-cfml"],
     ["styles.scss", "file-scss"],
     ["Theme.uss", "file-uss"],
     ["Window.uxml", "file-uxml"],

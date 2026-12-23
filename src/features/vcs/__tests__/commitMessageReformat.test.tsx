@@ -14,8 +14,8 @@ import { useVcs } from "../store";
 
 const runnerOf = (): CommitRunner => ({
   emptyError: false,
-  clearEmptyError: vi.fn(),
   canCommit: true,
+  canPush: true,
   run: vi.fn(async () => {}),
 });
 
@@ -104,6 +104,31 @@ describe("reformatCommitMessage", () => {
         "Co-authored-by: Very Long Contributor Name <contributor@example.com>",
         "Signed-off-by: Another Contributor <another@example.com>",
       ].join("\n"),
+    );
+  });
+
+  it("leaves fenced code blocks untouched and wraps the text around them", () => {
+    const code = [
+      "```sh",
+      "pnpm install",
+      "pnpm vitest run src/features/vcs --reporter verbose",
+      "",
+      "echo done",
+      "```",
+    ];
+    const input = ["Subject", "", "Run these two commands to try it:", ...code, "Then open the Commit tool window."];
+    expect(reformatCommitMessage(input.join("\n"), 30)).toBe(
+      ["Subject", "", "Run these two commands to try", "it:", ...code, "Then open the Commit tool", "window."].join(
+        "\n",
+      ),
+    );
+  });
+
+  it("ends a code fence only at a matching closing line", () => {
+    const code = ["~~~~", "~~~", "```", "a", "b", "~~~~ x", "c", "~~~~~"];
+    const input = ["Subject", "", ...code, "one", "two", "```inline``` three", "four"];
+    expect(reformatCommitMessage(input.join("\n"), 72)).toBe(
+      ["Subject", "", ...code, "one two ```inline``` three four"].join("\n"),
     );
   });
 

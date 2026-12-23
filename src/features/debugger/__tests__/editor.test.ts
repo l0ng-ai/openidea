@@ -24,6 +24,7 @@ import {
 } from "../state";
 import { clearObjectMarks, markObject, unmarkObject } from "../objectMarks";
 import { getContext } from "@/platform/context";
+import { completedSyntaxState } from "@/test/syntax";
 import styles from "../editor/editor.module.css";
 
 const ctx = { doc: 1, path: "/proj/a.py", language: "python", uiMode: null, readOnly: false };
@@ -31,10 +32,12 @@ const views: EditorView[] = [];
 
 function makeView(doc: string, language: Extension = []) {
   const view = new EditorView({
-    state: EditorState.create({
-      doc,
-      extensions: [language, lineNumbers(), breakpointGutter(ctx), executionPoint(ctx)],
-    }),
+    state: completedSyntaxState(
+      EditorState.create({
+        doc,
+        extensions: [language, lineNumbers(), breakpointGutter(ctx), executionPoint(ctx)],
+      }),
+    ),
     parent: document.body,
   });
   views.push(view);

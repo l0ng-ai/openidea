@@ -3,13 +3,15 @@
  * Drop, Truncate, Modify Table / New Table, New Database / New Schema (with a
  * Preview of the SQL they run), Remove Data Source, Data Source from URL, and the Quick Documentation popup.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   call,
   commands,
   type DbColumnInfo,
   type DbDriver,
+  type DbIndexInfo,
   type DbPersistence,
+  type DbReferentialAction,
   type DbSourceFolder,
   type DbTableDetails,
   type DbTableGrant,
@@ -35,6 +37,7 @@ import { nodeTarget, schemaObjectOf, tableOf, type DbNode } from "./nodes";
 import {
   alterTableSql,
   canAlterColumn,
+  canAlterForeignKey,
   canAlterIndex,
   canChangePrimaryKey,
   createDatabaseSql,
@@ -45,6 +48,7 @@ import {
   createTableSql,
   draftOf,
   dropDatabaseSql,
+  foreignKeyDraftOf,
   grantMatrix,
   grantsSupported,
   hasTableProperties,
@@ -52,6 +56,9 @@ import {
   keyName,
   keySupport,
   propertySupport,
+  referenceableColumns,
+  referentialActionSql,
+  referentialActions,
   renameDatabaseSql,
   dropSql,
   ident,
@@ -60,6 +67,7 @@ import {
   tablePropertiesOf,
   truncateSql,
   type ColumnDraft,
+  type ForeignKeyDraft,
   type IndexDraft,
   type TableProperties,
   templateOf,
@@ -73,9 +81,11 @@ import {
   connectedTargets,
   createDatabase,
   dropDatabases,
+  dropObjects,
   renameDatabase,
   loadDetails,
   loadGrants,
+  loadSchemas,
   loadTables,
   openSourceDialog,
   readableDdl,
@@ -83,7 +93,9 @@ import {
   renameSourceFolder,
   renameSource,
   runSql,
+  schemasKey,
   sourceById,
+  tablesKey,
   useDatabase,
   withConnection,
   type DialogState,
@@ -95,7 +107,7 @@ import { tx, txPart } from "@/platform/i18n";
 /** Read-only SQL with the editor's syntax colours (IDEA's dialog Preview pane). */
 function SqlPreview({ sql, label = "Preview" }: { sql: string; label?: string }) {
   const ref = useRef<HTMLPreElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.textContent = sql;
@@ -210,43 +222,116 @@ function RenameDialog({ id, object, database }: { id: string; object: DbObjectRe
 
 // ---- Drop / Truncate -----------------------------------------------------------
 
-function DropDialog({ id, object }: { id: string; object: DbObjectRef }) {
+function batchDropLead(objects: readonly DbObjectRef[]): string {
+  const count = objects.length;
+  const kind = objects[0]!.kind;
+  if (objects.some((object) => object.kind !== kind)) return tx`Drop ${count} objects:`;
+  switch (kind) {
+    case "view":
+      return tx`Drop ${count} views:`;
+    case "materializedView":
+      return tx`Drop ${count} materialized views:`;
+    default:
+      return tx`Drop ${count} tables:`;
+  }
+}
+
+function DropDialog({ id, objects }: { id: string; objects: DbObjectRef[] }) {
   const driver = driverOf(id);
+  const [completed, setCompleted] = useState(0);
   const [ifExists, setIfExists] = useState(false);
   const [cascade, setCascade] = useState(false);
-  const { busy, runAndClose } = useRunner();
-  const sql = dropSql(driver, object, { ifExists, cascade });
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<{ dropped: string[]; failed: { name: string; error: string } } | null>(null);
+  const running = useRef(false);
+  const pending = objects.slice(completed);
+  const count = pending.length;
+  const first = pending[0] ?? objects[0]!;
+  const isBatch = objects.length > 1;
+  const plan = pending.map((object) => ({
+    name: isBatch ? object.name : reference(driver, object),
+    sql: dropSql(driver, object, { ifExists, cascade }),
+    object,
+  }));
+  const sql = plan.map((item) => item.sql).join("\n");
+  const submit = async () => {
+    if (running.current || !plan.length) return;
+    running.current = true;
+    setBusy(true);
+    setFailure(null);
+    const dialog = useDatabase.getState().dialog;
+    try {
+      const result = await dropObjects(id, plan);
+      if (useDatabase.getState().dialog !== dialog) return;
+      if (result.dropped.length === plan.length) {
+        closeDialog();
+        return;
+      }
+      const nextCompleted = completed + result.dropped.length;
+      setCompleted(nextCompleted);
+      if (result.failed) {
+        const dropped = objects
+          .slice(0, nextCompleted)
+          .map((object) => (isBatch ? object.name : reference(driver, object)));
+        setFailure({ dropped, failed: result.failed });
+      }
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  };
+  const cancel = () => {
+    if (!running.current) closeDialog();
+  };
+  const names = failure ? failure.dropped.join(", ") : "";
+  const name = failure?.failed.name ?? "";
+  const error = failure?.failed.error ?? "";
   return (
     <Dialog
       open
-      onClose={closeDialog}
+      onClose={cancel}
       title="Confirm Drop"
       width={520}
       buttons={[
-        { label: "Cancel", role: "cancel" },
-        { label: "OK", role: "default", disabled: busy, onClick: () => void runAndClose(id, [sql]) },
+        { label: "Cancel", role: "cancel", disabled: busy },
+        { label: "OK", role: "default", disabled: busy || !count, onClick: () => void submit() },
       ]}
     >
       <div className={styles.dialogBody}>
         <div className={styles.dialogLead}>
-          {tx`Drop ${txPart(KIND_LABEL[object.kind])}`} <strong>{reference(driver, object)}</strong>
-          {tx`? This cannot be undone.`}
+          {count === 1 ? (
+            <>
+              {tx`Drop ${txPart(KIND_LABEL[first.kind])}`} <strong>{reference(driver, first)}</strong>
+              {tx`? This cannot be undone.`}
+            </>
+          ) : (
+            <>
+              {batchDropLead(pending)} <strong>{pending.map((object) => object.name).join(", ")}</strong>
+              {tx`? This cannot be undone.`}
+            </>
+          )}
         </div>
+        {failure && isBatch && (
+          <div className={styles.dropFailure} role="alert">
+            {failure.dropped.length > 0 && <div>{tx`Dropped: ${names}`}</div>}
+            <div>{tx`Failed on ${name}: ${error}`}</div>
+          </div>
+        )}
         <Checkbox
           checked={ifExists}
           onChange={setIfExists}
           label="Use IF EXISTS syntax"
           disabled={
-            (object.kind === "column" && driver !== "postgres") || (object.kind === "index" && driver === "mysql")
+            busy || (first.kind === "column" && driver !== "postgres") || (first.kind === "index" && driver === "mysql")
           }
         />
         <Checkbox
           checked={cascade}
           onChange={setCascade}
           label="Use DROP CASCADE syntax"
-          disabled={driver !== "postgres"}
+          disabled={busy || driver !== "postgres"}
         />
-        <SqlPreview sql={sql} />
+        <SqlPreview key={sql} sql={sql} />
       </div>
     </Dialog>
   );
@@ -618,36 +703,48 @@ interface ObjectRow {
   key: string;
   name: string;
   detail: string;
-  /** The unique key or index draft it shows (selectable); absent: read-only. */
-  draft?: IndexDraft;
+  /** The draft it shows (selectable), by its list; absent: read-only. */
+  select?: Selection;
+  dropped?: boolean;
 }
 
 /** A key / index draft of the dialog; a new one names its columns by their drafts' keys, so a rename carries over. */
 type KeyDraft = IndexDraft & { columnKeys: number[] };
 
-/** What the Modify Table list has selected: a column or a key / index draft, by its draft key. */
+/**
+ * A foreign key draft of the dialog. A new one names its columns by their drafts' keys, with
+ * `refColumns` in the same order; its name follows the referenced table until the user edits it (`named`).
+ */
+type FkDraft = ForeignKeyDraft & { columnKeys: number[]; named: boolean };
+
+/** What the Modify Table list has selected: a column, a key / index or a foreign key draft, by its draft key. */
 interface Selection {
-  group: "column" | "index";
+  group: "column" | "index" | "foreignKey";
   key: number;
 }
 
 /**
  * The groups after Columns, as DataGrip lists them: the primary key of the columns as edited and
- * the unique keys, then the foreign keys and triggers the table has (shown, not edited here), and the indexes.
+ * the unique keys, the foreign keys, the indexes, and the triggers the table has (shown, not edited here).
  */
 function objectGroups(
   columns: readonly ColumnDraft[],
   indexes: readonly IndexDraft[],
+  foreignKeys: readonly ForeignKeyDraft[],
+  schema: string,
   details: DbTableDetails | null | undefined,
 ): Array<{ id: string; label: string; icon: string; rows: ObjectRow[] }> {
   const pk = columns.filter((c) => c.primaryKey && !c.dropped).map((c) => c.name);
   const list = (names: readonly string[]) => `(${names.join(", ")})`;
+  const refName = (fk: ForeignKeyDraft) =>
+    fk.refSchema && fk.refSchema !== schema ? `${fk.refSchema}.${fk.refTable}` : fk.refTable;
   const draftRow = (d: IndexDraft): ObjectRow => ({
     key: `d-${d.key}`,
     name: d.name,
     // `UNIQUE` is SQL, not UI text.
     detail: d.unique ? ["UNIQUE", list(d.columns)].join(" ") : list(d.columns),
-    draft: d,
+    select: { group: "index", key: d.key },
+    dropped: d.dropped,
   });
   return [
     {
@@ -663,10 +760,20 @@ function objectGroups(
       id: "foreignKeys",
       label: "Foreign Keys",
       icon: "db-foreign-key",
-      rows: (details?.foreignKeys ?? []).map((fk, i) => ({
-        key: `fk-${i}`,
-        name: list(fk.columns),
-        detail: `→ ${fk.refTable} ${list(fk.refColumns)}`,
+      rows: foreignKeys.map((fk) => ({
+        key: `fk-${fk.key}`,
+        name: fk.name || list(fk.columns),
+        // SQL, not UI text.
+        detail: [
+          ...(fk.name ? [list(fk.columns)] : []),
+          fk.refTable && `→ ${refName(fk)} ${list(fk.refColumns)}`,
+          referentialActionSql("delete", fk.onDelete).toUpperCase(),
+          referentialActionSql("update", fk.onUpdate).toUpperCase(),
+        ]
+          .filter(Boolean)
+          .join(" "),
+        select: { group: "foreignKey", key: fk.key },
+        dropped: fk.dropped,
       })),
     },
     {
@@ -712,6 +819,13 @@ function ModifyTableForm({
       return d ? [{ ...d, columnKeys: [] }] : [];
     }),
   );
+  const [fkDrafts, setFkDrafts] = useState<FkDraft[]>(() =>
+    (details?.foreignKeys ?? []).map((k) => ({
+      ...foreignKeyDraftOf(k, nextDraftKey++),
+      columnKeys: [],
+      named: true,
+    })),
+  );
   // New keys and indexes list their columns as named now; existing ones as the catalog has them.
   const indexes = useMemo(
     () =>
@@ -725,11 +839,29 @@ function ModifyTableForm({
       }),
     [drafts, columns],
   );
+  const foreignKeys = useMemo(
+    () =>
+      fkDrafts.map((d): FkDraft => {
+        if (d.original) return d;
+        // A dropped column drops out with its referenced column.
+        const pairs = d.columnKeys.flatMap((k, i) => {
+          const c = columns.find((c) => c.key === k);
+          return c && !c.dropped && c.name.trim() ? [[c.name.trim(), d.refColumns[i] ?? ""] as const] : [];
+        });
+        return { ...d, columns: pairs.map(([c]) => c), refColumns: pairs.map(([, r]) => r) };
+      }),
+    [fkDrafts, columns],
+  );
   const [selected, setSelected] = useState<Selection | null>(() => {
     const focus = addColumn ? columns.length - 1 : columns.findIndex((c) => c.name === focusColumn);
     const key = columns[Math.max(0, focus)]?.key;
     return key === undefined ? null : { group: "column", key };
   });
+  // An added key lands below the visible part of the list.
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [selected]);
   const { busy, runAndClose } = useRunner();
   const comments = commentsSupported(driver);
   const [comment, setComment] = useState(details?.comment ?? "");
@@ -743,7 +875,7 @@ function ModifyTableForm({
       return [
         createTableSql(driver, schema, created, columns, comment),
         ...createTableCommentSql(driver, schema, created, columns, comment),
-        ...createTableKeySql(driver, schema, created, indexes),
+        ...createTableKeySql(driver, schema, created, indexes, foreignKeys),
       ];
     }
     return alterTableSql(
@@ -753,19 +885,53 @@ function ModifyTableForm({
       name,
       columns,
       { original: details?.comment ?? "", value: comment },
-      { primaryKeyName: pkIndex, indexes },
+      { primaryKeyName: pkIndex, indexes, foreignKeys },
       { original: tablePropertiesOf(details), value: properties },
     );
-  }, [columns, indexes, driver, schema, table, name, comment, details, pkIndex, properties]);
+  }, [columns, indexes, foreignKeys, driver, schema, table, name, comment, details, pkIndex, properties]);
 
   const current = (selected?.group === "column" && columns.find((c) => c.key === selected.key)) || null;
   const currentIndex = (selected?.group === "index" && indexes.find((d) => d.key === selected.key)) || null;
+  const currentFk = (selected?.group === "foreignKey" && foreignKeys.find((d) => d.key === selected.key)) || null;
   const patch = (p: Partial<ColumnDraft>) => {
     if (!current) return;
     setColumns((cs) => cs.map((c) => (c.key === current.key ? { ...c, ...p } : c)));
   };
   const patchIndex = (p: Partial<KeyDraft>) =>
     setDrafts((ds) => ds.map((d) => (d.key === currentIndex?.key ? { ...d, ...p } : d)));
+  const patchFk = (p: Partial<FkDraft>) =>
+    setFkDrafts((ds) => ds.map((d) => (d.key === currentFk?.key ? { ...d, ...p } : d)));
+  /** A name for a new foreign key to `refTable`, as DataGrip names them (`orders_customers_fk`), unique in the dialog. */
+  const fkName = (refTable: string, own?: number) => {
+    const base = name.trim() || table || "table_name";
+    const suffix = refTable ? `${refTable}_fk` : "fk";
+    const taken = new Set([
+      ...indexes.map((d) => d.name),
+      ...foreignKeys.filter((d) => d.key !== own).map((d) => d.name),
+    ]);
+    let n = keyName(driver, base, suffix);
+    for (let i = 2; taken.has(n); i++) n = keyName(driver, base, `${suffix}_${i}`);
+    return n;
+  };
+  /** Adds a foreign key on the selected column; its referenced table is picked in the panel. */
+  const addForeignKey = () => {
+    const d: FkDraft = {
+      key: nextDraftKey++,
+      original: null,
+      name: fkName(""),
+      columns: [],
+      refSchema: schema,
+      refTable: "",
+      refColumns: current && !current.dropped ? [""] : [],
+      onDelete: "noAction",
+      onUpdate: "noAction",
+      dropped: false,
+      columnKeys: current && !current.dropped ? [current.key] : [],
+      named: false,
+    };
+    setFkDrafts((ds) => [...ds, d]);
+    setSelected({ group: "foreignKey", key: d.key });
+  };
   const add = () => {
     const c = blankColumn(driver, columns.length + 1);
     setColumns((cs) => [...cs, c]);
@@ -792,6 +958,14 @@ function ModifyTableForm({
     setSelected({ group: "index", key: d.key });
   };
   const remove = () => {
+    if (currentFk) {
+      if (currentFk.original) patchFk({ dropped: !currentFk.dropped });
+      else {
+        setFkDrafts((ds) => ds.filter((d) => d.key !== currentFk.key));
+        setSelected(null);
+      }
+      return;
+    }
     if (currentIndex) {
       if (currentIndex.original) patchIndex({ dropped: !currentIndex.dropped });
       else {
@@ -815,14 +989,32 @@ function ModifyTableForm({
   const indexLocked = !!currentIndex?.original && !canAlterIndex(driver, currentIndex);
   // An existing key or index is kept or dropped, not edited (see `IndexDraft`).
   const indexFixed = !!currentIndex && (!!currentIndex.original || currentIndex.dropped);
+  const fkLocked = !!currentFk?.original && !canAlterForeignKey(driver, currentFk);
   const liveColumns = columns.filter((c) => !c.dropped && c.name.trim());
+  // A foreign key to this table itself references its columns and keys as edited here.
+  const ownTable: OwnTable | null =
+    table === null
+      ? null
+      : {
+          name: table,
+          columns: liveColumns.map((c) => ({ name: c.name.trim(), dataType: c.dataType, primaryKey: c.primaryKey })),
+          indexes: indexes
+            .filter((d) => !d.dropped)
+            .map((d) => ({
+              unique: d.unique,
+              key: d.kind === "unique" ? "unique" : null,
+              columns: d.original
+                ? d.columns.map((n) => columns.find((c) => c.original?.name === n)?.name.trim() ?? n)
+                : d.columns,
+            })),
+        };
   // The list's filter (names and types) and its collapsed groups.
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const query = filter.trim().toLowerCase();
   const matches = (...texts: string[]) => !query || texts.some((t) => t.toLowerCase().includes(query));
   const shownColumns = columns.filter((c) => matches(c.name, c.dataType));
-  const groups = objectGroups(columns, indexes, details)
+  const groups = objectGroups(columns, indexes, foreignKeys, schema, details)
     .map((g) => ({ ...g, rows: g.rows.filter((r) => matches(r.name, r.detail)) }))
     .filter((g) => g.rows.length);
   const toggleGroup = (group: string) =>
@@ -931,23 +1123,30 @@ function ModifyTableForm({
                 {support.index && (
                   <IconButton icon="db-index" title="Add Index" size="small" onClick={() => addIndex("index")} />
                 )}
+                {support.foreignKey && (
+                  <IconButton icon="db-foreign-key" title="Add Foreign Key" size="small" onClick={addForeignKey} />
+                )}
                 <IconButton
                   icon="minus"
                   title={
-                    currentIndex
-                      ? currentIndex.dropped
-                        ? currentIndex.kind === "unique"
-                          ? "Keep Key"
-                          : "Keep Index"
-                        : currentIndex.kind === "unique"
-                          ? "Drop Key"
-                          : "Drop Index"
-                      : current?.dropped
-                        ? "Keep Column"
-                        : "Drop Column"
+                    currentFk
+                      ? currentFk.dropped
+                        ? "Keep Foreign Key"
+                        : "Drop Foreign Key"
+                      : currentIndex
+                        ? currentIndex.dropped
+                          ? currentIndex.kind === "unique"
+                            ? "Keep Key"
+                            : "Keep Index"
+                          : currentIndex.kind === "unique"
+                            ? "Drop Key"
+                            : "Drop Index"
+                        : current?.dropped
+                          ? "Keep Column"
+                          : "Drop Column"
                   }
                   size="small"
-                  disabled={!(current || (currentIndex && !indexLocked))}
+                  disabled={!(current || (currentIndex && !indexLocked) || (currentFk && !fkLocked))}
                   onClick={remove}
                 />
                 <SearchField
@@ -959,7 +1158,7 @@ function ModifyTableForm({
                   aria-label="Filter columns"
                 />
               </div>
-              <div role="listbox" aria-label={tx("Columns")} className={styles.modifyList}>
+              <div ref={listRef} role="listbox" aria-label={tx("Columns")} className={styles.modifyList}>
                 <div role="group" aria-label={tx("Columns")}>
                   {groupHeader("columns", "Columns", shownColumns.length)}
                   {!collapsed.has("columns") &&
@@ -987,15 +1186,17 @@ function ModifyTableForm({
                         <div
                           key={r.key}
                           role="option"
-                          aria-selected={!!r.draft && selected?.group === "index" && r.draft.key === selected.key}
-                          aria-disabled={!r.draft || undefined}
-                          tabIndex={r.draft ? -1 : undefined}
+                          aria-selected={
+                            !!r.select && selected?.group === r.select.group && r.select.key === selected.key
+                          }
+                          aria-disabled={!r.select || undefined}
+                          tabIndex={r.select ? -1 : undefined}
                           className={styles.modifyItem}
-                          data-dropped={r.draft?.dropped || undefined}
+                          data-dropped={r.dropped || undefined}
                           onMouseDown={() => {
-                            const d = r.draft;
-                            if (d) setSelected({ group: "index", key: d.key });
+                            if (r.select) setSelected(r.select);
                           }}
+                          {...tooltipAttrs(`${r.name} ${r.detail}`, undefined, true)}
                         >
                           <Icon name={g.icon} size={16} />
                           <span className={styles.nodeLabel}>{r.name}</span>
@@ -1141,6 +1342,22 @@ function ModifyTableForm({
                     </>
                   )}
                 </>
+              ) : currentFk ? (
+                <ForeignKeyPanel
+                  id={id}
+                  driver={driver}
+                  schema={schema}
+                  draft={fkDrafts.find((d) => d.key === currentFk.key) ?? currentFk}
+                  columns={liveColumns}
+                  ownTable={ownTable}
+                  locked={fkLocked}
+                  onChange={(p) => {
+                    // The name follows the referenced table until it is edited.
+                    if (p.refTable !== undefined && !currentFk.named && !currentFk.original)
+                      p = { ...p, name: fkName(p.refTable, currentFk.key) };
+                    patchFk(p);
+                  }}
+                />
               ) : (
                 <span className={styles.formHint}>
                   <T>Select a column</T>
@@ -1157,6 +1374,257 @@ function ModifyTableForm({
         <SqlPreview sql={statements.join("\n") || "-- no changes"} />
       </div>
     </Dialog>
+  );
+}
+
+const ACTIONS: Record<DbReferentialAction, string> = {
+  noAction: "No action",
+  restrict: "Restrict",
+  cascade: "Cascade",
+  setNull: "Set null",
+  setDefault: "Set default",
+};
+
+/** The table being modified, as edited so far. */
+interface OwnTable {
+  name: string;
+  columns: Pick<DbColumnInfo, "name" | "dataType" | "primaryKey">[];
+  indexes: Pick<DbIndexInfo, "unique" | "columns" | "key">[];
+}
+
+/**
+ * The Modify Table panel of a foreign key: its name, columns, referenced schema, table and columns,
+ * and actions. An existing key is shown, not edited; the referenced columns are those of the table's
+ * primary and unique keys, and start as its primary key.
+ */
+function ForeignKeyPanel({
+  id,
+  driver,
+  schema,
+  draft,
+  columns,
+  ownTable,
+  locked,
+  onChange,
+}: {
+  id: string;
+  driver: DbDriver;
+  schema: string;
+  draft: FkDraft;
+  columns: readonly ColumnDraft[];
+  /** `null` for a table not created yet, which no key can reference. */
+  ownTable: OwnTable | null;
+  locked: boolean;
+  onChange: (p: Partial<FkDraft>) => void;
+}) {
+  const fixed = !!draft.original || draft.dropped;
+  const refSchema = draft.refSchema || schema;
+  const schemas = useDatabase((s) => s.schemas[schemasKey(id)]);
+  const tables = useDatabase((s) => s.tables[tablesKey(id, refSchema)]);
+  const refDetails = useDatabase((s) =>
+    draft.refTable ? s.details[detailsKey(id, refSchema, draft.refTable)] : undefined,
+  );
+  useEffect(() => {
+    if (!fixed && !schemas) void loadSchemas(id);
+  }, [fixed, id, schemas]);
+  useEffect(() => {
+    if (!fixed && !tables) void loadTables(id, refSchema);
+  }, [fixed, id, refSchema, tables]);
+  useEffect(() => {
+    if (!fixed && draft.refTable && !refDetails) void loadDetails(id, refSchema, draft.refTable);
+  }, [fixed, id, refSchema, draft.refTable, refDetails]);
+  const loaded = refDetails?.status === "ok" ? refDetails.value : null;
+  const target = refSchema === schema && draft.refTable === ownTable?.name ? ownTable : loaded;
+  const refColumns = target?.columns ?? [];
+  const refPk = refColumns.filter((c) => c.primaryKey).map((c) => c.name);
+  // A newly picked table's columns start as its primary key, also when they arrive later.
+  useEffect(() => {
+    if (fixed || !refPk.length || !draft.columnKeys.length || draft.refColumns.some(Boolean)) return;
+    onChange({ refColumns: draft.columnKeys.map((_, i) => refPk[i] ?? "") });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once the referenced table's columns arrive
+  }, [draft.refTable, refPk.join(",")]);
+  const schemaOptions: SelectOption[] = (schemas?.status === "ok" ? schemas.value : []).map((n) => ({
+    value: n,
+    label: n,
+    verbatim: true,
+  }));
+  if (!schemaOptions.some((o) => o.value === refSchema))
+    schemaOptions.unshift({ value: refSchema, label: refSchema, verbatim: true });
+  const tableOptions: SelectOption[] = (tables?.status === "ok" ? tables.value : [])
+    .filter((t) => t.kind === "table")
+    .map((t) => ({ value: t.name, label: t.name, verbatim: true }));
+  if (draft.refTable && !tableOptions.some((o) => o.value === draft.refTable))
+    tableOptions.unshift({ value: draft.refTable, label: draft.refTable, verbatim: true });
+  const referenceable = referenceableColumns(driver, refColumns, target?.indexes ?? []);
+  const refOptions: SelectOption[] = refColumns
+    .filter((c) => referenceable.has(c.name))
+    .map((c) => ({
+      value: c.name,
+      label: c.name,
+      detail: c.dataType,
+      verbatim: true,
+      verbatimDetail: true,
+    }));
+  // Each column with its referenced column; `at` is its place in `columnKeys` and `refColumns`.
+  const pairs = draft.original
+    ? draft.original.columns.map((column, at) => ({ column, ref: draft.original!.refColumns[at] ?? "", at }))
+    : draft.columnKeys.flatMap((k, at) => {
+        const c = columns.find((c) => c.key === k);
+        return c ? [{ column: c.name.trim(), ref: draft.refColumns[at] ?? "", at }] : [];
+      });
+  const actions = referentialActions(driver);
+  const actionField = (when: "onDelete" | "onUpdate", label: string) =>
+    actions[when].length > 0 && (
+      <>
+        <label className={styles.formLabel} htmlFor={`db-fk-${when}`}>
+          <T>{label}</T>
+        </label>
+        <Select
+          id={`db-fk-${when}`}
+          value={draft[when]}
+          options={actions[when].map((a) => ({ value: a, label: ACTIONS[a] }))}
+          disabled={fixed}
+          onChange={(a) => onChange({ [when]: a })}
+        />
+      </>
+    );
+  return (
+    <>
+      <label className={styles.formLabel} htmlFor="db-fk-name">
+        <T>Name</T>
+      </label>
+      <Input
+        id="db-fk-name"
+        value={draft.name}
+        disabled={fixed}
+        onChange={(e) => onChange({ name: e.target.value, named: true })}
+      />
+      <span className={styles.formLabel}>
+        <T>Columns</T>
+      </span>
+      <div role="group" aria-label={tx("Foreign key columns")} className={styles.modifyKeyColumns}>
+        {draft.original
+          ? draft.original.columns.map((n) => (
+              <Checkbox key={n} checked disabled onChange={() => {}} label={<span>{n}</span>} />
+            ))
+          : columns.map((c) => {
+              const at = draft.columnKeys.indexOf(c.key);
+              return (
+                <Checkbox
+                  key={c.key}
+                  checked={at >= 0}
+                  disabled={fixed}
+                  // Checked in the order the key lists them, each with its referenced column.
+                  onChange={(on) =>
+                    onChange(
+                      on
+                        ? {
+                            columnKeys: [...draft.columnKeys, c.key],
+                            refColumns: [...draft.refColumns, refPk[draft.columnKeys.length] ?? ""],
+                          }
+                        : {
+                            columnKeys: draft.columnKeys.filter((k) => k !== c.key),
+                            refColumns: draft.refColumns.filter((_, i) => i !== at),
+                          },
+                    )
+                  }
+                  label={<span>{c.name}</span>}
+                />
+              );
+            })}
+      </div>
+      <label className={styles.formLabel} htmlFor="db-fk-schema">
+        <T>Referenced schema</T>
+      </label>
+      <Select
+        id="db-fk-schema"
+        value={refSchema}
+        options={schemaOptions}
+        disabled={fixed}
+        onChange={(s) => {
+          if (s !== refSchema) onChange({ refSchema: s, refTable: "", refColumns: draft.columnKeys.map(() => "") });
+        }}
+      />
+      <label className={styles.formLabel} htmlFor="db-fk-table">
+        <T>Referenced table</T>
+      </label>
+      <Select
+        id="db-fk-table"
+        value={draft.refTable || null}
+        options={tableOptions}
+        placeholder={tx("Select a table")}
+        disabled={fixed}
+        onChange={(refTable) => onChange({ refTable, refColumns: draft.columnKeys.map(() => "") })}
+      />
+      {!fixed && target && !refOptions.length && (
+        <>
+          <span />
+          <span className={styles.formHint}>
+            <T>This table has no primary or unique key to reference.</T>
+          </span>
+        </>
+      )}
+      {pairs.length > 0 && (
+        <>
+          <span className={`${styles.formLabel} ${styles.modifyHeading}`}>
+            <T>Referenced columns</T>
+          </span>
+          {pairs.map((p) => (
+            <FkColumnRow
+              key={p.at}
+              column={p.column}
+              value={p.ref}
+              options={fixed ? [{ value: p.ref, label: p.ref, verbatim: true }] : refOptions}
+              disabled={fixed || !draft.refTable}
+              onChange={(r) => onChange({ refColumns: draft.refColumns.map((x, j) => (j === p.at ? r : x)) })}
+            />
+          ))}
+        </>
+      )}
+      {actionField("onDelete", "On delete")}
+      {actionField("onUpdate", "On update")}
+      {locked && (
+        <>
+          <span />
+          <span className={styles.formHint}>
+            {driver === "sqlite" ? (
+              <T>SQLite cannot add or drop a foreign key of an existing table.</T>
+            ) : (
+              <T>This foreign key has no name, so it cannot be dropped here.</T>
+            )}
+          </span>
+        </>
+      )}
+    </>
+  );
+}
+
+/** A column of a foreign key and the referenced column it pairs with. */
+function FkColumnRow({
+  column,
+  value,
+  options,
+  disabled,
+  onChange,
+}: {
+  column: string;
+  value: string;
+  options: readonly SelectOption[];
+  disabled: boolean;
+  onChange: (refColumn: string) => void;
+}) {
+  return (
+    <>
+      <span className={styles.formLabel}>{column}</span>
+      <Select
+        aria-label={tx`Referenced column of ${column}`}
+        value={value || null}
+        options={options}
+        placeholder={tx("Select a column")}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    </>
   );
 }
 
@@ -1587,7 +2055,7 @@ export function ObjectDialogs() {
     case "sourceFolder":
       return <SourceFolderDialog key={dialog.folder?.id ?? "new"} folder={dialog.folder} sources={dialog.sources} />;
     case "drop":
-      return <DropDialog id={dialog.id} object={dialog.object} />;
+      return <DropDialog key={JSON.stringify([dialog.id, dialog.objects])} id={dialog.id} objects={dialog.objects} />;
     case "truncate":
       return <TruncateDialog id={dialog.id} schema={dialog.schema} table={dialog.table} />;
     case "createDatabase":

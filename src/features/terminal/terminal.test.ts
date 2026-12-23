@@ -137,10 +137,30 @@ describe("terminal links", () => {
     ]);
   });
 
+  it("ends a URL at CJK punctuation, which text puts after it without a space", () => {
+    const texts = (line: string) => findTerminalLinks(line).map((l) => l.text);
+    expect(texts("本地地址：http://localhost:5173/，按 Ctrl+C 退出")).toEqual(["http://localhost:5173/"]);
+    expect(texts("请访问（https://a.dev/x?y=1）。")).toEqual(["https://a.dev/x?y=1"]);
+    expect(texts("「https://a.dev/x」を開く、https://b.dev。")).toEqual(["https://a.dev/x", "https://b.dev"]);
+    // Letters stay part of the path, and a file name may hold any punctuation.
+    expect(texts("http://localhost:8080/文档/a.html")).toEqual(["http://localhost:8080/文档/a.html"]);
+    expect(texts("file:///p/说明（新）.md:3")).toEqual(["file:///p/说明（新）.md:3"]);
+  });
+
   it("trims trailing punctuation from URLs", () => {
     expect(trimUrl("https://a.dev/x.")).toBe("https://a.dev/x");
     expect(trimUrl("https://a.dev/(x)")).toBe("https://a.dev/(x)");
     expect(trimUrl("https://a.dev/x)")).toBe("https://a.dev/x");
+  });
+
+  it("finds a file location after a long build token without stalling", () => {
+    const prefix = "a".repeat(14_000) + " ";
+    findTerminalLinks("src/main.rs:10:5"); // Warm up the matcher.
+    const t0 = performance.now();
+    const links = findTerminalLinks(prefix + "src/main.rs:10:5");
+    // Scanning the entire line took over 300 ms; skipping the first token takes under 1 ms.
+    expect(performance.now() - t0).toBeLessThan(50);
+    expect(links).toMatchObject([{ kind: "file", start: prefix.length, path: "src/main.rs", line: 10, col: 5 }]);
   });
 
   it("resolves paths against the cwd", () => {

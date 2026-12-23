@@ -1606,7 +1606,7 @@ pub async fn lsp_implementations(
     if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Implementation) {
         let count = positions.len();
         let found = plugin_call(move || {
-            positions.into_iter().map(|pos| plugins.language_implementation(&d, pos)).collect::<Vec<_>>()
+            positions.into_iter().map(|pos| plugins.language_implementation_markers(&d, pos)).collect::<Vec<_>>()
         })
         .await
         .unwrap_or_default();
@@ -3282,8 +3282,8 @@ pub async fn lsp_semantic_tokens_range(
 }
 
 #[command(trust = trusted_file)]
-pub async fn lsp_code_lens(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<CodeLens>> {
-    let server = host.project(window)?.lsp.code_lens(doc).await;
+pub async fn lsp_code_lens(host: &Host, window: &str, doc: DocId, implementations: bool) -> IdeResult<Vec<CodeLens>> {
+    let server = host.project(window)?.lsp.code_lens(doc, implementations).await;
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::CodeLenses) else {
         return server;
     };

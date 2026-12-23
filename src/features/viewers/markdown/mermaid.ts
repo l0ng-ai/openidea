@@ -116,7 +116,7 @@ function themeVariables(): Record<string, string | boolean> {
     loopTextColor: ink,
     activationBkgColor: cluster,
     activationBorderColor: line,
-    sequenceNumberColor: ink,
+    sequenceNumberColor: canvas,
     sectionBkgColor: cluster,
     sectionBkgColor2: surface,
     altSectionBkgColor: canvas,

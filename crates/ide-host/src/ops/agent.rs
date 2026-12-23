@@ -12,13 +12,14 @@ use ide_agent::{
     AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
     AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecordedChange, AgentRecoveryReport,
     AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun,
-    AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
-    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
-    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
-    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
-    NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
-    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionObservabilityReport, SessionSchedule,
-    SessionScope, SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
+    AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus,
+    CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession,
+    InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource,
+    McpImportSelection, McpProbeResult, McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport,
+    NewAgentBatch, NewAgentBatchTarget, NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult,
+    PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
+    SessionObservabilityReport, SessionSchedule, SessionScope, SkillsPolicy, WorkspaceObservabilityFilter,
+    WorkspaceObservabilityReport,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -294,6 +295,23 @@ pub async fn agent_copilot_auth_status(host: &Host, window: &str) -> IdeResult<C
             Ok(ide_agent::copilot_auth_status_with(Some(&custom_dir), None, &cwd).await)
         }
     }
+}
+
+/// The account Claude Code agent `id` is signed in to; `None` when unknown.
+#[command(trust = outside_restricted)]
+pub async fn agent_claude_auth_status(host: &Host, window: &str, id: String) -> IdeResult<Option<ClaudeAuthStatus>> {
+    host.require_trust_if_project(window)?;
+    if let Ok(project) = host.project(window) {
+        let agents = project.agents.clone();
+        return host.blocking(move || Ok(agents.claude_auth_status(&id))).await;
+    }
+    let custom_dir = host.config_dir.join("agents");
+    let secrets = host.agent_secrets.clone();
+    let cwd = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+    host.blocking(move || {
+        Ok(ide_agent::claude_auth_status_without_project(Some(&custom_dir), Some(secrets.as_ref()), &cwd, &id))
+    })
+    .await
 }
 
 const REMOTE_SESSION_ENV_VARS: [&str; 5] =
@@ -3959,9 +3977,13 @@ pub async fn agent_workspace_observability(
     let store_dir = project.agents.store_dir();
     let agents = project.agents.clone();
     let index_lock = project.observability_index_lock.clone();
+    let index_cache = project.observability_index.clone();
     let use_index = obs_settings.enabled;
 
-    let (catalog, catalog_fp) = cached_observability_catalog(host, window, &project, true).await;
+    // The catalog is cached with a short TTL and invalidated when MCP/skill/memory/plugin
+    // settings change, so frequent workspace polls during a streaming turn do not rebuild
+    // every schema and re-read IDE sources on each request.
+    let (catalog, catalog_fp) = cached_observability_catalog(host, window, &project, false).await;
 
     let mut effective_filter = filter;
     if effective_filter.dead_weight_min_sessions.is_none() {
@@ -3978,8 +4000,23 @@ pub async fn agent_workspace_observability(
         // so concurrent workspace requests cannot overwrite newer index rows with stale snapshots.
         let _index_guard = index_lock.lock();
         let headers = agents.task_observability_headers();
-        let mut records =
-            if use_index { ide_agent::load_index_records(&store_dir) } else { std::collections::BTreeMap::new() };
+        let stamp_of = |dir: &std::path::Path| {
+            std::fs::metadata(dir.join("observability-index.jsonl")).ok().map(|m| (m.len(), m.modified().ok()))
+        };
+        let mut records = if use_index {
+            let stamp = stamp_of(&store_dir);
+            let mut cache = index_cache.lock();
+            match cache.as_ref() {
+                Some(cached) if cached.stamp == stamp => cached.records.clone(),
+                _ => {
+                    let loaded = ide_agent::load_index_records(&store_dir);
+                    *cache = Some(crate::project::CachedObservabilityIndex { stamp, records: loaded.clone() });
+                    loaded
+                }
+            }
+        } else {
+            std::collections::BTreeMap::new()
+        };
 
         let mut active_ids = std::collections::HashSet::with_capacity(headers.len());
         let mut stale_ids = Vec::new();
@@ -4010,6 +4047,10 @@ pub async fn agent_workspace_observability(
         }
         // Acknowledge revisions ONLY after the compacted index write succeeds durably on disk.
         if use_index && (recomputed || pruned) && ide_agent::save_compacted_index(&store_dir, &records) {
+            *index_cache.lock() = Some(crate::project::CachedObservabilityIndex {
+                stamp: stamp_of(&store_dir),
+                records: records.clone(),
+            });
             agents.ack_observability_revs(&ack_revs);
         }
         let all: Vec<_> = records.into_values().collect();
@@ -4184,6 +4225,7 @@ ide_command::domain!(
     agent_automation_set_enabled,
     agent_automation_snapshot,
     agent_checkout_branch,
+    agent_claude_auth_status,
     agent_cli_update_check,
     agent_commands,
     agent_copilot_auth_status,

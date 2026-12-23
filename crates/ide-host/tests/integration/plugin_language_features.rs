@@ -117,7 +117,7 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
     let links = ops::lsp::lsp_document_links(&host, "main", doc.id).await.unwrap();
     assert_eq!(links.len(), 2);
     assert_eq!(links[0].path.as_ref().unwrap().0, root.join("next.txt"));
-    let lenses = ops::lsp::lsp_code_lens(&host, "main", doc.id).await.unwrap();
+    let lenses = ops::lsp::lsp_code_lens(&host, "main", doc.id, true).await.unwrap();
     assert_eq!(lenses.len(), 1, "undeclared command was dropped");
     ops::lsp::lsp_execute_command(&host, "main", doc.id, lenses[0].command.clone().unwrap()).await.unwrap();
     assert_eq!(p.run_command(ID, "state", None, Invocation::default()).unwrap().as_deref(), Some("lens"));
@@ -259,6 +259,10 @@ fn formatting_uses_the_command_budget_while_editor_calls_can_expire() {
     );
     assert!(p.language_signature_help(&doc, Pos::default()).is_none());
     assert!(p.info_of(ID).unwrap().stats.slow_calls > 0);
+    // Navigation the user waits for isn't dropped with them; the gutter markers' requests are.
+    assert!(!p.language_implementation(&doc, Pos::default()).is_empty());
+    assert!(!p.language_type_definition(&doc, Pos::default()).is_empty());
+    assert!(p.language_implementation_markers(&doc, Pos::default()).is_empty());
 }
 
 // Same TCP fake-server pattern as plugin_refactoring; the real Wasm export supplies the range.

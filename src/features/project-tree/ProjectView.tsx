@@ -7,6 +7,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -22,7 +23,7 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
 import { isLibraryPath, libraryNavigationOrigin, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
-import { useDocMeta } from "@/editor/core/model/document";
+import { useDocMeta } from "@/editor/core/model/docMeta";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
@@ -40,6 +41,7 @@ import {
   opensExternally,
   menuGroupItems,
   prepareMenuGroups,
+  usePaneShown,
   documentLabel,
   useDocumentLabels,
   useFileDecoration,
@@ -924,6 +926,7 @@ export function ProjectView() {
   const [drag, setDrag] = useState<DragState | null>(null);
   const [blankDrop, setBlankDrop] = useState(false);
   const revealing = useRef(false);
+  const passiveReveal = useRef(false);
 
   const labelProviders = useDocumentLabels((s) => s.providers);
   const pluginSettings = useProject((s) => s.settings?.plugins);
@@ -1039,7 +1042,9 @@ export function ProjectView() {
     }
     clearRevealRequest(seq);
     revealing.current = true;
+    passiveReveal.current = !focus;
     handle.current?.reveal(key);
+    passiveReveal.current = false;
     revealing.current = false;
     if (focus) handle.current?.focus();
     const shown = model.byKey.get(key)?.path;
@@ -1059,8 +1064,11 @@ export function ProjectView() {
   const tabPath = useSyncExternalStore(subscribeActiveTab, activeTabPath);
   const tabDoc = useDocMeta((s) => (tabPath ? s[tabPath]?.doc : undefined));
   const activePath = tabDoc != null && tabDoc === editorDoc ? tabPath : editorPath;
+  const paneShown = usePaneShown();
+  // An explicit navigation may itself open Project. Finishing it must not trigger another reveal.
+  const hasExplicitTarget = useEffectEvent(() => editing || revealRequest?.focus || revealRequest?.explain);
   useEffect(() => {
-    if (!options.autoscrollFromSource || !activePath) return;
+    if (!paneShown || !options.autoscrollFromSource || !activePath || hasExplicitTarget()) return;
     const tree = useProjectTree.getState();
     const parent = parentOf(activePath);
     const entries = tree.listings.get(parent);
@@ -1080,12 +1088,13 @@ export function ProjectView() {
       };
     }
     revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
-  }, [activePath, options.autoscrollFromSource]);
+  }, [activePath, options.autoscrollFromSource, paneShown]);
 
   const isExpandable = useCallback(
     (n: ProjectNode) =>
       n.dir
-        ? !n.placeholder
+        ? // A folder read and found empty has nothing to expand; one not read yet may.
+          !n.placeholder && (n.root || model.children.get(n.key)?.length !== 0)
         : n.member
           ? n.member.children.length > 0 || classChildren.has(n.key)
           : isArchiveNode(n) ||
@@ -1160,7 +1169,7 @@ export function ProjectView() {
   const openedOnSelection = useRef<string | null>(null);
 
   const onSelectionChange = useCallback((next: Set<string>, lead: ProjectNode | null, reason?: "contextMenu") => {
-    setSelection(next, lead?.key ?? null);
+    setSelection(next, lead?.key ?? null, undefined, { passive: passiveReveal.current });
     const { options: o } = useProjectTree.getState();
     const preview = previewTabEnabled();
     if (

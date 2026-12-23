@@ -164,23 +164,25 @@ command = "test-selection"
 when = "editorLangId == markdown"   # optional
 ```
 
-| `menu`                  | Where                                                                         | API  |
-| ----------------------- | ----------------------------------------------------------------------------- | ---- |
-| `editor.context`        | Editor right-click menu                                                       | 1.0  |
-| `projectView.context`   | Project tool window right-click menu                                          | 1.0  |
-| `editorTab.context`     | Editor tab right-click menu                                                   | 1.0  |
-| `tools`                 | **Tools** in the main menu                                                    | 1.0  |
-| `viewItem.context`      | Right-click menu of the items of one of the plugin's own views (needs `view`) | 1.2  |
-| `commit.message`        | Toolbar above the commit message (Commit tool window and Commit dialog)       | 1.3  |
-| `editor.title`          | Actions area of the editor tab bar                                            | 1.4  |
-| `mainToolbar`           | Main toolbar                                                                  | 1.4  |
-| `problems.context`      | Right-click menu of a problem in the Problems tool window                     | 1.4  |
-| `searchResults.context` | Right-click menu of a search result                                           | 1.4  |
-| `services.context`      | Right-click menu of the IDE's own Services nodes (run configurations, Docker) | 1.18 |
-| `services.toolbar`      | Services toolbar, for the selected IDE-owned nodes                            | 1.18 |
-| `openIn`                | **Open In** submenu of the editor, editor tab and Project view menus          | 1.19 |
-| `runConsole.toolbar`    | Toolbar of the Run and Debug consoles                                         | 1.21 |
-| `git.log.context`       | Right-click menu of selected Git commits in Git Log and File History          | 1.26 |
+| `menu`                    | Where                                                                                         | API  |
+| ------------------------- | --------------------------------------------------------------------------------------------- | ---- |
+| `editor.context`          | Editor right-click menu                                                                       | 1.0  |
+| `projectView.context`     | Project tool window right-click menu                                                          | 1.0  |
+| `editorTab.context`       | Editor tab right-click menu                                                                   | 1.0  |
+| `tools`                   | **Tools** in the main menu                                                                    | 1.0  |
+| `viewItem.context`        | Right-click menu of the items of one of the plugin's own views (needs `view`)                 | 1.2  |
+| `commit.message`          | Toolbar above the commit message (Commit tool window and Commit dialog)                       | 1.3  |
+| `editor.title`            | Actions area of the editor tab bar                                                            | 1.4  |
+| `mainToolbar`             | Main toolbar                                                                                  | 1.4  |
+| `problems.context`        | Right-click menu of a problem in the Problems tool window                                     | 1.4  |
+| `searchResults.context`   | Right-click menu of a search result                                                           | 1.4  |
+| `services.context`        | Right-click menu of the IDE's own Services nodes (run configurations, Docker)                 | 1.18 |
+| `services.toolbar`        | Services toolbar, for the selected IDE-owned nodes                                            | 1.18 |
+| `openIn`                  | **Open In** submenu of the editor, editor tab and Project view menus                          | 1.19 |
+| `runConsole.toolbar`      | Toolbar of the Run and Debug consoles                                                         | 1.21 |
+| `git.log.context`         | Right-click menu of selected Git commits in Git Log and File History                          | 1.26 |
+| `changes.context`         | Right-click menu of changed files in the Commit tool window, Commit dialog and Local Changes  | 1.26 |
+| `git.log.changes.context` | Right-click menu of the changed-files list of the selected commit in Git Log and File History | 1.26 |
 
 Using a menu newer than 1.0 means declaring at least that API in `engines.openidea`.
 Every entry names a command the plugin declares. The menu's `when` applies alongside the
@@ -241,6 +243,28 @@ command = "export-commit"
 submenu = "PatchExport"
 ```
 
+**Changed-file menus** (API 1.26). `changes.context` appears on changed files in
+the Commit tool window, Commit dialog and Local Changes; `git.log.changes.context`
+appears on the changed-files list of the selected commit in Git Log and File
+History. Both support `when` (including the resource keys) and `submenu`
+grouping. The command receives the absolute paths of the files under the clicked
+node that were not deleted (a directory expands to its files, a multi-selection
+unions the selected nodes, duplicates are removed, and the argument is the first
+path) as `ctx.selected_paths()`. No extra capability is needed. In Git Log the paths
+are those of the selected commit: a file may have changed or gone since.
+
+```toml
+[[contributes.menus]]
+menu = "changes.context"
+command = "export-files"
+submenu = "Quick Export"
+
+[[contributes.menus]]
+menu = "git.log.changes.context"
+command = "export-files"
+submenu = "Quick Export"
+```
+
 **Services menus** (API 1.18). `services.context` and `services.toolbar` act on the nodes
 the IDE puts in Services itself: run configurations and Docker containers. The `when`
 clause sees, for each selected service, `serviceProvider` (`runConfigurations` or
@@ -279,9 +303,12 @@ tooltip = "Current branch" # up to 1 KiB
 command = "refresh"        # one of the plugin's commands, run on click
 align = "right"            # left or right (default right)
 priority = 100             # 0–1000
+when = "workspaceContains:pom.xml" # API 1.26: while false the item is hidden
 ```
 
-A declared item shows before the code runs. From code:
+A declared item shows before the code runs. `when` is re-evaluated as files and context
+keys change; a hidden item's click target is gone with it, and an item the code sets with
+`set_status_item` is unaffected. From code:
 
 - `host::set_status_item(id, &StatusItem { text, tooltip, command })` shows or updates an
   item in every window (at most 8 per plugin; kept while the plugin is idle);

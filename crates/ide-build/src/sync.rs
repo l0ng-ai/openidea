@@ -109,6 +109,8 @@ pub struct SyncOptions {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct CachedMavenProject {
     key: String,
+    #[serde(default)]
+    pom: Option<String>,
     plugins: Vec<MavenPlugin>,
     /// Effective direct dependencies, with transitive ones when `dependency:tree` ran.
     dependencies: Vec<MavenDependency>,
@@ -353,7 +355,7 @@ pub(crate) fn write_cache<T: Serialize>(dir: &Path, name: &str, value: &T) -> Id
     let json = serde_json::to_vec(value).map_err(|e| IdeError::internal(e.to_string()))?;
     let tmp = dir.join(format!("{name}.tmp"));
     std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, dir.join(name))?;
+    ide_core::replace::rename_over(&tmp, &dir.join(name))?;
     Ok(())
 }
 
@@ -441,7 +443,9 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
         return;
     }
     for p in &mut model.projects {
-        if let Some(c) = cache.projects.iter().find(|c| c.key == p.key()) {
+        let key = p.key();
+        if let Some(c) = cache.projects.iter().find(|c| c.key == key && c.pom.as_ref().is_none_or(|pom| pom == &p.pom))
+        {
             if !c.plugins.is_empty() {
                 p.plugins = c.plugins.clone();
             }
@@ -564,6 +568,12 @@ pub(crate) fn truncation_note(out: &Output) -> Option<String> {
     })
 }
 
+/// The first error line of a failed build's console text.
+pub(crate) fn error_headline(text: String) -> String {
+    let summary = error_summary(&Output { success: false, text, truncated: false });
+    summary.lines().next().unwrap_or_default().to_owned()
+}
+
 /// The first error lines of a failed build, for the tool window.
 pub(crate) fn error_summary(output: &Output) -> String {
     let text = &output.text;
@@ -631,6 +641,12 @@ pub(crate) fn error_summary(output: &Output) -> String {
         if cleaned.is_empty()
             || cleaned.starts_with("Re-run Maven")
             || cleaned.starts_with("To see the full stack trace")
+            // Maven's reactor summary and its links; the errors are between them.
+            || cleaned == "BUILD FAILURE"
+            || (cleaned.contains(" FAILURE [") && cleaned.contains("..."))
+            || cleaned.starts_with("For more information about the errors")
+            || cleaned.starts_with("-> [Help ")
+            || cleaned.starts_with("[Help ")
             // sbt's interactive retry prompt when project loading fails.
             || cleaned.starts_with("(r)etry")
         {
@@ -850,6 +866,7 @@ pub fn sync_maven_skipping(
             args.push("-T1".into());
         }
         args.push(maven::LOCAL_REPO_TRACKING_ARG.into());
+        args.extend(top.pom_args().into_iter().flatten().map(str::to_owned));
         args.extend(sync_maven_options(&options.maven_options));
         if options.offline {
             args.push("-o".into());
@@ -875,14 +892,24 @@ pub fn sync_maven_skipping(
             .map(|t| maven::parse_effective_pom_in(&t, repo.as_deref()))
             .unwrap_or_default();
         let trees = maven::parse_dependency_tree(&out.text);
+        let members: HashMap<_, _> =
+            maven::reactor_projects(&model, top).into_iter().map(|project| (project.key(), &project.pom)).collect();
+        let start = cache.projects.len();
         for (key, plugins, deps) in effective_projects {
+            let Some(pom) = members.get(&key) else { continue };
             let dependencies = trees.iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone()).unwrap_or(deps);
-            cache.projects.push(CachedMavenProject { key, plugins, dependencies });
+            cache.projects.push(CachedMavenProject { key, pom: Some((*pom).clone()), plugins, dependencies });
         }
         // Modules whose effective POM could not be written still get their tree.
         for (key, tree) in trees {
-            if !cache.projects.iter().any(|c| c.key == key) {
-                cache.projects.push(CachedMavenProject { key, plugins: Vec::new(), dependencies: tree });
+            let Some(pom) = members.get(&key) else { continue };
+            if !cache.projects[start..].iter().any(|c| c.key == key) {
+                cache.projects.push(CachedMavenProject {
+                    key,
+                    pom: Some((*pom).clone()),
+                    plugins: Vec::new(),
+                    dependencies: tree,
+                });
             }
         }
         if !out.success {
@@ -986,7 +1013,7 @@ fn sync_gradle_model_locked(
             args.push(gradle::ISOLATED_PROJECTS_ARG.into());
         } else {
             // The init script reports the evaluated projects, even when a build enables the configuration cache.
-            args.push("-Dorg.gradle.configuration-cache=false".into());
+            args.extend(gradle::NO_CONFIGURATION_CACHE.map(String::from));
             args.extend(gradle::no_isolated_projects(&build_dir, &options.env));
         }
         args.extend([
@@ -1598,6 +1625,7 @@ printf '@openidea-model\t%s\n' '{app}'
         let expected = [
             "--console=plain",
             "-Dorg.gradle.configuration-cache=false",
+            "-Dorg.gradle.unsafe.configuration-cache=off",
             "--init-script",
             script.as_str(),
             "tasks",
@@ -1726,6 +1754,7 @@ printf '@openidea-model\t%s\n' '{app}'
             option_hash: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
+                pom: None,
                 plugins: vec![maven::plugin(
                     "org.apache.maven.plugins",
                     "maven-clean-plugin",
@@ -1778,6 +1807,7 @@ printf '@openidea-model\t%s\n' '{app}'
             option_hash: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
+                pom: None,
                 plugins: vec![maven::plugin(
                     "org.apache.maven.plugins",
                     "maven-clean-plugin",
@@ -2102,6 +2132,9 @@ printf '@openidea-model\t%s\n' '{app}'
         let text = "[INFO] x\n[ERROR] Failed to execute goal\n[ERROR] \n[ERROR] Re-run Maven using -X\n";
         let out = |text: &str, truncated| crate::process::Output { success: false, text: text.to_owned(), truncated };
         assert_eq!(error_summary(&out(text, false)), "Failed to execute goal");
+        let text = "[INFO] root ... SUCCESS [  0.001 s]\n[ERROR] lib ........ FAILURE [  0.040 s]\n[ERROR] BUILD FAILURE\n\
+                    [ERROR] Plugin x:y:1 could not be resolved: -> [Help 1]\n[ERROR] [Help 1] http://x\n";
+        assert_eq!(error_summary(&out(text, false)), "Plugin x:y:1 could not be resolved: -> [Help 1]");
         assert_eq!(error_summary(&out("one\nlast line\n\n", false)), "last line");
         let missing_jar = "错误: 找不到或无法加载主类 org.gradle.wrapper.GradleWrapperMain\n";
         assert!(error_summary(&out(missing_jar, false)).starts_with("gradle/wrapper/gradle-wrapper.jar is missing"));
@@ -2214,6 +2247,42 @@ printf '@openidea-model\t%s\n' '{app}'
         let maven = loaded.maven.unwrap();
         assert!(maven.synced_at.is_some() && maven.sync_error.is_none(), "{:?}", maven.sync_error);
         assert_eq!(std::fs::metadata(&mvnw).unwrap().permissions().mode() & 0o777, 0o644);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn maven_sync_keeps_alternate_pom_results_separate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pom = "<project><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>";
+        for name in ["pom.xml", "pom-xc.xml"] {
+            std::fs::write(root.join(name), pom).unwrap();
+        }
+        std::fs::write(
+            root.join("mvnw"),
+            r#"#!/bin/sh
+dep=default
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-f" ] && [ "$2" = "pom-xc.xml" ]; then dep=alternate; fi
+    shift
+done
+printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' '[INFO] g:a:jar:1' "[INFO] \- g:$dep:jar:1:compile"
+"#,
+        )
+        .unwrap();
+        let options = SyncOptions {
+            maven_settings: ide_core::settings::MavenSettings {
+                linked_projects: vec!["pom-xc.xml".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let cache = root.join("cache");
+        sync_maven(root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        let mut model = maven::load_linked(root, &options.maven_settings);
+        apply_maven_cache(root, &cache, &mut model);
+        assert_eq!(model.projects[0].dependencies[0].artifact_id, "default");
+        assert_eq!(model.projects[1].dependencies[0].artifact_id, "alternate");
     }
 
     /// `root` with module `core`, and what `profile` adds when the JDK activates it: the module

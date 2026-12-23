@@ -22,7 +22,13 @@ import { dispatchForwardedKey } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { bindFrameMessages, postToFrame } from "@/platform/popupFrame";
 import { EmptyState, Spinner } from "@/ui";
-import { editorService, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
+import {
+  editorService,
+  registerFontZoomSurface,
+  setEditorOutline,
+  type EditorOutlineNode,
+  usePaneShown,
+} from "@/workbench/contributions";
 import { notifyFocusElement } from "@/workbench/focus";
 import { ToolWindowCornerActions, useOwnToolWindowHeader } from "@/workbench/toolwindows/ToolWindows";
 import { pluginsBackend, type FileFilter } from "../backend";
@@ -273,6 +279,31 @@ export function validChanges(value: unknown, length: number): TextChange[] {
   });
 }
 
+function validOutline(value: unknown): EditorOutlineNode[] {
+  const ids = new Set<string>();
+  const read = (nodes: unknown, depth: number): EditorOutlineNode[] => {
+    if (!Array.isArray(nodes) || depth > 32 || nodes.length > 10_000) throw new Error("invalid document outline");
+    return Array.from(nodes, (value: unknown) => {
+      const { id, label, detail, children } = (value ?? {}) as Partial<EditorOutlineNode>;
+      if (
+        typeof id !== "string" ||
+        !id ||
+        id.length > 128 ||
+        ids.has(id) ||
+        ids.size >= 10_000 ||
+        typeof label !== "string" ||
+        !label ||
+        label.length > 4096 ||
+        (detail !== undefined && (typeof detail !== "string" || detail.length > 256))
+      )
+        throw new Error("invalid document outline node");
+      ids.add(id);
+      return { id, label, ...(detail === undefined ? {} : { detail }), children: read(children, depth + 1) };
+    });
+  };
+  return read(value, 0);
+}
+
 function validFilters(value: unknown): FileFilter[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value
@@ -329,6 +360,7 @@ export interface WebViewProps {
   /** The backend document, for messages to the plugin's code. */
   doc?: number | null;
   binaryPath?: string;
+  outlineTabId?: string | null;
   /** The text editor an editor panel follows; none elsewhere. */
   editor?: FrameEditor | null;
   /** An overlay's placement: the frame shows nothing until its page loads and never takes the focus. */
@@ -354,6 +386,7 @@ export function WebView({
   document = null,
   doc = null,
   binaryPath,
+  outlineTabId,
   editor = null,
   overlay = null,
   pluginDialog = null,
@@ -514,6 +547,7 @@ export function WebView({
       if (loaded) {
         resetPtys();
         webTab?.review?.(null);
+        if (outlineTabId) setEditorOutline(outlineTabId, null);
       }
       loaded = true;
       loadedPageRef.current = page;
@@ -554,6 +588,12 @@ export function WebView({
               height,
             });
           }
+          return [null];
+        }
+        case "document.setOutline": {
+          if (!document || !outlineTabId) throw new Error("this view is not a custom editor tab");
+          const nodes = validOutline(args.nodes);
+          setEditorOutline(outlineTabId, { nodes, navigate: (id) => post({ outlineNavigate: id }) });
           return [null];
         }
         case "document.get": {
@@ -768,11 +808,13 @@ export function WebView({
       window.removeEventListener("pagehide", onUnload);
       currentFrame?.removeEventListener("load", onLoad);
       webTab?.review?.(null);
+      if (outlineTabId) setEditorOutline(outlineTabId, null);
     };
   }, [
     pluginId,
     view,
     document,
+    outlineTabId,
     doc,
     eventEditor,
     editor,

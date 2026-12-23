@@ -75,3 +75,48 @@ test("keeps parameter rows and a long signature preview usable in a short dialog
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 });
+
+test("reorders and removes parameters of a Go method through gopls", async ({ workbench: page }) => {
+  const source = `package store
+
+func (s *Store) Load(path, mode string, limit int) (string, error) {
+\treturn s.read(path, limit)
+}
+`;
+  await page.evaluate(async (source) => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    const { editorService } = await import(/* @vite-ignore */ contributionsPath);
+    docBackend().files.set("/dev/acme-api/store.go", source);
+    await editorService().openFile("/dev/acme-api/store.go", { selection: { line: 2, col: 17 } });
+  }, source);
+  const editor = page.locator(".cm-editor .cm-content");
+  await expect(editor).toContainText("func (s *Store) Load");
+  await stubDesktop(page);
+  await page.evaluate(() => {
+    window.__ipc.handlers.lsp_prepare_rename = () => ({ start: { line: 2, col: 0 }, end: { line: 2, col: 4 } });
+    window.__ipc.handlers.lsp_rename = (args: unknown) => {
+      (window as unknown as { __renamed: unknown }).__renamed = args;
+      return { edit: { files: [] } };
+    };
+  });
+  await editor.focus();
+  await page.keyboard.press("Meta+F6");
+
+  const dialog = page.getByRole("dialog", { name: "Change Signature" });
+  const table = dialog.getByRole("table", { name: "Parameters" });
+  await expect(table.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(3);
+  await expect(dialog.getByRole("button", { name: "Add", exact: true })).toHaveCount(0);
+  await expect(dialog.locator("pre")).toHaveText("func Load(path string, mode string, limit int) (string, error)");
+
+  const names = table.getByRole("textbox", { name: "Name", exact: true });
+  await names.nth(1).click();
+  await dialog.getByRole("button", { name: "Remove", exact: true }).click();
+  await dialog.getByRole("button", { name: "Move Up", exact: true }).click();
+  await expect(dialog.locator("pre")).toHaveText("func Load(limit int, path string) (string, error)");
+  await dialog.getByRole("button", { name: "Refactor", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __renamed?: unknown }).__renamed))
+    .toMatchObject({ pos: { line: 2, col: 0 }, newName: "func(limit int, path string) (string, error)" });
+});

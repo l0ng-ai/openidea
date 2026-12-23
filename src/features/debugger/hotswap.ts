@@ -206,10 +206,26 @@ export async function reloadChangedClasses(
   { configId, allowBuildErrors, built, classFiles, outputDirs, onStructuralChange }: ReloadOptions = {},
 ): Promise<void> {
   if (reloading) return;
-  const sessions = hotSwapSessions().filter((s) => !configId || s.runConfig?.id === configId);
+  let sessions = hotSwapSessions().filter((s) => !configId || s.runConfig?.id === configId);
   if (!sessions.length || !isTauri()) {
     notifications().notify({ group: "run", level: "info", key: KEY, title: "No debug session can reload classes" });
     return;
+  }
+  // Tomcat loads classes from the deployment's own copy. Its update compiles, copies the classes
+  // there and reloads them; redefining alone leaves classes loaded later at their old version.
+  if (!built && !configId) {
+    const deployed = sessions.filter(
+      (s) => s.runConfig?.kind === "tomcat" && s.runConfig.params?.deployment !== "war" && !s.hotSwapNeedsRestart,
+    );
+    for (const id of new Set(deployed.map((s) => s.runConfig!.id))) {
+      savedJavaFiles.clear();
+      quietUntil = Date.now() + 60_000;
+      // oxlint-disable-next-line no-await-in-loop -- each update ends in its own scoped reload, and only one reload runs at a time
+      if (await executeAction("run.updateClasses", { configId: id }))
+        sessions = sessions.filter((s) => s.runConfig?.id !== id);
+      quietUntil = Date.now() + 2_000;
+    }
+    if (!sessions.length) return;
   }
   reloading = true;
   quietUntil = Date.now() + 60_000;

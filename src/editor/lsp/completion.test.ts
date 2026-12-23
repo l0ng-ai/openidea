@@ -5,6 +5,7 @@ import { java } from "@codemirror/lang-java";
 import type { CompletionItem } from "@/bindings";
 import { remoteChange, type EditorDocContext } from "@/editor/api";
 import { lspDoc } from "./lsp";
+import "./semantic/php";
 import * as signature from "./signature";
 import { insertTab, tabOut, tabOutOfScope } from "@/editor/core/cm/smartKeys";
 import {
@@ -18,6 +19,8 @@ import {
 import {
   applyLspCompletion,
   callParens,
+  changesSince,
+  recentChanges,
   offersPaths,
   commitsLookup,
   completionExtension,
@@ -42,6 +45,8 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
+import { getContext } from "@/platform/context";
+import { useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import type { Settings } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
@@ -875,6 +880,46 @@ describe("applying completions", () => {
     expect(view.state.doc.toString()).toBe("x.create()");
   });
 
+  // An auto-import from the previous item lands above while this item's list is open.
+  it.each([false, true])(
+    "keeps the typed text when an import was added above since the request (snippet: %s)",
+    (isSnippet) => {
+      const { view, req } = setup("let a: MyAlias;\nlet b: Rec|", "", [recentChanges]);
+      const header = 'import { MyAlias } from "./a";\n\n';
+      view.dispatch({ changes: { from: 0, insert: header } });
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "o" },
+        selection: { anchor: view.state.doc.length + 1 },
+      });
+      const start = "let b: ".length;
+      const c = makeCompletion(
+        item({
+          label: "Record",
+          kind: "interface",
+          insertText: "Record",
+          isSnippet,
+          replaceRange: { start: { line: 1, col: start }, end: { line: 1, col: start + 3 } },
+        }),
+        req,
+      );
+      const head = view.state.selection.main.head;
+      applyLspCompletion(view, c, head - 4, head, "insert");
+      expect(view.state.doc.toString()).toBe(`${header}let a: MyAlias;\nlet b: Record`);
+      expect(view.state.selection.main.head).toBe(view.state.doc.length);
+    },
+  );
+
+  it("maps an item through edits made since its request", () => {
+    const state = EditorState.create({ doc: "ab", extensions: [recentChanges] });
+    const start = state.doc;
+    const next = state
+      .update({ changes: { from: 0, insert: "x" } })
+      .state.update({ changes: { from: 3, insert: "y" } }).state;
+    expect(changesSince(next, start)?.mapPos(2, 1)).toBe(4);
+    expect(changesSince(next, next.doc)?.empty).toBe(true);
+    expect(changesSince(next, EditorState.create({ doc: "ab" }).doc)).toBeNull();
+  });
+
   for (const mode of ["insert", "replace"] as const) {
     for (const prefix of ["", "v"]) {
       it(`${mode} leaves the caret after a field snippet accepted at root.${prefix}`, () => {
@@ -1464,6 +1509,28 @@ describe("explicit completion", () => {
     },
   );
 
+  it("inserts with Tab only while Choose Lookup Item Replace has that shortcut", async () => {
+    const view = editor(["println", "print"]);
+    const { overrides } = useKeymap.getState();
+    const tab = () => runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab" }), "editor");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(2));
+      expect(getContext().lookupVisible).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      useKeymap.setState({ overrides: { ...overrides, "editor.chooseLookupItemReplace": [] } });
+      expect(tab()).toBe(false);
+      expect(view.state.doc.toString()).toBe("pri");
+      useKeymap.setState({ overrides });
+      expect(tab()).toBe(true);
+      expect(view.state.doc.toString()).toMatch(/^print/);
+      expect(getContext().lookupVisible).toBe(false);
+    } finally {
+      useKeymap.setState({ overrides });
+      view.destroy();
+    }
+  });
+
   it("keeps Tab for an explicit lookup that is still inside the interaction delay", async () => {
     const view = editor(["println", "print"]);
     const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
@@ -1857,6 +1924,7 @@ describe("`(` completion trigger", () => {
 describe("hyphenated completion tokens", () => {
   let view: EditorView | null = null;
   let calls = 0;
+  let docId = 950;
 
   afterEach(() => {
     view?.destroy();
@@ -1874,10 +1942,12 @@ describe("hyphenated completion tokens", () => {
     });
 
   function mount(doc: string, caret: number, reply: CompletionItem[], language = "typescriptreact") {
-    setInvokeRoute((cmd) => {
+    const id = ++docId;
+    setInvokeRoute((cmd, args) => {
       if (cmd === "cancel_request") return Promise.resolve(null);
       if (cmd === "lsp_completion") {
-        calls++;
+        // A query CodeMirror has scheduled still runs after its view is destroyed, so count only this view's.
+        if ((args as { doc: number }).doc === id) calls++;
         return Promise.resolve({ isIncomplete: false, items: reply });
       }
       return Promise.resolve(null);
@@ -1887,7 +1957,7 @@ describe("hyphenated completion tokens", () => {
         doc,
         selection: { anchor: caret },
         extensions: [
-          lspDoc.of({ doc: 950, path: "/p/a.tsx", language, uiMode: "TypeScript React", readOnly: false }),
+          lspDoc.of({ doc: id, path: "/p/a.tsx", language, uiMode: "TypeScript React", readOnly: false }),
           completionExtension(),
         ],
       }),
@@ -1944,6 +2014,7 @@ describe("hyphenated completion tokens", () => {
     const at = view!.state.selection.main.head;
     view!.dispatch({ changes: { from: at, insert: "-b" }, selection: { anchor: at + 2 }, userEvent: "input.type" });
     await vi.waitFor(() => expect(completionStatus(view!.state)).not.toBe("active"));
+    await vi.waitFor(() => expect(calls).toBe(2));
   });
 
   it("prunes a huge list to the options the typed token can still reach", () => {
@@ -1989,7 +2060,8 @@ describe("hyphenated completion tokens", () => {
     ];
     mount("ite", 3, reply);
     startCompletion(view!);
-    await vi.waitFor(() => expect(calls).toBe(1));
+    await vi.waitFor(() => expect(labels()).toContain("ite-0"));
+    expect(calls).toBe(1);
     view!.dispatch({ changes: { from: 2, to: 3 }, selection: { anchor: 2 }, userEvent: "delete.backward" });
     await vi.waitFor(() => expect(calls).toBe(2));
   });

@@ -46,6 +46,7 @@ import {
   revealOpened,
   runScriptFileOn,
   sourceById,
+  tableDropTarget,
   tablesKey,
   targetLabel,
   toggleSeparateProceduresAndFunctions,
@@ -55,12 +56,14 @@ import {
   withConnection,
   removeSources,
 } from "./store";
-import { revealColumnWhenOpen, tableInput } from "./tableInput";
+import { revealColumnWhenOpen, tableInput, type TableRef } from "./tableInput";
 import { DIAGRAM_TABLE_LIMIT, diagramInput, type DiagramData, type DiagramTable } from "./erDiagram";
 import { dumpScope, mysqlDumpScope } from "./dumpTools";
+import type { ContextKeys } from "@/platform/context";
 import { tx, txTemplate } from "@/platform/i18n";
 import { chooseItem, pickItems } from "@/workbench/inputDialogs";
 import { databaseRequest, projectRequest } from "./requests";
+import { activeCellGrid, type CopyReferenceTarget } from "./cellActions";
 
 /** Context key: the Database tree has focus. */
 export const DB_VIEW_FOCUS = "databaseViewFocus";
@@ -75,6 +78,12 @@ const isNode = (v: unknown): v is DbNode => !!v && typeof v === "object" && "kin
 /** The node an action runs on: its argument, else the tree's lead node. */
 function nodeFrom(arg: unknown): DbNode | null {
   return isNode(arg) ? arg : useDatabase.getState().selectedNode;
+}
+
+/** The cell grid a Copy Reference runs on: the menu's target or the focused grid, not a tree node. */
+function cellGridOf(arg: unknown): CopyReferenceTarget | null {
+  if (arg && typeof arg === "object" && "canCopyReference" in arg) return arg as CopyReferenceTarget;
+  return activeCellGrid();
 }
 
 function driverOf(id: string): DbDriver {
@@ -108,6 +117,20 @@ export function openTableData(id: string, schema: string, table: string, catalog
   const input = tableInput(id, schema, table, catalog);
   if (column !== undefined) revealColumnWhenOpen(input, column);
   void editorService().openInput(input, { focus: true });
+}
+
+/** The table a generated table DDL editor belongs to while text has focus, not the tree's selection. */
+function ddlTableAt(ctx: ContextKeys): TableRef | null {
+  if (
+    ctx.databaseViewFocus ||
+    ctx.popupOpen ||
+    ctx.diffEditorFocus ||
+    ctx.embeddedEditorFocus ||
+    !ctx.editorTextFocus ||
+    typeof ctx.editorPath !== "string"
+  )
+    return null;
+  return useDatabase.getState().ddlFiles[ctx.editorPath] ?? null;
 }
 
 /** Tables of a schema, loading them if needed. */
@@ -564,7 +587,21 @@ export function registerDatabaseTreeActions(): () => void {
       title: "Edit Data",
       icon: "db-table",
       keywords: ["open table", "table editor"],
-      run: ({ arg }) => {
+      keyWhen: `${DB_VIEW_FOCUS} || editorTextFocus`,
+      enabled: ({ ctx, arg }) => {
+        // An input or popup owns its keys even when the editor context behind it is stale.
+        if (isNode(arg)) return true;
+        if (ctx.suspendEditorKeys || ctx.popupOpen) return false;
+        return !!ddlTableAt(ctx) || !!ctx.databaseViewFocus || !ctx.editorTextFocus;
+      },
+      run: ({ ctx, arg }) => {
+        if (!isNode(arg)) {
+          const ddl = ddlTableAt(ctx);
+          if (ddl) {
+            openTableData(ddl.id, ddl.schema, ddl.table, ddl.catalog);
+            return;
+          }
+        }
         const n = nodeFrom(arg);
         const t = n && tableOf(n);
         if (t) openTableData(t.id, t.schema, t.table, t.catalog, n.kind === "column" ? n.column.name : undefined);
@@ -619,11 +656,17 @@ export function registerDatabaseTreeActions(): () => void {
         // The menu snapshots visible rows; the keyboard acts on the current selection.
         if (Array.isArray(arg) && !arg.every(isNode)) return;
         const nodes: DbNode[] = Array.isArray(arg) ? arg : nodesFrom(arg);
-        if (Array.isArray(arg) || nodes.some((node) => node.kind === "database")) {
+        if (nodes.some((node) => node.kind === "database")) {
           const target = databaseDropTarget(nodes);
           if (target) openDialog(target);
           return;
         }
+        if (nodes.some((node) => node.kind === "table")) {
+          const target = tableDropTarget(nodes);
+          if (target) openDialog(target);
+          return;
+        }
+        if (Array.isArray(arg)) return;
         const sources = sourcesFrom(arg);
         if (sources.length > 1) return void removeSources(sources.map((source) => source.source));
         const n = nodeFrom(arg);
@@ -631,9 +674,10 @@ export function registerDatabaseTreeActions(): () => void {
         if (n.kind === "sourceFolder") return void removeSourceFolder(n.folder);
         const id = nodeTarget(n);
         if (n.kind === "source") return void removeSources([n.source]);
-        if (n.kind === "database") return; // A deselected lead is not a drop target.
+        if (n.kind === "database" || n.kind === "table") return; // A deselected lead is not a drop target.
         const o = objectOf(n);
-        if (id && o && canDrop(driverOf(id), o)) openDialog({ kind: "drop", id, object: o });
+        if (id && o && canDrop(driverOf(id), o) && !sourceById(id)?.readOnly)
+          openDialog({ kind: "drop", id, objects: [o] });
       },
     }),
     tree({
@@ -802,7 +846,20 @@ export function registerDatabaseTreeActions(): () => void {
       title: "Copy Reference",
       icon: "copy",
       keywords: ["qualified name"],
+      keyWhen: `${DB_VIEW_FOCUS} || dbCellGridFocus`,
+      enabled: ({ arg }) => {
+        if (isNode(arg)) return true;
+        const grid = cellGridOf(arg);
+        return !grid || grid.canCopyReference();
+      },
       run: ({ arg }) => {
+        if (!isNode(arg)) {
+          const grid = cellGridOf(arg);
+          if (grid) {
+            grid.copyReference();
+            return;
+          }
+        }
         const n = nodeFrom(arg);
         if (!n) return;
         const id = nodeTarget(n);

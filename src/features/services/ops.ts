@@ -11,6 +11,7 @@ import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
 import { devContainerConfigOf, devContainerFolderOf, openServiceDevContainerLimitsDialog } from "./containerResources";
 import {
+  imageRemovalRef,
   isDevContainer,
   isRunning,
   nodeContainers,
@@ -142,7 +143,7 @@ export async function remove(t: DockerTarget | null) {
     n.kind === "container"
       ? n.container.id
       : n.kind === "image"
-        ? n.image.id
+        ? imageRemovalRef(n.image)
         : n.kind === "volume"
           ? n.volume.name
           : n.network.id;
@@ -206,7 +207,7 @@ export async function removeAll(ts: (DockerTarget | null)[]) {
       n.kind === "container"
         ? n.container.id
         : n.kind === "image"
-          ? n.image.id
+          ? imageRemovalRef(n.image)
           : n.kind === "volume"
             ? n.volume.name
             : n.network.id;

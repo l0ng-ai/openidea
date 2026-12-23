@@ -65,3 +65,22 @@ describe("SQL Case", () => {
     expect(screen.queryByRole("tab", { name: "Case" })).toBeNull();
   });
 });
+
+describe("SQL Wrapping", () => {
+  it("uses the current margin and stages SQL list options independently", async () => {
+    const spec = await page("sql");
+    expect(spec.keywords).toContain("Wrap VALUES");
+    fireEvent.click(screen.getByRole("tab", { name: "Wrapping" }));
+    const max = screen.getByRole("textbox", { name: "Maximum line length" }) as HTMLInputElement;
+    expect(max.value).toBe("120");
+    fireEvent.change(max, { target: { value: "80" } });
+    for (const name of ["Keep existing line breaks", "Wrap columns", "Wrap VALUES", "Align columns"]) {
+      fireEvent.click(screen.getByRole("checkbox", { name }));
+    }
+    expect(value()).toEqual({
+      sql: { hardWrapAt: 80, keepExistingLineBreaks: true, wrapColumns: true, wrapValues: true, alignColumns: false },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Reset to Language Defaults" }));
+    expect(value()).toEqual({});
+  });
+});

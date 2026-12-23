@@ -9,6 +9,16 @@
  * sometimes defers that task by a whole frame, which shows up as fake jank.)
  */
 
+export interface ActivitySnapshot {
+  activeTimers: number;
+  activeIntervals: number;
+  activeRafs: number;
+  /** setTimeout / setInterval callbacks that ran since the last reset. */
+  timerWakes: number;
+  /** requestAnimationFrame callbacks that ran since the last reset. */
+  rafWakes: number;
+}
+
 export interface InPage {
   /** keydown → next frame, per key while `recordKeys` is on. */
   keyLatencies: number[];
@@ -20,6 +30,9 @@ export interface InPage {
   afterNextPaint(): Promise<number>;
   startFrames(): void;
   stopFrames(): number[];
+  /** Counts timers / animation frames installed before the app loads (`activity` option). */
+  activity(): ActivitySnapshot;
+  resetActivity(): void;
   /** Arms a current-input transition; unarmed waits remain navigation observations. */
   arm(): number;
   cancel(token: number): void;
@@ -32,15 +45,94 @@ export interface InPage {
   ): Promise<number>;
 }
 
-export function installInPage() {
+export function installInPage(options?: { activity?: boolean }) {
   const w = window as unknown as { __perf: InPage };
   if (w.__perf) return;
   let nextToken = 0;
   let operation: { token: number; input: number; capture?: () => void; cancel?: () => void } | null = null;
 
+  // Harness waits and frame recording always use the native scheduler, so they are never
+  // counted as app wakeups even when activity counting wraps the globals.
+  const nativeRaf = window.requestAnimationFrame.bind(window);
+
+  // Activity counting is opt-in: replacing the timers adds a closure to every callback, so only
+  // scenarios that report timer / rAF activity install the wrappers (before the app loads).
+  const activeTimers = new Set<number>();
+  const activeIntervals = new Set<number>();
+  const activeRafs = new Set<number>();
+  let timerWakes = 0;
+  let rafWakes = 0;
+  let activityInstalled = false;
+  const installActivity = () => {
+    if (activityInstalled) return;
+    activityInstalled = true;
+    const nativeSetTimeout = window.setTimeout.bind(window);
+    const nativeClearTimeout = window.clearTimeout.bind(window);
+    const nativeSetInterval = window.setInterval.bind(window);
+    const nativeClearInterval = window.clearInterval.bind(window);
+    const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+    window.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+      let id = 0;
+      id = nativeSetTimeout(
+        (...cbArgs: unknown[]) => {
+          activeTimers.delete(id);
+          timerWakes++;
+          if (typeof handler === "function") (handler as (...a: unknown[]) => void)(...cbArgs);
+          else Function(String(handler))();
+        },
+        timeout,
+        ...args,
+      );
+      activeTimers.add(id);
+      return id;
+    }) as typeof window.setTimeout;
+    window.clearTimeout = ((id?: number) => {
+      if (id !== undefined) {
+        activeTimers.delete(id);
+        activeIntervals.delete(id);
+      }
+      nativeClearTimeout(id);
+    }) as typeof window.clearTimeout;
+    window.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+      const id = nativeSetInterval(
+        (...cbArgs: unknown[]) => {
+          timerWakes++;
+          if (typeof handler === "function") (handler as (...a: unknown[]) => void)(...cbArgs);
+          else Function(String(handler))();
+        },
+        timeout,
+        ...args,
+      );
+      activeIntervals.add(id);
+      return id;
+    }) as typeof window.setInterval;
+    window.clearInterval = ((id?: number) => {
+      if (id !== undefined) {
+        activeTimers.delete(id);
+        activeIntervals.delete(id);
+      }
+      nativeClearInterval(id);
+    }) as typeof window.clearInterval;
+    window.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+      let id = 0;
+      id = nativeRaf((time) => {
+        activeRafs.delete(id);
+        rafWakes++;
+        callback(time);
+      });
+      activeRafs.add(id);
+      return id;
+    }) as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = ((id: number) => {
+      activeRafs.delete(id);
+      nativeCancelAnimationFrame(id);
+    }) as typeof window.cancelAnimationFrame;
+  };
+  if (options?.activity) installActivity();
+
   const afterNextPaint = () =>
     new Promise<number>((resolve) =>
-      requestAnimationFrame(() => {
+      nativeRaf(() => {
         const ch = new MessageChannel();
         ch.port1.onmessage = () => resolve(performance.now());
         ch.port2.postMessage(0);
@@ -54,7 +146,7 @@ export function installInPage() {
       operation.input = t;
       operation.capture?.();
     }
-    if (e.type === "keydown" && h.recordKeys) requestAnimationFrame(() => h.keyLatencies.push(performance.now() - t));
+    if (e.type === "keydown" && h.recordKeys) nativeRaf(() => h.keyLatencies.push(performance.now() - t));
   };
   // `input` covers `keyboard.insertText`, which dispatches no keydown.
   for (const type of ["keydown", "pointerdown", "wheel", "input"]) {
@@ -76,14 +168,27 @@ export function installInPage() {
         if (h.frames !== frames) return;
         if (prev >= 0) frames.push(t - prev);
         prev = t;
-        requestAnimationFrame(tick);
+        nativeRaf(tick);
       };
-      requestAnimationFrame(tick);
+      nativeRaf(tick);
     },
     stopFrames() {
       const f = h.frames ?? [];
       h.frames = null;
       return f;
+    },
+    activity() {
+      return {
+        activeTimers: activeTimers.size,
+        activeIntervals: activeIntervals.size,
+        activeRafs: activeRafs.size,
+        timerWakes,
+        rafWakes,
+      };
+    },
+    resetActivity() {
+      timerWakes = 0;
+      rafWakes = 0;
     },
     arm() {
       if (operation) throw new Error("a measurement is already armed");
@@ -155,9 +260,9 @@ export function installInPage() {
           } else if (performance.now() > deadline) {
             finish();
             reject(new Error(`timed out waiting for ${selector}${text ? ` containing "${text}"` : ""}`));
-          } else requestAnimationFrame(tick);
+          } else nativeRaf(tick);
         };
-        requestAnimationFrame(tick);
+        nativeRaf(tick);
       });
     },
   };

@@ -16,17 +16,17 @@ describe("Edit menu Undo / Redo", () => {
     vi.restoreAllMocks();
   });
 
-  it("use the focused editor's history, including programmatic edits", () => {
+  it("use the focused editor's history, including programmatic edits", async () => {
     view = new EditorView({ state: EditorState.create({ doc: "a", extensions: history() }), parent: document.body });
     view.dispatch({ changes: { from: 1, insert: "b" }, userEvent: "input.complete" });
     view.contentDOM.focus();
-    editCommand("undo")();
+    await editCommand("undo")();
     expect(view.state.doc.toString()).toBe("a");
-    editCommand("redo")();
+    await editCommand("redo")();
     expect(view.state.doc.toString()).toBe("ab");
   });
 
-  it("routes custom document history before CodeMirror's independent local history", () => {
+  it("routes custom document history before CodeMirror's independent local history", async () => {
     const parent = document.createElement("div");
     parent.dataset.paneId = "custom-pane";
     document.body.appendChild(parent);
@@ -45,10 +45,10 @@ describe("Edit menu Undo / Redo", () => {
       },
     });
     view.contentDOM.focus();
-    editCommand("undo")();
+    await editCommand("undo")();
     expect(source).toBe("backend original");
     expect(view.state.doc.toString()).toBe("local edit");
-    editCommand("redo")();
+    await editCommand("redo")();
     expect(source).toBe("backend edited");
     expect(view.state.doc.toString()).toBe("local edit");
     parent.remove();

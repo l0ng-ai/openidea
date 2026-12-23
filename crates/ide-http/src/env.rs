@@ -30,6 +30,17 @@ const SHARED: &str = "$shared";
 
 type EnvMap = BTreeMap<String, BTreeMap<String, String>>;
 
+/// The environment object of the private file that .
+const SSL_CONFIGURATION: &str = "SSLConfiguration";
+
+/// One parsed environment file.
+#[derive(Default)]
+struct EnvFile {
+    variables: EnvMap,
+    /// `SSLConfiguration.verifyHostCertificate` per environment, where it is written.
+    verify_certificate: BTreeMap<String, bool>,
+}
+
 /// Bounding roots and optional explicit source directory for HTTP Client environment lookup.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EnvSearch<'a> {
@@ -61,6 +72,8 @@ pub struct HttpEnvironmentSource {
 pub struct Environments {
     public: EnvMap,
     private: EnvMap,
+    /// `SSLConfiguration.verifyHostCertificate` of the private file's environments.
+    verify_certificate: BTreeMap<String, bool>,
 }
 
 fn lexical_normalize(path: &Path) -> PathBuf {
@@ -320,14 +333,14 @@ fn search_dirs(file: Option<&Path>, root: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-fn parse_env(text: &str) -> IdeResult<EnvMap> {
+fn parse_env(text: &str) -> IdeResult<EnvFile> {
     use serde_json::value::RawValue;
 
     let invalid = |e| IdeError::invalid(format!("invalid environment file: {e}"));
     // Editors on Windows (Notepad) save UTF-8 with a byte order mark, which serde_json rejects.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let value: Box<RawValue> = serde_json::from_str(text).map_err(invalid)?;
-    let mut out = EnvMap::new();
+    let mut out = EnvFile::default();
     if !value.get().starts_with('{') {
         return Ok(out);
     }
@@ -340,16 +353,22 @@ fn parse_env(text: &str) -> IdeResult<EnvMap> {
         let mut map = BTreeMap::new();
         for (k, v) in vars {
             let raw = v.get();
+            if k == SSL_CONFIGURATION
+                && let Ok(ssl) = serde_json::from_str::<serde_json::Value>(raw)
+                && let Some(verify) = ssl.get("verifyHostCertificate").and_then(serde_json::Value::as_bool)
+            {
+                out.verify_certificate.insert(env.clone(), verify);
+            }
             let s = match raw.as_bytes().first() {
                 Some(b'"') => serde_json::from_str::<String>(raw).map_err(invalid)?,
                 // Keep numeric tokens: Value::Number would round decimals and large integers.
                 _ if is_variable(raw) => raw.to_owned(),
-                // Objects configure SSL / auth in IDEA; not variables.
+                // Objects configure SSL and auth; not variables.
                 _ => continue,
             };
             map.insert(k, s);
         }
-        out.insert(env, map);
+        out.variables.insert(env, map);
     }
     Ok(out)
 }
@@ -359,10 +378,10 @@ fn is_variable(value: &str) -> bool {
     matches!(value.as_bytes().first(), Some(b'"' | b'-' | b'0'..=b'9' | b't' | b'f'))
 }
 
-fn read_in_dir(dir: &Path, name: &str, budget: &crate::budget::Budget) -> IdeResult<EnvMap> {
+fn read_in_dir(dir: &Path, name: &str, budget: &crate::budget::Budget) -> IdeResult<EnvFile> {
     let p = dir.join(name);
     if !p.is_file() {
-        return Ok(EnvMap::new());
+        return Ok(EnvFile::default());
     }
     let bytes = budget.read_limited(&p, ide_vfs::MAX_OPEN_SIZE)?;
     let text = ide_vfs::decode_text(&bytes, None)
@@ -374,13 +393,13 @@ fn read_in_dir(dir: &Path, name: &str, budget: &crate::budget::Budget) -> IdeRes
 /// The nearest `name` in `dirs`, decoded like the editor opens it (a BOM, UTF-16, or a
 /// legacy encoding such as GBK from Notepad's ANSI), so a file that shows fine in the editor
 /// is never skipped as unreadable.
-fn read_first(dirs: &[PathBuf], name: &str, budget: &crate::budget::Budget) -> IdeResult<EnvMap> {
+fn read_first(dirs: &[PathBuf], name: &str, budget: &crate::budget::Budget) -> IdeResult<EnvFile> {
     for d in dirs {
         if d.join(name).is_file() {
             return read_in_dir(d, name, budget);
         }
     }
-    Ok(EnvMap::new())
+    Ok(EnvFile::default())
 }
 
 fn resolve_explicit_dir<'a>(allowed: &'a [PathBuf], env_dir: &Path) -> IdeResult<&'a Path> {
@@ -403,7 +422,7 @@ pub fn environment_sources(file: Option<&Path>, search: EnvSearch<'_>) -> Vec<Ht
         let file_name = if has_public(first) { PUBLIC_FILE } else { PRIVATE_FILE };
         let label = rel_label(first, &cand.label_root, file_name);
         return match read_first(&cand.dirs, PUBLIC_FILE, &budget)
-            .and_then(|public| Ok(Environments { public, private: read_first(&cand.dirs, PRIVATE_FILE, &budget)? }))
+            .and_then(|public| Ok(Environments::new(public, read_first(&cand.dirs, PRIVATE_FILE, &budget)?)))
         {
             Ok(envs) => vec![HttpEnvironmentSource {
                 dir: first.clone().into(),
@@ -608,6 +627,20 @@ fn environment_keys(text: &str, name: &str) -> Vec<(String, ide_core::Range)> {
 }
 
 impl Environments {
+    /// Only the private file configures TLS: a shared file must not turn a check off for everyone.
+    fn new(public: EnvFile, private: EnvFile) -> Self {
+        Self { public: public.variables, private: private.variables, verify_certificate: private.verify_certificate }
+    }
+
+    /// Whether requests run in `env` check the server's certificate: `verifyHostCertificate` of
+    /// the environment, else of `$shared`, else on.
+    pub fn verifies_certificate(&self, env: Option<&str>) -> bool {
+        env.and_then(|env| self.verify_certificate.get(env))
+            .or_else(|| self.verify_certificate.get(SHARED))
+            .copied()
+            .unwrap_or(true)
+    }
+
     pub fn load(file: Option<&Path>, root: Option<&Path>) -> IdeResult<Self> {
         Self::load_with_budget(file, root, &Default::default())
     }
@@ -617,7 +650,7 @@ impl Environments {
     }
 
     pub(crate) fn load_in_dir(dir: &Path, budget: &crate::budget::Budget) -> IdeResult<Self> {
-        Ok(Self { public: read_in_dir(dir, PUBLIC_FILE, budget)?, private: read_in_dir(dir, PRIVATE_FILE, budget)? })
+        Ok(Self::new(read_in_dir(dir, PUBLIC_FILE, budget)?, read_in_dir(dir, PRIVATE_FILE, budget)?))
     }
 
     pub(crate) fn load_with_budget(
@@ -626,7 +659,7 @@ impl Environments {
         budget: &crate::budget::Budget,
     ) -> IdeResult<Self> {
         let dirs = search_dirs(file, root);
-        Ok(Self { public: read_first(&dirs, PUBLIC_FILE, budget)?, private: read_first(&dirs, PRIVATE_FILE, budget)? })
+        Ok(Self::new(read_first(&dirs, PUBLIC_FILE, budget)?, read_first(&dirs, PRIVATE_FILE, budget)?))
     }
 
     pub(crate) fn load_for_with_budget(
@@ -645,15 +678,12 @@ impl Environments {
             };
             return Self::load_in_dir(dir, budget);
         }
-        Ok(Self {
-            public: read_first(&cand.dirs, PUBLIC_FILE, budget)?,
-            private: read_first(&cand.dirs, PRIVATE_FILE, budget)?,
-        })
+        Ok(Self::new(read_first(&cand.dirs, PUBLIC_FILE, budget)?, read_first(&cand.dirs, PRIVATE_FILE, budget)?))
     }
 
     pub fn from_json(public: &str, private: &str) -> IdeResult<Self> {
-        let p = |s: &str| if s.trim().is_empty() { Ok(EnvMap::new()) } else { parse_env(s) };
-        Ok(Self { public: p(public)?, private: p(private)? })
+        let p = |s: &str| if s.trim().is_empty() { Ok(EnvFile::default()) } else { parse_env(s) };
+        Ok(Self::new(p(public)?, p(private)?))
     }
 
     /// Environment names (excluding `$shared`), sorted.
@@ -1022,6 +1052,32 @@ mod tests {
         assert_eq!(vars["v"], "2");
         assert!(!vars.contains_key("ssl"));
         assert_eq!(envs.variables(None)["host"], "shared");
+    }
+
+    #[test]
+    fn the_private_file_turns_certificate_checks_off() {
+        let off = r#"{"SSLConfiguration":{"verifyHostCertificate":false},"host":"h"}"#;
+        let envs = Environments::from_json("", &format!(r#"{{"dev":{off},"prod":{{}}}}"#)).unwrap();
+        assert!(!envs.verifies_certificate(Some("dev")));
+        assert!(envs.verifies_certificate(Some("prod")));
+        assert!(envs.verifies_certificate(None));
+        assert!(!envs.variables(Some("dev")).contains_key("SSLConfiguration"));
+
+        let shared = Environments::from_json(
+            "",
+            &format!(r#"{{"$shared":{off},"prod":{{"SSLConfiguration":{{"verifyHostCertificate":true}}}}}}"#),
+        )
+        .unwrap();
+        assert!(!shared.verifies_certificate(None));
+        assert!(!shared.verifies_certificate(Some("dev")));
+        assert!(shared.verifies_certificate(Some("prod")));
+
+        // The public file is committed, so it cannot; neither can a value that is not a boolean.
+        let public = Environments::from_json(&format!(r#"{{"dev":{off}}}"#), "").unwrap();
+        assert!(public.verifies_certificate(Some("dev")));
+        let text =
+            Environments::from_json("", r#"{"dev":{"SSLConfiguration":{"verifyHostCertificate":"false"}}}"#).unwrap();
+        assert!(text.verifies_certificate(Some("dev")));
     }
 
     #[test]
@@ -1494,6 +1550,7 @@ mod tests {
                 env_file: Some(&caller),
                 env_mount: None,
                 env_dir: None,
+                cookies: None,
             },
             &HashMap::new(),
             &ide_core::CancellationToken::new(),

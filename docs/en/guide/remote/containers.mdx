@@ -128,3 +128,10 @@ A container target can also be the project's Python interpreter, so the editor r
 image; see [Python](/en/languages/python#a-docker-or-compose-run-target-as-the-interpreter).
 
 See [Run configurations](/en/guide/run) for run targets in general, including SSH targets.
+
+### CMake in a container
+
+A **Docker** toolchain ([Toolchains](/en/languages/cpp#docker-toolchains)) configures, builds, tests and runs a CMake
+profile in a container of an image, with the project bind-mounted at its own path. It does not need a run target: the
+profile's own commands are rewritten, so configure, build, CTest and the run configurations all happen in a container of
+that image. See [Docker toolchains](/en/languages/cpp#docker-toolchains).

@@ -24,7 +24,7 @@ import { expandColumnList } from "./sql/expand";
 import { jdbcDialect } from "./vendors";
 import { sqlDriverOf, type SqlDriver } from "./sql/dialect";
 import { formatSql } from "./sql/format";
-import { editorPrefs, sqlCaseStyle } from "@/platform/editorSettings";
+import { editorPrefs, sqlStyleOf } from "@/platform/editorSettings";
 import { SqlResolver, type SqlSymbol } from "./sql/resolve";
 import { useProject } from "@/platform/project";
 import { configuredSqlFileDialect } from "./sqlLanguage";
@@ -294,7 +294,8 @@ function formatter(path: string): ContributedFormatter {
   return (state, range) => {
     const dialect = configuredSqlFileDialect(path);
     const driver = dialect === "generic" ? "sqlite" : (dialect ?? sourceOf(path).driver);
-    return formatSql(state.doc.toString(), driver, range, sqlCaseStyle(editorPrefs()));
+    const { languages, hardWrapAt } = editorPrefs().codeStyle;
+    return formatSql(state.doc.toString(), driver, range, sqlStyleOf(languages.sql, hardWrapAt));
   };
 }
 

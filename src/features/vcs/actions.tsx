@@ -4,11 +4,13 @@ import { commitRepo } from "./multiRoot";
 import { executeAction, registerActions, useRunningActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { loadSettings, useProject } from "@/platform/project";
+import { projectSession } from "@/platform/projectSession";
 import { call, commands } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { whileVcsEnabled } from "@/platform/gitEnabled";
 import { activeEditor, editorsFor } from "@/editor/api";
-import { Menu, type MenuItem } from "@/ui";
+import { hideContextMenu, Menu, useContextMenuStore, type MenuItem } from "@/ui";
+import { topPopupElement } from "@/ui/popupState";
 import {
   editorService,
   maybeEditorService,
@@ -380,6 +382,16 @@ function focusedPaths(arg: unknown, ctx: { projectViewFocus?: unknown }): string
   return ctx.projectViewFocus || projectViewContextLead() ? selectedPaths(arg) : contextPaths(arg);
 }
 
+/** A Changes tree's context menu takes focus but still owns the Add to VCS targets. */
+function changesMenuAddPaths(): string[] | undefined {
+  const menu = useContextMenuStore.getState().menu;
+  if (!menu?.owner?.matches("[data-changes-tree]")) return;
+  const active = menu.document.activeElement;
+  if (!active?.closest('[role="menu"]') || !topPopupElement()?.contains(active)) return;
+  const add = menu.items.find((item) => item.kind === "action" && item.action === "vcs.addToVcs");
+  return add?.kind === "action" ? (argPaths(add.arg) ?? []) : [];
+}
+
 /** The chosen repository, or every repository (only those with uninitialized submodules when `missing`). */
 function submoduleRepos(arg: unknown, missing: boolean): string[] {
   const chosen = arg && typeof arg === "object" && "repo" in arg ? operationRepo(arg) : null;
@@ -500,9 +512,14 @@ export function registerVcsActions(): () => void {
       icon: "check",
       when: VCS,
       enabled: () => !useCommit.getState().operation,
-      run: ({ arg }) => {
-        if (arg !== "current") openCommit();
-        return checkCommitChanges();
+      run: async ({ arg }) => {
+        if (arg !== "current") {
+          // The dialog chooses the changelist to check.
+          const session = projectSession();
+          await openCommit();
+          if (session !== projectSession()) return;
+        }
+        await checkCommitChanges();
       },
     },
     {
@@ -1320,7 +1337,7 @@ export function registerVcsActions(): () => void {
     },
     {
       id: "vcs.showHistory",
-      title: "Show History for File",
+      title: "Show History",
       category: "Git",
       icon: "history",
       when: VCS,
@@ -1595,7 +1612,11 @@ export function registerVcsActions(): () => void {
       icon: "plus",
       when: VCS,
       keywords: ["git add", "stage"],
-      run: ({ arg, ctx }) => addToVcs(focusedPaths(arg, ctx)),
+      run: ({ arg, ctx }) => {
+        const paths = arg === undefined ? changesMenuAddPaths() : undefined;
+        if (paths) hideContextMenu();
+        return addToVcs(paths ?? focusedPaths(arg, ctx));
+      },
     },
     {
       id: "vcs.stash",

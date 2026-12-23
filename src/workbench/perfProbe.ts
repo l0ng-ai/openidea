@@ -13,6 +13,7 @@ import { docBackend, type MemoryBackend } from "@/editor/core/backend";
 import { subscribeDiagnostics } from "@/editor/lsp/diagnostics";
 import type { Commit, CompletionItem, CompletionKind, LogQuery } from "@/bindings";
 import { openProject, useProject } from "@/platform/project";
+import { isTauri } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
 import { editorService } from "./contributions";
 
@@ -195,6 +196,12 @@ function requireView() {
 }
 
 export function installPerfProbe(): () => void {
+  // The plain-browser perf build has no backend: answer `close_project` so closing a project runs
+  // the same frontend cleanup as the desktop app. A Tauri runtime installed later (the e2e stub)
+  // gets the command itself; only a window without one answers here.
+  const closeRoute = !isTauri();
+  if (closeRoute)
+    setRoute("perfCloseProject", (cmd) => (cmd === "close_project" && !isTauri() ? Promise.resolve(undefined) : null));
   let diagnosticGeneration = 0;
   let diagnosticOpening: { generation: number; path: string; doc: number | null; published: boolean } | null = null;
   let stopDiagnostics: (() => void) | null = null;
@@ -397,6 +404,7 @@ export function installPerfProbe(): () => void {
   const w = window as unknown as { __openideaPerf?: PerfProbe };
   w.__openideaPerf = probe;
   return () => {
+    if (closeRoute) setRoute("perfCloseProject", null);
     stopDiagnostics?.();
     delete w.__openideaPerf;
   };

@@ -1,5 +1,5 @@
 /** IDEA's Pull Members Up and Push Members Down dialogs (`hierarchy.ts`). */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Checkbox, Dialog, Select, Spinner, T } from "@/ui";
 import { useTx } from "@/platform/i18n";
 import {
@@ -31,7 +31,10 @@ function HierarchyDialogInner({ request }: { request: HierarchyRequest }) {
   const toInterface = pullUp && !!info.targets.find((t) => t.id === target)?.interface;
   const ready = rows.some((r) => r.checked) && (!pullUp || !!target) && !busy;
 
+  const running = useRef<AbortController | null>(null);
+  useEffect(() => () => running.current?.abort(), []);
   const close = () => {
+    running.current?.abort();
     useHierarchyDialog.setState({ request: null });
     request.view.focus();
   };
@@ -41,11 +44,13 @@ function HierarchyDialogInner({ request }: { request: HierarchyRequest }) {
     if (!ready) return;
     setBusy(true);
     setError(null);
+    const run = (running.current = new AbortController());
     const outcome = await refactorHierarchy(
       request,
       pullUp ? target : null,
       choicesOf(rows, kind, toInterface),
       preview,
+      run.signal,
     );
     if (useHierarchyDialog.getState().request !== request) return;
     setBusy(false);

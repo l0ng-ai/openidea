@@ -13,6 +13,7 @@ import {
   registerExternalFileOpenHandler,
   registerProjectViewRoot,
   setFileDecorations,
+  ToolWindowShownProvider,
   type EditorService,
 } from "@/workbench/contributions";
 import { projectViewPaneId, registerProjectViewPane, selectInProjectView } from "@/workbench/projectViewPanes";
@@ -33,6 +34,7 @@ import {
   setViewMode,
   setViewOption,
   useProjectTree,
+  applyFsChange,
 } from "./store";
 import type { OutlineItem, ProjectInfo, UnityProjectInfo } from "@/bindings";
 import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
@@ -659,6 +661,26 @@ describe("ProjectView", () => {
     }
   });
 
+  it("shows no expand arrow on a folder read and found empty, until something is added to it", async () => {
+    const { tree, row, rows } = setup();
+    await waitFor(() => expect(row("src")).toBeDefined());
+    await act(() => fs.createDir(`${ROOT}/empty`));
+    await act(() => applyFsChange({ created: [`${ROOT}/empty`], modified: [], removed: [] }));
+    expect(row("empty")).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.mouseDown(row("empty"));
+    tree.focus();
+    fireEvent.keyDown(tree, { key: "ArrowRight" });
+    await waitFor(() => expect(row("empty")).not.toHaveAttribute("aria-expanded"));
+    expect(row("empty").querySelector('[class*="chevron"] svg')).toBeNull();
+
+    const file = `${ROOT}/empty/New.ts`;
+    await act(() => fs.createFile(file));
+    await act(() => applyFsChange({ created: [file], modified: [], removed: [] }));
+    expect(row("empty")).toHaveAttribute("aria-expanded", "true");
+    expect(rows()).toContain("New.ts");
+  });
+
   it("closes every workspace root and reopens only the chosen root", async () => {
     fs = new MemoryFs({ "/left/Left.ts": "left", "/right/Right.ts": "right" });
     setProjectFsForTests(fs, ROOT);
@@ -1088,6 +1110,54 @@ describe("ProjectView", () => {
       expect(row("README.md")).toHaveAttribute("aria-selected", "true");
     } finally {
       listing.resolve();
+      act(() => {
+        setViewOption("autoscrollFromSource", false);
+        useEditorRegistry.setState({ active: null });
+      });
+    }
+  });
+
+  it("follows the latest editor on show unless disabled or opened for an explicit target", async () => {
+    const pane = (shown: boolean) => (
+      <ToolWindowShownProvider value={shown}>
+        <ProjectView />
+      </ToolWindowShownProvider>
+    );
+    const { rerender } = render(pane(true));
+    const lead = () => useProjectTree.getState().lead;
+    const readme = ROOT + "/README.md";
+    const app = ROOT + "/src/App.kt";
+    const util = ROOT + "/src/Util.kt";
+    try {
+      await screen.findByText("README.md");
+      act(() => {
+        setViewOption("autoscrollFromSource", true);
+        useEditorRegistry.setState({ active: { ctx: { path: readme } } } as never);
+      });
+      await waitFor(() => expect(lead()).toBe(readme));
+      rerender(pane(false));
+      act(() => useEditorRegistry.setState({ active: { ctx: { path: app } } } as never));
+      expect(useProjectTree.getState().expanded.has(ROOT + "/src")).toBe(false);
+      rerender(pane(true));
+      await waitFor(() => expect(lead()).toBe(app));
+
+      act(() => setSelection(new Set([readme]), readme));
+      rerender(pane(false));
+      rerender(pane(true));
+      expect(lead()).toBe(app);
+
+      rerender(pane(false));
+      act(() => {
+        revealPath(util, true, { explain: true });
+        rerender(pane(true));
+      });
+      expect(lead()).toBe(util);
+
+      act(() => setViewOption("autoscrollFromSource", false));
+      rerender(pane(false));
+      rerender(pane(true));
+      expect(lead()).toBe(util);
+    } finally {
       act(() => {
         setViewOption("autoscrollFromSource", false);
         useEditorRegistry.setState({ active: null });

@@ -61,6 +61,8 @@ interface Entry {
 }
 
 const cache = new Map<string, Entry>();
+/** Bound retained snapshots: every entry keeps a whole-document `Text` and blame lines. */
+const MAX_CACHED_FILES = 32;
 const listeners = new Set<() => void>();
 let offVcs: (() => void) | null = null;
 
@@ -88,7 +90,11 @@ export function onBlameInvalidated(listener: () => void): () => void {
 export function blameFor(path: string, text: Text): Promise<BlameLine[] | null> {
   watchVcs();
   const hit = cache.get(path);
-  if (hit && (hit.text === text || hit.text === null)) return hit.lines;
+  if (hit && (hit.text === text || hit.text === null)) {
+    cache.delete(path);
+    cache.set(path, hit);
+    return hit.lines;
+  }
   const entry: Entry = { text, lines: Promise.resolve(null) };
   entry.lines = call(commands.vcsBlame(path, null, null)).then(
     (lines) => lines,
@@ -97,6 +103,12 @@ export function blameFor(path: string, text: Text): Promise<BlameLine[] | null> 
       return null;
     },
   );
+  cache.delete(path);
   cache.set(path, entry);
+  while (cache.size > MAX_CACHED_FILES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
   return entry.lines;
 }

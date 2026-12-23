@@ -13,7 +13,7 @@ import { fileSourceName, parseSourceUrl } from "./model";
 import { VENDORS, vendorById, vendorOf, vendorPreset, type DbVendor } from "./vendors";
 import { MAX_RECENT_VENDORS, readRecentVendors } from "./recentVendors";
 import { nodeTarget, objectOf, tableOf, type DbNode } from "./nodes";
-import { SCRIPT_LABELS, canDrop, canModifyTable, canRename, type ScriptKind } from "./objects";
+import { SCRIPT_LABELS, canDrop, canModifyTable, canRename, type DbObjectRef, type ScriptKind } from "./objects";
 import {
   connectedTargets,
   createsDatabases,
@@ -23,6 +23,7 @@ import {
   openDialog,
   openSourceDialog,
   sourceById,
+  tableDropTarget,
   useDatabase,
 } from "./store";
 import { readClipboardPlainText } from "@/platform/clipboard";
@@ -202,6 +203,22 @@ function batchSourceMenu(sources: Extract<DbNode, { kind: "source" }>[]): MenuIt
   ];
 }
 
+function batchTableDropLabel(objects: readonly DbObjectRef[]): string | undefined {
+  const count = objects.length;
+  if (count <= 1) return undefined;
+  if (objects.some((object) => object.kind !== objects[0]!.kind)) return tx`Drop ${count} Objects…`;
+  switch (objects[0]?.kind) {
+    case "table":
+      return tx`Drop ${count} Tables…`;
+    case "view":
+      return tx`Drop ${count} Views…`;
+    case "materializedView":
+      return tx`Drop ${count} Materialized Views…`;
+    default:
+      return undefined;
+  }
+}
+
 /** Context menu of a tree node (`null`: the empty area). */
 export function nodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): MenuItem[] {
   if (!n) return builtinNodeMenu(null);
@@ -211,6 +228,14 @@ export function nodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
     const disabled = !databaseDropTarget(selected);
     builtin = builtin.map((item) =>
       "action" in item && item.action === "db.drop" ? { ...item, arg: selected, disabled } : item,
+    );
+  } else if (selected.some((node) => node.kind === "table")) {
+    const target = tableDropTarget(selected);
+    const label = target ? batchTableDropLabel(target.objects) : undefined;
+    builtin = builtin.map((item) =>
+      "action" in item && item.action === "db.drop"
+        ? { ...item, arg: selected, disabled: !target, ...(label ? { label } : {}) }
+        : item,
     );
   }
   let plugins: MenuItem[] = [];
@@ -299,9 +324,9 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
   const refresh = act("db.refresh", n);
   const quickDoc = act("db.quickDoc", n);
   const rename = act("db.rename", n, { disabled: !(n.kind === "source" || (o && canRename(driver, o))) });
-  const drop = act("db.drop", n, { disabled: !o || !canDrop(driver, o) });
   const copyRef = act("db.copyReference", n);
   const readOnly = !!sourceById(id)?.readOnly;
+  const drop = act("db.drop", n, { disabled: !o || !canDrop(driver, o) || readOnly });
   const newSchema = newSchemaTarget(n) ? [act("db.newSchema", n, { disabled: readOnly })] : [];
   const navigation = (extra: MenuItem[] = []): MenuItem => ({
     label: "Navigation",

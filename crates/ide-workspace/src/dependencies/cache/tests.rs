@@ -79,6 +79,26 @@ fn cancellation_and_invalid_cache_keys_do_not_fetch() {
 }
 
 #[test]
+fn expired_entries_are_pruned_when_the_cache_grows() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = VersionCache::new(dir.path().into());
+    {
+        let mut entries = cache.entries.lock();
+        for i in 0..PRUNE_AT {
+            entries.insert(
+                format!("test-old-{i}"),
+                Arc::new(Mutex::new(Some(Cached { fetched: 0, versions: vec!["1".into()], failed: false }))),
+            );
+        }
+    }
+    let s = source(false);
+    assert_eq!(cache.versions(&s, "fresh", &CancellationToken::new()).unwrap(), ["2.0.0"]);
+    let entries = cache.entries.lock();
+    assert!(!entries.contains_key("test-old-0"), "expired entries are dropped");
+    assert!(entries.contains_key("test-fresh"), "the lookup just made is kept");
+}
+
+#[test]
 fn cancelled_waiter_does_not_cancel_the_shared_fetch() {
     let dir = tempfile::tempdir().unwrap();
     let cache = VersionCache::new(dir.path().into());

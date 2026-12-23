@@ -61,6 +61,54 @@ afterEach(() => {
 });
 
 describe("locationItems", () => {
+  it("labels PHPantom inheritors by type and navigates to the original keyword positions", async () => {
+    project("/p");
+    const editor = await import("@/editor/api");
+    const open = vi.spyOn(editor, "openCodeLocation").mockResolvedValue();
+    const files = new Map<string, string[]>();
+    const targets = ["AchievementsController", "AlbumController"].map((name) => {
+      const path = `/p/src/${name}.php`;
+      files.set(path, ["<?php", "namespace App;", `final class ${name} extends Controller {}`]);
+      const pos = { line: 2, col: 6 };
+      return { path, uri: null, range: { start: pos, end: pos } };
+    });
+    readManyFileLines.mockResolvedValue(files);
+    const items = await locationItems(targets);
+    expect(items.map((item) => [item.label, item.target?.path])).toEqual([
+      ["AchievementsController", "src/AchievementsController.php:3"],
+      ["AlbumController", "src/AlbumController.php:3"],
+    ]);
+    await items[0]!.run();
+    await items[1]!.run();
+    expect(open.mock.calls).toEqual(targets.map((t) => [t.path, { line: 2, col: 6 }]));
+  });
+
+  it.each([
+    ["types.php", "interface Contract {}", "interface", "Contract"],
+    ["types.php", "trait Shared {}", "trait", "Shared"],
+    ["types.php", "enum Status: string {}", "enum", "Status"],
+    ["types.php", "final class Child extends Base {}", "Base", "Base"],
+    [
+      "types.php",
+      "#[Route('/x')] final class AttributedController extends Controller {}",
+      "class",
+      "AttributedController",
+    ],
+    ["types.php", "#[ORM\\Entity] #[ORM\\Table(name: 'x')] readonly class Foo {}", "class", "Foo"],
+    ["types.php", "#[Route(['a', 'b'])] class Foo {}", "class", "Foo"],
+    ["types.php", "// #[Route] class Example", "class", "class"],
+    ["types.php", "new class extends Base {}", "class", "class"],
+    ["types.php", "class implements Contract {}", "class", "class"],
+    ["types.php", "Example::class", "class", "class"],
+    ["types.php", "// class Example", "class", "class"],
+    ["types.ts", "class Example {}", "class", "class"],
+  ])("labels %s: %s at %s", async (path, line, token, expected) => {
+    readManyFileLines.mockResolvedValue(new Map([[path, [line]]]));
+    const pos = { line: 0, col: line.indexOf(token) };
+    const [item] = await locationItems([{ path, uri: null, range: { start: pos, end: pos } }]);
+    expect(item!.label).toBe(expected);
+  });
+
   it("shows the name, container and project-relative path:line", async () => {
     const line = "class _StatefulDataset(Base):";
     const lines = ["", line, "", "    def refresh(self) -> None:"];
