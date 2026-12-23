@@ -3,11 +3,22 @@
  * `budgets.json` are keyed `<scenario>.<metric>`.
  */
 import { Harness, type Metrics, type Scenario } from "./lib/harness.ts";
+import { cpuPercentBetween } from "./lib/resources.ts";
 import { frameSummary, keySummary, latencySummary, totalBlockingTime } from "./lib/stats.ts";
 import { startTuiRowObserver, stopTuiRowObserver } from "./lib/tuiRows.ts";
 
 const ROOT = "/dev/acme-api";
 const SAMPLE = `${ROOT}/src/main/kotlin/com/acme/orders/service/OrderService.kt`;
+
+function runProbeAction(h: Harness, id: string, arg?: unknown): Promise<boolean> {
+  return h.page.evaluate(
+    (a) =>
+      (
+        window as never as { __openideaPerf: { runAction(id: string, arg?: unknown): Promise<boolean> } }
+      ).__openideaPerf.runAction(a.id, a.arg),
+    { id, arg },
+  );
+}
 
 /** ~`lines` lines of TypeScript with a unique first line. */
 function tsSource(lines: number, tag: string): string {
@@ -724,6 +735,86 @@ const startup: Scenario = {
   },
 };
 
+/**
+ * First interaction right after the first frame: the deferred features are still
+ * loading, so the first shortcut waits for the early-key queue to replay. Then
+ * the warm palette and opening a file.
+ */
+const startupInteractive: Scenario = {
+  id: "startupInteractive",
+  title: "First shortcut and file open right after first paint",
+  blank: true,
+  async run(h) {
+    await h.page.goto("/");
+    await h.page.waitForFunction(() => "__openideaPerf" in window && "__perf" in window);
+    await h.inPage((p) => p.waitShown('[role="tree"][aria-label="Project"] [role="treeitem"]', null, 30_000));
+    // The first shortcut is pressed as soon as the first frame is on screen.
+    const firstShortcutMs = await h.measure(() => h.pressAction("navigate.findAction"), '[role="dialog"] input');
+    await h.page.keyboard.press("Escape");
+    await h.page.locator('[role="dialog"]').waitFor({ state: "detached" });
+    const paletteOpenMs = await h.measure(() => h.pressAction("navigate.findAction"), '[role="dialog"] input');
+    await h.page.keyboard.press("Escape");
+    await h.page.locator('[role="dialog"]').waitFor({ state: "detached" });
+    const openFileMs = await h.openFile(SAMPLE);
+    return { firstShortcutMs, paletteOpenMs, openFileMs };
+  },
+};
+
+/**
+ * Click/key → first visible feedback, then content when the backend is slow:
+ * theme toggle, Settings dialog (cold and warm) and Git Log with a 500 ms page.
+ */
+const feedback: Scenario = {
+  id: "feedback",
+  title: "Action → first visible feedback (theme, settings, slow Git Log)",
+  async run(h) {
+    await h.openFile(SAMPLE);
+    await h.page.waitForTimeout(200);
+
+    const theme = await h.page.evaluate(() => document.documentElement.dataset.theme ?? "light");
+    const themeToggleMs = await h.measure(
+      () => runActionOnKey(h, "view.toggleTheme"),
+      "body",
+      null,
+      10_000,
+      (before) => document.documentElement.dataset.theme !== before,
+      theme,
+    );
+
+    const settingsOpenMs = await h.measure(() => runActionOnKey(h, "file.settings"), '[role="dialog"]');
+    await h.page.keyboard.press("Escape");
+    await h.page.locator('[role="dialog"]').waitFor({ state: "detached" });
+    const settingsReopenMs = await h.measure(() => runActionOnKey(h, "file.settings"), '[role="dialog"]');
+    await h.page.keyboard.press("Escape");
+    await h.page.locator('[role="dialog"]').waitFor({ state: "detached" });
+
+    await h.page.evaluate(() =>
+      (
+        window as never as { __openideaPerf: { fakeGitLog(n: number, latencyMs?: number): void } }
+      ).__openideaPerf.fakeGitLog(20_000, 500),
+    );
+    const gitLogFeedbackMs = await h.measure(
+      () => runActionOnKey(h, "vcs.showLog"),
+      '[role="listbox"][aria-label="Commits"]',
+    );
+    const gitLogContentMs = await h.page.evaluate(async () => {
+      const w = window as never as { __perf: { lastInput: number } };
+      const deadline = performance.now() + 15_000;
+      while (performance.now() < deadline) {
+        const row = [...document.querySelectorAll('[role="listbox"][aria-label="Commits"] [role="option"]')].find(
+          (el) => (el.textContent ?? "").includes("order flow step 0"),
+        );
+        if (row) return performance.now() - w.__perf.lastInput;
+        // oxlint-disable-next-line no-await-in-loop -- poll for the first commit row after the slow page arrives
+        await new Promise(requestAnimationFrame);
+      }
+      throw new Error("Git Log content did not appear");
+    });
+
+    return { themeToggleMs, settingsOpenMs, settingsReopenMs, gitLogFeedbackMs, gitLogContentMs };
+  },
+};
+
 /** Opening files: small sample, then switching between eight open tabs. */
 const tabs: Scenario = {
   id: "tabs",
@@ -1268,8 +1359,296 @@ const leaks: Scenario = {
   },
 };
 
+/** Idle window after the workbench settled (env override for a 5-minute soak). */
+const IDLE_MS = Number(process.env.OPENIDEA_PERF_IDLE_MS ?? 3000);
+
+const idle: Scenario = {
+  id: "idle",
+  title: `Idle ${Math.round(IDLE_MS / 1000)}s after loading the workbench`,
+  async run(h) {
+    await h.page.waitForTimeout(500);
+    const p0 = h.processSample();
+    const m = await h.idleSample(IDLE_MS);
+    const p1 = h.processSample();
+    const seconds = m.wallMs / 1000;
+    return {
+      cpuPct: m.cpuPct,
+      taskMs: m.taskMs,
+      timerWakes: m.timerWakes,
+      rafWakes: m.rafWakes,
+      timerWakesPerSec: seconds > 0 ? m.timerWakes / seconds : NaN,
+      rafWakesPerSec: seconds > 0 ? m.rafWakes / seconds : NaN,
+      activeTimers: m.activeTimers,
+      activeIntervals: m.activeIntervals,
+      activeRafs: m.activeRafs,
+      heapGrowthMb: m.heapGrowthMb,
+      domNodes: m.domNodes,
+      listeners: m.listeners,
+      tbtMs: m.tbtMs,
+      ...(p0 && p1
+        ? { processRssMb: p1.rssMb, processCpuPct: cpuPercentBetween(p0, p1, m.wallMs), processCount: p1.processCount }
+        : {}),
+    };
+  },
+};
+
+/** Editor tabs opened at once (`OPENIDEA_PERF_TABS`, e.g. 20) to measure their retained memory. */
+const MEMORY_TABS = Number(process.env.OPENIDEA_PERF_TABS ?? 10);
+
+const tabsMemory: Scenario = {
+  id: "tabsMemory",
+  title: `Open ${MEMORY_TABS} editor tabs, then close them`,
+  async run(h) {
+    await h.gc();
+    const base = await h.resources();
+    for (let i = 0; i < MEMORY_TABS; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- tabs open into one shared editor; parallel opens would race on its state
+      await h.openFile(`${ROOT}/src/memory/Tab${i}.ts`, tsSource(1_500, `memory-tab-${i}`));
+    }
+    await h.gc();
+    const open = await h.resources();
+    await runProbeAction(h, "editor.closeAllTabs");
+    await h.page.locator(".cm-editor").waitFor({ state: "detached" });
+    await h.gc();
+    const closed = await h.resources();
+    return {
+      tabs: MEMORY_TABS,
+      heapMb: open.heapMb,
+      domNodes: open.domNodes,
+      listeners: open.listeners,
+      activeTimers: open.activeTimers,
+      heapAfterCloseMb: closed.heapMb,
+      domNodesAfterClose: closed.domNodes,
+      listenersAfterClose: closed.listeners,
+      activeTimersAfterClose: closed.activeTimers,
+      retainedHeapGrowthMb: closed.heapMb - base.heapMb,
+      retainedDomNodeGrowth: closed.domNodes - base.domNodes,
+      retainedListenerGrowth: closed.listeners - base.listeners,
+    };
+  },
+};
+
+/** Closing the project must release editors, tree rows, listeners and timers. */
+const projectClose: Scenario = {
+  id: "projectClose",
+  title: "Close the project and release its resources",
+  async run(h) {
+    await h.openFile(SAMPLE);
+    await h.gc();
+    const before = await h.resources();
+    const closed = await runProbeAction(h, "file.closeProject");
+    if (!closed) throw new Error("file.closeProject is unavailable");
+    await h.page.locator('[role="tree"][aria-label="Project"]').waitFor({ state: "detached", timeout: 10_000 });
+    await h.page.waitForTimeout(500);
+    await h.gc();
+    const after = await h.resources();
+    return {
+      heapMb: before.heapMb,
+      heapAfterCloseMb: after.heapMb,
+      heapReleasedMb: before.heapMb - after.heapMb,
+      domNodes: before.domNodes,
+      domNodesAfterClose: after.domNodes,
+      listenersAfterClose: after.listeners,
+      activeTimersAfterClose: after.activeTimers,
+      activeIntervalsAfterClose: after.activeIntervals,
+      activeRafsAfterClose: after.activeRafs,
+    };
+  },
+};
+
+/** Chunks streamed in the `agentStream` scenario (`OPENIDEA_PERF_AGENT_CHUNKS`). */
+const AGENT_STREAM_CHUNKS = Number(process.env.OPENIDEA_PERF_AGENT_CHUNKS ?? 120);
+
+/** A long streamed agent reply while switching between conversations. */
+const agentStream: Scenario = {
+  id: "agentStream",
+  title: "Stream an agent reply while switching conversations",
+  async run(h) {
+    const opened = await runProbeAction(h, "agents.openSampleConversations", { tasks: 2, turns: 60 });
+    if (!opened) throw new Error("agents.openSampleConversations is unavailable");
+    const SHOWN = "[data-editor-focus] [data-message]";
+    await h.page.getByRole("tab", { name: "Sample task 1", exact: true }).click();
+    await h.page.locator(SHOWN, { hasText: "(Sample task 1)" }).first().waitFor({ state: "attached", timeout: 30_000 });
+    await h.page.waitForTimeout(300);
+    const refresh = await h.refreshMs();
+    await h.gc();
+    const before = await h.resources();
+    const beforeCounters = await h.counters();
+    const p0 = h.processSample();
+    const t0 = await h.now();
+    await h.inPage((p) => p.startFrames());
+    const streaming = h.page.evaluate(
+      (chunks) =>
+        (
+          window as never as { __openideaPerf: { runAction(id: string, arg?: unknown): Promise<boolean> } }
+        ).__openideaPerf.runAction("agents.streamSample", {
+          taskId: "sample-stream",
+          chunks,
+          intervalMs: 16,
+          chunkLength: 96,
+        }),
+      AGENT_STREAM_CHUNKS,
+    );
+    await h.page.getByRole("tab", { name: /^Sample stream/ }).waitFor({ state: "visible", timeout: 10_000 });
+    const switches: number[] = [];
+    const targets: Array<[string, string]> = [
+      ["Sample task 2", "(Sample task 2)"],
+      ["Sample stream", "Stream a long reply"],
+    ];
+    for (let i = 0; i < 10; i++) {
+      const [tabName, text] = targets[i % targets.length]!;
+      const tab = h.page.getByRole("tab", {
+        name: tabName === "Sample stream" ? /^Sample stream/ : tabName,
+        exact: tabName !== "Sample stream",
+      });
+      // oxlint-disable-next-line no-await-in-loop -- each switch is measured on its own after the previous tab painted
+      switches.push(await h.measure(() => tab.click(), SHOWN, text, 10_000));
+      // oxlint-disable-next-line no-await-in-loop -- settle wait belongs to this switch before the next tab
+      await h.page.waitForTimeout(80);
+    }
+    if (!(await streaming)) throw new Error("agents.streamSample failed");
+    const streamMs = (await h.now()) - t0;
+    await h.page.waitForTimeout(200);
+    const frames = frameSummary(await h.inPage((p) => p.stopFrames()), refresh);
+    const work = Harness.delta(beforeCounters, await h.counters());
+    const after = await h.resources();
+    const p1 = h.processSample();
+    return {
+      streamMs,
+      ...latencySummary(switches, "switch"),
+      frameP95Ms: frames.frameP95Ms,
+      droppedFramesPct: frames.droppedFramesPct,
+      tbtMs: totalBlockingTime(await h.longTasksSince(t0)),
+      mainThreadMs: work.taskMs,
+      heapGrowthMb: after.heapMb - before.heapMb,
+      domNodes: after.domNodes,
+      listeners: after.listeners,
+      ...(p0 && p1
+        ? { processRssMb: p1.rssMb, processCpuPct: cpuPercentBetween(p0, p1, streamMs), processCount: p1.processCount }
+        : {}),
+    };
+  },
+};
+
+/** Terminal output duration for the soak (`OPENIDEA_PERF_TERMINAL_MS`, e.g. 600000 for 10 minutes). */
+const TERMINAL_SOAK_MS = Number(process.env.OPENIDEA_PERF_TERMINAL_MS ?? 5000);
+const TERMINAL_SOAK_FPS = 30;
+
+/** Continuous terminal output must keep frames smooth and memory bounded. */
+const terminalSoak: Scenario = {
+  id: "terminalSoak",
+  title: `Stream terminal output for ${Math.round(TERMINAL_SOAK_MS / 1000)}s`,
+  async run(h) {
+    const frameCount = Math.max(1, Math.round((TERMINAL_SOAK_MS / 1000) * TERMINAL_SOAK_FPS));
+    const opened = await runProbeAction(h, "terminal.sampleTui", { frames: 1, fps: TERMINAL_SOAK_FPS });
+    if (!opened) throw new Error("terminal.sampleTui is unavailable");
+    await h.page.waitForTimeout(300);
+    const refresh = await h.refreshMs();
+    await h.gc();
+    const before = await h.resources();
+    const beforeCounters = await h.counters();
+    const p0 = h.processSample();
+    const t0 = await h.now();
+    await h.inPage((p) => p.startFrames());
+    const started = Date.now();
+    const streamed = await runProbeAction(h, "terminal.sampleTui", { frames: frameCount, fps: TERMINAL_SOAK_FPS });
+    if (!streamed) throw new Error("terminal.sampleTui failed");
+    const streamMs = Date.now() - started;
+    await h.page.waitForTimeout(200);
+    const frames = frameSummary(await h.inPage((p) => p.stopFrames()), refresh);
+    const work = Harness.delta(beforeCounters, await h.counters());
+    const after = await h.resources();
+    const p1 = h.processSample();
+    return {
+      frames: frameCount,
+      streamMs,
+      frameP95Ms: frames.frameP95Ms,
+      droppedFramesPct: frames.droppedFramesPct,
+      tbtMs: totalBlockingTime(await h.longTasksSince(t0)),
+      mainThreadMs: work.taskMs,
+      heapGrowthMb: after.heapMb - before.heapMb,
+      domNodeGrowth: after.domNodes - before.domNodes,
+      listenerGrowth: after.listeners - before.listeners,
+      activeTimers: after.activeTimers,
+      activeIntervals: after.activeIntervals,
+      activeRafs: after.activeRafs,
+      ...(p0 && p1
+        ? { processRssMb: p1.rssMb, processCpuPct: cpuPercentBetween(p0, p1, streamMs), processCount: p1.processCount }
+        : {}),
+    };
+  },
+};
+
+/** A second workbench window opened next to the first, then closed. */
+const multiWindow: Scenario = {
+  id: "multiWindow",
+  title: "Open and close a second workbench window",
+  async run(h) {
+    await h.gc();
+    await h.page.waitForTimeout(300);
+    const base = await h.resources();
+    const p0 = h.processSample();
+    const second = await h.page.context().newPage();
+    try {
+      await second.goto("/");
+      await second.waitForFunction(() => "__openideaPerf" in window && "__perf" in window);
+      await second.waitForFunction(
+        () => document.querySelector('[role="tree"][aria-label="Project"] [role="treeitem"]') !== null,
+        undefined,
+        { timeout: 30_000 },
+      );
+      await second.waitForLoadState("networkidle");
+      await second.waitForTimeout(500);
+      const cdp2 = await second.context().newCDPSession(second);
+      await cdp2.send("Performance.enable");
+      const h2 = new Harness(second, cdp2, h.browserPid);
+      await h2.gc();
+      const secondRes = await h2.resources();
+      const pOpen = h.processSample();
+      await second.close();
+      await h.page.waitForTimeout(800);
+      await h.gc();
+      const after = await h.resources();
+      const pAfter = h.processSample();
+      return {
+        secondHeapMb: secondRes.heapMb,
+        secondDomNodes: secondRes.domNodes,
+        secondListeners: secondRes.listeners,
+        mainHeapBeforeMb: base.heapMb,
+        mainHeapAfterMb: after.heapMb,
+        mainDomNodesBefore: base.domNodes,
+        mainDomNodesAfter: after.domNodes,
+        mainHeapRetainedMb: after.heapMb - base.heapMb,
+        mainDomRetainedNodes: after.domNodes - base.domNodes,
+        ...(p0 && pOpen && pAfter
+          ? {
+              baseRssMb: p0.rssMb,
+              openRssMb: pOpen.rssMb,
+              afterCloseRssMb: pAfter.rssMb,
+              windowRssGrowthMb: pOpen.rssMb - p0.rssMb,
+              retainedRssGrowthMb: pAfter.rssMb - p0.rssMb,
+              baseProcesses: p0.processCount,
+              openProcesses: pOpen.processCount,
+              afterCloseProcesses: pAfter.processCount,
+            }
+          : {}),
+      };
+    } finally {
+      if (!second.isClosed()) await second.close();
+    }
+  },
+};
+
 export const SCENARIOS: Scenario[] = [
   startup,
+  startupInteractive,
+  feedback,
+  idle,
+  tabsMemory,
+  projectClose,
+  agentStream,
+  terminalSoak,
+  multiWindow,
   typing,
   typingLarge,
   typingAngular,

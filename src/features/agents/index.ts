@@ -232,6 +232,16 @@ export function activate(): () => void {
               openSampleConversations(tasks, turns);
             },
           },
+          {
+            id: "agents.streamSample",
+            title: "Stream Sample Conversation",
+            category: "Agents",
+            hidden: true,
+            run: async ({ arg }) => {
+              const { streamSampleConversation } = await import("./sampleConversation");
+              await streamSampleConversation((arg ?? {}) as Parameters<typeof streamSampleConversation>[0]);
+            },
+          },
         ])
       : () => {},
     useProject.subscribe((s, prev) => {

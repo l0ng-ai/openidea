@@ -5,6 +5,7 @@
 import type { AgentEntry, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { openTask, useAgents } from "./store";
+import { appendEntry, appendEntryInPlace, entriesKey } from "./model";
 
 function task(id: string, title: string, cwd: string): AgentTask {
   return {
@@ -106,4 +107,61 @@ export function openSampleConversations(count: number, turns: number) {
   });
   useAgents.setState({ tasks, entries: all });
   for (const id of ids) openTask(id);
+}
+
+export interface StreamSampleOptions {
+  taskId?: string;
+  chunks?: number;
+  intervalMs?: number;
+  chunkLength?: number;
+}
+
+/**
+ * The performance harness (`perf/`): streams a long Markdown reply into a sample task the
+ * same way backend `append` events grow a conversation, paced by `intervalMs`.
+ */
+export async function streamSampleConversation(options: StreamSampleOptions = {}) {
+  const id = options.taskId ?? "sample-stream";
+  const chunks = options.chunks ?? 120;
+  const intervalMs = options.intervalMs ?? 16;
+  const chunkLength = options.chunkLength ?? 96;
+  if (!useAgents.getState().tasks.has(id)) {
+    const cwd = useProject.getState().project?.root ?? "/";
+    const tasks = new Map(useAgents.getState().tasks).set(id, {
+      ...task(id, "Sample stream", cwd),
+      status: "running",
+    });
+    const user: AgentEntry = { type: "user", text: "Stream a long reply", attachments: [], sentMs: null, doneMs: null };
+    const agent: AgentEntry = { type: "agent", text: "" };
+    useAgents.setState({ tasks, entries: new Map(useAgents.getState().entries).set(id, [user, agent]) });
+    openTask(id);
+  }
+  const key = entriesKey(id, null);
+  let chars = 0;
+  for (let i = 0; i < chunks; i++) {
+    const base = `Line ${i}: streaming **markdown** with \`code\`, a [link](https://example.com/${i}) and a list item.`;
+    const text = `${base.repeat(Math.max(1, Math.ceil(chunkLength / base.length))).slice(0, chunkLength)}\n`;
+    const list = useAgents.getState().entries.get(key);
+    if (!list) break;
+    const index = list.length - 1;
+    const entry = list[index];
+    if (!entry || (entry.type !== "agent" && entry.type !== "thought")) break;
+    const from = entry.text.length;
+    if (!entry.text.trim() && text.trim()) {
+      const next = appendEntry(list, index, from, text);
+      if (!next) break;
+      useAgents.setState({ entries: new Map(useAgents.getState().entries).set(key, next) });
+    } else {
+      const changed = appendEntryInPlace(list, index, from, text);
+      if (changed === null) break;
+      if (changed) {
+        const revisions = useAgents.getState().entryRevisions;
+        revisions.set(key, (revisions.get(key) ?? 0) + 1);
+        useAgents.setState({ entryRevisions: revisions });
+      }
+    }
+    chars += text.length;
+    if (intervalMs > 0) await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  return { chunks, chars };
 }
