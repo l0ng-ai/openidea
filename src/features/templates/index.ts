@@ -47,14 +47,14 @@ const MARKUP_PATH = /\.(html?|xhtml|shtml|vue|svelte|xml)$/i;
 async function updateTagWithEmmet() {
   const target = templateTarget();
   if (!target) return;
-  const tag = tagAtCaret(target.view);
+  const tag = tagAtCaret(target.view, target.ctx.language);
   if (!tag) {
     notifications().notify({ level: "info", title: "No tag at the caret", key: "emmet-update-tag" });
     return;
   }
   const [abbreviation] = await Promise.all([promptAbbreviation(tag), loadEmmet()]);
   target.view.focus();
-  if (abbreviation && !updateTag(target.view, abbreviation))
+  if (abbreviation && !updateTag(target.view, target.ctx.language, abbreviation))
     notifications().notify({
       level: "warning",
       title: "Cannot update the tag",
