@@ -9,7 +9,6 @@ import {
   cursorDocEnd,
   cursorDocStart,
   cursorLineBoundaryBackward,
-  cursorLineBoundaryForward,
   cursorLineStart,
   indentSelection,
   moveLineDown,
@@ -97,6 +96,7 @@ import {
   unfoldAtCaret,
 } from "./cm/folding";
 import { fillParagraph } from "./cm/fillParagraph";
+import { cursorLineEnd } from "./cm/smartKeys";
 import { convertIndentsToSpaces, convertIndentsToTabs, reverseLines, sortLines, uniqueLines } from "./cm/lines";
 import { canEscapeEntities, escapeEntities } from "./cm/escapeEntities";
 import { hardWrapAt } from "./cm/setup";
@@ -173,7 +173,7 @@ import {
 } from "./cm/prefs";
 import { useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
-import { editorPrefs } from "@/platform/editorSettings";
+import { editorPrefs, wordMoveMode } from "@/platform/editorSettings";
 import { notifications } from "@/workbench/contributions";
 import {
   canSelectAdjacentContent,
@@ -1229,13 +1229,13 @@ export function registerEditorActions(): () => void {
     edit(
       "code.deleteToWordStartInDifferentHumpsMode",
       'Delete to Word Start in Different "CamelHumps" Mode',
-      (v) => inDifferentHumpsMode("deleteToStart", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode("deleteToStart", wordMoveMode())(v),
       { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus" },
     ),
     edit(
       "code.deleteToWordEndInDifferentHumpsMode",
       'Delete to Word End in Different "CamelHumps" Mode',
-      (v) => inDifferentHumpsMode("deleteToEnd", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode("deleteToEnd", wordMoveMode())(v),
       { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus" },
     ),
     edit("code.moveLineUp", "Move Line Up", (v) => moveLineUp(v)),
@@ -1458,10 +1458,12 @@ export function registerEditorActions(): () => void {
     caret(
       "editor.lineEnd",
       "Move Caret to Line End",
-      (v) => (isStickySelection(v.state) ? selectLineBoundaryForward : cursorLineBoundaryForward)(v),
+      (v) => (isStickySelection(v.state) ? selectLineBoundaryForward : cursorLineEnd)(v),
       {
         category: "Editor Actions",
         keywords: ["line end", "end", "cursorEnd"],
+        // It edits a blank line (Smart Keys).
+        enabled: (c) => !otherEditorFocused(c.ctx),
       },
     ),
     caret("editor.upWithSelection", "Move Caret Up with Selection", (v) => selectLineUp(v), {
@@ -1587,30 +1589,25 @@ export function registerEditorActions(): () => void {
     caret(
       "editor.nextWordInDifferentHumpsMode",
       'Move Caret to Next Word in Different "CamelHumps" Mode',
-      (v) =>
-        inDifferentHumpsMode(
-          isStickySelection(v.state) ? "selectRight" : "right",
-          editorPrefs().smartKeys.camelHumps,
-        )(v),
+      (v) => inDifferentHumpsMode(isStickySelection(v.state) ? "selectRight" : "right", wordMoveMode())(v),
       { category: "Editor Actions" },
     ),
     caret(
       "editor.previousWordInDifferentHumpsMode",
       'Move Caret to Previous Word in Different "CamelHumps" Mode',
-      (v) =>
-        inDifferentHumpsMode(isStickySelection(v.state) ? "selectLeft" : "left", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode(isStickySelection(v.state) ? "selectLeft" : "left", wordMoveMode())(v),
       { category: "Editor Actions" },
     ),
     caret(
       "editor.nextWordInDifferentHumpsModeWithSelection",
       'Move Caret to Next Word in Different "CamelHumps" Mode with Selection',
-      (v) => inDifferentHumpsMode("selectRight", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode("selectRight", wordMoveMode())(v),
       { category: "Editor Actions" },
     ),
     caret(
       "editor.previousWordInDifferentHumpsModeWithSelection",
       'Move Caret to Previous Word in Different "CamelHumps" Mode with Selection',
-      (v) => inDifferentHumpsMode("selectLeft", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode("selectLeft", wordMoveMode())(v),
       { category: "Editor Actions" },
     ),
     text("editor.contextInfo", "Context Info", (v) => showContextInfo(v), {

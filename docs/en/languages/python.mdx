@@ -126,6 +126,10 @@ With the caret on `a if c else b` in an assignment or a `return`, `⌥⏎` / `Al
 
 Add or override prefixes under **Settings › Languages & Frameworks › Python › External Documentation**. Each row maps a module or symbol prefix to a URL template where `{name}` is the symbol path after the prefix, `{qname}` is the full qualified name and `{module}` is the matched prefix. Longer prefixes win over shorter ones, and your mappings take precedence over the built-in tables.
 
+### De Morgan's laws
+
+With the caret on `and` or `or`, `⌥⏎` / `Alt+Enter` offers **Replace 'and' with 'or'** (or the reverse): `a and b` becomes `not (not a or not b)`, and `not (a and b)` becomes `not a or not b`. On `not (a and b)` it also works with the caret on the `not`. Comparisons such as `a < b` become `not a < b`, because `a >= b` is not the same for sets and NaN. Where the value itself is used, as in `x = a and b`, the action is offered only if the syntax shows that the result is the same: for `x = a > 1 and b is None`, but not for `x = a > 1 and b == 2`, because `==` on a NumPy array or a pandas Series does not give a boolean.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
@@ -188,7 +192,7 @@ See [Debugging](/en/guide/debugging) for breakpoints, stepping and the debugger 
 
 ## Framework support
 
-Django has the `manage.py runserver` and `manage.py test` configurations, the **Django tests** configuration type (target, settings module, options), running single `TestCase` tests from the gutter, and Django mode in the debugger. Other frameworks run as ordinary scripts or console scripts, except Flask and FastAPI below.
+Django has the `manage.py runserver` and `manage.py test` configurations, the **Django tests** configuration type (target, settings module, options), running single `TestCase` tests from the gutter, and Django mode in the debugger. In a query such as `Product.objects.filter(`, the keywords complete with the model's fields, relations (`brand__name`) and lookups, read from each app's `models.py` or `models` package. Other frameworks run as ordinary scripts or console scripts, except Flask and FastAPI below.
 
 ### Flask and FastAPI
 

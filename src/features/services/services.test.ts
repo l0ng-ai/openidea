@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import type { DockerContainer, DockerSnapshot } from "@/platform/ipc";
 import type { SshConfigValid } from "@/platform/remoteSettings";
 import { fileIconName } from "@/ui/icons";
@@ -786,6 +787,128 @@ describe("docker compose detection and targets", () => {
     const svcDecl = resolveComposeReferenceAt(state, svcRefOffset);
     expect(svcDecl?.name).toBe("starrocks");
     expect(svcDecl?.line).toBe(8);
+  });
+
+  describe("inline lists and quoted items", () => {
+    /** Compose file whose `web` service has `body`, with `|` marking the caret. */
+    const at = (body: string) => {
+      const marked = [
+        "services:",
+        "  db:",
+        "    image: postgres",
+        "  cache:",
+        "    image: redis",
+        "  web:",
+        "    image: nginx",
+        body,
+        "networks:",
+        "  front:",
+        "volumes:",
+        "  data:",
+        "secrets:",
+        "  token:",
+        "configs:",
+        "  site:",
+        "",
+      ].join("\n");
+      const pos = marked.indexOf("|");
+      return { text: marked.replace("|", ""), pos };
+    };
+    const labels = (body: string, explicit = false) => {
+      const { text, pos } = at(body);
+      return composeCompletionsAt(text, pos, explicit)?.options.map((o) => o.label) ?? null;
+    };
+    const target = (body: string) => {
+      const { text, pos } = at(body);
+      return resolveComposeReferenceAt(EditorState.create({ doc: text }), pos)?.name ?? null;
+    };
+
+    it.each([
+      ["one line", "    depends_on: [d|]", ["db", "cache"]],
+      ["unclosed list", "    depends_on: [d|", ["db", "cache"]],
+      ["later item", "    depends_on: [db, c|]", ["db", "cache"]],
+      ["after a quoted comma", '    links: ["db:a,b", c|]', ["db", "cache"]],
+      ["quoted inline item", '    depends_on: ["d|"]', ["db", "cache"]],
+      ["several lines", "    depends_on: [\n      db, # first\n      c|\n    ]", ["db", "cache"]],
+      ["list opened on the next line of a CRLF file", "    depends_on: [\r\n      c|\r\n    ]", ["db", "cache"]],
+      ["quoted sequence item", '    depends_on:\n      - "d|"', ["db", "cache"]],
+      ["single-quoted sequence item", "    depends_on:\n      - 'd|'", ["db", "cache"]],
+      ["volumes_from", "    volumes_from: [d|]", ["db", "cache"]],
+      ["networks", "    networks: [f|]", ["front", "default"]],
+      ["volumes", "    volumes: [d|]", ["data"]],
+      ["secrets", "    secrets: [t|]", ["token"]],
+      ["configs", "    configs: [s|]", ["site"]],
+    ])("completes references: %s", (_, body, expected) => {
+      expect(labels(body)).toEqual(expected);
+    });
+
+    it("replaces only the name inside the quotes", () => {
+      const { text, pos } = at('    depends_on: ["d|b"]');
+      const res = composeCompletionsAt(text, pos, false)!;
+      expect(text.slice(res.from, res.to)).toBe("db");
+    });
+
+    it("completes an item on its own line as a name, not a mapping key", () => {
+      const { text, pos } = at("    depends_on: [\n      d|\n    ]");
+      expect(composeCompletionsAt(text, pos, false)!.options.map((o) => o.type)).toEqual(["constant", "constant"]);
+    });
+
+    it.each(["    volumes: [d|ata:/x]", '    volumes: ["d|ata:/x"]', "    volumes:\n      - d|ata:/x"])(
+      "keeps the volume's own colon: %j",
+      (body) => {
+        const { text, pos } = at(body);
+        const view = new EditorView({ state: EditorState.create({ doc: text }) });
+        const res = composeCompletionsAt(text, pos, true)!;
+        const option = res.options[0]!;
+        (option.apply as (v: EditorView, c: typeof option, from: number, to: number) => void)(
+          view,
+          option,
+          res.from,
+          res.to!,
+        );
+        expect(view.state.doc.toString()).toBe(text);
+        view.destroy();
+      },
+    );
+
+    it("opens on an empty item only when asked", () => {
+      expect(labels("    depends_on: [|]")).toBeNull();
+      expect(labels("    depends_on: [|]", true)).toEqual(["db", "cache"]);
+    });
+
+    it.each([
+      ["a list that holds no references", '    command: ["d|"]'],
+      ["after the list", "    depends_on: [db] d|"],
+      ["the path of a volume", "    volumes: [data:/d|]"],
+      ["a list nested deeper", "    build:\n      networks: [f|]"],
+      ["a key after a closed list", "    depends_on: [db]\n    d|"],
+      ["a mapping inside a list", "    volumes: [{d|}]"],
+    ])("offers nothing for %s", (_, body) => {
+      expect(labels(body)).toBeNull();
+    });
+
+    it.each([
+      ["first item", "    depends_on: [d|b, cache]", "db"],
+      ["item at its end", "    depends_on: [db, cache|]", "cache"],
+      ["quoted item", '    depends_on: ["ca|che"]', "cache"],
+      ["several lines", "    depends_on: [\n      db,\n      ca|che,\n    ]", "cache"],
+      ["network", "    networks: [fr|ont]", "front"],
+      ["volume", "    volumes: [da|ta:/var/lib]", "data"],
+    ])("goes to the declaration: %s", (_, body, name) => {
+      expect(target(body)).toBe(name);
+    });
+
+    it("goes nowhere from the key, an unknown name or a list without references", () => {
+      expect(target("    depends|_on: [db]")).toBeNull();
+      expect(target("    depends_on: [mis|sing]")).toBeNull();
+      expect(target('    command: ["d|b"]')).toBeNull();
+    });
+
+    it("goes nowhere from a host directory or a link's alias", () => {
+      expect(target('    volumes: ["./da|ta:/x"]')).toBeNull();
+      expect(target("    volumes: [data:/da|ta]")).toBeNull();
+      expect(target('    links: ["db:ca|che"]')).toBeNull();
+    });
   });
 });
 

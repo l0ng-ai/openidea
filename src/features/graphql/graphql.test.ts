@@ -55,6 +55,38 @@ extensions:
   it("reads lists of maps", () => {
     expect(parseYaml("items:\n  - name: a\n    url: x\n  - b\n")).toEqual({ items: [{ name: "a", url: "x" }, "b"] });
   });
+
+  it("reads lists whose dashes line up with their key", () => {
+    expect(
+      parseYaml(`schema:
+- a.graphql
+- 'https://api.dev/graphql':
+    headers:
+      X: y
+documents:
+-
+  name: q
+  files:
+  - q.graphql
+- excluded:
+  - old.graphql
+  last: z
+include: src
+`),
+    ).toEqual({
+      schema: ["a.graphql", { "https://api.dev/graphql": { headers: { X: "y" } } }],
+      documents: [
+        { name: "q", files: ["q.graphql"] },
+        { excluded: ["old.graphql"], last: "z" },
+      ],
+      include: "src",
+    });
+  });
+
+  it("does not take the next key or outer item as the value of an empty key", () => {
+    expect(parseYaml("- a:\n- b: x\n")).toEqual([{ a: "" }, { b: "x" }]);
+    expect(parseYaml("a:\nc: x\n")).toEqual({ a: "", c: "x" });
+  });
 });
 
 describe("parseConfig", () => {
@@ -74,6 +106,16 @@ describe("parseConfig", () => {
   it("reads JSON, a `.graphqlrc` holding JSON and the legacy schemaPath", () => {
     expect(parseConfig("graphql.config.json", '{"schema":["a.graphql"]}').schema).toEqual(["a.graphql"]);
     expect(parseConfig(".graphqlrc", '{ "schemaPath": "s.graphqls" }').schema).toEqual(["s.graphqls"]);
+  });
+
+  it("reads the endpoints after an unindented schema list", () => {
+    const text =
+      "schema:\n- a.graphql\n- types/*.graphql\nextensions:\n  endpoints:\n    dev: http://localhost/graphql\n";
+    expect(parseConfig(".graphqlrc.yml", text)).toMatchObject({
+      schema: ["a.graphql", "types/*.graphql"],
+      endpoints: [{ name: "dev", url: "http://localhost/graphql", headers: {} }],
+    });
+    expect(endpointLines(".graphqlrc.yml", text)).toEqual([{ endpoint: "dev", line: 5 }]);
   });
 
   it("takes the keys of a schema map as pointers", () => {

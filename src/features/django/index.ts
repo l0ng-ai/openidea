@@ -7,12 +7,11 @@ import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { notifications, registerEditorBanner, registerRunAnythingProvider } from "@/workbench/contributions";
 import { loadCommands, locateManage, manageRunAnything, resetManage } from "./manage";
-import { forgetModels, lookupCompletionExtension } from "./models";
+import { forgetModels, isModels, lookupCompletionExtension } from "./models";
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
 
 const isUrls = (path: string) => path.endsWith("/urls.py");
-const isModels = (path: string) => path.endsWith("/models.py");
 
 /** A Django project's interpreter without type stubs gets the banner. */
 async function checkProject(attempt = 0) {

@@ -40,29 +40,25 @@ import {
   cursorLineStart,
   deleteCharBackwardStrict,
   insertNewlineKeepIndent,
+  selectLineBoundaryForward,
   selectLineStart,
 } from "@codemirror/commands";
+import { templateStringOnBrace } from "./templateString";
 import { markdownImages } from "./markdownImages";
+import { verticalScrollOffset } from "./scrollOffset";
 import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
-import { editorPrefs, gutterIconGroupOn, type EditorExtras } from "@/platform/editorSettings";
+import { editorPrefs, gutterIconGroupOn, wordMoveMode, type EditorExtras } from "@/platform/editorSettings";
 import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import { syntaxHighlightField } from "./syntaxHighlight";
-import {
-  cursorHumpLeft,
-  cursorHumpRight,
-  deleteHumpBackward,
-  deleteHumpForward,
-  deleteWordBackward,
-  selectHumpLeft,
-  selectHumpRight,
-} from "./editing";
+import { deleteHumpBackward, deleteHumpForward, deleteWordBackward, moveByWord } from "./editing";
 import { enterAfterDocLineComment, enterInLineComment, lineCommentStyle, type LineCommentStyle } from "./comments";
-import { enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
+import { closeJavadocTag, enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
 import { renderDocComments } from "./renderedDocs";
 import {
+  cursorLineEnd,
   rustLifetimeQuote,
   skipClosingBracket,
   enterInStringLiteral,
@@ -79,6 +75,8 @@ import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
 import { emptyTag } from "./emptyTag";
 import { splitTag } from "./splitTag";
+import { cdata } from "./cdata";
+import { attributeQuotes } from "./attributeQuotes";
 import { tagAttributes } from "./tagAttributes";
 import { textDrag } from "./textDrag";
 import { splitStringPaste, stringClipboard } from "./stringClipboard";
@@ -639,7 +637,7 @@ export const fontZoom = StateField.define<number>({
         const z = s.field(f);
         const attrs: Record<string, string> = {};
         if (z)
-          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-editor-base-size, var(--fs-code)) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-editor-base-line, var(--lh-code)) + ${Math.round(z * 1.6)}px)`;
+          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * 1.6)}px)`;
         return attrs;
       }),
     ),
@@ -814,8 +812,8 @@ const surroundWithAngles = EditorView.inputHandler.of((view, from, to, text) => 
 /**
  * Languages whose parser builds `@lezer/html`, `@lezer/xml`, or JSX / TSX
  * tag trees, where simultaneous `<tag></tag>` editing, splitting or joining a
- * tag's attributes and collapsing an empty tag work from the syntax tree without
- * a language server.
+ * tag's attributes and collapsing or expanding an empty tag work from the syntax
+ * tree without a language server.
  * Angular and Thymeleaf templates carry the `html` backend id; token-based
  * modes (`erb`, `blade`) have no syntax tree and stay out.
  */
@@ -837,6 +835,9 @@ const MARKUP_LANGUAGES = new Set([
   "typescriptreact",
   "javascriptreact",
 ]);
+
+/** Languages that are XML documents; HTML has no CDATA sections. */
+const XML_LANGUAGES = new Set(["xml", "axaml", "uxml"]);
 
 /** Editor settings values after applying this editor's optional local overrides. */
 export function effectiveAppearance(
@@ -1088,6 +1089,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (g.wheelZoom) out.push(wheelZoom);
   out.push(g.dragAndDrop ? textDrag : noTextDrag);
   if (g.caretScroll === "center") out.push(centerCaret);
+  if (g.verticalScrollOffset) out.push(verticalScrollOffset(g.verticalScrollOffset));
   // Before rich-text copy: record selections, but own no-selection line copies and cuts.
   out.push(clipboardHistoryExtension(k));
   out.push(richTextCopyExtension(g.richTextCopy));
@@ -1109,9 +1111,14 @@ export function prefsExtension(o: PrefsOptions): Extension {
   out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
   // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
   if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
+  // Before the pairing of `${`, which would keep the quotes.
+  if (k.templateStringOnBrace && !o.readOnly)
+    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
   if (!k.surroundSelection) out.push(Prec.highest(noSurround));
   else if (!o.readOnly) out.push(surroundWithAngles);
+  // Before the closing quote handler, which would step over the pair's second quote.
+  if (k.pairQuotes && !o.readOnly) out.push(attributeQuotes(o.language));
   if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
   if (k.pairQuotes && !o.readOnly && o.language)
     out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
@@ -1119,6 +1126,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
   if (k.tabOutOfPair) out.push(tabOut);
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));
+  // After the input handlers that only watch typing: a macro being recorded must see the `>`.
+  if (!o.readOnly && k.closeJavadocTags && o.language === "java") out.push(Prec.low(closeJavadocTag));
   // Simultaneous `<tag></tag>` editing, from the syntax tree: every mode backed by
   // `@lezer/html` or `@lezer/xml` (HTML, XML, Avalonia XAML, UXML, Vue, Svelte, Angular,
   // Thymeleaf, JSP, Django, Jinja, Twig, FreeMarker, PHP, Razor, Astro), and JSX / TSX.
@@ -1126,6 +1135,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly && k.simultaneousTagEditing && MARKUP_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
   if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language)) out.push(tagAttributes, emptyTag(o.language));
   if (!o.readOnly && o.language) out.push(splitTag(o.language));
+  if (!o.readOnly && XML_LANGUAGES.has(o.language ?? "")) out.push(cdata);
   if (!o.readOnly && k.reformatBlockOnTypingBrace) {
     const cs = prefs.codeStyle;
     out.push(
@@ -1145,12 +1155,19 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (o.commentStyle) out.push(lineCommentStyle.of(o.commentStyle));
 
   const keys = [];
-  if (k.camelHumps)
-    keys.push(
-      { key: "Alt-ArrowLeft", run: cursorHumpLeft, shift: selectHumpLeft, preventDefault: true },
-      { key: "Alt-ArrowRight", run: cursorHumpRight, shift: selectHumpRight, preventDefault: true },
-      { key: "Alt-Delete", run: deleteHumpForward },
-    );
+  const wordMoves = wordMoveMode(prefs);
+  if (wordMoves.camelHumps || wordMoves.stops !== "current")
+    for (const side of ["left", "right"] as const) {
+      const arrow = side === "left" ? "ArrowLeft" : "ArrowRight";
+      keys.push({
+        key: `Mod-${arrow}`,
+        mac: `Alt-${arrow}`,
+        run: moveByWord(side, false, wordMoves),
+        shift: moveByWord(side, true, wordMoves),
+        preventDefault: true,
+      });
+    }
+  if (k.camelHumps) keys.push({ key: "Alt-Delete", run: deleteHumpForward });
   // Delete to Word Start: the whitespace before the caret and the word before it.
   keys.push({
     key: "Mod-Backspace",
@@ -1161,6 +1178,11 @@ export function prefsExtension(o: PrefsOptions): Extension {
     keys.push(
       { key: "Home", run: cursorLineStart, shift: selectLineStart, preventDefault: true },
       { mac: "Mod-ArrowLeft", run: cursorLineStart, shift: selectLineStart, preventDefault: true },
+    );
+  if (!o.readOnly && k.endOnBlankLine)
+    keys.push(
+      { key: "End", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
+      { mac: "Mod-ArrowRight", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
     );
   if (!o.readOnly && k.insertDocStub) keys.push({ key: "Enter", run: enterInDocComment(o.language) });
   if (!o.readOnly && k.insertDocStub && o.language === "python")

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { EditorState } from "@codemirror/state";
-import { indentUnit } from "@codemirror/language";
+import { ensureSyntaxTree, foldable, getIndentation, indentUnit } from "@codemirror/language";
 import { buildParserFile } from "@lezer/generator";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { findLanguageDescription, loadSupport } from "../languages";
@@ -226,6 +226,45 @@ describe("Astro components", () => {
     expect(htmlErrors(doc)).toBe(false);
   });
 
+  it.each([
+    ["a component", "<Foo a={1}/>", ["a={1}"]],
+    ["spaces around the equals sign", "<Foo a = {1}/>", ["a = {1}"]],
+    ["an element", '<div class:list={["a", b]}/>', ['class:list={["a", b]}']],
+    ["a void element", "<img src={a}/>", ["src={a}"]],
+    ["entity-like text in the value", "<Foo a={b && c &lt; d}/>", ["a={b && c &lt; d}"]],
+    ["a shorthand after the value", "<Foo a={1}{b}/>", ["a={1}", "{b}"]],
+    ["an attribute right after the value", "<Foo a={1}b={2}/>", ["a={1}", "b={2}"]],
+    ["a shorthand", "<Foo {a}/>", ["{a}"]],
+  ])("ends a self-closing tag at a slash right after an expression: %s", (_, tag, attrs) => {
+    const doc = `${tag}<p>x</p>`;
+    expect(attributes(doc)).toEqual(attrs);
+    expect(htmlErrors(doc)).toBe(false);
+    const elements: string[] = [];
+    astroLanguage.parser.parse(doc).iterate({
+      enter: (n) => void (n.name === "Element" && elements.push(doc.slice(n.from, n.to))),
+    });
+    expect(elements).toEqual([tag, "<p>x</p>"]);
+  });
+
+  it("reads a no-break space after the equals sign as part of the value, like HTML", () => {
+    const doc = '<Foo a=\u00a0{b} c="d" /><p>x</p>';
+    expect(attributes(doc)).toEqual(["a=\u00a0{b}", 'c="d"']);
+    expect(htmlErrors(doc)).toBe(false);
+  });
+
+  it("neither indents nor folds the lines after a self-closing tag without a space before its slash", () => {
+    const doc = "<ul>\n  <Card a={1}/>\n\n</ul>\n";
+    const state = EditorState.create({ doc, extensions: [astro(), indentUnit.of("  ")] });
+    ensureSyntaxTree(state, doc.length, 5000);
+    const card = state.doc.line(2);
+    expect(getIndentation(state, state.doc.line(3).from)).toBe(2);
+    expect(foldable(state, card.from, card.to)).toBeNull();
+  });
+
+  it("keeps an expression after an unclosed one an attribute of its own", () => {
+    expect(maskTagExpressions("<a b={ {c d}/>")).toBe("<a b={ {c_d}/>");
+  });
+
   it("leaves an unclosed tag expression to HTML, so the markup after it stays markup", () => {
     const doc = '<div a={\n<p class="x">{t}</p>\n<b c={"y z"}>w</b>';
     expect(attributes(doc)).toEqual(["a={", 'class="x"', 'c={"y z"}']);
@@ -235,7 +274,8 @@ describe("Astro components", () => {
   it("leaves script, style and attribute text unmasked", () => {
     const doc = '<script>\n  const s = "<a b={c d}>"\n</script>\n<style>a{b:c}</style>\n<p title="{x y}">';
     expect(maskTagExpressions(doc)).toBe(doc);
-    expect(maskTagExpressions('<a b={c "d"}>')).toBe("<a b={c__d_}>");
+    expect(maskTagExpressions('<a b={c "d"}>')).toBe('<a b="c__d_">');
+    expect(maskTagExpressions('<a {b "c"}>')).toBe("<a {b__c_}>");
   });
 
   it("masks the tags after script, style and textarea text that lowercases longer", () => {
@@ -243,7 +283,7 @@ describe("Astro components", () => {
     const title = "<h1>İLETİŞİM · İÇİN · İZMİR · İSTANBUL · İNDİRİM · İADE</h1>\n";
     for (const raw of ["<script>x()</script>", "<style>p{}</style>", "<textarea>İ</textarea>"]) {
       const doc = `${title}${raw}\n<a b={c "d"}>e</a>`;
-      expect(maskTagExpressions(doc)).toBe(doc.replace('{c "d"}', "{c__d_}"));
+      expect(maskTagExpressions(doc)).toBe(doc.replace('{c "d"}', '"c__d_"'));
       expect(attributes(doc)).toEqual(['b={c "d"}']);
     }
   });

@@ -24,6 +24,7 @@ import { useT, useTx } from "@/platform/i18n";
 import { Button, ProgressBar, T } from "@/ui";
 import { useAppIcon } from "@/platform/appIcon";
 import { useDistractionFree } from "./distractionFree";
+import { usePresentationMode } from "./presentationMode";
 import { useFormFactor } from "@/platform/formFactor";
 import { MobileShell } from "./mobile/MobileShell";
 import { EditorArea } from "./EditorArea";
@@ -54,21 +55,28 @@ function useNavigationBarPosition(): NavigationBarPosition {
   return position === "top" || position === "statusBar" || position === "hidden" ? position : "statusBar";
 }
 
+/** Distraction Free Mode and Presentation Mode hide the toolbar, navigation bar, project tabs and status bar. */
+function useEditorOnly(): boolean {
+  const distractionFree = useDistractionFree((s) => s.active);
+  const presentation = usePresentationMode((s) => s.active);
+  return distractionFree || presentation;
+}
+
 /** LightEdit: editor tabs only; no tool windows, toolbar widgets or project status items. */
 function LightEditFrame({ title }: { title?: string }) {
   const path = useEditorRegistry((s) => s.active?.ctx.path);
-  const distractionFree = useDistractionFree((s) => s.active);
+  const editorOnly = useEditorOnly();
   const statusBar = useAppearanceFlag("showStatusBar");
   const name = path ? (isUntitledUri(path) ? untitledTitle(path) : basename(path)) : "LightEdit";
   return (
     <>
-      <TitleBar lightEdit compact={distractionFree} title={title ?? name} />
+      <TitleBar lightEdit compact={editorOnly} title={title ?? name} />
       <main className={styles.lightEdit} data-light-edit>
         <div className={styles.lightEditIsland}>
           <EditorArea />
         </div>
       </main>
-      {!distractionFree && statusBar && <StatusBar lightEdit />}
+      {!editorOnly && statusBar && <StatusBar lightEdit />}
     </>
   );
 }
@@ -134,7 +142,7 @@ export function Workbench() {
   const openingPath = useProject((s) => s.openingPath);
   const remoteTarget = useRemote((s) => s.session?.target ?? null);
   const root = project?.root ?? null;
-  const distractionFree = useDistractionFree((s) => s.active);
+  const editorOnly = useEditorOnly();
   const mainToolbar = useAppearanceFlag("showMainToolbar");
   const statusBar = useAppearanceFlag("showStatusBar");
   const navBarPosition = useNavigationBarPosition();
@@ -154,14 +162,14 @@ export function Workbench() {
           <MobileShell />
         ) : project ? (
           <>
-            <TitleBar compact={distractionFree || !mainToolbar} />
-            {!distractionFree && navBarPosition === "top" && <Breadcrumbs className={styles.navigationBar} />}
-            {!distractionFree && <WindowGroupTabs />}
+            <TitleBar compact={editorOnly || !mainToolbar} />
+            {!editorOnly && navBarPosition === "top" && <Breadcrumbs className={styles.navigationBar} />}
+            {!editorOnly && <WindowGroupTabs />}
             {[...banners.values()].map(({ id, component: Banner }) => (
               <Banner key={id} />
             ))}
             <ToolWindowLayout key={root} editor={<EditorArea />} />
-            {!distractionFree && statusBar && <StatusBar />}
+            {!editorOnly && statusBar && <StatusBar />}
           </>
         ) : lightEdit || standaloneTitle ? (
           <LightEditFrame title={standaloneTitle ?? undefined} />

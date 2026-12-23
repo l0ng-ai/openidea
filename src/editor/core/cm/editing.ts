@@ -2,6 +2,7 @@
  * IDEA editing commands on top of @codemirror/commands.
  */
 import {
+  CharCategory,
   EditorSelection,
   StateEffect,
   StateField,
@@ -14,7 +15,7 @@ import {
   type Transaction,
   type TransactionSpec,
 } from "@codemirror/state";
-import { EditorView, type Command } from "@codemirror/view";
+import { Direction, EditorView, type Command } from "@codemirror/view";
 import {
   foldedRanges,
   forceParsing,
@@ -38,33 +39,90 @@ import {
   selectGroupRight,
 } from "@codemirror/commands";
 import { SearchCursor } from "@codemirror/search";
-import { humpLeft, humpRight, wordStartLeft } from "../model/camelHumps";
+import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
 import { charAround } from "@/platform/codePoints";
+import type { WordMoveStops } from "@/platform/editorSettings";
 
 type Tree = ReturnType<typeof syntaxTree>;
 type Node = ReturnType<Tree["resolveInner"]>;
 
-// --- CamelHumps -------------------------------------------------------------
+// --- moves and deletes by word ------------------------------------------------
 
-function humpTarget(state: EditorState, pos: number, forward: boolean, camel = true): number {
+/** Where a move stops for each "When moving by words" choice. */
+function wordEdges(stops: WordMoveStops, forward: boolean): WordEdges {
+  return {
+    start: stops === "both" || stops === "start" || stops === (forward ? "neighbor" : "current"),
+    end: stops === "both" || stops === "end" || stops === (forward ? "current" : "neighbor"),
+  };
+}
+
+function humpTarget(
+  state: EditorState,
+  pos: number,
+  forward: boolean,
+  camel = true,
+  edges = wordEdges("current", forward),
+): number {
   const line = state.doc.lineAt(pos);
   const col = pos - line.from;
   if (forward) {
     if (col >= line.length) return Math.min(state.doc.length, line.to + 1);
-    return line.from + humpRight(line.text, col);
+    return line.from + humpRight(line.text, col, edges);
   }
   if (col <= 0) return Math.max(0, line.from - 1);
-  return line.from + (camel ? humpLeft(line.text, col) : wordStartLeft(line.text, col));
+  return line.from + (camel ? humpLeft(line.text, col, edges) : wordStartLeft(line.text, col));
 }
 
-function moveHump(forward: boolean, extend: boolean): Command {
+/** Like CodeMirror's moves by group, where the whitespace between words includes line breaks. */
+function wordTarget(view: EditorView, range: SelectionRange, forward: boolean, edges: WordEdges): SelectionRange {
+  const categorize = view.state.charCategorizer(range.head);
+  const entering = forward ? edges.start : edges.end;
+  const leaving = forward ? edges.end : edges.start;
+  return view.moveByChar(range, forward, (first) => {
+    let current = categorize(first);
+    return (next) => {
+      const category = categorize(next);
+      if (category === current) return true;
+      if (current === CharCategory.Space ? entering : leaving || category !== CharCategory.Space) return false;
+      current = category;
+      return true;
+    };
+  });
+}
+
+function moveWord(right: boolean, extend: boolean, stops: WordMoveStops): Command {
+  return (view) => {
+    const { selection } = view.state;
+    const forward = right === (view.textDirectionAt(selection.main.head) === Direction.LTR);
+    const edges = wordEdges(stops, forward);
+    const next = EditorSelection.create(
+      selection.ranges.map((r) => {
+        if (!extend && !r.empty) return EditorSelection.cursor(forward ? r.to : r.from);
+        // As CodeMirror extends a selection without a direction (a double click on macOS).
+        const flip = extend && r.undirectional && r.head >= r.anchor !== forward;
+        const from = flip ? EditorSelection.range(r.head, r.anchor) : r;
+        const target = wordTarget(view, from, forward, edges);
+        if (!extend) return target;
+        const { head, goalColumn, bidiLevel, assoc } = target;
+        return EditorSelection.range(from.anchor, head, goalColumn, bidiLevel ?? undefined, assoc);
+      }),
+      selection.mainIndex,
+    );
+    if (next.eq(selection)) return false;
+    view.dispatch({ selection: next, scrollIntoView: true, userEvent: "select" });
+    return true;
+  };
+}
+
+function moveHump(forward: boolean, extend: boolean, stops: WordMoveStops): Command {
+  const edges = wordEdges(stops, forward);
   return (view) => {
     const sel = EditorSelection.create(
       view.state.selection.ranges.map((r) => {
         if (!extend && !r.empty) return EditorSelection.cursor(forward ? r.to : r.from);
-        const head = humpTarget(view.state, r.head, forward);
+        const head = humpTarget(view.state, r.head, forward, true, edges);
         return extend ? EditorSelection.range(r.anchor, head) : EditorSelection.cursor(head);
       }),
       view.state.selection.mainIndex,
@@ -74,10 +132,19 @@ function moveHump(forward: boolean, extend: boolean): Command {
   };
 }
 
-export const cursorHumpLeft = moveHump(false, false);
-export const cursorHumpRight = moveHump(true, false);
-export const selectHumpLeft = moveHump(false, true);
-export const selectHumpRight = moveHump(true, true);
+export interface WordMoveMode {
+  camelHumps: boolean;
+  stops: WordMoveStops;
+}
+
+/** The caret move (`extend`: the selection move) by word to the left or right. */
+export function moveByWord(side: "left" | "right", extend: boolean, { camelHumps, stops }: WordMoveMode): Command {
+  const right = side === "right";
+  if (camelHumps) return moveHump(right, extend, stops);
+  if (stops !== "current") return moveWord(right, extend, stops);
+  if (extend) return right ? selectGroupRight : selectGroupLeft;
+  return right ? cursorGroupRight : cursorGroupLeft;
+}
 
 function deleteHump(forward: boolean, camel = true): Command {
   return (view) => {
@@ -101,19 +168,20 @@ export const deleteHumpForward = deleteHump(true);
 /** ⌥⌫ / Ctrl+Backspace without CamelHumps: the whitespace before the caret and the word (or punctuation run) before it. */
 export const deleteWordBackward = deleteHump(false, false);
 
-/** The word moves and deletes the editor keys run in each mode (`caretExtension`): `[without CamelHumps, with CamelHumps]`. */
-const WORD_COMMANDS = {
-  left: [cursorGroupLeft, cursorHumpLeft],
-  right: [cursorGroupRight, cursorHumpRight],
-  selectLeft: [selectGroupLeft, selectHumpLeft],
-  selectRight: [selectGroupRight, selectHumpRight],
+/** The deletes by word the editor keys run in each mode: `[without CamelHumps, with CamelHumps]`. */
+const WORD_DELETES = {
   deleteToStart: [deleteWordBackward, deleteHumpBackward],
   deleteToEnd: [deleteGroupForward, deleteHumpForward],
 } satisfies Record<string, [Command, Command]>;
 
 /** IDEA's "… in Different "CamelHumps" Mode": the word command of the mode "Use CamelHumps words" is not set to. */
-export function inDifferentHumpsMode(op: keyof typeof WORD_COMMANDS, camelHumps: boolean): Command {
-  return WORD_COMMANDS[op][camelHumps ? 0 : 1];
+export function inDifferentHumpsMode(
+  op: "left" | "right" | "selectLeft" | "selectRight" | keyof typeof WORD_DELETES,
+  { camelHumps, stops }: WordMoveMode,
+): Command {
+  if (op === "deleteToStart" || op === "deleteToEnd") return WORD_DELETES[op][camelHumps ? 0 : 1];
+  const side = op === "left" || op === "selectLeft" ? "left" : "right";
+  return moveByWord(side, op !== side, { camelHumps: !camelHumps, stops });
 }
 
 // --- lines / selections -------------------------------------------------------

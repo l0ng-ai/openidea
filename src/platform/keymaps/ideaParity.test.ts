@@ -128,6 +128,8 @@ describe("IDEA keymap parity", () => {
     ["file.exportToHtml", [], []],
     // ToggleZenMode has no shortcut.
     ["view.toggleZenMode", [], []],
+    // TogglePresentationMode has no shortcut.
+    ["view.togglePresentationMode", [], []],
     ["navigate.nextOccurrence", ["Meta+Alt+Down"], ["Ctrl+Alt+Down"]],
     ["navigate.prevOccurrence", ["Meta+Alt+Up"], ["Ctrl+Alt+Up"]],
     // Rerun in the Find / Find Usages tool windows uses the Rerun shortcut.
