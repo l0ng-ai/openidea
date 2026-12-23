@@ -20,8 +20,7 @@ const goSemantics: LanguageSemantics = {
   isLocal: ({ type, modifiers }) => type === "parameter" || (type === "variable" && !modifiers.includes("readonly")),
   generate: goGenerateEntries,
   generateWithServer: true,
-  intentions: goTagStyleIntentions,
-  intentions: goStructLayoutIntentions,
+  intentions: (view) => [...goTagStyleIntentions(view), ...goStructLayoutIntentions(view)],
 };
 
 registerLanguageSemantics("go", goSemantics);
