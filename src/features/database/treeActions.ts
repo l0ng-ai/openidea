@@ -62,6 +62,7 @@ import { dumpScope, mysqlDumpScope } from "./dumpTools";
 import { tx, txTemplate } from "@/platform/i18n";
 import { chooseItem, pickItems } from "@/workbench/inputDialogs";
 import { databaseRequest, projectRequest } from "./requests";
+import { activeCellGrid, type CopyReferenceTarget } from "./cellActions";
 
 /** Context key: the Database tree has focus. */
 export const DB_VIEW_FOCUS = "databaseViewFocus";
@@ -76,6 +77,12 @@ const isNode = (v: unknown): v is DbNode => !!v && typeof v === "object" && "kin
 /** The node an action runs on: its argument, else the tree's lead node. */
 function nodeFrom(arg: unknown): DbNode | null {
   return isNode(arg) ? arg : useDatabase.getState().selectedNode;
+}
+
+/** The cell grid a Copy Reference runs on: the menu's target or the focused grid, not a tree node. */
+function cellGridOf(arg: unknown): CopyReferenceTarget | null {
+  if (arg && typeof arg === "object" && "canCopyReference" in arg) return arg as CopyReferenceTarget;
+  return activeCellGrid();
 }
 
 function driverOf(id: string): DbDriver {
@@ -810,7 +817,20 @@ export function registerDatabaseTreeActions(): () => void {
       title: "Copy Reference",
       icon: "copy",
       keywords: ["qualified name"],
+      keyWhen: `${DB_VIEW_FOCUS} || dbCellGridFocus`,
+      enabled: ({ arg }) => {
+        if (isNode(arg)) return true;
+        const grid = cellGridOf(arg);
+        return !grid || grid.canCopyReference();
+      },
       run: ({ arg }) => {
+        if (!isNode(arg)) {
+          const grid = cellGridOf(arg);
+          if (grid) {
+            grid.copyReference();
+            return;
+          }
+        }
         const n = nodeFrom(arg);
         if (!n) return;
         const id = nodeTarget(n);

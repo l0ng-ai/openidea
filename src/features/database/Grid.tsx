@@ -37,7 +37,7 @@ import {
   NULL_INPUT,
   type BooleanLiterals,
 } from "./cellEditors";
-import { copyAggregate, registerCellGrid, type CellActions } from "./cellActions";
+import { copyAggregate, registerCellGrid, type CellActions, type CopyReferenceTarget } from "./cellActions";
 import { AGGREGATE_ROWS, aggregateText, aggregates } from "./resultView";
 import { useProject } from "@/platform/project";
 import { booleanPosition, heatAt, heatPosition, heatRanges, type Heat } from "./heatmap";
@@ -116,6 +116,8 @@ export interface GridProps {
   rowMenu?: (rows: number[], cols: number[]) => MenuItem[];
   /** More Copy as entries for the selected rows (SQL statements of the whole rows). */
   copyAs?: (rows: number[]) => MenuItem[];
+  /** Copy Reference of the selected cell's column; absent on grids without table columns. */
+  columnReference?: (column: string) => string | null;
   /** Row number shown for row 0 (paging). */
   firstRowNumber?: number;
   /** Row number shown for a row (local sort / filter reorder them); `firstRowNumber + row` otherwise. */
@@ -170,6 +172,8 @@ interface Sel {
   c1: number;
   /** Whole rows added with ⌘/Ctrl-click on their numbers, besides the block above. */
   rows?: number[];
+  /** Whole rows selected by their numbers or Select All have no active cell column. */
+  wholeRows?: boolean;
 }
 
 const ROW_H = 24;
@@ -230,17 +234,17 @@ export function rowNumberClick(
   last: number,
   mods: { shift: boolean; add: boolean },
 ): Sel | null {
-  if (mods.shift && sel) return { ...sel, r1: r, c1: last };
-  if (!mods.add || !sel) return { r0: r, c0: 0, r1: r, c1: last };
+  if (mods.shift && sel) return { ...sel, r1: r, c1: last, wholeRows: true };
+  if (!mods.add || !sel) return { r0: r, c0: 0, r1: r, c1: last, wholeRows: true };
   const n = norm(sel);
   const block = Array.from({ length: n.bottom - n.top + 1 }, (_, i) => n.top + i);
   const rows = [...new Set([...(sel.rows ?? []), ...block])];
-  if (!rows.includes(r)) return { r0: r, c0: 0, r1: r, c1: last, rows };
+  if (!rows.includes(r)) return { r0: r, c0: 0, r1: r, c1: last, rows, wholeRows: true };
   // ⌘-click on a selected row deselects it; the last remaining row leads.
   const rest = rows.filter((x) => x !== r);
   const lead = rest.at(-1);
   if (lead === undefined) return null;
-  return { r0: lead, c0: 0, r1: lead, c1: last, rows: rest.slice(0, -1) };
+  return { r0: lead, c0: 0, r1: lead, c1: last, rows: rest.slice(0, -1), wholeRows: true };
 }
 
 function norm(s: Sel) {
@@ -266,12 +270,26 @@ function boundSelection(sel: Sel | null, rowCount: number, colCount: number): Se
     const c0 = Math.max(0, Math.min(sel.c0, lastCol));
     const c1 = Math.max(0, Math.min(sel.c1, lastCol));
     if (!rowsChanged && r0 === sel.r0 && r1 === sel.r1 && c0 === sel.c0 && c1 === sel.c1) return sel;
-    return { r0, c0, r1, c1, ...(keptRows?.length ? { rows: keptRows } : {}) };
+    return {
+      r0,
+      c0,
+      r1,
+      c1,
+      ...(sel.wholeRows ? { wholeRows: true } : {}),
+      ...(keptRows?.length ? { rows: keptRows } : {}),
+    };
   }
   if (!keptRows?.length) return null;
   const lead = keptRows.at(-1)!;
   const rest = keptRows.slice(0, -1);
-  return { r0: lead, c0: 0, r1: lead, c1: lastCol, ...(rest.length ? { rows: rest } : {}) };
+  return {
+    r0: lead,
+    c0: 0,
+    r1: lead,
+    c1: lastCol,
+    wholeRows: true,
+    ...(rest.length ? { rows: rest } : {}),
+  };
 }
 
 /** The rows of a selection, top to bottom: its block's rows and the whole rows ⌘/Ctrl-click added. */
@@ -806,6 +824,20 @@ export function Grid(props: GridProps) {
         else if (kind === "rowsCsv") copy("csv", true, true);
         else copy(kind, false);
       },
+      canCopyReference: (column) => {
+        if (!props.columnReference || !sel || editing) return false;
+        const col = column ?? (sel.wholeRows ? null : sel.c1);
+        return col !== null && col >= 0 && col < columns.length;
+      },
+      copyReference: (column) => {
+        if (!actions.canCopyReference(column) || !props.columnReference || !sel) return;
+        const col = column ?? (sel.wholeRows ? null : sel.c1);
+        if (col === null) return;
+        const info = columns[col];
+        if (!info) return;
+        const text = props.columnReference(info.name);
+        if (text) void writeClipboardText(text);
+      },
       selectedRows: () => (props.loadedRow ? selectedRows().map(props.loadedRow) : selectedRows()),
       aggregates: () => (sel && !editing ? aggregates(selectedCells()) : null),
     };
@@ -822,7 +854,7 @@ export function Grid(props: GridProps) {
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (editing) return;
     const mod = e.metaKey || e.ctrlKey;
-    if (mod && e.key.toLowerCase() === "c") {
+    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c") {
       e.preventDefault();
       copySelection();
       return;
@@ -834,7 +866,8 @@ export function Grid(props: GridProps) {
     }
     if (mod && e.key.toLowerCase() === "a") {
       e.preventDefault();
-      if (rowCount && columns.length) setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1 });
+      if (rowCount && columns.length)
+        setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1, wholeRows: true });
       return;
     }
     if (!sel) return;
@@ -874,7 +907,7 @@ export function Grid(props: GridProps) {
   };
 
   const moveTo = (r: number, c: number, extend: boolean) => {
-    setSel(extend && sel ? { ...sel, r1: r, c1: c } : { r0: r, c0: c, r1: r, c1: c });
+    setSel(extend && sel ? { ...sel, r1: r, c1: c, wholeRows: false } : { r0: r, c0: c, r1: r, c1: c });
     virtualizer.scrollToIndex(r, { align: "auto" });
     scrollColumnIntoView(c);
   };
@@ -895,7 +928,7 @@ export function Grid(props: GridProps) {
     e.preventDefault();
     scrollRef.current?.focus();
     dragging.current = "cells";
-    setSel(e.shiftKey && sel ? { ...sel, r1: r, c1: c } : { r0: r, c0: c, r1: r, c1: c });
+    setSel(e.shiftKey && sel ? { ...sel, r1: r, c1: c, wholeRows: false } : { r0: r, c0: c, r1: r, c1: c });
   };
 
   const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
@@ -922,7 +955,7 @@ export function Grid(props: GridProps) {
 
   const onRowNumberMouseDown = (e: MouseEvent, r: number) => {
     if (e.button !== 0) {
-      if (!sel || !selected(r, 0)) setSel({ r0: r, c0: 0, r1: r, c1: columns.length - 1 });
+      if (!sel || !selected(r, 0)) setSel({ r0: r, c0: 0, r1: r, c1: columns.length - 1, wholeRows: true });
       return;
     }
     if (editing) commit();
@@ -932,9 +965,17 @@ export function Grid(props: GridProps) {
     setSel(rowNumberClick(sel, r, columns.length - 1, { shift: e.shiftKey, add: hasPrimaryModifier(e) }));
   };
 
+  const referenceTarget = (column: number): CopyReferenceTarget => ({
+    canCopyReference: () => cellActions.current.canCopyReference(column),
+    copyReference: () => cellActions.current.copyReference(column),
+  });
+
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     if (!sel) return;
+    const cell = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-cell-col]") : null;
+    const hitCol = cell ? Number(cell.dataset.cellCol) : NaN;
+    const target = Number.isInteger(hitCol) ? referenceTarget(hitCol) : cellActions.current;
     const items: MenuItem[] = [
       { label: "Copy", shortcut: formatBinding(hostBinding("Meta+C")), run: copySelection },
       {
@@ -949,6 +990,7 @@ export function Grid(props: GridProps) {
           })(),
         ],
       },
+      ...(props.columnReference ? [{ kind: "action" as const, action: "db.copyReference", arg: target }] : []),
       { kind: "action", action: "db.copyWithHeader", arg: cellActions.current },
       { kind: "action", action: "db.copyRowsAsTsv", arg: cellActions.current },
       { kind: "action", action: "db.copyRowsAsCsv", arg: cellActions.current },
@@ -1124,7 +1166,8 @@ export function Grid(props: GridProps) {
               if (e.button !== 0) return;
               e.preventDefault();
               scrollRef.current?.focus();
-              if (rowCount && columns.length) setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1 });
+              if (rowCount && columns.length)
+                setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1, wholeRows: true });
             }}
           />
           {columns.map((c, ci) => {
@@ -1306,6 +1349,7 @@ export function Grid(props: GridProps) {
                     // oxlint-disable-next-line react/no-array-index-key -- SQL aliases can repeat; cells and selection use column positions
                     key={c}
                     role="gridcell"
+                    data-cell-col={c}
                     aria-selected={isSelected}
                     className={clsx(
                       styles.cell,
