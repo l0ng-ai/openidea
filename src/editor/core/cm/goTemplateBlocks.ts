@@ -77,8 +77,9 @@ function startOf(actions: Action[], index: number): Action | undefined {
   return open.at(-1);
 }
 
-/** An added `end` and where the start of its block is. */
+/** An added `end` as it was written, and where the start of its block is. */
 interface AddedEnd {
+  text: string;
   start: number;
   from: number;
   to: number;
@@ -91,7 +92,8 @@ const addedEnds = StateField.define<readonly AddedEnd[]>({
   create: () => [],
   update(ends, tr) {
     if (ends.length && tr.docChanged)
-      ends = ends.map(({ start, from, to }) => ({
+      ends = ends.map(({ text, start, from, to }) => ({
+        text,
         start: tr.changes.mapPos(start, 1),
         from: tr.changes.mapPos(from, 1),
         to: tr.changes.mapPos(to, -1),
@@ -133,10 +135,16 @@ const closeBlock: Parameters<typeof EditorView.inputHandler.of>[0] = (view, from
     const offset = typed ? 0 : 1;
     const added = view.state
       .field(addedEnds)
-      .find((end) => end.start == start && end.from + offset == action.to && end.to + offset == next?.to);
+      .find(
+        (end) =>
+          end.start == start &&
+          end.from + offset == action.to &&
+          end.to + offset == next?.to &&
+          view.state.sliceDoc(end.from, end.to) == end.text,
+      );
     if (added) {
       const changes = typed ? { from: added.from, to: added.to } : { from, to: added.to, insert: text };
-      view.dispatch({ changes, selection: caret, userEvent: "input.type" });
+      view.dispatch({ changes, selection: caret, scrollIntoView: true, userEvent: "input.type" });
       return true;
     }
   } else if (action && BLOCKS.has(action.word)) {
@@ -150,7 +158,8 @@ const closeBlock: Parameters<typeof EditorView.inputHandler.of>[0] = (view, from
       view.dispatch({
         changes: typed ? { from: from + 1, insert: added } : { from, insert: text + added },
         selection: caret,
-        effects: addEnd.of({ start: action.from, from: action.to, to: action.to + added.length }),
+        effects: addEnd.of({ text: added, start: action.from, from: action.to, to: action.to + added.length }),
+        scrollIntoView: true,
         userEvent: "input.type",
       });
       // Vim's `.` forgets a brace that was stepped over; a caret move makes it forget the end too.

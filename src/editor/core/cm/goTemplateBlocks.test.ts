@@ -179,6 +179,30 @@ describe("{{ end }} of a block action", () => {
     );
   });
 
+  it("is kept once edited", async () => {
+    const v = await editor(TEXT, "|");
+    type(v, "{{ if .A }}");
+    const at = v.state.doc.toString().lastIndexOf("}}");
+    v.dispatch({ changes: { from: at, insert: "-" }, userEvent: "input.type" });
+    expect(type(v, "x{{ end }}")).toBe("{{ if .A }}x{{ end }}|{{ end -}}");
+  });
+
+  it("keeps the caret in view", async () => {
+    let scrolled = false;
+    const v = await editor(
+      TEXT,
+      "{{ if .A }|",
+      EditorView.updateListener.of((u) => {
+        scrolled = u.transactions.some((tr) => tr.scrollIntoView);
+      }),
+    );
+    expect(type(v, "}")).toBe("{{ if .A }}|{{ end }}");
+    expect(scrolled).toBe(true);
+    type(v, "{{ end }");
+    expect(type(v, "}")).toBe("{{ if .A }}{{ end }}|");
+    expect(scrolled).toBe(true);
+  });
+
   it("is not added when another handler drops the key", async () => {
     const drop = Prec.lowest(EditorView.inputHandler.of(() => true));
     expect(await typed(TEXT, "{{ if .A }|", "}", drop)).toBe("{{ if .A }|");
