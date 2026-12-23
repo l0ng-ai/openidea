@@ -107,6 +107,8 @@ In the text of an XML element, **Show Context Actions** (`⌥↵` / `Alt+Enter`)
 
 On an attribute of an XML file, **Show Context Actions** › **Replace attribute with tag** moves its value into a new tag inside the element: `<user id="1"/>` becomes `<user>` with `<id>1</id>` in it. On the name of a tag that has only text, **Replace tag with attribute** does the reverse. It is not offered when an attribute cannot hold the same data: the tag has attributes of its own or a line break in its text, its parent already has an attribute or another tag of that name, or it stands in the middle of text. Both change only the element at the caret, and neither is offered in XAML files.
 
+**Tools › XML Actions › Generate DTD from XML File** writes a DTD for the elements and attributes of the XML file in the editor and inserts it above the first line, or under the XML declaration when there is one. It describes this file only: an attribute is `#REQUIRED` when every element of that name has it, and all attributes are `CDATA`, except `xml:space` and `xml:id`. The file must be well-formed and have no `DOCTYPE` yet.
+
 On a number in Java, JavaScript or TypeScript, **Show Context Actions** (`⌥↵` / `Alt+Enter`) writes an integer in another base (**Convert to hex**, **binary**, **octal** or **decimal**) and adds or removes the underscores between digit groups (`1000000` ↔ `1_000_000`).
 
 On a Java string literal with `\n` in the middle, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Break string on '\n'** splits it after each `\n` into literals joined with `+`, one per line.
