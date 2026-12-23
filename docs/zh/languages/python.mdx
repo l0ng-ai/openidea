@@ -122,6 +122,12 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 在 **设置 › 语言和框架 › Python › 外部文档** 中添加或覆盖前缀。每一行把一个模块或符号前缀映射到 URL 模板，其中 `{name}` 是前缀之后的符号路径，`{qname}` 是完整限定名，`{module}` 是匹配到的前缀。较长的前缀优先于较短的前缀，自定义映射优先于内置规则。
 
+### 拆分与合并 if 语句
+
+光标位于 `if` 或 `elif` 条件中的 `and` 或 `or` 上时，按 `⌥⏎` / `Alt+Enter` 可选择**拆分为 2 个 if 语句**。`if a and b:` 变为 `if a:` 并在其中嵌套 `if b:`；`if a or b:` 变为 `if a:` 和 `elif b:`，两者各有一份相同的代码块。如果后面还有 `elif` 或 `else`，或者条件中括号之外还有 `or`，则不能在 `and` 处拆分。
+
+如果一个 `if` 中只有另一个 `if`，且两者都没有 `elif` 或 `else`，可在任一 `if` 行上选择**合并两个 if 语句**，将其合并为一个 `and` 条件。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：

@@ -122,6 +122,12 @@ Black formats instead of Ruff below a `pyproject.toml` with a `[tool.black]` tab
 
 Add or override prefixes under **Settings › Languages & Frameworks › Python › External Documentation**. Each row maps a module or symbol prefix to a URL template where `{name}` is the symbol path after the prefix, `{qname}` is the full qualified name and `{module}` is the matched prefix. Longer prefixes win over shorter ones, and your mappings take precedence over the built-in tables.
 
+### Split and join if statements
+
+With the caret on an `and` or `or` in the condition of an `if` or `elif`, `⌥⏎` / `Alt+Enter` offers **Split into 2 'if' statements**. `if a and b:` becomes `if a:` with `if b:` nested in it, and `if a or b:` becomes `if a:` and `elif b:`, each with a copy of the body. An `and` is not split when an `elif` or `else` follows, or when the condition also has an `or` outside parentheses.
+
+When an `if` holds nothing but another `if`, and neither has an `elif` or `else`, **Join two 'if' statements** on either `if` line turns them into one `and` condition.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
