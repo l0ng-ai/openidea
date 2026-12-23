@@ -60,7 +60,7 @@ export function shorthandValue(shorthand: string, values: ReadonlyMap<string, st
   const parts = longhands.map((name) => values.get(name) ?? "");
   if (values.size !== parts.length || !parts.every(isSingle)) return null;
   if (parts.some((part) => part.includes("(") && UNSURE.test(part))) return null;
-  // A corner takes two radii, so `var(--r)` there may stand for both.
+  // A corner takes two radii, so a `var()` there may stand for both.
   if (shorthand === "border-radius" && parts.some((part) => part.includes("(") && !LENGTH_CALL.test(part))) return null;
   // A side that repeats its opposite, or the first, is left out.
   if (parts.length === 4 && parts[3] === parts[1]) parts.pop();
