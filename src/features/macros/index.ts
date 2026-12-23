@@ -20,6 +20,7 @@ import {
   startRecording,
   stopRecording,
   storableArg,
+  syncMacrosFromStorage,
   useMacros,
   type MacroStep,
 } from "./model";
@@ -153,6 +154,7 @@ export function activate(): () => void {
   };
   publish();
   const disposers = [
+    syncMacrosFromStorage(),
     useMacros.subscribe(publish),
     onActionExecuted((id, arg) => {
       const s = useMacros.getState();
