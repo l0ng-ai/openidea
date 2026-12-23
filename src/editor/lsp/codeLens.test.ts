@@ -257,9 +257,7 @@ describe("author hint", () => {
     ipc.docOutline.mockResolvedValue(
       ok([{ ...target, range: { start: { line: 0, col: 0 }, end: { line: 1, col: 0 } } }]),
     );
-    ipc.vcsBlame.mockResolvedValue(
-      ok([{ commit: "c1", author: "Ann", timeMs: 1, summary: "init" }, uncommitted]),
-    );
+    ipc.vcsBlame.mockResolvedValue(ok([{ commit: "c1", author: "Ann", timeMs: 1, summary: "init" }, uncommitted]));
     useProject.setState({
       settings: { editor: { inlay: { codeVisionUsages: false, codeVisionAuthor: true } } } as never,
     });

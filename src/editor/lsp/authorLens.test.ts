@@ -62,10 +62,7 @@ describe("code vision author", () => {
     expect(s).toMatchObject({ status: "new", author: "", authors: [], others: 0, timeMs: 0 });
     expect(authorLabel(s)).toBe("New");
     expect(authorTooltip(s)).toBe("New in the current revision, not committed yet");
-    const lines = [
-      line("Not Committed Yet", null, UNCOMMITTED),
-      line("Not Committed Yet", null, UNCOMMITTED),
-    ];
+    const lines = [line("Not Committed Yet", null, UNCOMMITTED), line("Not Committed Yet", null, UNCOMMITTED)];
     expect(authorSummary(lines, 0, 1)?.status).toBe("new");
   });
 
@@ -110,9 +107,7 @@ describe("code vision author", () => {
     expect(authorLabel(committed)).toBe(`Ann ${appDate(50, true)}`);
     expect(authorTooltip(committed)).toBe(`最近由 Ann 于 ${appDate(50)} 更改`);
     expect(authorLabel(modified)).toBe(`Thomas +2 ${appDate(300, true)} · 已修改`);
-    expect(authorTooltip(modified)).toBe(
-      `最近由 Thomas 于 ${appDate(300)} 更改；另有 Bob, Ann · 当前修订版中已修改`,
-    );
+    expect(authorTooltip(modified)).toBe(`最近由 Thomas 于 ${appDate(300)} 更改；另有 Bob, Ann · 当前修订版中已修改`);
     expect(authorLabel(added)).toBe("新建");
     expect(authorTooltip(added)).toBe("当前修订版中新增，尚未提交");
   });
