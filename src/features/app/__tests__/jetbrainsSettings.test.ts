@@ -304,6 +304,11 @@ describe("planJetBrainsImport", () => {
         PARAMETER_INFO_DELAY: "500",
         COMPLETION_CASE_SENSITIVE: "2",
       }).replace(/<\/?application>/g, "") +
+      component("JsonEditorOptions", {
+        COMMA_ON_ENTER: "false",
+        AUTO_QUOTE_PROP_NAME: "false",
+        COMMA_ON_PASTE: "false",
+      }).replace(/<\/?application>/g, "") +
       "</application>";
     const plan = await planJetBrainsImport({ entries: [], files: { "options/editor.xml": xml } }, settings);
     expect(Object.fromEntries(plan.writes)).toEqual({
@@ -317,6 +322,8 @@ describe("planJetBrainsImport", () => {
       "editor.smartKeys.reformatBlockOnTypingBrace": false,
       "editor.smartKeys.closeJavadocTags": false,
       "editor.completion.parameterInfoDelay": 500,
+      "editor.smartKeys.jsonCommaOnEnter": false,
+      "editor.smartKeys.jsonQuoteNames": false,
       "editor.smartKeys.reformatOnPaste": "indentBlock",
       "editor.smartKeys.backspaceUnindent": "nearest",
     });

@@ -111,3 +111,21 @@ test("retyping '}' re-indents its multi-line block and respects Smart Keys optio
   await expect.poll(readEditorDoc).toBe("if (ok) {\ndoIt()\n}");
   await expect(editor.locator(".cm-content")).toBeVisible();
 });
+
+test("a JSON file gets the missing comma on Enter and quotes around a typed name", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(contributionsPath);
+    docBackend().files.set("/dev/acme-api/app.json", '{\n  "name": "acme"\n}\n');
+    await editorService().openFile("/dev/acme-api/app.json");
+  });
+  const editor = page.locator('.cm-editor[data-language="JSON"]');
+  const lines = editor.locator(".cm-line");
+  await lines.nth(1).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("port: 80");
+  await expect(lines).toHaveText(["{", '  "name": "acme",', '  "port": 80', "}", ""]);
+});

@@ -998,6 +998,17 @@ const SMART_KEYS = editorPage({
       items: [{ t: "check", key: `${P}.smartKeys.closeJavadocTags`, label: "Automatically insert closing tag" }],
     },
     {
+      title: "JSON",
+      items: [
+        { t: "check", key: `${P}.smartKeys.jsonCommaOnEnter`, label: "Insert missing comma on Enter" },
+        {
+          t: "check",
+          key: `${P}.smartKeys.jsonQuoteNames`,
+          label: "Automatically add quotes to property names when typing ':'",
+        },
+      ],
+    },
+    {
       title: "Cycle Identifier Case",
       items: [
         { t: "check", key: `${P}.smartKeys.cycleCase.snake`, label: "snake_case" },
