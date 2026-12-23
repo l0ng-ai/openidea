@@ -2848,6 +2848,7 @@
   "Convert to binary": "转换为二进制",
   "Convert to decimal": "转换为十进制",
   "Convert to hex": "转换为十六进制",
+  "Convert to promoted property": "转换为提升属性",
   "Convert to short array syntax": "转换为短数组语法",
   "Convert to octal": "转换为八进制",
   "Convert to cURL and Copy": "转换为 cURL 并复制",

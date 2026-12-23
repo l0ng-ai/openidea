@@ -7,6 +7,7 @@ import { phpConstructAt, phpConstructDocumentation } from "./constructs";
 import { phpGenerateEntries } from "./generate";
 import { phpHighlight } from "./highlighting";
 import { phpLocalName } from "./locals";
+import { phpPromotePropertyIntentions } from "./promoteProperty";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 import { phpShortArrayIntentions } from "./shortArray";
 
@@ -93,6 +94,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpReplaceQuotesIntentions(view),
     ...phpShortArrayIntentions(view),
     ...phpArrowFunctionIntentions(view),
+    ...phpPromotePropertyIntentions(view),
   ],
   generate: phpGenerateEntries,
 };
