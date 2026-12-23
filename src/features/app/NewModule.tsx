@@ -4,11 +4,13 @@ import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isSameOrInside } from "@/platform/paths";
 import { moduleBuildFiles, withNewModule } from "@/platform/projectModules";
-import { NewProjectDialog } from "./NewProject";
+import { NewProjectDialog, type GeneratorPreset } from "./NewProject";
 
 interface NewModuleRequest {
   root: string;
   directory: string;
+  /** Creates with this one generator, where the user likes, instead of a module of the project. */
+  preset?: GeneratorPreset;
   onCreated?: (dir: string, files: string[], jdk: string) => Promise<void>;
 }
 
@@ -22,7 +24,8 @@ export function showNewModule(arg?: unknown) {
   useNewModule.setState({
     request: {
       root,
-      directory: directory && isSameOrInside(directory, root) ? directory : root,
+      directory: directory && (options.preset || isSameOrInside(directory, root)) ? directory : root,
+      preset: options.preset,
       onCreated: typeof options.onCreated === "function" ? options.onCreated : undefined,
     },
   });
@@ -38,7 +41,8 @@ export function NewModuleOverlay() {
   const close = () => useNewModule.setState({ request: null });
   return (
     <NewProjectDialog
-      moduleRoot={request.root}
+      moduleRoot={request.preset ? undefined : request.root}
+      preset={request.preset}
       location={request.directory}
       onClose={close}
       onCreated={async (dir, values) => {

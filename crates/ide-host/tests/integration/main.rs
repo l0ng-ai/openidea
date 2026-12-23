@@ -121,6 +121,7 @@ mod svn;
 // Runs the machine's commands with `sh`.
 #[cfg(unix)]
 mod swarm_machines;
+mod syntax_functions;
 #[cfg(any(unix, windows))]
 mod terminal_images;
 mod trust;

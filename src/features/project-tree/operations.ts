@@ -524,6 +524,7 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
   const top = new Set(paths);
   const folders = nodes.filter((n) => n.dir && top.has(n.path)).length;
   const files = nodes.filter((n) => !n.dir && top.has(n.path)).map((n) => n.path);
+  const subpackages = nodes.some((n) => n.subpackages && top.has(n.path));
   // IDEA's Delete dialog: "Safe delete (with usage search)", remembered.
   const searchable = files.length > 0 && files.length <= SAFE_DELETE_MAX_FILES;
   const trash = await hostTrash();
@@ -540,7 +541,11 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
       Fragment,
       null,
       deleteQuestion(paths, folders > 0),
-      ...deleteNotice(trash).flatMap((line) => [createElement("br"), line]),
+      ...[
+        // Flattened, the subpackages are rows of their own.
+        ...(subpackages ? [tx`Subpackages are deleted too.`] : []),
+        ...deleteNotice(trash),
+      ].flatMap((line) => [createElement("br"), line]),
     ),
   });
   if (!answer) return;
