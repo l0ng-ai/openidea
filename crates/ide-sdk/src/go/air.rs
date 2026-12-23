@@ -55,9 +55,45 @@ fn run_parts<'a>(args: &'a [String], flags: &go::BuildFlags) -> Option<(&'a [Str
     Some(args.split_at(i))
 }
 
-// Air runs build.cmd through sh or PowerShell and joins the arguments after -- into a shell command.
+fn powershell_quote(arg: &str) -> String {
+    let mut quoted = String::from("'");
+    for c in arg.chars() {
+        // PowerShell also treats typographic single quotes as delimiters.
+        if matches!(c, '\'' | '‘' | '’' | '‚' | '‛') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
+}
+
+// Air's runner/util_windows.go switched from cmd to PowerShell in 1.62,
+// reverted in 1.63.9 and switched back in 1.64. Inspect the binary without starting Air.
+fn uses_windows_cmd(build_info: &str) -> bool {
+    let module = build_info.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        match (fields.next()?, fields.next()?) {
+            ("mod", "github.com/air-verse/air" | "github.com/cosmtrek/air") => fields.next(),
+            _ => None,
+        }
+    });
+    // Older release binaries carry the version only in the Go linker flags.
+    let version = match module {
+        Some("(devel)") => {
+            build_info.split_once("main.airVersion=").and_then(|(_, s)| s.split(['\\', '"', ' ']).next())
+        }
+        Some(v) => Some(v.trim_end_matches("+dirty")),
+        None => None,
+    };
+    version
+        .and_then(|v| super::toolchain::version(v.trim_start_matches('v')))
+        .is_some_and(|v| v < (1, 62, 0) || v == (1, 63, 9))
+}
+
+// Air joins the arguments after -- into a shell command too.
 fn quote(arg: &str) -> String {
-    if cfg!(windows) { format!("'{}'", arg.replace('\'', "''")) } else { format!("'{}'", arg.replace('\'', "'\\''")) }
+    if cfg!(windows) { powershell_quote(arg) } else { format!("'{}'", arg.replace('\'', "'\\''")) }
 }
 
 fn command(executable: &str) -> String {
@@ -195,6 +231,19 @@ fn resolve_air(root: &Path, config: &mut RunConfig, settings: &GoSettings, previ
     if preview {
         return Ok(status(Active));
     }
+    if cfg!(windows) && (file.is_none() || !program.is_empty()) {
+        let mut probe = std::process::Command::new(&config.command);
+        probe.args(["version", "-m"]).arg(&air).current_dir(cwd).envs(&env).env("GOTOOLCHAIN", "local");
+        if crate::exec::query_command(probe, std::time::Duration::from_secs(2)).is_some_and(|s| uses_windows_cmd(&s)) {
+            if launch.as_deref() == Some("prompt") {
+                return Err(IdeError::unavailable(
+                    "This version of Air uses cmd.exe. Update Air to run PowerShell commands.",
+                )
+                .with_tool("air"));
+            }
+            return direct();
+        }
+    }
     let mut args = Vec::new();
     if let Some(file) = &file {
         args.extend(["-c".into(), file.to_string_lossy().into_owned()]);
@@ -264,6 +313,49 @@ mod tests {
             air_path: std::env::current_exe().unwrap().to_string_lossy().into_owned(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn powershell_preserves_literal_quotes_in_paths_and_arguments() {
+        assert_eq!(powershell_quote("O’Brien's [app] $env:Path"), "'O’’Brien''s [app] $env:Path'");
+        assert_eq!(powershell_quote("‘’‚‛"), "'‘‘’’‚‚‛‛'");
+    }
+
+    #[test]
+    fn recognizes_air_versions_that_run_windows_commands_through_cmd() {
+        let info = |v: &str| format!("air.exe: go1.25.1\n\tmod\tgithub.com/air-verse/air\t{v}\th1:hash\n");
+        for v in ["v1.61.7", "v1.63.9", "v1.63.9+dirty"] {
+            assert!(uses_windows_cmd(&info(v)));
+        }
+        for v in ["v1.62.0", "v1.63.8", "v1.64.0", "v1.65.3+dirty", "(devel)"] {
+            assert!(!uses_windows_cmd(&info(v)));
+        }
+        let release = info("(devel)") + r#"build -ldflags="-X \"main.airVersion=1.61.7\"""#;
+        assert!(uses_windows_cmd(&release));
+        assert!(!uses_windows_cmd("dep github.com/air-verse/air v1.63.9"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_air_command_changes_directory_and_passes_literal_arguments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("O’Brien's app [1]");
+        std::fs::create_dir(&dir).unwrap();
+        let arg = "O’Brien's file & $env:Path ‘quoted’ ‚‛";
+        let output = format!("{} {}", command("Write-Output"), quote(arg));
+        let cmd = in_dir(
+            &dir,
+            format!(
+                "if ((Get-Location).Path -ne $env:EXPECTED_DIR -or ({output}) -cne $env:EXPECTED_ARG) {{ exit 1 }}"
+            ),
+        );
+        let status = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &cmd])
+            .env("EXPECTED_DIR", &dir)
+            .env("EXPECTED_ARG", arg)
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]

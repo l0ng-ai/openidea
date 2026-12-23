@@ -1566,7 +1566,7 @@ fn unix_kill(pid: libc::pid_t, sig: libc::c_int) -> libc::c_int {
 }
 
 #[cfg(unix)]
-fn kill_session_children(leader: libc::pid_t) {
+fn signal_session_children(leader: libc::pid_t, sig: libc::c_int) {
     // Air gives each build and server a new process group. Their session survives
     // the watcher, even when the OS has already reparented the children.
     let table = ide_workspace::memory::ProcessTable::snapshot();
@@ -1576,7 +1576,7 @@ fn kill_session_children(leader: libc::pid_t) {
         // SAFETY: these queries take process IDs only. A vanished process returns -1.
         let group = unsafe { libc::getpgid(pid) };
         if group > 1 && group != leader && unsafe { libc::getsid(pid) } == leader && groups.insert(group) {
-            unix_kill(-group, libc::SIGKILL);
+            unix_kill(-group, sig);
         }
     }
 }
@@ -1594,9 +1594,14 @@ fn kill_tree(entry: &Entry, force: bool) {
     if pid <= 1 {
         return;
     }
+    // Give the app an interrupt before Air can exit or kill it. On force-stop,
+    // stop the watcher first so it cannot start another build during the sweep.
+    if entry.own_session && !force {
+        signal_session_children(pid, sig);
+    }
     unix_kill(-pid, sig);
-    if force && entry.own_session {
-        kill_session_children(pid);
+    if entry.own_session && force {
+        signal_session_children(pid, sig);
     }
 }
 
@@ -1770,7 +1775,7 @@ fn spawn_pump(
                     if entry.own_session
                         && let Some(pid) = *entry.pid.lock()
                     {
-                        kill_session_children(pid as libc::pid_t);
+                        signal_session_children(pid as libc::pid_t, libc::SIGKILL);
                     }
                     status = Some(s);
                     drain_deadline = Some(Instant::now() + EXIT_DRAIN);

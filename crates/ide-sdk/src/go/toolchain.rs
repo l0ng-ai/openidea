@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 type Env = BTreeMap<String, String>;
 type Version = (u32, u32, u32);
 
-fn version(value: &str) -> Option<Version> {
+pub(super) fn version(value: &str) -> Option<Version> {
     let mut fields = value.split('.');
     let major = fields.next()?.parse().ok()?;
     let minor = fields.next()?.parse().ok()?;

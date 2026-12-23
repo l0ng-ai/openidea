@@ -6848,6 +6848,7 @@
   "This shortcut takes precedence over Ctrl/Command+Mouse Wheel font zoom when the action is available.": "This shortcut takes precedence over Ctrl/Command+Mouse Wheel font zoom when the action is available.",
   "This source uses a separate credential for JDBC. Enter a password if your driver requires one.": "This source uses a separate credential for JDBC. Enter a password if your driver requires one.",
   "This stream trace is no longer available.": "This stream trace is no longer available.",
+  "This version of Air uses cmd.exe. Update Air to run PowerShell commands.": "This version of Air uses cmd.exe. Update Air to run PowerShell commands.",
   "This version of the JavaScript debugger does not report a page's requests.": "This version of the JavaScript debugger does not report a page's requests.",
   "This view is read-only": "This view is read-only",
   "This workspace MCP server requires your approval before agents can launch or connect to it.": "This workspace MCP server requires your approval before agents can launch or connect to it.",
