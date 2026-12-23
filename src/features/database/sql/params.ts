@@ -36,6 +36,9 @@ export function findParams(text: string, driver: DbDriver, numbered = 0): SqlPar
     if (t.kind === "param") {
       // MySQL `@var` / `@@var` are session variables.
       if (driver === "mysql" && t.text.startsWith("@")) return;
+      // T-SQL variables: the script's own locals (`DECLARE @a int …`), `@@` functions
+      // and the named arguments of an `EXEC` are not parameters to fill in.
+      if (driver === "sqlServer" && t.text.startsWith("@")) return;
       // Snowflake `@stage` references, `$1` columns, `$name` session variables and `file://` locations.
       if (driver === "snowflake" && /^[@$]|^\w+:\/\//.test(t.text)) return;
       if (toks[i - 1]?.text === "@") return;

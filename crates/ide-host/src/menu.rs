@@ -430,6 +430,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "appearance",
                 "Appearance",
                 vec![
+                    act("view.togglePresentationMode", "Enter Presentation Mode"),
                     act("editor.toggleZen", "Enter Distraction Free Mode"),
                     act("view.toggleZenMode", "Enter Zen Mode"),
                     act("window.toggleFullScreen", "Toggle Full Screen"),
@@ -548,6 +549,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             ),
             act("code.parameterInfo", "Parameter Info"),
             act("code.quickDocumentation", "Quick Documentation"),
+            act("code.externalDocumentation", "External Documentation"),
             act("code.expressionTypeInfo", "Expression Type Info"),
             act("code.showErrorDescription", "Error Description"),
             act("editor.contextInfo", "Context Info"),

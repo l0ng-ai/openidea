@@ -43,6 +43,7 @@ import {
   selectLineStart,
 } from "@codemirror/commands";
 import { markdownImages } from "./markdownImages";
+import { verticalScrollOffset } from "./scrollOffset";
 import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
@@ -78,6 +79,8 @@ import {
 import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
 import { emptyTag } from "./emptyTag";
+import { splitTag } from "./splitTag";
+import { cdata } from "./cdata";
 import { tagAttributes } from "./tagAttributes";
 import { textDrag } from "./textDrag";
 import { splitStringPaste, stringClipboard } from "./stringClipboard";
@@ -638,7 +641,7 @@ export const fontZoom = StateField.define<number>({
         const z = s.field(f);
         const attrs: Record<string, string> = {};
         if (z)
-          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-editor-base-size, var(--fs-code)) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-editor-base-line, var(--lh-code)) + ${Math.round(z * 1.6)}px)`;
+          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * 1.6)}px)`;
         return attrs;
       }),
     ),
@@ -836,6 +839,9 @@ const MARKUP_LANGUAGES = new Set([
   "typescriptreact",
   "javascriptreact",
 ]);
+
+/** Languages that are XML documents; HTML has no CDATA sections. */
+const XML_LANGUAGES = new Set(["xml", "axaml", "uxml"]);
 
 /** Editor settings values after applying this editor's optional local overrides. */
 export function effectiveAppearance(
@@ -1087,6 +1093,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (g.wheelZoom) out.push(wheelZoom);
   out.push(g.dragAndDrop ? textDrag : noTextDrag);
   if (g.caretScroll === "center") out.push(centerCaret);
+  if (g.verticalScrollOffset) out.push(verticalScrollOffset(g.verticalScrollOffset));
   // Before rich-text copy: record selections, but own no-selection line copies and cuts.
   out.push(clipboardHistoryExtension(k));
   out.push(richTextCopyExtension(g.richTextCopy));
@@ -1124,6 +1131,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
   // Token-based modes (ERB, Blade) have no syntax tree, so they stay out.
   if (!o.readOnly && k.simultaneousTagEditing && MARKUP_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
   if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language)) out.push(tagAttributes, emptyTag(o.language));
+  if (!o.readOnly && o.language) out.push(splitTag(o.language));
+  if (!o.readOnly && XML_LANGUAGES.has(o.language ?? "")) out.push(cdata);
   if (!o.readOnly && k.reformatBlockOnTypingBrace) {
     const cs = prefs.codeStyle;
     out.push(

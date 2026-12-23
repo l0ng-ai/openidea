@@ -1,6 +1,6 @@
 /**
  * Live templates (⌘J, Tab expansion, Surround With ⌥⌘T), postfix completion
- * (`expr.if` …), Emmet (Tab expansion, Update Tag with Emmet) and file
+ * (`expr.if` …), Emmet (Tab expansion, Surround With, Update Tag with Emmet) and file
  * templates ("New ▸ …").
  */
 import { registerActions, type Action } from "@/platform/actions";
@@ -32,7 +32,7 @@ import { syncTemplatesFromStorage } from "./sync";
 import { EDIT_POINT_LANGUAGES, moveToEditPoint } from "./emmet/editPoints";
 import { tagAtCaret, updateTag } from "./emmet/editor";
 import { loadEmmet } from "./emmet/model";
-import { promptAbbreviation, UpdateTagDialogHost } from "./emmet/UpdateTagDialog";
+import { AbbreviationDialogHost, promptAbbreviation } from "./emmet/AbbreviationDialog";
 import { tx, txPart } from "@/platform/i18n";
 import type { ProjectType } from "@/ui/projectType";
 
@@ -54,7 +54,14 @@ async function updateTagWithEmmet() {
     notifications().notify({ level: "info", title: "No tag at the caret", key: "emmet-update-tag" });
     return;
   }
-  const [abbreviation] = await Promise.all([promptAbbreviation(tag), loadEmmet()]);
+  const [abbreviation] = await Promise.all([
+    promptAbbreviation({
+      title: "Update Tag with Emmet",
+      label: tx`Abbreviation for <${tag}>, e.g.`,
+      example: "section.card#main[data-x=1]",
+    }),
+    loadEmmet(),
+  ]);
   target.view.focus();
   if (abbreviation && !updateTag(target.view, target.ctx.language, abbreviation))
     notifications().notify({
@@ -208,7 +215,7 @@ export function activate(): () => void {
     registerOverlay({ id: "templates.chooser", component: ChooserHost }),
     registerOverlay({ id: "templates.newFile", component: NewFileDialogHost }),
     registerOverlay({ id: "templates.saveFileAsTemplate", component: SaveFileTemplateDialogHost }),
-    registerOverlay({ id: "templates.emmetUpdateTag", component: UpdateTagDialogHost }),
+    registerOverlay({ id: "templates.emmetAbbreviation", component: AbbreviationDialogHost }),
     registerMenuGroup({
       id: "templates.emmet",
       menus: ["editor"],

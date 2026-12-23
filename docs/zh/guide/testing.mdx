@@ -28,9 +28,9 @@ OpenIDEA 直接使用项目自己的测试工具（Cargo、Jest、pytest、Maven
 | 语言                        | 装订区图标位置                                                                                                            | 运行方式                                              |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | Rust                        | `#[test]` 函数、`mod tests`                                                                                               | `cargo test`、`cargo nextest`                         |
-| JavaScript / TypeScript     | `test`、`it`、`describe`、`suite`、`context`（含 `.each`、`.only`、`.skip`）                                              | Jest / Vitest（脚本）；Playwright；Cypress；Deno、Bun |
+| JavaScript / TypeScript     | `test`、`it`、`describe`、`suite`、`context`（含 `.each`、`.for`、`.only`、`.skip`）                                      | Jest / Vitest（脚本）；Playwright；Cypress；Deno、Bun |
 | Python                      | pytest 的 `def test_*`、`class Test*`，unittest 的 `TestCase` 子类                                                        | pytest、Django `manage.py test`                       |
-| Go                          | `func TestX(t *testing.T)`、基准测试                                                                                      | `go test`                                             |
+| Go                          | `func TestX(t *testing.T)`、基准测试、testify 测试套件的方法                                                              | `go test`                                             |
 | Java、Kotlin、Scala、Groovy | JUnit `@Test`、`@ParameterizedTest`、`@RepeatedTest`、`@TestFactory`、`@TestTemplate`；TestNG；Groovy 中的 Spock 特性方法 | Maven Surefire（`-Dtest=`）或 Gradle（`--tests`）     |
 | PHP                         | PHPUnit 测试类和方法，Pest 的 `test` / `it` / `describe`                                                                  | PHPUnit、Pest                                         |
 | Ruby                        | Minitest 和 Test::Unit 测试类、包含它们的模块、`def test_*`                                                               | 通过 `ruby` 或 `rake test` 运行 Minitest              |

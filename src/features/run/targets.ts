@@ -9,6 +9,7 @@
 import { inTripleQuotes, pythonBodyLine, pythonTargets } from "./pythonTargets";
 import { goTargets } from "./goTargets";
 import { csharpTargets } from "./csharpTargets";
+import { jsTargets } from "./jsTargets";
 import { spockFilter, spockTargets } from "./spockTargets";
 import { formatArgs } from "./configs";
 import type { RunConfig } from "@/platform/ipc";
@@ -29,6 +30,8 @@ export type TargetKind = "main" | "test" | "suite" | "generate";
 export interface RunTarget {
   /** 0-based line of the declaration. */
   line: number;
+  /** 0-based last line of the declaration, when its title is below `line` (after an `it.each` table). */
+  endLine?: number;
   kind: TargetKind;
   /** Display name (`adds_numbers`, `math > adds`). */
   name: string;
@@ -92,6 +95,10 @@ function rustModulePrefix(relPath: string): string[] {
   return parts;
 }
 
+const RUST_TEST_ATTR = /^#\[(?:(?:[\w:]+::)?(?:test|rstest)|test_case(?:::\w+)?)\s*[\](]/;
+/** A whole `#[…]` attribute, with one level of brackets inside. */
+const RUST_ATTR = /^#\[(?:[^[\]]|\[[^[\]]*\])*\]\s*/;
+
 function rustTargets(
   lines: string[],
   relPath: string,
@@ -113,11 +120,17 @@ function rustTargets(
     const raw = lines[i]!;
     const line = codeOnly(raw);
     const trimmed = line.trim();
-    if (/^#\[(?:[\w:]+::)?test\b|^#\[(?:tokio|async_std|actix_rt|rstest|test_case)(?:::\w+)?\b/.test(trimmed))
-      pendingTest = true;
-    if (/^#\[cfg\(test\)\]/.test(trimmed)) pendingCfgTest = true;
-    const fn = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/.exec(trimmed);
-    const mod = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{/.exec(trimmed);
+    /** The line after its leading attributes. */
+    let item = trimmed;
+    for (;;) {
+      if (RUST_TEST_ATTR.test(item)) pendingTest = true;
+      if (/^#\[cfg\(test\)\]/.test(item)) pendingCfgTest = true;
+      const attr = RUST_ATTR.exec(item);
+      if (!attr) break;
+      item = item.slice(attr[0].length);
+    }
+    const fn = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/.exec(item);
+    const mod = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{/.exec(item);
     if (fn) {
       const modPath = [...prefix, ...mods.map((m) => m.name)];
       if (pendingTest) out.push({ line: i, kind: "test", name: fn[1]!, path: [...modPath, fn[1]!] });
@@ -148,31 +161,6 @@ function rustTargets(
       t.kind !== "suite" ||
       out.some((o) => o.kind === "test" && o.path.length > t.path.length && t.path.every((p, k) => o.path[k] === p)),
   );
-}
-
-/**
- * Jest / Vitest `describe` / `test` / `it` (Mocha's `specify` and Jasmine's `fdescribe` / `fit` /
- * `xdescribe` / `xit` too), and Playwright's `test.describe` and modifiers.
- */
-const JS_RE =
-  /^(\s*)(test\.describe|[fx]?describe|suite|context|test|[fx]?it|specify)\b(?:\.(?:only|skip|todo|concurrent|failing|sequential|fixme|fail|serial|parallel))*(\.each\s*(?:\(.*?\)|`[^`]*`))?\s*\(\s*(['"`])((?:\\.|(?!\4).)*)\4/;
-
-function jsTargets(lines: string[]): RunTarget[] {
-  const out: RunTarget[] = [];
-  const stack: Array<{ indent: number; name: string }> = [];
-  for (let i = 0; i < lines.length; i++) {
-    const m = JS_RE.exec(lines[i]!);
-    if (!m) continue;
-    const indent = indentOf(m[1]!);
-    while (stack.length && stack[stack.length - 1]!.indent >= indent) stack.pop();
-    const name = m[5]!.replace(/\\(.)/g, "$1");
-    const parameterized = !!m[3] || (m[4] === "`" && name.includes("${")) || /%[sdifjo#%p]|\$\w+/.test(name);
-    const path = [...stack.map((s) => s.name), name];
-    const isSuite = m[2]!.endsWith("describe") || m[2] === "suite" || m[2] === "context";
-    out.push({ line: i, kind: isSuite ? "suite" : "test", name: path.join(" > "), path, parameterized });
-    if (isSuite) stack.push({ indent, name });
-  }
-  return out;
 }
 
 /** PHPUnit: classes named `*Test` / extending `TestCase`, and `test*` methods or `#[Test]` / `@test` ones. */
@@ -602,7 +590,7 @@ export function detectRunTargets(
 ): RunTarget[] {
   if (text.length > MAX_SCAN) return [];
   const lines = text.split("\n");
-  if (specDirectory && /(^|\/)spec\//.test(relPath) && targetLanguage(relPath) === "js") return jsTargets(lines);
+  if (specDirectory && /(^|\/)spec\//.test(relPath) && targetLanguage(relPath) === "js") return jsTargets(text);
   switch (targetLanguage(relPath)) {
     case "csharp":
       return csharpTargets(text);
@@ -611,7 +599,7 @@ export function detectRunTargets(
     case "js":
       return /\.(test|spec|cy)\.[cm]?[jt]sx?$|(^|\/)__tests__\//.test(relPath) ||
         (testDirectory && /(^|\/)test\//.test(relPath))
-        ? jsTargets(lines)
+        ? jsTargets(text)
         : [];
     case "python": {
       const strings = inTripleQuotes(lines);
@@ -648,8 +636,8 @@ export function detectRunTargets(
 export function jsNamePattern(target: RunTarget): string {
   const full = target.path.join(" ");
   let pattern = escapeRegExp(full);
-  // `test.each` placeholders (%s, $name, ${…}) match anything.
-  pattern = pattern.replace(/%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\$\w+/g, ".*");
+  // `test.each` placeholders (%s, $name, $user.name, ${…}) match anything.
+  pattern = pattern.replace(/%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\\\$\w+(?:\\\.\w+)*/g, ".*");
   return target.kind === "suite" ? `^${pattern}` : `^${pattern}$`;
 }
 

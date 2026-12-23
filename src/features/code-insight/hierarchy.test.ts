@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CallHierarchy, HierarchyItem, Location, OutlineItem, SymbolKind } from "@/bindings";
+import type { HierarchyNode } from "./hierarchy";
 
 const hint = vi.fn();
 const hide = vi.hoisted(() => vi.fn());
@@ -153,7 +154,11 @@ vi.mock("./ipc", async (orig) => ({
 }));
 
 const {
+  collapseAllHierarchy,
+  collectAllNodeIds,
   enclosingDeclaration,
+  expandAllHierarchy,
+  expandableNodeIds,
   hierarchyTarget,
   loadChildren,
   prefetchLevel,
@@ -252,6 +257,37 @@ describe("hierarchy", () => {
     } finally {
       servedAt = (pos) => pos.line === 2 && pos.col === 7;
     }
+  });
+});
+
+describe("expand-all helpers", () => {
+  const node = (id: string, recursion = false): HierarchyNode => ({
+    id,
+    item: typeItem(id, 100),
+    ...(recursion ? { recursion: true } : {}),
+  });
+
+  it("collects every id of the loaded tree once, parents before children", () => {
+    const children = new Map<string, HierarchyNode[]>([
+      [ROOT_ID, [node("a"), node("b"), node("a")]],
+      ["a", [node("a1"), node("a2")]],
+      ["a1", []],
+      ["b", [node("b1", true)]],
+      ["b1", []],
+    ]);
+    expect(collectAllNodeIds(children)).toEqual(["a", "b", "a1", "a2", "b1"]);
+  });
+
+  it("lists the nodes Expand All opens: root, loaded parents and lazy levels, never leaves", () => {
+    const children = new Map<string, HierarchyNode[]>([
+      [ROOT_ID, [node("loaded"), node("lazy"), node("loop", true)]],
+      ["loaded", [node("leaf"), node("deep")]],
+      ["leaf", []],
+      ["loop", []],
+    ]);
+    expect(expandableNodeIds(children)).toEqual([ROOT_ID, "loaded", "lazy", "deep"]);
+    expect(expandableNodeIds(new Map([[ROOT_ID, []]]))).toEqual([]);
+    expect(expandableNodeIds(new Map())).toEqual([]);
   });
 });
 
@@ -446,6 +482,88 @@ describe("type hierarchy", () => {
       done();
       await vi.waitFor(() => expect(useHierarchy.getState().children.has(nodes[1]!.id)).toBe(true));
       expect(typeHierarchy).toHaveBeenCalledTimes(3);
+    } finally {
+      restore();
+    }
+  });
+
+  it("expands every loaded level, loading the lazy ones, and collapses back to the root", async () => {
+    try {
+      const [long, striped] = await typeTree();
+      useHierarchy.setState({ expanded: [] });
+      await expandAllHierarchy();
+      const s = useHierarchy.getState();
+      expect(s.expandingAll).toBe(false);
+      expect(new Set(s.expanded)).toEqual(new Set([ROOT_ID, striped!.id]));
+      expect(s.children.get(long!.id)).toEqual([]);
+      expect(s.children.get(striped!.id)?.map((n) => n.item.name)).toEqual(["LongAdder"]);
+      const adder = s.children.get(striped!.id)![0]!;
+      expect(s.children.get(adder.id)).toEqual([]);
+      // One request for the root and one per loaded node: nothing asked twice.
+      expect(typeHierarchy).toHaveBeenCalledTimes(4);
+      collapseAllHierarchy();
+      expect(useHierarchy.getState().expanded).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("expands and loads only nodes the scope filter shows", async () => {
+    try {
+      const [long, striped] = await typeTree();
+      useHierarchy.setState({ expanded: [] });
+      await expandAllHierarchy({ visible: (n) => n.item.name !== "Striped64" });
+      const s = useHierarchy.getState();
+      expect(s.expanded).toEqual([ROOT_ID]);
+      expect(s.children.get(long!.id)).toEqual([]);
+      expect(s.children.has(striped!.id)).toBe(false);
+      expect(typeHierarchy.mock.calls.filter(([p]) => p.line === 40)).toHaveLength(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it("ignores a second Expand All while levels load and stops the batch on Collapse All", async () => {
+    try {
+      await typeTree();
+      useHierarchy.setState({ expanded: [] });
+      const held: Array<() => void> = [];
+      typeHierarchy.mockImplementation((pos) =>
+        pos.line === 40
+          ? (new Promise<HierarchyItem[]>((r) => held.push(() => r([typeItem("LongAdder", 50)]))) as never)
+          : subtypesByLine(pos),
+      );
+      const first = expandAllHierarchy();
+      expect(useHierarchy.getState().expandingAll).toBe(true);
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      // A concurrent click is ignored: the loading level is not requested again.
+      await expandAllHierarchy();
+      expect(typeHierarchy.mock.calls.filter(([p]) => p.line === 40)).toHaveLength(1);
+      collapseAllHierarchy();
+      expect(useHierarchy.getState().expanded).toEqual([]);
+      expect(useHierarchy.getState().expandingAll).toBe(false);
+      held.splice(0).forEach((answer) => answer());
+      await first;
+      // The cancelled batch opened nothing more and loaded no further levels.
+      expect(useHierarchy.getState().expanded).toEqual([]);
+      expect(typeHierarchy.mock.calls.filter(([p]) => p.line === 50)).toHaveLength(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it("caps how many levels one Expand All loads", async () => {
+    try {
+      await typeTree();
+      useHierarchy.setState({ expanded: [] });
+      await expandAllHierarchy({ maxLoads: 1 });
+      const s = useHierarchy.getState();
+      expect(s.expanded).toEqual([ROOT_ID]);
+      // Only the first pending level (Long, a leaf) was loaded; Striped64 waits.
+      expect(typeHierarchy).toHaveBeenCalledTimes(2);
+      const [long, striped] = s.children.get(ROOT_ID)!;
+      expect(s.children.has(long!.id)).toBe(true);
+      expect(s.children.has(striped!.id)).toBe(false);
     } finally {
       restore();
     }

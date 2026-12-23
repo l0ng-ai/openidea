@@ -23,6 +23,7 @@ describe("IDEA keymap parity", () => {
     ["vcs.changelist.move", ["Meta+Shift+M"], ["Alt+Shift+M"]],
     ["vcs.changelist.edit", ["F2", "Shift+F6"], ["F2", "Shift+F6"]],
     ["code.quickDocumentation", ["F1", "Ctrl+J"], ["Ctrl+Q"]],
+    ["code.externalDocumentation", ["Shift+F1"], ["Shift+F1"]],
     // Git.Branches: the macOS keymaps remove ⇧⌘` (it cycles windows there).
     ["vcs.branches", [], ["Ctrl+Shift+`"]],
     // Git.CreateNewBranch shares Inline's shortcut.
@@ -127,6 +128,8 @@ describe("IDEA keymap parity", () => {
     ["file.exportToHtml", [], []],
     // ToggleZenMode has no shortcut.
     ["view.toggleZenMode", [], []],
+    // TogglePresentationMode has no shortcut.
+    ["view.togglePresentationMode", [], []],
     ["navigate.nextOccurrence", ["Meta+Alt+Down"], ["Ctrl+Alt+Down"]],
     ["navigate.prevOccurrence", ["Meta+Alt+Up"], ["Ctrl+Alt+Up"]],
     // Rerun in the Find / Find Usages tool windows uses the Rerun shortcut.
