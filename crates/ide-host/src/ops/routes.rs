@@ -58,7 +58,8 @@ const PACKAGES: &[&str] = &["site-packages"];
 
 /// Java / Kotlin web routes:
 /// - Spring Web: sources that name a request mapping annotation and a controller, a Feign client
-///   or an interface (such as an OpenAPI-generated `…Api`), excluding MapStruct `@Mapping` DTOs.
+///   or an interface (such as an OpenAPI-generated `…Api`), excluding MapStruct `@Mapping` DTOs;
+///   and every controller, since its mappings may all be on the interface it implements.
 /// - JAX-RS (`jakarta.ws.rs` / `javax.ws.rs`): resources, `Application` subclasses, custom
 ///   `@HttpMethod` meta-annotations and sub-resources without a class-level `@Path`.
 ///
@@ -69,6 +70,10 @@ pub(crate) const SPRING: RouteFiles = RouteFiles {
         RouteRule {
             words: &["RequestMapping", "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping"],
             owners: &["Controller", "FeignClient", "interface"],
+        },
+        RouteRule {
+            words: &["@RestController", "@Controller", "annotation.RestController", "stereotype.Controller"],
+            owners: &[],
         },
         RouteRule {
             words: &["jakarta.ws.rs", "javax.ws.rs"],
@@ -375,7 +380,7 @@ mod tests {
             "public interface OwnersApi { @GetMapping(\"/owners\") List<Owner> list(); }",
         );
         write("target/classes/Stale.java", "public interface Stale { @GetMapping(\"/x\") void x(); }");
-        write("src/main/java/rest/OwnerRestController.java", "@RestController @RequestMapping(\"/api\") class C {}");
+        write("src/main/java/rest/OwnerRestController.java", "@RestController class C implements OwnersApi {}");
         write("src/main/java/rest/Mapper.java", "@Mapper class M { @Mapping(target = \"a\") A map(B b); }");
         let files = sources_in(tmp.path(), &["target".into()], SPRING);
         let names: Vec<_> =
