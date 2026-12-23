@@ -190,6 +190,10 @@ pub struct AgentTask {
     /// Model the task runs on (its `model` setting), when known.
     pub model: Option<String>,
     pub status: AgentStatus,
+    /// Only a subagent is waiting for input; the task's own turn has ended.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub turn_ended: bool,
     pub isolation: Isolation,
     /// Directory the agent works in (the worktree, or the project root).
     pub cwd: IpcPath,

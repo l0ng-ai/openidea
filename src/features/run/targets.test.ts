@@ -50,6 +50,58 @@ describe("detectRunTargets", () => {
     expect(at("src/examples/demo/main.rs")).toEqual([]);
   });
 
+  it("rust: an async runtime's main is a program, not a test", () => {
+    const at = (attr: string, path = "src/main.rs") =>
+      pick(detectRunTargets(`${attr}\nasync fn main() {}\nfn next() {}`, path));
+    for (const attr of ["#[tokio::main]", '#[tokio::main(flavor = "current_thread")]', "#[async_std::main]"])
+      expect(at(attr)).toEqual([[1, "main", ""]]);
+    expect(at("#[actix_rt::main]", "src/bin/tool.rs")).toEqual([[1, "main", ""]]);
+    expect(at("#[tokio::main]", "src/lib.rs")).toEqual([]);
+    expect(at("#[rstest::fixture]")).toEqual([[1, "main", ""]]);
+  });
+
+  it("rust: test attributes of the runtimes and test crates", () => {
+    const attrs = [
+      "#[tokio::test]",
+      '#[tokio::test(flavor = "multi_thread")]',
+      "#[::core::prelude::v1::test]",
+      "#[rstest]",
+      "#[rstest::rstest]",
+      '#[test_case(1, 2; "adds")]',
+      "#[test_case::test_case(1)]",
+    ];
+    for (const attr of attrs)
+      expect(pick(detectRunTargets(`${attr}\nfn x() {}`, "src/lib.rs"))).toEqual([[1, "test", "x"]]);
+  });
+
+  it("rust: attributes on the line of the item they mark", () => {
+    const src = [
+      "#[tokio::main] async fn main() {}", // 0
+      "mod plain {",
+      "    #[test] fn a() {}", // 2
+      "}",
+      "#[cfg(test)] mod checks {", // 4
+      "    #[test] #[ignore] pub fn b() {}", // 5
+      "    #[rstest] #[case([1, 2])] fn c(#[case] v: [u8; 2]) {}", // 6
+      "    #[inline] fn helper() {}",
+      "    #[test] /* slow */",
+      "    fn d() {}", // 9
+      "    #[rstest]",
+      '    #[case("](http://x)")]',
+      "    fn e(#[case] s: &str) {}", // 12
+      "}",
+    ].join("\n");
+    expect(pick(detectRunTargets(src, "src/main.rs"))).toEqual([
+      [0, "main", ""],
+      [2, "test", "plain/a"],
+      [4, "suite", "checks"],
+      [5, "test", "checks/b"],
+      [6, "test", "checks/c"],
+      [9, "test", "checks/d"],
+      [12, "test", "checks/e"],
+    ]);
+  });
+
   it("js/ts: describe chains and test names", () => {
     const src = [
       "describe('math', () => {",
@@ -318,6 +370,165 @@ describe("Go test targets", () => {
       "-args",
       "-test.short",
     ]);
+  });
+  describe("testify suites", () => {
+    const names = (lines: string[], path = "cart_test.go") =>
+      detectRunTargets(["package cart", ...lines].join("\n"), path).map((t) => [t.line, t.name]);
+    const imports = 'import ("testing"; "github.com/stretchr/testify/suite")';
+
+    it("detects the methods of a suite and their subtests, and runs one under the suite's function", () => {
+      const lines = [
+        "import (",
+        '\t"testing"',
+        '\t"github.com/stretchr/testify/suite"',
+        ")",
+        "type CartSuite struct{ suite.Suite }",
+        "func (s *CartSuite) SetupTest() {}",
+        "func (s *CartSuite) TestAdd() {",
+        '\ts.Run("two items", func() {',
+        '\t\ts.Run("same", func() {})',
+        "\t})",
+        "}",
+        "func (s *CartSuite) TestTable() {",
+        '\tfor _, tt := range []struct{ name string }{{name: "empty cart"}} {',
+        "\t\ts.Run(tt.name, func() {})",
+        "\t}",
+        "}",
+        "func TestCart(t *testing.T) { suite.Run(t, new(CartSuite)) }",
+      ];
+      expect(names(lines)).toEqual([
+        [7, "TestCart/TestAdd"],
+        [8, "TestCart/TestAdd/two_items"],
+        [9, "TestCart/TestAdd/two_items/same"],
+        [12, "TestCart/TestTable"],
+        [13, "TestCart/TestTable/empty_cart"],
+        [17, "TestCart"],
+      ]);
+      expect(names(lines, "cart.go")).toEqual([]);
+      const target = detectRunTargets(["package cart", ...lines].join("\n"), "cart_test.go")[0]!;
+      const base = cfg({ id: "go:test", kind: "go", args: ["test", "./..."] });
+      expect(targetConfig(target, "cart_test.go", [base])!.args).toEqual(["test", ".", "-run", "^TestCart$/^TestAdd$"]);
+    });
+
+    it.each([
+      ["a composite literal", "suite.Run(t, &S{n: 1})"],
+      ["a variable", "s := &S{}; s.n = 2; suite.Run(t, s)"],
+      ["the address of a variable", "s := S{n: 1}; suite.Run(t, &s)"],
+      ["a declared variable", "var s S; suite.Run(t, &s)"],
+      ["an initialized variable", "var s = new(S); suite.Run(t, s)"],
+      ["a generic suite", "suite.Run(t, new(S[int]))"],
+    ])("finds the suite passed as %s", (_, run) => {
+      expect(names([imports, "func (s *S) TestA() {}", `func TestS(t *testing.T) { ${run} }`])).toEqual([
+        [2, "TestS/TestA"],
+        [3, "TestS"],
+      ]);
+    });
+
+    it("reads receivers without a name, by value and with type parameters", () => {
+      const lines = ["func (*S) TestA() {}", "func (S) TestB() {}", "func (suite *S[T]) TestC() {}"];
+      expect(names([imports, ...lines, "func TestS(t *testing.T) { suite.Run(t, new(S)) }"])).toEqual([
+        [2, "TestS/TestA"],
+        [3, "TestS/TestB"],
+        [4, "TestS/TestC"],
+        [5, "TestS"],
+      ]);
+    });
+
+    it("follows an import alias and a suite run inside a subtest", () => {
+      expect(
+        names([
+          'import (tst "testing"; ts "github.com/stretchr/testify/suite")',
+          "func (s *S) TestA() {}",
+          'func TestS(t *tst.T) { s := new(S); t.Run("in memory", func(t *tst.T) { ts.Run(t, s) }) }',
+        ]),
+      ).toEqual([
+        [2, "TestS/in_memory/TestA"],
+        [3, "TestS"],
+        [3, "TestS/in_memory"],
+      ]);
+    });
+
+    it("leaves out the methods of a suite that several tests run", () => {
+      const method = "func (s *S) TestA() {}";
+      const twice = ["Memory", "Postgres"].map((n) => `func Test${n}(t *testing.T) { suite.Run(t, &S{}) }`);
+      expect(names([imports, method, ...twice])).toEqual([
+        [3, "TestMemory"],
+        [4, "TestPostgres"],
+      ]);
+      const only = (body: string) =>
+        expect(names([imports, method, `func TestS(t *testing.T) { ${body} }`])).toEqual([[3, "TestS"]]);
+      only("for _, db := range dbs { suite.Run(t, &S{db: db}) }");
+      only("for _, n := range []int{1, 2} { suite.Run(t, &S{n: n}) }");
+      only("suite.Run(t, new(S)); t.Run(name(), func(t *testing.T) { suite.Run(t, new(S)) })");
+      // A loop that ended before the run doesn't repeat it.
+      const after = "for _, n := range []int{1, 2} { use(n) }; if ok { suite.Run(t, new(S)) }";
+      expect(names([imports, method, `func TestS(t *testing.T) { ${after} }`])).toEqual([
+        [2, "TestS/TestA"],
+        [3, "TestS"],
+      ]);
+    });
+
+    it("keeps the names of a suite that several tests run from the next suite", () => {
+      expect(
+        names([
+          imports,
+          "func (a *A) TestGet() {}",
+          "func (b *B) TestGet() {}",
+          "func TestAll(t *testing.T) { suite.Run(t, new(A)); suite.Run(t, new(B)) }",
+          "func TestOther(t *testing.T) { suite.Run(t, new(A)) }",
+        ]),
+      ).toEqual([
+        [4, "TestAll"],
+        [5, "TestOther"],
+      ]);
+    });
+
+    it("doesn't guess the suite of a multiple assignment", () => {
+      expect(
+        names([
+          imports,
+          "func (a *A) TestA() {}",
+          "func TestS(t *testing.T) { a, b := new(A), new(B); _ = a; suite.Run(t, b) }",
+        ]),
+      ).toEqual([[3, "TestS"]]);
+    });
+
+    it("gives a method name two suites of one function share to the suite that runs first", () => {
+      expect(
+        names([
+          imports,
+          "func (b *B) TestGet() {}",
+          "func (b *B) TestPut() {}",
+          "func (a *A) TestGet() {}",
+          "func TestAll(t *testing.T) { suite.Run(t, new(A)); suite.Run(t, new(B)) }",
+        ]),
+      ).toEqual([
+        [3, "TestAll/TestPut"],
+        [4, "TestAll/TestGet"],
+        [5, "TestAll"],
+      ]);
+    });
+
+    it("doesn't take a wrapped callback of t.Run for one of a suite", () => {
+      const wrapped = 't.Run("group", with(func() { t.Run("a", func(t *testing.T) {}) }))';
+      expect(names([imports, `func TestX(t *testing.T) { ${wrapped} }`])).toEqual([
+        [2, "TestX"],
+        [2, "TestX/group"],
+      ]);
+    });
+
+    it("leaves out methods no function here runs, other methods and other packages' Run", () => {
+      const run = "func TestS(t *testing.T) { suite.Run(t, new(S)) }";
+      expect(names([imports, "func (o *Other) TestA() {}", run])).toEqual([[3, "TestS"]]);
+      expect(names([imports, "func (s *S) TestA(n int) {}", "func (s *S) TestB() error {}", run])).toEqual([
+        [4, "TestS"],
+      ]);
+      expect(names([imports, "func (s *S) helper() {}", "// func (s *S) TestOld() {}", run])).toEqual([[4, "TestS"]]);
+      expect(names(['import ("testing"; "example.com/suite")', "func (s *S) TestA() {}", run])).toEqual([[3, "TestS"]]);
+      expect(names([imports, "func (s *S) TestA() {}", "func TestS(t *testing.T) { suite.Run(t, newS()) }"])).toEqual([
+        [3, "TestS"],
+      ]);
+    });
   });
   describe("Run with Fuzzing", () => {
     const text = [

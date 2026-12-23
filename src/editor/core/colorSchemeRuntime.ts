@@ -2,21 +2,52 @@
  * Applies Settings › Editor › Color Scheme (scheme + attribute overrides) as one
  * stylesheet, and Editor › Font as the root's `--openidea-editor-*` font variables
  * and Typography Settings' `--fw-code` / `--fw-code-bold`, so every view of file text
- * follows them. When the IDE theme turns light or dark, a chosen
+ * follows them. Presentation Mode enlarges the font. When the IDE theme turns light or dark, a chosen
  * scheme of the other kind is switched back to the theme's own, unless it was chosen
  * in the same change as the theme (one Apply of both).
  */
+import { Compartment, StateEffect } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { useProject } from "@/platform/project";
 import { editorFontVars, editorPrefs, fontWeightVars } from "@/platform/editorSettings";
 import { schemeAfterThemeChange, schemeCss } from "@/platform/colorScheme";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useSystemFontStore } from "@/platform/systemFonts";
 import { useContributedSchemes } from "@/platform/themes";
+import { isPresentationMode, presentationFont, usePresentationMode } from "@/workbench/presentationMode";
 
 function fontVars(): Record<string, string> {
   const settings = useProject.getState().settings;
   const prefs = editorPrefs(settings);
-  return { ...editorFontVars(settings), ...fontWeightVars(prefs.fontWeight, prefs.boldFontWeight) };
+  const large = isPresentationMode() ? presentationFont(settings?.editor) : null;
+  const size = large ? `${large.fontSize}px` : "";
+  const line = large ? `${large.lineHeight}px` : "";
+  return {
+    ...editorFontVars(settings),
+    ...(large && { "--openidea-editor-font-size": size, "--openidea-editor-line-height": line }),
+    // What a zoomed view adds its zoom to, over its own base size (`fontZoom`).
+    "--openidea-presentation-size": size,
+    "--openidea-presentation-line": line,
+    ...fontWeightVars(prefs.fontWeight, prefs.boldFontWeight),
+  };
+}
+
+const remeasureTheme = EditorView.theme({});
+const remeasureSlot = new Compartment();
+
+/**
+ * Makes a view read its line height again after the root's font variables changed.
+ * `requestMeasure` skips it while the content's height is the same, as in a file shorter
+ * than its pane; a theme change does not, so this turns an empty theme on or off.
+ */
+function remeasureFont(view: EditorView) {
+  const slot = remeasureSlot.get(view.state);
+  view.dispatch({
+    effects:
+      slot === undefined
+        ? StateEffect.appendConfig.of(remeasureSlot.of(remeasureTheme))
+        : remeasureSlot.reconfigure(slot === remeasureTheme ? [] : remeasureTheme),
+  });
 }
 
 export function installColorScheme(): () => void {
@@ -68,6 +99,13 @@ export function installColorScheme(): () => void {
     clearTimeout(clearPicked);
     clearPicked = setTimeout(() => (picked = undefined));
   });
+  const unsubscribePresentation = usePresentationMode.subscribe(() => {
+    apply();
+    for (const dom of document.querySelectorAll<HTMLElement>(".cm-editor")) {
+      const view = EditorView.findFromDOM(dom);
+      if (view) remeasureFont(view);
+    }
+  });
   // The installed font list arrives after startup and changes how a family resolves (`monoFontFamily`).
   const unsubscribeFonts = useSystemFontStore.subscribe(apply);
   // Theme plugins contribute schemes as they load, unload or update: re-apply while one is chosen.
@@ -85,6 +123,7 @@ export function installColorScheme(): () => void {
   });
   return () => {
     unsubscribe();
+    unsubscribePresentation();
     unsubscribeFonts();
     unsubscribeSchemes();
     clearTimeout(clearPicked);

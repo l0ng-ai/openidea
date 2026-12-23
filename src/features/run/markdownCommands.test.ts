@@ -82,6 +82,22 @@ describe("Markdown commands", () => {
     expect(trimPrompt(["echo $((x << n))", "  ls # a"])).toEqual(["echo $((x << n))", "ls"]);
   });
 
+  it("runs only the commands of a console block, not what they printed", () => {
+    const run = (...body: string[]) => markdownCommands(["```console", ...body, "```"].join("\n"), accepts)[0]?.lines;
+    expect(run("$ git status", "On branch main", "", "$ npm run build", "> app@1.0.0 build", "> vite build")).toEqual([
+      "git status",
+      "npm run build",
+    ]);
+    expect(run("$ docker run \\", ">   --rm \\", "  alpine true", "Pulling alpine")).toEqual([
+      "docker run \\",
+      "--rm \\",
+      "alpine true",
+    ]);
+    expect(run("$ cat <<EOF", "  a: 1", "EOF", "  a: 1")).toEqual(["cat <<EOF", "  a: 1", "EOF"]);
+    // Without prompts every line is a command.
+    expect(run("mise install", "mvn test")).toEqual(["mise install", "mvn test"]);
+  });
+
   it("doesn't take a variable named like a tool for its command", () => {
     expect(markdownCommands("```php\n$mvn = new Maven();\n```", accepts)).toEqual([]);
     expect(markdownCommands("```text\n$ mvn test\n```", accepts).map((e) => e.lines)).toEqual([["mvn test"]]);

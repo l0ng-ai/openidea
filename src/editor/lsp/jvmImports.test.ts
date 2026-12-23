@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { narrowByImports, packageOf } from "./jvmImports";
+import { declaredNames, importedNames, narrowByImports, packageOf } from "./jvmImports";
 
 const classes = ["com.example.a.User", "com.example.b.User", "com.example.User"];
 const narrow = (text: string, language = "java", candidates = classes) =>
@@ -29,6 +29,74 @@ describe("narrowByImports", () => {
     expect(narrow("package other;\nimport static com.example.a.User;\nimport com.example.b.*;\n")).toEqual([
       "com.example.b.User",
     ]);
+  });
+
+  it("reads Scala's import selectors", () => {
+    const scala = (text: string) => narrow(`package other\n\n${text}\n`, "scala");
+    expect(scala("import com.example.b.{Order, User}")).toEqual(["com.example.b.User"]);
+    expect(scala("import com.example.b.{\n  Order, // the {new} one, moved\n  User,\n}")).toEqual([
+      "com.example.b.User",
+    ]);
+    expect(scala("import com.example.a.Order, com.example.b.{Item, User}")).toEqual(["com.example.b.User"]);
+    expect(scala("import com.example.b.{Order => _, _}")).toEqual(["com.example.b.User"]);
+    expect(scala("import com.example.b.{given, *}")).toEqual(["com.example.b.User"]);
+    // Not the classes the import leaves out or hides.
+    expect(scala("import com.example.b.{Order}")).toEqual(classes);
+    expect(scala("import com.example.a.{User => _, _}\nimport com.example.b._")).toEqual(["com.example.b.User"]);
+    // An unfinished selector list doesn't swallow the imports below it.
+    expect(scala("import com.example.a.{Order\nimport com.example.b.User\nclass X { User }")).toEqual([
+      "com.example.b.User",
+    ]);
+  });
+
+  it("doesn't take a renamed import for the class's own name", () => {
+    const text = "package com.example\n\nimport com.example.a.User as Person\n";
+    expect(narrow(text, "kotlin")).toEqual(["com.example.User"]);
+    expect(narrow("import com.example.a.{User => Person, _}\nimport com.example.b._\n", "scala")).toEqual([
+      "com.example.b.User",
+    ]);
+  });
+
+  it("reads an import with a comment after it", () => {
+    expect(narrow("package other;\nimport com.example.a.User; // the old one\n")).toEqual(["com.example.a.User"]);
+    expect(narrow("package other\nimport com.example.a.User /* old */\n", "kotlin")).toEqual(["com.example.a.User"]);
+  });
+
+  it("isn't thrown off by the code around an import", () => {
+    expect(narrow("package com.example;\nimport \nimport com.example.b.User;\n")).toEqual(["com.example.b.User"]);
+    const script = '@file:DependsOn("libs/*.jar")\nimport com.example.b.User\n/** Docs. */\nclass X\n';
+    expect(narrow(script, "kotlin")).toEqual(["com.example.b.User"]);
+    expect(narrow("/*\nimport com.example.b.User;\n*/\nimport com.example.a.User;\n")).toEqual(["com.example.a.User"]);
+  });
+
+  it("knows what a renamed import stands for", () => {
+    for (const statement of [
+      "import com.example.a.User as Person",
+      "import com.example.a.User /* legacy */ as Person",
+      "import com.example.a.{User => Person}",
+      "import com.example.a.{Order, User as Person}",
+    ]) {
+      const imported = importedNames(statement, "Person");
+      expect(imported).toEqual(["com.example.a.User"]);
+      expect(declaredNames(imported, "Person")).toEqual(["User"]);
+      // The class's own name means it only inside the import itself.
+      expect(importedNames(statement, "User")).toEqual([]);
+      expect(importedNames(statement, "User", statement.indexOf("User"))).toEqual(["com.example.a.User"]);
+    }
+    expect(declaredNames([], "Person")).toEqual(["Person"]);
+    // Kotlin overloads can share a name.
+    const overloads = importedNames("import b.serialize as encode\nimport a.encode\n", "encode");
+    expect(declaredNames(overloads, "encode")).toEqual(["serialize", "encode"]);
+  });
+
+  it("reads a name in an import by that import alone", () => {
+    const swap = "import com.example.a.{User => Person, Person => Human}";
+    expect(importedNames(swap, "Person", swap.indexOf("Person"))).toEqual(["com.example.a.User"]);
+    expect(importedNames(swap, "Person", swap.lastIndexOf("Person"))).toEqual(["com.example.a.Person"]);
+    const hidden = "import com.example.a.{User => _, _}";
+    expect(importedNames(hidden, "User", hidden.indexOf("User"))).toEqual(["com.example.a.User"]);
+    const segment = "import com.x.toJson as json\nimport com.example.json.Mapper";
+    expect(importedNames(segment, "json", segment.lastIndexOf("json"))).toEqual([]);
   });
 
   it("reads the package declaration", () => {
