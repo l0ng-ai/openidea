@@ -12,10 +12,10 @@ open = "5"
 percent-encoding = "2"
 serde.workspace = true
 specta.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["net"] }
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "macros"] }
