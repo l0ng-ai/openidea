@@ -125,15 +125,17 @@ function qualified(pkg: string, types: string[]): string | null {
   return (pkg ? `${pkg}.` : "") + types.join("$");
 }
 
-const JAVA_METHOD = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:[\w<>,.?[\]\s]+?\s+)?([A-Za-z_$][\w$]*)\s*\(/;
+const JAVA_METHOD = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*((?:[\w<>,.?[\]\s]+?\s+)?)([A-Za-z_$][\w$]*)\s*\(/;
 
-/** The method name on `line` and what is before it, when the line reads like a method declaration. */
+/** The method name on `line` and the modifiers and type before it, when the line reads like a method declaration. */
 function javaHeader(line: string): { name: string; before: string } | null {
   const text = code(line, { block: false, textBlock: false });
   const m = JAVA_METHOD.exec(text);
   if (!m) return null;
-  const name = m[1]!;
-  const before = text.slice(0, m.index + m[0].length - 1 - name.length).trim();
+  const before = m[1]!.trim();
+  const name = m[2]!;
+  // `A, B(2)`: enum constants or arguments, not the type arguments of `Map<K, V> load(…)`.
+  if (/,[^>]*$/.test(before)) return null;
   if (CONTROL.has(name) || /[=.]|\b(?:return|new|throw|else|assert|yield)\b|\brecord$/.test(before)) return null;
   return { name, before };
 }
