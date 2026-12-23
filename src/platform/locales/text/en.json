@@ -8536,5 +8536,8 @@
   "Exported to HTML": "Exported to HTML",
   "Cannot export to HTML": "Cannot export to HTML",
   "File '{name}'": "File '{name}'",
-  "The text to export is no longer in the editor.": "The text to export is no longer in the editor."
+  "The text to export is no longer in the editor.": "The text to export is no longer in the editor.",
+  "Table of Contents": "Table of Contents",
+  "Update Table of Contents": "Update Table of Contents",
+  "No headings in this file": "No headings in this file"
 }
