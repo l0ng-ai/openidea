@@ -644,8 +644,10 @@ async fn resolve_launch_without_jdtls(
                 built => built,
             };
             let succeeded = built.as_ref().ok().filter(|b| b.failure.is_none());
-            let unchanged = succeeded.and(before).filter(|before| inputs().as_ref() == Some(before));
             let class_dirs = succeeded.map(|b| b.class_dirs.clone()).unwrap_or_default();
+            let unchanged = succeeded
+                .and(before)
+                .and_then(|before| inputs().filter(|after| before.same_inputs(after, root, &class_dirs)));
             cache::record_build(root, cache_dir, &module, test, unchanged, &class_dirs);
             (model, Some(built), false)
         })
