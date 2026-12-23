@@ -3,11 +3,19 @@ import {
   fileHref,
   findAll,
   findRanges,
+  formatClockTooltip,
   formatDuration,
+  formatIdleAge,
+  formatSentAt,
+  formatTimeDivider,
+  formatTimeRange,
   isFindRangeShown,
+  isLongTurn,
   pathLink,
   quoteText,
+  sameCalendarDay,
   symbolRef,
+  TIME_GAP_MS,
   userMessageText,
   webUrl,
   withQuote,
@@ -229,6 +237,58 @@ describe("formatDuration", () => {
     expect(formatDuration(12_400)).toBe("12s");
     expect(formatDuration(65_000)).toBe("1m 05s");
     expect(formatDuration(2 * 3600_000 + 3 * 60_000)).toBe("2h 03m");
+  });
+});
+
+describe("long-run timing formatting", () => {
+  const local = (day: number, h: number, m: number, s = 0) => new Date(2026, 11, day, h, m, s).getTime();
+
+  it("detects long turns across the 15-minute threshold or midnight", () => {
+    expect(isLongTurn(local(22, 10, 0), local(22, 10, 14))).toBe(false);
+    expect(isLongTurn(local(22, 10, 0), local(22, 10, 0) + TIME_GAP_MS)).toBe(true);
+    expect(isLongTurn(local(22, 23, 59), local(23, 0, 1))).toBe(true);
+    expect(isLongTurn(local(22, 10, 5), local(22, 10, 0))).toBe(false);
+    expect(sameCalendarDay(local(22, 23, 59), local(23, 0, 0))).toBe(false);
+    expect(sameCalendarDay(local(23, 0, 0), local(23, 23, 59))).toBe(true);
+  });
+
+  it("formats same-day and midnight-crossing ranges without duplicating dates", () => {
+    const now = local(23, 14, 0);
+    const sameToday = formatTimeRange(local(23, 9, 10), local(23, 11, 45), now);
+    expect(sameToday).toBe(`${formatSentAt(local(23, 9, 10), now)} – ${formatSentAt(local(23, 11, 45), now)}`);
+
+    const earlierDay = formatTimeRange(local(22, 9, 10), local(22, 11, 45), now);
+    const datePart = new Date(local(22, 9, 10)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    expect(earlierDay.split(datePart).length - 1).toBe(1);
+
+    const acrossMidnight = formatTimeRange(local(22, 23, 24), local(23, 2, 40), now);
+    const dec23 = new Date(local(23, 2, 40)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    expect(acrossMidnight).toContain(datePart);
+    expect(acrossMidnight).toContain(dec23);
+  });
+
+  it("includes the date on time dividers only when crossing a day boundary", () => {
+    const sameDay = formatTimeDivider(local(22, 23, 44), local(22, 23, 24));
+    const dec22 = new Date(local(22, 23, 44)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    expect(sameDay).not.toContain(dec22);
+
+    const nextDay = formatTimeDivider(local(23, 0, 8), local(22, 23, 44));
+    const dec23 = new Date(local(23, 0, 8)).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    expect(nextDay).toContain(dec23);
+  });
+
+  it("formats idle ages and clock tooltips", () => {
+    expect(formatIdleAge(60_000)).toBe("1m");
+    expect(formatIdleAge(4 * 60_000 + 50_000)).toBe("4m");
+    expect(formatIdleAge(60 * 60_000)).toBe("1h");
+    expect(formatIdleAge(125 * 60_000)).toBe("2h 05m");
+
+    const s = local(22, 23, 24, 5);
+    const e = local(22, 23, 24, 25);
+    expect(formatClockTooltip(s)).toBe(new Date(s).toLocaleString());
+    expect(formatClockTooltip(s, e)).toBe(`${new Date(s).toLocaleString()} – ${new Date(e).toLocaleTimeString()}`);
+    const next = local(23, 0, 8, 0);
+    expect(formatClockTooltip(s, next)).toBe(`${new Date(s).toLocaleString()} – ${new Date(next).toLocaleString()}`);
   });
 });
 

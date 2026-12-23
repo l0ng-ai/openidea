@@ -234,3 +234,33 @@ test("End on a blank line goes to the indent position once Smart Keys has it on"
   await expect(dialog).toBeHidden();
   expect(await pressEnd()).toBe("if (ok) {\n    |\n}");
 });
+
+test("a key sequence pasted into a YAML file becomes nested keys", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(contributionsPath);
+    docBackend().files.set("/dev/acme-api/application.yml", "server:\n  port: 80\n\napp:\n  name: acme\n");
+    await editorService().openFile("/dev/acme-api/application.yml");
+  });
+  const editor = page.locator('.cm-editor[data-language="YAML"]');
+  const lines = editor.locator(".cm-line");
+  await lines.nth(2).click();
+  await editor.locator(".cm-content").evaluate((content) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "server.ssl.enabled");
+    content.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await page.keyboard.type(" true");
+  await expect(lines).toHaveText([
+    "server:",
+    "  port: 80",
+    "  ssl:",
+    "    enabled: true",
+    "",
+    "app:",
+    "  name: acme",
+    "",
+  ]);
+});

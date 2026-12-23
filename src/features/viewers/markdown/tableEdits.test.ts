@@ -3,11 +3,15 @@ import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
 import { markdownSupport } from "@/editor/core/cm/markdown";
+import { closePopup, useLspPopup } from "@/editor/lsp/popupStore";
 import { reformatTableIntentions } from "./reformatTable";
 import { tableEditIntentions } from "./tableEdits";
 
 const LEFT = "Insert column to the left";
 const RIGHT = "Insert column to the right";
+const ALIGN = "Set column alignment";
+const MOVE_LEFT = "Move column left";
+const MOVE_RIGHT = "Move column right";
 const COLUMN = "Remove column";
 const ROW = "Remove row";
 
@@ -15,6 +19,7 @@ let view: EditorView | null = null;
 afterEach(() => {
   view?.destroy();
   view = null;
+  closePopup();
 });
 
 /** An editor on `lines` with the caret at `^`. */
@@ -37,9 +42,33 @@ const offered = (lines: string[], extensions?: Extension) =>
 /** The lines after the action, with the caret as `^`. */
 function apply(label: string, ...lines: string[]) {
   const v = open(lines);
+  run(v, label);
+  return result(v);
+}
+
+function run(v: EditorView, label: string) {
   void tableEditIntentions(v)
     .find((i) => i.label === label)!
     .run();
+}
+
+/** The rows of the alignment chooser. */
+function alignments() {
+  const { popup } = useLspPopup.getState();
+  return popup?.kind === "list" ? popup.items : [];
+}
+
+/** The lines after choosing `label` for the alignment. */
+function align(label: string, ...lines: string[]) {
+  const v = open(lines);
+  run(v, ALIGN);
+  void alignments()
+    .find((item) => item.label === label)!
+    .run();
+  return result(v);
+}
+
+function result(v: EditorView) {
   const { head } = v.state.selection.main;
   const text = v.state.doc.toString();
   return `${text.slice(0, head)}^${text.slice(head)}`.split("\n");
@@ -106,8 +135,8 @@ describe("Markdown table edits", () => {
       v.dispatch({ selection: { anchor, head } });
       return tableEditIntentions(v).map((i) => i.label);
     };
-    expect(labels(13, 14)).toEqual([LEFT, RIGHT, COLUMN, ROW]);
-    expect(labels(14, 13)).toEqual([LEFT, RIGHT, COLUMN, ROW]);
+    expect(labels(13, 14)).toEqual([ALIGN, LEFT, RIGHT, MOVE_RIGHT, COLUMN, ROW]);
+    expect(labels(14, 13)).toEqual([ALIGN, LEFT, RIGHT, MOVE_RIGHT, COLUMN, ROW]);
     // Two cells, then the whole line with its line break, then two rows from either end.
     expect(labels(13, 16)).toEqual([ROW]);
     expect(labels(12, 18)).toEqual([]);
@@ -130,10 +159,20 @@ describe("Markdown table edits", () => {
   });
 
   it("is offered only where it applies", () => {
-    expect(offered(["|a|b|", "|-|-|", "|^1|2|"])).toEqual([LEFT, RIGHT, COLUMN, ROW]);
-    expect(offered(["|^a|b|", "|-|-|", "|1|2|"])).toEqual([LEFT, RIGHT, COLUMN]);
+    expect(offered(["|a|b|", "|-|-|", "|^1|2|"])).toEqual([ALIGN, LEFT, RIGHT, MOVE_RIGHT, COLUMN, ROW]);
+    expect(offered(["|a|b|", "|-|-|", "|1|^2|"])).toEqual([ALIGN, LEFT, RIGHT, MOVE_LEFT, COLUMN, ROW]);
+    expect(offered(["|a|b|c|", "|-|-|-|", "|1|^2|3|"])).toEqual([
+      ALIGN,
+      LEFT,
+      RIGHT,
+      MOVE_LEFT,
+      MOVE_RIGHT,
+      COLUMN,
+      ROW,
+    ]);
+    expect(offered(["|^a|b|", "|-|-|", "|1|2|"])).toEqual([ALIGN, LEFT, RIGHT, MOVE_RIGHT, COLUMN]);
     // The last column stays.
-    expect(offered(["|a|", "|-|", "|^1|"])).toEqual([LEFT, RIGHT, ROW]);
+    expect(offered(["|a|", "|-|", "|^1|"])).toEqual([ALIGN, LEFT, RIGHT, ROW]);
     // Outside the outer pipes and past the last column there is no column.
     expect(offered(["|a|b|", "|-|-|", "^|1|2|"])).toEqual([ROW]);
     expect(offered(["|a|b|", "|-|-|", "|1|2|^"])).toEqual([ROW]);
@@ -146,8 +185,84 @@ describe("Markdown table edits", () => {
     expect(offered(["|a|b|", "|-|-|", "|^1|2|"], EditorState.readOnly.of(true))).toEqual([]);
   });
 
+  it("moves a column with its alignment and keeps the caret in its cell", () => {
+    const lines = ["| a   |   b |  c  |", "| :-- | --: | :-: |", "| 1   |  ^ 2 |  3  |"];
+    expect(apply(MOVE_LEFT, ...lines)).toEqual(["|   b | a   |  c  |", "| --: | :-- | :-: |", "|  ^ 2 | 1   |  3  |"]);
+    expect(reformatTableIntentions(view!)).toEqual([]);
+    expect(apply(MOVE_RIGHT, ...lines)).toEqual(["| a   |  c  |   b |", "| :-- | :-: | --: |", "| 1   |  3  |  ^ 2 |"]);
+    expect(reformatTableIntentions(view!)).toEqual([]);
+  });
+
+  it("moves a column from the header, the delimiter row and next to a pipe", () => {
+    expect(apply(MOVE_RIGHT, "|^a|b|", "|:-|-:|", "|1|2|")).toEqual(["|b|^a|", "|-:|:-|", "|2|1|"]);
+    expect(apply(MOVE_RIGHT, "|a^|b|", "|:-|-:|", "|1|2|")).toEqual(["|b|a^|", "|-:|:-|", "|2|1|"]);
+    expect(apply(MOVE_LEFT, "|a|b|", "|:-|^-:|", "|1|2|")).toEqual(["|b|a|", "|^-:|:-|", "|2|1|"]);
+    expect(apply(MOVE_LEFT, "|a|b^|", "|:-|-:|", "|1|2|")).toEqual(["|b^|a|", "|-:|:-|", "|2|1|"]);
+  });
+
+  it("moves the values of short and long rows to the right column", () => {
+    const rows = ["|1|", "|1|2|", "|1|2|3|4|", "||", "|x\\|y|`p|q`|"];
+    const moved = ["| |1|", "|2|1|", "|2|1|3|4|", "||", "|`p|x\\|y|q`|"];
+    expect(apply(MOVE_RIGHT, "|^a|b|c|", "|-|-|-|", ...rows).slice(2)).toEqual(moved);
+    expect(apply(MOVE_LEFT, "|a|^b|c|", "|-|-|-|", ...rows).slice(2)).toEqual(moved);
+    expect(apply(MOVE_RIGHT, "|a|b|c|", "|-|-|-|", "|1|2^|")).toEqual(["|a|c|b|", "|-|-|-|", "|1| |2^|"]);
+    // A blank last cell stays, unless the caret is in it.
+    expect(apply(MOVE_RIGHT, "|a|b|c|", "|-|-|-|", "|1| ^|", "|1| |")).toEqual([
+      "|a|c|b|",
+      "|-|-|-|",
+      "|1| | ^|",
+      "|1| |",
+    ]);
+    expect(apply(MOVE_LEFT, "> |a|^b|", "> |-|:-:|", "> |1|2|")).toEqual(["> |^b|a|", "> |:-:|-|", "> |2|1|"]);
+  });
+
+  it("aligns a column, delimiter row and padding together", () => {
+    const lines = ["| long | value |", "| ---- | ----- |", "| 1    | 2^     |", "|      |       |"];
+    const last = lines[3];
+    expect(align("Align right", ...lines)).toEqual(["| long | value |", "| ---- | ----: |", "| 1    |     2^ |", last]);
+    expect(reformatTableIntentions(view!)).toEqual([]);
+    expect(align("Align center", ...lines)).toEqual([
+      "| long | value |",
+      "| ---- | :---: |",
+      "| 1    |   2^   |",
+      last,
+    ]);
+    expect(reformatTableIntentions(view!)).toEqual([]);
+    expect(align("Align left", ...lines)).toEqual(["| long | value |", "| ---- | :---- |", "| 1    | 2^     |", last]);
+    expect(reformatTableIntentions(view!)).toEqual([]);
+    expect(align("Align left", "| b   |", "| --: |", "|  ^ 1 |")).toEqual(["| b   |", "| :-- |", "|^ 1   |"]);
+  });
+
+  it("aligns a table that isn't formatted without spacing it out", () => {
+    const table = ["|a|b|", "|-|-|", "|^1| 2 |3|", "|1|"];
+    expect(align("Align center", ...table)).toEqual(["|a|b|", "|:-:|-|", "|^1| 2 |3|", "|1|"]);
+    expect(align("Align right", ...table)[1]).toBe("|-:|-|");
+    expect(align("Align left", ...table)[1]).toBe("|:-|-|");
+    expect(align("Align right", "|a|", "|:-:|", "|^1|")[1]).toBe("|--:|");
+    expect(align("Align center", "| id |", "| -- |", "| ^1  |")).toEqual(["| id |", "| :-: |", "| ^1  |"]);
+    expect(align("Align right", "|a|b|", "|-|-|", "|1|^b|", "|1|").slice(1)).toEqual(["|-|-:|", "|1|^b|", "|1|"]);
+  });
+
+  it("offers the alignments the column doesn't have", () => {
+    const labels = (delimiter: string) => {
+      run(open(["|a|", `|${delimiter}|`, "|^1|"]), ALIGN);
+      return alignments().map((item) => item.label);
+    };
+    expect(labels("---")).toEqual(["Align left", "Align center", "Align right"]);
+    expect(labels(":--")).toEqual(["Align center", "Align right"]);
+    expect(labels(":-:")).toEqual(["Align left", "Align right"]);
+    expect(labels("--:")).toEqual(["Align left", "Align center"]);
+  });
+
+  it("undoes an alignment in one step", () => {
+    const lines = ["| long |", "| ---- |", "| 1^    |"];
+    align("Align right", ...lines);
+    undo(view!);
+    expect(view!.state.doc.toString()).toBe("| long |\n| ---- |\n| 1    |");
+  });
+
   it("is undone in one step", () => {
-    for (const label of [LEFT, RIGHT, COLUMN, ROW]) {
+    for (const label of [LEFT, RIGHT, MOVE_RIGHT, COLUMN, ROW]) {
       apply(label, "|a|b|", "|-|-|", "|^1|2|");
       undo(view!);
       expect(view!.state.doc.toString()).toBe("|a|b|\n|-|-|\n|1|2|");

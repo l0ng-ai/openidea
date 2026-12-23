@@ -14,7 +14,7 @@ use super::blocking;
 use ide_core::{CancellationToken, DocId, IdeError, IdeResult, LanguageId, Pos, Range, RequestId};
 use ide_syntax::{
     ExpressionAt, FileIdentifiers, IdentifierOccurrence, Locals, NodeAt, Snapshot, StructuralRanges, StructureResult,
-    StructureService, StructureSupport, SyntaxErrors,
+    StructureService, StructureSupport, SyntaxErrors, SyntaxRewrite,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -155,6 +155,19 @@ pub async fn syntax_structural_ranges(
     on_doc(host, window, doc, request, move |s, snap, c| s.structural_ranges(snap, pos, c)).await
 }
 
+/// The statement at `pos` written with the opposite keyword where that reads better (Ruby's
+/// `if !a` as `unless a`), or nothing.
+#[command(trust = always)]
+pub async fn syntax_rewrite_at(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    request: Option<RequestId>,
+) -> IdeResult<Option<SyntaxRewrite>> {
+    on_doc(host, window, doc, request, move |s, snap, c| s.rewrite_at(snap, pos, c)).await
+}
+
 ide_command::domain!(
     syntax:
     syntax_errors,
@@ -163,6 +176,7 @@ ide_command::domain!(
     syntax_identifiers_in_files,
     syntax_locals,
     syntax_node_at,
+    syntax_rewrite_at,
     syntax_structural_ranges,
     syntax_support,
 );

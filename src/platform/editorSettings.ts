@@ -280,6 +280,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     jsonQuoteNames: true,
     insertPythonSelf: true,
     markdownTableNavigation: true,
+    yamlExpandKeysOnPaste: true,
+    parenthesizePythonOnEnter: true,
     backspaceUnindent: "autoindent",
     /** The styles Cycle Identifier Case goes through. */
     cycleCase: { snake: true, screaming: true, kebab: true, camel: true, pascal: true },

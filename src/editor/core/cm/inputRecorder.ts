@@ -5,10 +5,11 @@
  */
 import { currentCompletions } from "@codemirror/autocomplete";
 import { Facet, Prec, type Extension } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { EditorView, ViewPlugin, keymap } from "@codemirror/view";
+import { imeSyllableSpaces } from "./imeCommit";
 
 export interface InputRecorder {
-  /** Text about to be entered; what it returns runs if the text changes the editor. */
+  /** Text about to be entered, or just composed by an input method; what it returns runs if the text changes the editor. */
   text(view: EditorView, text: string): (() => void) | null;
   key(view: EditorView, event: KeyboardEvent): void;
 }
@@ -27,9 +28,42 @@ function pressed(view: EditorView, event: KeyboardEvent): false {
 /** The text being entered: whichever handler takes it dispatches its edit before returning. */
 let typed: { view: EditorView; record: (() => void)[] } | null = null;
 
+/**
+ * Text an input method composes is recorded once, when committed: until then the document holds
+ * the letters typed so far (`ni` for `你`), each step replacing the one before.
+ */
+const composedInput = ViewPlugin.fromClass(
+  class {
+    composing = false;
+    /** After `compositionend`, until CodeMirror has read the commit (a microtask). */
+    committing = false;
+  },
+  {
+    eventHandlers: {
+      compositionstart() {
+        this.composing = true;
+      },
+      compositionend({ data }, view) {
+        // Vim's own `compositionend` has no data. WebKitGTK also ends compositions that never started,
+        // for punctuation entered directly: that is ordinary input.
+        if (typeof data !== "string" || !this.composing) return;
+        this.composing = false;
+        if (view.state.readOnly) return;
+        this.committing = true;
+        queueMicrotask(() => (this.committing = false));
+        const text = view.plugin(imeSyllableSpaces)?.typed ?? data;
+        if (text) for (const r of view.state.facet(inputRecorder)) r.text(view, text)?.();
+      },
+    },
+  },
+);
+
 export const recordedInput: Extension = [
+  // After `imeSyllableSpaces`, which says what was typed.
+  Prec.lowest(composedInput),
   Prec.highest([
     EditorView.inputHandler.of((view, _from, _to, text) => {
+      if (view.compositionStarted || view.plugin(composedInput)?.committing) return false;
       const record = view.state.facet(inputRecorder).flatMap((r) => r.text(view, text) ?? []);
       if (!record.length) return false;
       typed = { view, record };

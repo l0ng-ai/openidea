@@ -48,6 +48,38 @@ describe("findColors", () => {
     expect(texts(".one { color: var(--brand); border: 1px solid white; }", "css")).toEqual(["white"]);
   });
 
+  it("finds a name that is a function's first argument or follows a comma without a space", () => {
+    const found = (value: string) => texts(`  background: ${value};`, "css");
+    expect(found("linear-gradient(red, white)")).toEqual(["red", "white"]);
+    expect(found("linear-gradient(90deg,red,white 50%,RebeccaPurple)")).toEqual(["red", "white", "RebeccaPurple"]);
+    expect(found("url(a.png), -webkit-repeating-radial-gradient(red, white)")).toEqual(["red", "white"]);
+    expect(found("linear-gradient(calc(1turn / 3),var(--a,red),white)")).toEqual(["red", "white"]);
+    expect(texts("a{filter:drop-shadow(red 0 0 2px);color:light-dark(white,red)}", "css")).toEqual([
+      "red",
+      "white",
+      "red",
+    ]);
+    expect(texts("a{filter:blur(2px)drop-shadow(red 0 0 2px);background:0/var(--a,white)}", "css")).toEqual([
+      "red",
+      "white",
+    ]);
+    expect(texts("  color: rgba(white, 0.5);", "scss")).toEqual(["white"]);
+    expect(texts('<p style="background:linear-gradient(red,white)">', "html")).toEqual(["red", "white"]);
+    expect(findColors("a{background:linear-gradient(red,white)}", "css", isName)[0]).toMatchObject({
+      from: 29,
+      to: 32,
+      format: "name",
+    });
+  });
+
+  it("takes no name from arguments that are no colors", () => {
+    expect(texts("  background: url(red.png) no-repeat, url(white);", "css")).toEqual([]);
+    expect(texts("li:is(red,white):not(red) { margin: 0 }", "css")).toEqual([]);
+    expect(texts("  color: palette(red); fill: my-var(red); transition: all,white;", "scss")).toEqual([]);
+    expect(texts("  background: linear-gradient(var(--red), $white); width: calc(1px),red", "scss")).toEqual([]);
+    expect(texts('<a :class="var(red)" href="https://example.com/a,red">', "vue")).toEqual([]);
+  });
+
   it("takes only quoted hex values in code, and no names", () => {
     expect(texts(`const accent = "#1b766c"; // see #123 and #add`, "typescript")).toEqual(["#1b766c"]);
     expect(texts("color = 'rgb(255, 0, 0)'  # red", "python")).toEqual(["rgb(255, 0, 0)"]);
@@ -65,6 +97,41 @@ describe("findColors", () => {
     // Elsewhere an eight-digit hex is CSS's #RRGGBBAA.
     const [css] = findColors('const c = "#FF2B5797";', "typescript", isName);
     expect([css!.argb, cssColor(css!)]).toEqual([undefined, "#FF2B5797"]);
+  });
+
+  it.each([
+    ["kotlin", 'val c = Color.parseColor("#80FF0000")'],
+    ["java", 'int c = android.graphics.Color.parseColor( "#80FF0000" );'],
+    ["kotlin", 'val c = Color(AndroidColor.parseColor("#80FF0000"))'],
+    ["kotlin", 'val c = "#80FF0000".toColorInt()'],
+  ])("reads and writes the hex Android parses alpha first (%s: %s)", (language, line) => {
+    const [color] = findColors(line, language, isName);
+    expect(cssColor(color!)).toBe("#FF000080");
+    expect(formatColor([0, 0, 255, 0.5], color!)).toBe("#800000FF");
+  });
+
+  it("puts a new alpha first in an opaque Android color", () => {
+    const [color] = findColors('Color.parseColor("#ff0000")', "kotlin", isName);
+    expect(cssColor(color!)).toBe("#ff0000");
+    expect(formatColor([255, 0, 0, 0.5], color!)).toBe("#80ff0000");
+  });
+
+  it.each([
+    ["kotlin", 'val c = "#80FF0000"'],
+    ["java", 'Color c = Color.web("#80FF0000");'],
+    ["kotlin", 'val c = theme.parseColor("#80FF0000")'],
+    ["kotlin", 'pick(Color.parseColor(name), "#80FF0000")'],
+    ["kotlin", 'pick("#80FF0000", name.toColorInt())'],
+    ["typescript", 'Color.parseColor("#80FF0000")'],
+  ])("keeps CSS's alpha-last hex elsewhere (%s: %s)", (language, line) => {
+    const [color] = findColors(line, language, isName);
+    expect(color!.argb).toBeUndefined();
+    expect(cssColor(color!)).toBe("#80FF0000");
+  });
+
+  it("tells an Android color from another color on the same line", () => {
+    const colors = findColors('mix("#80FF0000", Color.parseColor("#80FF0000"))', "kotlin", isName);
+    expect(colors.map(cssColor)).toEqual(["#80FF0000", "#FF000080"]);
   });
 
   it("reads java.awt.Color's int constructor as RGB", () => {

@@ -34,6 +34,8 @@ const URL_ATTRIBUTE = /\b(?:href|src|srcset|action|formaction|poster|data|xlink:
 const CSS_URL = /\burl\(\s*["']?([^"')\s]*)$/;
 const CSS_IMPORT = /@(?:import|use|forward)\s+["']([^"']*)$/;
 const MARKDOWN_LINK = /\]\(([^)\s]*)$/;
+/** A Terraform path from its module's folder: `"${path.module}/templates/…`. */
+const MODULE_PATH = /"\$\{\s*path\.module\s*\}(\/[^"\\$%]*)$/;
 const STRING = /(["'`])([^"'`\\]*)$/;
 /** Module specifiers: the language server completes those. */
 const MODULE_SPECIFIER = /(?:\bimport\b|\bfrom\b|\brequire\s*\(|\bimport\s*\()\s*["'`][^"'`]*$/;
@@ -52,6 +54,8 @@ export function pathContext(before: string, language: string): PathContext | nul
     if (/[*?[\]]/.test(prefix)) return null;
     return { prefix, eager: true };
   }
+  const module = MODULE_PATH.exec(before);
+  if (module) return { prefix: `.${module[1]!}`, eager: true };
   for (const re of [URL_ATTRIBUTE, CSS_URL, CSS_IMPORT, MARKDOWN_LINK]) {
     const m = re.exec(before);
     if (m) return { prefix: m[1]!, eager: true };
@@ -119,7 +123,10 @@ export async function pathCompletionSource(ctx: CompletionContext): Promise<Comp
   const doc = ctx.state.facet(lspDoc);
   if (!doc || doc.virtual || doc.readOnly || !isTauri()) return null;
   const line = ctx.state.doc.lineAt(ctx.pos);
-  const found = pathContext(line.text.slice(0, ctx.pos - line.from), doc.language);
+  const before = line.text.slice(0, ctx.pos - line.from);
+  // In a Terraform test `path.module` is the folder of the module under test, not of the test file.
+  if (doc.path.endsWith(".tftest.hcl") && MODULE_PATH.test(before)) return null;
+  const found = pathContext(before, doc.language);
   if (!found || /[?#]/.test(found.prefix)) return null;
   if (!ctx.explicit && !found.eager && !pathLike(found.prefix)) return null;
   const slash = found.prefix.lastIndexOf("/");

@@ -123,7 +123,7 @@ The script uses `# %%` cell markers, the format VS Code and Jupytext read:
 - Markdown cells become `# %% [markdown]` followed by commented lines; raw cells become `# %% [raw]`.
 - Outputs are not written to the script.
 
-**Convert to Jupyter Notebook** on a `.py` file does the reverse: it writes `<name>.ipynb` with a Python 3 kernel and opens it. Each `# %%` (or `#%%`) line starts a cell, `[markdown]` and `[raw]` cells lose their `# ` prefix, and a file without markers becomes a single code cell. Lines commented out on export stay comments.
+**Convert to Jupyter Notebook** on a `.py` file does the reverse: it writes `<name>.ipynb` with a Python 3 kernel and opens it. Each `# %%` (or `#%%`) line starts a cell, `[markdown]` and `[raw]` cells lose their `# ` prefix or the triple quotes (`"""` or `'''`) around their whole text, and a file without markers becomes a single code cell. Lines commented out on export stay comments.
 
 ## Jupyter Variables
 

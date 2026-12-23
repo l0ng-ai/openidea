@@ -201,6 +201,29 @@ export function symbolRef(text: string): SymbolRef | null {
   return null;
 }
 
+/** Minimum gap (ms) before an intermediate agent step shows a time-gap divider or a completed turn shows a start–end range. */
+export const TIME_GAP_MS = 15 * 60_000;
+
+/** Whether two epoch timestamps fall on the same local calendar day. */
+export function sameCalendarDay(aMs: number, bMs: number): boolean {
+  const a = new Date(aMs);
+  const b = new Date(bMs);
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+/** Whether a completed turn spanned enough wall-clock time (or crossed midnight) to show a start–end range. */
+export function isLongTurn(sentMs: number, doneMs: number): boolean {
+  return doneMs >= sentMs && (doneMs - sentMs >= TIME_GAP_MS || !sameCalendarDay(sentMs, doneMs));
+}
+
+function formatClock(d: Date): string {
+  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatDateClock(d: Date): string {
+  return `${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${formatClock(d)}`;
+}
+
 /** `850ms`, `12s`, `1m 05s`, `2h 03m`. */
 export function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
@@ -211,13 +234,43 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
+/** Relative idle age (`1m`, `14m`, `2h`, `2h 05m`) for the live heartbeat while a turn runs. */
+export function formatIdleAge(ms: number): string {
+  const mins = Math.max(1, Math.floor(ms / 60_000));
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs}h ${String(rem).padStart(2, "0")}m` : `${hrs}h`;
+}
+
 /** Clock time of a message: `14:03` today, else with the date. */
 export function formatSentAt(ms: number, now = Date.now()): string {
   const d = new Date(ms);
-  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  return new Date(now).toDateString() === d.toDateString()
-    ? time
-    : `${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${time}`;
+  return sameCalendarDay(ms, now) ? formatClock(d) : formatDateClock(d);
+}
+
+/** Start–end clock range for a long turn: omits redundant dates on the same day, shows both across midnight. */
+export function formatTimeRange(sentMs: number, doneMs: number, now = Date.now()): string {
+  const start = new Date(sentMs);
+  const end = new Date(doneMs);
+  if (!sameCalendarDay(sentMs, doneMs)) return `${formatDateClock(start)} – ${formatDateClock(end)}`;
+  return `${formatSentAt(sentMs, now)} – ${formatClock(end)}`;
+}
+
+/** Label for an inline time-gap divider: includes the date whenever a day boundary was crossed. */
+export function formatTimeDivider(ms: number, prevMs: number | null): string {
+  const d = new Date(ms);
+  return prevMs == null || !sameCalendarDay(prevMs, ms) ? formatDateClock(d) : formatClock(d);
+}
+
+/** Full locale clock time (or range) for hover tooltips on steps and messages. */
+export function formatClockTooltip(startMs: number, endMs?: number | null): string {
+  const start = new Date(startMs);
+  if (endMs == null || endMs <= startMs) return start.toLocaleString();
+  const end = new Date(endMs);
+  return sameCalendarDay(startMs, endMs)
+    ? `${start.toLocaleString()} – ${end.toLocaleTimeString()}`
+    : `${start.toLocaleString()} – ${end.toLocaleString()}`;
 }
 
 /** Start offsets of `query` in `text`, ignoring case; empty for an empty query. */
