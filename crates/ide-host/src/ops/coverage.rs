@@ -26,7 +26,10 @@ pub async fn coverage_prepare(host: &Host, window: &str, config: RunConfig) -> I
     host.require_trust(window)?;
     let project = host.project(window)?;
     let mut config = config;
-    let local_only = if ide_coverage::is_php_test(&config) {
+    let java = ide_coverage::is_java_application(&config);
+    let local_only = if java {
+        Some("Coverage of Java applications requires a local run target.")
+    } else if ide_coverage::is_php_test(&config) {
         Some("PHP test coverage requires a local run target.")
     } else if ide_coverage::is_go_program(&config) {
         Some("Coverage of Go programs requires a local run target.")
@@ -38,18 +41,6 @@ pub async fn coverage_prepare(host: &Host, window: &str, config: RunConfig) -> I
         let target = config.extras.target.as_deref().or_else(|| ide_sdk::apply::run_target(&config, &settings));
         if target.is_some_and(|id| !id.is_empty()) {
             return Ok(CoveragePrepared::Unsupported { reason: reason.into() });
-    let java = ide_coverage::is_java_application(&config);
-    if java || ide_coverage::is_php_test(&config) {
-        let settings = project.settings.effective();
-        let target = config.extras.target.as_deref().or_else(|| ide_sdk::apply::run_target(&config, &settings));
-        if target.is_some_and(|id| !id.is_empty()) {
-            return Ok(CoveragePrepared::Unsupported {
-                reason: if java {
-                    "Coverage of Java applications requires a local run target.".into()
-                } else {
-                    "PHP test coverage requires a local run target.".into()
-                },
-            });
         }
         // Keep the report on this machine even if the default target changes before launch.
         config.extras.target = Some(String::new());
