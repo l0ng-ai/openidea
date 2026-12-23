@@ -6861,6 +6861,7 @@ export type AgentTokenPricing = {
 };
 
 export type AgentTokens = {
+	/**  Everything the model read, the cached part included. */
 	input: number,
 	cached: number,
 	output: number,
@@ -21430,6 +21431,7 @@ export type SessionObservabilityKpis_Deserialize = {
 	contextUsedTokens?: number | null,
 	contextMaxTokens?: number | null,
 	cost?: AgentCost | null,
+	tokens?: TokenTotals | null,
 };
 
 /**  Top-level KPI counters for the selected scope. */
@@ -21451,6 +21453,7 @@ export type SessionObservabilityKpis_Serialize = {
 	contextUsedTokens?: number | null,
 	contextMaxTokens?: number | null,
 	cost?: AgentCost | null,
+	tokens?: TokenTotals | null,
 };
 
 /**  Full Level 1 observability report for one task session (or scoped turn/subagent). */
@@ -23506,6 +23509,16 @@ export type ThinkingDisplay =
 export type ThreadInfo = {
 	id: number,
 	name: string,
+};
+
+/**  The tokens of the selected turns, summed. */
+export type TokenTotals = {
+	/**  Everything the model read, the cached part included. */
+	input: number,
+	cached: number,
+	output: number,
+	/**  Turns without counts, but the running one: the totals leave them out. */
+	missingTurns: number,
 };
 
 export type TomcatDeploymentInfo = {

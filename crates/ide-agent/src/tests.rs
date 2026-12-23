@@ -5183,6 +5183,29 @@ async fn hermes_session_info_names_the_task_and_counts_compressions() {
     assert_eq!(t.stats.compressions, 0);
     handle.on_update(None, &info("List files and edit notes.txt", 2));
     assert_eq!(handle.state.lock().task.stats.compressions, 2);
+
+    // A native agent's counts add up on the last turn, also after it ended.
+    for _ in 0..2 {
+        let used = AgentTokens { input: 100, cached: 40, output: 5 };
+        handle.on_update(None, &config::tokens_update(&used));
+    }
+    let total = Some(AgentTokens { input: 200, cached: 80, output: 10 });
+    {
+        let s = handle.state.lock();
+        assert_eq!(s.task.stats.tokens, total);
+        let mut turns = s.history.conversation.main.entries.iter().filter_map(|e| match e {
+            AgentEntry::User { turn_tokens, .. } => Some(turn_tokens),
+            _ => None,
+        });
+        assert_eq!(turns.next_back(), Some(&total));
+    }
+    // The next turn reports none: its tokens are not the last one's.
+    mgr.prompt(&task.id, text("silent"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert_eq!(handle.state.lock().task.stats.tokens, None);
+    // Undoing it brings the one before back.
+    mgr.rollback(&task.id, 1, false).await.unwrap();
+    assert_eq!(handle.state.lock().task.stats.tokens, total);
     mgr.shutdown();
 }
 
