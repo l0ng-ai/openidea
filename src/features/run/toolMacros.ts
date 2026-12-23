@@ -5,7 +5,7 @@ import { editorPrefs } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
 import { call, commands, nextRequestId } from "@/platform/ipc";
 import { resolveJavaLaunch } from "@/platform/javaLaunch";
-import { projectFolder, useProject } from "@/platform/project";
+import { projectFolder, samePath, useProject } from "@/platform/project";
 import { currentRoots } from "@/platform/projectRoots";
 import { hostOs, isRemoteWindow } from "@/platform/remote";
 import { EXTERNAL_TOOL_MACROS } from "@/platform/workflowSettings";
@@ -18,8 +18,13 @@ export const MACRO_RE =
 const known = new Set(EXTERNAL_TOOL_MACROS.map((m) => m.name.slice(1, -1).split("(")[0]));
 const parent = (path: string) => path.slice(0, path.lastIndexOf("/")) || "/";
 const leaf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-const within = (path: string, root: string) => path === root || path.startsWith(root.replace(/\/$/, "") + "/");
-const relative = (path: string, root: string) => path.slice(root.length).replace(/^\//, "");
+const within = (path: string, root: string) => {
+  const folder = root.replace(/\/$/, "") + "/";
+  return samePath((path + "/").slice(0, folder.length), folder);
+};
+/** `path` from `root`; a path outside it stays absolute. */
+const relative = (path: string, root: string) =>
+  within(path, root) ? path.slice(root.length).replace(/^\//, "") : path;
 const join = (root: string, path: string) => (path ? root.replace(/\/$/, "") + "/" + path : root);
 
 async function fileEncoding(file: string, root: string, isDir: boolean) {
@@ -103,7 +108,7 @@ export async function resolveToolMacros(ctx: MacroContext, fields: string[], tit
     FileNameWithoutAllExtensions: leaf(file).split(".")[0] ?? "",
     OSName: os === "macos" ? "mac" : os,
     IsMake: "false",
-    FileRelativeDir: within(dir, root) ? relative(dir, root) : dir,
+    FileRelativeDir: relative(dir, root),
   });
   if (uses("RemoteProjectFileDir")) values.RemoteProjectFileDir = remote ? root : unavailable("RemoteProjectFileDir");
   if (uses("USER_HOME", "TempDir")) {

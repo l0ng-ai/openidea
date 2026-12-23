@@ -88,7 +88,7 @@ Method breakpoints and field watchpoints need an adapter that supports DAP funct
 
 ### The Breakpoints dialog
 
-**View Breakpoints…** (`⌘⇧F8` / `Ctrl+Shift+F8`) lists every breakpoint in the project. From there you can enable, edit, remove and jump to breakpoints, toggle **Mute breakpoints** (skip all of them without removing them), and set exception filters. **Remove All Breakpoints** clears the list. **Remove All Breakpoints In The Current File** (Find Action) removes only the line, method and field breakpoints of the file in the active editor.
+**View Breakpoints…** (`⌘⇧F8` / `Ctrl+Shift+F8`) lists every breakpoint in the project. From there you can enable, edit, remove and jump to breakpoints, toggle **Mute breakpoints** (skip all of them without removing them), and set exception filters. **Edit Description…** in a breakpoint's context menu (`F2`) gives it a note, shown in the list instead of its location. **Remove All Breakpoints** clears the list. **Remove All Breakpoints In The Current File** (Find Action) removes only the line, method and field breakpoints of the file in the active editor.
 
 Breakpoints are saved per project and kept across restarts. A breakpoint the adapter could not place is shown as unverified; hover it in the gutter to see why. With lldb-dap or CodeLLDB that is usually code not loaded yet, or debug info that records the file under another path (a symlink, or `/tmp` for `/private/tmp`), which a `sourceMap` in the launch configuration maps back. Xcode schemes under `/private/tmp`, `/private/var` or `/private/etc` get that mapping automatically.
 
@@ -108,6 +108,7 @@ These commands are in the **Run** menu and on the Debug tool window toolbar.
 | Force Step Into                  | `⌥⇧F7`        | `Alt+Shift+F7`  |
 | Run to Cursor                    | `⌥F9`         | `Alt+F9`        |
 | Force Run to Cursor              | `⌘⌥F9`        | `Ctrl+Alt+F9`   |
+| Set Next Statement               | —             | —               |
 | Show Execution Point             | `⌥F10`        | `Alt+F10`       |
 | Reset Frame                      | —             | —               |
 | Stop                             | `⌘F2`         | `Ctrl+F2`       |
@@ -117,6 +118,7 @@ These commands are in the **Run** menu and on the Debug tool window toolbar.
 - The force variants ignore breakpoints on the way.
 - **Run to Cursor** is also offered as an inline button on a line while the program is suspended (**Show inlay Run to Cursor popup** in the Debugger settings).
 - **Reset Frame** returns to the start of the selected frame's method, when the adapter supports it.
+- **Set Next Statement** moves the execution point to the caret's line, forward or back, without running the code in between. Variables keep their values. Select the thread that stopped and its top frame first; the line has to be in that frame's function. It works for Python (debugpy).
 
 ## Inspect and change values
 
