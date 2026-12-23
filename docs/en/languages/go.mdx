@@ -37,6 +37,15 @@ Right-click a `go.mod` (in the Project view, an editor tab or the editor) for **
 
 GOROOT and the module cache appear under **External Libraries** in the Project view.
 
+## Generate a type from JSON
+
+**Type from JSON…** in **Generate…** (`⌘N` / `Alt+Insert`) turns a JSON object or array into a Go type with `json` tags. Find Action lists it as **Generate Go Type from JSON…**. Paste the JSON into the dialog, or select it in the editor first. The type goes after the declaration at the caret. JSON pasted straight into the code and selected is replaced by the type.
+
+- Nested objects become nested structs, and the objects of an array share one struct. A field that some of them lack gets `omitempty`.
+- A value that is sometimes `null` becomes a pointer; slices and maps don't need one. A value of mixed types, or always `null`, becomes `any`.
+- Whole numbers become `int`, or `int64` / `uint64` when they need more than 32 bits. Dates stay `string`.
+- An object with a key that a `json` tag can't hold, such as one with a comma, becomes a map.
+
 ## Run and test
 
 A root `go.work` defines which modules get run and test configurations. Otherwise OpenIDEA looks for `go.mod` files even in deeply nested directories such as `services/team/notes/api`, skipping excluded folders, dependencies and build outputs. The search is bounded for large repositories. List modules in `go.work` to include them regardless of depth.
@@ -60,6 +69,10 @@ The **Go Build** and **Go Test** configuration types in **Run › Edit Configura
 | Build Project               | `⌘F9` | `Ctrl+F9`        |
 
 **Build Project** runs `go build ./...` in each module (each module of a `go.work`); **Rebuild Project** adds `-a`. Compiler errors go to the Build tool window and the editor. **Run with Coverage** on `go test` uses Go's own `-coverprofile`; see [Coverage](/en/guide/coverage).
+
+### Go Playground
+
+Select code in a `.go` file, right-click and choose **Open In › Go Playground** to share it on [go.dev/play](https://go.dev/play/); with nothing selected, or from an editor tab or the Project view, the whole file is shared. OpenIDEA asks before uploading: anyone with the link can read the code. The snippet then opens in the browser, and the notification copies its URL. The Playground runs a complete `package main` program, so select one, and it refuses code over 64 KB.
 
 ## Debugging
 

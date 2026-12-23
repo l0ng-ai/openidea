@@ -506,6 +506,18 @@ describe("streaming into a long conversation", () => {
     ).toBe(false);
     expect(canUpdateEntryInPlace(baseTool, { ...baseTool, locations: ["/project/a.ts"] })).toBe(false);
     expect(canUpdateEntryInPlace({ type: "agent", text: "hi" }, { type: "agent", text: "hi there" })).toBe(true);
+    expect(
+      canUpdateEntryInPlace(
+        { type: "agent", text: "hi", sentMs: 100 },
+        { type: "agent", text: "hi there", sentMs: 100 },
+      ),
+    ).toBe(true);
+    expect(
+      canUpdateEntryInPlace(
+        { type: "agent", text: "hi", sentMs: 100 },
+        { type: "agent", text: "hi there", sentMs: 200 },
+      ),
+    ).toBe(false);
     expect(canUpdateEntryInPlace({ type: "agent", text: "" }, { type: "agent", text: "hi" })).toBe(false);
     expect(
       canUpdateEntryInPlace(

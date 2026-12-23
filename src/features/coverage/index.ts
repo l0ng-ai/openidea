@@ -12,6 +12,7 @@ import { coverageExecutor } from "./executor";
 import { coverageGutter } from "./gutter";
 import { ManageReportsOverlay, closeManageReports, importReport, openManageReports } from "./reports";
 import { resetCoverage, setCoverageVisible, syncCoverageViews, useCoverage } from "./store";
+import { useCoverageHeaderMenu } from "./viewOptions";
 
 export function activate(): () => void {
   const disposers: Array<() => void> = [
@@ -26,6 +27,7 @@ export function activate(): () => void {
       component: CoverageView,
       headerContent: CoverageTabs,
       headerActions: CoverageHeaderActions,
+      headerMenu: useCoverageHeaderMenu,
     }),
     registerEditorContribution({ id: "coverage.gutter", order: 65, extensions: coverageGutter }),
     syncCoverageViews(),
