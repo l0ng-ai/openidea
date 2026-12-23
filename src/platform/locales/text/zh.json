@@ -15340,5 +15340,8 @@
   "Report": "举报",
   "Reason": "原因",
   "Details (optional)": "详细说明（可选）",
-  "Thank you. The moderators will look at your report.": "谢谢，管理员会查看你的举报。"
+  "Thank you. The moderators will look at your report.": "谢谢，管理员会查看你的举报。",
+  "Screenshots": "截图",
+  "Previous Screenshot": "上一张截图",
+  "Next Screenshot": "下一张截图"
 }
