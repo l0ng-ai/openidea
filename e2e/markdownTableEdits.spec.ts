@@ -1,6 +1,6 @@
 import { expect, stubDesktop, test } from "./fixtures";
 
-test("Alt+Enter inserts and removes Markdown table columns and rows", async ({ workbench: page }) => {
+test("Alt+Enter edits the columns and rows of a Markdown table", async ({ workbench: page }) => {
   await page.evaluate(async () => {
     const backendPath = "/src/editor/core/backend.ts";
     const contributionsPath = "/src/workbench/contributions.ts";
@@ -35,4 +35,15 @@ test("Alt+Enter inserts and removes Markdown table columns and rows", async ({ w
   await expect(lines).toHaveText(["|     | b   |", "| --- | --- |", "|     | 4   |", ""]);
   await page.keyboard.press("ControlOrMeta+z");
   await expect(lines).toHaveText(["|     | b   |", "| --- | --- |", "|     | 2   |", "|     | 4   |", ""]);
+  await run("Move column right");
+  await expect(lines).toHaveText(["| b   |     |", "| --- | --- |", "| 2   |     |", "| 4   |     |", ""]);
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Alt+Enter");
+  await expect(page.getByRole("option", { name: "Set column alignment" })).toBeVisible();
+  await page.keyboard.type("set column", { delay: 50 });
+  await page.keyboard.press("Enter");
+  await page.getByRole("option", { name: "Align right" }).click();
+  await expect(lines).toHaveText(["|   b |     |", "| --: | --- |", "|   2 |     |", "|   4 |     |", ""]);
+  await expect(editor).toBeFocused();
 });
