@@ -769,7 +769,7 @@ export const commands = {
 	coverageImport: (path: IpcPath) => typedError<CoverageSuite, IdeError>(__TAURI_INVOKE("coverage_import", { path })),
 	/**
 	 *  How to run `config` with coverage: the command to launch and where its report will be,
-	 *  or which tool is missing.
+	 *  or which tool is missing. A Java application comes with its classpath resolved.
 	 */
 	coveragePrepare: (config: RunConfig_Deserialize) => typedError<CoveragePrepared_Serialize, IdeError>(__TAURI_INVOKE("coverage_prepare", { config })),
 	/**
@@ -9580,6 +9580,11 @@ export type CoverageReportSpec =
 { kind: "simpleCov"; path: IpcPath; base: IpcPath } | 
 /**  Every JaCoCo XML report (Maven `target/site/jacoco`, Gradle `build/reports/jacoco`) under `dir`. */
 { kind: "jacoco"; dir: IpcPath } | 
+/**
+ *  Execution data `exec` of the JaCoCo agent, reported for the class folders `classes` by
+ *  JaCoCo's command line tool `cli`; `sources` are the source roots files are looked up in.
+ */
+{ kind: "jacocoExec"; java: string; cli: IpcPath; exec: IpcPath; classes: IpcPath[]; sources: IpcPath[] } | 
 /**
  *  The Cobertura reports `dotnet test` left in its results directory `dir`: one per test
  *  project and target framework. `hint` explains why there might be none.

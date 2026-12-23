@@ -14,6 +14,7 @@
 //! | Ruby (rspec, minitest, rake, scripts) | SimpleCov (`coverage/.resultset.json`) | SimpleCov resultset |
 //! | Go (`go test`) | `-coverprofile` | Go cover profile |
 //! | Maven / Gradle tests | JaCoCo (plugin goals / an init script) | JaCoCo XML |
+//! | Java applications (a main class) | the JaCoCo agent, then JaCoCo's CLI | JaCoCo XML |
 //! | Xcode tests (`xcodebuild test`) | `-enableCodeCoverage YES` | the result bundle, read with `xccov` |
 //! | .NET (`dotnet test`) | coverlet.collector, or Microsoft.Testing.Extensions.CodeCoverage | Cobertura XML |
 //!
@@ -25,6 +26,7 @@ mod dotnet;
 mod goprofile;
 mod import;
 mod jacoco;
+mod java_app;
 mod lcov;
 mod plan;
 mod report;
@@ -33,6 +35,7 @@ mod xccov;
 
 pub use coveragepy::is_data_file;
 pub use import::{import, import_data};
+pub use java_app::{JacocoJars, is_java_application, prepare_java};
 pub use plan::{is_php_test, prepare};
 pub use report::write_report;
 
@@ -99,6 +102,9 @@ pub enum CoverageReportSpec {
     SimpleCov { path: IpcPath, base: IpcPath },
     /// Every JaCoCo XML report (Maven `target/site/jacoco`, Gradle `build/reports/jacoco`) under `dir`.
     Jacoco { dir: IpcPath },
+    /// Execution data `exec` of the JaCoCo agent, reported for the class folders `classes` by
+    /// JaCoCo's command line tool `cli`; `sources` are the source roots files are looked up in.
+    JacocoExec { java: String, cli: IpcPath, exec: IpcPath, classes: Vec<IpcPath>, sources: Vec<IpcPath> },
     /// The Cobertura reports `dotnet test` left in its results directory `dir`: one per test
     /// project and target framework. `hint` explains why there might be none.
     Cobertura { runner: String, dir: IpcPath, base: IpcPath, hint: String },
@@ -270,6 +276,9 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
                     .map_err(|e| IdeError::invalid(format!("{}: {}", report.display(), e.message)))?;
             }
             Ok(acc.finish("JaCoCo"))
+        }
+        CoverageReportSpec::JacocoExec { java, cli, exec, classes, sources } => {
+            java_app::collect(java, cli, exec, classes, sources)
         }
         CoverageReportSpec::Cobertura { runner, dir, base, hint } => {
             let reports = dotnet::reports(dir);
