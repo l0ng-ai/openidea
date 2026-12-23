@@ -95,7 +95,7 @@ fn agent_text(mgr: &AgentManager, id: &str) -> String {
         .unwrap()
         .into_iter()
         .filter_map(|e| match e {
-            AgentEntry::Agent { text } => Some(text),
+            AgentEntry::Agent { text, .. } => Some(text),
             _ => None,
         })
         .collect::<Vec<_>>()

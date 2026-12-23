@@ -7212,6 +7212,7 @@
   "Updated to r{revision}": "Updated to r{revision}",
   "Updated to {0}. New sessions will use this version.": "Updated to {0}. New sessions will use this version.",
   "Updated working copy": "Updated working copy",
+  "Updated {age} ago": "Updated {age} ago",
   "Updated {n} branch": "Updated {n} branch",
   "Updated {n} branches": "Updated {n} branches",
   "Updated: {names}": "Updated: {names}",

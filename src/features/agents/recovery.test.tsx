@@ -480,6 +480,36 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith(paused.id));
   });
 
+  it("shows a live last-activity heartbeat once a running turn is quiet for at least a minute and clears it on streamed updates", () => {
+    const now = Date.now();
+    const task = makeTask("heartbeat", { status: "running" });
+    const entries: AgentEntry[] = [
+      { type: "user", text: "run suite", attachments: [], sentMs: now - 30 * 60_000, doneMs: null },
+      { type: "agent", text: "step 1 done", sentMs: now - 4 * 60_000 },
+    ];
+    const view = render(<WorkingRow task={task} entries={entries} subagent={null} revision={1} />);
+    expect(screen.getByText("Updated 4m ago")).toBeVisible();
+
+    // Advancing revision marks fresh streaming activity now, hiding the stale heartbeat.
+    view.rerender(<WorkingRow task={task} entries={entries} subagent={null} revision={2} />);
+    expect(screen.queryByText(/Updated .* ago/)).toBeNull();
+
+    // A short active run (< 1m idle) never shows the heartbeat.
+    const activeEntries: AgentEntry[] = [
+      { type: "user", text: "quick", attachments: [], sentMs: now - 45_000, doneMs: null },
+      { type: "agent", text: "working", sentMs: now - 10_000 },
+    ];
+    view.rerender(
+      <WorkingRow
+        task={makeTask("fast", { status: "running" })}
+        entries={activeEntries}
+        subagent={null}
+        revision={1}
+      />,
+    );
+    expect(screen.queryByText(/Updated .* ago/)).toBeNull();
+  });
+
   it("renders synthetic recovery User entries as a compact separator pill instead of a chat bubble", () => {
     const t = makeTask("m1");
     const drafts = { current: new Map() };
