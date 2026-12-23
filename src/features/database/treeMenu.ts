@@ -502,6 +502,7 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
       ];
     case "group":
     case "key":
+    case "check":
       return [
         ...(n.kind === "group" && n.group === "columns"
           ? [{ label: "New", icon: "plus", submenu: [act("db.newColumn", n, { disabled: !canModifyTable(driver) })] }]

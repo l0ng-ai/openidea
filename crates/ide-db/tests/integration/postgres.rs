@@ -1175,3 +1175,41 @@ async fn foreign_keys_carry_their_name_and_actions() -> IdeResult<()> {
     db.execute("p", "DROP SCHEMA oi_fk CASCADE", 10, &c).await?;
     Ok(())
 }
+
+/// Modify Table lists a table's own check constraints, and the statements it generates drop one
+/// by its name and add another.
+#[tokio::test]
+async fn check_constraints_are_listed_dropped_and_added() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP SCHEMA IF EXISTS oi_check CASCADE",
+        "CREATE SCHEMA oi_check",
+        "CREATE TABLE oi_check.lines (id INT PRIMARY KEY, qty INT NOT NULL, state VARCHAR(10), \
+         CONSTRAINT lines_qty_check CHECK (qty > 0), CONSTRAINT lines_state_check CHECK (state IN ('new', 'paid')))",
+        "CREATE TABLE oi_check.other (id INT PRIMARY KEY, CONSTRAINT other_check CHECK (id > 5))",
+    ] {
+        db.execute("p", stmt, 10, &c).await?;
+    }
+    let checks = |d: ide_db::TableDetails| d.checks.into_iter().map(|c| (c.name, c.expression)).collect::<Vec<_>>();
+    let listed = checks(db.table_details("p", "oi_check", "lines").await?);
+    let expected = [
+        ("lines_qty_check".to_owned(), "(qty > 0)".to_owned()),
+        (
+            "lines_state_check".to_owned(),
+            "((state)::text = ANY ((ARRAY['new'::character varying, 'paid'::character varying])::text[]))".to_owned(),
+        ),
+    ];
+    assert_eq!(listed, expected);
+    for stmt in [
+        "alter table oi_check.lines drop constraint lines_qty_check;",
+        "alter table oi_check.lines add constraint lines_check check (qty < id);",
+    ] {
+        db.execute("p", stmt, 10, &c).await?;
+    }
+    let listed = checks(db.table_details("p", "oi_check", "lines").await?);
+    assert_eq!(listed, [("lines_check".to_owned(), "(qty < id)".to_owned()), expected[1].clone()]);
+    db.execute("p", "DROP SCHEMA oi_check CASCADE", 10, &c).await?;
+    Ok(())
+}
