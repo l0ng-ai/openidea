@@ -93,6 +93,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   "org.intellij.plugins.markdown.ui.actions.styling.ToggleItalicAction": "markdown.toggleItalic",
   "org.intellij.plugins.markdown.ui.actions.styling.ToggleStrikethroughAction": "markdown.toggleStrikethrough",
   "org.intellij.plugins.markdown.ui.actions.styling.ToggleCodeSpanAction": "markdown.toggleCodeSpan",
+  "Markdown.Styling.CreateLink": "markdown.createLink",
   ConvertIndentsToSpaces: "code.convertIndentsToSpaces",
   ConvertIndentsToTabs: "code.convertIndentsToTabs",
   EditorSortLines: "code.sortLines",
