@@ -113,6 +113,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   Inline: "refactor.inline",
   Move: "refactor.move",
   SafeDelete: "refactor.safeDelete",
+  InvertBoolean: "refactor.invertBoolean",
   MembersPullUp: "refactor.pullMembersUp",
   MemberPushDown: "refactor.pushMembersDown",
   Run: "run.run",
