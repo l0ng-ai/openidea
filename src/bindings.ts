@@ -4101,7 +4101,7 @@ export const commands = {
 	 *  an OpenIDEA window is focused. `window_flash_taskbar(false)` stops it.
 	 */
 	windowRequestAttention: () => typedError<null, IdeError>(__TAURI_INVOKE("window_request_attention")),
-	/**  Appearance › Smooth scrolling for this window's web view (Linux only) */
+	/**  Appearance › Smooth scrolling for this window's web view (Linux and macOS) */
 	windowSetSmoothScrolling: (enabled: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_smooth_scrolling", { enabled })),
 	/**  Height of the web title bar in native logical pixels (CSS height × IDE zoom). */
 	windowSetTitlebarHeight: (height: number | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_titlebar_height", { height })),
@@ -7414,7 +7414,7 @@ export type AppearanceSettings_Deserialize = {
 	treeStickyScroll?: boolean,
 	/**  Most folders the sticky stack holds (1-20). */
 	treeStickyScrollMaxRows?: number,
-	/**  Linux: WebKit animates each mouse wheel step */
+	/**  Linux and macOS: animates each mouse wheel step */
 	smoothScrolling?: boolean,
 	fullPathInTitle?: boolean,
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
@@ -7515,7 +7515,7 @@ export type AppearanceSettings_Serialize = {
 	treeStickyScroll: boolean,
 	/**  Most folders the sticky stack holds (1-20). */
 	treeStickyScrollMaxRows: number,
-	/**  Linux: WebKit animates each mouse wheel step */
+	/**  Linux and macOS: animates each mouse wheel step */
 	smoothScrolling: boolean,
 	fullPathInTitle: boolean,
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */

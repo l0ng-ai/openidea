@@ -179,6 +179,26 @@ describe("mouse shortcuts", () => {
       expect(back).toHaveBeenCalledTimes(2);
     });
 
+    it("runs a shortcut for each modified step of a mouse wheel that scrolls smoothly", () => {
+      const glide = (on: boolean) => window.dispatchEvent(new CustomEvent("ide:wheel-glide", { detail: on }));
+      useKeymap.setState({ overrides: { "navigate.back": ["Ctrl+WheelUp"], "navigate.forward": ["WheelDown"] } });
+      glide(true);
+      try {
+        expect(wheel({ deltaY: -30 }, 0).defaultPrevented).toBe(false);
+        expect(wheel({ ctrlKey: true, deltaY: -4 }, 20).defaultPrevented).toBe(true);
+        expect(wheel({ ctrlKey: true, deltaY: -28 }, 40).defaultPrevented).toBe(true);
+        expect(back).toHaveBeenCalledTimes(2);
+        // One step without modifiers arrives in pieces but is still one shortcut.
+        for (const at of [60, 68, 76]) expect(wheel({ deltaY: 40 }, at, -120).defaultPrevented).toBe(true);
+        expect(forward).toHaveBeenCalledOnce();
+      } finally {
+        glide(false);
+      }
+      expect(wheel({ deltaY: -30 }, 500).defaultPrevented).toBe(false);
+      expect(wheel({ ctrlKey: true, deltaY: -20 }, 520).defaultPrevented).toBe(false);
+      expect(back).toHaveBeenCalledTimes(2);
+    });
+
     it("keeps the global wheel listener passive until a wheel shortcut is bound", () => {
       const target = new EventTarget() as unknown as Window;
       const addSpy = vi.spyOn(target, "addEventListener");

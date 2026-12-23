@@ -1614,7 +1614,7 @@ pub struct AppearanceSettings {
     pub tree_sticky_scroll: bool,
     /// Most folders the sticky stack holds (1-20).
     pub tree_sticky_scroll_max_rows: u8,
-    /// Linux: WebKit animates each mouse wheel step
+    /// Linux and macOS: animates each mouse wheel step
     pub smooth_scrolling: bool,
     pub full_path_in_title: bool,
     /// Project tabs of a window group take the width of their names instead of sharing the row.

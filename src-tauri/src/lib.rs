@@ -46,6 +46,8 @@ mod titlebar;
 mod tray;
 mod updates;
 mod web_server;
+#[cfg(target_os = "macos")]
+mod wheel_glide;
 #[cfg(any(windows, test))]
 mod window_display;
 mod window_groups;
@@ -359,6 +361,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 page_swipe::forget(window.label());
+                wheel_glide::forget(window.label());
                 titlebar::forget(window);
             }
             if windows::auxiliary_parent(window.label()).is_none() {

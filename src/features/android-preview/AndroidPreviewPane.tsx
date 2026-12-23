@@ -1986,6 +1986,7 @@ export function AndroidPreviewPane({
                       height={0}
                       role="img"
                       aria-label={sessionMode === "animation" ? tx("Animation preview") : tx("Interactive preview")}
+                      data-wheel-steps=""
                       onWheel={handleLiveWheel}
                       onPointerDown={(e) => {
                         if (sessionMode !== "interactive") return;

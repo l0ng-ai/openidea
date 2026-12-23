@@ -22,6 +22,7 @@ import {
   type Action,
 } from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
+import { wheelGlides } from "./wheelGlide";
 import { dispatchOverrides, shortcutFamilies, shortcutOverride, shortcutParent } from "./keymaps/shortcutInheritance";
 import { intellijMacos } from "./keymaps/intellij-macos";
 import { intellijClassicMacos } from "./keymaps/intellij-classic-macos";
@@ -1371,13 +1372,17 @@ export function installKeyboardDispatcher(
     };
     const direction = Math.sign(e.deltaY);
     // Treat a continuous burst as one gesture, including momentum. Modifiers pressed
-    // during the burst must not turn an ordinary scroll into a shortcut.
+    // during the burst must not turn an ordinary scroll into a shortcut. A wheel step with a
+    // modifier is never part of the smooth scroll before it.
+    const glides = wheelGlides();
+    const notch = glides ? MODIFIERS.some((m) => modifierHeld(e, m)) : isDiscreteWheelEvent(e);
+    if (glides && notch) wheelGesture = null;
     if (wheelGesture?.direction === direction && e.timeStamp - wheelGesture.at <= WHEEL_GESTURE_GAP_MS) {
       wheelGesture.at = e.timeStamp;
       if (wheelGesture.binding === stroke) consume();
       return;
     }
-    wheelGesture = isDiscreteWheelEvent(e) ? null : { direction, at: e.timeStamp, binding: null };
+    wheelGesture = notch ? null : { direction, at: e.timeStamp, binding: null };
     const match = effectiveBindings().findLast(([binding, id]) => {
       if (binding !== stroke || !supportsWheelShortcut(id)) return false;
       const action = actionForShortcut(id, stroke);

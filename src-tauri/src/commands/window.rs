@@ -265,7 +265,7 @@ pub fn window_request_attention(app: AppHandle, window: WebviewWindow) -> IdeRes
     Ok(())
 }
 
-/// Appearance › Smooth scrolling for this window's web view (Linux only)
+/// Appearance › Smooth scrolling for this window's web view (Linux and macOS)
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -274,7 +274,14 @@ pub fn window_set_smooth_scrolling(window: WebviewWindow, enabled: bool) -> IdeR
     window
         .with_webview(move |platform| crate::linux_webkit::set_smooth_scrolling(&platform, enabled))
         .map_err(|e| IdeError::internal(e.to_string()))?;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let label = window.label().to_owned();
+        window
+            .run_on_main_thread(move || crate::wheel_glide::set_enabled(&label, enabled))
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = (window, enabled);
     Ok(())
 }

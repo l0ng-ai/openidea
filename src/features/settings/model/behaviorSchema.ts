@@ -113,7 +113,7 @@ export interface AppearanceExtras {
    * Most folders the sticky stack holds, within `TREE_STICKY_MAX_ROWS`.
    */
   treeStickyScrollMaxRows: number;
-  /** IDEA "Smooth scrolling" (Linux: WebKitGTK animates each mouse wheel step). */
+  /** IDEA "Smooth scrolling" (Linux and macOS: animates each mouse wheel step). */
   smoothScrolling: boolean;
   fullPathInTitle: boolean;
   /** Project tabs of a window group take the width of their names instead of sharing the row. */

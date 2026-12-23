@@ -6,8 +6,9 @@
  * A run that started without ⌘/Ctrl (a scroll still coasting when ⌘ is pressed) never zooms
  * and keeps scrolling; a run that started with it stops zooming (and scrolling) once the deltas
  * keep shrinking, which is the inertia after the fingers left the trackpad. A wheel event
- * without ⌘/Ctrl always scrolls.
+ * without ⌘/Ctrl always scrolls. The steps of a mouse wheel have no inertia: each is its own run.
  */
+import { wheelGlides } from "./wheelGlide";
 
 const GESTURE_GAP_MS = 150;
 /** Consecutive shrinking deltas after which the rest of the run is inertia. */
@@ -29,7 +30,7 @@ export function wheelZoomStep(e: WheelLike): number | null {
   if (e === lastEvent) return lastResult;
   const mod = e.metaKey || e.ctrlKey;
   const abs = Math.abs(e.deltaY);
-  if (e.timeStamp - lastTime > GESTURE_GAP_MS) {
+  if (wheelGlides() || e.timeStamp - lastTime > GESTURE_GAP_MS) {
     run = { zoom: mod, prev: abs, shrinks: 0, inertia: false };
   } else {
     run.shrinks = abs < run.prev ? run.shrinks + 1 : 0;

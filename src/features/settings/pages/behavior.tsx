@@ -525,12 +525,12 @@ export function smoothScrollingHint(wayland: boolean, webkitVersion: string | nu
   return "Animates each mouse wheel step. Turn it off if scrolling stutters";
 }
 
-/** Linux (with desktop) only: WebKitGTK's wheel animation */
+/** Desktop app on Linux and macOS: on Windows, WebView2 animates the wheel by itself. */
 function SmoothScrollingRow() {
-  const linux = usePlatform((s) => s.os === "linux");
+  const supported = usePlatform((s) => s.os === "linux" || s.os === "macos");
   const wayland = usePlatform((s) => s.wayland);
   const webkitVersion = usePlatform((s) => s.webkitVersion);
-  if (!isTauri() || !linux) return null;
+  if (!isTauri() || !supported) return null;
   return (
     <BoundToggle
       k="appearance.smoothScrolling"

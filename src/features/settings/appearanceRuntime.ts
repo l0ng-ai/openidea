@@ -9,6 +9,7 @@ import { executeAction, type Action } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { uiFontFamily, uiIconFaces } from "@/platform/fonts";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { reducedMotion } from "@/platform/motion";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
@@ -201,12 +202,38 @@ function applyZoom(percent: number, root: HTMLElement) {
   else root.style.setProperty("zoom", String(percent / 100));
 }
 
+/** Where each mouse wheel step counts as one, so macOS must not split it into small scrolls. */
+const WHEEL_STEPS = ".xterm, [data-wheel-steps]";
+
+let smoothScrolling = false;
+let overWheelSteps = false;
 let lastSmoothScrolling: boolean | undefined;
 
-/** WebKitGTK only smooth scrolling */
 function applySmoothScrolling(enabled: boolean) {
-  if (enabled === lastSmoothScrolling || !isTauri() || hasMachineRoute() || usePlatform.getState().os !== "linux")
-    return;
+  if (!isTauri() || hasMachineRoute()) return;
+  const { os } = usePlatform.getState();
+  if (os !== "linux" && os !== "macos") return;
+  smoothScrolling = enabled;
+  if (os === "macos")
+    // The wheel too: a terminal can open under a pointer that stays still.
+    for (const type of ["mouseover", "wheel"] as const)
+      document.addEventListener(type, trackWheelSteps, { capture: true, passive: true });
+  syncSmoothScrolling();
+}
+
+function trackWheelSteps(e: MouseEvent) {
+  const over = e.target instanceof Element && !!e.target.closest(WHEEL_STEPS);
+  // The end of a scroll still reaches the view the pointer has just left.
+  if (e.type === "wheel" && !over) return;
+  overWheelSteps = over;
+  syncSmoothScrolling();
+}
+
+/** Linux: WebKitGTK's own animation. macOS: the app's (`wheel_glide.rs`), which follows the pointer and Reduce motion. */
+function syncSmoothScrolling() {
+  const native = usePlatform.getState().os === "linux";
+  const enabled = smoothScrolling && (native || (!overWheelSteps && !reducedMotion()));
+  if (enabled === lastSmoothScrolling) return;
   lastSmoothScrolling = enabled;
   call(commands.windowSetSmoothScrolling(enabled)).catch((e) => console.warn("cannot set smooth scrolling", e));
 }
