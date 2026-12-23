@@ -82,10 +82,13 @@ describe("filter expressions", () => {
     expect(tags("-(tag:glide|tag:flutter)")).toEqual(["chatty", "ActivityManager", ""]);
   });
 
-  it("matches a level by name, letter or list", () => {
+  it("matches a single level as a minimum, while comma lists stay exact", () => {
+    expect(tags("level:info")).toEqual(["ActivityManager", "Glide", "flutter"]);
     expect(tags("level:error")).toEqual(["flutter"]);
     expect(tags("level:w,e")).toEqual(["Glide", "flutter"]);
+    expect(tags("level:warn,error")).toEqual(["Glide", "flutter"]);
     expect(tags("level:ERROR")).toEqual(["flutter"]);
+    expect(tags("level:error,")).toEqual(["flutter"]);
   });
 
   it("matches pid and tid, and still #pid", () => {

@@ -228,7 +228,10 @@ class Parser {
   }
 }
 
-function levels(value: string): Set<LogcatLevel> {
+function levels(value: string): { chosen: Set<LogcatLevel>; minimum: boolean } {
+  // A single level is a minimum, matching Android Studio. A comma-separated list keeps
+  // the old exact-list meaning; a trailing comma makes a one-item list explicit.
+  const minimum = !value.includes(",");
   const names = value.split(",").map((part) => part.trim().toLowerCase());
   const chosen = new Set<LogcatLevel>();
   for (const name of names) {
@@ -236,7 +239,7 @@ function levels(value: string): Set<LogcatLevel> {
     if (!level) throw new QueryError(`Unknown level “${name}”`);
     chosen.add(level);
   }
-  return chosen;
+  return { chosen, minimum };
 }
 
 /** "5m" → milliseconds. */
@@ -305,8 +308,11 @@ function termMatcher(term: QueryTerm, mine: readonly string[]): Matcher {
       return (line) => hit(line.message);
     case "pid":
       return (line) => line.pid === Number(term.value) || line.tid === Number(term.value);
-    case "level":
-      return (line) => named!.has(line.level);
+    case "level": {
+      if (!named!.minimum) return (line) => named!.chosen.has(line.level);
+      const floor = LEVELS.indexOf([...named!.chosen][0]!);
+      return (line) => LEVELS.indexOf(line.level) >= floor && line.level !== "unknown";
+    }
     case "age": {
       const age = ageMs(value);
       return (line, at) => at - loggedAt(line) <= age;
