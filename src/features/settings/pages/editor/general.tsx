@@ -7,7 +7,12 @@
  */
 import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
-import { MAX_CODE_INSIGHT_FILE_SIZE_MB, OPT_IN_GUTTER_ICON_GROUPS, gutterIconGroupOn } from "@/platform/editorSettings";
+import {
+  MAX_CODE_INSIGHT_FILE_SIZE_MB,
+  MAX_VERTICAL_SCROLL_OFFSET,
+  OPT_IN_GUTTER_ICON_GROUPS,
+  gutterIconGroupOn,
+} from "@/platform/editorSettings";
 import { commands, isTauri } from "@/platform/ipc";
 import { Checkbox, Icon, Radio, type IconName } from "@/ui";
 import { Row, SearchLabel, Select } from "../../components/Form";
@@ -188,6 +193,14 @@ const GENERAL = editorPage({
             { value: "center", label: "Prefer scrolling editor canvas to keep caret line centered" },
             { value: "minimize", label: "Prefer moving caret line to minimize editor scrolling" },
           ],
+        },
+        {
+          t: "number",
+          key: `${P}.general.verticalScrollOffset`,
+          label: "Vertical scroll offset",
+          min: 0,
+          max: MAX_VERTICAL_SCROLL_OFFSET,
+          hint: "Lines to keep visible above and below the caret.",
         },
       ],
     },

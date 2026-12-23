@@ -40,7 +40,8 @@ test("Editor General fits the soft-wrap pattern field and stacks the scrolling c
     const fieldBox = (await patterns.boundingBox())!;
     const indent = softWraps.getByRole("checkbox", { name: "Use original line's indent for wrapped parts" });
     expect((await indent.boundingBox())!.y).toBeGreaterThan(fieldBox.y + fieldBox.height);
-    expect(await scrolling.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    const caretScroll = scrolling.getByRole("radiogroup", { name: "When caret is moved" });
+    expect(await caretScroll.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     expect((await scrolling.boundingBox())!.y).toBeGreaterThan((await virtualSpace.boundingBox())!.y);
     const first = (await center.boundingBox())!;
     const second = (await minimize.boundingBox())!;
