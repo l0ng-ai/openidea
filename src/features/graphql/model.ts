@@ -143,7 +143,10 @@ export function parseYaml(text: string): Value {
       const kv = keyOf(line.text);
       if (!kv) break;
       i++;
-      out[kv.key] = kv.value ? scalar(kv.value) : block(indent + 1);
+      const next = lines[i];
+      // The dashes of a key's list may line up with the key itself.
+      const aligned = next?.indent === indent && isItem(next.text);
+      out[kv.key] = kv.value ? scalar(kv.value) : aligned ? list(indent) : block(indent + 1);
     }
     return out;
   }
