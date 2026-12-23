@@ -104,6 +104,10 @@ The **Imports** tab sets how the TypeScript server writes the imports it adds (a
 
 With the caret on the `if` keyword or the condition of an `if` statement that has an `else`, `⌥⏎` / `Alt+Enter` offers **Flip 'if-else'**: it swaps the branches and negates the condition (`a === 1 && !b` becomes `a !== 1 || b`). Comparisons such as `a < b` become `!(a < b)`, because `a >= b` is not the opposite when a value is `NaN` or `undefined`. An `else if` moves into braces. The action is not offered when a comment sits next to a branch rather than inside it.
 
+### Flip comparison
+
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '<' to '>'** turns `a < b` into `b > a`, and **Flip '==='** turns `null === x` into `x === null`. It works for `==`, `!=`, `===`, `!==`, `<`, `>`, `<=` and `>=`, but not when one side uses a variable the other changes, as in `(n = read()) > n / 2`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
+
 ### De Morgan's laws
 
 With the caret on `&&` or `||`, `⌥⏎` / `Alt+Enter` offers **Replace '&&' with '||'** (or the reverse): `a && b` becomes `!(!a || !b)`, and `!(a && b)` becomes `!a || !b`. On `!(a && b)` it also works with the caret on the `!`. Where the value itself is used, as in `const x = a && b`, the action is offered only if the result is the same, that is, if both sides are comparisons or other booleans.
