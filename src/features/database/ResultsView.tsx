@@ -22,7 +22,7 @@ import { call, commands, type DbPlanNode, type DbQueryResult } from "@/platform/
 import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { setContext } from "@/platform/context";
 import { EmptyState, Icon, IconButton, Select, Spinner, Tabs, Tree, showContextMenu, T, Toolbar } from "@/ui";
-import { notifications } from "@/workbench/contributions";
+import { notifications, usePaneShown } from "@/workbench/contributions";
 import { ToolWindowContentTabs } from "@/workbench/toolwindows/ToolWindows";
 import { ChartView } from "./ChartView";
 import { ColumnsPopup } from "./ColumnsPopup";
@@ -893,13 +893,15 @@ function useLatestExecution(path?: string): [string, ConsoleExecution] | undefin
 }
 
 function ExecutingBar({ path, execution }: { path: string; execution: ConsoleExecution }) {
+  const shown = usePaneShown();
   const startedAt = execution.active?.startedAt ?? execution.startedAt;
   const canStop = useDatabase((s) => path in s.running);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (!shown) return;
     const timer = setInterval(() => setNow(Date.now()), 100);
     return () => clearInterval(timer);
-  }, [startedAt]);
+  }, [startedAt, shown]);
   const name = basename(path);
   const count = execution.statements;
   const index = execution.active ? execution.active.index + 1 : null;
