@@ -11,6 +11,7 @@ vi.mock("@/editor/refactor/introduce", async (original) => ({
   ...(await original<typeof import("@/editor/refactor/introduce")>()),
   hoistRefusal: vi.fn(async () => null),
 }));
+import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { cursorCharRight, history, redo, standardKeymap, undo } from "@codemirror/commands";
@@ -53,7 +54,10 @@ const MODES: Record<string, string> = {
   rust: "Rust",
   python: "Python",
   java: "Java",
+  go: "Go",
+  csharp: "C#",
   php: "PHP",
+  ruby: "Ruby",
 };
 
 let view: EditorView | null = null;
@@ -362,6 +366,155 @@ describe("Tab expansion", () => {
   });
 });
 
+describe("Go postfix templates", () => {
+  const expand = async (code: string, signature = "func f() error", rest = "") => {
+    const before = `package a\n\n${signature} {\n\t${code}`;
+    const v = await editor("go", `${before}\n}\n${rest}`, before.length, [indentUnit.of("\t")]);
+    if (!expandPostfixAtCaret(v)) return null;
+    await tick();
+    const doc = v.state.doc.toString();
+    return doc.slice(before.length - code.length, doc.length - `\n}\n${rest}`.length);
+  };
+  const returned = async (signature: string, rest?: string) =>
+    /return.*/.exec((await expand("err.rr", signature, rest))!)![0];
+
+  it.each([
+    ["items.forr", "for i, v := range items {\n\t\t\n\t}"],
+    ["err.notnil", "if err != nil {\n\t\t\n\t}"],
+    ["err.nil", "if err == nil {\n\t\t\n\t}"],
+    ["err.panic", "panic(err)"],
+    ["s.items.aappend", "s.items = append(s.items, )"],
+    ["n := items.cap", "n := cap(items)"],
+    ["err.rr", "if err != nil {\n\t\treturn err\n\t}"],
+    ["readErr.reterr", "if readErr != nil {\n\t\treturn readErr\n\t}"],
+    ["f.Close().rr", "if err := f.Close(); err != nil {\n\t\treturn err\n\t}"],
+    ["s.err.rr", "if err := s.err; err != nil {\n\t\treturn err\n\t}"],
+    ["Client{url}.Do().rr", "if err := (Client{url}.Do()); err != nil {\n\t\treturn err\n\t}"],
+    ["run(func() {}).rr", "if err := run(func() {}); err != nil {\n\t\treturn err\n\t}"],
+    ["ctx.Err().varCheckError", "err := ctx.Err()\n\tif err != nil {\n\t\treturn err\n\t}"],
+    ["db.Select(q).varCheckError", "selectValue, err := db.Select(q)\n\tif err != nil {\n\t\treturn err\n\t}"],
+    ["os.Open(name).varCheckError", "open, err := os.Open(name)\n\tif err != nil {\n\t\treturn err\n\t}"],
+  ])("expands %s", async (code, expected) => {
+    expect(await expand(code)).toBe(expected);
+  });
+
+  it("offers the error checks only where a statement can start", async () => {
+    expect(await expand("x := f.Close().rr")).toBeNull();
+    expect(await expand("call(os.Open(name).varCheckError")).toBeNull();
+  });
+
+  it.each([
+    ["func f()", "return"],
+    ["func f(open func() error)", "return"],
+    ["func (s *S) f()", "return"],
+    ["func (s *S) f(n int) (int, error)", "return 0, err"],
+    ["func f() (string, bool, float64, any, error)", 'return "", false, 0, nil, err'],
+    [
+      "func f() (*T, []T, map[string]T, chan T, func() T, interface{ M() }, error)",
+      "return nil, nil, nil, nil, nil, nil, err",
+    ],
+    ["func f() (x, y int, err error)", "return 0, 0, err"],
+    ["func f() ([2]int, struct{}, error)", "return [2]int{}, struct{}{}, err"],
+    ["func f() (int, error) /* why */", "return 0, err"],
+    ["func f() bool", "return false"],
+    ["func f() (int, *AppError)", "return 0, err"],
+    ["func f() (*ParseError, error)", "return nil, err"],
+  ])("returns zero values from %s", async (signature, expected) => {
+    expect(await returned(signature)).toBe(expected);
+  });
+
+  it("looks up a named type declared in the file", async () => {
+    const types =
+      "type P struct{ x int }\ntype (\n\tKind int\n\tQ = P\n\tBox[T any] struct{ v T }\n\tR interface{ M() }\n\tL L\n)\n";
+    expect(await returned("func f() (P, Q, Box[int], Kind, R, error)", types)).toBe(
+      "return P{}, Q{}, Box[int]{}, 0, nil, err",
+    );
+    // Struct or interface can't be told here; `*new(T)` compiles for both.
+    expect(await returned("func f[T any]() (T, io.Reader, Other, L, error)", types)).toBe(
+      "return *new(T), *new(io.Reader), *new(Other), *new(L), err",
+    );
+  });
+
+  it("returns the error when no function is found", async () => {
+    const v = await editor("go", "err.rr");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toContain("return err");
+  });
+
+  it("returns from the closest function literal", async () => {
+    expect(await expand("run(func() (int, error) {\n\terr.rr", "func f() error")).toContain("return 0, err");
+  });
+});
+
+it.each([
+  ["return", "  return foo({\n    a,\n  });"],
+  ["try", "  try {\n    foo({\n      a,\n    });\n  } catch (e) {\n    \n  }"],
+])("keeps the indentation of a multi-line expression in .%s", async (key, expected) => {
+  const v = await editor("typescript", `  foo({\n    a,\n  }).${key}`);
+  expect(expandPostfixAtCaret(v)).toBe(true);
+  await tick();
+  expect(v.state.doc.toString()).toBe(expected);
+});
+
+describe("C# postfix templates", () => {
+  const expand = async (code: string, rest = "") => {
+    const before = `class A\n{\n    void F()\n    {\n        ${code}`;
+    const v = await editor("csharp", `${before}${rest}\n    }\n}\n`, before.length, [indentUnit.of("    ")]);
+    if (!expandPostfixAtCaret(v)) return null;
+    await tick();
+    const doc = v.state.doc.toString();
+    return doc.slice(before.length - code.length, doc.length - "\n    }\n}\n".length);
+  };
+  const block = (head: string) => `${head}\n        {\n            \n        }`;
+
+  it.each([
+    ["ok.if", block("if (ok)")],
+    ["!list.Contains(x).if", block("if (!list.Contains(x))")],
+    ["ok.else", block("if (!ok)")],
+    ["await IsOpenAsync().else", block("if (!(await IsOpenAsync()))")],
+    ["user.null", block("if (user == null)")],
+    ["user!.Name.notnull", block("if (user!.Name != null)")],
+    ["user.nn", block("if (user != null)")],
+    ["items.foreach", block("foreach (var item in items)")],
+    ["items.for", block("for (var i = 0; i < items.Length; i++)")],
+    ["items.forr", block("for (var i = items.Length - 1; i >= 0; i--)")],
+    ["await LoadAsync().for", block("for (var i = 0; i < (await LoadAsync()).Length; i++)")],
+    ["ok.while", block("while (ok)")],
+    ["kind.switch", block("switch (kind)")],
+    ["_gate.lock", block("lock (_gate)")],
+    ["File.OpenRead(path).using", block("using (var resource = File.OpenRead(path))")],
+    ["user.Name.to", " = user.Name;"],
+    ["args.Object.var", "var objectValue = args.Object;"],
+    ["new List<int>().var", "var list = new List<int>();"],
+    ["new Person { Name = n }.var", "var person = new Person { Name = n };"],
+    ["new { a, b }.var", "var value = new { a, b };"],
+    ["await client.GetAsync(url).var", "var getAsync = await client.GetAsync(url);"],
+    ['$"hi {name}".return', 'return $"hi {name}";'],
+    ["items\n            .ToList().var", "var toList = items\n            .ToList();"],
+    ["item.yield", "yield return item;"],
+    ["new InvalidOperationException().throw", "throw new InvalidOperationException();"],
+    ["var a = ok.not", "var a = !ok"],
+    ["var a = LoadAsync().await", "var a = await LoadAsync()"],
+    ["var a = b.par", "var a = (b)"],
+    ["var a = b.cast", "var a = (() b)"],
+    ["var a = b.arg", "var a = Method(b)"],
+    ["var a = StringBuilder.new", "var a = new StringBuilder()"],
+    ["var a = List<int>.typeof", "var a = typeof(List<int>)"],
+    ["var a = text.parse", "var a = int.Parse(text)"],
+    ["var a = text.tryparse", "var a = int.TryParse(text, out var value)"],
+  ])("expands %s", async (code, expected) => {
+    expect(await expand(code)).toBe(expected);
+  });
+
+  it("offers statements only where one can start, and nothing in strings and comments", async () => {
+    expect(await expand("var a = items.foreach")).toBeNull();
+    expect(await expand("return ok.if")).toBeNull();
+    expect(await expand('Log("ok.par', '");')).toBeNull();
+    expect(await expand("// ok.par")).toBeNull();
+  });
+});
+
 describe("user postfix templates", () => {
   afterEach(() => updatePostfixSettings({ custom: [] }));
 
@@ -631,6 +784,59 @@ describe("Java .var", () => {
 });
 
 describe("surround with", () => {
+  it.each([
+    ["for", "for ($i = 0; $i < ; $i++) {", "}"],
+    ["foreach", "foreach ( as $value) {", "}"],
+    ["try / catch", "try {", "} catch (\\Exception $e) {\n    \n  }"],
+    ["function", "function () {", "}"],
+    ["//region...//endregion Comments", "//region Description", "//endregion"],
+  ])("wraps PHP lines in %s", async (label, open, close) => {
+    const doc = "<?php\nif ($a) {\n  $b = $a['x'];\n  echo \"$b {$a['y']}\";\n}\n";
+    const v = await editor("php", doc);
+    v.dispatch({ selection: EditorSelection.range(doc.indexOf("  $b"), doc.indexOf('";') + 2) });
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === label)!,
+      "",
+    );
+    await tick();
+    const pad = label.startsWith("//") ? "  " : "    ";
+    expect(v.state.doc.toString()).toBe(
+      `<?php\nif ($a) {\n  ${open}\n${pad}$b = $a['x'];\n${pad}echo "$b {$a['y']}";\n  ${close}\n}\n`,
+    );
+  });
+
+  it("types the PHP loop variable in every place it is used", async () => {
+    const doc = "<?php\nwork();\n";
+    const v = await editor("php", doc, doc.indexOf("work"));
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === "for")!,
+      "",
+    );
+    await tick();
+    v.dispatch(v.state.replaceSelection("n"));
+    expect(v.state.doc.toString()).toBe("<?php\nfor ($n = 0; $n < ; $n++) {\n  work();\n}\n");
+  });
+
+  it("starts the PHP foreach on the iterable, then goes to the value", async () => {
+    const doc = "<?php\nwork();\n";
+    const v = await editor("php", doc, doc.indexOf("work"));
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === "foreach")!,
+      "",
+    );
+    await tick();
+    v.dispatch(v.state.replaceSelection("$items"));
+    expect(tab(v)).toBe(true);
+    v.dispatch(v.state.replaceSelection("item"));
+    expect(v.state.doc.toString()).toBe("<?php\nforeach ($items as $item) {\n  work();\n}\n");
+  });
+
   it("wraps the selected lines", async () => {
     const doc = "def f():\n    a()\n    b()\n";
     const v = await editor("python", doc);
@@ -673,6 +879,95 @@ describe("surround with", () => {
     surroundWith(v);
     const labels = useChooser.getState().request!.items.map((i) => i.label);
     expect(labels).toEqual(["(expr)", "!(expr)"]);
+  });
+
+  const surround = async (doc: string, selection: string, label: string) => {
+    const v = await editor("ruby", doc);
+    const from = doc.indexOf(selection);
+    v.dispatch({ selection: EditorSelection.range(from, from + selection.length) });
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === label)!,
+      "",
+    );
+    await tick();
+    return v;
+  };
+
+  it.each([
+    ["if", "if ", "end"],
+    ["while", "while ", "end"],
+    ["unless", "unless ", "end"],
+    ["begin / end", "begin", "end"],
+    ["BEGIN { }", "BEGIN {", "}"],
+    ["END { }", "END {", "}"],
+    ["# region...# endregion Comments", "# region Description", "# endregion"],
+  ])("wraps Ruby lines in %s", async (label, open, close) => {
+    const v = await surround("load_all\nsave if ready?\nputs 1\n", "load_all\nsave if ready?", label);
+    const body = label.startsWith("#") ? "load_all\nsave if ready?" : "  load_all\n  save if ready?";
+    expect(v.state.doc.toString()).toBe(`${open}\n${body}\n${close}\nputs 1\n`);
+  });
+
+  it("keeps the indentation inside a Ruby method and puts the caret on the condition", async () => {
+    const v = await surround("def f\n  a\n  b do\n    c\n  end\nend\n", "  a\n  b do\n    c\n  end\n", "unless");
+    v.dispatch(v.state.replaceSelection("done?"));
+    expect(v.state.doc.toString()).toBe("def f\n  unless done?\n    a\n    b do\n      c\n    end\n  end\nend\n");
+  });
+
+  it.each([
+    ["a squiggly heredoc", "x = <<~SQL\n  select 1\nSQL"],
+    ["a heredoc with a call after it", "run(<<~SQL.strip, 1)\n  select 1\n  SQL"],
+    ["two heredocs", "f(<<~A, <<~'B')\none\nA\ntwo\nB"],
+    ["a heredoc after a regular expression", "s.gsub(/#/, <<~A)\n  z\nA"],
+    ["a heredoc with a quoted delimiter", 'x = <<~"END OF SQL"\n  a\nEND OF SQL'],
+  ])("includes the text of %s at the caret", async (_, code) => {
+    const v = await editor("ruby", `${code}\nputs 1\n`, 0);
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === "begin / end")!,
+      "",
+    );
+    await tick();
+    expect(v.state.doc.toString()).toBe(`begin\n${code.replace(/^/gm, "  ")}\nend\nputs 1\n`);
+  });
+
+  it("includes the text of a heredoc opened on the last selected line", async () => {
+    const v = await surround("a\nx = <<~SQL\n  select 1\nSQL\n", "a\nx = <<~SQL", "begin / end");
+    expect(v.state.doc.toString()).toBe("begin\n  a\n  x = <<~SQL\n    select 1\n  SQL\nend\n");
+  });
+
+  it("parenthesizes only the selected heredoc opener", async () => {
+    const v = await surround("x = <<~SQL\n  select 1\nSQL\n", "<<~SQL", "(expr)");
+    expect(v.state.doc.toString()).toBe("x = (<<~SQL)\n  select 1\nSQL\n");
+  });
+
+  it.each(["puts '<<~A'", "a # <<~A", "list <<item"])("takes only the line of %s at the caret", async (code) => {
+    const v = await editor("ruby", `${code}\nA\n`, 0);
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === "begin / end")!,
+      "",
+    );
+    await tick();
+    expect(v.state.doc.toString()).toBe(`begin\n  ${code}\nend\nA\n`);
+  });
+
+  it("offers BEGIN only in unindented Ruby code", async () => {
+    const doc = "a\ndef f\n  b\nend\n";
+    const labels = async (at: string) => {
+      surroundWith(await editor("ruby", doc, doc.indexOf(at)));
+      return useChooser.getState().request!.items.map((i) => i.label);
+    };
+    expect(await labels("a\n")).toContain("BEGIN { }");
+    expect(await labels("b\n")).not.toContain("BEGIN { }");
+  });
+
+  it("parenthesizes a Ruby expression", async () => {
+    const v = await surround("x = a + b\n", "a + b", "(expr)");
+    expect(v.state.doc.toString()).toBe("x = (a + b)\n");
   });
 });
 

@@ -3,8 +3,8 @@
 //! fingerprints of its API and constants ([`super::classfile`]). A build compiles the changed
 //! sources, then the sources of classes that refer to a class whose API changed (or to a
 //! subclass of one), round after round until no API changes. Sets compiled against this one
-//! read its log of API changes; a changed compile-time constant, which javac copies into the
-//! classes that use it, recompiles the whole set and every set compiled against it.
+//! read its log of API changes. A changed compile-time constant, which javac copies into the
+//! classes that use it without a reference, recompiles the sources that mention its name.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -20,7 +20,9 @@ pub(super) struct ClassRecord {
     #[serde(default)]
     pub refs: Vec<String>,
     pub api: u64,
-    pub constants: u64,
+    /// Field name → fingerprint of the constant.
+    #[serde(default)]
+    pub constants: BTreeMap<String, u64>,
 }
 
 impl ClassRecord {
@@ -36,14 +38,7 @@ impl ClassRecord {
         };
         (class.name, record)
     }
-
-    fn has_constants(&self) -> bool {
-        self.constants != NO_CONSTANTS
-    }
 }
-
-/// The constant fingerprint of a class without compile-time constants.
-pub(super) const NO_CONSTANTS: u64 = 0xcbf2_9ce4_8422_2325;
 
 /// The classes whose API one compilation of a set changed.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -52,8 +47,17 @@ pub(super) struct ApiChange {
     pub since: u64,
     pub generation: u64,
     pub classes: Vec<String>,
-    /// Everything counts as changed: a constant changed, or there was nothing to compare with.
+    /// The names of the compile-time constants that changed.
+    pub constants: Vec<String>,
+    /// Everything counts as changed: there was nothing to compare with.
     pub all: bool,
+}
+
+/// What changed in a set since the sets compiled against it last saw it.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Changes {
+    pub classes: BTreeSet<String>,
+    pub constants: BTreeSet<String>,
 }
 
 /// How many compilations' API changes a set keeps for the sets compiled against it; one that
@@ -98,27 +102,29 @@ pub(super) struct SetState {
 }
 
 impl SetState {
-    /// The classes whose API changed since generation `since`; `None` when unknown (the log
+    /// The API and constant changes since generation `since`; `None` when unknown (the log
     /// doesn't reach back that far) or when everything counts as changed.
-    pub fn changes_since(&self, since: u64) -> Option<BTreeSet<String>> {
-        let mut changed = BTreeSet::new();
+    pub fn changes_since(&self, since: u64) -> Option<Changes> {
+        let mut changed = Changes::default();
         let mut at = since;
         while at != self.generation {
             let change = self.changes.iter().find(|c| c.since == at)?;
             if change.all {
                 return None;
             }
-            changed.extend(change.classes.iter().cloned());
+            changed.classes.extend(change.classes.iter().cloned());
+            changed.constants.extend(change.constants.iter().cloned());
             at = change.generation;
         }
         Some(changed)
     }
 
-    pub fn log(&mut self, generation: u64, classes: BTreeSet<String>, all: bool) {
+    pub fn log(&mut self, generation: u64, changed: Changes, all: bool) {
         self.changes.push(ApiChange {
             since: self.generation,
             generation,
-            classes: classes.into_iter().collect(),
+            classes: changed.classes.into_iter().collect(),
+            constants: changed.constants.into_iter().collect(),
             all,
         });
         if self.changes.len() > CHANGE_LOG {
@@ -184,12 +190,52 @@ pub(super) fn shadowed_sources(classes: &BTreeMap<String, ClassRecord>, added: &
         .collect()
 }
 
+/// Whether a Java source may use one of the constants named `names`: javac leaves no trace of a
+/// constant in the class, so the name in the text is what tells.
+pub(super) fn mentions(source: &[u8], names: &BTreeSet<String>) -> bool {
+    // UTF-16, or a name whose bytes depend on the source's encoding.
+    if source.contains(&0) || names.iter().any(|n| !n.is_ascii()) {
+        return true;
+    }
+    let unescaped = source.windows(2).any(|w| w == b"\\u").then(|| unescape(source));
+    unescaped
+        .as_deref()
+        .unwrap_or(source)
+        .split(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')))
+        .any(|word| !word.is_empty() && std::str::from_utf8(word).is_ok_and(|word| names.contains(word)))
+}
+
+/// `source` with its ASCII `\uXXXX` escapes (JLS §3.3) replaced.
+fn unescape(source: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(source.len());
+    let mut rest = source;
+    while let Some((&first, after)) = rest.split_first() {
+        let digits = after.iter().position(|b| *b != b'u').filter(|n| first == b'\\' && *n > 0);
+        let code = digits
+            .and_then(|n| after.get(n..n + 4))
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok())
+            .filter(u8::is_ascii);
+        match (code, digits) {
+            (Some(code), Some(n)) => {
+                out.push(code);
+                rest = &after[n + 4..];
+            }
+            _ => {
+                out.push(first);
+                rest = after;
+            }
+        }
+    }
+    out
+}
+
 /// What one round's classes changed, compared with the classes the round replaced.
 #[derive(Debug, Default)]
 pub(super) struct RoundDiff {
     pub api: BTreeSet<String>,
     pub added: BTreeSet<String>,
-    pub constants: bool,
+    /// The names of the constants that changed, went or came.
+    pub constants: BTreeSet<String>,
 }
 
 pub(super) fn diff(old: &BTreeMap<String, ClassRecord>, new: &BTreeMap<String, ClassRecord>) -> RoundDiff {
@@ -200,9 +246,12 @@ pub(super) fn diff(old: &BTreeMap<String, ClassRecord>, new: &BTreeMap<String, C
                 if before.api != record.api {
                     out.api.insert(name.clone());
                 }
-                if before.constants != record.constants {
-                    out.constants = true;
-                }
+                let (a, b) = (&before.constants, &record.constants);
+                let changed = a
+                    .iter()
+                    .filter(|(n, c)| b.get(*n) != Some(*c))
+                    .chain(b.iter().filter(|(n, _)| !a.contains_key(*n)));
+                out.constants.extend(changed.map(|(n, _)| n.clone()));
             }
             None => {
                 out.api.insert(name.clone());
@@ -213,7 +262,7 @@ pub(super) fn diff(old: &BTreeMap<String, ClassRecord>, new: &BTreeMap<String, C
     for (name, before) in old {
         if !new.contains_key(name) {
             out.api.insert(name.clone());
-            out.constants |= before.has_constants();
+            out.constants.extend(before.constants.keys().cloned());
         }
     }
     out

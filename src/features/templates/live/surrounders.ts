@@ -13,6 +13,8 @@ export interface Surrounder {
   body: string;
   variables?: TemplateVariable[];
   kind: "statement" | "expression";
+  /** Valid only outside any block (Ruby's `BEGIN`). */
+  topLevel?: boolean;
 }
 
 type Def = Omit<Surrounder, "id" | "kind"> & { kind?: Surrounder["kind"] };
@@ -132,6 +134,17 @@ const python = set("python", [
   { description: "not (expr)", body: "not ($SELECTION$)$END$", kind: "expression" },
 ]);
 
+const ruby = set("ruby", [
+  { description: "if", body: "if $COND$\n\t$SELECTION$\nend$END$" },
+  { description: "while", body: "while $COND$\n\t$SELECTION$\nend$END$" },
+  { description: "unless", body: "unless $COND$\n\t$SELECTION$\nend$END$" },
+  { description: "begin / end", body: "begin\n\t$SELECTION$\nend$END$" },
+  { description: "BEGIN { }", body: braceBlock("BEGIN"), topLevel: true },
+  { description: "END { }", body: braceBlock("END") },
+  spacedRegion("#"),
+  parens,
+]);
+
 const go = set("go", [
   { description: "if", body: braceBlock("if $COND$") },
   { description: "if / else", body: "if $COND$ {\n\t$SELECTION$\n} else {\n\t$END$\n}" },
@@ -181,15 +194,41 @@ const cLike = set("c", [
   notParens,
 ]);
 
+/** PHP's `$` is written `$$` in a template body. */
+const php = set("php", [
+  { description: "if", body: braceBlock("if ($COND$)") },
+  { description: "if / else", body: "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}" },
+  { description: "while", body: braceBlock("while ($COND$)") },
+  { description: "do / while", body: "do {\n\t$SELECTION$\n} while ($COND$);$END$" },
+  { description: "for", body: braceBlock("for ($$$I$ = 0; $$$I$ < $N$; $$$I$++)"), variables: [v("I", '"i"')] },
+  {
+    description: "foreach",
+    body: braceBlock("foreach ($ITERABLE$ as $$$VALUE$)"),
+    variables: [v("ITERABLE"), v("VALUE", '"value"')],
+  },
+  {
+    description: "try / catch",
+    body: "try {\n\t$SELECTION$\n} catch ($EXC$ $$e) {\n\t$END$\n}",
+    variables: [v("EXC", '"\\\\Exception"')],
+  },
+  { description: "function", body: braceBlock("function $NAME$()") },
+  { description: "{ }", body: "{\n\t$SELECTION$\n}$END$" },
+  region("//"),
+  parens,
+  notParens,
+]);
+
 const BY_LANGUAGE: Record<string, readonly Surrounder[]> = {
   java,
   kotlin,
   python,
+  ruby,
   go,
   zig,
   rust,
+  php,
   ...Object.fromEntries(TS_LANGS.map((l) => [l, js])),
-  ...Object.fromEntries(["c", "cpp", "csharp", "swift", "scala", "dart", "php", "objective-c"].map((l) => [l, cLike])),
+  ...Object.fromEntries(["c", "cpp", "csharp", "swift", "scala", "dart", "objective-c"].map((l) => [l, cLike])),
 };
 
 export interface SurroundSelection {
@@ -197,11 +236,14 @@ export interface SurroundSelection {
   lines: boolean;
   /** The text is a non-empty part of a single line. */
   inline: boolean;
+  /** The text's first line is indented, so it is likely inside a block. */
+  indented?: boolean;
 }
 
 export function surroundersFor(language: string, sel: SurroundSelection): Surrounder[] {
   const all = BY_LANGUAGE[language] ?? [];
-  const statements = sel.lines || !sel.inline ? all.filter((s) => s.kind === "statement") : [];
+  const statements =
+    sel.lines || !sel.inline ? all.filter((s) => s.kind === "statement" && !(s.topLevel && sel.indented)) : [];
   const expressions = sel.inline ? all.filter((s) => s.kind === "expression") : [];
   return [...statements, ...expressions];
 }

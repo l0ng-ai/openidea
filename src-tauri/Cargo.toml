@@ -59,6 +59,7 @@ ide-agent.workspace = true
 ide-db.workspace = true
 ide-web.workspace = true
 ide-ssh.workspace = true
+ide-account.workspace = true
 ide-remote.workspace = true
 ide-host.workspace = true
 ide-command.workspace = true

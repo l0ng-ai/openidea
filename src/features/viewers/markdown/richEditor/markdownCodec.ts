@@ -103,6 +103,9 @@ function convertInlineTokens(tokens: readonly Token[] | undefined, marks: readon
   const out: JSONContent[] = [];
   for (const token of tokens) {
     switch (token.type) {
+      // A task item with blank lines has its checkbox inside the first paragraph; `checked` already holds it.
+      case "checkbox":
+        break;
       case "text": {
         const t = token as Tokens.Text;
         if (t.tokens?.length) {
@@ -573,10 +576,17 @@ function sameMark(a: MarkSpec, b: MarkSpec): boolean {
   return a.type === b.type && a.attrs?.href === b.attrs?.href && a.attrs?.title === b.attrs?.title;
 }
 
+const DELIMITERS: Partial<Record<MarkSpec["type"], string>> = { strike: "~~", bold: "**", italic: "*" };
+
 function wrapInMark(inner: string, mark: MarkSpec): string {
-  if (mark.type === "strike") return `~~${inner}~~`;
-  if (mark.type === "bold") return `**${inner}**`;
-  if (mark.type === "italic") return `*${inner}*`;
+  const delimiter = DELIMITERS[mark.type];
+  if (delimiter) {
+    // Spaces go outside: `**bold **` is not emphasis, its asterisks would show as text.
+    const text = inner.trim();
+    if (!text) return inner;
+    const start = inner.indexOf(text);
+    return inner.slice(0, start) + delimiter + text + delimiter + inner.slice(start + text.length);
+  }
   const title = typeof mark.attrs?.title === "string" ? mark.attrs.title : null;
   return `[${inner}](${formatDestination(String(mark.attrs?.href ?? ""))}${formatTitle(title)})`;
 }
@@ -663,7 +673,8 @@ function isListNodeType(type: string | undefined): boolean {
 
 function serializeListItem(item: JSONContent, marker: string, startLine = 0, itemLines?: number[]): string {
   itemLines?.push(startLine);
-  const indent = " ".repeat(marker.length);
+  // The checkbox is content, so what follows it lines up with the bullet's text: four more spaces would be code.
+  const indent = " ".repeat(item.type === "taskItem" ? 2 : marker.length);
   const blocks = item.content ?? [{ type: "paragraph" }];
   const rendered: string[] = [];
   let line = startLine;

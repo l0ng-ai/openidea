@@ -16,7 +16,7 @@ import { entryGutter, type ScriptEntry } from "./npmGutter";
 
 const SHELL = new Set(["sh", "bash", "zsh", "shell", "shellscript", "shell-script", "console"]);
 const POWERSHELL = new Set(["powershell", "pwsh", "ps1"]);
-const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
+const FENCE = /^( {0,3})(`{3,}|~{3,})\s*([^\s`]*)/;
 
 export interface CommandEntry extends ScriptEntry {
   kind: "block" | "line";
@@ -40,9 +40,32 @@ function stripComment(line: string): string {
 /** A `$` prompt; `$HOME`, `${x}` and `$(x)` start the command itself. */
 const PROMPT = /^\s*\$(?=\s|$)/;
 
-/** Shell lines without a leading `$` prompt or trailing comments; empty lines dropped. */
+/** A here-document's redirection, `<<EOF`, `<<-EOF` or `<<'EOF'`; `<<<` is a here-string. */
+const HEREDOC = /(?:^|[^<])<<(-?)[ \t]*(["']?)([A-Za-z_][\w.-]*)\2/;
+
+/** The index of the line that ends the here-document `command` (at `index`) starts, or -1. */
+function heredocEnd(lines: readonly string[], index: number, command: string): number {
+  const [, dash, , word] = HEREDOC.exec(command) ?? [];
+  return word ? lines.findIndex((l, i) => i > index && (dash ? l.replace(/^\t+/, "") : l) === word) : -1;
+}
+
+/**
+ * Shell lines without a leading `$` prompt or trailing comments; empty lines dropped. The text of a
+ * here-document is input, not commands: it stays as written, except for leading tabs, which the
+ * terminal's shell would take for a completion request.
+ */
 export function trimPrompt(lines: readonly string[]): string[] {
-  return lines.map((line) => stripComment(line.replace(PROMPT, "")).trim()).filter(Boolean);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const command = stripComment(lines[i]!.replace(PROMPT, "")).trim();
+    if (!command) continue;
+    out.push(command);
+    const end = heredocEnd(lines, i, command);
+    if (end < 0) continue;
+    out.push(...lines.slice(i + 1, end + 1).map((l) => l.replace(/^\t+/, "")));
+    i = end;
+  }
+  return out;
 }
 
 /**
@@ -55,12 +78,14 @@ export function markdownCommands(text: string, accepts: (line: string) => boolea
   for (let i = 0; i < lines.length; i++) {
     const open = FENCE.exec(lines[i]!);
     if (!open) continue;
-    const marker = open[1]!;
-    const language = open[2]!.toLowerCase();
+    const marker = open[2]!;
+    const language = open[3]!.toLowerCase();
+    // An indented fence's lines lose that indentation, as in the rendered block.
+    const indent = new RegExp(`^ {0,${open[1]!.length}}`);
     const close = new RegExp(`^ {0,3}${marker[0] === "`" ? "`" : "~"}{${marker.length},}\\s*$`);
     let end = i + 1;
     while (end < lines.length && !close.test(lines[end]!)) end++;
-    const body = lines.slice(i + 1, end).map((l) => l.replace(/\r$/, ""));
+    const body = lines.slice(i + 1, end).map((l) => l.replace(/\r$/, "").replace(indent, ""));
     if (SHELL.has(language) || POWERSHELL.has(language)) {
       const commands = POWERSHELL.has(language) ? body.filter((l) => l.trim()) : trimPrompt(body);
       if (commands.length) out.push({ kind: "block", name: `block:${i}`, line: i, lines: commands });
