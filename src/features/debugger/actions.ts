@@ -728,7 +728,8 @@ export function registerDebugActions(): () => void {
         const { path, breakpoint } = arg as { path: string; breakpoint: McpBreakpoint };
         await flushBreakpoints();
         const line = Math.max(0, breakpoint.line - 1);
-        const list = breakpointsOf(path).filter((b) => b.line !== line);
+        const current = breakpointsOf(path);
+        const list = current.filter((b) => b.line !== line);
         setFileBreakpoints(
           path,
           sortByLine([
@@ -740,6 +741,8 @@ export function registerDebugActions(): () => void {
               logMessage: breakpoint.logMessage ?? null,
               // A log message makes a logpoint (DAP never suspends for it).
               suspend: breakpoint.logMessage ? false : undefined,
+              // The user's note about the line isn't part of the agent's edit.
+              description: current.find((b) => b.line === line)?.description,
             }),
           ]),
         );

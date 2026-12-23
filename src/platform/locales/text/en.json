@@ -2241,6 +2241,8 @@
   "Duration": "Duration",
   "Duration unit": "Duration unit",
   "E-mail:": "E-mail:",
+  "Edit Description": "Edit Description",
+  "Edit Description…": "Edit Description…",
   "Edit mode": "Edit mode",
   "ERROR, WARN, INFO, DEBUG and TRACE lines take the colour of their level; colours the program prints itself are kept.": "ERROR, WARN, INFO, DEBUG and TRACE lines take the colour of their level; colours the program prints itself are kept.",
   "EF Core": "EF Core",
