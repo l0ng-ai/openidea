@@ -50,6 +50,58 @@ describe("detectRunTargets", () => {
     expect(at("src/examples/demo/main.rs")).toEqual([]);
   });
 
+  it("rust: an async runtime's main is a program, not a test", () => {
+    const at = (attr: string, path = "src/main.rs") =>
+      pick(detectRunTargets(`${attr}\nasync fn main() {}\nfn next() {}`, path));
+    for (const attr of ["#[tokio::main]", '#[tokio::main(flavor = "current_thread")]', "#[async_std::main]"])
+      expect(at(attr)).toEqual([[1, "main", ""]]);
+    expect(at("#[actix_rt::main]", "src/bin/tool.rs")).toEqual([[1, "main", ""]]);
+    expect(at("#[tokio::main]", "src/lib.rs")).toEqual([]);
+    expect(at("#[rstest::fixture]")).toEqual([[1, "main", ""]]);
+  });
+
+  it("rust: test attributes of the runtimes and test crates", () => {
+    const attrs = [
+      "#[tokio::test]",
+      '#[tokio::test(flavor = "multi_thread")]',
+      "#[::core::prelude::v1::test]",
+      "#[rstest]",
+      "#[rstest::rstest]",
+      '#[test_case(1, 2; "adds")]',
+      "#[test_case::test_case(1)]",
+    ];
+    for (const attr of attrs)
+      expect(pick(detectRunTargets(`${attr}\nfn x() {}`, "src/lib.rs"))).toEqual([[1, "test", "x"]]);
+  });
+
+  it("rust: attributes on the line of the item they mark", () => {
+    const src = [
+      "#[tokio::main] async fn main() {}", // 0
+      "mod plain {",
+      "    #[test] fn a() {}", // 2
+      "}",
+      "#[cfg(test)] mod checks {", // 4
+      "    #[test] #[ignore] pub fn b() {}", // 5
+      "    #[rstest] #[case([1, 2])] fn c(#[case] v: [u8; 2]) {}", // 6
+      "    #[inline] fn helper() {}",
+      "    #[test] /* slow */",
+      "    fn d() {}", // 9
+      "    #[rstest]",
+      '    #[case("](http://x)")]',
+      "    fn e(#[case] s: &str) {}", // 12
+      "}",
+    ].join("\n");
+    expect(pick(detectRunTargets(src, "src/main.rs"))).toEqual([
+      [0, "main", ""],
+      [2, "test", "plain/a"],
+      [4, "suite", "checks"],
+      [5, "test", "checks/b"],
+      [6, "test", "checks/c"],
+      [9, "test", "checks/d"],
+      [12, "test", "checks/e"],
+    ]);
+  });
+
   it("js/ts: describe chains and test names", () => {
     const src = [
       "describe('math', () => {",
