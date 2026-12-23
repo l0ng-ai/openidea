@@ -4750,7 +4750,9 @@ turnDiffs?: AgentToolDiff[];
  *  What the turn this message started changed; recorded when it ended, `None` when
  *  it touched no files (and in tasks saved before this was kept).
  */
-turnSummary?: AgentTurnSummary | null } | { type: "agent"; text: string } | 
+turnSummary?: AgentTurnSummary | null } | { type: "agent"; text: string; 
+/**  When the agent started this message (ms since the epoch); `None` in tasks saved before or replayed history. */
+sentMs?: number | null } | 
 /**  A question that can be answered while the agent keeps working, or after the turn ends. */
 { type: "question"; id: string; title: string; questions: AgentQuestion[]; 
 /**  The submitted answers, or `Skipped`; `None` while unanswered. */

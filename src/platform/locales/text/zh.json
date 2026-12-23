@@ -13253,6 +13253,7 @@
   "Updated to r{revision}": "已更新至 r{revision}",
   "Updated to {0}. New sessions will use this version.": "已更新到 {0}。新会话将使用此版本。",
   "Updated working copy": "已更新工作副本",
+  "Updated {age} ago": "{age} 前更新",
   "Updated {n} branch": "已更新 {n} 个分支",
   "Updated {n} branches": "已更新 {n} 个分支",
   "Updated {updated} plugins": "已更新 {updated} 个插件",
