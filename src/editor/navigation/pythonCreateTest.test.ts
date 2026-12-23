@@ -13,7 +13,7 @@ import {
   type OverlayContribution,
 } from "@/workbench/contributions";
 import { createPythonTest } from "./pythonCreateTest";
-import { PYTHON_CREATE_TEST_DIALOG_ID } from "./pythonCreateTestDialog";
+import { PYTHON_CREATE_TEST_DIALOG_ID } from "./pythonTestDialogStore";
 import type { PythonTestSettings } from "./pythonTests";
 
 const hint = vi.hoisted(() => ({ showHint: vi.fn() }));
@@ -24,7 +24,7 @@ vi.mock("@/editor/lsp/memberChooser", async (orig) => ({
   chooseMembers: chooser.chooseMembers,
 }));
 const dialog = vi.hoisted(() => ({ choosePythonTest: vi.fn() }));
-vi.mock("./pythonCreateTestDialog", async (orig) => ({
+vi.mock("./pythonTestDialogStore", async (orig) => ({
   ...(await orig<object>()),
   choosePythonTest: dialog.choosePythonTest,
 }));

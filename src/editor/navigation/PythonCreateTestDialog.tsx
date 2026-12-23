@@ -7,7 +7,7 @@ import {
   usePythonCreateTestDialog,
   type PythonTestDialogRequest,
   type PythonTestDialogResult,
-} from "./pythonCreateTestDialog";
+} from "./pythonTestDialogStore";
 import styles from "./PythonCreateTestDialog.module.css";
 
 const FRAMEWORKS: readonly SelectOption<PythonTestFramework>[] = [

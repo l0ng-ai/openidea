@@ -11,7 +11,7 @@ import { call, commands } from "@/platform/ipc";
 import { basename, samePath, useProject } from "@/platform/project";
 import { currentRoots } from "@/platform/projectRoots";
 import { editorService, useContributions } from "@/workbench/contributions";
-import { choosePythonTest, PYTHON_CREATE_TEST_DIALOG_ID, type PythonTestDialogResult } from "./pythonCreateTestDialog";
+import { choosePythonTest, PYTHON_CREATE_TEST_DIALOG_ID, type PythonTestDialogResult } from "./pythonTestDialogStore";
 import {
   pytestStubEdit,
   pythonImportPath,

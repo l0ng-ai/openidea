@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { EditorView } from "@codemirror/view";
 import { PythonCreateTestDialog } from "./PythonCreateTestDialog";
-import { choosePythonTest, usePythonCreateTestDialog, type PythonTestDialogResult } from "./pythonCreateTestDialog";
+import { choosePythonTest, usePythonCreateTestDialog, type PythonTestDialogResult } from "./pythonTestDialogStore";
 
 const view = { focus: vi.fn() } as unknown as EditorView;
 const defaults = {
