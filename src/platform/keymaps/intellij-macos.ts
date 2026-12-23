@@ -621,6 +621,11 @@ export const intellijMacos: Record<string, string[]> = {
   "find.popup.previousResult": ["Meta+Shift+G"],
   "find.popup.openResult": jumpToSource,
   "find.popup.recentSearches": ["Alt+Down"],
+  // After Go to Declaration, Save As and Copy Path, whose keys these take in a Markdown file.
+  "markdown.toggleBold": ["Meta+B"],
+  "markdown.toggleItalic": ["Meta+I"],
+  "markdown.toggleStrikethrough": ["Meta+Shift+S"],
+  "markdown.toggleCodeSpan": ["Meta+Shift+C"],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Meta+Shift+Enter"],

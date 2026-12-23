@@ -96,6 +96,7 @@ import {
   unfoldAtCaret,
 } from "./cm/folding";
 import { fillParagraph } from "./cm/fillParagraph";
+import { markdownStyleChange, toggleMarkdownStyle, type MarkdownStyle } from "./cm/markdownStyle";
 import { cursorLineEnd } from "./cm/smartKeys";
 import { convertIndentsToSpaces, convertIndentsToTabs, reverseLines, sortLines, uniqueLines } from "./cm/lines";
 import { canEscapeEntities, escapeEntities } from "./cm/escapeEntities";
@@ -1046,6 +1047,19 @@ export function registerEditorActions(): () => void {
     });
   const edit = diffText(true);
   const caret = diffText(false);
+  /** Disabled in code and on links, where the shortcut is left to Go to Declaration and the like. */
+  const markdownStyle = (id: string, title: string, style: MarkdownStyle, keywords: string[]) =>
+    text(id, title, (v) => toggleMarkdownStyle(v, style), {
+      category: "Markdown",
+      when: `(${TEXT_WHEN}) && editorLangId == markdown`,
+      // Ahead of the actions with the same shortcut.
+      keyWhen: "editorTextFocus",
+      keywords: ["markdown", ...keywords],
+      enabled: () => {
+        const view = focusedCellEditor() ?? activeSlot()?.view;
+        return !!view && markdownStyleChange(view.state, style) !== null;
+      },
+    });
   const completionOpen = (view: EditorView) => completionStatus(view.state) === "active";
   const lineStart = (view: EditorView, select: boolean) => {
     if (!editorPrefs().smartKeys.smartHome) return (select ? selectLineStart : cursorLineStart)(view);
@@ -1718,6 +1732,10 @@ export function registerEditorActions(): () => void {
         keywords: ["wrap", "reflow", "rewrap comment"],
       },
     ),
+    markdownStyle("markdown.toggleBold", "Bold", "bold", ["strong"]),
+    markdownStyle("markdown.toggleItalic", "Italic", "italic", ["emphasis"]),
+    markdownStyle("markdown.toggleStrikethrough", "Strikethrough", "strikethrough", []),
+    markdownStyle("markdown.toggleCodeSpan", "Code", "code", ["inline code", "code span"]),
     edit("code.convertIndentsToSpaces", "Convert Indents to Spaces", (v) => convertIndentsToSpaces(v), {
       category: "Edit",
       keywords: ["tabs", "indentation"],
