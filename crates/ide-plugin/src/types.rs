@@ -47,6 +47,8 @@ pub struct Invocation {
     pub selected_paths: Vec<PathBuf>,
     /// Git menu selection captured by the invoking workbench.
     pub git_action: Option<GitActionContext>,
+    /// A destructive MCP tool call the user confirmed (or lets run without confirmation).
+    pub confirmed_tool_call: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

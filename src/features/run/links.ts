@@ -24,6 +24,8 @@ export interface FileTarget {
   resolve: "path" | "name" | "rubyTest" | "pythonModule";
   /** JVM frames: the class's binary name (`com.acme.OrderController$Inner`). */
   className?: string;
+  /** A logger's class, its package maybe shortened, rather than a stack frame's file. */
+  jvmClass?: boolean;
   /**
    * No line: the describe chain and name of a JS test (Cypress prints no line), or the class chain
    * and name of a Python test, found in the file.
@@ -63,6 +65,10 @@ const FILE_URL_RE = new RegExp(
 );
 const PYTHON_RE = /File "([^"]+)", line (\d+)/g;
 const JVM_FRAME_RE = /\(([\p{L}\p{M}\w$.-]+\.(?:java|kt|kts|scala|groovy|clj)):(\d+)\)/gu;
+/** `com.acme.OrderService`, `c.a.OrderService$Item`: a lower-case package, in full or shortened, and a class. */
+const LOGGER_CLASS_RE =
+  /(?:^|[^\p{L}\p{M}\p{N}_$./\\-])((?:[\p{Ll}_][\p{L}\p{M}\p{N}_$]*\.)+\p{Lu}[\p{L}\p{M}\p{N}_$]*)/gu;
+const LOG_LEVEL_RE = /\b(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b/i;
 const NODE_SUFFIX_RE = /(\.[A-Za-z]\w{0,9}):(\d+):(\d+)/g;
 const GENERIC_SUFFIX_RE = /(\.[A-Za-z]\w{0,9})(?::\[?(\d+)(?::(\d+)|,(\d+)\])?|\((\d+)(?:,(\d+))?\))/g;
 
@@ -272,7 +278,7 @@ function trimUrl(url: string): string {
 }
 
 /** Merges sorted non-overlapping `added` links into sorted non-overlapping `existing` links. */
-function mergeLinks(existing: OutputLink[], added: OutputLink[]): OutputLink[] {
+export function mergeLinks(existing: OutputLink[], added: OutputLink[]): OutputLink[] {
   if (added.length === 0) return existing;
   if (existing.length === 0) return added;
   const out: OutputLink[] = [];
@@ -444,6 +450,39 @@ export function findOutputLinks(text: string): OutputLink[] {
   }
 
   return links;
+}
+
+/**
+ * The class names a JVM logger printed in a log line, not looked up yet. The console asks for them
+ * when a line is hovered: doing it while output streams in would slow a busy console down.
+ */
+export function findJvmLoggerLinks(text: string): OutputLink[] {
+  // A stack frame links its file already.
+  if (text.length > 4000 || !LOG_LEVEL_RE.test(text) || /^\s*at\s/.test(text)) return [];
+  const links = findOutputLinks(text);
+  const free = makeOverlapFilter(links);
+  const found: OutputLink[] = [];
+  for (const m of text.matchAll(LOGGER_CLASS_RE)) {
+    const className = m[1]!;
+    const end = m.index + m[0].length;
+    const start = end - className.length;
+    if (!free(start, end)) continue;
+    // `com.acme.Foo.bar(Foo.java:42)`: the line of its own link.
+    const frame = links.find((l) => l.kind === "file" && l.target.className === className);
+    found.push({
+      kind: "file",
+      start,
+      end,
+      target: {
+        path: className,
+        line: frame?.kind === "file" ? frame.target.line : undefined,
+        resolve: "name",
+        className,
+        jvmClass: true,
+      },
+    });
+  }
+  return found;
 }
 
 /**

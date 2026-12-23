@@ -18,6 +18,7 @@ import { useStore } from "zustand";
 import { IconButton, Menu, selectableText } from "@/ui";
 import { useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
+import { writeClipboardText } from "@/platform/clipboard";
 import { shortcutLabel, registerKeyClaim } from "@/platform/keymap";
 import {
   docLinkHandler,
@@ -77,7 +78,32 @@ export function DomContent({
   return <div ref={ref} className={className} />;
 }
 
-export function DocView({ host, history, themeClasses }: { host: DocHost; history: DocHistory; themeClasses: string }) {
+/** The entry's import statement once it is known. */
+function useImportStatement(entry: DocEntry | undefined): string | null {
+  const [found, setFound] = useState<{ entry: DocEntry; statement: string | null } | null>(null);
+  useEffect(() => {
+    if (!entry?.importStatement) return;
+    let live = true;
+    void entry.importStatement().then((statement) => live && setFound({ entry, statement }));
+    return () => {
+      live = false;
+    };
+  }, [entry]);
+  return found && found.entry === entry ? found.statement : null;
+}
+
+export function DocView({
+  host,
+  history,
+  themeClasses,
+  onResize,
+}: {
+  host: DocHost;
+  history: DocHistory;
+  themeClasses: string;
+  /** The view grew or shrank after it was first shown. */
+  onResize?: () => void;
+}) {
   const entry = history.entries[history.index];
   const tx = useTx();
   const moreButton = useRef<HTMLButtonElement>(null);
@@ -96,6 +122,11 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
   const atStart = history.index === 0;
   const atEnd = history.index >= history.entries.length - 1;
   const externalUrl = externalDocumentationUrl(entry?.externalUrl);
+  const importStatement = useImportStatement(entry);
+  useLayoutEffect(() => {
+    if (importStatement) onResize?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [importStatement]);
   const openExternal = () => {
     if (externalUrl) void openExternalUrl(externalUrl).catch(() => {});
   };
@@ -151,6 +182,8 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
     }
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();
+      // The focused button may be missing on the next page.
+      frameRef.current?.focus({ preventScroll: true });
       docStep(host, e.key === "ArrowLeft" ? -1 : 1);
     } else if (e.key === "F4" && entry?.source) {
       e.preventDefault();
@@ -268,8 +301,21 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
               disabled={atEnd}
               onClick={() => docStep(host, 1)}
             />
-            <span className={styles.spacer} />
+            {!importStatement && <span className={styles.spacer} />}
           </>
+        )}
+        {importStatement && (
+          <span className={styles.docImport}>
+            <code className={selectableText} title={importStatement}>
+              {importStatement}
+            </code>
+            <IconButton
+              icon="copy"
+              size="small"
+              title="Copy Import Statement"
+              onClick={() => void writeClipboardText(importStatement)}
+            />
+          </span>
         )}
         {entry?.source && (
           <IconButton
@@ -348,15 +394,15 @@ export function DocView({ host, history, themeClasses }: { host: DocHost; histor
   );
 }
 
-function HoverDocView({ doc }: { doc: HoverDoc }) {
-  return <DocView host={doc} history={useStore(doc)} themeClasses="" />;
+function HoverDocView({ doc, onResize }: { doc: HoverDoc; onResize?: () => void }) {
+  return <DocView host={doc} history={useStore(doc)} themeClasses="" onResize={onResize} />;
 }
 
 /** Mounts a hover's documentation into its CodeMirror tooltip; returns its unmount. */
-export function mountHoverDoc(el: HTMLElement, doc: HoverDoc): () => void {
+export function mountHoverDoc(el: HTMLElement, doc: HoverDoc, onResize?: () => void): () => void {
   const root = createRoot(el);
   // Render before returning: CodeMirror measures the tooltip right after `create()`, so a popup
   // that is still empty at that point is placed a second time when the text arrives.
-  flushSync(() => root.render(<HoverDocView doc={doc} />));
+  flushSync(() => root.render(<HoverDocView doc={doc} onResize={onResize} />));
   return () => queueMicrotask(() => root.unmount());
 }

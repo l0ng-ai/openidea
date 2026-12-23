@@ -862,6 +862,8 @@ pub fn spec(os: Os) -> Vec<Entry> {
         act("db.newDataSource", "New Data Source…"),
         act("db.openConsole", "Open Query Console"),
         SEP,
+        act("java.jshellConsole", "JShell Console"),
+        SEP,
         act("ssh.startSession", "Start SSH Session…"),
         act("ssh.configurations", "SSH Configurations…"),
         sub(
@@ -883,6 +885,8 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("deployment.configure", "Configuration…"),
             ],
         ),
+        SEP,
+        sub("xmlActions", "XML Actions", vec![act("xml.generateDtd", "Generate DTD from XML File")]),
         SEP,
         act("vim.toggle", "Vim"),
         Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS),

@@ -10,6 +10,7 @@ import {
   connectRemote,
   disconnectRemote,
   provideBackendBusyPrompt,
+  provideDevContainerPrompt,
   provideRemoteRetryPrompt,
   stopRemoteBackend,
   switchRemoteTransport,
@@ -32,7 +33,12 @@ import { confirmLeaveProject, useProject } from "@/platform/project";
 import { ConnectHost } from "./ConnectDialog";
 import { closeChangeLimitsDialog, DevContainerLimitsDialogHost } from "./ChangeLimitsDialog";
 import { installConnectHandoff, showConnect } from "./connectWindow";
-import { installDevContainerNotifications, registerDevContainerBanner, reopenInContainer } from "./container";
+import {
+  askDevContainerRebuild,
+  installDevContainerNotifications,
+  registerDevContainerBanner,
+  reopenInContainer,
+} from "./container";
 import { installDirenvNotifications, reloadEnvironment } from "./environment";
 import { REMOTE_RESOURCES_WIDGET, RemoteResources } from "./RemoteResources";
 import { RemoteStatus } from "./RemoteStatus";
@@ -193,6 +199,7 @@ export function activate(): () => void {
         icon: "warning",
       }),
     ),
+    provideDevContainerPrompt((target, signal) => askDevContainerRebuild(target.folder, target.config, signal)),
     trackPortsWindow(),
     trackIrohLinkStatus(),
     installReconnect(),

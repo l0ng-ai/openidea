@@ -250,6 +250,93 @@ describe("detectRunTargets", () => {
     expect(targets.every((t) => t.unittest)).toBe(true);
   });
 
+  it("python: classes that extend a TestCase subclass of the same file", () => {
+    const src = [
+      "class ApiCase(unittest.TestCase):",
+      "    def login(self): pass",
+      "class OrderChecks(Mixin, ApiCase):",
+      "    def test_create(self): pass",
+      "class PaidOrderChecks(",
+      "    OrderChecks,  # inherits test_create",
+      "    metaclass=ABCMeta,",
+      "):",
+      "    pass",
+      "class TestRefund(ApiCase):",
+      "    def __init__(self, *args): super().__init__(*args)",
+      "    def test_refund(self): pass",
+    ].join("\n");
+    const targets = detectRunTargets(src, "tests/orders.py");
+    expect(pick(targets)).toEqual([
+      [0, "suite", "ApiCase"],
+      [2, "suite", "OrderChecks"],
+      [3, "test", "OrderChecks/test_create"],
+      [4, "suite", "PaidOrderChecks"],
+      [9, "suite", "TestRefund"],
+      [11, "test", "TestRefund/test_refund"],
+    ]);
+    expect(targets.every((t) => t.unittest)).toBe(true);
+  });
+
+  it("python: resolves a nested TestCase subclass by its scope", () => {
+    const src = [
+      "class TestOrders:",
+      "    class Base(TestCase):",
+      "        def test_base(self): pass",
+      "    class Paid(Base): pass",
+      "class Refunds(TestOrders.Base): pass",
+      "class Unrelated(Base):",
+      "    def test_no(self): pass",
+    ].join("\n");
+    expect(pick(detectRunTargets(src, "tests/orders.py"))).toEqual([
+      [0, "suite", "TestOrders"],
+      [1, "suite", "TestOrders/Base"],
+      [2, "test", "TestOrders/Base/test_base"],
+      [3, "suite", "TestOrders/Paid"],
+      [4, "suite", "Refunds"],
+    ]);
+  });
+
+  it("python: a base that only mentions a TestCase subclass is not one", () => {
+    const src = [
+      '"""',
+      "class Documented(TestCase): pass",
+      '"""',
+      "class ApiCase(TestCase): pass",
+      "class A(other.ApiCase):",
+      "    def test_no(self): pass",
+      "class B(Generic[ApiCase]):",
+      "    def test_no(self): pass",
+      "class E(Generic[K, ApiCase, V], make(a, ApiCase, b)):",
+      "    def test_no(self): pass",
+      "class C(ApiCaseFactory, case=ApiCase):",
+      "    def test_no(self): pass",
+      "class D(Documented):",
+      "    def test_no(self): pass",
+    ].join("\n");
+    expect(pick(detectRunTargets(src, "tests/api.py"))).toEqual([[3, "suite", "ApiCase"]]);
+  });
+
+  it("python: a base refers to the latest class of that name in the closest scope", () => {
+    const src = [
+      "class ApiCase(TestCase): pass",
+      "class TestOrders:",
+      "    class ApiCase: pass",
+      "    class Paid(ApiCase):",
+      "        def test_no(self): pass",
+      "    def test_order(self): pass",
+      "class Refunds(Generic[K, V], ApiCase): pass",
+      "class ApiCase: pass",
+      "class Late(ApiCase):",
+      "    def test_no(self): pass",
+    ].join("\n");
+    expect(pick(detectRunTargets(src, "tests/api.py"))).toEqual([
+      [0, "suite", "ApiCase"],
+      [1, "suite", "TestOrders"],
+      [5, "test", "TestOrders/test_order"],
+      [6, "suite", "Refunds"],
+    ]);
+  });
+
   it("python: ignores local tests inside a multiline function declaration", () => {
     const src = "def main(\n    number=1,\n):\n    def test_local(): return number";
     expect(detectRunTargets(src, "test_script.py")).toEqual([]);

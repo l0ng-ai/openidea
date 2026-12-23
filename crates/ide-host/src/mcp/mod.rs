@@ -601,6 +601,7 @@ impl Registry {
             let invocation = ide_plugin::Invocation {
                 client: Host::is_project_window(&window).then_some(window),
                 workspace_root: Some(project.root.clone()),
+                confirmed_tool_call: metadata.destructive && !metadata.read_only,
                 ..Default::default()
             };
             plugins.call_mcp_tool(&plugin, &tool, arguments, invocation, &cancel)
