@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState, Text } from "@codemirror/state";
+import { registerAnchorProvider } from "@/editor/navigationProviders";
 import type { commands } from "@/platform/ipc";
 
 const isTauri = vi.hoisted(() => vi.fn(() => true));
@@ -71,6 +72,46 @@ describe("text references", () => {
   it("ends a URL at CJK punctuation", () => {
     const { text, offset } = at("// 参见 https://exa|mple.com/a，然后重试");
     expect(textReference(text, offset)).toMatchObject({ kind: "url", url: "https://example.com/a" });
+  });
+
+  it("keeps balanced parentheses in a URL", () => {
+    for (const [source, url] of [
+      ["// https://en.wikipedia.org/wiki/Fo|o_(bar)", "https://en.wikipedia.org/wiki/Foo_(bar)"],
+      ["// (see https://en.wikipedia.org/wiki/Fo|o_(bar)).", "https://en.wikipedia.org/wiki/Foo_(bar)"],
+      ["[Foo](https://en.wikipedia.org/wiki/Foo_(b|ar)) and (more)", "https://en.wikipedia.org/wiki/Foo_(bar)"],
+      ['"https://example.com/a?x=(1)&y|=2"', "https://example.com/a?x=(1)&y=2"],
+      ["https://example.com/a_((b)_c)/d|, e", "https://example.com/a_((b)_c)/d"],
+      ["https://docs.example.com/String.html#equals(java.lang.Obj|ect)", null],
+      ["https://docs.example.com/String.html#length|().", "https://docs.example.com/String.html#length()"],
+    ] as const) {
+      const { text, offset } = at(source);
+      const whole = url ?? source.replace("|", "");
+      const from = source.indexOf("https:");
+      expect(textReference(text, offset), source).toEqual({ kind: "url", from, to: from + whole.length, url: whole });
+    }
+  });
+
+  it("ends a URL at a parenthesis that is not part of it", () => {
+    for (const [source, url] of [
+      ["(https://exa|mple.com/a)", "https://example.com/a"],
+      ["[a](https://exa|mple.com/a)[b](https://example.com/b)", "https://example.com/a"],
+      ["a { background: url(https://exa|mple.com/a.png) }", "https://example.com/a.png"],
+      ["https://exa|mple.com/a(see below)", "https://example.com/a"],
+      ["https://exa|mple.com/a_(b.", "https://example.com/a_"],
+      // Text against the host, which holds no parentheses.
+      ["https://exa|mple.com(mirror)", "https://example.com"],
+      ["mailto:me@exa|mple.com(work)", "mailto:me@example.com"],
+      ["https://exa|mple.com/a.(see)", "https://example.com/a"],
+      ["https://exa|mple.com/a(https://example.com/b)", "https://example.com/a"],
+      ["https://example.com/a(https://exa|mple.com/b)", "https://example.com/b"],
+      ["https://exa|mple.com/a(or:https://example.com/b)", "https://example.com/a"],
+      ["https://exa|mple.com/a(mailto:me@example.com)", "https://example.com/a"],
+      // AsciiDoc: the link's text.
+      ["https://exa|mple.com/a_(b)[Docs]", "https://example.com/a_(b)"],
+    ] as const) {
+      const { text, offset } = at(source);
+      expect(textReference(text, offset), source).toMatchObject({ kind: "url", url });
+    }
   });
 
   it("finds quoted paths in any language", () => {
@@ -165,19 +206,43 @@ describe("links and fragments", () => {
     });
   });
 
-  it("locates line, element id and Markdown heading fragments", () => {
-    expect(fragmentOffset("a\nbc\nd", "/x.ts", "L2")).toBe(2);
-    expect(fragmentOffset("a\nbc\nd", "/x.ts", "L2,2")).toBe(3);
+  it("locates line and element id fragments", async () => {
+    expect(await fragmentOffset("a\nbc\nd", "/x.ts", "L2")).toBe(2);
+    expect(await fragmentOffset("a\nbc\nd", "/x.ts", "L2,2")).toBe(3);
     const html = '<p>\n<div class="x" id="main">';
-    expect(fragmentOffset(html, "/i.html", "main")).toBe(html.indexOf("id="));
-    expect(fragmentOffset("# Intro\n\n## Getting Started!\n", "/r.md", "getting-started")).toBe(9);
-    for (const path of ["/r.md", "/r.markdown", "/r.mdx"]) {
-      for (const attr of ["id", "name"]) {
+    expect(await fragmentOffset(html, "/i.html", "main")).toBe(html.indexOf("id="));
+    await Promise.all(
+      ["id", "name"].map((attr) => {
         const source = `[artist::order](#Artist-order)\n\n<a ${attr}="Artist-order"></a>`;
-        expect(fragmentOffset(source, path, "Artist-order")).toBe(source.indexOf(`${attr}=`));
-      }
-    }
-    expect(fragmentOffset("x", "/i.html", "nope")).toBeNull();
+        return expect(fragmentOffset(source, "/r.md", "Artist-order")).resolves.toBe(source.indexOf(`${attr}=`));
+      }),
+    );
+    expect(await fragmentOffset("x", "/i.html", "nope")).toBeNull();
+  });
+
+  it("asks the providers what an anchor names before looking for an element id", async () => {
+    const off = [
+      registerAnchorProvider(async () => Promise.reject(new Error("broken"))),
+      registerAnchorProvider(async (path, _, anchor) => (path === "/r.md" && anchor === "two" ? 1 : null)),
+    ];
+    const text = 'one\ntwo\n<a id="two"></a>\n<a id="three"></a>';
+    expect(await fragmentOffset(text, "/r.md", "two")).toBe(4);
+    expect(await fragmentOffset(text, "/r.md", "three")).toBe(text.indexOf('id="three"'));
+    expect(await fragmentOffset(text, "/r.html", "two")).toBe(text.indexOf('id="two"'));
+    off.forEach((dispose) => dispose());
+    expect(await fragmentOffset(text, "/r.md", "two")).toBe(text.indexOf('id="two"'));
+  });
+
+  it("decodes the fragment of a link to another file, keeping one that is not valid encoding", async () => {
+    fileSystem([], ["/p/b.md"]);
+    fsResolveReference.mockResolvedValue({ status: "ok", data: "/p/b.md" });
+    const fragment = async (value: string) => {
+      const ref = await resolvePath({ kind: "path", from: 0, to: 9, value }, "/p/a.md");
+      return ref?.kind === "file" ? ref.fragment : undefined;
+    };
+    expect(await fragment("b.md#%D0%9F%D0%BB%D0%B0%D0%BD")).toBe("План");
+    expect(await fragment("b.md#100%")).toBe("100%");
+    expect(await fragment("b.md")).toBeNull();
   });
 });
 

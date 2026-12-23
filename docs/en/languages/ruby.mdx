@@ -51,7 +51,7 @@ With a `Gemfile`, these run through `bundle exec`. The **Ruby**, **Rake** and **
 - A `*_test.rb` / `test_*.rb` file runs through `rake test` (as `TEST=<file>`) or the minitest configuration.
 - Any other `.rb` file runs with `ruby`, with the project's source folders added to the load path (`-I`).
 
-In Minitest and Test::Unit files, gutter icons run one test class, module or test method (`--name=Class#test_x`). Minitest results go to the test tree with each test's real file and line, through a reporter the IDE loads into the run without changing the project. **Rerun Failed Tests** is available. See [Testing](/en/guide/testing).
+In Minitest and Test::Unit files, gutter icons run one test class, module or test method (`--name=Class#test_x`), and in Minitest spec files one `describe` group or `it` example (not in `*_spec.rb` files, which run through RSpec). Minitest results go to the test tree with each test's real file and line, through a reporter the IDE loads into the run without changing the project. **Rerun Failed Tests** is available. See [Testing](/en/guide/testing).
 
 **Run with Coverage** works for `ruby`, `bundle`, `rake`, `rspec` and `rails` runs through SimpleCov; a Bundler project needs `simplecov` in its Gemfile. See [Coverage](/en/guide/coverage).
 

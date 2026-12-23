@@ -7,6 +7,7 @@ import { phpGenerateEntries } from "./generate";
 import { phpHighlight } from "./highlighting";
 import { phpLocalName } from "./locals";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
+import { phpShortArrayIntentions } from "./shortArray";
 
 const STYLE = {
   namedArgument: "cm-sem-php-named-argument",
@@ -87,7 +88,7 @@ const phpSemantics: LanguageSemantics = {
     )
       token.local = false;
   },
-  intentions: phpReplaceQuotesIntentions,
+  intentions: (view) => [...phpReplaceQuotesIntentions(view), ...phpShortArrayIntentions(view)],
   generate: phpGenerateEntries,
 };
 

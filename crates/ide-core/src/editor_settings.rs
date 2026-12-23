@@ -22,6 +22,9 @@ pub struct EditorGeneralSettings {
     pub caret_scroll: String,
     /// Lines kept visible above and below the caret when it is scrolled into view.
     pub vertical_scroll_offset: u32,
+    /// Word boundaries the caret stops at when moving by words: `current` | `neighbor` (next/previous) |
+    /// `start` | `end` | `both`.
+    pub word_move_stops: String,
     /// Glob patterns (`;`-separated) of files soft-wrapped when `editor.softWrap` is on.
     pub soft_wrap_files: String,
     /// Wrapped parts keep the original line's indent.
@@ -51,6 +54,7 @@ impl Default for EditorGeneralSettings {
             drag_and_drop: true,
             caret_scroll: "minimize".into(),
             vertical_scroll_offset: 0,
+            word_move_stops: "current".into(),
             soft_wrap_files: "*.md; *.txt; *.rst; *.adoc".into(),
             soft_wrap_indent: true,
             scroll_past_end: false,
@@ -304,6 +308,8 @@ impl Default for EditorTabsSettings {
 pub struct SmartKeysSettings {
     /// Home moves caret to first non-whitespace character.
     pub smart_home: bool,
+    /// End on blank line moves caret to indent position.
+    pub end_on_blank_line: bool,
     /// Use "CamelHumps" words.
     pub camel_humps: bool,
     pub pair_brackets: bool,
@@ -325,6 +331,8 @@ pub struct SmartKeysSettings {
     /// Advanced Settings: linewise paste `above` the caret | `caret` | `trim` at mid-line.
     pub line_paste_mode: String,
     pub escape_on_paste: bool,
+    /// JavaScript: typing `${` in a quoted string turns it into a template string.
+    pub template_string_on_brace: bool,
     pub smart_indent: bool,
     /// Enter › Insert documentation comment stub: Enter after `/**` closes the comment.
     pub insert_doc_stub: bool,
@@ -364,6 +372,7 @@ impl Default for SmartKeysSettings {
     fn default() -> Self {
         Self {
             smart_home: true,
+            end_on_blank_line: false,
             camel_humps: false,
             pair_brackets: true,
             pair_quotes: true,
@@ -377,6 +386,7 @@ impl Default for SmartKeysSettings {
             select_copied_line: true,
             line_paste_mode: "above".into(),
             escape_on_paste: true,
+            template_string_on_brace: true,
             smart_indent: true,
             insert_doc_stub: true,
             close_javadoc_tags: true,

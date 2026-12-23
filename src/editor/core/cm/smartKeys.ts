@@ -10,10 +10,12 @@ import {
   StateField,
   EditorState,
   type Extension,
+  type Line,
   type Transaction,
 } from "@codemirror/state";
 import { EditorView, keymap, type Command } from "@codemirror/view";
 import {
+  IndentContext,
   getIndentUnit,
   getIndentation,
   indentString,
@@ -23,11 +25,13 @@ import {
 } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
 import { deleteBracketPair } from "@codemirror/autocomplete";
-import { indentMore } from "@codemirror/commands";
+import { cursorLineBoundaryForward, indentMore } from "@codemirror/commands";
+import { editorPrefs } from "@/platform/editorSettings";
 import { visibleColumn } from "./visibleColumn";
 import { lineLiteralAt, literalAt } from "./literals";
 import { SEMICOLON_LANGS, codeEnd, lineCommentToken } from "./editing";
 import { languageInfo } from "./languages";
+import { stringContinuationLines } from "./reformatOnBrace";
 
 // --- Tab -------------------------------------------------------------------------------
 
@@ -107,6 +111,54 @@ export const smartBackspace: Command = (view) => {
   return true;
 };
 
+// --- End -------------------------------------------------------------------------------------
+
+/** The proper indent of the blank `line`. */
+function blankLineIndent(state: EditorState, line: Line): number {
+  const { doc } = state;
+  let above = line.number - 1;
+  while (above >= 1 && !doc.line(above).text.trim()) above--;
+  const own = () => getIndentation(state, line.from) ?? 0;
+  if (above < 1 || (above < line.number - 1 && doc.sliceString(line.to).trim())) return own();
+  // Right below code, or after the last of it, the line goes where Enter would put it: only that
+  // tells a nested block in Python or YAML from the one around it.
+  const { from, text } = doc.line(above);
+  const end = from + text.trimEnd().length;
+  return getIndentation(new IndentContext(state, { simulateBreak: end }), end) ?? own();
+}
+
+/** Vim's Normal and Visual modes: keys there only move the caret. */
+const VIM_COMMAND_MODE = ["normal", "visual"].map((mode) => `[data-openidea-vim][data-vim-mode="${mode}"]`).join();
+
+/** Indents each caret's blank line up to its proper indent; false when none is short of it. */
+const indentBlankLines: Command = (view) => {
+  const { state } = view;
+  if (state.readOnly || view.dom.matches(VIM_COMMAND_MODE)) return false;
+  let indented = false;
+  const tr = state.changeByRange((range) => {
+    const line = state.doc.lineAt(range.head);
+    if (!range.empty || /[^ \t]/.test(line.text) || line.number === 1) return { range };
+    // Whitespace in a multi-line string is part of its text.
+    if (stringContinuationLines(state, line.from - 1, line.to).has(line.number)) return { range };
+    const target = blankLineIndent(state, line);
+    if (countColumn(line.text, state.tabSize) >= target) return { range };
+    indented = true;
+    const insert = indentString(state, target);
+    return {
+      changes: { from: line.from, to: line.to, insert },
+      range: EditorSelection.cursor(line.from + insert.length),
+    };
+  });
+  if (indented) view.dispatch(state.update(tr, { scrollIntoView: true, userEvent: "input" }));
+  return indented;
+};
+
+/** End: to the line's end, or with "End on blank line moves caret to indent position" to a blank line's indent. */
+export const cursorLineEnd: Command = (view) => {
+  const moved = cursorLineBoundaryForward(view);
+  return (editorPrefs().smartKeys.endOnBlankLine && indentBlankLines(view)) || moved;
+};
+
 // --- Tab out of brackets / quotes ------------------------------------------------------------
 
 // `<>` pairs inserted by the smart angle brackets below land here too, so Tab steps over `>`.
@@ -181,7 +233,7 @@ export const tabOut: Extension = tabOutScopes;
 
 // --- closing quote ---------------------------------------------------------------------------
 
-/** `quote` at `pos` closes the string literal the caret is in (typed or not, the pair's end). */
+/** `quote` at `pos` closes the string literal or attribute value the caret is in (typed or not, the pair's end). */
 export function closesStringAt(state: EditorState, pos: number, quote: string): boolean {
   if (state.sliceDoc(pos, pos + 1) !== quote) return false;
   for (
@@ -190,25 +242,28 @@ export function closesStringAt(state: EditorState, pos: number, quote: string): 
     n = n.parent
   ) {
     if (n.to > pos + 1) break;
-    if (n.to === pos + 1 && n.from < pos && /String|Char|Template|Rune/.test(n.type.name)) return true;
+    if (n.to !== pos + 1 || n.from >= pos) continue;
+    if (/String|Char|Template|Rune/.test(n.type.name)) return true;
+    // Vue and Angular parse the value as code, so it is the attribute that tells.
+    if (n.type.name === "Attribute" && /^[^=]*=\s*(["'])/.exec(state.sliceDoc(n.from, pos))?.[1] === quote) return true;
   }
   return false;
 }
 
-/** Typing a quote right before the closing quote of a string literal steps over it, as in IDEA. */
+/** Typing a quote right before the closing quote of a string literal or attribute value steps over it, as in IDEA. */
 export const skipClosingQuote = EditorView.inputHandler.of((view, _from, _to, text) => {
   if (!/^["'`]$/.test(text) || view.state.readOnly) return false;
   const { state } = view;
   const sel = state.selection;
   if (!sel.ranges.every((r) => r.empty && closesStringAt(state, r.head, text))) return false;
-  view.dispatch({
-    selection: EditorSelection.create(
-      sel.ranges.map((r) => EditorSelection.cursor(r.head + 1)),
-      sel.mainIndex,
-    ),
-    scrollIntoView: true,
-    userEvent: "input.type",
-  });
+  // The quote replaces itself, as in closeBrackets(): Vim's `.` drops an insert the caret moved out of.
+  view.dispatch(
+    state.changeByRange((r) => ({
+      changes: { from: r.head, to: r.head + 1, insert: text },
+      range: EditorSelection.cursor(r.head + 1),
+    })),
+    { scrollIntoView: true, userEvent: "input.type" },
+  );
   return true;
 });
 

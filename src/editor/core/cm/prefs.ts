@@ -40,30 +40,25 @@ import {
   cursorLineStart,
   deleteCharBackwardStrict,
   insertNewlineKeepIndent,
+  selectLineBoundaryForward,
   selectLineStart,
 } from "@codemirror/commands";
+import { templateStringOnBrace } from "./templateString";
 import { markdownImages } from "./markdownImages";
 import { verticalScrollOffset } from "./scrollOffset";
 import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
-import { editorPrefs, gutterIconGroupOn, type EditorExtras } from "@/platform/editorSettings";
+import { editorPrefs, gutterIconGroupOn, wordMoveMode, type EditorExtras } from "@/platform/editorSettings";
 import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import { syntaxHighlightField } from "./syntaxHighlight";
-import {
-  cursorHumpLeft,
-  cursorHumpRight,
-  deleteHumpBackward,
-  deleteHumpForward,
-  deleteWordBackward,
-  selectHumpLeft,
-  selectHumpRight,
-} from "./editing";
+import { deleteHumpBackward, deleteHumpForward, deleteWordBackward, moveByWord } from "./editing";
 import { enterAfterDocLineComment, enterInLineComment, lineCommentStyle, type LineCommentStyle } from "./comments";
 import { closeJavadocTag, enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
 import { renderDocComments } from "./renderedDocs";
 import {
+  cursorLineEnd,
   rustLifetimeQuote,
   skipClosingBracket,
   enterInStringLiteral,
@@ -81,6 +76,7 @@ import { linkedTags } from "./linkedTags";
 import { emptyTag } from "./emptyTag";
 import { splitTag } from "./splitTag";
 import { cdata } from "./cdata";
+import { attributeQuotes } from "./attributeQuotes";
 import { pythonSelf } from "./pythonSelf";
 import { tagAttributes } from "./tagAttributes";
 import { textDrag } from "./textDrag";
@@ -1116,9 +1112,14 @@ export function prefsExtension(o: PrefsOptions): Extension {
   out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
   // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
   if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
+  // Before the pairing of `${`, which would keep the quotes.
+  if (k.templateStringOnBrace && !o.readOnly)
+    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
   if (!k.surroundSelection) out.push(Prec.highest(noSurround));
   else if (!o.readOnly) out.push(surroundWithAngles);
+  // Before the closing quote handler, which would step over the pair's second quote.
+  if (k.pairQuotes && !o.readOnly) out.push(attributeQuotes(o.language));
   if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
   if (k.pairQuotes && !o.readOnly && o.language)
     out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
@@ -1156,12 +1157,19 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (o.commentStyle) out.push(lineCommentStyle.of(o.commentStyle));
 
   const keys = [];
-  if (k.camelHumps)
-    keys.push(
-      { key: "Alt-ArrowLeft", run: cursorHumpLeft, shift: selectHumpLeft, preventDefault: true },
-      { key: "Alt-ArrowRight", run: cursorHumpRight, shift: selectHumpRight, preventDefault: true },
-      { key: "Alt-Delete", run: deleteHumpForward },
-    );
+  const wordMoves = wordMoveMode(prefs);
+  if (wordMoves.camelHumps || wordMoves.stops !== "current")
+    for (const side of ["left", "right"] as const) {
+      const arrow = side === "left" ? "ArrowLeft" : "ArrowRight";
+      keys.push({
+        key: `Mod-${arrow}`,
+        mac: `Alt-${arrow}`,
+        run: moveByWord(side, false, wordMoves),
+        shift: moveByWord(side, true, wordMoves),
+        preventDefault: true,
+      });
+    }
+  if (k.camelHumps) keys.push({ key: "Alt-Delete", run: deleteHumpForward });
   // Delete to Word Start: the whitespace before the caret and the word before it.
   keys.push({
     key: "Mod-Backspace",
@@ -1172,6 +1180,11 @@ export function prefsExtension(o: PrefsOptions): Extension {
     keys.push(
       { key: "Home", run: cursorLineStart, shift: selectLineStart, preventDefault: true },
       { mac: "Mod-ArrowLeft", run: cursorLineStart, shift: selectLineStart, preventDefault: true },
+    );
+  if (!o.readOnly && k.endOnBlankLine)
+    keys.push(
+      { key: "End", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
+      { mac: "Mod-ArrowRight", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
     );
   if (!o.readOnly && k.insertDocStub) keys.push({ key: "Enter", run: enterInDocComment(o.language) });
   if (!o.readOnly && k.insertDocStub && o.language === "python")
