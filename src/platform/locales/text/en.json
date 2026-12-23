@@ -8700,5 +8700,7 @@
   "Django templatetag tag": "Django templatetag tag",
   "Django url tag": "Django url tag",
   "Django verbatim block": "Django verbatim block",
-  "Django with block": "Django with block"
+  "Django with block": "Django with block",
+  "Show full method signatures": "Show full method signatures",
+  "Show the method name and return type in the parameter info popup.": "Show the method name and return type in the parameter info popup."
 }

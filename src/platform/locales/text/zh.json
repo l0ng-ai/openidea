@@ -15477,5 +15477,7 @@
   "Django templatetag tag": "Django templatetag 标签",
   "Django url tag": "Django url 标签",
   "Django verbatim block": "Django verbatim 块",
-  "Django with block": "Django with 块"
+  "Django with block": "Django with 块",
+  "Show full method signatures": "显示完整方法签名",
+  "Show the method name and return type in the parameter info popup.": "在形参信息弹出窗口中显示方法名和返回类型。"
 }
