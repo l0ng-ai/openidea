@@ -63,6 +63,11 @@ export interface VcsState {
   resolvedConflicts: ReadonlySet<string>;
   /** `status` reflects the repository (false until the first refresh). */
   statusLoaded: boolean;
+  /**
+   * `status` covers every repository of the project: the search for nested ones has ended and none
+   * joined or left since the refresh before.
+   */
+  rootsSettled: boolean;
   /** Absolute path (no trailing slash) → status. */
   byPath: Map<string, FileStatus>;
   branch: BranchInfo | null;
@@ -103,6 +108,7 @@ const initial: VcsState = {
   status: [],
   resolvedConflicts: new Set(),
   statusLoaded: false,
+  rootsSettled: false,
   byPath: new Map(),
   branch: null,
   branchRoot: null,
@@ -538,6 +544,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       if (!roots.length) {
         useVcs.setState({
           roots: s.roots.length ? [] : s.roots,
+          rootsSettled: false,
           unavailableRoots: nextUnavailable,
           repo: null,
           hasRemotes: null,
@@ -628,6 +635,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
             }
           : currentState.repoRefsVersion;
       const ownership = {
+        rootsSettled: sameRoots && !vcsRoots.some((r) => r.searching),
         unavailableRoots: nextUnavailable,
         kinds:
           Object.keys(s.kinds).length === vcsRoots.length && vcsRoots.every((r) => s.kinds[r.root] === r.kind)

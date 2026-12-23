@@ -90,7 +90,7 @@ Plagin API-si hələ ilkin baxış (preview) mərhələsindədir.
 
 - WeChat qrupu, qoşulmaq üçün kodu skan edin:
 
-  <img src=".github/assets/wechat-group-8.png" alt="WeChat qrupunun QR kodu" width="200">
+  <img src=".github/assets/wechat-group-9.png" alt="WeChat qrupunun QR kodu" width="200">
 
 - Töhfə vermək üçün: [CONTRIBUTING.md](CONTRIBUTING.md) və [töhfəçilər üçün sənədlər](https://openidea.sh/en/contribute/setup).
 

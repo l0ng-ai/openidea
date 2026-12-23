@@ -8920,6 +8920,7 @@ async fn a_library_class_keeps_its_uri_when_jdtls_answers_from_another_project()
     };
     let mut caps = incremental_caps();
     caps["definitionProvider"] = json!(true);
+    caps["callHierarchyProvider"] = json!(true);
     caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
@@ -8943,6 +8944,11 @@ async fn a_library_class_keeps_its_uri_when_jdtls_answers_from_another_project()
     let usages = h.mgr.references_streaming(doc, pos, false, true, true, Default::default(), None).await.unwrap();
     assert_eq!(uris(&usages.locations), [uri("app", "Lib"), uri("core", "Other")]);
     assert_eq!(usages.classified[0].location, usages.locations[0]);
+
+    let item = json!([{"name": "Lib", "kind": 5, "uri": uri("core", "Lib"), "range": range, "selectionRange": range}]);
+    s.respond("textDocument/prepareCallHierarchy", item);
+    let calls = h.mgr.call_hierarchy(doc, pos, HierarchyDirection::Outgoing, Default::default()).await.unwrap();
+    assert_eq!(calls.root.unwrap().uri.unwrap(), uri("app", "Lib"));
 }
 
 /// java-analyzer searches the dependencies but not the JDK: its classes that mention a JDK

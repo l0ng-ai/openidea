@@ -60,9 +60,13 @@ export function showCommitDialog(preferredList: string | null = null) {
   // or else at the active list.
   useCommit.setState({ tab: "changes", dialogList: preferredList ?? activeList(useChangelists.getState().state).id });
   open = true;
+  let closed = false;
   openDialog((close) => (
     <CommitDialog
       onClose={() => {
+        // A commit still running at Cancel closes again when it ends, maybe under a newer dialog.
+        if (closed) return;
+        closed = true;
         open = false;
         useCommit.setState({ dialogList: null });
         close();

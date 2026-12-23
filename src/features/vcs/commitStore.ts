@@ -607,8 +607,8 @@ export function messageAfterCommit(committed: string, clear: boolean): string {
 }
 
 export function captureCommitDraft() {
-  const { message, messageChangelist: list } = useCommit.getState();
-  return { root: useVcs.getState().root, list, message, text: draftText() };
+  const { message, messageChangelist: list, excludedHunks, excludedHunkLines } = useCommit.getState();
+  return { root: useVcs.getState().root, list, message, excludedHunks, excludedHunkLines, text: draftText() };
 }
 
 /** Takes the message from Undo Commit into the list receiving its restored changes. */

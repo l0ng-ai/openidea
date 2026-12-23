@@ -1,6 +1,14 @@
 /** Call / type / method hierarchy state, with lazily expanded levels. */
 import { create } from "zustand";
-import type { HierarchyDirection, HierarchyItem, OutlineItem, Pos, RequestId, SymbolKind } from "@/bindings";
+import type {
+  CallHierarchy,
+  HierarchyDirection,
+  HierarchyItem,
+  OutlineItem,
+  Pos,
+  RequestId,
+  SymbolKind,
+} from "@/bindings";
 import {
   classAt,
   classItem,
@@ -10,7 +18,7 @@ import {
   pythonSubtypes,
 } from "@/editor/navigation/pythonHierarchy";
 import { incompleteNote } from "@/editor/lsp/lsp";
-import { outlineSignature, overridersInType } from "@/editor/navigation/structureNav";
+import { baseName, outlineSignature, overridersInType } from "@/editor/navigation/structureNav";
 import { inForeground, onForeground } from "@/editor/lsp/foreground";
 import { IpcError, call, commands, nextRequestId } from "@/platform/ipc";
 import { toolWindowService } from "@/workbench/contributions";
@@ -49,6 +57,25 @@ export interface HierarchyRoot {
   detail?: string | null;
   /** Method hierarchy: the method's signature as the outline names it (`eat(String)`); the root is its class. */
   method?: string;
+  /** The root as it was opened, when the server resolved it to this declaration: requests keep asking there. */
+  openedAt?: HierarchyRoot;
+}
+
+/** Where the requests for `root` ask: another project's server may not know what the one asked first does. */
+export const openedAt = (root: HierarchyRoot) => root.openedAt ?? root;
+
+/** `opened` at the declaration the server resolved it to. */
+function declaredRoot(opened: HierarchyRoot, item: HierarchyItem): HierarchyRoot {
+  const { line, col } = item.selectionRange.start;
+  return {
+    ...opened,
+    // jdtls names a method with its signature: the plain name stays the title.
+    name: baseName(item.name) === opened.name ? opened.name : item.name,
+    path: item.path,
+    line,
+    col,
+    openedAt: opened,
+  };
 }
 
 interface HierarchyState {
@@ -123,8 +150,12 @@ export function tabHierarchy(s: HierarchyState, tab: HierarchyTab): SavedHierarc
 function openTab() {
   const s = useHierarchy.getState();
   const current = s.tabs.find((t) => t.id === s.active);
-  if (current && !current.pinned) return;
   cancelInflight();
+  if (current && !current.pinned) {
+    // The replaced tree's late answers must not set the new root.
+    useHierarchy.setState({ generation: s.generation + 1 });
+    return;
+  }
   const id = ++tabSeq;
   useHierarchy.setState({
     tabs: [
@@ -277,7 +308,7 @@ async function request(
   line: number,
   col: number,
   direction: HierarchyDirection,
-) {
+): Promise<CallHierarchy> {
   if (mode !== "call")
     return { items: await typeHierarchyItems(path, doc, { line, col }, direction), incomplete: null };
   return inflightRequest((id) => lspRequest(() => commands.lspCallHierarchy(id, doc, { line, col }, direction)));
@@ -378,10 +409,18 @@ async function loadRoot(quiet = false): Promise<RootResult> {
     expanded: [ROOT_ID],
   });
   try {
-    const { items, incomplete } = await withDocument(root.path, (doc) =>
-      request(s.mode, doc, root.path, root.line, root.col, s.direction),
+    const opened = openedAt(root);
+    const {
+      root: called,
+      items,
+      incomplete,
+    } = await withDocument(opened.path, (doc) =>
+      request(s.mode, doc, opened.path, opened.line, opened.col, s.direction),
     );
-    setChildren(generation, ROOT_ID, [rootKey(root)], items, incomplete && incompleteNote(incomplete, root.name));
+    if (useHierarchy.getState().generation !== generation) return "stale";
+    if (s.mode === "call") useHierarchy.setState({ root: called ? declaredRoot(opened, called) : opened });
+    const key = called ? itemKey(called) : rootKey(opened);
+    setChildren(generation, ROOT_ID, [key], items, incomplete && incompleteNote(incomplete, opened.name));
     if (s.mode !== "call") void loadRootDetail(generation, root);
     if (s.mode === "method" && root.method) void markPresence(generation, ROOT_ID, root.method);
     return "loaded";
@@ -596,18 +635,16 @@ export async function showHierarchy(mode: HierarchyMode) {
   openTab();
   const s = useHierarchy.getState();
   const direction = s.mode === mode ? s.direction : mode === "call" ? "incoming" : "outgoing";
-  useHierarchy.setState({
-    mode,
-    direction,
-    root: { name: c.word ?? basename(c.path), path: c.path, line: c.line, col: c.col },
-  });
+  const asked: HierarchyRoot = { name: c.word ?? basename(c.path), path: c.path, line: c.line, col: c.col };
+  useHierarchy.setState({ mode, direction, root: asked });
   toolWindowService().show("hierarchy");
   await caretSynced(c);
   if ((await loadRoot(true)) !== "noTarget") return;
   // Nothing at the caret: retry at the enclosing method / class.
   const root = await enclosingRoot(c, mode);
   const now = useHierarchy.getState();
-  if (now.mode !== mode || now.root?.path !== c.path || now.root.line !== c.line || now.root.col !== c.col) return;
+  // By identity: another hierarchy's root can be the declaration this one was opened at.
+  if (now.mode !== mode || !now.root || openedAt(now.root) !== asked) return;
   if (root && (root.line !== c.line || root.col !== c.col)) {
     useHierarchy.setState({ root });
     await loadRoot();

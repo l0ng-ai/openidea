@@ -75,7 +75,8 @@ function moveBookmarks(bookmarks: readonly Bookmark[], tr: Transaction): readonl
   changes.iterChanges((from, to, _fromB, _toB, insert) => {
     if (from < to && insert.lines === 1) removals.push({ from, to });
   });
-  const seen = new Set<number>();
+  // New line → the line its bookmark was on. Two bookmarks of one line (a rename can leave them) both stay.
+  const seen = new Map<number, number>();
   const moved: Bookmark[] = [];
   for (const bookmark of bookmarks) {
     if (bookmark.line < 0 || bookmark.line >= doc.lines) {
@@ -92,8 +93,8 @@ function moveBookmarks(bookmarks: readonly Bookmark[], tr: Transaction): readonl
     )
       continue;
     const next = newDoc.lineAt(changes.mapPos(line.from, 1));
-    if (seen.has(next.number)) continue;
-    seen.add(next.number);
+    if ((seen.get(next.number) ?? bookmark.line) !== bookmark.line) continue;
+    seen.set(next.number, bookmark.line);
     const number = next.number - 1;
     moved.push(
       number === bookmark.line ? bookmark : { ...bookmark, line: number, text: next.text.trim().slice(0, 200) },
