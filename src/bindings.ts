@@ -9597,6 +9597,12 @@ export type CoverageReportSpec =
 { kind: "lcov"; runner: string; path: IpcPath; base: IpcPath } | 
 /**  `go test -coverprofile`; import paths under `module` map to `module_dir`. */
 { kind: "goProfile"; path: IpcPath; module: string; moduleDir: IpcPath } | 
+/**
+ *  Data a program built with `go build -cover` left in `dir`, converted to a cover profile by
+ *  `argv` first (`go tool covdata textfmt … -o=<profile>`). `modules` maps the main modules'
+ *  paths to their directories.
+ */
+{ kind: "goCovData"; dir: IpcPath; argv: string[]; cwd: IpcPath; env: { [key in string]: string }; profile: IpcPath; modules: { [key in string]: IpcPath } } | 
 /**  SimpleCov's `.resultset.json`; relative paths resolve against `base`. */
 { kind: "simpleCov"; path: IpcPath; base: IpcPath } | 
 /**  Every JaCoCo XML report (Maven `target/site/jacoco`, Gradle `build/reports/jacoco`) under `dir`. */
