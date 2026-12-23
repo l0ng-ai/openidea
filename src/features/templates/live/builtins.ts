@@ -174,6 +174,117 @@ function reactComponents(tsx: boolean): LiveTemplate[] {
   );
 }
 
+const django = group(
+  "Django",
+  "django",
+  ["django-html", "jinja-html"],
+  [
+    {
+      abbrev: "autoescape",
+      description: "Django autoescape block",
+      body: "{% autoescape $MODE$ %}\n\t$END$\n{% endautoescape %}",
+      variables: [v("MODE", undefined, '"on"')],
+    },
+    {
+      abbrev: "block",
+      description: "Django block tag",
+      body: "{% block $NAME$ %}\n\t$END$\n{% endblock %}",
+      variables: [v("NAME", undefined, '"content"')],
+    },
+    { abbrev: "comment", description: "Django comment block", body: "{% comment %}\n\t$END$\n{% endcomment %}" },
+    { abbrev: "csrf_token", description: "Django CSRF token tag", body: "{% csrf_token %}$END$" },
+    {
+      abbrev: "cycle",
+      description: "Django cycle tag",
+      body: "{% cycle '$A$' '$B$' %}$END$",
+      variables: [v("A", undefined, '"odd"'), v("B", undefined, '"even"')],
+    },
+    {
+      abbrev: "extends",
+      description: "Django extends tag",
+      body: '{% extends "$NAME$" %}$END$',
+      variables: [v("NAME", undefined, '"base.html"')],
+    },
+    {
+      abbrev: "filter",
+      description: "Django filter block",
+      body: "{% filter $NAME$ %}\n\t$END$\n{% endfilter %}",
+      variables: [v("NAME", undefined, '"lower"')],
+    },
+    {
+      abbrev: "firstof",
+      description: "Django firstof tag",
+      body: "{% firstof $FIRST$ $SECOND$ %}$END$",
+      variables: [v("FIRST", undefined, '"var1"'), v("SECOND", undefined, '"var2"')],
+    },
+    {
+      abbrev: "for",
+      description: "Django for loop tag",
+      body: "{% for $ITEM$ in $ITEMS$ %}\n\t$END$\n{% endfor %}",
+      variables: [v("ITEM", undefined, '"item"'), v("ITEMS", undefined, '"items"')],
+    },
+    {
+      abbrev: "if",
+      description: "Django if block",
+      body: "{% if $COND$ %}\n\t$END$\n{% endif %}",
+      variables: [v("COND", undefined, '"condition"')],
+    },
+    {
+      abbrev: "ifchanged",
+      description: "Django ifchanged block",
+      body: "{% ifchanged %}\n\t$END$\n{% endifchanged %}",
+    },
+    {
+      abbrev: "include",
+      description: "Django include tag",
+      body: '{% include "$NAME$" %}$END$',
+      variables: [v("NAME", undefined, '"partial.html"')],
+    },
+    {
+      abbrev: "load",
+      description: "Django load tag",
+      body: "{% load $NAME$ %}$END$",
+      variables: [v("NAME", undefined, '"static"')],
+    },
+    {
+      abbrev: "now",
+      description: "Django now tag",
+      body: '{% now "$FORMAT$" %}$END$',
+      variables: [v("FORMAT", undefined, '"Y-m-d"')],
+    },
+    {
+      abbrev: "spaceless",
+      description: "Django spaceless block",
+      body: "{% spaceless %}\n\t$END$\n{% endspaceless %}",
+    },
+    {
+      abbrev: "static",
+      description: "Django static tag",
+      body: "{% static '$PATH$' %}$END$",
+      variables: [v("PATH", undefined, '"path/to/file"')],
+    },
+    {
+      abbrev: "templatetag",
+      description: "Django templatetag tag",
+      body: "{% templatetag $NAME$ %}$END$",
+      variables: [v("NAME", undefined, '"openblock"')],
+    },
+    {
+      abbrev: "url",
+      description: "Django url tag",
+      body: "{% url '$NAME$' %}$END$",
+      variables: [v("NAME", undefined, '"home"')],
+    },
+    { abbrev: "verbatim", description: "Django verbatim block", body: "{% verbatim %}\n\t$END$\n{% endverbatim %}" },
+    {
+      abbrev: "with",
+      description: "Django with block",
+      body: "{% with $NAME$=$VALUE$ %}\n\t$END$\n{% endwith %}",
+      variables: [v("NAME", undefined, '"total"'), v("VALUE", undefined, '"value"')],
+    },
+  ],
+);
+
 const python = group(
   "Python",
   "py",
@@ -206,6 +317,49 @@ const python = group(
     { abbrev: "prop", description: "Property", body: "@property\ndef $NAME$(self):\n\treturn self._$NAME$$END$" },
     { abbrev: "p", description: "print", body: "print($END$)" },
     { abbrev: "test", description: "pytest test function", body: "def test_$NAME$():\n\t$END$" },
+  ],
+);
+
+const flask = group(
+  "Flask",
+  "flask",
+  ["python"],
+  [
+    {
+      abbrev: "app",
+      description: "Flask application",
+      body: 'from flask import Flask\n\n$APP$ = Flask(__name__)\n\n\nif __name__ == "__main__":\n\t$APP$.run(debug=True)$END$',
+      variables: [v("APP", undefined, '"app"')],
+    },
+    {
+      abbrev: "blueprint",
+      description: "Flask blueprint",
+      body: 'from flask import Blueprint\n\n$NAME$ = Blueprint("$NAME$", __name__)$END$',
+      variables: [v("NAME", undefined, '"blueprint"')],
+    },
+    {
+      abbrev: "errorhandler",
+      description: "Flask error handler",
+      body: "@$APP$.errorhandler($CODE$)\ndef $NAME$(error):\n\t$END$",
+      variables: [v("APP", undefined, '"app"'), v("CODE", undefined, '"404"'), v("NAME", undefined, '"not_found"')],
+    },
+    {
+      abbrev: "render",
+      description: "Flask render_template call",
+      body: 'render_template("$TEMPLATE$"$END$)',
+      variables: [v("TEMPLATE", undefined, '"index.html"')],
+    },
+    {
+      abbrev: "route",
+      description: "Flask route decorator and view",
+      body: '@$APP$.route("$ROUTE$")\ndef $NAME$($PARAMS$):\n\t$END$',
+      variables: [
+        v("APP", undefined, '"app"'),
+        v("ROUTE", undefined, '"/"'),
+        v("NAME", undefined, '"index"'),
+        v("PARAMS"),
+      ],
+    },
   ],
 );
 
@@ -880,7 +1034,9 @@ export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
   ...ts,
   ...reactComponents(false),
   ...reactComponents(true),
+  ...django,
   ...python,
+  ...flask,
   ...go,
   ...zig,
   ...cFamily,
