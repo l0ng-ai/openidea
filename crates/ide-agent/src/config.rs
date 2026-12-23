@@ -795,15 +795,24 @@ pub(crate) fn usage_of(update: &Value) -> Option<AgentUsage> {
 }
 
 /// The `usage` of a `session/prompt` result: `{ inputTokens, cachedReadTokens, outputTokens }`.
+/// Some agents count the cache in `inputTokens` and the thoughts in `outputTokens`, others
+/// beside them (claude-agent-acp the cache), which their `totalTokens` tells apart.
 pub(crate) fn tokens_of(result: &Value) -> Option<AgentTokens> {
     let usage = result.get("usage")?;
-    let tokens = |key: &str| usage.get(key).and_then(Value::as_u64).map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX));
-    let tokens = AgentTokens {
-        input: tokens("inputTokens"),
-        cached: tokens("cachedReadTokens"),
-        output: tokens("outputTokens"),
-    };
+    let n = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let (input, cached, output) = (n("inputTokens"), n("cachedReadTokens"), n("outputTokens"));
+    let with_cache = input.saturating_add(cached).saturating_add(n("cachedWriteTokens"));
+    let with_thoughts = output.saturating_add(n("thoughtTokens"));
+    let layouts = [(input, output), (input, with_thoughts), (with_cache, output), (with_cache, with_thoughts)];
+    let total = n("totalTokens");
+    let (input, output) = layouts.into_iter().find(|(i, o)| i.saturating_add(*o) == total).unwrap_or((input, output));
+    let tokens = AgentTokens::of([input, cached, output]);
     (tokens != AgentTokens::default()).then_some(tokens)
+}
+
+/// The counts a [`crate::TOKENS_UPDATE`] carries.
+pub(crate) fn tokens_update(tokens: &AgentTokens) -> Value {
+    json!({ "sessionUpdate": crate::TOKENS_UPDATE, "tokens": tokens })
 }
 
 pub(crate) fn reset_date_ms(value: &Value) -> Option<f64> {
@@ -922,6 +931,12 @@ mod tests {
         let result = json!({"stopReason": "end_turn", "usage": {"cachedReadTokens": 51306, "inputTokens": 77284,
             "outputTokens": 509, "thoughtTokens": 0, "totalTokens": 77793}});
         assert_eq!(tokens_of(&result), Some(AgentTokens { input: 77284, cached: 51306, output: 509 }));
+        let beside = json!({"usage": {"cachedReadTokens": 13043, "cachedWriteTokens": 14676, "inputTokens": 2,
+            "outputTokens": 4, "totalTokens": 27725}});
+        assert_eq!(tokens_of(&beside), Some(AgentTokens { input: 27721, cached: 13043, output: 4 }));
+        let thoughts = json!({"usage": {"cachedReadTokens": 5000, "inputTokens": 20000, "outputTokens": 500,
+            "thoughtTokens": 6000, "totalTokens": 26500}});
+        assert_eq!(tokens_of(&thoughts), Some(AgentTokens { input: 20000, cached: 5000, output: 6500 }));
         assert_eq!(tokens_of(&json!({"stopReason": "end_turn"})), None);
         assert_eq!(tokens_of(&json!({"usage": {}})), None);
     }

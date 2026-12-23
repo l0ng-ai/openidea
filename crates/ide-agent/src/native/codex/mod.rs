@@ -14,8 +14,9 @@ mod tests;
 
 use super::Shim;
 use crate::acp::AUTH_REQUIRED;
+use crate::config::tokens_update;
 use crate::provider::ProviderSpec;
-use crate::{AgentCommand, AgentCommandChoice, AgentCommandSource, SESSION_STATE_UPDATE};
+use crate::{AgentCommand, AgentCommandChoice, AgentCommandSource, AgentTokens, SESSION_STATE_UPDATE};
 use commands::{BuiltinCommand, ParsedCommand};
 use ide_jsonrpc::{Framing, Handler, Peer, RpcError, codes};
 use parking_lot::Mutex;
@@ -369,6 +370,8 @@ struct Thread {
     answer: String,
     /// The latest `thread/tokenUsage/updated` payload, for the `/status` command.
     token_usage: Option<Value>,
+    /// What the thread has used so far, as codex last reported it.
+    total_tokens: Option<[u64; 3]>,
     /// The thread has a name.
     named: bool,
     /// Running background terminals of this session and its subagents, by task id:
@@ -787,6 +790,8 @@ impl CodexShim {
         if let Some(command) = command.as_ref()
             && !command.starts_turn()
         {
+            // It asks no model: a known zero, not a turn whose counts are missing.
+            self.emit(&session, tokens_update(&AgentTokens::default()));
             return self.local_command(&session, command).await;
         }
         let input = translate::user_input(prompt);
@@ -1452,12 +1457,15 @@ impl CodexShim {
                 t.last_chunk = None;
                 Some(translate::plan(params))
             }),
-            "thread/tokenUsage/updated" => self.with_thread(thread, |t, _| {
-                if let Some(usage) = params.get("tokenUsage") {
-                    t.token_usage = Some(usage.clone());
-                }
-                translate::usage(params)
-            }),
+            "thread/tokenUsage/updated" => {
+                self.count_tokens(thread, params);
+                self.with_thread(thread, |t, _| {
+                    if let Some(usage) = params.get("tokenUsage") {
+                        t.token_usage = Some(usage.clone());
+                    }
+                    translate::usage(params)
+                });
+            }
             "thread/name/updated" => self.with_thread(thread, |t, _| {
                 let title = params.get("threadName").and_then(Value::as_str)?;
                 t.named = true;
@@ -1495,6 +1503,31 @@ impl CodexShim {
         if let Some(update) = f(t, cwd.as_deref()) {
             self.emit(thread, update);
         }
+    }
+
+    /// Reports what `thread` used since its last report on the session it works for.
+    fn count_tokens(&self, thread: &str, params: &Value) {
+        let Some(total) = translate::token_counts(params, "total") else { return };
+        let mut state = self.state.lock();
+        let Some(t) = state.threads.get_mut(thread) else { return };
+        let used = match t.total_tokens.map(|seen| AgentTokens::since(total, seen)) {
+            Some(Some(used)) => Some(used),
+            // The first report, whose total has earlier turns in it when the thread was resumed
+            // or forked, or one that started over: only its last request is sure to be new, and
+            // only in a running turn (codex also repeats the counts of a thread it loads).
+            _ => translate::token_counts(params, "last")
+                .map(AgentTokens::of)
+                .filter(|_| t.turn.is_some() && t.turn.as_deref() == params.get("turnId").and_then(Value::as_str)),
+        };
+        t.total_tokens = Some(total);
+        let Some(used) = used else { return };
+        let (mut root, mut seen) = (thread.to_owned(), HashSet::new());
+        while let Some(parent) = state.threads.get(&root).and_then(|t| t.parent.clone())
+            && seen.insert(root.clone())
+        {
+            root = parent;
+        }
+        self.emit(&root, tokens_update(&used));
     }
 
     /// A streamed piece of a message or reasoning item. `raw` reasoning text is used only
