@@ -25,6 +25,12 @@
   width: 100%;
 }
 
+.toolbar {
+  display: flex;
+  flex: none;
+  gap: var(--space-0-5);
+}
+
 .typeList {
   display: flex;
   flex-direction: column;
