@@ -434,6 +434,26 @@ export function sortTabs(s: TabsState, paneId: string, title: (t: Tab) => string
   return tabs.every((t, i) => t === pane.tabs[i]) ? s : withPane(s, { ...pane, tabs });
 }
 
+/**
+ * Editor Tabs › Group tabs by module: after the pinned tabs, the tabs of each `group` together, in
+ * the order of each group's first tab, and the `last` group at the end. Each group's tabs keep their order.
+ */
+export function groupTabs(s: TabsState, paneId: string, group: (t: Tab) => string, last: string): TabsState {
+  const pane = paneOf(s, paneId);
+  const groups = new Map<string, Tab[]>();
+  for (const t of pane.tabs) {
+    if (t.pinned) continue;
+    const key = group(t);
+    const members = groups.get(key);
+    if (members) members.push(t);
+    else groups.set(key, [t]);
+  }
+  const trailing = groups.get(last) ?? [];
+  groups.delete(last);
+  const tabs = [...pane.tabs.filter((t) => t.pinned), ...[...groups.values()].flat(), ...trailing];
+  return tabs.every((t, i) => t === pane.tabs[i]) ? s : withPane(s, { ...pane, tabs });
+}
+
 export function cycleTab(s: TabsState, delta: number, paneId = s.activePane): TabsState {
   const pane = paneOf(s, paneId);
   if (pane.tabs.length < 2) return s;

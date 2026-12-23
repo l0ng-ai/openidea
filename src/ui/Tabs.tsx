@@ -5,9 +5,11 @@
  */
 import {
   createContext,
+  Fragment,
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -52,6 +54,13 @@ export interface TabItem {
   tint?: string;
   /** How strongly `tint` shows, e.g. `var(--file-tint-strength)`; defaults to `--tint-strength`. */
   tintStrength?: string;
+  /**
+   * Consecutive tabs of one group (the editor tabs of a module) are listed under its `label` in a
+   * vertical strip, and a tab dragged within the strip stays in its group.
+   */
+  group?: { key: string; label: string };
+  /** CSS colour of a bar at the tab's start edge (the colour of its group). */
+  stripe?: string;
   italic?: boolean;
   /** Wavy error underline on the label: the file has errors (IDEA's problem files). */
   error?: boolean;
@@ -106,6 +115,19 @@ export function dropIndex(
     if (py < r.top || (py < r.top + r.height && x < r.left + r.width / 2)) return i;
   }
   return rects.length;
+}
+
+/**
+ * Insertion `index` for the tab `dragged` from the strip itself, kept within its group's run when the
+ * tabs are grouped. Exported for tests.
+ */
+export function indexInGroup(items: readonly TabItem[], dragged: string | null, index: number): number {
+  const tab = dragged === null ? undefined : items.find((it) => it.id === dragged);
+  if (!tab || !items.some((it) => it.group)) return index;
+  const key = tab.group?.key;
+  const first = items.findIndex((it) => it.group?.key === key);
+  const last = items.findLastIndex((it) => it.group?.key === key);
+  return Math.max(first, Math.min(index, last + 1));
 }
 
 /** Display position of each id with `id` moved to insertion `index` (as passed to `onDrop`). */
@@ -270,7 +292,7 @@ export function Tabs({
         return vertical ? { left: box.top, top: box.left, width: box.height, height: box.width } : box;
       });
       const next = others[vertical ? dropIndex(y, x, rects) : dropIndex(x, y, rects)];
-      return next ? items.indexOf(next) : items.length;
+      return indexInGroup(items, draggingRef.current, next ? items.indexOf(next) : items.length);
     };
     return registerDropTarget(el, {
       accepts: (type, data) => type === dropState.current.dnd?.type || !!dropState.current.dnd?.accepts?.(data),
@@ -408,6 +430,13 @@ export function Tabs({
         )
       : null;
   const marker = dragging === null ? drop : null;
+  const groupIdPrefix = useId();
+  // Vertical strips list a group's consecutive tabs under a header, at the index of its first tab.
+  const groupStarts: number[] = [];
+  items.forEach((it, i) => {
+    const prev = items[i - 1];
+    groupStarts.push(prev && it.group && it.group.key === prev.group?.key ? groupStarts[i - 1]! : i);
+  });
   const stripClass = clsx(
     styles.strip,
     styles[variant],
@@ -449,177 +478,196 @@ export function Tabs({
           const closable = !!onClose && canCloseTab(item, protectPinned);
           const showClose = closable && !pinned && item.showCloseButton !== false;
           const pinModified = pinned && variant === "editor" && item.modified;
+          const groupHeader = vertical && item.group ? `${groupIdPrefix}-${groupStarts[index]}` : undefined;
+          // While a tab is dragged the slots move by `order`. A drag kept within the group leaves the
+          // group's first slot where it was, and the header comes before the tab in that slot in the DOM.
           return (
-            <div
-              key={item.id}
-              className={clsx(
-                styles.tab,
-                selected && styles.selected,
-                (showClose || pinned) && styles.closable,
-                dragging === item.id && styles.dragging,
-                marker === index && styles.dropBefore,
-                marker === items.length && index === items.length - 1 && styles.dropAfter,
-                item.tint && styles.tinted,
-              )}
-              style={
-                {
-                  "--tab-tint": item.tint,
-                  "--tab-tint-strength": item.tintStrength,
-                  order: order?.get(item.id),
-                } as CSSProperties
-              }
-              onPointerDown={
-                dnd && !item.editor
-                  ? (e) => {
-                      if ((closeOnShiftClick && e.shiftKey) || (e.target as Element).closest("[data-tab-close]"))
-                        return;
-                      startPointerDrag(
-                        e,
-                        e.currentTarget,
-                        { type: dnd.type, payload: dnd.payload(item.id) },
-                        {
-                          // The ghost keeps the strip's layout rules (close slot, insets).
-                          ghostContext: stripClass,
-                          onStart: () => {
-                            draggingRef.current = item.id;
-                            setDragging(item.id);
-                          },
-                          onEnd: (dragged, drop) => {
-                            draggingRef.current = null;
-                            setDragging(null);
-                            if (!dragged || !drop || drop.accepted) return;
-                            const outside = dnd.onDropOutside;
-                            if (!outside) return;
-                            const el = document.documentElement;
-                            const r = el.getBoundingClientRect();
-                            // The ghost (fixed, translated from the tab) never
-                            // covers the release point, so a miss outside the
-                            // viewport means the pointer left the window.
-                            const rect =
-                              r.width || r.height
-                                ? r
-                                : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-                            if (isOutsideWindow(rect, drop.x, drop.y)) outside(dnd.payload(item.id), drop.x, drop.y);
-                          },
-                        },
-                      );
-                    }
-                  : undefined
-              }
-              onMouseDown={(e) => {
-                if (e.button !== 1 || !closable) return;
-                e.preventDefault();
-                middlePressedTab.current = e.currentTarget;
-              }}
-              onMouseLeave={(e) => {
-                if (middlePressedTab.current === e.currentTarget) middlePressedTab.current = null;
-              }}
-              onMouseUp={(e) => {
-                if (e.button !== 1 || middlePressedTab.current !== e.currentTarget) return;
-                middlePressedTab.current = null;
-                if (!closable) return;
-                // WebKitGTK pastes the primary selection on release. Cancel it before closing the tab moves focus.
-                e.preventDefault();
-                onClose!(item.id);
-              }}
-              onContextMenu={onContextMenu ? (e) => onContextMenu(item.id, e) : undefined}
-            >
-              {item.editor ? (
+            <Fragment key={item.id}>
+              {groupHeader && groupStarts[index] === index && (
                 <div
-                  ref={(el) => {
-                    if (el) tabRefs.current.set(item.id, el);
-                    else tabRefs.current.delete(item.id);
-                  }}
-                  role="tab"
-                  id={panelIdPrefix ? `${panelIdPrefix}-tab-${item.id}` : undefined}
-                  aria-controls={panelIdPrefix ? `${panelIdPrefix}-panel-${item.id}` : undefined}
-                  aria-selected={selected}
-                  tabIndex={-1}
-                  className={clsx(styles.tabButton, item.dimmed && styles.dimmed)}
-                  style={item.color ? { color: item.color } : undefined}
+                  id={groupHeader}
+                  className={styles.groupHeader}
+                  aria-hidden="true"
+                  style={order ? { order: index } : undefined}
                 >
-                  {item.icon && <Icon name={item.icon} size={14} className={styles.tabIcon} />}
-                  {item.editor}
-                  {item.trailing}
+                  {item.group?.label}
                 </div>
-              ) : (
-                <button
-                  ref={(el) => {
-                    if (el) tabRefs.current.set(item.id, el);
-                    else tabRefs.current.delete(item.id);
-                  }}
-                  type="button"
-                  role="tab"
-                  id={panelIdPrefix ? `${panelIdPrefix}-tab-${item.id}` : undefined}
-                  aria-controls={panelIdPrefix ? `${panelIdPrefix}-panel-${item.id}` : undefined}
-                  aria-selected={selected}
-                  aria-label={pinned && variant === "editor" && item.text ? `${item.text} ${tx("Pinned")}` : undefined}
-                  tabIndex={selected || (!activeId && index === 0) ? 0 : -1}
-                  className={clsx(styles.tabButton, item.dimmed && styles.dimmed)}
-                  style={item.color ? { color: item.color } : undefined}
-                  onMouseDown={keepFocusOnClick ? (e) => e.preventDefault() : undefined}
-                  onClick={(e) => {
-                    // Shift+click is mouse-only: a keyboard Enter with Shift held still selects.
-                    if (closeOnShiftClick && e.shiftKey && e.detail > 0 && closable) {
-                      e.preventDefault();
-                      onClose!(item.id);
-                      return;
+              )}
+              <div
+                className={clsx(
+                  styles.tab,
+                  selected && styles.selected,
+                  (showClose || pinned) && styles.closable,
+                  dragging === item.id && styles.dragging,
+                  marker === index && styles.dropBefore,
+                  marker === items.length && index === items.length - 1 && styles.dropAfter,
+                  item.tint && styles.tinted,
+                )}
+                style={
+                  {
+                    "--tab-tint": item.tint,
+                    "--tab-tint-strength": item.tintStrength,
+                    "--tab-stripe": item.stripe,
+                    order: order?.get(item.id),
+                  } as CSSProperties
+                }
+                onPointerDown={
+                  dnd && !item.editor
+                    ? (e) => {
+                        if ((closeOnShiftClick && e.shiftKey) || (e.target as Element).closest("[data-tab-close]"))
+                          return;
+                        startPointerDrag(
+                          e,
+                          e.currentTarget,
+                          { type: dnd.type, payload: dnd.payload(item.id) },
+                          {
+                            // The ghost keeps the strip's layout rules (close slot, insets).
+                            ghostContext: stripClass,
+                            onStart: () => {
+                              draggingRef.current = item.id;
+                              setDragging(item.id);
+                            },
+                            onEnd: (dragged, drop) => {
+                              draggingRef.current = null;
+                              setDragging(null);
+                              if (!dragged || !drop || drop.accepted) return;
+                              const outside = dnd.onDropOutside;
+                              if (!outside) return;
+                              const el = document.documentElement;
+                              const r = el.getBoundingClientRect();
+                              // The ghost (fixed, translated from the tab) never
+                              // covers the release point, so a miss outside the
+                              // viewport means the pointer left the window.
+                              const rect =
+                                r.width || r.height
+                                  ? r
+                                  : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+                              if (isOutsideWindow(rect, drop.x, drop.y)) outside(dnd.payload(item.id), drop.x, drop.y);
+                            },
+                          },
+                        );
+                      }
+                    : undefined
+                }
+                onMouseDown={(e) => {
+                  if (e.button !== 1 || !closable) return;
+                  e.preventDefault();
+                  middlePressedTab.current = e.currentTarget;
+                }}
+                onMouseLeave={(e) => {
+                  if (middlePressedTab.current === e.currentTarget) middlePressedTab.current = null;
+                }}
+                onMouseUp={(e) => {
+                  if (e.button !== 1 || middlePressedTab.current !== e.currentTarget) return;
+                  middlePressedTab.current = null;
+                  if (!closable) return;
+                  // WebKitGTK pastes the primary selection on release. Cancel it before closing the tab moves focus.
+                  e.preventDefault();
+                  onClose!(item.id);
+                }}
+                onContextMenu={onContextMenu ? (e) => onContextMenu(item.id, e) : undefined}
+              >
+                {item.stripe && <span className={styles.stripe} aria-hidden="true" />}
+                {item.editor ? (
+                  <div
+                    ref={(el) => {
+                      if (el) tabRefs.current.set(item.id, el);
+                      else tabRefs.current.delete(item.id);
+                    }}
+                    role="tab"
+                    id={panelIdPrefix ? `${panelIdPrefix}-tab-${item.id}` : undefined}
+                    aria-controls={panelIdPrefix ? `${panelIdPrefix}-panel-${item.id}` : undefined}
+                    aria-selected={selected}
+                    tabIndex={-1}
+                    className={clsx(styles.tabButton, item.dimmed && styles.dimmed)}
+                    style={item.color ? { color: item.color } : undefined}
+                  >
+                    {item.icon && <Icon name={item.icon} size={14} className={styles.tabIcon} />}
+                    {item.editor}
+                    {item.trailing}
+                  </div>
+                ) : (
+                  <button
+                    ref={(el) => {
+                      if (el) tabRefs.current.set(item.id, el);
+                      else tabRefs.current.delete(item.id);
+                    }}
+                    type="button"
+                    role="tab"
+                    id={panelIdPrefix ? `${panelIdPrefix}-tab-${item.id}` : undefined}
+                    aria-controls={panelIdPrefix ? `${panelIdPrefix}-panel-${item.id}` : undefined}
+                    aria-selected={selected}
+                    aria-label={
+                      pinned && variant === "editor" && item.text ? `${item.text} ${tx("Pinned")}` : undefined
                     }
-                    onSelect(item.id);
-                    // Revealing on every click: re-selecting the active tab doesn't change
-                    // `activeId`, so the reveal effect wouldn't re-run (#1740).
-                    revealTab(item.id);
-                  }}
-                  onDoubleClick={onDoubleClick ? () => onDoubleClick(item.id) : undefined}
-                  onKeyDown={(e) => onKeyDown(e, index, item)}
-                  {...tooltipAttrs(given(item.tooltip), undefined, true)}
-                >
-                  {item.icon && <Icon name={item.icon} size={14} className={styles.tabIcon} />}
-                  <span className={clsx(styles.tabLabel, item.italic && styles.italic, item.error && styles.error)}>
-                    {typeof item.label === "string" && !item.verbatim ? <Given>{item.label}</Given> : item.label}
+                    aria-describedby={groupHeader}
+                    tabIndex={selected || (!activeId && index === 0) ? 0 : -1}
+                    className={clsx(styles.tabButton, item.dimmed && styles.dimmed)}
+                    style={item.color ? { color: item.color } : undefined}
+                    onMouseDown={keepFocusOnClick ? (e) => e.preventDefault() : undefined}
+                    onClick={(e) => {
+                      // Shift+click is mouse-only: a keyboard Enter with Shift held still selects.
+                      if (closeOnShiftClick && e.shiftKey && e.detail > 0 && closable) {
+                        e.preventDefault();
+                        onClose!(item.id);
+                        return;
+                      }
+                      onSelect(item.id);
+                      // Revealing on every click: re-selecting the active tab doesn't change
+                      // `activeId`, so the reveal effect wouldn't re-run (#1740).
+                      revealTab(item.id);
+                    }}
+                    onDoubleClick={onDoubleClick ? () => onDoubleClick(item.id) : undefined}
+                    onKeyDown={(e) => onKeyDown(e, index, item)}
+                    {...tooltipAttrs(given(item.tooltip), undefined, true)}
+                  >
+                    {item.icon && <Icon name={item.icon} size={14} className={styles.tabIcon} />}
+                    <span className={clsx(styles.tabLabel, item.italic && styles.italic, item.error && styles.error)}>
+                      {typeof item.label === "string" && !item.verbatim ? <Given>{item.label}</Given> : item.label}
+                    </span>
+                    {item.trailing}
+                    {item.modified && !showClose && !pinModified && (
+                      <span className={styles.modified} aria-label={tx("Modified")} />
+                    )}
+                  </button>
+                )}
+                {pinned && (
+                  <span className={styles.closeSlot} data-tab-close>
+                    <IconButton
+                      icon="pin"
+                      title="Unpin Tab"
+                      size="small"
+                      iconSize={14}
+                      tabIndex={-1}
+                      className={styles.unpin}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onTogglePin!(item.id);
+                      }}
+                    />
+                    {pinModified && <span className={styles.pinModified} aria-label={tx("Modified")} />}
                   </span>
-                  {item.trailing}
-                  {item.modified && !showClose && !pinModified && (
-                    <span className={styles.modified} aria-label={tx("Modified")} />
-                  )}
-                </button>
-              )}
-              {pinned && (
-                <span className={styles.closeSlot} data-tab-close>
-                  <IconButton
-                    icon="pin"
-                    title="Unpin Tab"
-                    size="small"
-                    iconSize={14}
-                    tabIndex={-1}
-                    className={styles.unpin}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onTogglePin!(item.id);
-                    }}
-                  />
-                  {pinModified && <span className={styles.pinModified} aria-label={tx("Modified")} />}
-                </span>
-              )}
-              {showClose && (
-                <span className={styles.closeSlot} data-tab-close>
-                  {item.modified && <span className={styles.modified} aria-label={tx("Modified")} />}
-                  <IconButton
-                    icon="close"
-                    title="Close Tab"
-                    size="small"
-                    iconSize={11}
-                    tabIndex={-1}
-                    className={styles.close}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (e.altKey && onCloseOthers) onCloseOthers(item.id);
-                      else onClose!(item.id);
-                    }}
-                  />
-                </span>
-              )}
-            </div>
+                )}
+                {showClose && (
+                  <span className={styles.closeSlot} data-tab-close>
+                    {item.modified && <span className={styles.modified} aria-label={tx("Modified")} />}
+                    <IconButton
+                      icon="close"
+                      title="Close Tab"
+                      size="small"
+                      iconSize={11}
+                      tabIndex={-1}
+                      className={styles.close}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (e.altKey && onCloseOthers) onCloseOthers(item.id);
+                        else onClose!(item.id);
+                      }}
+                    />
+                  </span>
+                )}
+              </div>
+            </Fragment>
           );
         })}
       </div>

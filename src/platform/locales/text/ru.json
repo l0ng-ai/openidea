@@ -10294,5 +10294,7 @@
   "Use small font for labels": "Использовать мелкий шрифт для заголовков",
   "Focus on Subtree": "Сфокусироваться на поддереве",
   "Reset Focus": "Сбросить фокус",
-  "Focused on {name}": "Фокус: {name}"
+  "Focused on {name}": "Фокус: {name}",
+  "Group tabs by module": "Группировать вкладки по модулям",
+  "Applies to tabs placed left or right.": "Действует, когда вкладки расположены слева или справа."
 }

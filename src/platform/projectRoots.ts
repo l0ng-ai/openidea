@@ -19,7 +19,7 @@ import {
   type RootFolder,
 } from "./languageSettings";
 import { isJavaAnalyzerCachePath } from "./libraryOrigin";
-import { isArchiveEntryPath, isSameOrInside } from "./paths";
+import { isAbsolutePath, isArchiveEntryPath, isSameOrInside } from "./paths";
 import { basename, projectFolder, useProject } from "./project";
 
 /** A project attached to the open one: it keeps its own Project Structure. */
@@ -289,15 +289,36 @@ export function projectModules(detected: readonly RootFolder[], projectName: str
     .map((path) => ({ path, name: path ? path.slice(path.lastIndexOf("/") + 1) : projectName }));
 }
 
+/** Modules of `project`: its workspace's members, or those found among its `detected` roots. */
+export function modulesOfProject(project: ProjectInfo | null, detected: readonly RootFolder[]): ProjectModule[] {
+  return project?.workspace
+    ? project.workspace.projects.map((path) => ({ path, name: basename(path) }))
+    : projectModules(detected, project?.name ?? "");
+}
+
 /** Modules of the open project (reactive). */
 export function useProjectModules(): ProjectModule[] {
   const detected = useDetectedRoots();
   const project = useProject((s) => s.project);
-  return useMemo(
-    () =>
-      project?.workspace
-        ? project.workspace.projects.map((path) => ({ path, name: basename(path) }))
-        : projectModules(detected, project?.name ?? ""),
-    [detected, project],
-  );
+  return useMemo(() => modulesOfProject(project, detected), [detected, project]);
+}
+
+/**
+ * The innermost module holding the file: `rel` is its project-relative path (null outside the
+ * project), `path` the absolute one, which workspace members and external modules are matched by.
+ */
+export function moduleOf(
+  rel: string | null,
+  path: string,
+  modules: readonly ProjectModule[],
+): ProjectModule | undefined {
+  let best: ProjectModule | undefined;
+  for (const m of modules) {
+    // Workspace members and external modules have absolute paths.
+    const at = isAbsolutePath(m.path) ? path : rel;
+    if (at === null) continue;
+    const holds = m.path === "" || at === m.path || at.startsWith(`${m.path}/`);
+    if (holds && (!best || m.path.length > best.path.length)) best = m;
+  }
+  return best;
 }

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import {
   dropIndex,
+  indexInGroup,
   revealHorizontally,
   revealVertically,
   TabStripRegistry,
@@ -82,6 +83,46 @@ describe("revealVertically", () => {
     expect(scroller.scrollTop).toBe(64);
     revealVertically(scroller, el(-20, 4));
     expect(scroller.scrollTop).toBe(44);
+  });
+});
+
+describe("grouped tabs", () => {
+  const grouped: TabItem[] = [
+    { id: "p", label: "Pinned", pinned: true },
+    { id: "a1", label: "A1", group: { key: "a", label: "app" }, stripe: "red" },
+    { id: "a2", label: "A2", group: { key: "a", label: "app" }, stripe: "red" },
+    { id: "b1", label: "B1", group: { key: "b", label: "lib" }, stripe: "blue" },
+    { id: "o1", label: "O1", group: { key: "", label: "Other" } },
+  ];
+
+  it("keeps a tab dragged within the strip in its group", () => {
+    expect(indexInGroup(grouped, "a1", 0)).toBe(1);
+    expect(indexInGroup(grouped, "a1", 3)).toBe(3);
+    expect(indexInGroup(grouped, "a2", 5)).toBe(3);
+    expect(indexInGroup(grouped, "b1", 1)).toBe(3);
+    expect(indexInGroup(grouped, "p", 4)).toBe(1);
+    // Tabs from elsewhere, and strips without groups, keep the index.
+    expect(indexInGroup(grouped, null, 0)).toBe(0);
+    const ungrouped: TabItem[] = [
+      { id: "x", label: "X" },
+      { id: "y", label: "Y" },
+    ];
+    expect(indexInGroup(ungrouped, "x", 2)).toBe(2);
+  });
+
+  it("lists a vertical strip's groups under their names", () => {
+    const { container } = render(<Tabs items={grouped} activeId="a1" onSelect={() => {}} orientation="vertical" />);
+    const headers = [...container.querySelectorAll(`.${styles.groupHeader}`)];
+    expect(headers.map((h) => h.textContent)).toEqual(["app", "lib", "Other"]);
+    const a2 = screen.getByRole("tab", { name: "A2" });
+    expect(document.getElementById(a2.getAttribute("aria-describedby")!)?.textContent).toBe("app");
+    expect(screen.getByRole("tab", { name: "Pinned" }).hasAttribute("aria-describedby")).toBe(false);
+    expect(container.querySelectorAll(`.${styles.stripe}`)).toHaveLength(3);
+  });
+
+  it("shows no group headers in a horizontal strip", () => {
+    const { container } = render(<Tabs items={grouped} activeId="a1" onSelect={() => {}} />);
+    expect(container.querySelectorAll(`.${styles.groupHeader}`)).toHaveLength(0);
   });
 });
 
