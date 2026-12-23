@@ -50,6 +50,7 @@ export {
   invalidateNavigationProviders,
   navigationEpoch,
   onNavigationProvidersChanged,
+  registerAnchorProvider,
   registerNavigationProvider,
   type NavigationMatch,
 } from "@/editor/navigationProviders";

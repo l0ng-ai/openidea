@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState, Text } from "@codemirror/state";
+import { registerAnchorProvider } from "@/editor/navigationProviders";
 import type { commands } from "@/platform/ipc";
 
 const isTauri = vi.hoisted(() => vi.fn(() => true));
@@ -165,19 +166,43 @@ describe("links and fragments", () => {
     });
   });
 
-  it("locates line, element id and Markdown heading fragments", () => {
-    expect(fragmentOffset("a\nbc\nd", "/x.ts", "L2")).toBe(2);
-    expect(fragmentOffset("a\nbc\nd", "/x.ts", "L2,2")).toBe(3);
+  it("locates line and element id fragments", async () => {
+    expect(await fragmentOffset("a\nbc\nd", "/x.ts", "L2")).toBe(2);
+    expect(await fragmentOffset("a\nbc\nd", "/x.ts", "L2,2")).toBe(3);
     const html = '<p>\n<div class="x" id="main">';
-    expect(fragmentOffset(html, "/i.html", "main")).toBe(html.indexOf("id="));
-    expect(fragmentOffset("# Intro\n\n## Getting Started!\n", "/r.md", "getting-started")).toBe(9);
-    for (const path of ["/r.md", "/r.markdown", "/r.mdx"]) {
-      for (const attr of ["id", "name"]) {
+    expect(await fragmentOffset(html, "/i.html", "main")).toBe(html.indexOf("id="));
+    await Promise.all(
+      ["id", "name"].map((attr) => {
         const source = `[artist::order](#Artist-order)\n\n<a ${attr}="Artist-order"></a>`;
-        expect(fragmentOffset(source, path, "Artist-order")).toBe(source.indexOf(`${attr}=`));
-      }
-    }
-    expect(fragmentOffset("x", "/i.html", "nope")).toBeNull();
+        return expect(fragmentOffset(source, "/r.md", "Artist-order")).resolves.toBe(source.indexOf(`${attr}=`));
+      }),
+    );
+    expect(await fragmentOffset("x", "/i.html", "nope")).toBeNull();
+  });
+
+  it("asks the providers what an anchor names before looking for an element id", async () => {
+    const off = [
+      registerAnchorProvider(async () => Promise.reject(new Error("broken"))),
+      registerAnchorProvider(async (path, _, anchor) => (path === "/r.md" && anchor === "two" ? 1 : null)),
+    ];
+    const text = 'one\ntwo\n<a id="two"></a>\n<a id="three"></a>';
+    expect(await fragmentOffset(text, "/r.md", "two")).toBe(4);
+    expect(await fragmentOffset(text, "/r.md", "three")).toBe(text.indexOf('id="three"'));
+    expect(await fragmentOffset(text, "/r.html", "two")).toBe(text.indexOf('id="two"'));
+    off.forEach((dispose) => dispose());
+    expect(await fragmentOffset(text, "/r.md", "two")).toBe(text.indexOf('id="two"'));
+  });
+
+  it("decodes the fragment of a link to another file, keeping one that is not valid encoding", async () => {
+    fileSystem([], ["/p/b.md"]);
+    fsResolveReference.mockResolvedValue({ status: "ok", data: "/p/b.md" });
+    const fragment = async (value: string) => {
+      const ref = await resolvePath({ kind: "path", from: 0, to: 9, value }, "/p/a.md");
+      return ref?.kind === "file" ? ref.fragment : undefined;
+    };
+    expect(await fragment("b.md#%D0%9F%D0%BB%D0%B0%D0%BD")).toBe("План");
+    expect(await fragment("b.md#100%")).toBe("100%");
+    expect(await fragment("b.md")).toBeNull();
   });
 });
 
