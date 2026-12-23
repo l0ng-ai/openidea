@@ -18,6 +18,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { closeHoverTooltips, EditorView, hasHoverTooltips, keymap } from "@codemirror/view";
+import { gitRevisionUri } from "@/platform/virtualDocs";
 import { Compartment, Prec, Text, type ChangeSet, type EditorSelection, type Extension } from "@codemirror/state";
 import { history, historyKeymap } from "@codemirror/commands";
 import {
@@ -375,9 +376,7 @@ function revisionUri(side: DiffSide, path: string): string | null {
   const target = side.path ?? path;
   const repo = repoOf(target);
   if (!repo) return null;
-  const bytes = new TextEncoder().encode(JSON.stringify({ repo, revision: side.rev, path: target }));
-  const encoded = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  return `git-revision:${encoded}/${encodeURIComponent(target.split("/").at(-1)!)}`;
+  return gitRevisionUri(repo, side.rev, target);
 }
 
 /** Joins the open document of a side: a file's for the working file / Compare Files, a revision's own for a revision. */
@@ -1058,7 +1057,9 @@ function TwoPaneDiff({
       att ? [diffSideExtensions(att.context()), documentTooltips] : [],
       // Editable panes edit the document as its editor does: completion, live templates…
       att && editable ? diffEditSideExtensions(att.context()) : [],
-      !att && (key === "a" ? left : right).type === "rev" ? revisionSideExtensions(toWorkingCopy) : [],
+      !att && (key === "a" ? left : right).type === "rev"
+        ? revisionSideExtensions(toWorkingCopy, revisionUri(key === "a" ? left : right, path) ?? path)
+        : [],
       editable ? [stage && key === indexSide ? [] : editableExtensions(), embeddedEditorExtensions(path)] : [],
       diffAnnotations(
         (data.annotations ?? []).filter((n) => n.side === notes),

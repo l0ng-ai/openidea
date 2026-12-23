@@ -14,6 +14,7 @@ import { AUX_CLOSED, type AuxCloseResult } from "@/platform/auxWindow";
 import { setContext } from "@/platform/context";
 import { isImeKey } from "@/platform/ime";
 import { call, commands, isTauri, type DiffLaunch } from "@/platform/ipc";
+import { gitRevisionOf } from "@/platform/virtualDocs";
 import { projectFolder, useProject } from "@/platform/project";
 import { installDiffWindowSave } from "./diffWindowSave";
 import { installInclusionSync } from "./inclusionSync";
@@ -47,7 +48,7 @@ import {
 } from "./diffInput";
 import { DiffFontZoomProvider } from "./diffFontZoom";
 import { saveStagedDocuments } from "./stagedDocument";
-import { refreshNow, useVcs } from "./store";
+import { refreshNow, repoOf, useVcs } from "./store";
 import styles from "./common.module.css";
 
 const DiffEditor = lazyComponent(() => import("./DiffEditor").then((m) => m.DiffEditor));
@@ -349,8 +350,11 @@ export function installDiffEditorHost(): () => void {
   const native = getCurrentWindow();
   void native
     .listen<{ path: string; options?: OpenOptions }>(OPEN_SOURCE, ({ payload }) => {
-      const folder = projectFolder(useProject.getState().project, payload.path);
-      if (folder && payload.path.startsWith(`${folder.root}/`)) {
+      const revision = gitRevisionOf(payload.path);
+      const path = revision?.path ?? payload.path;
+      if (revision && (repoOf(path) !== revision.repo || path.split(/[\\/]/).includes(".."))) return;
+      const folder = projectFolder(useProject.getState().project, path);
+      if (folder && path.startsWith(`${folder.root}/`)) {
         void editorService()
           .openFile(payload.path, payload.options)
           .then(() => native.setFocus());
