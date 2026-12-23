@@ -65,7 +65,6 @@ impl Project {
     }
 
     fn config(&self) -> RunConfig {
-        let target = self.root.join("target").to_string_lossy().into_owned();
         RunConfig {
             id: "metrics".into(),
             name: "Metrics".into(),
@@ -73,7 +72,7 @@ impl Project {
             command: "cargo".into(),
             args: vec!["run".into(), "--quiet".into()],
             cwd: None,
-            env: [("CARGO_TARGET_DIR".into(), target)].into(),
+            env: Default::default(),
             detected: false,
             is_test: false,
             debug_adapter: None,

@@ -24,13 +24,10 @@ fn check(tool: &str, kind: &str, task: &str, exe: &str, files: &[(&str, &str)]) 
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
     }
-    let mut config = detect(&root)
+    let config = detect(&root)
         .into_iter()
         .find(|c| c.kind == kind && c.args.first().is_some_and(|a| a == task))
         .unwrap_or_else(|| panic!("no {tool} run detected"));
-    if tool == "cargo" {
-        config.env.insert("CARGO_TARGET_DIR".into(), root.join("target").to_string_lossy().into_owned());
-    }
     let pm = ProcessManager::new();
     let info = pm.start(&root, &config, &StartOptions::default(), Arc::new(|_| {}), Box::new(|_| {})).unwrap();
     let deadline = Instant::now() + Duration::from_secs(120);

@@ -378,7 +378,7 @@ mod tests {
             is_test: false,
             debug_adapter: None,
             allow_parallel: false,
-            extras: Default::default(),
+            extras: ide_run::RunExtras { include_system_env: false, ..Default::default() },
         };
         Arc::new(RunLaunch::for_config(&config, Path::new("/work")))
     }
