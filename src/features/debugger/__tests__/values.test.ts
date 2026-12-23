@@ -45,6 +45,11 @@ describe("value classification", () => {
     expect(identifiersIn('log.info("total " + total)')).toEqual(["log", "info", "total"]);
   });
 
+  it("reads names in any script as one identifier", () => {
+    expect(identifiersIn("größe = имя + 数量2 + 𝒳y")).toEqual(["größe", "имя", "数量2", "𝒳y"]);
+    expect(identifiersIn('print("имя", e\u0301t)')).toEqual(["print", "e\u0301t"]);
+  });
+
   it("formats inline values for known locals on a line", () => {
     const values = {
       req: "CreateOrderRequest@4127",
