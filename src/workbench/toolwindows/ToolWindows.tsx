@@ -43,6 +43,7 @@ import {
   type ToolWindowContribution,
 } from "../contributions";
 import { useDistractionFree } from "../distractionFree";
+import { usePresentationMode } from "../presentationMode";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { ProjectWindowRail } from "../ProjectWindowRail";
 import {
@@ -1401,8 +1402,9 @@ function GapHandle({
 function useToolWindowAppearance() {
   const a = useProject((s) => s.settings?.appearance);
   const distractionFree = useDistractionFree((s) => s.active);
+  const presentation = usePresentationMode((s) => s.active);
   return {
-    bars: a?.showToolWindowBars !== false && !distractionFree,
+    bars: a?.showToolWindowBars !== false && !distractionFree && !presentation,
     names: a?.showToolWindowNames === true,
     widescreen: a?.widescreenToolWindows === true,
   };

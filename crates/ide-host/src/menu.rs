@@ -430,6 +430,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "appearance",
                 "Appearance",
                 vec![
+                    act("view.togglePresentationMode", "Enter Presentation Mode"),
                     act("editor.toggleZen", "Enter Distraction Free Mode"),
                     act("view.toggleZenMode", "Enter Zen Mode"),
                     act("window.toggleFullScreen", "Toggle Full Screen"),

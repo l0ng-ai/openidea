@@ -270,6 +270,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "editor.maximizeInSplit": [],
   "editor.toggleZen": ["Meta+K Z"],
   "view.toggleZenMode": [],
+  "view.togglePresentationMode": [],
   "editor.toggleLineNumbers": [],
   "editor.toggleIndentGuides": [],
   "editor.toggleStickyLines": [],
