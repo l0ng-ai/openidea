@@ -197,6 +197,7 @@ mod tests {
             cwd: Some("/cwd".into()),
             env: Default::default(),
             extra_json: Some(extra.to_string()),
+            elevated: false,
         }
     }
 

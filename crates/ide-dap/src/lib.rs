@@ -76,6 +76,10 @@ pub struct LaunchConfig {
     pub args: Vec<String>,
     pub cwd: Option<ide_core::IpcPath>,
     pub env: BTreeMap<String, String>,
+    /// Start the debug adapter (and the program it launches) as administrator.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub elevated: bool,
     /// Adapter specific extra arguments as JSON text, merged into the launch request.
     /// A `"cargo": {"args": [...], "filter": {"name", "kind"}}` entry builds with cargo
     /// and launches the produced executable; `"debugServer": <port>` connects to an
@@ -1227,6 +1231,19 @@ impl DebugManager {
             spec.server_host = server.host.clone();
             spec.server_preamble = server.preamble.clone();
         }
+        if config.elevated {
+            if config.request != "launch" {
+                return Err(IdeError::invalid(
+                    "running with elevated privileges is only available for launch configurations",
+                ));
+            }
+            if debug_server.is_some() {
+                return Err(IdeError::invalid(
+                    "running with elevated privileges cannot connect to an already running debug adapter",
+                ));
+            }
+            spec.elevated = true;
+        }
         if config.adapter == "gdb" && config.request == "launch" && debug_server.is_none() {
             // GDB's DAP env replaces the entire inferior environment. Ordinary run overrides
             // instead belong on the adapter process, which the inferior inherits. Explicit
@@ -1351,6 +1368,7 @@ impl DebugManager {
             pinned: None,
             resolve_lazy_variables: false,
             shared: false,
+            elevated: false,
         };
         let cancel = ide_core::CancellationToken::new();
         self.start_session(
@@ -1459,9 +1477,16 @@ impl DebugManager {
             Connection::start_with_output(io.reader, io.writer, Box::new(move |line| adapter::push_line(&stderr, line)))
         };
         let rdbg_pid = (adapter_name == "rdbg" && request == "launch")
-            .then(|| io.child.as_ref().and_then(tokio::process::Child::id))
+            .then(|| {
+                io.child
+                    .as_ref()
+                    .and_then(tokio::process::Child::id)
+                    .or_else(|| io.elevated.as_ref().map(|process| process.pid()))
+            })
             .flatten();
-        let mut session = Session::new(id, owner, name, adapter_name, parent, request, conn, spec, io.port, io.child);
+        let elevated = io.elevated;
+        let mut session =
+            Session::new(id, owner, name, adapter_name, parent, request, conn, spec, io.port, io.child, elevated);
         session.exception_classes = exception_classes;
         session.notebook_cells = notebook_cells;
         session.run = take_run_link(&mut arguments);

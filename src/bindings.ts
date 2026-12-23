@@ -15699,6 +15699,8 @@ export type LaunchConfig = {
 	args: string[],
 	cwd: IpcPath | null,
 	env: { [key in string]: string },
+	/**  Start the debug adapter (and the program it launches) as administrator. */
+	elevated?: boolean,
 	/**
 	 *  Adapter specific extra arguments as JSON text, merged into the launch request.
 	 *  A `"cargo": {"args": [...], "filter": {"name", "kind"}}` entry builds with cargo
@@ -20499,6 +20501,8 @@ export type RunExtras_Deserialize = {
 	 *  (colours, line editing, full-screen programs); the console renders it as a terminal.
 	 */
 	emulateTerminal?: boolean,
+	/**  "Run with elevated privileges": start the process as administrator (UAC on Windows). */
+	elevated?: boolean,
 	/**
 	 *  Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
 	 *  with the run's working directory and environment.
@@ -20557,6 +20561,8 @@ export type RunExtras_Serialize = {
 	 *  (colours, line editing, full-screen programs); the console renders it as a terminal.
 	 */
 	emulateTerminal?: boolean,
+	/**  "Run with elevated privileges": start the process as administrator (UAC on Windows). */
+	elevated?: boolean,
 	/**
 	 *  Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
 	 *  with the run's working directory and environment.

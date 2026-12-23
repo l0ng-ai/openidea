@@ -792,6 +792,7 @@ const TEMPLATE_KEYS = [
   "openToolWindow",
   "focusToolWindow",
   "emulateTerminal",
+  "elevated",
   "target",
   "composeOverride",
 ] as const satisfies ReadonlyArray<keyof RunConfig>;

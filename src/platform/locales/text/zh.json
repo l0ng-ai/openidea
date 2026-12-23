@@ -10247,6 +10247,7 @@
   "Run with Coverage": "使用覆盖率运行",
   "Run with Executor": "使用执行器运行",
   "Run with dotnet watch": "使用 dotnet watch 运行",
+  "Run with elevated privileges": "以管理员权限运行",
   "Run with {title}": "使用 {title} 运行",
   "Run with:": "运行环境：",
   "Run without asking, with or without extra arguments.": "无需确认即可运行，带不带额外参数都行。",

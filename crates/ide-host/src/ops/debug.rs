@@ -1214,6 +1214,7 @@ mod tests {
             cwd: None,
             env: [("JDK_JAVA_OPTIONS".into(), "".into()), ("JAVA_TOOL_OPTIONS".into(), "".into())].into(),
             extra_json: Some(extra.to_string()),
+            elevated: false,
         }
     }
 
