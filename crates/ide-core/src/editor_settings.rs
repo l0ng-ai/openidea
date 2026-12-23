@@ -308,6 +308,8 @@ impl Default for EditorTabsSettings {
 pub struct SmartKeysSettings {
     /// Home moves caret to first non-whitespace character.
     pub smart_home: bool,
+    /// End on blank line moves caret to indent position.
+    pub end_on_blank_line: bool,
     /// Use "CamelHumps" words.
     pub camel_humps: bool,
     pub pair_brackets: bool,
@@ -366,6 +368,7 @@ impl Default for SmartKeysSettings {
     fn default() -> Self {
         Self {
             smart_home: true,
+            end_on_blank_line: false,
             camel_humps: false,
             pair_brackets: true,
             pair_quotes: true,

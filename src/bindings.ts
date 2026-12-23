@@ -21963,6 +21963,8 @@ export type SkippedRunConfig = {
 export type SmartKeysSettings = {
 	/**  Home moves caret to first non-whitespace character. */
 	smartHome?: boolean,
+	/**  End on blank line moves caret to indent position. */
+	endOnBlankLine?: boolean,
 	/**  Use "CamelHumps" words. */
 	camelHumps?: boolean,
 	pairBrackets?: boolean,

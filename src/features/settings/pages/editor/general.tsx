@@ -884,6 +884,7 @@ const SMART_KEYS = editorPage({
     "brackets",
     "quotes",
     "home",
+    "end",
     "camel humps",
     "copy",
     "cut",
@@ -903,6 +904,7 @@ const SMART_KEYS = editorPage({
     {
       items: [
         { t: "check", key: `${P}.smartKeys.smartHome`, label: "Home moves caret to first non-whitespace character" },
+        { t: "check", key: `${P}.smartKeys.endOnBlankLine`, label: "End on blank line moves caret to indent position" },
         {
           t: "check",
           key: `${P}.smartKeys.pairBrackets`,

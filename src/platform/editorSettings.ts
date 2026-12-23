@@ -252,6 +252,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
   },
   smartKeys: {
     smartHome: true,
+    endOnBlankLine: false,
     camelHumps: false,
     pairBrackets: true,
     pairQuotes: true,

@@ -111,3 +111,39 @@ test("retyping '}' re-indents its multi-line block and respects Smart Keys optio
   await expect.poll(readEditorDoc).toBe("if (ok) {\ndoIt()\n}");
   await expect(editor.locator(".cm-content")).toBeVisible();
 });
+
+test("End on a blank line goes to the indent position once Smart Keys has it on", async ({ workbench: page }) => {
+  await openFromTree(page, "build.gradle.kts");
+  // The caret starts on the blank line of `if (ok) {`; returns the text with `|` at the caret.
+  const pressEnd = async () => {
+    const editorState = (doc: string | null) =>
+      page.evaluate(async (doc) => {
+        const path = "/src/editor/core/controller.ts";
+        const ctrl = await import(/* @vite-ignore */ path);
+        const active = ctrl.useEditorStatus.getState().status!.path;
+        const view = ctrl.editorController().manager.get(active)!.primarySlot()!.view!;
+        if (doc !== null) {
+          const changes = { from: 0, to: view.state.doc.length, insert: doc };
+          view.dispatch({ changes, selection: { anchor: doc.indexOf("\n") + 1 } });
+          view.focus();
+        }
+        const { head } = view.state.selection.main;
+        return `${view.state.sliceDoc(0, head)}|${view.state.sliceDoc(head)}`;
+      }, doc);
+    await editorState("if (ok) {\n\n}");
+    await page.keyboard.press("End");
+    return editorState(null);
+  };
+  expect(await pressEnd()).toBe("if (ok) {\n|\n}");
+
+  const dialog = await openSmartKeys(page);
+  const toggle = dialog.getByRole("checkbox", {
+    name: "End on blank line moves caret to indent position",
+    exact: true,
+  });
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(await pressEnd()).toBe("if (ok) {\n    |\n}");
+});

@@ -4226,6 +4226,7 @@
   "End Process {label}": "结束进程 {label}",
   "End Process {label} (PID {pid})": "结束进程 {label} (PID {pid})",
   "End Remote Process": "结束远程进程",
+  "End on blank line moves caret to indent position": "在空行上按 End 键将光标移动到缩进位置",
   "End-to-end": "端到端",
   "Endpoint": "端点",
   "Endpoint details": "端点详情",

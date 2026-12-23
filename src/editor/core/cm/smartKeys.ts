@@ -10,10 +10,12 @@ import {
   StateField,
   EditorState,
   type Extension,
+  type Line,
   type Transaction,
 } from "@codemirror/state";
 import { EditorView, keymap, type Command } from "@codemirror/view";
 import {
+  IndentContext,
   getIndentUnit,
   getIndentation,
   indentString,
@@ -23,11 +25,13 @@ import {
 } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
 import { deleteBracketPair } from "@codemirror/autocomplete";
-import { indentMore } from "@codemirror/commands";
+import { cursorLineBoundaryForward, indentMore } from "@codemirror/commands";
+import { editorPrefs } from "@/platform/editorSettings";
 import { visibleColumn } from "./visibleColumn";
 import { lineLiteralAt, literalAt } from "./literals";
 import { SEMICOLON_LANGS, codeEnd, lineCommentToken } from "./editing";
 import { languageInfo } from "./languages";
+import { stringContinuationLines } from "./reformatOnBrace";
 
 // --- Tab -------------------------------------------------------------------------------
 
@@ -105,6 +109,54 @@ export const smartBackspace: Command = (view) => {
   });
   view.dispatch(state.update(tr, { scrollIntoView: true, userEvent: "delete.backward" }));
   return true;
+};
+
+// --- End -------------------------------------------------------------------------------------
+
+/** The proper indent of the blank `line`. */
+function blankLineIndent(state: EditorState, line: Line): number {
+  const { doc } = state;
+  let above = line.number - 1;
+  while (above >= 1 && !doc.line(above).text.trim()) above--;
+  const own = () => getIndentation(state, line.from) ?? 0;
+  if (above < 1 || (above < line.number - 1 && doc.sliceString(line.to).trim())) return own();
+  // Right below code, or after the last of it, the line goes where Enter would put it: only that
+  // tells a nested block in Python or YAML from the one around it.
+  const { from, text } = doc.line(above);
+  const end = from + text.trimEnd().length;
+  return getIndentation(new IndentContext(state, { simulateBreak: end }), end) ?? own();
+}
+
+/** Vim's Normal and Visual modes: keys there only move the caret. */
+const VIM_COMMAND_MODE = ["normal", "visual"].map((mode) => `[data-openidea-vim][data-vim-mode="${mode}"]`).join();
+
+/** Indents each caret's blank line up to its proper indent; false when none is short of it. */
+const indentBlankLines: Command = (view) => {
+  const { state } = view;
+  if (state.readOnly || view.dom.matches(VIM_COMMAND_MODE)) return false;
+  let indented = false;
+  const tr = state.changeByRange((range) => {
+    const line = state.doc.lineAt(range.head);
+    if (!range.empty || /[^ \t]/.test(line.text) || line.number === 1) return { range };
+    // Whitespace in a multi-line string is part of its text.
+    if (stringContinuationLines(state, line.from - 1, line.to).has(line.number)) return { range };
+    const target = blankLineIndent(state, line);
+    if (countColumn(line.text, state.tabSize) >= target) return { range };
+    indented = true;
+    const insert = indentString(state, target);
+    return {
+      changes: { from: line.from, to: line.to, insert },
+      range: EditorSelection.cursor(line.from + insert.length),
+    };
+  });
+  if (indented) view.dispatch(state.update(tr, { scrollIntoView: true, userEvent: "input" }));
+  return indented;
+};
+
+/** End: to the line's end, or with "End on blank line moves caret to indent position" to a blank line's indent. */
+export const cursorLineEnd: Command = (view) => {
+  const moved = cursorLineBoundaryForward(view);
+  return (editorPrefs().smartKeys.endOnBlankLine && indentBlankLines(view)) || moved;
 };
 
 // --- Tab out of brackets / quotes ------------------------------------------------------------

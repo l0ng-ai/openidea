@@ -40,6 +40,7 @@ import {
   cursorLineStart,
   deleteCharBackwardStrict,
   insertNewlineKeepIndent,
+  selectLineBoundaryForward,
   selectLineStart,
 } from "@codemirror/commands";
 import { markdownImages } from "./markdownImages";
@@ -56,6 +57,7 @@ import { enterAfterDocLineComment, enterInLineComment, lineCommentStyle, type Li
 import { closeJavadocTag, enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
 import { renderDocComments } from "./renderedDocs";
 import {
+  cursorLineEnd,
   rustLifetimeQuote,
   skipClosingBracket,
   enterInStringLiteral,
@@ -1169,6 +1171,11 @@ export function prefsExtension(o: PrefsOptions): Extension {
     keys.push(
       { key: "Home", run: cursorLineStart, shift: selectLineStart, preventDefault: true },
       { mac: "Mod-ArrowLeft", run: cursorLineStart, shift: selectLineStart, preventDefault: true },
+    );
+  if (!o.readOnly && k.endOnBlankLine)
+    keys.push(
+      { key: "End", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
+      { mac: "Mod-ArrowRight", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
     );
   if (!o.readOnly && k.insertDocStub) keys.push({ key: "Enter", run: enterInDocComment(o.language) });
   if (!o.readOnly && k.insertDocStub && o.language === "python")

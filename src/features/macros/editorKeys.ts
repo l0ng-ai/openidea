@@ -8,7 +8,6 @@ import {
   cursorDocEnd,
   cursorDocStart,
   cursorLineBoundaryBackward,
-  cursorLineBoundaryForward,
   cursorPageDown,
   cursorPageUp,
   deleteCharBackward,
@@ -29,6 +28,7 @@ import {
 } from "@codemirror/commands";
 import type { Command } from "@codemirror/view";
 import { moveByWord } from "@/editor/core/cm/editing";
+import { cursorLineEnd } from "@/editor/core/cm/smartKeys";
 import { cursorLineDown, cursorLineUp, selectLineDown, selectLineUp } from "@/editor/core/cm/verticalMotion";
 import { wordMoveMode } from "@/platform/editorSettings";
 
@@ -60,7 +60,7 @@ export const EDITOR_KEY_COMMANDS: Record<string, Command> = {
   "Alt+Shift+ArrowLeft": wordMove("left", true),
   "Alt+Shift+ArrowRight": wordMove("right", true),
   Home: cursorLineBoundaryBackward,
-  End: cursorLineBoundaryForward,
+  End: cursorLineEnd,
   "Shift+Home": selectLineBoundaryBackward,
   "Shift+End": selectLineBoundaryForward,
   PageUp: cursorPageUp,
@@ -68,7 +68,7 @@ export const EDITOR_KEY_COMMANDS: Record<string, Command> = {
   "Shift+PageUp": selectPageUp,
   "Shift+PageDown": selectPageDown,
   "Meta+ArrowLeft": cursorLineBoundaryBackward,
-  "Meta+ArrowRight": cursorLineBoundaryForward,
+  "Meta+ArrowRight": cursorLineEnd,
   "Meta+Shift+ArrowLeft": selectLineBoundaryBackward,
   "Meta+Shift+ArrowRight": selectLineBoundaryForward,
   "Meta+ArrowUp": cursorDocStart,
