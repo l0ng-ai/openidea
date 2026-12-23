@@ -16,7 +16,8 @@ let loaded = false;
 let changed = false;
 
 function load() {
-  if (loaded || !isTauri()) return;
+  // The phone app has no app icon setting of its own and no `app_icon_preview` command.
+  if (loaded || !isTauri() || import.meta.env.VITE_OPENIDEA_PHONE) return;
   loaded = true;
   void listen<string | null>(APP_ICON_EVENT, ({ payload }) => {
     changed = true;

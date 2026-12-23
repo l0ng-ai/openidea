@@ -25,6 +25,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties }
 import clsx from "clsx";
 import { create } from "zustand";
 import coreRaw from "virtual:icons-core";
+import { useCustomAppIcon } from "@/platform/appIcon";
 import styles from "./icons.module.css";
 
 const RAW: Record<string, string> = { ...coreRaw };
@@ -1190,7 +1191,29 @@ export interface IconProps {
   label?: string;
 }
 
+/** OpenIDEA's own brand icons follow Settings › Appearance › App icon, else the bundled mark. */
+const BRAND_ICONS: ReadonlySet<string> = new Set(["openidea", "openidea-mark"]);
+
+function AppIcon(props: IconProps) {
+  const custom = useCustomAppIcon();
+  if (!custom) return <SvgIcon {...props} />;
+  const { size = 16, className, style, label } = props;
+  return (
+    <img
+      className={clsx(styles.icon, styles.logo, className)}
+      style={style}
+      src={custom}
+      width={size}
+      height={size}
+      alt={label ?? ""}
+      aria-hidden={label ? undefined : true}
+      draggable={false}
+    />
+  );
+}
+
 export function Icon(props: IconProps) {
+  if (BRAND_ICONS.has(props.name)) return <AppIcon {...props} />;
   const logo = LOGOS.get(props.name);
   if (logo) return <LogoIcon {...props} logo={logo} />;
   return isImageIcon(props.name) ? <ImageIcon {...props} /> : <SvgIcon {...props} />;
