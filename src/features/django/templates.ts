@@ -326,9 +326,7 @@ const sameTarget = (a: TemplateTarget, b: TemplateTarget) =>
 const sortTargets = (targets: TemplateTarget[]) =>
   targets.sort(
     (a, b) =>
-      a.path.localeCompare(b.path) ||
-      a.range.start.line - b.range.start.line ||
-      a.range.start.col - b.range.start.col,
+      a.path.localeCompare(b.path) || a.range.start.line - b.range.start.line || a.range.start.col - b.range.start.col,
   );
 
 export function pythonTemplateMarks(
@@ -576,11 +574,7 @@ function descendantTemplates(
   return found;
 }
 
-async function descendantsOf(
-  path: string,
-  files: readonly string[],
-  root: string | null,
-): Promise<DescendantSearch> {
+async function descendantsOf(path: string, files: readonly string[], root: string | null): Promise<DescendantSearch> {
   const fileSet = new Set(files);
   const seen = new Set([path]);
   const out: DescendantTemplate[] = [];

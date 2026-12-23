@@ -164,11 +164,9 @@ class TemplateMarker extends GutterMarker {
       event.preventDefault();
       event.stopPropagation();
       const rect = button.getBoundingClientRect();
-      void openMarkTargets(
-        this.mark.targets,
-        { x: rect.left, y: rect.bottom + 2 },
-        this.mark.chooserTitle,
-      ).catch((error: unknown) => console.debug("[Django templates]", error));
+      void openMarkTargets(this.mark.targets, { x: rect.left, y: rect.bottom + 2 }, this.mark.chooserTitle).catch(
+        (error: unknown) => console.debug("[Django templates]", error),
+      );
     });
     return button;
   }
@@ -178,9 +176,7 @@ const markerCache = new WeakMap<PlacedMark[], { main: RangeSet<GutterMarker>; vi
 
 function rangeSet(placed: PlacedMark[], source: "main" | "views"): RangeSet<GutterMarker> {
   return RangeSet.of<GutterMarker>(
-    placed
-      .filter((item) => item.mark.source === source)
-      .map((item) => new TemplateMarker(item.mark).range(item.pos)),
+    placed.filter((item) => item.mark.source === source).map((item) => new TemplateMarker(item.mark).range(item.pos)),
     true,
   );
 }

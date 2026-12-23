@@ -158,9 +158,7 @@ describe("parseDjangoTemplate", () => {
   });
 
   it("ignores dynamic names and keeps only the first extends", () => {
-    const info = parseDjangoTemplate(
-      '{% extends base_template %}\n{% extends "late.html" %}\n{% include partial %}\n',
-    );
+    const info = parseDjangoTemplate('{% extends base_template %}\n{% extends "late.html" %}\n{% include partial %}\n');
     expect(info.extends).toBeNull();
     expect(info.includes).toEqual([]);
     expect(info.blocks).toEqual([]);
@@ -271,11 +269,7 @@ def response_name(request):
 
 describe("resolveDjangoTemplate", () => {
   it("prefers the project's templates folder to app templates folders", () => {
-    const files = [
-      "/p/templates/shop/base.html",
-      "/p/shop/templates/shop/base.html",
-      "/p/blog/templates/base.html",
-    ];
+    const files = ["/p/templates/shop/base.html", "/p/shop/templates/shop/base.html", "/p/blog/templates/base.html"];
     expect(resolveDjangoTemplate("shop/base.html", "/p/shop/views.py", files, "/p")).toEqual([
       "/p/templates/shop/base.html",
     ]);
