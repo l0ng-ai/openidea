@@ -584,6 +584,18 @@ pub(crate) fn is_http_ext(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("http") || ext.eq_ignore_ascii_case("rest"))
 }
 
+/// Whether every line of `text` stays text in a request's body: none starts the next request, names
+/// a file or opens a script.
+pub(crate) fn is_body_text(text: &str) -> bool {
+    text.lines().all(|line| {
+        let t = line.trim_start();
+        !(is_separator(line)
+            || ["< ", "> ", "<>", ">>"].iter().any(|&prefix| t.starts_with(prefix))
+            || is_inline_open(line, '<')
+            || is_inline_open(line, '>'))
+    })
+}
+
 /// `< {%` or `> {%` at the start of `line` (leading whitespace ignored).
 fn is_inline_open(line: &str, marker: char) -> bool {
     inline_rest(line, marker).is_some()
