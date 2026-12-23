@@ -80,6 +80,7 @@ import { cdata } from "./cdata";
 import { rubyInterpolation } from "./rubyInterpolation";
 import { attributeQuotes } from "./attributeQuotes";
 import { pythonSelf } from "./pythonSelf";
+import { enterInPythonStatement } from "./pythonEnter";
 import { tagAttributes } from "./tagAttributes";
 import { textDrag } from "./textDrag";
 import { splitStringPaste, stringClipboard } from "./stringClipboard";
@@ -1203,6 +1204,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
       { key: "Enter", run: enterInStringLiteral(o.language ?? "") },
     );
   if (json && k.jsonCommaOnEnter) keys.push({ key: "Enter", run: enterAfterJsonProperty(k.smartIndent) });
+  if (!o.readOnly && o.language === "python")
+    keys.push({ key: "Enter", run: enterInPythonStatement(k.parenthesizePythonOnEnter, k.smartIndent) });
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });
   if (k.backspaceUnindent === "none") keys.push({ key: "Backspace", run: deleteCharBackwardStrict });
   else if (smartBackspaceApplies(k.backspaceUnindent, o.language)) keys.push({ key: "Backspace", run: smartBackspace });

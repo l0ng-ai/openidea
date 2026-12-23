@@ -7265,6 +7265,7 @@
   "Use Local Branch": "Use Local Branch",
   "Use Name <email>. Leave blank to keep the original author.": "Use Name <email>. Leave blank to keep the original author.",
   "Use Project JDK": "Use Project JDK",
+  "Use parentheses instead of backslashes for breaking lines": "Use parentheses instead of backslashes for breaking lines",
   "Use project SDKs in new terminals": "Use project SDKs in new terminals",
   "Use Registry": "Use Registry",
   "Use Reload CMake Project, then choose the executable target. CMake builds files as part of their targets.": "Use Reload CMake Project, then choose the executable target. CMake builds files as part of their targets.",

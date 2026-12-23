@@ -13323,6 +13323,7 @@
   "Use Name <email>. Leave blank to keep the original author.": "请使用姓名 <邮箱> 格式。留空则保留原作者。",
   "Use Option as Meta key": "将 Option 用作 Meta 键",
   "Use Project JDK": "使用项目 SDK",
+  "Use parentheses instead of backslashes for breaking lines": "断行时使用圆括号代替反斜杠",
   "Use project SDKs in new terminals": "在新终端中使用项目 SDK",
   "Use Registry": "使用注册表",
   "Use Reload CMake Project, then choose the executable target. CMake builds files as part of their targets.": "请使用“重新加载 CMake 项目”，然后选择可执行目标。CMake 会将文件作为所属目标的一部分进行构建。",

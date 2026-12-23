@@ -348,6 +348,8 @@ pub struct SmartKeysSettings {
     pub insert_python_self: bool,
     /// Markdown › Use Tab/Shift+Tab to navigate table cells.
     pub markdown_table_navigation: bool,
+    /// Python › Use parentheses instead of backslashes for breaking lines: Enter inside an expression parenthesizes it.
+    pub parenthesize_python_on_enter: bool,
     /// Backspace › Unindent: `autoindent` (proper indent position) | `nearest` indent position | `none`.
     pub backspace_unindent: String,
     /// The styles Cycle Identifier Case goes through.
@@ -403,6 +405,7 @@ impl Default for SmartKeysSettings {
             json_quote_names: true,
             insert_python_self: true,
             markdown_table_navigation: true,
+            parenthesize_python_on_enter: true,
             backspace_unindent: "autoindent".into(),
             cycle_case: CycleCaseSettings::default(),
         }
