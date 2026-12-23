@@ -6,6 +6,7 @@ import { phpArrowFunctionIntentions } from "./arrowFunction";
 import { phpConstructAt, phpConstructDocumentation } from "./constructs";
 import { phpGenerateEntries } from "./generate";
 import { phpHighlight } from "./highlighting";
+import { phpInvertIfIntentions } from "./invertIf";
 import { phpLocalName } from "./locals";
 import { phpPromotePropertyIntentions } from "./promoteProperty";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
@@ -95,6 +96,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpShortArrayIntentions(view),
     ...phpArrowFunctionIntentions(view),
     ...phpPromotePropertyIntentions(view),
+    ...phpInvertIfIntentions(view),
   ],
   generate: phpGenerateEntries,
 };
