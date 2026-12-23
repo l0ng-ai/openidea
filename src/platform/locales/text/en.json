@@ -8530,5 +8530,11 @@
   "Invalid expression: {message}": "Invalid expression: {message}",
   "Can't check: the IDE's web view doesn't support {syntax}": "Can't check: the IDE's web view doesn't support {syntax}",
   "Stopped: the match takes too long (possibly catastrophic backtracking)": "Stopped: the match takes too long (possibly catastrophic backtracking)",
-  "Could not run the check": "Could not run the check"
+  "Could not run the check": "Could not run the check",
+  "Export to HTML": "Export to HTML",
+  "Export to HTML…": "Export to HTML…",
+  "Exported to HTML": "Exported to HTML",
+  "Cannot export to HTML": "Cannot export to HTML",
+  "File '{name}'": "File '{name}'",
+  "The text to export is no longer in the editor.": "The text to export is no longer in the editor."
 }
