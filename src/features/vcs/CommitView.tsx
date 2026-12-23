@@ -1469,14 +1469,15 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
           }}
           onContextMenu={(node, sel, e: MouseEvent) => {
             if (!node) return;
+            const owner = (e.target as Element).closest("[data-changes-tree]");
             if (node.type === "group" && node.changelist) {
-              showContextMenu(e, listMenu(node.changelist, !!node.active, node.files));
+              showContextMenu(e, listMenu(node.changelist, !!node.active, node.files), { owner });
               return;
             }
             const nodes = [...sel]
               .map((k) => byKey.get(k))
               .filter((n): n is ChangeNode => !!n && (n.group === "amend") === (node.group === "amend"));
-            showContextMenu(e, nodeMenu(nodes.length ? nodes : [node], repos, { roots }));
+            showContextMenu(e, nodeMenu(nodes.length ? nodes : [node], repos, { roots }), { owner });
           }}
           aria-label="Changes"
           empty={
