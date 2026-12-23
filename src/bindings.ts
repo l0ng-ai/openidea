@@ -2088,6 +2088,11 @@ export const commands = {
 	 */
 	navPythonLibraryImports: (doc: DocId, name: string, request: RequestId) => typedError<PythonImportCandidate[], IdeError>(__TAURI_INVOKE("nav_python_library_imports", { doc, name, request })),
 	/**
+	 *  The dotted name the project imports the Python file `path` by; None for a file outside the
+	 *  project, or one with a folder on its path that can't be imported from.
+	 */
+	navPythonModule: (path: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_python_module", { path })),
+	/**
 	 *  The stub (`.pyi`) of a Python document, or the implementation of a stub, and the
 	 *  functions and classes declared in both: PyCharm's stub gutter markers.
 	 */
