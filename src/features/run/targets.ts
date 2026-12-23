@@ -89,6 +89,10 @@ function rustModulePrefix(relPath: string): string[] {
   return parts;
 }
 
+const RUST_TEST_ATTR = /^#\[(?:(?:[\w:]+::)?(?:test|rstest)|test_case(?:::\w+)?)\s*[\](]/;
+/** A whole `#[…]` attribute, with one level of brackets inside. */
+const RUST_ATTR = /^#\[(?:[^[\]]|\[[^[\]]*\])*\]\s*/;
+
 function rustTargets(
   lines: string[],
   relPath: string,
@@ -110,11 +114,17 @@ function rustTargets(
     const raw = lines[i]!;
     const line = codeOnly(raw);
     const trimmed = line.trim();
-    if (/^#\[(?:[\w:]+::)?test\b|^#\[(?:tokio|async_std|actix_rt|rstest|test_case)(?:::\w+)?\b/.test(trimmed))
-      pendingTest = true;
-    if (/^#\[cfg\(test\)\]/.test(trimmed)) pendingCfgTest = true;
-    const fn = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/.exec(trimmed);
-    const mod = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{/.exec(trimmed);
+    /** The line after its leading attributes. */
+    let item = trimmed;
+    for (;;) {
+      if (RUST_TEST_ATTR.test(item)) pendingTest = true;
+      if (/^#\[cfg\(test\)\]/.test(item)) pendingCfgTest = true;
+      const attr = RUST_ATTR.exec(item);
+      if (!attr) break;
+      item = item.slice(attr[0].length);
+    }
+    const fn = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/.exec(item);
+    const mod = /^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*\{/.exec(item);
     if (fn) {
       const modPath = [...prefix, ...mods.map((m) => m.name)];
       if (pendingTest) out.push({ line: i, kind: "test", name: fn[1]!, path: [...modPath, fn[1]!] });
