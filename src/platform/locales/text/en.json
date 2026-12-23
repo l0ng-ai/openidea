@@ -8664,6 +8664,8 @@
   "Table of Contents": "Table of Contents",
   "Update Table of Contents": "Update Table of Contents",
   "No headings in this file": "No headings in this file",
+  "Expand All": "Expand All",
+  "Collapse All": "Collapse All",
   "Every second": "Every second",
   "Every {cycle} seconds": "Every {cycle} seconds",
   "At second {0}": "At second {0}",
