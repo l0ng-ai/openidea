@@ -42,6 +42,7 @@ import {
   CODE_STYLE_LANGUAGES,
   EDITOR_FLAGS,
   EDITOR_NUMBERS,
+  JSON_FLAGS,
   REFORMAT_ON_PASTE,
   SMART_BACKSPACE,
 } from "./jetbrainsOptions";
@@ -369,6 +370,7 @@ export async function planJetBrainsImport(
   for (const [source, flags, numbers] of [
     [ed, EDITOR_FLAGS, EDITOR_NUMBERS],
     [insight, CODE_INSIGHT_FLAGS, CODE_INSIGHT_NUMBERS],
+    [options(bundle.files["options/editor.xml"], "JsonEditorOptions"), JSON_FLAGS, {}],
   ] as const) {
     for (const [name, [key, label]] of Object.entries(flags)) add(key, bool(source.get(name)), tx(label));
     for (const [name, [key, label]] of Object.entries(numbers)) add(key, num(source.get(name)), tx(label));

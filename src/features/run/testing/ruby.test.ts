@@ -92,6 +92,158 @@ describe("Minitest parser", () => {
   });
 });
 
+// Trimmed from `ruby spec_test.rb -v --seed 1` (Minitest 5.25.5): a run without the IDE's reporter.
+const SPECS = `Run options: -v --seed 1
+
+# Running:
+
+Thing#test_0003_raises on: x = 0.00 s = E
+Thing#test_0004_is skipped = 0.00 s = S
+Thing#test_0005_prints first = hello = there
+0.00 s = .
+Thing#test_0010_calls #test_x = 0.00 s = .
+Thing#test_0002_fails [a] = b = 0.00 s = F
+Thing#test_0001_does a thing = 0.00 s = .
+Thing#test_0008_a = b = 0.00 s = .
+Thing#test_0011_спека ok = 0.00 s = .
+Thing#test_0006_logs a call = 
+calling Foo#test_connection with x = 5
+Foo#test_a b = 1
+0.00 s = .
+Thing::#test_connection#test_0001_opens it = 0.00 s = .
+Thing::#save#test_0001_keeps the order = 0.00 s = .
+Thing::#save#test_0002_fails = 0.00 s = F
+PlainTest#test_two words = 0.00 s = .
+PlainTest#test_: Stack should be empty.  = 0.00 s = .
+PlainTest#test_plain = 0.00 s = .
+
+Finished in 0.000843s, 21352.3128 runs/s, 3558.7188 assertions/s.
+
+  1) Error:
+Thing#test_0003_raises on: x:
+RuntimeError: boom
+    spec_test.rb:5:in \`block (2 levels) in <main>'
+
+  2) Skipped:
+Thing#test_0004_is skipped [spec_test.rb:6]:
+later
+
+  3) Failure:
+Thing#test_0002_fails [a] = b [spec_test.rb:4]:
+Expected: 2
+  Actual: 1
+
+  4) Failure:
+Thing::#save#test_0002_fails [spec_test.rb:16]:
+msg
+
+15 runs, 3 assertions, 2 failures, 1 errors, 1 skips`;
+
+describe("Minitest descriptions with spaces and punctuation", () => {
+  const events = parseAll(rubyParser(), SPECS);
+  const results = new TestResults();
+  results.apply(events);
+  const node = (cls: string, name: string) => results.get([cls, name].join("\u0000"));
+
+  it("puts every test under its class, under its whole name", () => {
+    const tree = Object.fromEntries(
+      results.roots.map((r) => [r.name, r.children.map((c) => `${c.name}: ${nodeStatus(c)}`).sort()]),
+    );
+    expect(tree).toEqual({
+      Thing: [
+        "test_0001_does a thing: passed",
+        "test_0002_fails [a] = b: failed",
+        "test_0003_raises on: x: failed",
+        "test_0004_is skipped: skipped",
+        "test_0005_prints first: passed",
+        "test_0006_logs a call: passed",
+        "test_0008_a = b: passed",
+        "test_0010_calls #test_x: passed",
+        "test_0011_спека ok: passed",
+      ],
+      "Thing::#test_connection": ["test_0001_opens it: passed"],
+      "Thing::#save": ["test_0001_keeps the order: passed", "test_0002_fails: failed"],
+      PlainTest: ["test_: Stack should be empty. : passed", "test_plain: passed", "test_two words: passed"],
+    });
+  });
+
+  it("keeps what a test prints with it, even when it looks like a test", () => {
+    expect(node("Thing", "test_0005_prints first")!.output).toEqual(["hello = there"]);
+    expect(node("Thing", "test_0006_logs a call")!.output).toEqual([
+      "calling Foo#test_connection with x = 5",
+      "Foo#test_a b = 1",
+    ]);
+  });
+
+  it("attaches the failure text and locates it", () => {
+    const failed = node("Thing", "test_0002_fails [a] = b")!;
+    expect(failed.output).toEqual(expect.arrayContaining(["Expected: 2", "  Actual: 1"]));
+    const located = (path: string[], line: number) =>
+      expect(events).toContainEqual({
+        type: "location",
+        path,
+        location: { path: "spec_test.rb", line, resolve: "path" },
+      });
+    located(["Thing", "test_0002_fails [a] = b"], 4);
+    located(["Thing", "test_0003_raises on: x"], 5);
+    located(["Thing::#save", "test_0002_fails"], 16);
+  });
+
+  const statuses = (text: string) => {
+    const tree = new TestResults();
+    tree.apply(parseAll(rubyParser(), text));
+    return tree.roots.flatMap((r) => r.children.map((c) => [r.name, c.name, nodeStatus(c), c.output]));
+  };
+
+  it("ends a name where the test's own output starts", () => {
+    expect(statuses("A#test_a = calling Bar#test_0001_x = 5\n0.00 s = .")).toEqual([
+      ["A", "test_a", "passed", ["calling Bar#test_0001_x = 5"]],
+    ]);
+    expect(statuses("A#test_0001_ = a = b\n0.00 s = .")).toEqual([["A", "test_0001_", "passed", ["a = b"]]]);
+    expect(statuses("A#test_a = x = 0.00 s = .")[0]!.slice(0, 2)).toEqual(["A", "test_a"]);
+  });
+
+  it("tells brackets in a name or a path from the place of a failure", () => {
+    const section = (result: string, header: string) =>
+      parseAll(rubyParser(), `${result}\n\nFinished in 0.1s\n\n  1) Failure:\n${header}\nmsg`).filter(
+        (e) => e.type === "output" || (e.type === "location" && e.location.resolve === "path"),
+      );
+    const bracketedPath = "T#test_x [test/cases [old]/a_test.rb:5]:";
+    expect(section("T#test_x = 0.00 s = F", bracketedPath)).toEqual([
+      { type: "output", path: ["T", "test_x"], line: bracketedPath },
+      {
+        type: "location",
+        path: ["T", "test_x"],
+        location: { path: "test/cases [old]/a_test.rb", line: 5, resolve: "path" },
+      },
+      { type: "output", path: ["T", "test_x"], line: "msg" },
+    ]);
+    // An error has no place in its header.
+    const time = ["T", "test_0001_parses [10:30]"];
+    expect(section("T#test_0001_parses [10:30] = 0.00 s = E", "T#test_0001_parses [10:30]:")).toEqual([
+      { type: "output", path: time, line: "T#test_0001_parses [10:30]:" },
+      { type: "output", path: time, line: "msg" },
+    ]);
+  });
+
+  it("gives a failure to the test that failed when the header says more than its name", () => {
+    const failed = (result: string, header: string) =>
+      statuses(`${result}\n\nFinished in 0.1s\n\n  1) Failure:\n${header}\nmsg`);
+    expect(failed("T#test_0008_a = b = out\n0.00 s = F", "T#test_0008_a = b [a_test.rb:4]:")).toEqual([
+      ["T", "test_0008_a", "failed", ["b = out", "T#test_0008_a = b [a_test.rb:4]:", "msg"]],
+    ]);
+    // A failure without a backtrace.
+    expect(failed("T#test_x = 0.00 s = F", "T#test_x [unknown:-1]:")).toEqual([
+      ["T", "test_x", "failed", ["T#test_x [unknown:-1]:", "msg"]],
+    ]);
+  });
+
+  it("does not take other lines with a time for a test", () => {
+    for (const line of ["total = 0.10 s = .", "a # b = 0.10 s = .", "#test_x = 0.10 s = ."])
+      expect(parseAll(rubyParser(), line)).toEqual([]);
+  });
+});
+
 describe("Ruby test reporting", () => {
   const cfg = (kind: string, command: string, args: string[]) => ({ kind, command, args });
 

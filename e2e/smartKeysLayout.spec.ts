@@ -142,3 +142,95 @@ test("retyping '}' re-indents its multi-line block and respects Smart Keys optio
   await expect.poll(readEditorDoc).toBe("if (ok) {\ndoIt()\n}");
   await expect(editor.locator(".cm-content")).toBeVisible();
 });
+
+test("a JSON file gets the missing comma on Enter and quotes around a typed name", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(contributionsPath);
+    docBackend().files.set("/dev/acme-api/app.json", '{\n  "name": "acme"\n}\n');
+    await editorService().openFile("/dev/acme-api/app.json");
+  });
+  const editor = page.locator('.cm-editor[data-language="JSON"]');
+  const lines = editor.locator(".cm-line");
+  await lines.nth(1).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("port: 80");
+  await expect(lines).toHaveText(["{", '  "name": "acme",', '  "port": 80', "}", ""]);
+});
+
+test("typing '${' turns a JavaScript string into a template string and respects its option", async ({
+  workbench: page,
+}) => {
+  const path = "/dev/acme-api/src/greeting.ts";
+  const text = 'const greeting = "Hello, ";\n';
+  await page.evaluate(
+    async ({ path, text }) => {
+      const backend = "/src/editor/core/backend.ts";
+      (await import(/* @vite-ignore */ backend)).docBackend().files.set(path, text);
+      const service = "/src/workbench/contributions.ts";
+      await (
+        await import(/* @vite-ignore */ service)
+      )
+        .editorService()
+        .openFile(path, { selection: { line: 0, col: text.indexOf('";') }, focus: true });
+    },
+    { path, text },
+  );
+  const editor = page.locator(".cm-content");
+  const line = editor.locator(".cm-line").first();
+  await expect(editor).toBeFocused();
+
+  await page.keyboard.type("${name}!");
+  await expect(line).toHaveText("const greeting = `Hello, ${name}!`;");
+
+  const dialog = await openSmartKeys(page);
+  const toggle = dialog.getByRole("checkbox", { name: /^Automatically replace string literal with template string/ });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await editor.click();
+  await page.keyboard.press("Meta+a");
+  await page.keyboard.type('x = "${');
+  await expect(line).toHaveText('x = "${}"');
+});
+
+test("End on a blank line goes to the indent position once Smart Keys has it on", async ({ workbench: page }) => {
+  await openFromTree(page, "build.gradle.kts");
+  // The caret starts on the blank line of `if (ok) {`; returns the text with `|` at the caret.
+  const pressEnd = async () => {
+    const editorState = (doc: string | null) =>
+      page.evaluate(async (doc) => {
+        const path = "/src/editor/core/controller.ts";
+        const ctrl = await import(/* @vite-ignore */ path);
+        const active = ctrl.useEditorStatus.getState().status!.path;
+        const view = ctrl.editorController().manager.get(active)!.primarySlot()!.view!;
+        if (doc !== null) {
+          const changes = { from: 0, to: view.state.doc.length, insert: doc };
+          view.dispatch({ changes, selection: { anchor: doc.indexOf("\n") + 1 } });
+          view.focus();
+        }
+        const { head } = view.state.selection.main;
+        return `${view.state.sliceDoc(0, head)}|${view.state.sliceDoc(head)}`;
+      }, doc);
+    await editorState("if (ok) {\n\n}");
+    await page.keyboard.press("End");
+    return editorState(null);
+  };
+  expect(await pressEnd()).toBe("if (ok) {\n|\n}");
+
+  const dialog = await openSmartKeys(page);
+  const toggle = dialog.getByRole("checkbox", {
+    name: "End on blank line moves caret to indent position",
+    exact: true,
+  });
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(await pressEnd()).toBe("if (ok) {\n    |\n}");
+});

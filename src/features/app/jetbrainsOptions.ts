@@ -53,6 +53,7 @@ export const EDITOR_NUMBERS: Record<string, Mapped> = {
 
 /** `<component name="CodeInsightSettings">`: on/off options. */
 export const CODE_INSIGHT_FLAGS: Record<string, Mapped> = {
+  SMART_END_ACTION: ["editor.smartKeys.endOnBlankLine", "End on blank line moves caret to indent position"],
   AUTOINSERT_PAIR_BRACKET: ["editor.smartKeys.pairBrackets", "Insert paired brackets (), [], {}"],
   AUTOINSERT_PAIR_QUOTE: ["editor.smartKeys.pairQuotes", "Insert pair quote"],
   SURROUND_SELECTION_ON_QUOTE_TYPED: [
@@ -70,6 +71,15 @@ export const CODE_INSIGHT_FLAGS: Record<string, Mapped> = {
   AUTOCOMPLETE_ON_CODE_COMPLETION: ["editor.completion.autoInsertSingle", "Automatically insert single suggestions"],
   AUTO_POPUP_JAVADOC_INFO: ["editor.completion.showDocumentation", "Show the documentation popup in"],
   AUTO_POPUP_PARAMETER_INFO: ["editor.completion.parameterInfo", "Show the parameter info popup in"],
+};
+
+/** `<component name="JsonEditorOptions">`: on/off options. */
+export const JSON_FLAGS: Record<string, Mapped> = {
+  COMMA_ON_ENTER: ["editor.smartKeys.jsonCommaOnEnter", "Insert missing comma on Enter"],
+  AUTO_QUOTE_PROP_NAME: [
+    "editor.smartKeys.jsonQuoteNames",
+    "Automatically add quotes to property names when typing ':'",
+  ],
 };
 
 /** `<component name="CodeInsightSettings">`: numbers. */

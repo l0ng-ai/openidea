@@ -13,6 +13,8 @@ export type TestState = "passed" | "failed";
 interface Entry {
   path: string[];
   state: TestState;
+  /** Where the test is, for results that say it. */
+  file?: string;
 }
 
 const SEP = "\u0000";
@@ -41,7 +43,8 @@ export function recordTestStates(results: Pick<TestResults, "roots">) {
     if (state) {
       const key = n.path.join(SEP);
       if (entries.get(key)?.state !== state) changed = true;
-      entries.set(key, { path: n.path, state });
+      const file = n.location?.resolve === "path" ? n.location.path : undefined;
+      entries.set(key, { path: n.path, state, file });
     }
     n.children.forEach(visit);
   };
@@ -100,10 +103,16 @@ export interface StateQuery {
   file?: string;
   /** A test in a JVM language (Java, Kotlin, Groovy, Scala). */
   jvm?: boolean;
+  /**
+   * Ruby: matches the `Class#method` results of a Minitest `describe` group or `it` example, in place of
+   * `path`. Other files have groups of the same name, so a result located outside `file` is not theirs.
+   */
+  spec?: { names: RegExp; file: string };
 }
 
 /** Whether a result's test path is the gutter target's. */
-export function matchesTarget(result: string[], { path, file, jvm = false }: StateQuery): boolean {
+export function matchesTarget(result: string[], { path, file, jvm = false, spec }: StateQuery): boolean {
+  if (spec) return result.length === 2 && spec.names.test(result.join("#"));
   if (!path.length || result.length < path.length) return false;
   const offset = result.length - path.length;
   if (!path.every((p, i) => segmentMatches(result[offset + i]!, p, jvm))) return false;
@@ -119,6 +128,7 @@ export function testState(query: StateQuery): TestState | null {
   let passed = false;
   for (const e of entries.values()) {
     if (!matchesTarget(e.path, query)) continue;
+    if (query.spec && e.file && !sameFile(e.file, query.spec.file)) continue;
     if (e.state === "failed") return "failed";
     passed = true;
   }
