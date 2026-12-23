@@ -601,18 +601,20 @@ function annotationRoutes(source: PhpSource, code: string): PhpRoute[] {
     const close = closing(source.text, m.index + m[0].length - 1);
     const end = source.text.indexOf("*/", m.index);
     if (close < 0 || end < 0 || close > end) continue;
-    const from = m.index + m[0].length;
-    const args = source.text.slice(from, close);
-    // Each on a line of its own starts with the docblock's `*`.
-    const methods = parts(source.text, from, close).map((arg) => /^[\s*]*methods\s*=([\s\S]*)$/.exec(arg)?.[1]);
-    const path =
-      literal(/^\s*(?:path\s*=\s*)?("(?:[^"\\]|\\.)*")/.exec(args)?.[1]) ??
-      (/^\s*(?!path\b)\w+\s*=/.test(args) ? "" : null);
+    // Lines of the docblock start with its `*`.
+    const args = parts(source.text, m.index + m[0].length, close)
+      .map((arg) => arg.replace(/^[\s*]+|[\s*]+$/g, ""))
+      .filter(Boolean);
+    const named = (name: string) =>
+      args.map((arg) => new RegExp(`^${name}\\s*=[\\s*]*([\\s\\S]*)$`).exec(arg)?.[1]).find((v) => v !== undefined);
+    // Symfony 4 reads the unnamed argument as `value`, which wins over `path`.
+    const given = args.find((arg) => !/^\w+\s*=/.test(arg)) ?? named("value") ?? named("path");
+    const path = given === undefined && args.length ? "" : literal(given);
     mappings.push({
       at: m.index,
       end,
       paths: path === null ? null : new Map([["", path]]),
-      methods: httpMethods(methods.find((v) => v !== undefined)),
+      methods: httpMethods(named("methods")),
     });
   }
   return symfonyRoutes(source, code, mappings);
