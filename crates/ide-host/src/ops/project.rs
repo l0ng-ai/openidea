@@ -656,7 +656,7 @@ fn apply_written(
         });
     }
     // File type associations re-detect open documents (off the command thread).
-    if key == "files" || key.starts_with("files.fileType") {
+    if key == "files" || key.starts_with("files.fileType") || key.starts_with("files.customFileTypes") {
         let affected = affected();
         host.runtime.spawn_blocking(move || {
             for project in affected {

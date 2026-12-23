@@ -219,6 +219,7 @@ impl Syntax {
                 self.outline(region_lang, region_text)
             }))
         })
+        .or_else(|| external::outline(lang, text))
         .or_else(|| self.builtin_outline(lang, text))
         .unwrap_or_default()
     }

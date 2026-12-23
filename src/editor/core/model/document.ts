@@ -37,6 +37,7 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { onPhoneReconnect, usePhoneRecovery } from "@/phone/session";
+import { isCustomFileType, onCustomFileTypesChange } from "@/platform/customFileTypes";
 import { inLinkedModule, useProjectRoots } from "@/platform/projectRoots";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
 import { DocSync, type Scheduler, frameScheduler } from "../sync/DocSync";
@@ -45,6 +46,7 @@ import {
   findLanguageDescription,
   languageInfo,
   loadLanguageInfos,
+  refreshLanguageInfos,
   loadSupport,
   loadedSupport,
   commentTokens,
@@ -685,6 +687,15 @@ export class DocModel {
    */
   setLanguage(language: string, ownUiMode: string | null = null) {
     if (this.closed || (language === this.meta.language && ownUiMode === this.ownUiMode)) return;
+    this.applyLanguage(language, ownUiMode);
+  }
+
+  /** The definition of a custom file type changed: the document of that type gets its new mode. */
+  customFileTypesChanged() {
+    if (!this.closed && isCustomFileType(this.meta.language)) this.applyLanguage(this.meta.language, this.ownUiMode);
+  }
+
+  private applyLanguage(language: string, ownUiMode: string | null) {
     this.info = languageInfo(language);
     this.ownUiMode = ownUiMode;
     const uiMode = ownUiMode ?? this.info?.uiMode ?? null;
@@ -1257,6 +1268,11 @@ export class DocumentManager {
       this.backend.onDirty((e) => this.deliver(e.doc, e.version, (m) => m.onBackendDirty(e))),
       useProjectRoots.subscribe(() => this.libraryChanged()),
       onLibraryRootsChanged(() => this.libraryChanged()),
+      onCustomFileTypesChange(() => {
+        void refreshLanguageInfos().then(() => {
+          for (const model of this.byId.values()) model.customFileTypesChanged();
+        });
+      }),
     );
     let prev = useEditorRegistry.getState().contributions;
     this.disposers.push(

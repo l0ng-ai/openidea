@@ -354,7 +354,7 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     name: "Unresolved template and fragment references",
     group: "Thymeleaf",
     description:
-      "Reports Thymeleaf fragment expressions under src/main/resources/templates that name a missing template, or a fragment the template does not define. Off when application.properties or .yml sets spring.thymeleaf.prefix or suffix.",
+      "Reports Thymeleaf fragment expressions under src/main/resources that name a missing template, or a fragment the template does not define. Templates are looked up where application.properties or .yml puts them with spring.thymeleaf.prefix and suffix; off when the prefix is not a classpath: folder.",
     defaultLevel: "warning",
   },
   {
