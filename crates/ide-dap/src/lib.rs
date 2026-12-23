@@ -552,7 +552,9 @@ fn no_session(s: DebugSessionId) -> IdeError {
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    let host = host.trim();
+    let ip = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    host.eq_ignore_ascii_case("localhost") || ip.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 fn local_adapter(spec: &AdapterSpec, reuse_port: Option<u16>, spawned: bool) -> bool {

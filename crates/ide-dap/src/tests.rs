@@ -1042,10 +1042,12 @@ mod local_debuggee {
 
     #[test]
     fn loopback_hosts_include_both_ip_families() {
-        for host in ["localhost", "127.0.0.2", "::1"] {
+        let (parsed, _) = adapter::parse_address("[::1]:4711").unwrap();
+        assert_eq!(parsed, "::1");
+        for host in ["localhost", "Localhost", " localhost ", "127.0.0.2", "[::1]", parsed.as_str()] {
             assert!(is_loopback_host(host), "{host}");
         }
-        for host in ["10.0.0.1", "::", "localhost.example"] {
+        for host in ["10.0.0.1", "::", "[::]", "localhost.example", "[localhost]", "[::1"] {
             assert!(!is_loopback_host(host), "{host}");
         }
     }

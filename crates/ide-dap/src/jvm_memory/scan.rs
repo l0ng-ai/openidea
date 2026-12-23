@@ -3,7 +3,6 @@
 use super::safe_while_suspended;
 use crate::session::Session;
 use serde_json::Value;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -24,11 +23,7 @@ pub(super) const RESCAN_BUDGET: Duration = Duration::from_secs(2);
 pub(crate) fn local_jdwp_port(arguments: &Value) -> Option<u16> {
     let local = match arguments.get("hostName") {
         None | Some(Value::Null) => true,
-        Some(Value::String(host)) => {
-            let host = host.trim();
-            let ip = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
-            host.eq_ignore_ascii_case("localhost") || ip.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-        }
+        Some(Value::String(host)) => crate::is_loopback_host(host),
         Some(_) => false,
     };
     jdwp_port(arguments).filter(|_| local)
