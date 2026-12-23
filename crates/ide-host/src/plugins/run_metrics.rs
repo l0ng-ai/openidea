@@ -1,10 +1,10 @@
-//! Sample only local programs with subscribers, once per second, up to 32 series.
+//! Sample only local programs with subscribers, once per second, up to 32 series per window.
 //! Each plugin gets its own start and end. An unavailable counter is null. Resident
 //! memory is in bytes, CPU is a percentage of one core and threads count OS threads.
 //! One process snapshot serves all pending launches and child checks, plus Windows
 //! thread counts. An unsubscribed run needs only its manager's exit state.
 
-use super::{EventKind, EventQueue, PluginHost, WorkbenchEvent};
+use super::{EventKind, PluginHost, WorkbenchEvent};
 use ide_core::{DebugSessionId, IdeResult, RunId};
 use ide_plugin::RunMetricsEvent;
 use ide_run::launchers::{LaunchedTarget, ProcessView, RunLaunch, WalkState, launched_target};
@@ -137,8 +137,8 @@ impl RunMetricsHub {
 
     fn track(&self, client: &str, id: String, source: Source) {
         let mut series = self.series.lock();
-        if series.len() >= MAX_SERIES {
-            tracing::debug!(%id, "run metrics series limit reached");
+        if series.values().filter(|s| s.client == client).count() >= MAX_SERIES {
+            tracing::debug!(%id, %client, "run metrics series limit reached");
             return;
         }
         series.insert(id, Series { client: client.into(), source, started: BTreeSet::new(), state: State::default() });
@@ -308,18 +308,7 @@ impl PluginHost {
             now,
             &SystemProbe,
             |client| self.metrics_subscribers(client),
-            |plugin, client, event| {
-                let mut queues = self.queues.lock();
-                let queue = queues.entry((plugin.into(), Some(client.into()))).or_insert_with(|| EventQueue {
-                    since: now,
-                    last_event: now,
-                    events: Vec::new(),
-                    files_source: None,
-                });
-                queue.last_event = now;
-                queue.events.push(WorkbenchEvent::RunMetrics(event));
-                queue.limit();
-            },
+            |plugin, client, event| self.post_owned_event_at(plugin, client, WorkbenchEvent::RunMetrics(event), now),
         );
     }
 }
@@ -613,11 +602,35 @@ mod tests {
     #[test]
     fn series_past_the_limit_are_not_tracked() {
         let mut h = Harness::new();
-        for id in 0..=MAX_SERIES {
-            h.track(id as u32, "app");
+        for id in 1..=33 {
+            h.track(id, "app");
         }
-        h.tick(&["a"]);
-        assert_eq!(h.probe.measured.borrow().len(), MAX_SERIES);
+        let events = h.tick(&["a"]);
+        assert_eq!(h.probe.measured.borrow().len(), 32);
+        assert!(!events.iter().any(|(_, e)| matches!(e, RunMetricsEvent::Started { id, .. } if id == "run-33")));
+    }
+
+    #[test]
+    fn a_full_window_does_not_block_another_window() {
+        let h = Harness::new();
+        for id in 1..=32 {
+            h.track(id, "app");
+        }
+        h.hub.track_debug("other", DebugSessionId(1), Arc::new(|| Ok(Some(2))));
+        let mut events = Vec::new();
+        h.hub.tick(
+            h.now,
+            &h.probe,
+            |client| if client == "other" { BTreeSet::from(["a".into()]) } else { BTreeSet::new() },
+            |_, client, event| {
+                assert_eq!(client, "other");
+                events.push(event);
+            },
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [RunMetricsEvent::Started { .. }, RunMetricsEvent::Sample { id, .. }] if id == "debug-1"
+        ));
     }
 
     #[test]
@@ -975,6 +988,12 @@ optional = ["run.metrics"]
         assert!(PluginHost::filter_delivery_events(&host.shared, &plugin, Some("main"), &events, &subs).is_empty());
         let kinds = BTreeSet::from([EventKind::RunMetrics]);
         assert!(!PluginHost::should_soft_cancel(Some(&kinds), &kinds));
+
+        host.forget_client("main");
+        let launch = launch("app");
+        host.track_run_metrics("main", RunId(8), Arc::new(move || Some((std::process::id(), launch.clone()))));
+        host.sample_run_metrics_at(Instant::now() + SAMPLE_INTERVAL);
+        assert!(host.queues.lock().is_empty(), "a late run cannot queue events for a closed window");
     }
 
     #[test]
