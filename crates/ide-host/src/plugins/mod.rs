@@ -4222,7 +4222,7 @@ impl PluginHost {
         self.clear_plugin_navigation(plugin.id());
         self.clear_plugin_endpoints(plugin.id());
         if error.starts_with(CANCELLED) {
-            self.shared.run_metrics.forget_plugin(plugin.id());
+            self.end_run_metrics(plugin.id());
             // Cancelled on request: restart on next use, no backoff.
             let mut meta = plugin.meta.lock();
             if meta.status == PluginStatus::Active {
@@ -4238,7 +4238,7 @@ impl PluginHost {
     /// A trap dropped the plugin's instance: restart it on next use after a
     /// backoff, or stop it for the session after too many crashes in a row.
     fn crashed(&self, plugin: &LoadedPlugin, error: &str, client: Option<&str>) {
-        self.shared.run_metrics.forget_plugin(plugin.id());
+        self.end_run_metrics(plugin.id());
         self.clear_provider_diagnostics(plugin.id());
         let failures = {
             let mut meta = plugin.meta.lock();
@@ -4301,7 +4301,7 @@ impl PluginHost {
             *runtime = None;
         }
         // Its handles go with its instance; an idle reclaim is one.
-        self.shared.run_metrics.forget_plugin(plugin.id());
+        self.end_run_metrics(plugin.id());
         self.shared.kill_processes(plugin.id());
         let mut meta = plugin.meta.lock();
         if meta.status == PluginStatus::Active {

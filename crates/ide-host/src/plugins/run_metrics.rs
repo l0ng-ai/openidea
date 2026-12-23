@@ -145,9 +145,16 @@ impl RunMetricsHub {
     }
 
     pub(super) fn forget_plugin(&self, plugin: &str) {
-        for series in self.series.lock().values_mut() {
-            series.started.remove(plugin);
+        self.forget_plugin_with(plugin, || {});
+    }
+
+    fn forget_plugin_with(&self, plugin: &str, on_forgotten: impl FnOnce()) {
+        let mut series = self.series.lock();
+        for run in series.values_mut() {
+            run.started.remove(plugin);
         }
+        // Keep a tick from queuing a fresh started until the old events are gone.
+        on_forgotten();
     }
 
     pub(super) fn forget_client(&self, client: &str) {
@@ -288,6 +295,18 @@ impl PluginHost {
             }
             previous.emit(event);
         })
+    }
+
+    pub(super) fn end_run_metrics(&self, plugin: &str) {
+        self.shared.run_metrics.forget_plugin_with(plugin, || {
+            self.queues.lock().retain(|(id, _), queue| {
+                if id != plugin {
+                    return true;
+                }
+                queue.events.retain(|event| !matches!(event, WorkbenchEvent::RunMetrics(_)));
+                !queue.events.is_empty()
+            });
+        });
     }
 
     fn metrics_subscribers(&self, client: &str) -> BTreeSet<String> {
@@ -534,7 +553,9 @@ mod tests {
             h.now,
             &h.probe,
             |_| {
-                h.hub.forget_plugin("a");
+                h.hub.forget_plugin_with("a", || {
+                    assert!(h.hub.series.try_lock().is_none(), "a tick could publish started during queue cleanup");
+                });
                 BTreeSet::from(["a".into()])
             },
             |_, _, event| events.push(event),
@@ -964,36 +985,104 @@ mod tests {
         host
     }
 
+    enum InstanceEnd {
+        Crash,
+        SoftCancel,
+        Reclaim,
+    }
+
+    fn check_restart(end: InstanceEnd) {
+        use ide_plugin::{ActorError, CANCELLED, CallError, Invocation};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut host = host_with_run(tmp.path());
+        host.limits.restart_backoff = Duration::ZERO;
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/run-metrics");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        let plugin = host.get("test.run-metrics").unwrap();
+        let command = |id| host.run_command(plugin.id(), id, None, Invocation::default()).unwrap();
+        command("subscribe");
+        let (actor, _) = host.ensure_active(&plugin, None).unwrap();
+        let check = |now| {
+            host.flush_events_at(now);
+            assert!(host.wait_events(Duration::from_secs(5)));
+            let json = command("drain").unwrap();
+            let events: Vec<RunMetricsEvent> = serde_json::from_str(&json).unwrap();
+            assert!(
+                matches!(events.as_slice(), [RunMetricsEvent::Started { .. }, RunMetricsEvent::Sample { .. }]),
+                "{json}"
+            );
+        };
+        let now = Instant::now() + Duration::from_secs(60);
+        check(now);
+        let next = now + SAMPLE_INTERVAL;
+        let trap = |error| {
+            let result = actor.call(None, move |_| Err::<(), _>(CallError::Trap(error)));
+            assert!(matches!(result, Err(ActorError::Call(CallError::Trap(_)))));
+            assert!(!actor.is_alive());
+            host.flush_events_at(next);
+        };
+        match end {
+            InstanceEnd::Crash => trap("crash".into()),
+            InstanceEnd::SoftCancel => trap(format!("{CANCELLED} interrupted")),
+            InstanceEnd::Reclaim => {
+                host.sample_run_metrics_at(next);
+                assert!(host.reclaim(&plugin, &actor));
+            }
+        }
+        assert!(plugin.runtime.lock().is_none());
+        let (_, activated) = host.ensure_active(&plugin, None).unwrap();
+        assert!(activated);
+        check(next + SAMPLE_INTERVAL);
+    }
+
     #[test]
     fn a_plugin_gets_started_again_after_a_crash() {
-        use ide_plugin::{ActorError, CallError, Invocation};
+        check_restart(InstanceEnd::Crash);
+    }
 
+    #[test]
+    fn a_plugin_gets_started_again_after_soft_cancel() {
+        check_restart(InstanceEnd::SoftCancel);
+    }
+
+    #[test]
+    fn a_plugin_gets_started_again_after_idle_reclaim() {
+        check_restart(InstanceEnd::Reclaim);
+    }
+
+    #[test]
+    fn a_crash_discards_only_that_plugins_metrics_across_windows() {
         let tmp = tempfile::tempdir().unwrap();
         let host = host_with_run(tmp.path());
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/run-metrics");
         host.install_from_dir(&fixture, &Consent::all()).unwrap();
         let plugin = host.get("test.run-metrics").unwrap();
-        host.run_command(plugin.id(), "subscribe", None, Invocation::default()).unwrap();
-        let (actor, _) = host.ensure_active(&plugin, None).unwrap();
         let now = Instant::now();
-        host.sample_run_metrics_at(now);
-        let key = (plugin.id().to_owned(), Some("main".to_owned()));
-        let check = || {
-            let batch = host.queues.lock().remove(&key).unwrap();
-            assert!(matches!(
-                batch.events.as_slice(),
-                [
-                    WorkbenchEvent::RunMetrics(RunMetricsEvent::Started { .. }),
-                    WorkbenchEvent::RunMetrics(RunMetricsEvent::Sample { .. })
-                ]
-            ));
-        };
-        check();
-        let crash = actor.call(None, |_| Err::<(), _>(CallError::Trap("crash".into())));
-        assert!(matches!(crash, Err(ActorError::Call(CallError::Trap(_)))));
-        host.reap(&plugin, &actor, None);
-        host.sample_run_metrics_at(now + SAMPLE_INTERVAL);
-        check();
+        let event =
+            WorkbenchEvent::RunMetrics(RunMetricsEvent::Started { id: "run-7".into(), kind: "run".into(), at_ms: 12 });
+        host.post_owned_event_at(plugin.id(), "main", WorkbenchEvent::ProblemsChanged, now);
+        host.post_owned_event_at(plugin.id(), "main", event.clone(), now);
+        host.post_owned_event_at(plugin.id(), "second", event.clone(), now);
+        host.post_owned_event_at("other", "main", event, now);
+
+        host.crashed(&plugin, "crash", None);
+        let queues = host.queues.lock();
+        assert_eq!(queues.len(), 2);
+        assert!(matches!(
+            queues[&(plugin.id().into(), Some("main".into()))].events.as_slice(),
+            [WorkbenchEvent::ProblemsChanged]
+        ));
+        assert!(matches!(
+            queues[&("other".into(), Some("main".into()))].events.as_slice(),
+            [WorkbenchEvent::RunMetrics(_)]
+        ));
+        drop(queues);
+
+        host.stop(&plugin);
+        let queues = host.queues.lock();
+        assert_eq!(queues.len(), 1);
+        assert!(queues.contains_key(&("other".into(), Some("main".into()))));
     }
 
     #[test]
