@@ -396,7 +396,9 @@ impl Host {
             heap_windows: Mutex::default(),
             heap_requests: Default::default(),
             rebase_editors: Default::default(),
-            java_build: Default::default(),
+            java_build: Arc::new(ide_build::jbuild::JavaBuildService::new(|| {
+                ide_sdk::java::installed_jdks().iter().map(|jdk| jdk.home.clone()).collect()
+            })),
             java_build_coordinator: Arc::default(),
             metrics_sampler: Default::default(),
             languages,

@@ -21,6 +21,7 @@ mod classfile;
 mod incremental;
 mod javac;
 mod model;
+mod old_jdk;
 
 pub use classfile::{ClassFile, ConstantValue, class_file_access, class_file_header, class_file_name, constant_fields};
 pub(crate) use javac::with_heap_limit;
@@ -67,9 +68,15 @@ fn maven_project_selection<'a>(projects: impl Iterator<Item = &'a ProjectModel>)
 pub struct JavaBuildService {
     pub servers: JavacPool,
     locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    /// The homes of the installed JDKs, for projects whose own JDK is too old to run the compiler.
+    installed_jdks: Option<fn() -> Vec<PathBuf>>,
 }
 
 impl JavaBuildService {
+    pub fn new(installed_jdks: fn() -> Vec<PathBuf>) -> Self {
+        Self { installed_jdks: Some(installed_jdks), ..Self::default() }
+    }
+
     pub(crate) fn lock(&self, dir: &Path) -> Arc<Mutex<()>> {
         self.locks.lock().unwrap().entry(dir.to_path_buf()).or_default().clone()
     }
@@ -87,12 +94,17 @@ impl JavaBuildService {
             let _ = std::fs::remove_dir_all(&set.generated_dir);
             let _ = std::fs::remove_file(&set.state_file);
         }
+        let borrowed = old_jdk::compiler_for(&set.java_home, &set.options, || {
+            self.installed_jdks.map(|installed| installed()).unwrap_or_default()
+        })?;
+        let (java_home, options) =
+            borrowed.as_ref().map_or((&set.java_home, &set.options), |c| (&c.java_home, &c.options));
         let source_stamps: BTreeMap<PathBuf, FileStamp> =
             set.sources.iter().filter_map(|s| Some((s.clone(), file_stamp(s)?))).collect();
         let previous = incremental::load_state(&set.state_file);
         let reactor: Vec<PathBuf> = set.upstream_states.iter().map(|(o, _)| o.clone()).collect();
         let stamp = SetStamp {
-            options: set.options.clone(),
+            options: options.clone(),
             libraries: set.libraries.iter().map(|e| (e.clone(), file_stamp(e))).collect(),
             reactor,
             processor_path: set
@@ -101,7 +113,7 @@ impl JavaBuildService {
                 .chain(&set.processor_states)
                 .map(|p| (p.clone(), file_stamp(p)))
                 .collect(),
-            java_home: set.java_home.clone(),
+            java_home: java_home.clone(),
         };
 
         // What the upstream outputs it compiles against changed since it last compiled.
@@ -316,31 +328,27 @@ impl JavaBuildService {
                 cwd: set.cwd.clone().into(),
             });
             if server.is_none() {
-                let key = ServerKey { java_home: set.java_home.clone(), jvm_args: set.jvm_args.clone() };
+                let key = ServerKey { java_home: java_home.clone(), jvm_args: set.jvm_args.clone() };
                 server = Some(self.servers.server(set.jar, &key)?);
             }
             let mut written: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
             let mut generated_now: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
             let result =
-                server.as_ref().expect("started").compile(&set.options, &files, set.encoding, cancel, |reply| {
-                    match reply {
-                        Reply::Output { path, source } => written.push((path.clone(), source.clone())),
-                        Reply::Generated { path, source } => generated_now.push((path.clone(), source.clone())),
-                        Reply::OutputText { text } => {
-                            on_event(BuildEvent::Output { text: text.clone(), stderr: false })
+                server.as_ref().expect("started").compile(options, &files, set.encoding, cancel, |reply| match reply {
+                    Reply::Output { path, source } => written.push((path.clone(), source.clone())),
+                    Reply::Generated { path, source } => generated_now.push((path.clone(), source.clone())),
+                    Reply::OutputText { text } => on_event(BuildEvent::Output { text: text.clone(), stderr: false }),
+                    Reply::Diagnostic { .. } => {
+                        if let Some(m) = diagnostic(reply) {
+                            on_event(BuildEvent::Output {
+                                text: message_text(&m),
+                                stderr: m.severity == Severity::Error,
+                            });
+                            on_event(BuildEvent::Message { message: m.clone() });
+                            messages.push(m);
                         }
-                        Reply::Diagnostic { .. } => {
-                            if let Some(m) = diagnostic(reply) {
-                                on_event(BuildEvent::Output {
-                                    text: message_text(&m),
-                                    stderr: m.severity == Severity::Error,
-                                });
-                                on_event(BuildEvent::Message { message: m.clone() });
-                                messages.push(m);
-                            }
-                        }
-                        Reply::Done { .. } => {}
                     }
+                    Reply::Done { .. } => {}
                 });
             if !matches!(result, Ok(true)) {
                 for (path, _) in &written {
