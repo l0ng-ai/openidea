@@ -975,6 +975,7 @@ settings_get_global                          always             project_host bin
 settings_import                              always             desktop      bindings async
 settings_list_jetbrains_ides                 always             desktop      bindings async
 settings_project_blocked_commands            always             project_host bindings async
+settings_project_has                         always             project_host bindings async
 settings_read_jetbrains                      always             desktop      bindings async
 settings_removed_theme                       always             project_host bindings sync
 settings_set                                 always             project_host bindings async

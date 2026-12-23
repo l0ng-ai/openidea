@@ -206,3 +206,46 @@ test("the editor gutter paints the background image under its own colour (#10681
   const editor = await openFromTree(page, "build.gradle.kts");
   await expect(editor.locator(".cm-gutters")).toHaveCSS("background-image", /url\(/);
 });
+
+test("This project only keeps the image in the project's settings and Apply shows it", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const [project, schema, actions] = [
+      "/src/platform/project.ts",
+      "/src/features/settings/model/schema.ts",
+      "/src/platform/actions.ts",
+    ];
+    const { useProject } = await import(/* @vite-ignore */ project);
+    const { setAt, validateSettings } = await import(/* @vite-ignore */ schema);
+    const global = validateSettings(useProject.getState().settings);
+    let own = global;
+    let inProject = false;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 2;
+    canvas.getContext("2d")!.fillRect(0, 0, 2, 2);
+    Object.assign(window.__ipc.handlers, {
+      fs_read_image: () => canvas.toDataURL(),
+      settings_get: () => own,
+      settings_get_global: () => global,
+      settings_project_has: () => inProject,
+      settings_set: ({ scope, key, value }: Record<string, string>) => {
+        inProject = scope === "project";
+        return (own = setAt(own, key, JSON.parse(value!)));
+      },
+    });
+    const { executeAction } = await import(/* @vite-ignore */ actions);
+    await executeAction("file.settings", "appearance");
+  });
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("checkbox", { name: "This project only" }).click();
+  await dialog.getByRole("textbox", { name: /^Image/ }).fill("/pics/a.png");
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--background-image")))
+    .toContain("blob:");
+  const writes = await page.evaluate(() =>
+    window.__ipc.calls.filter((c) => c.cmd === "settings_set").map((c) => c.args as Record<string, string>),
+  );
+  expect(writes.map(({ scope, key }) => [scope, key])).toEqual([["project", "appearance.backgroundImage"]]);
+  await expect(dialog.getByRole("checkbox", { name: "This project only" })).toBeChecked();
+});
