@@ -3802,6 +3802,8 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("web_goto", { doc, pos })),
 	/**  Opens `url` in `browser` (an id from `web_browsers`), or the default browser. */
 	webOpen: (url: string, browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_open", { url, browser })),
+	/**  Opens `html`, a page that is no file (an HTTP response), in the default browser. */
+	webOpenHtml: (html: string) => typedError<null, IdeError>(__TAURI_INVOKE("web_open_html", { html })),
 	/**  Opens the running web IDE server in a browser, signed in with this run's access token. */
 	webServerOpen: (browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_server_open", { browser })),
 	/**

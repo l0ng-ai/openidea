@@ -9815,6 +9815,7 @@
   "Response body is no longer available": "响应正文已不可用",
   "Response handler error": "响应处理脚本出错",
   "Response history": "响应历史记录",
+  "Response preview": "响应预览",
   "Responses are not replaced in this page: {why}": "此页面的响应未被替换：{why}",
   "Restart": "重启",
   "Restart All": "全部重启",
