@@ -296,6 +296,7 @@ describe("planJetBrainsImport", () => {
         IS_ANIMATED_SCROLLING: "false",
       }).replace(/<\/?application>/g, "") +
       component("CodeInsightSettings", {
+        SMART_END_ACTION: "true",
         AUTOINSERT_PAIR_QUOTE: "false",
         REFORMAT_BLOCK_ON_RBRACE: "false",
         JAVADOC_GENERATE_CLOSING_TAG: "false",
@@ -313,6 +314,7 @@ describe("planJetBrainsImport", () => {
       "editor.appearance.blockCaret": true,
       "editor.appearance.lineNumbers": false,
       "editor.appearance.caretBlinkPeriod": 700,
+      "editor.smartKeys.endOnBlankLine": true,
       "editor.smartKeys.pairQuotes": false,
       "editor.smartKeys.reformatBlockOnTypingBrace": false,
       "editor.smartKeys.closeJavadocTags": false,

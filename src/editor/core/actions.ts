@@ -9,7 +9,6 @@ import {
   cursorDocEnd,
   cursorDocStart,
   cursorLineBoundaryBackward,
-  cursorLineBoundaryForward,
   cursorLineStart,
   indentSelection,
   moveLineDown,
@@ -97,6 +96,7 @@ import {
   unfoldAtCaret,
 } from "./cm/folding";
 import { fillParagraph } from "./cm/fillParagraph";
+import { cursorLineEnd } from "./cm/smartKeys";
 import { convertIndentsToSpaces, convertIndentsToTabs, reverseLines, sortLines, uniqueLines } from "./cm/lines";
 import { canEscapeEntities, escapeEntities } from "./cm/escapeEntities";
 import { hardWrapAt } from "./cm/setup";
@@ -1458,10 +1458,12 @@ export function registerEditorActions(): () => void {
     caret(
       "editor.lineEnd",
       "Move Caret to Line End",
-      (v) => (isStickySelection(v.state) ? selectLineBoundaryForward : cursorLineBoundaryForward)(v),
+      (v) => (isStickySelection(v.state) ? selectLineBoundaryForward : cursorLineEnd)(v),
       {
         category: "Editor Actions",
         keywords: ["line end", "end", "cursorEnd"],
+        // It edits a blank line (Smart Keys).
+        enabled: (c) => !otherEditorFocused(c.ctx),
       },
     ),
     caret("editor.upWithSelection", "Move Caret Up with Selection", (v) => selectLineUp(v), {
