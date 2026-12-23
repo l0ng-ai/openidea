@@ -85,6 +85,7 @@ export const eclipseWindows: Record<string, string[]> = {
   "code.addCaretNextOccurrence": ["Alt+Y"],
   "code.unselectOccurrence": ["Alt+Shift+Y"],
   "find.usages": ["Ctrl+G"],
+  "find.usagesInFile": [],
   "project.findUsages": ["Ctrl+G"],
   "navigate.forward": ["Alt+Right", "Button5"],
   "navigate.gotoTest": [],

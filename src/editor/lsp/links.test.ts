@@ -259,6 +259,20 @@ describe("links and fragments", () => {
     expect(await fragmentOffset("x", "/i.html", "nope")).toBeNull();
   });
 
+  // Repository links to several lines open at the first one.
+  it.each([
+    ["L2-L3", 2],
+    ["L2-3", 2],
+    ["L2C1-L3C1", 2],
+    ["L2C2-L3C1", 3],
+    ["L2-", null],
+    ["L2-x", null],
+    ["L2-L3-L4", null],
+    ["L0-L2", null],
+  ])("locates a range of lines at its start: %s", async (fragment, offset) => {
+    expect(await fragmentOffset("a\nbc\nd", "/x.ts", fragment)).toBe(offset);
+  });
+
   it("asks the providers what an anchor names before looking for an element id", async () => {
     const off = [
       registerAnchorProvider(async () => Promise.reject(new Error("broken"))),
@@ -268,6 +282,9 @@ describe("links and fragments", () => {
     expect(await fragmentOffset(text, "/r.md", "two")).toBe(4);
     expect(await fragmentOffset(text, "/r.md", "three")).toBe(text.indexOf('id="three"'));
     expect(await fragmentOffset(text, "/r.html", "two")).toBe(text.indexOf('id="two"'));
+    off.push(registerAnchorProvider(async (_, __, anchor) => (anchor === "L1-L2" ? 2 : null)));
+    expect(await fragmentOffset(text, "/r.md", "L1-L2")).toBe(8);
+    expect(await fragmentOffset('one\n<a id="L1-L3"></a>', "/r.html", "L1-L3")).toBe(7);
     off.forEach((dispose) => dispose());
     expect(await fragmentOffset(text, "/r.md", "two")).toBe(text.indexOf('id="two"'));
   });

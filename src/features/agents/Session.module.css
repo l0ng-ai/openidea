@@ -2460,6 +2460,46 @@
 .questionOption:has(input:checked) :is(.questionDescription, .questionKey) {
   color: var(--fg);
 }
+/* The text area and a hidden copy of its text share a grid cell; the copy sets the height. */
+.questionAnswer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.questionAnswer::after,
+.questionAnswer textarea {
+  grid-area: 1 / 1;
+  min-height: var(--h-field, 28px);
+  max-height: 100px;
+  padding: var(--space-1) var(--space-2);
+  font: inherit;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.questionAnswer::after {
+  content: attr(data-value) " ";
+  overflow: hidden;
+  visibility: hidden;
+}
+.questionAnswer textarea {
+  resize: none;
+  border: 0;
+  outline: none;
+  border-radius: var(--radius-control);
+  background: var(--bg-field, var(--bg-button));
+  box-shadow: inset 0 0 0 1px var(--border-button);
+  color: var(--fg-strong);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.questionAnswer textarea::placeholder {
+  color: var(--fg-faint);
+}
+.questionAnswer textarea:focus {
+  box-shadow:
+    inset 0 0 0 1px var(--focus-ring),
+    0 0 0 1px var(--focus-ring);
+}
 .questionOther {
   margin: var(--space-0-5) 0 0 calc(16px + var(--space-2) * 2);
 }

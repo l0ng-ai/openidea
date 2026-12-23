@@ -153,6 +153,37 @@ function quotedCell(lines: string[], at: number): { source: string; end: number 
   return { source: trimBlank(text), end };
 }
 
+/** The quotes of the string that goes on after `line`, which starts inside one opened by `quote`, if any. */
+function openQuote(line: string, quote: string): string {
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === "\\") {
+      if (++i === line.length) return quote;
+    } else if (quote) {
+      if (line.startsWith(quote, i)) {
+        i += quote.length - 1;
+        quote = "";
+      }
+    } else if (ch === "#") break;
+    else if (ch === '"' || ch === "'") {
+      quote = line.startsWith(ch.repeat(3), i) ? ch.repeat(3) : ch;
+      i += quote.length - 1;
+    }
+  }
+  return quote.length === 3 ? quote : "";
+}
+
+/** The last line of the string that code line `start` leaves open; `start` if none or it never closes. */
+function stringEnd(lines: string[], start: number): number {
+  if (IPYTHON_LINE.test(lines[start]!)) return start;
+  let quote = "";
+  for (let at = start; at < lines.length; at++) {
+    quote = openQuote(lines[at]!, quote);
+    if (!quote) return at;
+  }
+  return start;
+}
+
 export function scriptToCells(text: string): ScriptCell[] {
   const cells: ScriptCell[] = [];
   let type = "code";
@@ -169,7 +200,10 @@ export function scriptToCells(text: string): ScriptCell[] {
     const line = all[i]!;
     const marker = MARKER.exec(line);
     if (!marker) {
-      lines.push(line);
+      // A marker inside a string is text, as in Jupytext.
+      const end = type === "code" ? stringEnd(all, i) : i;
+      while (i < end) lines.push(all[i++]!);
+      lines.push(all[end]!);
       continue;
     }
     flush();

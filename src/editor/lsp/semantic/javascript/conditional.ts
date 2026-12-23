@@ -21,7 +21,7 @@ import {
   type Source,
 } from "./flipIf";
 
-interface Rewrite {
+export interface Rewrite {
   from: number;
   to: number;
   insert: string;
@@ -51,7 +51,7 @@ const EFFECTS = new Set([
 const LOGICAL = new Set(["??=", "||=", "&&="]);
 
 /** Whether evaluating `node` may change what a variable or a property holds. */
-function hasEffects(node: SyntaxNode, source: Source): boolean {
+export function hasEffects(node: SyntaxNode, source: Source): boolean {
   let found = false;
   node.cursor().iterate(({ name, from, to }) => {
     if (EFFECTS.has(name)) found = true;
@@ -101,7 +101,7 @@ function hasError(node: SyntaxNode): boolean {
 }
 
 /** The rest of a long file may not be parsed yet. */
-function parsedTo(state: EditorState, pos: number): boolean {
+export function parsedTo(state: EditorState, pos: number): boolean {
   const parsed = syntaxTree(state).length;
   return pos < parsed || parsed >= state.doc.length;
 }
@@ -175,7 +175,7 @@ function ifToConditional(state: EditorState, pos: number): Rewrite | null {
 const LISTS = new Set(["Script", "Block", "SwitchBody"]);
 
 /** Whether an `if` can stand in place of `statement`, and mean the same. */
-function holdsStatements(statement: SyntaxNode, source: Source): boolean {
+export function holdsStatements(statement: SyntaxNode, source: Source): boolean {
   const parent = statement.parent!;
   // The code of a Svelte tag, `{a ? b : c}`, is a script of its own.
   if (parent.name === "Script") return !parent.parent?.name.startsWith("Svelte");
@@ -265,31 +265,34 @@ function conditionalToIf(state: EditorState, pos: number): Rewrite | null {
   };
 }
 
-export function conditionalIntentions(view: EditorView): ContributedIntention[] {
+/** The action that makes the edit `rewrite` finds at the caret, or none when it finds none. */
+export function rewriteIntention(
+  view: EditorView,
+  id: string,
+  label: string,
+  rewrite: (state: EditorState, pos: number) => Rewrite | null,
+): ContributedIntention[] {
   const { state } = view;
   if (state.readOnly || docOf(view)?.readOnly || !state.selection.main.empty) return [];
-  const offer = (
-    id: string,
-    label: string,
-    rewrite: (state: EditorState, pos: number) => Rewrite | null,
-  ): ContributedIntention[] => {
-    if (!rewrite(state, state.selection.main.head)) return [];
-    const run = () => {
-      // The document may have changed while the popup waited for the language server.
-      const edit = rewrite(view.state, view.state.selection.main.head);
-      if (!edit) return;
-      const { from, to, insert, caret } = edit;
-      view.dispatch({
-        changes: { from, to, insert },
-        selection: { anchor: caret },
-        userEvent: "input",
-        scrollIntoView: true,
-      });
-    };
-    return [{ id, label, icon: "bulb", run }];
+  if (!rewrite(state, state.selection.main.head)) return [];
+  const run = () => {
+    // The document may have changed while the popup waited for the language server.
+    const edit = rewrite(view.state, view.state.selection.main.head);
+    if (!edit) return;
+    const { from, to, insert, caret } = edit;
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: caret },
+      userEvent: "input",
+      scrollIntoView: true,
+    });
   };
+  return [{ id, label, icon: "bulb", run }];
+}
+
+export function conditionalIntentions(view: EditorView): ContributedIntention[] {
   return [
-    ...offer("javascript.ifToConditional", tx`Replace '${"if else"}' with '${"?:"}'`, ifToConditional),
-    ...offer("javascript.conditionalToIf", tx`Replace '${"?:"}' with '${"if else"}'`, conditionalToIf),
+    ...rewriteIntention(view, "javascript.ifToConditional", tx`Replace '${"if else"}' with '${"?:"}'`, ifToConditional),
+    ...rewriteIntention(view, "javascript.conditionalToIf", tx`Replace '${"?:"}' with '${"if else"}'`, conditionalToIf),
   ];
 }

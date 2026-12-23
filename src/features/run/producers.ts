@@ -44,7 +44,7 @@ import { escapeRegExp } from "./testing/rerun";
 import { pytestSelection } from "./testing/pytest";
 import { unittestSelection } from "./testing/pythonUnittest";
 import { rspecSelection } from "./rubyTypes";
-import { CPP_FRAMEWORKS, cppTestDeclarations, cppTestFilter, type CppFramework } from "./testing/cpp";
+import { CPP_FRAMEWORKS, cppTestDeclarations, cppTestFilter, cppTestInstances, type CppFramework } from "./testing/cpp";
 import {
   detectRunTargets,
   goFuzzConfig,
@@ -1287,7 +1287,13 @@ export function fileTargets(
     const tests = s.inProject && cppTestExecutable(input) ? cppTestDeclarations(content) : [];
     return [
       ...standaloneTargets(content, input.path),
-      ...tests.map((t): RunTarget => ({ line: t.line, kind: "test", name: t.path.join("."), path: t.path })),
+      ...tests.map((t): RunTarget => ({
+        line: t.line,
+        kind: "test",
+        name: t.path.join("."),
+        path: t.path,
+        cppInstances: cppTestInstances(t),
+      })),
     ];
   }
   if (/\.zig$/.test(input.path)) return zigTargets(content);
