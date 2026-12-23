@@ -281,7 +281,12 @@ function collectTokenListItemLines(tokens: readonly Token[], baseText: string, b
   }
 }
 
-function convertListToken(list: Tokens.List, startLine?: number, ranges?: MarkdownBlockLineRange[]): JSONContent[] {
+function convertListToken(
+  list: Tokens.List,
+  startLine?: number,
+  ranges?: MarkdownBlockLineRange[],
+  raws?: string[],
+): JSONContent[] {
   const out: JSONContent[] = [];
   let runKind: "task" | "ordered" | "bullet" | null = null;
   let runItems: JSONContent[] = [];
@@ -291,6 +296,7 @@ function convertListToken(list: Tokens.List, startLine?: number, ranges?: Markdo
   let runStartLine = itemLine;
   let runEndLine = itemLine;
   let runItemLines: number[] = [];
+  let runRaw = "";
 
   const flushRun = () => {
     if (!runKind || !runItems.length) return;
@@ -311,6 +317,8 @@ function convertListToken(list: Tokens.List, startLine?: number, ranges?: Markdo
       ranges.push({ line: runStartLine, endLine: runEndLine, itemLines: runItemLines });
       runItemLines = [];
     }
+    raws?.push(runRaw);
+    runRaw = "";
     runKind = null;
     runItems = [];
   };
@@ -320,6 +328,7 @@ function convertListToken(list: Tokens.List, startLine?: number, ranges?: Markdo
     if (runKind !== null && runKind !== kind) flushRun();
     if (runKind === null) runStartLine = itemLine;
     runKind = kind;
+    runRaw += item.raw;
     const content = convertListItemBlocks(item);
     if (kind === "task") {
       runItems.push({
@@ -427,7 +436,7 @@ function convertBlockToken(token: Token): JSONContent[] {
   }
 }
 
-/** Parses CommonMark + GFM, optionally recording source blocks for drafts and 0-based line ranges. */
+/** Parses CommonMark + GFM, optionally recording the source of each block and 0-based line ranges. */
 export function markdownToTipTapDoc(
   source: string,
   sourceBlocks?: string[],
@@ -452,11 +461,14 @@ export function markdownToTipTapDoc(
     const start = line;
     line += countLines(token.raw);
     const listRanges = blockLines && token.type === "list" ? [] : undefined;
+    // A mixed task/bullet list produces several nodes from a single token.
+    const raws = token.type === "list" ? [] : [token.raw];
     const nodes =
-      token.type === "list" ? convertListToken(token as Tokens.List, start, listRanges) : convertBlockToken(token);
+      token.type === "list"
+        ? convertListToken(token as Tokens.List, start, listRanges, raws)
+        : convertBlockToken(token);
     if (!nodes.length) continue;
-    // A mixed task/bullet list may produce several nodes sharing a single token.
-    if (sourceBlocks && nodes.length === 1) sourceBlocks[content.length] = token.raw.replace(/\n+$/, "");
+    sourceBlocks?.push(...raws.map((raw) => raw.replace(/\n+$/, "")));
     if (blockLines) {
       if (listRanges) {
         blockLines.push(...listRanges);
@@ -821,30 +833,84 @@ function serializeDraftBlock(block: JSONContent, itemLines?: number[]): string {
   return parsed?.length === 1 && serializeBlock(parsed[0]!) === markdown ? only.text : markdown;
 }
 
-/** Keep the precise whitespace around draft blocks while editing their contents in place. */
-export function draftSpacing(source: string, blocks: string[], doc: JSONContent) {
-  const types = doc.content?.map((block) => block.type) ?? [];
-  if (blocks.length !== types.length) return;
+/** The source text of every top-level block, with the whitespace around them: `gaps[i]` precedes `blocks[i]`. */
+export interface SourceLayout {
+  blocks: string[];
+  lines: MarkdownBlockLineRange[];
+  gaps: string[];
+  end: string;
+  references: string;
+}
+
+/** The block of the source a node of the edited document comes from, and whether it is still unchanged. */
+export interface SourceMatch {
+  index: number;
+  same: boolean;
+}
+
+/** The link definitions of the document, including those inside quotes and lists. */
+function referenceDefinitions(node: JSONContent): string {
+  if (node.type === "markdownRawBlock") return node.attrs?.kind === "reference" ? `${node.attrs.raw}\n` : "";
+  return (node.content ?? []).map(referenceDefinitions).join("");
+}
+
+/** Parses `source` along with the layout needed to write its untouched blocks back verbatim. */
+export function parseWithLayout(source: string): {
+  doc: JSONContent;
+  lines: MarkdownBlockLineRange[];
+  layout?: SourceLayout;
+} {
+  const blocks: string[] = [];
+  const lines: MarkdownBlockLineRange[] = [];
+  const doc = markdownToTipTapDoc(source, blocks, lines);
+  if (blocks.length !== doc.content?.length) return { doc, lines };
   const gaps: string[] = [];
   let offset = 0;
   for (const block of blocks) {
-    if (!block) return;
     const start = source.indexOf(block, offset);
-    if (start < 0 || source.slice(offset, start).trim()) return;
+    if (start < 0 || source.slice(offset, start).trim()) return { doc, lines };
     gaps.push(source.slice(offset, start));
     offset = start + block.length;
   }
   const end = source.slice(offset);
-  if (end.trim()) return;
-  return { types, gaps, end };
+  if (end.trim()) return { doc, lines };
+  return { doc, lines, layout: { blocks, lines, gaps, end, references: referenceDefinitions(doc) } };
 }
 
-/** Serializes a TipTap document, reusing unchanged source blocks in a draft and optionally recording line ranges. */
+/**
+ * Finds the source block of each current top-level node. ProseMirror reuses the nodes an edit does not touch;
+ * an edited one is taken for the block that followed its predecessor in the source, if that one is gone.
+ */
+export function matchSourceBlocks<T extends { type: unknown; eq(other: T): boolean }>(
+  current: readonly T[],
+  original: readonly T[],
+): Array<SourceMatch | undefined> {
+  const indexes = new Map(original.map((node, index) => [node, index]));
+  const present = new Set(current.map((node) => indexes.get(node)));
+  const matches: Array<SourceMatch | undefined> = [];
+  let previous: number | undefined = -1;
+  for (const node of current) {
+    let index = indexes.get(node);
+    let same = index !== undefined;
+    if (index === undefined && previous !== undefined && !present.has(previous + 1)) {
+      const candidate = original[previous + 1];
+      if (candidate && candidate.type === node.type) {
+        index = previous + 1;
+        // Undo restores an equal node, not the same one.
+        same = candidate.eq(node);
+      }
+    }
+    matches.push(index === undefined ? undefined : { index, same });
+    previous = index;
+  }
+  return matches;
+}
+
+/** Serializes a TipTap document, reusing the source of unchanged blocks and optionally recording line ranges. */
 export function tipTapDocToMarkdown(
   doc: JSONContent,
   trailingNewline = true,
-  originalBlock?: (index: number) => string | undefined,
-  spacing?: ReturnType<typeof draftSpacing>,
+  source?: { layout?: SourceLayout; matches: ReadonlyArray<SourceMatch | undefined>; draft?: boolean },
   blockLines?: MarkdownBlockLineRange[],
 ): string {
   const blocks = doc.content ?? [];
@@ -852,42 +918,87 @@ export function tipTapDocToMarkdown(
     blockLines?.push({ line: 0, endLine: 1 });
     return "";
   }
-  const blockItemLines: Array<number[] | undefined> = [];
-  const rendered = blocks.map((block, i) => {
-    const original = originalBlock?.(i);
-    if (original !== undefined) {
-      blockItemLines.push(undefined);
-      return original;
+  const layout = source?.layout;
+  const references = referenceDefinitions(doc);
+  const labels =
+    layout && references !== layout.references
+      ? [layout.references, references].map((definitions) => lexer.lexer(definitions).links)
+      : undefined;
+  const kept: boolean[] = [];
+  /** The last block written so far that is not an empty paragraph. */
+  let aboveIndex = -1;
+  const typesOf = (markdown: string) => markdownToTipTapDoc(markdown).content!.map((block) => block.type);
+
+  /** Whether the source of an unchanged block still means the same where it is now. */
+  const reusable = (raw: string, index: number, i: number, follows: boolean) => {
+    // Indented text becomes part of a list or indented code that was not above it, or a list written anew.
+    const above = blocks[aboveIndex]?.type;
+    const joins = isListNodeType(above) || above === "codeBlock";
+    if (/^[ \t]/.test(raw) && joins && !(follows && kept[i - 1])) return false;
+    // A fence left open at the end of the file would swallow what is added after it.
+    if (index === layout!.blocks.length - 1 && i < blocks.length - 1 && typesOf(`${raw}\n\nx`).length === 1)
+      return false;
+    // `[text][ref]` is a link only while `ref` is defined.
+    return !labels?.some((links, version) =>
+      Array.from(raw.matchAll(/\[((?:\\.|[^\\[\]])+)\]/g), ([, label]) =>
+        label!.toLowerCase().replace(/\s+/g, " "),
+      ).some((label) => label in links && !(label in labels[1 - version]!)),
+    );
+  };
+
+  let out = "";
+  let line = 0;
+  let previousText = "";
+  blocks.forEach((block, i) => {
+    const match = source?.matches[i];
+    const previousIndex = i ? source?.matches[i - 1]?.index : -1;
+    const follows = match !== undefined && previousIndex === match.index - 1;
+    const raw = match?.same ? layout?.blocks[match.index] : undefined;
+    kept[i] = raw !== undefined && reusable(raw, match!.index, i, follows);
+
+    let itemLines: number[] | undefined;
+    let text: string;
+    if (kept[i]) {
+      text = raw!;
+      const range = layout!.lines[match!.index]!;
+      itemLines = range.itemLines?.map((n) => n - range.line);
+    } else {
+      itemLines = blockLines && isListNodeType(block.type) ? [] : undefined;
+      text = source?.draft ? serializeDraftBlock(block, itemLines) : serializeBlock(block, 0, itemLines);
     }
-    const items = blockLines && isListNodeType(block.type) ? [] : undefined;
-    blockItemLines.push(items);
-    return originalBlock ? serializeDraftBlock(block, items) : serializeBlock(block, 0, items);
-  });
-  const useSpacing =
-    spacing && blocks.length === spacing.types.length && blocks.every((b, i) => b.type === spacing.types[i]);
-  if (blockLines) {
-    let line = 0;
-    for (let i = 0; i < rendered.length; i++) {
-      if (useSpacing) line += countLines(spacing.gaps[i]!);
-      else if (i > 0) line += 2;
+
+    let gap = i ? "\n\n" : "";
+    if (follows && layout) {
+      const original = layout.gaps[match.index]!;
+      // Without a blank line in between, a rewritten block may join its neighbor: `text` + `---` is a heading.
+      const separate =
+        !i ||
+        countLines(original) > 1 ||
+        (kept[i - 1] && kept[i]) ||
+        typesOf(previousText + original + text).join() === `${blocks[i - 1]!.type},${block.type}`;
+      if (separate) gap = original;
+    }
+
+    line += countLines(gap);
+    if (blockLines) {
       const start = line;
-      const text = rendered[i]!;
       const endLine = start + countLines(text.trimEnd()) + 1;
-      const relItems = blockItemLines[i];
       blockLines.push(
-        relItems?.length
-          ? { line: start, endLine, itemLines: relItems.map((n) => start + n) }
+        itemLines?.length
+          ? { line: start, endLine, itemLines: itemLines.map((n) => start + n) }
           : { line: start, endLine },
       );
-      line += countLines(text);
     }
-  }
-  if (useSpacing) {
-    return rendered.map((block, i) => spacing.gaps[i]! + block).join("") + spacing.end;
-  }
-  const body = rendered.join("\n\n");
-  if (!body) return "";
-  return trailingNewline ? `${body}\n` : body;
+    line += countLines(text);
+    out += gap + text;
+    previousText = text;
+    if (text) aboveIndex = i;
+  });
+  if (!out) return "";
+  // A rule that has become the first line must not open front matter.
+  if (blocks[0]!.type === "horizontalRule" && splitFrontMatter(out).frontMatter) out = `***${out.slice(3)}`;
+  if (layout && source.matches[blocks.length - 1]?.index === layout.blocks.length - 1) return out + layout.end;
+  return trailingNewline ? `${out}\n` : out;
 }
 
 /** Computes the minimal UTF-16 replacement range turning `prev` into `next`, or `null` when equal. */
