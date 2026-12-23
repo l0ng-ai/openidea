@@ -79,6 +79,7 @@ import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
 import { emptyTag } from "./emptyTag";
 import { splitTag } from "./splitTag";
+import { cdata } from "./cdata";
 import { tagAttributes } from "./tagAttributes";
 import { textDrag } from "./textDrag";
 import { splitStringPaste, stringClipboard } from "./stringClipboard";
@@ -838,6 +839,9 @@ const MARKUP_LANGUAGES = new Set([
   "javascriptreact",
 ]);
 
+/** Languages that are XML documents; HTML has no CDATA sections. */
+const XML_LANGUAGES = new Set(["xml", "axaml", "uxml"]);
+
 /** Editor settings values after applying this editor's optional local overrides. */
 export function effectiveAppearance(
   prefs: EditorExtras,
@@ -1126,6 +1130,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly && k.simultaneousTagEditing && MARKUP_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
   if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language)) out.push(tagAttributes, emptyTag(o.language));
   if (!o.readOnly && o.language) out.push(splitTag(o.language));
+  if (!o.readOnly && XML_LANGUAGES.has(o.language ?? "")) out.push(cdata);
   if (!o.readOnly && k.reformatBlockOnTypingBrace) {
     const cs = prefs.codeStyle;
     out.push(
