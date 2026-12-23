@@ -70,6 +70,7 @@ Language servers that support LSP inline completion show a grey suggestion at th
 - In Rails, **Go to Declaration** also follows method symbols in callbacks (`before_action :load_user`, `if: :admin?`) to their `def`, and controller actions in `config/routes.rb` (`to: "users#index"`, `resources :users`) to the controller.
 - In GitHub workflows and `action.yml` files, **Go to Declaration** on a `uses:` value opens the action or reusable workflow in the repository (`./.github/actions/setup`), or the page of that version on GitHub (`actions/checkout@v4`).
 - In a GitHub workflow, the job names in `needs:` complete, and **Go to Declaration** on one goes to the job. A name no job has and jobs that wait for each other in a circle are reported as errors (**Settings › Editor › Inspections › GitHub Actions**).
+- In Terraform, **Go to Declaration** on a path that starts with `${path.module}` (`templatefile("${path.module}/user.tftpl", …)`, `file(…)`, `source_dir = …`) opens the file or selects the folder, and completion offers the module's files after `${path.module}/`.
 
 Going to files, classes and symbols by name is covered in [Search and navigation](/en/guide/search).
 

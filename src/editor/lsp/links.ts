@@ -110,6 +110,20 @@ function contextRooted(value: string): { path: string; offset: number } | null {
   return looksLikePath(path) ? { path, offset: root[0].length } : null;
 }
 
+/** A Terraform path from its module's folder, without interpolations after it: `"${path.module}/user.tftpl"`. */
+const MODULE_PATH = /"\$\{\s*path\.module\s*\}(\/(?:[^"\\$%\n]|[$%](?!\{))+)"/g;
+
+/** The path after `${path.module}` at `col` of `line`, also in a string nested in an interpolation. */
+function modulePath(line: string, col: number): { value: string; from: number; to: number } | null {
+  for (const m of line.matchAll(MODULE_PATH)) {
+    const to = m.index + m[0].length - 1;
+    const from = to - m[1]!.length;
+    // It has no query, fragment or percent escapes: those characters belong to the file name.
+    if (from <= col && col <= to) return { value: `.${m[1]!.replace(/[%?#]/g, encodeURIComponent)}`, from, to };
+  }
+  return null;
+}
+
 /** Whether a string literal looks like a file path rather than prose or an identifier. */
 export function looksLikePath(value: string): boolean {
   if (!value || value.length > MAX_PATH || /^[a-z][\w+.-]*:/i.test(value) || /[\s<>|*?]/.test(value)) return false;
@@ -125,6 +139,8 @@ export function textReference(text: Text, offset: number): Reference | null {
     if (col >= m.index && col <= m.index + m[0].length)
       return { kind: "url", from: line.from + m.index, to: line.from + m.index + m[0].length, url: m[0] };
   }
+  const module = modulePath(line.text, col);
+  if (module) return { kind: "path", from: line.from + module.from, to: line.from + module.to, value: module.value };
   const strings = [
     ...[...line.text.matchAll(QUOTED_RE)].map((m) => ({
       value: m[1] ?? m[2] ?? m[3] ?? "",

@@ -135,6 +135,45 @@ describe("text references", () => {
     expect(line('<a href="${pageContext.request.context|Path}">')).toBeNull();
   });
 
+  it("reads a Terraform path from its module's folder", () => {
+    const line = (src: string) => textReference(...(Object.values(at(src)) as [Text, number]));
+    const src = 'user_data = templatefile("${path.module}/tpl/us|er.tftpl", { name = "web" })';
+    const from = src.indexOf("/tpl");
+    expect(line(src)).toEqual({ kind: "path", value: "./tpl/user.tftpl", from, to: from + 15 });
+    expect(line('source_dir = "${ path.module }/../sr|c"')).toMatchObject({ value: "./../src" });
+    expect(line('a = file("${path.module}/a.sh") + file("${path.module}/b.|sh")')).toMatchObject({ value: "./b.sh" });
+    expect(line('a = "${base64encode(file("${path.module}/in|it.sh"))}"')).toMatchObject({ value: "./init.sh" });
+    expect(line('a = file("${path.module}/my no|tes #1 100%.txt")')).toMatchObject({
+      value: "./my notes %231 100%25.txt",
+    });
+  });
+
+  it("resolves a Terraform path against the folder of the .tf file", async () => {
+    fsProbe.mockResolvedValue({ status: "ok", data: null } as never);
+    fsResolveReference.mockResolvedValue({ status: "ok", data: "/p/web/user.sh" });
+    const { text, offset } = at('a = file("${path.module}/user|.sh")');
+    expect(await resolvePath(textReference(text, offset)!, "/p/web/main.tf")).toMatchObject({
+      kind: "file",
+      path: "/p/web/user.sh",
+      fragment: null,
+    });
+    expect(fsResolveReference).toHaveBeenCalledWith("/p/web/main.tf", "./user.sh");
+  });
+
+  it.each([
+    'file("${path.mo|dule}/a.sh")',
+    'file("${path.module}/${var.env}/a.|sh")',
+    'file("${path.module}/%{ if x }a%{ endif }.|sh")',
+    'file("$${path.module}/a.|sh")',
+    'file("${path.modules}/a.|sh")',
+    'file("${path.module}|")',
+    'file("${path.module}/|")',
+  ])("has no Terraform path in `%s`", (src) => {
+    const { text, offset } = at(src);
+    const ref = textReference(text, offset);
+    expect(ref?.kind === "path" && ref.value.startsWith("./")).toBe(false);
+  });
+
   it("finds Markdown link targets and unquoted CSS urls", () => {
     let { text, offset } = at("See [theme](css/the|me.css#L1) now");
     expect(textReference(text, offset)).toMatchObject({ kind: "path", value: "css/theme.css#L1" });
