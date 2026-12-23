@@ -559,24 +559,26 @@ describe("pasting Copy as INSERT into a new row", () => {
     ]);
   });
 
-  it("blocks invalid, different-table and multi-row statements without writing cells", async () => {
+  it.each([
+    ["a different table", "INSERT INTO public.other (id, name) VALUES (9, 'Bad');"],
+    ["an unknown column", "INSERT INTO public.users (id, bogus) VALUES (9, 'Bad');"],
+    ["a value count mismatch", "INSERT INTO public.users (id, name) VALUES (9);"],
+    [
+      "multiple statements",
+      "INSERT INTO public.users (id, name) VALUES (9, 'Bad');\nINSERT INTO public.users (id, name) VALUES (10, 'Bad');",
+    ],
+    ["an unterminated string", "INSERT INTO public.users (id, name) VALUES (9, 'unterminated);"],
+    ["a missing semicolon", "INSERT INTO public.users (id, name) VALUES (9, 'Bad')"],
+    ["an empty list", "INSERT INTO public.users () VALUES ();"],
+  ])("falls back to the normal grid paste for %s without mapping columns", async (_label, text) => {
     await open();
     fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
-    for (const text of [
-      "INSERT INTO public.other (id, name) VALUES (9, 'Bad');",
-      "INSERT INTO public.users (id, bogus) VALUES (9, 'Bad');",
-      "INSERT INTO public.users (id, name) VALUES (9);",
-      "INSERT INTO public.users (id, name) VALUES (9, 'Bad');\nINSERT INTO public.users (id, name) VALUES (10, 'Bad');",
-      "INSERT INTO public.users (id, name) VALUES (9, 'unterminated);",
-      "INSERT INTO public.users (id, name) VALUES (9, 'Bad')",
-      "INSERT INTO public.users () VALUES ();",
-    ])
-      paste(text);
-    paste("INSERT INTO public.users (name) VALUES ('Cara');");
-    await submit();
-    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
-      { kind: "insert", values: [{ column: "name", value: "Cara" }] },
-    ]);
+    paste(text);
+    const firstLine = text.split("\n")[0]!;
+    expect(screen.getByRole("gridcell", { name: firstLine })).toBeTruthy();
+    expect(screen.queryByRole("gridcell", { name: "9" })).toBeNull();
+    expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
+    expect(backend.applyEdits).not.toHaveBeenCalled();
   });
 
   it("keeps plain text and CSV/TSV pastes that begin with INSERT INTO working", async () => {
@@ -618,16 +620,21 @@ describe("pasting Copy as INSERT into a new row", () => {
     ]);
   });
 
-  it("does not paste an INSERT into an existing row", async () => {
+  it("falls back to the normal grid paste in an existing row", async () => {
     await open();
     const cells = screen.getAllByRole("gridcell");
-    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseDown(cells[1]!, { button: 0 });
     fireEvent.mouseUp(window);
-    paste("INSERT INTO public.users (id, name, note) VALUES (9, 'Bad', NULL);");
-    expect(screen.getByRole("gridcell", { name: "Ann" })).toBeTruthy();
-    expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
+    const text = "INSERT INTO public.users (id, name, note) VALUES (9, 'Bad', NULL);";
+    paste(text);
     expect(backend.applyEdits).not.toHaveBeenCalled();
+    expect(screen.getByRole("gridcell", { name: text })).toBeTruthy();
+    expect(screen.queryByRole("gridcell", { name: "9" })).toBeNull();
+    expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      { kind: "update", key: [{ column: "id", value: "1" }], values: [{ column: "name", value: text }] },
+    ]);
   });
 });
 

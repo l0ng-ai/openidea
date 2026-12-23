@@ -588,7 +588,12 @@ describe("pasting Copy as INSERT into result rows", () => {
     show("SELECT * FROM s2.users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));
     fireEvent.click(await screen.findByRole("button", { name: "Add Row" }));
-    paste("INSERT INTO public.users (id, name) VALUES (6, 'Bad');");
+    const wrongTable = "INSERT INTO public.users (id, name) VALUES (6, 'Bad');";
+    paste(wrongTable);
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    expect(screen.getByRole("gridcell", { name: wrongTable })).toBeTruthy();
+    expect(screen.queryByRole("gridcell", { name: "6" })).toBeNull();
+    expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
     paste("INSERT INTO s2.users (id, name) VALUES (7, 'Cara');");
     await submit();
     expect(backend.applyEdits).toHaveBeenCalledWith("pg", "s2", "users", [
@@ -602,10 +607,9 @@ describe("pasting Copy as INSERT into result rows", () => {
     ]);
   });
 
-  it("rejects another table, malformed statements and empty lists without partial writes", async () => {
+  it("falls back to the normal grid paste for another table, malformed statements and empty lists", async () => {
     show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));
-    fireEvent.click(await screen.findByRole("button", { name: "Add Row" }));
     for (const text of [
       "INSERT INTO public.other (id, name) VALUES (9, 'Bad');",
       "INSERT INTO other.users (id, name) VALUES (9, 'Bad');",
@@ -615,8 +619,17 @@ describe("pasting Copy as INSERT into result rows", () => {
       "INSERT INTO public.users (id, name) VALUES (9, 'unterminated);",
       "INSERT INTO public.users (id, name) VALUES (9, 'Bad')",
       "INSERT INTO public.users () VALUES ();",
-    ])
+    ]) {
+      fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
       paste(text);
+      const firstLine = text.split("\n")[0]!;
+      expect(screen.getByRole("gridcell", { name: firstLine })).toBeTruthy();
+      expect(screen.queryByRole("gridcell", { name: "9" })).toBeNull();
+      expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
+      expect(backend.applyEdits).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Revert" }));
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
     paste("INSERT INTO public.users (name) VALUES ('Cara');");
     await submit();
     expect(backend.applyEdits).toHaveBeenCalledWith("pg", "public", "users", [
@@ -637,17 +650,27 @@ describe("pasting Copy as INSERT into result rows", () => {
       [{ name: "id" }, { name: "lower_name" }],
       "INSERT INTO public.users (id, lower_name) VALUES (3, 'cara');",
     ],
-  ])("rejects an INSERT naming an unwritable %s column without partial writes", async (_label, text, cols, bad) => {
-    show(text, cols, [["1", "Ann"]]);
-    await act(async () => render(<ResultsView />));
-    fireEvent.click(await screen.findByRole("button", { name: "Add Row" }));
-    paste(bad);
-    paste("INSERT INTO public.users (id) VALUES (4);");
-    await submit();
-    expect(backend.applyEdits).toHaveBeenCalledWith("pg", "public", "users", [
-      { kind: "insert", values: [{ column: "id", value: "4" }] },
-    ]);
-  });
+  ])(
+    "falls back to the normal grid paste for an unwritable %s column without partial writes",
+    async (_label, text, cols, bad) => {
+      show(text, cols, [["1", "Ann"]]);
+      await act(async () => render(<ResultsView />));
+      fireEvent.click(await screen.findByRole("button", { name: "Add Row" }));
+      paste(bad);
+      expect(backend.applyEdits).not.toHaveBeenCalled();
+      expect(screen.getByRole("gridcell", { name: bad })).toBeTruthy();
+      expect(screen.queryByRole("gridcell", { name: "3" })).toBeNull();
+      expect(screen.queryByRole("gridcell", { name: "Cara" })).toBeNull();
+      expect(screen.queryByRole("gridcell", { name: "cara" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Revert" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+      paste("INSERT INTO public.users (id) VALUES (4);");
+      await submit();
+      expect(backend.applyEdits).toHaveBeenCalledWith("pg", "public", "users", [
+        { kind: "insert", values: [{ column: "id", value: "4" }] },
+      ]);
+    },
+  );
 
   it("does not offer or accept INSERT paste when result column names are ambiguous", async () => {
     show(
@@ -664,6 +687,24 @@ describe("pasting Copy as INSERT into result rows", () => {
     expect(screen.getAllByRole("gridcell", { name: "Ann" })).toHaveLength(2);
     expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
     expect(backend.applyEdits).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the normal grid paste in an existing result row", async () => {
+    show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    await act(async () => render(<ResultsView />));
+    const cell = await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.mouseDown(cell, { button: 0 });
+    fireEvent.mouseUp(window);
+    const text = "INSERT INTO public.users (id, name) VALUES (9, 'Bad');";
+    paste(text);
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    expect(screen.getByRole("gridcell", { name: text })).toBeTruthy();
+    expect(screen.queryByRole("gridcell", { name: "9" })).toBeNull();
+    expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
+    await submit();
+    expect(backend.applyEdits).toHaveBeenCalledWith("pg", "public", "users", [
+      { kind: "update", key: [{ column: "id", value: "1" }], values: [{ column: "name", value: text }] },
+    ]);
   });
 
   it("does not paste INSERT into a read-only result", async () => {

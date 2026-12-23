@@ -942,15 +942,19 @@ export function Grid(props: GridProps) {
     if (!text) return;
     e.preventDefault();
     const { top, bottom: selectionBottom, left, right: selectionRight } = norm(sel);
-    if (props.pasteInsertTarget) {
+    if (
+      props.pasteInsertTarget &&
+      top === selectionBottom &&
+      !sel.rows?.some((row) => row !== top) &&
+      props.rowState?.(top) === "inserted"
+    ) {
       const insert = parseInsertPaste(
         text,
         props.driver ?? "sqlite",
         props.pasteInsertTarget,
         props.pasteInsertColumns ?? columns.map((c) => c.name),
       );
-      if (insert.kind !== "none") {
-        if (insert.kind !== "row" || top !== selectionBottom || props.rowState?.(top) !== "inserted") return;
+      if (insert.kind === "row") {
         columns.forEach((column, col) => {
           if (insert.values.has(column.name)) onEdit(top, col, insert.values.get(column.name)!);
         });
