@@ -1043,6 +1043,7 @@ svn_version                                  always             project_host bin
 svn_working_copy_info                        trusted            project_host bindings async
 syntax_errors                                always             project_host bindings async
 syntax_expression_at                         always             project_host bindings async
+syntax_functions                             always             project_host bindings async
 syntax_identifiers                           always             project_host bindings async
 syntax_identifiers_in_files                  always             project_host bindings async
 syntax_locals                                always             project_host bindings async
