@@ -11,6 +11,7 @@ vi.mock("@/editor/refactor/introduce", async (original) => ({
   ...(await original<typeof import("@/editor/refactor/introduce")>()),
   hoistRefusal: vi.fn(async () => null),
 }));
+import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { cursorCharRight, history, redo, standardKeymap, undo } from "@codemirror/commands";
@@ -53,6 +54,7 @@ const MODES: Record<string, string> = {
   rust: "Rust",
   python: "Python",
   java: "Java",
+  go: "Go",
   php: "PHP",
 };
 
@@ -359,6 +361,87 @@ describe("Tab expansion", () => {
     req.onPick(req.items[1]!, "");
     await tick();
     expect(v.state.doc.toString()).toBe("class A { void f() { boolean b = !(x > y)");
+  });
+});
+
+describe("Go postfix templates", () => {
+  const expand = async (code: string, signature = "func f() error", rest = "") => {
+    const before = `package a\n\n${signature} {\n\t${code}`;
+    const v = await editor("go", `${before}\n}\n${rest}`, before.length, [indentUnit.of("\t")]);
+    if (!expandPostfixAtCaret(v)) return null;
+    await tick();
+    const doc = v.state.doc.toString();
+    return doc.slice(before.length - code.length, doc.length - `\n}\n${rest}`.length);
+  };
+  const returned = async (signature: string, rest?: string) =>
+    /return.*/.exec((await expand("err.rr", signature, rest))!)![0];
+
+  it.each([
+    ["items.forr", "for i, v := range items {\n\t\t\n\t}"],
+    ["err.notnil", "if err != nil {\n\t\t\n\t}"],
+    ["err.nil", "if err == nil {\n\t\t\n\t}"],
+    ["err.panic", "panic(err)"],
+    ["s.items.aappend", "s.items = append(s.items, )"],
+    ["n := items.cap", "n := cap(items)"],
+    ["err.rr", "if err != nil {\n\t\treturn err\n\t}"],
+    ["readErr.reterr", "if readErr != nil {\n\t\treturn readErr\n\t}"],
+    ["f.Close().rr", "if err := f.Close(); err != nil {\n\t\treturn err\n\t}"],
+    ["s.err.rr", "if err := s.err; err != nil {\n\t\treturn err\n\t}"],
+    ["Client{url}.Do().rr", "if err := (Client{url}.Do()); err != nil {\n\t\treturn err\n\t}"],
+    ["run(func() {}).rr", "if err := run(func() {}); err != nil {\n\t\treturn err\n\t}"],
+    ["ctx.Err().varCheckError", "err := ctx.Err()\n\tif err != nil {\n\t\treturn err\n\t}"],
+    ["db.Select(q).varCheckError", "selectValue, err := db.Select(q)\n\tif err != nil {\n\t\treturn err\n\t}"],
+    ["os.Open(name).varCheckError", "open, err := os.Open(name)\n\tif err != nil {\n\t\treturn err\n\t}"],
+  ])("expands %s", async (code, expected) => {
+    expect(await expand(code)).toBe(expected);
+  });
+
+  it("offers the error checks only where a statement can start", async () => {
+    expect(await expand("x := f.Close().rr")).toBeNull();
+    expect(await expand("call(os.Open(name).varCheckError")).toBeNull();
+  });
+
+  it.each([
+    ["func f()", "return"],
+    ["func f(open func() error)", "return"],
+    ["func (s *S) f()", "return"],
+    ["func (s *S) f(n int) (int, error)", "return 0, err"],
+    ["func f() (string, bool, float64, any, error)", 'return "", false, 0, nil, err'],
+    [
+      "func f() (*T, []T, map[string]T, chan T, func() T, interface{ M() }, error)",
+      "return nil, nil, nil, nil, nil, nil, err",
+    ],
+    ["func f() (x, y int, err error)", "return 0, 0, err"],
+    ["func f() ([2]int, struct{}, error)", "return [2]int{}, struct{}{}, err"],
+    ["func f() (int, error) /* why */", "return 0, err"],
+    ["func f() bool", "return false"],
+    ["func f() (int, *AppError)", "return 0, err"],
+    ["func f() (*ParseError, error)", "return nil, err"],
+  ])("returns zero values from %s", async (signature, expected) => {
+    expect(await returned(signature)).toBe(expected);
+  });
+
+  it("looks up a named type declared in the file", async () => {
+    const types =
+      "type P struct{ x int }\ntype (\n\tKind int\n\tQ = P\n\tBox[T any] struct{ v T }\n\tR interface{ M() }\n\tL L\n)\n";
+    expect(await returned("func f() (P, Q, Box[int], Kind, R, error)", types)).toBe(
+      "return P{}, Q{}, Box[int]{}, 0, nil, err",
+    );
+    // Struct or interface can't be told here; `*new(T)` compiles for both.
+    expect(await returned("func f[T any]() (T, io.Reader, Other, L, error)", types)).toBe(
+      "return *new(T), *new(io.Reader), *new(Other), *new(L), err",
+    );
+  });
+
+  it("returns the error when no function is found", async () => {
+    const v = await editor("go", "err.rr");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toContain("return err");
+  });
+
+  it("returns from the closest function literal", async () => {
+    expect(await expand("run(func() (int, error) {\n\terr.rr", "func f() error")).toContain("return 0, err");
   });
 });
 
