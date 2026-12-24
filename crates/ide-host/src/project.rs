@@ -2705,11 +2705,12 @@ impl Project {
         if let Some(path) = at
             && self.repos().at_root(path).is_none()
         {
+            let canon = ide_core::canonicalize(path).ok();
             let repo = self
                 .external_log_repos
                 .read()
                 .iter()
-                .find(|r| r.root() == path)
+                .find(|r| r.root() == path || canon.as_deref() == Some(r.root()))
                 .cloned()
                 .ok_or_else(|| IdeError::unavailable("external Git log is not open"))?;
             return f(&repo);
@@ -2718,18 +2719,34 @@ impl Project {
     }
 
     pub fn with_log_repo_of<T>(&self, path: &Path, f: impl FnOnce(&Repo) -> IdeResult<T>) -> IdeResult<T> {
-        if self.repos().for_path(path).is_some() {
-            return self.with_repo_of(path, f);
-        }
-        let repo = self
+        let repos = self.repos();
+        let project_repo = repos.for_path(path);
+        let project_depth = project_repo.as_ref().map_or(0, |r| {
+            ide_core::canonicalize(r.root()).unwrap_or_else(|_| r.root().to_path_buf()).components().count()
+        });
+        let canon_path = std::cell::OnceCell::new();
+        let external_repo = self
             .external_log_repos
             .read()
             .iter()
-            .filter(|r| path.starts_with(r.root()))
-            .max_by_key(|r| r.root().components().count())
-            .cloned()
-            .ok_or_else(|| IdeError::unavailable("path is not in an open Git log"))?;
-        f(&repo)
+            .filter_map(|r| {
+                let canon_root = ide_core::canonicalize(r.root()).unwrap_or_else(|_| r.root().to_path_buf());
+                let matches = path.starts_with(r.root()) || {
+                    let resolved = canon_path.get_or_init(|| ide_core::real_path::resolve_real(path));
+                    resolved.starts_with(&canon_root)
+                };
+                matches.then(|| (canon_root.components().count(), r.clone()))
+            })
+            .max_by_key(|(depth, _)| *depth);
+        if let Some((ext_depth, ext)) = external_repo
+            && ext_depth > project_depth
+        {
+            return f(&ext);
+        }
+        if let Some(repo) = project_repo {
+            return self.run_in(repo, f);
+        }
+        Err(IdeError::unavailable("path is not in an open Git log"))
     }
 
     /// Runs `f` with the repository `path` (a file or folder) belongs to.

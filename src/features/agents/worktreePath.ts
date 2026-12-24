@@ -1,4 +1,4 @@
-import type { AgentTask } from "@/bindings";
+import type { AgentChange, AgentTask } from "@/bindings";
 
 /** A Windows path (`C:\\…`, `\\\\server\\…`): separators and letter case don't tell paths apart. */
 export const windowsPath = (path: string) => /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
@@ -44,6 +44,49 @@ export function compactClaudeWorktreeName(name: string): string {
 export function claudeWorktreeLabel(path: string): string | null {
   const wt = parseClaudeWorktreePath(path);
   return wt && !wt.inner ? `wt:${compactClaudeWorktreeName(wt.name)}` : null;
+}
+
+/** Whether `a` and `b` lie inside the same `.claude/worktrees/<name>` checkout. */
+export function sameClaudeWorktree(a: string, b: string): boolean {
+  const wa = parseClaudeWorktreePath(a);
+  const wb = parseClaudeWorktreePath(b);
+  if (!wa || !wb) return false;
+  return sameFolder(wa.prefix, wb.prefix) && sameWorktreeName(wa.name, wb.name, windowsPath(a) || windowsPath(b));
+}
+
+/** Whether `task` runs in an external linked worktree (such as a Claude Code worktree) rather than `projectRoot`. */
+export function isExternalWorktreeTask(
+  task: Pick<AgentTask, "isolation" | "cwd" | "branch"> & { projectRoot?: string | null },
+  projectRoot?: string | null,
+): boolean {
+  if (task.isolation === "worktree") return false;
+  const root = task.projectRoot ?? projectRoot ?? null;
+  if (!root || !task.cwd || sameFolder(task.cwd, root)) return false;
+  if (sameClaudeWorktree(task.cwd, root)) return false;
+  return Boolean(task.branch) || parseClaudeWorktreePath(task.cwd) !== null;
+}
+
+/** Whether `task` runs in its own Git worktree (OpenIDEA-managed or external/Claude Code). */
+export function isWorktreeSession(
+  task: Pick<AgentTask, "isolation" | "cwd" | "branch"> & { projectRoot?: string | null },
+  projectRoot?: string | null,
+): boolean {
+  return task.isolation === "worktree" || isExternalWorktreeTask(task, projectRoot);
+}
+
+/** Whether `change` is shown for inspection only and cannot be rolled back by `task`. */
+export function isReadOnlyChange(
+  task: Pick<AgentTask, "cwd"> & { projectRoot?: string | null },
+  change: Pick<AgentChange, "repo" | "readOnly">,
+  projectRoot?: string | null,
+): boolean {
+  if (change.readOnly) return true;
+  if (!change.repo || !claudeWorktreeLabel(change.repo)) return false;
+  if (task.cwd && (sameFolder(change.repo, task.cwd) || sameClaudeWorktree(change.repo, task.cwd))) {
+    return false;
+  }
+  const root = task.projectRoot ?? projectRoot ?? null;
+  return !root || (!sameFolder(change.repo, root) && !sameClaudeWorktree(change.repo, root));
 }
 
 function joinWithBaseSep(base: string, rel: string): string {

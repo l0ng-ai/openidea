@@ -6,6 +6,7 @@ import { useAgents, useListedTasks } from "./storeState";
 import { swarmListTasks, useSwarms } from "./swarm";
 import { useTaskListOptions } from "./taskListOptions";
 import { matchTask } from "./taskSearch";
+import { isWorktreeSession } from "./worktreePath";
 
 /** Swarm members by their coordinator's task, and the ids that list under one. */
 function membersByCoordinator(tasks: Iterable<AgentTask>) {
@@ -25,7 +26,7 @@ function membersByCoordinator(tasks: Iterable<AgentTask>) {
 }
 
 /** Common task sections for the desktop tree and the phone list. */
-export function useTaskList(query: string, phoneBranch?: string | null) {
+export function useTaskList(query: string, phoneBranch?: string | null, phoneRoot?: string | null) {
   const taskRecords = useListedTasks();
   const providers = useAgents((s) => (phoneBranch === undefined ? undefined : s.providers));
   const swarms = useSwarms((s) => s.swarms);
@@ -46,14 +47,14 @@ export function useTaskList(query: string, phoneBranch?: string | null) {
           ? [
               task.provider,
               providers.find((p) => p.id === task.provider)?.name ?? null,
-              task.isolation === "local" && !task.remote ? (phoneBranch ?? null) : null,
+              !isWorktreeSession(task, phoneRoot) && !task.remote ? (phoneBranch ?? null) : null,
             ]
           : undefined,
       );
       if (hit) found.set(task.id, hit);
     }
     return found;
-  }, [tasks, query, providers, phoneBranch]);
+  }, [tasks, query, providers, phoneBranch, phoneRoot]);
   const latestAutomated = useMemo(() => latestAutomatedTaskIds(tasks.values()), [tasks]);
   // Swarm members list under their coordinator, not on their own.
   const swarmMembers = useMemo(() => membersByCoordinator(tasks.values()), [tasks]);
