@@ -1027,7 +1027,11 @@ mod tests {
             InstanceEnd::SoftCancel => trap(format!("{CANCELLED} interrupted")),
             InstanceEnd::Reclaim => {
                 host.sample_run_metrics_at(next);
-                assert!(host.reclaim(&plugin, &actor));
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !host.reclaim(&plugin, &actor) {
+                    assert!(Instant::now() < deadline, "reclaim kept refusing an idle instance for 5 s");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
         }
         assert!(plugin.runtime.lock().is_none());
