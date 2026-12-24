@@ -1178,7 +1178,7 @@ fn servers_that_import_the_build_find_the_configured_maven_and_gradle() {
     // These servers know `mvn` only.
     s.languages.java.maven.daemon = true;
     s.languages.java.maven.mvnd_home = mvnd.parent().unwrap().to_string_lossy().into_owned();
-    for name in ["kotlin-lsp", "kotlin-language-server", "metals"] {
+    for name in ["java-analyzer", "kotlin-lsp", "kotlin-language-server", "metals"] {
         let mut cfg = server(name);
         configure_server(&mut cfg, root, root, &s);
         let path: Vec<_> = std::env::split_paths(&cfg.env["PATH"]).take(2).collect();
