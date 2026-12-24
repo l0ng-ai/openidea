@@ -1551,7 +1551,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(prepared.body.unwrap().display(), seen);
+        assert_eq!(prepared.0.body.unwrap().display(), seen);
         assert!(seen.starts_with("id="), "{seen}");
         assert!(!seen.contains("{{"));
         assert_eq!(seen, format!("id={}", dynamic.borrow()["$uuid"]));

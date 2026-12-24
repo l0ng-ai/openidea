@@ -62,7 +62,7 @@ async fn streams_sse_chunks_before_response_ends_and_decodes_split_utf8() {
     let collected_cb = collected.clone();
 
     let (exchange, _) =
-        ide_http::execute_prepared_stream(prepared, None, &HashMap::new(), None, &cancel, move |event| {
+        ide_http::execute_prepared_stream(prepared, None, &HashMap::new(), None, None, &cancel, move |event| {
             if let HttpStreamEvent::Chunk { text: Some(part), .. } = &event {
                 let mut acc = collected_cb.lock();
                 acc.push_str(part);
@@ -109,7 +109,7 @@ async fn cancelling_after_headers_keeps_partial_response_and_skips_handlers() {
     let cancel_on_chunk = cancel.clone();
 
     let (exchange, delta) =
-        ide_http::execute_prepared_stream(prepared, None, &HashMap::new(), None, &cancel, move |event| {
+        ide_http::execute_prepared_stream(prepared, None, &HashMap::new(), None, None, &cancel, move |event| {
             if matches!(event, HttpStreamEvent::Chunk { text: Some(ref t), .. } if t.contains("data: first")) {
                 cancel_on_chunk.cancel();
             }
@@ -143,8 +143,9 @@ async fn cancelling_before_headers_returns_cancelled_error() {
         trigger.cancel();
     });
 
-    let error =
-        ide_http::execute_prepared_stream(prepared, None, &HashMap::new(), None, &cancel, |_| {}).await.unwrap_err();
+    let error = ide_http::execute_prepared_stream(prepared, None, &HashMap::new(), None, None, &cancel, |_| {})
+        .await
+        .unwrap_err();
     assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
 }
 
@@ -167,7 +168,7 @@ async fn mid_body_timeout_keeps_partial_response_and_records_error() {
     let prepared = ide_http::prepare_run(&RunInput::new(&text, 0, None, None, None), &HashMap::new(), &cancel).unwrap();
 
     let (exchange, _) =
-        ide_http::execute_prepared_stream(prepared, None, &HashMap::new(), None, &cancel, |_| {}).await.unwrap();
+        ide_http::execute_prepared_stream(prepared, None, &HashMap::new(), None, None, &cancel, |_| {}).await.unwrap();
 
     let error = exchange.entry.error.as_deref().unwrap_or("");
     assert!(error.contains("@timeout"), "{error}");
@@ -198,7 +199,7 @@ async fn binary_stream_reports_byte_progress_without_text() {
     let events_cb = events.clone();
 
     let (exchange, _) =
-        ide_http::execute_prepared_stream(prepared, None, &HashMap::new(), None, &cancel, move |event| {
+        ide_http::execute_prepared_stream(prepared, None, &HashMap::new(), None, None, &cancel, move |event| {
             events_cb.lock().push(event)
         })
         .await

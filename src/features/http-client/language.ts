@@ -167,6 +167,10 @@ export const httpParser: StreamParser<State> = {
           stream.skipToEnd();
           return "comment";
         }
+        if (stream.match(/^\s*>>!?\s/)) {
+          stream.skipToEnd();
+          return "meta";
+        }
 
         const contentType = /^Content-Type:\s*([^;\s]+)/i.exec(stream.string.slice(stream.pos));
         if (contentType) state.json = /(?:\/|\+)json$/i.test(contentType[1]!);
@@ -187,7 +191,7 @@ export const httpParser: StreamParser<State> = {
     if (state.part === "start") {
       state.part = "rest";
 
-      if (stream.match(/^\s*(<>|>>|>|<)\s/)) {
+      if (stream.match(/^\s*(<>|>>!?|>|<)\s/)) {
         stream.skipToEnd();
         return "meta";
       }

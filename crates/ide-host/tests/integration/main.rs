@@ -29,6 +29,7 @@ mod distribution;
 mod docker_run_targets_real;
 mod external_log;
 mod file_language;
+mod folder_moved;
 mod go_fix;
 mod gradle_linkage;
 mod groovy_excluded_classpath;

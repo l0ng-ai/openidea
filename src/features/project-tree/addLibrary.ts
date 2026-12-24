@@ -14,7 +14,7 @@ import {
 } from "@/platform/languageSettings";
 import { loadSettings, relativePath, useProject } from "@/platform/project";
 import { isDirEntry, type ProjectNode } from "./model";
-import { isSameOrInside, nameOf, parentOf } from "./paths";
+import { insideAnyOf, isSameOrInside, nameOf, parentOf } from "./paths";
 import { useProjectTree } from "./store";
 
 const JAR_EXT = /\.jar$/i;
@@ -63,8 +63,11 @@ export function clearLibraryProbeCache(paths?: readonly string[]) {
     dirProbeCache.clear();
     return;
   }
-  for (const dir of [...dirProbeCache.keys()]) {
-    if (paths.some((p) => p === dir || isSameOrInside(p, dir) || isSameOrInside(dir, p))) {
+  const dirs = [...dirProbeCache.keys()];
+  const changed = insideAnyOf(paths);
+  const inside = paths.filter(insideAnyOf(dirs));
+  for (const dir of dirs) {
+    if (changed(dir) || inside.some((p) => isSameOrInside(p, dir))) {
       dirProbeCache.delete(dir);
     }
   }

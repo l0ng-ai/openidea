@@ -15993,5 +15993,13 @@
   "Receiving binary response": "正在接收二进制响应",
   "Copy string literal content to clipboard": "将字符串字面量内容复制到剪贴板",
   "file mask applied to results only": "文件掩码仅应用于结果",
+  "1-{last} loaded": "已加载 1-{last} 行",
+  "Cancel Loading": "取消加载",
+  "Loading all rows": "正在加载全部行",
+  "Save Response…": "保存响应…",
+  "Save Response": "保存响应",
+  "Saved to": "已保存到",
+  "Cannot save the response": "无法保存响应",
+  "Saved response to {path}": "已将响应保存到 {path}",
   "Convert triple-quoted string to single-quoted string": "将三引号字符串转换为单引号字符串"
 }

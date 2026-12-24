@@ -2291,11 +2291,17 @@
   background: var(--bg-toolbar-hover);
   color: var(--fg);
 }
-.subagentChipTitle {
+.subagentChipTitle,
+.subagentChipType {
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.subagentChipType {
+  flex-shrink: 0;
+  max-width: 96px;
+  color: var(--fg-muted);
 }
 
 /* Questions and forms use the same inset selection rows as the workbench lists. */

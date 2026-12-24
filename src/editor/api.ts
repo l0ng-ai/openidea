@@ -1289,6 +1289,22 @@ export function codePreviewExtensions(path: string, editable = false): Promise<E
   return codePreviewProvider ? codePreviewProvider(path, editable) : Promise.resolve([]);
 }
 
+let fieldLanguageProvider: ((path: string) => Promise<Extension>) | null = null;
+
+/**
+ * The colours of the language `path` is written in, for a text field whose text is code of that
+ * file (`TextField`'s `languagePath`). Only colours: the keys do what they do in a plain field.
+ * Empty when the language is unknown, and before editor/core starts.
+ */
+export function fieldLanguageExtensions(path: string): Promise<Extension> {
+  return fieldLanguageProvider ? fieldLanguageProvider(path) : Promise.resolve([]);
+}
+
+/** @internal editor/core only. */
+export function _provideFieldLanguage(provider: typeof fieldLanguageProvider) {
+  fieldLanguageProvider = provider;
+}
+
 /** @internal editor/core only. */
 export function _provideCodePreview(provider: typeof codePreviewProvider) {
   codePreviewProvider = provider;
