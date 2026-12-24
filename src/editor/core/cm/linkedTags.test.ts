@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
@@ -1112,5 +1112,77 @@ describe("JSX fragment to element", () => {
 
   it("leaves a child's position alone", () => {
     expect(run("const a = <>|</>;", "x")).toBe("const a = <>x</>;");
+  });
+});
+
+describe("when parsing runs out of time", () => {
+  // Every time-limited parse finds its budget already spent after one step, as on a busy machine.
+  const slowClock = () => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => (now += 100));
+  };
+  afterEach(() => void vi.restoreAllMocks());
+
+  const jsx = javascript({ jsx: true, typescript: true });
+  const vue = vueLanguage();
+
+  it.each([
+    ["an HTML opening tag", html(), '<div| class="a">x</div>', '<divs| class="a">x</divs>'],
+    ["an HTML closing tag", html(), '<div class="a">x</div|>', '<divs class="a">x</divs|>'],
+    ["a nested HTML tag", html(), "<b><b|><b></b></b></b>", "<b><bs|><b></b></bs></b>"],
+    ["a Vue template tag", vue, "<template><p|>x</p></template>", "<template><ps|>x</ps></template>"],
+    ["a JSX opening tag", jsx, "const a = <Foo| x={1}>x</Foo>;", "const a = <Foos| x={1}>x</Foos>;"],
+    [
+      "a JSX opening tag with long props",
+      jsx,
+      `const a = <Foo| x={f(${"1, ".repeat(1000)})}>x</Foo>;`,
+      `const a = <Foos| x={f(${"1, ".repeat(1000)})}>x</Foos>;`,
+    ],
+    ["a JSX closing tag", jsx, "const a = <Foo x={1}>x</Foo|>;", "const a = <Foos x={1}>x</Foos|>;"],
+    ["a JSX member name", jsx, "const a = <A.B|>x</A.B>;", "const a = <A.Bs|>x</A.Bs>;"],
+    ["a fragment's opening tag", jsx, "const a = <|>x</>;", "const a = <s|>x</s>;"],
+    ["a fragment's closing tag", jsx, "const a = <>x</|>;", "const a = <s>x</s|>;"],
+  ])("still renames both tags from %s", (_name, language, before, after) => {
+    slowClock();
+    const v = makeWith([language, linkedTags], before);
+    type(v, "s");
+    expect(show(v)).toBe(after);
+  });
+
+  it.each([
+    ["an opening tag without its `>`", html(), "<div| <b>x</b></div>", "<divs| <b>x</b></div>"],
+    ["an element without a closing tag", html(), "<div|>x", "<divs|>x"],
+    ["tags that already differ", html(), "<div|>x</p>", "<divs|>x</p>"],
+    ["a self-closing tag", jsx, "const a = <Foo| />;", "const a = <Foos| />;"],
+    ["a string", jsx, 'const a = "<b|></b>";', 'const a = "<bs|></b>";'],
+    ["an empty tag in a string", jsx, 'const a = "<|></>";', 'const a = "<s|></>";'],
+    ["a type argument", jsx, "const a = new Map<Foo|>();", "const a = new Map<Foos|>();"],
+  ])("still leaves the text alone in %s", (_name, language, before, after) => {
+    slowClock();
+    const v = makeWith([language, linkedTags], before);
+    type(v, "s");
+    expect(show(v)).toBe(after);
+  });
+
+  it("does not parse up to a distant second caret for a fragment without a pair", () => {
+    const rows = "const b = <p>some text</p>;\n".repeat(20_000);
+    const v = makeWith(
+      [EditorState.allowMultipleSelections.of(true), jsx, linkedTags],
+      `const a = <main><|></></section>;\n${rows}|`,
+    );
+    type(v, "s");
+    expect(v.state.doc.line(1).text).toBe("const a = <main><s></></section>;");
+    expect(syntaxTree(v.state).length).toBeLessThan(200 * 1024);
+  });
+
+  it("restores a pair emptied and named again", () => {
+    slowClock();
+    for (const language of [html(), jsx]) {
+      const v = makeWith([language, linkedTags], "<div|><i>x</i></div>");
+      for (let i = 0; i < 3; i++) backspace(v);
+      expect(show(v)).toBe("<|><i>x</i></>");
+      for (const ch of "main") type(v, ch);
+      expect(show(v)).toBe("<main|><i>x</i></main>");
+    }
   });
 });
