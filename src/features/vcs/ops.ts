@@ -154,9 +154,8 @@ export async function runOp<T>(title: string, fn: () => Promise<T>, opts: OpOpti
   }
 }
 
-/** Saves all documents so git sees the editor contents; resolves with the paths the save wrote. */
-export async function saveAll(): Promise<Set<string>> {
-  const written = new Set<string>();
+/** Saves all documents so git sees the editor contents, and adds the paths it wrote to `written`. */
+export async function saveAll(written?: Set<string>): Promise<void> {
   try {
     await saveDiffWindows(written);
   } catch (error) {
@@ -173,7 +172,6 @@ export async function saveAll(): Promise<Set<string>> {
     // Saving is best effort; git then works on what is on disk.
   }
   await flushChangelists();
-  return written;
 }
 
 export function startShelfBatch(targets: readonly (string | null)[], enabled = true) {

@@ -140,7 +140,7 @@ describe("Merge From… (IntelliJ's Quick Merge)", () => {
     vi.clearAllMocks();
     useLspPopup.setState({ popup: null });
     useVcs.setState({ roots: ["/wc"], repo: "/wc", status: [], kinds: { "/wc": "subversion" } });
-    vi.spyOn(vcsOps, "saveAll").mockResolvedValue(new Set());
+    vi.spyOn(vcsOps, "saveAll").mockResolvedValue();
     vi.mocked(confirmDialog).mockResolvedValue(true);
     vi.mocked(commands.svnBranchLayout).mockResolvedValue(ok(layout()));
     vi.mocked(commands.svnWorkingCopyInfo).mockResolvedValue(ok([copy()]));

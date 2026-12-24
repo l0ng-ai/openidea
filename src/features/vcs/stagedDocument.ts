@@ -347,8 +347,7 @@ export function saveStagedDocuments(written?: Set<string>): Promise<void> {
     [...documents.values()]
       .filter((doc) => doc.project === projectRoot())
       .map(async (doc) => {
-        // The save wrote the staged version of `doc.path`; report it to the Git operation that runs around it.
-        if (written && (await doc.save())) written.add(doc.path);
+        if (await doc.save()) written?.add(doc.path);
       }),
   ).then(() => {});
 }

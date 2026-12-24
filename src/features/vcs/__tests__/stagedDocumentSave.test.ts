@@ -33,6 +33,11 @@ it("reports the path of a staged document its save wrote, and nothing for a clea
   await saveStagedDocuments(written);
   expect(written).toEqual(new Set(["/p/a.ts"]));
 
+  // A save nobody asks a report of writes too.
+  doc.edit({ from: 0, to: 0, insert: "again " });
+  await saveStagedDocuments();
+  expect(doc.dirty).toBe(false);
+
   // Saving again writes nothing and reports nothing.
   written.clear();
   await saveStagedDocuments(written);

@@ -10,6 +10,7 @@ import { useMemo } from "react";
 import { registerEditorContribution } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { isSameOrInside } from "@/platform/paths";
 import { onWorkflowSettingsChange, useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,
@@ -17,7 +18,7 @@ import {
   useCommitCheckProviders,
   type CommitChanges,
 } from "@/workbench/contributions";
-import { checkOf, commitRepos, groupOf, planCommit, type CheckState, type CommitPlan } from "./changes";
+import { commitRepos, planCommit, type CommitPlan } from "./changes";
 import type { CommitProblem } from "./commitChecks";
 import { dialogListChecks, useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
@@ -190,52 +191,43 @@ export function commitTargetsGit(): boolean {
   return repositories.length ? repositories.some((r) => vcsKindOf(r) === "git") : vcsKindOf() === "git";
 }
 
-/**
- * Restricts the plan to what Commit may take: the change list as it stood when Commit was
- * pressed, plus the files Commit's own save wrote. A refresh while Commit runs must not add
- * another program's change to the commit, and a file Commit saved goes in so the user's own
- * edit is never dropped without a word.
- */
-export interface CommitPlanRestrict {
-  /** Paths that had changes when Commit was pressed. */
-  listed?: ReadonlySet<string>;
-  /** Paths Commit's save wrote. */
-  written?: ReadonlySet<string>;
+/** What was known when Commit was pressed, and what the IDE has saved since. */
+export interface CommitPress {
+  /** Paths that had changes. */
+  listed: ReadonlySet<string>;
+  /** Repositories whose changes were listed. */
+  roots: readonly string[];
+  /** Files the IDE has written since the press, by Commit's own save or an autosave under way. */
+  written: ReadonlySet<string>;
 }
 
-function restrictedChecks(
-  files: readonly FileStatus[],
-  checks: ReadonlyMap<string, CheckState>,
-  { listed, written }: CommitPlanRestrict,
-): Map<string, CheckState> {
-  const out = new Map(checks);
-  for (const f of files) {
-    const path = stripSlash(f.path);
-    if (written?.has(path)) {
-      // Commit saved it: take its change, but keep a hunk or staged-part selection as it was.
-      const c = checkOf(f, checks);
-      if (groupOf(f) === "changes" && c !== "hunks" && c !== "staged") out.set(f.path, "all");
-    } else if (listed && !listed.has(path)) {
-      // It appeared after the press: it stays in the list for the next commit.
-      out.set(f.path, "none");
-    }
-  }
-  return out;
+/**
+ * Whether another program changed `file` after the press: it stays in the list for the next commit.
+ * Only a plain edit of a tracked file is told apart from the user's own changes. The rest keeps its
+ * inclusion, because leaving it out would drop a part of what the user saw: a file the IDE saved,
+ * the parts of a rename Git reports separately, a submodule holding a saved file, and a repository
+ * that was discovered since.
+ */
+function changedSincePress(file: FileStatus, { listed, roots, written }: CommitPress): boolean {
+  const path = stripSlash(file.path);
+  if (listed.has(path) || file.staged || file.unstaged !== "modified") return false;
+  const root = rootOf(path, useVcs.getState().roots);
+  if (root && !roots.includes(root)) return false;
+  return ![...written].some((saved) => isSameOrInside(saved, path));
 }
 
 /** The included changes and their target repositories from a single status snapshot. */
-export function currentPlan(restrict?: CommitPlanRestrict): PlannedCommit {
+export function currentPlan(press?: CommitPress): PlannedCommit {
   const { status, root, roots, unavailableRoots } = useVcs.getState();
   const { amend, checks: overrides, groupByRepo, excludedStagedRepos, dialogList } = useCommit.getState();
   const staging = stagingAreaOn();
   const scope = stagedRepositoryScope(status, roots, staging && groupByRepo);
   const files = statusForCommit(status, roots, scope, excludedStagedRepos);
   const lists = useChangelists.getState().state;
-  let checks = dialogList
+  const checks = dialogList
     ? dialogListChecks(files, root ?? "", lists, overrides, dialogList)
     : inclusionChecks(files, root ?? "", lists, overrides, staging);
-  // The staging area's inclusion is the index, which the save cannot change here.
-  if (restrict && !staging) checks = restrictedChecks(files, checks, restrict);
+  if (press) for (const file of files) if (changedSincePress(file, press)) checks.set(file.path, "none");
   const plan = planCommit(files, checks, workflowSettings().vcs.commit.includeChangesByDefault);
   const repositories =
     (scope && !plan.included.length) || (roots.length === 0 && unavailableRoots.length > 0)

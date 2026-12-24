@@ -18,26 +18,34 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 });
 
 import type { FileStatus } from "@/bindings";
+import { _emitEditorEvent } from "@/editor/api";
 import { commitChanges } from "../changeOps";
 import { useCommit } from "../commitStore";
 import * as vcsOps from "../ops";
 import { useVcs } from "../store";
 
-const a: FileStatus = { path: "/p/a.ts", relPath: "a.ts", staged: null, unstaged: "modified", renamedFrom: null };
-const b: FileStatus = { path: "/p/b.ts", relPath: "b.ts", staged: null, unstaged: "modified", renamedFrom: null };
+const changed = (path: string, unstaged: FileStatus["unstaged"] = "modified"): FileStatus => ({
+  path,
+  relPath: path.replace(/^\/[^/]+\//, ""),
+  staged: null,
+  unstaged,
+  renamedFrom: null,
+});
+const a = changed("/p/a.ts");
+const b = changed("/p/b.ts");
 
 describe("a change that appears while Commit runs (#13189)", () => {
-  let written: Set<string>;
+  /** What Commit's save does: the status read after it shows `late` too. */
+  const onSave = (late: FileStatus[], save?: (written?: Set<string>) => void) =>
+    vi.spyOn(vcsOps, "saveAll").mockImplementation(async (written) => {
+      save?.(written);
+      useVcs.setState({ status: [a, ...late] });
+    });
+  const staged = () => commit.mock.calls.flatMap((args) => args[2].stage as string[]);
 
   beforeEach(() => {
     localStorage.clear();
     commit.mockClear();
-    written = new Set();
-    vi.spyOn(vcsOps, "saveAll").mockImplementation(async () => {
-      // Commit saves; the status read after it shows the change another program made meanwhile.
-      useVcs.setState({ status: [a, b] });
-      return written;
-    });
     useVcs.setState({
       available: false,
       root: "/p",
@@ -51,16 +59,55 @@ describe("a change that appears while Commit runs (#13189)", () => {
   });
 
   it("leaves a file another program changed out of the commit", async () => {
+    onSave([b]);
     expect(await commitChanges()).toEqual([{ repo: "/p", id: "commit1" }]);
-    expect(commit.mock.calls[0]?.[2].stage).toEqual([a.path]);
+    expect(staged()).toEqual([a.path]);
     // It stays in the list for the next commit, without an exclusion to keep it hidden.
     expect(useCommit.getState().checks.has(b.path)).toBe(false);
   });
 
   it("takes a file Commit's own save wrote into the commit", async () => {
     // The user typed in a file with no status entry yet; Commit saved it before committing.
-    written.add(b.path);
-    expect(await commitChanges()).toEqual([{ repo: "/p", id: "commit1" }]);
-    expect(commit.mock.calls[0]?.[2].stage).toEqual([a.path, b.path]);
+    onSave([b], (written) => written?.add(b.path));
+    await commitChanges();
+    expect(staged()).toEqual([a.path, b.path]);
+  });
+
+  it("takes a file an autosave was writing at the press into the commit", async () => {
+    onSave([b], () => _emitEditorEvent({ type: "docSaved", doc: 1, path: b.path }));
+    await commitChanges();
+    expect(staged()).toEqual([a.path, b.path]);
+  });
+
+  it("keeps a file the user unchecked out of the commit when Commit saves it", async () => {
+    useVcs.setState({ status: [a, b] });
+    useCommit.setState({ checks: new Map([[b.path, "none"]]) });
+    onSave([b], (written) => written?.add(b.path));
+    await commitChanges();
+    expect(staged()).toEqual([a.path]);
+  });
+
+  it("takes both sides of a rename Git reports as a deletion and an addition", async () => {
+    const parts = [
+      changed("/p/old.ts", "deleted"),
+      { ...changed("/p/new.ts"), staged: "added" as const, unstaged: null },
+    ];
+    onSave(parts);
+    await commitChanges();
+    // The addition is in the index already: the commit takes it unless it is excluded.
+    expect(staged()).toEqual([a.path, "/p/old.ts"]);
+    expect(commit.mock.calls[0]?.[2].exclude).toEqual([]);
+  });
+
+  it("takes a submodule that holds a saved file into the commit", async () => {
+    onSave([changed("/p/sub")], (written) => written?.add("/p/sub/c.ts"));
+    await commitChanges();
+    expect(staged()).toEqual([a.path, "/p/sub"]);
+  });
+
+  it("takes the changes of a repository found since the press into the commit", async () => {
+    onSave([changed("/q/d.ts")], () => useVcs.setState({ roots: ["/p", "/q"] }));
+    await commitChanges();
+    expect(staged().toSorted()).toEqual([a.path, "/q/d.ts"]);
   });
 });
