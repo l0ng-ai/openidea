@@ -537,8 +537,12 @@ fn effective_run_target(config: &RunConfig, settings: &ide_core::settings::Setti
     config.extras.target.clone().or_else(|| ide_sdk::apply::run_target(config, settings).map(str::to_owned))
 }
 
+fn remote_run_target(target: Option<&str>) -> Option<&str> {
+    target.filter(|t| !t.is_empty())
+}
+
 fn local_run_target(target: Option<&str>) -> bool {
-    target.is_none_or(str::is_empty)
+    remote_run_target(target).is_none()
 }
 
 async fn start_inner(
@@ -581,15 +585,15 @@ async fn start_inner(
         return Err(IdeError::invalid("run configuration has no command"));
     }
     // A JVM on a run target gets no plugin agents; a local one gets them once its JDK is resolved.
-    if config.extras.target.as_deref().is_some_and(|t| !t.is_empty()) {
+    if !local_run_target(config.extras.target.as_deref()) {
         add_java_agents(&mut config, &on_output, None);
     }
     // Settings › Run Targets: over SSH, or in a container.
-    if config.kind == "tomcat" && config.extras.target.as_deref().is_some_and(|t| !t.is_empty()) {
+    if config.kind == "tomcat" && !local_run_target(config.extras.target.as_deref()) {
         return Err(IdeError::invalid("Tomcat Local requires the local machine"));
     }
     android::require_local(&config)?;
-    if let Some(id) = config.extras.target.as_deref().filter(|t| !t.is_empty()) {
+    if let Some(id) = remote_run_target(config.extras.target.as_deref()) {
         let settings = project.settings.effective();
         if id.starts_with("plugin-target:") {
             let plugins =
