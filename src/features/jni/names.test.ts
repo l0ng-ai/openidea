@@ -26,6 +26,17 @@ describe("JNI name mangling", () => {
     expect(mangleJni("a.b.Outer$Inner.方法")).toBe("Java_a_b_Outer_00024Inner__065b9_06cd5");
   });
 
+  // `javac -h` escapes both UTF-16 units of a character outside the BMP.
+  it.each([
+    ["a method", "p.Nat.m𝒳", "Java_p_Nat_m_0d835_0dcb3"],
+    ["the start of a method", "p.Nat.𠮷田_x", "Java_p_Nat__0d842_0dfb7_07530_1x"],
+    ["a nested class", "p.Nat$In𝒳.go", "Java_p_Nat_00024In_0d835_0dcb3_go"],
+  ])("mangles a supplementary character in %s", (_, fqn, symbol) => {
+    expect(mangleJni(fqn)).toBe(symbol);
+    const method = fqn.slice(fqn.lastIndexOf(".") + 1);
+    expect(unmangleJni(symbol)).toEqual({ fqn: fqn.slice(0, fqn.lastIndexOf(".")), method });
+  });
+
   it("unmangles a symbol and drops an overload signature", () => {
     expect(unmangleJni(SYMBOL)).toEqual({
       fqn: "org.example.native_demo.NativeBridge",

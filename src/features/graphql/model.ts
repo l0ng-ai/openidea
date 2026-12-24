@@ -12,17 +12,27 @@ import { tx } from "@/platform/i18n";
 
 export const SCHEMA_EXTENSIONS = ["graphql", "graphqls", "gql"];
 
-/** graphql-config file names, most specific first (as `languages/graphql.toml` root markers). */
+/** graphql-config file names; the first is the one "Add Schema Configuration" creates. */
 export const CONFIG_NAMES = [
   "graphql.config.yml",
   "graphql.config.yaml",
   "graphql.config.json",
   "graphql.config.js",
+  "graphql.config.cjs",
+  "graphql.config.mjs",
   "graphql.config.ts",
+  "graphql.config.cts",
+  "graphql.config.mts",
   ".graphqlrc",
   ".graphqlrc.yml",
   ".graphqlrc.yaml",
   ".graphqlrc.json",
+  ".graphqlrc.js",
+  ".graphqlrc.cjs",
+  ".graphqlrc.mjs",
+  ".graphqlrc.ts",
+  ".graphqlrc.cts",
+  ".graphqlrc.mts",
 ];
 
 /** Written by "Add Schema Configuration" (IDEA's template). */
@@ -215,7 +225,7 @@ function asEndpoints(v: unknown): Endpoint[] {
 export function parseConfig(name: string, text: string): GraphQLConfig {
   const variables = [...new Set([...text.matchAll(ENV_VARIABLE)].map((m) => m[1] ?? ""))];
   const empty = { schema: [], endpoints: [], variables };
-  if (/\.(js|ts)$/.test(name)) return { ...empty, dynamic: true };
+  if (/\.[cm]?[jt]s$/.test(name)) return { ...empty, dynamic: true };
   let data: unknown;
   try {
     data = name.endsWith(".json") || /^\s*\{/.test(text) ? JSON.parse(text) : parseYaml(text);
@@ -484,8 +494,9 @@ export function discoverSchemas(
       },
     ];
   }
+  // A config that can be read goes before one that is code: the first in a folder supplies its endpoints.
   return [...configs]
-    .sort((a, b) => a.path.localeCompare(b.path))
+    .sort((a, b) => Number(a.config.dynamic) - Number(b.config.dynamic) || a.path.localeCompare(b.path))
     .map(({ path, config }) => {
       const dir = path.slice(0, path.lastIndexOf("/")) || "/";
       const globs = config.schema.filter((p) => !isUrl(p)).map(globToRegExp);

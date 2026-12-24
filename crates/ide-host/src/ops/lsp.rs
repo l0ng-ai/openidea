@@ -3344,6 +3344,12 @@ pub async fn lsp_document_links(host: &Host, window: &str, doc: DocId) -> IdeRes
     Ok(out)
 }
 
+/// URLs of the JSON schemas a JSON or YAML document is checked against.
+#[command(trust = trusted_file)]
+pub async fn lsp_document_schemas(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<String>> {
+    host.project(window)?.lsp.document_schemas(doc).await
+}
+
 /// Colors in a document from its language servers (Tailwind classes, CSS values…).
 #[command(trust = trusted_file)]
 pub async fn lsp_document_colors(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<DocumentColor>> {
@@ -4963,6 +4969,7 @@ ide_command::domain!(
     lsp_doc_comment_stub,
     lsp_editable_arguments,
     lsp_document_links,
+    lsp_document_schemas,
     lsp_exception_class_at,
     lsp_execute_code_action,
     lsp_execute_command,

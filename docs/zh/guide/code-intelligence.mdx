@@ -138,7 +138,7 @@ OpenIDEA 每天检查一次它安装的服务器和调试器是否有新版本�
 
 这些命令列出语言服务器在光标处能生成的内容（构造函数、getter 和 setter、缺失的成员等），可选项因语言而异。快速修复和意图操作见 [代码检查](/zh/guide/inspections)，重构见 [重构](/zh/guide/refactoring)。
 
-在 Markdown 文件中，**生成…** 提供 **目录**：在光标处插入指向文件各标题的链接列表，前后各有一行 `<!-- TOC -->` 注释。文件中已有目录时，**更新目录** 会按当前标题重写它。
+在 Markdown 文件中，**生成…** 提供 **目录**：在光标处插入指向文件各标题的链接列表，前后各有一行 `<!-- TOC -->` 注释。文件中已有目录时，**更新目录** 会按当前标题重写它。要让某个标题不出现在目录中，请在该标题上选择 **显示上下文操作**（`⌥↵` / `Alt+Enter`）› **从目录中排除标题**，它会在标题上方添加 `<!-- omit from toc -->`，然后更新目录。该注释也可以写在标题行末尾，`<!-- omit in toc -->` 的作用相同。
 
 ## 语义高亮
 
@@ -154,6 +154,14 @@ OpenIDEA 每天检查一次它安装的服务器和调试器是否有新版本�
 // language=SQL
 static final String FIND = "SELECT id, total FROM orders WHERE customer_id = ?";
 ```
+
+将光标放在字符串中，**显示上下文操作**（`⌥↵` / `Alt+Enter`）› **注入语言…** 会为所选语言写入这条注释：写在上一行，或紧贴写在调用或对象中靠后的字符串之前。**取消注入语言** 会删除该注释。两者适用于 Java、JavaScript、TypeScript、Python、Go、Rust、C、C++、PHP 和 YAML；在 Kotlin 中，以及注解或模板标签已指定语言时，不提供这两项。
+
+## JSON Schema
+
+语言服务器按文件对应的 Schema 检查 JSON 和 YAML 文件，并补全其中的键。状态栏的 **JSON Schema** 微件显示当前 Schema 的名称，悬停可查看它的地址。单击微件，或在查找操作中运行 **选择 JSON Schema**，可以为文件换一个 Schema：已有的映射、Schema 文件或 URL。**自动** 会取消对该文件的选择，重新由匹配模式和内置 Schema 决定。
+
+选择保存在 **设置 › 语言和框架 › JSON Schema 映射** 中，在那里还可以按模式为映射指定文件。文件自身的 `$schema`（YAML 中为 `# yaml-language-server: $schema=…`）优先于所有映射。
 
 ## 不工作时怎么排查
 

@@ -2,7 +2,8 @@
  * Go html/template files: `gohtml.grammar` parses the template layer (actions and
  * comments), and the text between its elements is one HTML document, an overlay as in
  * Django templates, so markup split by an action still nests and `href="{{ .URL }}"` is
- * an attribute with a hole. Block actions fold, indent their content and match their `end`.
+ * an attribute with a hole. Block actions fold, indent their content and match their `end`;
+ * finishing one adds its `end`.
  */
 import {
   LRLanguage,
@@ -17,6 +18,7 @@ import type { EditorState } from "@codemirror/state";
 import { styleTags, tags as t } from "@lezer/highlight";
 import { NodeProp, parseMixed, type SyntaxNode, type SyntaxNodeRef } from "@lezer/common";
 import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "../htmlScripts";
+import { goTemplateBlocks } from "../goTemplateBlocks";
 import { parser } from "./parser";
 
 const baseHTML = html({
@@ -103,5 +105,6 @@ export function goHtml(): LanguageSupport {
     // Markup is commented out with a template comment: an action in an HTML comment still runs.
     baseHTML.language.data.of({ commentTokens: GO_COMMENT }),
     goHtmlLanguage.data.of({ commentTokens: GO_COMMENT }),
+    goTemplateBlocks,
   ]);
 }

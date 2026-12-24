@@ -20,7 +20,7 @@ import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { editorService } from "@/workbench/contributions";
 import { isHomePath, terminalHome } from "./home";
-import { LINK_DECORATION_CLASS, linkCells } from "./linkHighlights";
+import { LINK_DECORATION_CLASS, isGroupedLinkCell, linkCells } from "./linkHighlights";
 import { findPathCandidates, normalizeCandidatePath, resolvePath, type PathCandidate } from "./links";
 
 export const PATH_LINK_DECORATION_CLASS = "openidea-terminal-path-link";
@@ -194,7 +194,8 @@ function candidatesAtCell(term: Terminal, bufferRow: number, col: number): RowCa
   const line = term.buffer.active.getLine(bufferRow);
   if (!line) return [];
   const text = line.translateToString(true);
-  if (!text) return [];
+  // `12:5` under its file is a link already.
+  if (!text || isGroupedLinkCell(term.buffer.active, bufferRow, col)) return [];
   // Only this row is read: a location cut by a soft wrap would open another line, or another file.
   const cutAtEnd = !!term.buffer.active.getLine(bufferRow + 1)?.isWrapped;
   const isCut = (m: RowCandidateMatch) => (line.isWrapped && m.start === 0) || (cutAtEnd && m.end >= line.length);

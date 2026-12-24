@@ -11,6 +11,7 @@ import {
   httpRequestText,
   introspectionTarget,
   introspectionToSdl,
+  isConfigFile,
   jsonWithoutTemplates,
   parseConfig,
   parseVariables,
@@ -174,9 +175,35 @@ extensions:
     ]);
   });
 
-  it("does not evaluate JS/TS configs and survives broken ones", () => {
-    expect(parseConfig("graphql.config.ts", "export default {}").dynamic).toBe(true);
+  it.each(["js", "cjs", "mjs", "ts", "cts", "mts"])("finds .%s configs and does not evaluate them", (ext) => {
+    for (const name of [`graphql.config.${ext}`, `.graphqlrc.${ext}`]) {
+      expect(isConfigFile(name)).toBe(true);
+      expect(parseConfig(name, "export default { schema: 'a.graphql' }")).toMatchObject({ dynamic: true, schema: [] });
+    }
+  });
+
+  it("does not take other files for configs", () => {
+    for (const name of ["graphql.config.d.ts", "graphql.config.test.ts", "my.graphqlrc.ts", ".graphqlrc.tsx"])
+      expect(isConfigFile(name)).toBe(false);
+  });
+
+  it("survives broken configs", () => {
     expect(parseConfig("graphql.config.json", "{").schema).toEqual([]);
+  });
+});
+
+describe("discoverSchemas", () => {
+  it("runs against the readable config of a folder that also has a JS/TS one", () => {
+    const yaml = "schema: schema.graphql\nextensions:\n  endpoints:\n    dev: http://localhost/graphql\n";
+    const configs = [
+      { path: "/p/.graphqlrc.ts", config: parseConfig(".graphqlrc.ts", "export default {}") },
+      { path: "/p/graphql.config.yml", config: parseConfig("graphql.config.yml", yaml) },
+    ];
+    const projects = discoverSchemas("/p", configs, []);
+    expect(schemaOf(projects, "/p/queries/q.graphql")).toMatchObject({
+      configPath: "/p/graphql.config.yml",
+      endpoints: [{ name: "dev" }],
+    });
   });
 });
 
