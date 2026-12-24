@@ -57,7 +57,8 @@ export function splitServiceType(name: string): { pkg: string; top: string; nest
 }
 
 function containerMatches(container: string | null, split: NonNullable<ReturnType<typeof splitServiceType>>): boolean {
-  if (!container) return true;
+  // Without a container it may be a type of the same name elsewhere: the sources decide.
+  if (!container) return false;
   const value = container.replace(/\$/g, ".");
   return value === split.pkg || value === `${split.pkg}.${split.top}` || value.endsWith(`.${split.pkg}.${split.top}`);
 }
@@ -80,9 +81,14 @@ async function sourceFileTarget(
   const dir = (await find(roots)) ?? (await find(packageLibraryRoots()));
   if (!dir) return null;
   const file = `${dir}/${split.top}.java`;
-  if (!split.nested.length) return { path: file };
+  // The package may be split, its type in another root or a dependency.
+  if (!split.nested.length)
+    return call(commands.fsProbe(file)).then(
+      () => ({ path: file }),
+      () => null,
+    );
   const text = await call(commands.fsReadText(file)).catch(() => null);
-  if (!text) return { path: file };
+  if (text === null) return null;
   const nested = split.nested[0]!;
   const declaration = new RegExp(`\\b(?:class|interface|enum|record)\\s+${nested}\\b`);
   const line = text.split(/\r?\n/).findIndex((textLine) => declaration.test(textLine));
