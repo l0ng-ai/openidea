@@ -34,6 +34,7 @@ import { CSS_TAGS } from "./cssTags";
 import { customFileTypeMode } from "./customFileType";
 import { jsChainIndent } from "./jsChains";
 import { JS_TAGS } from "./jsTags";
+import { goLiterals } from "./goLiterals";
 import { literalBounds } from "./javaLiterals";
 import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
 import { jsonEscapes } from "./jsonEscapes";
@@ -949,6 +950,7 @@ const cppAccessSpecifierIndent = [
 
 /** Extensions the stock modes lack, by CodeMirror language name. */
 const EXTRA_SUPPORT: Record<string, Extension[]> = {
+  Go: [goLiterals()],
   Java: [annotationIndent],
   Python: pythonDedent,
   C: [caseBodyIndent],

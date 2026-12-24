@@ -9210,5 +9210,16 @@
   "Stopped": "Stopped",
   "Incomplete": "Incomplete",
   "Receiving binary response": "Receiving binary response",
+  "Show Context Menu": "Show Context Menu",
+  "Exporting to HTML": "Exporting to HTML",
+  "{name} ({position}/{total})": "{name} ({position}/{total})",
+  "The output directory already has {count} of these files. Overwrite them?": "The output directory already has {count} of these files. Overwrite them?",
+  "Nothing to export to HTML": "Nothing to export to HTML",
+  "The selected items contain no files to export.": "The selected items contain no files to export.",
+  "Export to HTML cancelled": "Export to HTML cancelled",
+  "{written} of {total} files written": "{written} of {total} files written",
+  "{folder} ({failed} failed)": "{folder} ({failed} failed)",
+  "Exports the files and folders selected in the Project view, one HTML page per file.": "Exports the files and folders selected in the Project view, one HTML page per file.",
+  "Convert triple-quoted string to single-quoted string": "Convert triple-quoted string to single-quoted string",
   "pytest": "pytest"
 }

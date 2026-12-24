@@ -15968,5 +15968,16 @@
   "Transform explicit iterations with 'yield' into 'yield from' expressions": "将显式的 'yield' 迭代转换为 'yield from' 表达式",
   "Incomplete": "未完成",
   "Receiving binary response": "正在接收二进制响应",
+  "Show Context Menu": "显示上下文菜单",
+  "Exporting to HTML": "正在导出为 HTML",
+  "{name} ({position}/{total})": "{name}（{position}/{total}）",
+  "The output directory already has {count} of these files. Overwrite them?": "输出目录中已有 {count} 个同名文件。要覆盖它们吗？",
+  "Nothing to export to HTML": "没有可导出为 HTML 的内容",
+  "The selected items contain no files to export.": "所选项目中没有可导出的文件。",
+  "Export to HTML cancelled": "已取消导出为 HTML",
+  "{written} of {total} files written": "已写入 {written} 个文件，共 {total} 个",
+  "{folder} ({failed} failed)": "{folder}（{failed} 个失败）",
+  "Exports the files and folders selected in the Project view, one HTML page per file.": "将项目视图中选中的文件和文件夹导出为 HTML 页面，每个文件一页。",
+  "Convert triple-quoted string to single-quoted string": "将三引号字符串转换为单引号字符串",
   "pytest": "pytest"
 }

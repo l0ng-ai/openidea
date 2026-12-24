@@ -775,6 +775,13 @@ struct Resolver {
     untracked_import: bool,
     /// A project is [`Inherited::per_project`], or its parents go too deep to follow.
     incomplete: bool,
+    /// The coordinates of every BOM imported.
+    imported: HashSet<(String, String, String)>,
+    /// The projects of the reactor, by coordinates: Maven imports a BOM from them before it looks
+    /// in the repositories. Empty until they are known ([`read_reactor`]).
+    own: HashMap<(String, String, String), PathBuf>,
+    /// The BOMs of `own` being read.
+    importing: Vec<PathBuf>,
 }
 
 /// `~/.m2/repository`, or `<localRepository>` from `~/.m2/settings.xml`.
@@ -1019,6 +1026,9 @@ impl Resolver {
             contexts: HashMap::new(),
             maven_parents: HashMap::new(),
             untracked_import: false,
+            imported: HashSet::new(),
+            own: HashMap::new(),
+            importing: Vec::new(),
             incomplete: false,
         }
     }
@@ -1061,6 +1071,11 @@ impl Resolver {
     }
 
     fn repo_pom(&self, group: &str, artifact: &str, version: &str) -> Option<PathBuf> {
+        self.repo_pom_path(group, artifact, version).filter(|p| p.is_file())
+    }
+
+    /// Where the local repository has the POM once it is there.
+    fn repo_pom_path(&self, group: &str, artifact: &str, version: &str) -> Option<PathBuf> {
         if version.is_empty() || version.contains("${") {
             return None;
         }
@@ -1069,7 +1084,7 @@ impl Resolver {
         p.push(artifact);
         p.push(version);
         p.push(format!("{artifact}-{version}.pom"));
-        p.is_file().then_some(p)
+        Some(p)
     }
 
     /// The parent POM file of the POM in `dir`: in the project via `relativePath`
@@ -1215,11 +1230,22 @@ impl Resolver {
             if m.scope.as_deref() == Some("import") && depth < MAX_PARENT_DEPTH {
                 let (g, a) = (interpolate(&m.group_id, &props), interpolate(&m.artifact_id, &props));
                 let v = interpolate(m.version.as_deref().unwrap_or_default(), &props);
-                if let Some(bom) = self.repo_pom(&g, &a, &v) {
+                let id = (g, a, v);
+                if let Some(bom) = self.own.get(&id).cloned() {
+                    if self.importing.contains(&bom) {
+                        // Maven rejects a BOM that imports itself.
+                        self.incomplete = true;
+                    } else {
+                        self.importing.push(bom.clone());
+                        imported.extend(self.resolved_managed(&bom, depth + 1));
+                        self.importing.pop();
+                    }
+                } else if let Some(bom) = self.repo_pom(&id.0, &id.1, &id.2) {
                     imported.extend(self.resolved_managed(&bom, depth + 1));
                 } else {
                     self.untracked_import = true;
                 }
+                self.imported.insert(id);
             } else if m.scope.as_deref().is_some_and(|scope| scope.contains("${")) {
                 // Maven can interpolate this to "import" using properties outside the hashed POMs.
                 self.untracked_import = true;
@@ -2426,8 +2452,25 @@ pub(crate) fn read_reactor(
     pom: PathBuf,
 ) -> Option<Reactor> {
     let base = pom.parent()?.to_path_buf();
-    let mut resolver = Resolver::new(local_repo, activation.clone());
-    let model = load_resolving(&mut resolver, root, &[], vec![pom]);
+    let mut resolver = Resolver::new(local_repo.clone(), activation.clone());
+    let mut model = load_resolving(&mut resolver, root, &[], vec![pom.clone()]);
+    let mut own = HashMap::new();
+    for p in &model.projects {
+        let id = (p.group_id.clone(), p.artifact_id.clone(), p.version.clone());
+        if resolver.imported.contains(&id) && own.insert(id, root.join(&p.pom)).is_some() {
+            return None;
+        }
+    }
+    // The copies in the repository, should Maven read one after all.
+    let installed: Vec<PathBuf> = own.keys().filter_map(|(g, a, v)| resolver.repo_pom_path(g, a, v)).collect();
+    if !own.is_empty() {
+        resolver = Resolver { own, ..Resolver::new(local_repo, activation.clone()) };
+        model = load_resolving(&mut resolver, root, &[], vec![pom]);
+        let known = |id| model.projects.iter().any(|p| (&p.group_id, &p.artifact_id, &p.version) == id);
+        if !resolver.own.keys().all(|(g, a, v)| known((g, a, v))) {
+            return None;
+        }
+    }
     // An extension can take versions from the Git branch.
     let extensions = model.option_files.iter().any(|f| f.ends_with("extensions.xml"));
     if resolver.untracked_import || resolver.incomplete || extensions {
@@ -2475,6 +2518,7 @@ pub(crate) fn read_reactor(
         }
     }
     let mut files: Vec<PathBuf> = resolver.poms.into_keys().collect();
+    files.extend(installed);
     files.sort();
     files.extend(model.option_files);
     conditions.sort();
