@@ -9138,5 +9138,13 @@
   "Create Container…": "Create Container…",
   "Run a container from the image selected in the Services tool window": "Run a container from the image selected in the Services tool window",
   "Use at least two letters, digits, '_', '.' or '-', starting with a letter or digit.": "Use at least two letters, digits, '_', '.' or '-', starting with a letter or digit.",
-  "A container named '{name}' already exists.": "A container named '{name}' already exists."
+  "A container named '{name}' already exists.": "A container named '{name}' already exists.",
+  "Open Template {name}": "Open Template {name}",
+  "Choose Template {name}": "Choose Template {name}",
+  "Go to View": "Go to View",
+  "Choose View for {name}": "Choose View for {name}",
+  "Go to base block {name}": "Go to base block {name}",
+  "Choose Base Block for {name}": "Choose Base Block for {name}",
+  "Go to block override of {name}": "Go to block override of {name}",
+  "Choose Block Override for {name}": "Choose Block Override for {name}"
 }

@@ -15900,5 +15900,13 @@
   "Create Container…": "创建容器…",
   "Run a container from the image selected in the Services tool window": "从“服务”工具窗口中选中的镜像运行容器",
   "Use at least two letters, digits, '_', '.' or '-', starting with a letter or digit.": "至少使用两个字母、数字、“_”、“.”或“-”，并以字母或数字开头。",
-  "A container named '{name}' already exists.": "名为“{name}”的容器已存在。"
+  "A container named '{name}' already exists.": "名为“{name}”的容器已存在。",
+  "Open Template {name}": "打开模板 {name}",
+  "Choose Template {name}": "选择模板 {name}",
+  "Go to View": "转到视图",
+  "Choose View for {name}": "选择 {name} 的视图",
+  "Go to base block {name}": "转到基础块 {name}",
+  "Choose Base Block for {name}": "选择 {name} 的基础块",
+  "Go to block override of {name}": "转到 {name} 的块重写",
+  "Choose Block Override for {name}": "选择 {name} 的块重写"
 }
