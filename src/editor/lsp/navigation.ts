@@ -89,6 +89,7 @@ import {
   javaModuleTargetCached,
   warmJavaModuleNavigation,
 } from "./javaModuleNavigation";
+import { javaServiceTypeAt, javaServiceTypeProbe, javaServiceTypeTarget } from "./javaServiceTypeNavigation";
 import { propertyKeyAt, propertyKeyTargets } from "./propertyKeyNavigation";
 import { STRING_KEY_LANGUAGES, stringKeyTargets } from "./stringKeyNavigation";
 import {
@@ -1013,6 +1014,17 @@ async function gotoResolved(
       return;
     }
   }
+  // `uses` / `provides ... with` in module-info.java: open the service type's declaration.
+  const javaServiceType = declaration && doc.language === "java" ? javaServiceTypeAt(view, offset) : null;
+  if (javaServiceType) {
+    const target = await javaServiceTypeTarget(view, doc.path, javaServiceType);
+    if (superseded()) return;
+    if (target) {
+      if (target.line === undefined) await openCodeLocation(target.path);
+      else await openCodeLocation(target.path, { line: target.line, col: target.col ?? 0 });
+      return;
+    }
+  }
   // A segment of an import path names a file — possibly in a dependency project, which
   // neither the single-root server nor the name index resolves.
   const moduleName = declaration ? importModuleName(view, doc, offset) : null;
@@ -1542,6 +1554,10 @@ function linkAt(view: EditorView, x: number, y: number): { from: number; to: num
   const module = javaModuleNameAt(view, pos);
   if (module) return { from: module.from, to: module.to, link: false };
   const doc = docOf(view);
+  if (doc?.language === "java" && !javaPackageAt(view, pos)) {
+    const serviceType = javaServiceTypeAt(view, pos);
+    if (serviceType) return { from: serviceType.from, to: serviceType.to, link: false };
+  }
   const text =
     (doc && !doc.virtual && workflowUsesAt(view.state.doc, pos, doc.path)) || textReference(view.state.doc, pos);
   if (text) return { from: text.from, to: text.to, link: true };
@@ -1567,8 +1583,10 @@ async function probeNavigation(
   if (!navigable && doc && javaPackage) navigable = !!(await javaPackageDir(view, doc.path, javaPackage));
   const javaModule = doc?.language === "java" ? javaModuleNameAt(view, offset) : null;
   if (!navigable && javaModule) navigable = !!(await javaModuleTargetCached(javaModule.name, doc?.path ?? ""));
+  const javaServiceType = doc?.language === "java" ? javaServiceTypeAt(view, offset) : null;
+  if (!navigable && doc && javaServiceType) navigable = await javaServiceTypeProbe(view, doc.path, javaServiceType);
   // Warm the index in the background; if it was empty, invalidation retries this probe.
-  if (javaModule) warmJavaModuleNavigation(doc?.path ?? "");
+  if (javaModule || javaServiceType) warmJavaModuleNavigation(doc?.path ?? "");
   if (!navigable && doc) {
     const pos = offsetToPos(view.state.doc, offset);
     let fromSyntax = false;
