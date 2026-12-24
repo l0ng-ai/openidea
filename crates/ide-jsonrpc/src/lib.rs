@@ -943,6 +943,15 @@ impl Peer {
         }
     }
 
+    /// Whether a sender that can wait should send now: `false` while the bounded outbound queue
+    /// is half used, which leaves the other half to what cannot wait. A closed connection has
+    /// room, so that what waits for it is dropped instead of kept.
+    pub fn has_write_room(&self) -> bool {
+        self.inner.transport_closed.load(Ordering::Acquire)
+            || self.inner.kill.is_cancelled()
+            || self.inner.write_slots.as_ref().is_none_or(|slots| slots.available_permits() > WRITE_SLOTS / 2)
+    }
+
     /// Whether the transport is gone (requests fail with [`RpcError::Closed`]).
     pub fn is_closed(&self) -> bool {
         self.inner.transport_closed.load(Ordering::Acquire)
