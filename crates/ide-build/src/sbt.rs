@@ -508,11 +508,12 @@ fn strip_scala_suffix(name: &str) -> &str {
 /// project)`; a folder shared by two roles keeps the first one, as for Gradle.
 pub fn reported_source_roots(reported: &[ReportedSbtProject]) -> Vec<(PathBuf, crate::gradle::ReportedRoot, PathBuf)> {
     let mut out: Vec<(PathBuf, crate::gradle::ReportedRoot, PathBuf)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for p in reported {
         let base = PathBuf::from(&p.base);
         let mut add = |dir: &str, kind: crate::gradle::ReportedRoot| {
             let dir = PathBuf::from(dir);
-            if !out.iter().any(|(d, _, _)| *d == dir) {
+            if seen.insert(dir.clone()) {
                 out.push((dir, kind, base.clone()));
             }
         };

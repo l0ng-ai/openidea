@@ -660,6 +660,75 @@ pub async fn agent_entries(
     host.automations.route_entries(host, window, task, subagent, <[AgentEntry]>::to_vec).await
 }
 
+/// Image data (base64) a conversation is sent with; one with more sends references instead. The
+/// web view holds the whole response as one string, which must stay far below its limits.
+const INLINE_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(serde::Serialize, specta::Type)]
+pub struct Conversation {
+    entries: Vec<AgentEntry>,
+    /// The images left out of `entries` (their `data` is empty), to read with `agent_entry_image`.
+    images: Vec<MobileImageRef>,
+}
+
+impl Conversation {
+    fn select(entries: &[AgentEntry], inline: usize) -> Self {
+        let total: usize = entries.iter().flat_map(entry_images).map(|image| image.data.len()).sum();
+        if total <= inline {
+            return Self { entries: entries.to_vec(), images: Vec::new() };
+        }
+        let mut images = Vec::new();
+        // One entry at a time: a copy of the whole conversation would double its images.
+        let entries = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let mut entry = entry.clone();
+                detach_images(&mut entry, i as u32, &mut images);
+                entry
+            })
+            .collect();
+        Self { entries, images }
+    }
+}
+
+/// [`agent_entries`] for showing the conversation: its images come as references when there are
+/// too many of them for one response.
+#[command(trust = always)]
+pub async fn agent_conversation(
+    host: &Host,
+    window: &str,
+    task: String,
+    subagent: Option<String>,
+) -> IdeResult<Conversation> {
+    host.automations
+        .route_entries(host, window, task, subagent, |entries| Conversation::select(entries, INLINE_IMAGE_BYTES))
+        .await
+}
+
+fn entry_images(entry: &AgentEntry) -> &[ide_agent::AgentImage] {
+    match entry {
+        AgentEntry::User { images, .. } | AgentEntry::Tool { images, .. } => images,
+        _ => &[],
+    }
+}
+
+/// Takes the image data out of the entry at `index` of its conversation.
+fn detach_images(entry: &mut AgentEntry, index: u32, refs: &mut Vec<MobileImageRef>) {
+    let (AgentEntry::User { images, .. } | AgentEntry::Tool { images, .. }) = entry else { return };
+    for (i, image) in images.iter_mut().enumerate() {
+        let data = std::mem::take(&mut image.data);
+        let (width, height) = mobile_images::dimensions(&data).unwrap_or_default();
+        refs.push(MobileImageRef {
+            entry: index,
+            index: i as u32,
+            hash: blake3::hash(data.as_bytes()).to_hex().to_string(),
+            width,
+            height,
+        });
+    }
+}
+
 #[derive(serde::Serialize, specta::Type)]
 pub struct MobileConversation {
     /// Absolute index of the first entry in the compressed page.
@@ -746,22 +815,8 @@ impl HistoryPage {
 
     fn encode(mut self) -> IdeResult<MobileConversation> {
         let mut images = Vec::new();
-        for (entry, item) in self.entries.iter_mut().enumerate() {
-            let (AgentEntry::User { images: attachments, .. } | AgentEntry::Tool { images: attachments, .. }) = item
-            else {
-                continue;
-            };
-            for (index, attachment) in attachments.iter_mut().enumerate() {
-                let data = std::mem::take(&mut attachment.data);
-                let (width, height) = mobile_images::dimensions(&data).unwrap_or_default();
-                images.push(MobileImageRef {
-                    entry: (self.start + entry) as u32,
-                    index: index as u32,
-                    hash: blake3::hash(data.as_bytes()).to_hex().to_string(),
-                    width,
-                    height,
-                });
-            }
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            detach_images(entry, (self.start + i) as u32, &mut images);
         }
         Ok(MobileConversation {
             start: self.start as u32,
@@ -3392,6 +3447,28 @@ mod tests {
         assert!(mobile_images::resolve(Some("replaced".into()), &image.hash, false).is_err());
     }
 
+    #[test]
+    fn a_conversation_with_too_many_images_sends_references() {
+        let entry = |data: &str| -> AgentEntry {
+            serde_json::from_value(serde_json::json!({
+                "type": "user", "text": "look", "attachments": [], "images": [{"data": data, "mimeType": "image/png"}]
+            }))
+            .unwrap()
+        };
+        let entries = [entry("aaaa"), AgentEntry::Agent { text: "reply".into(), sent_ms: None }, entry("bbbb")];
+
+        let inline = Conversation::select(&entries, 8);
+        assert_eq!(inline.entries, entries);
+        assert!(inline.images.is_empty());
+
+        let detached = Conversation::select(&entries, 7);
+        assert_eq!(detached.entries, [entry(""), entries[1].clone(), entry("")]);
+        let refs: Vec<_> = detached.images.iter().map(|i| (i.entry, i.index)).collect();
+        assert_eq!(refs, [(0, 0), (2, 0)]);
+        let last = &detached.images[1];
+        assert_eq!(mobile_images::resolve(Some("bbbb".into()), &last.hash, false).unwrap(), "bbbb");
+    }
+
     #[tokio::test]
     async fn the_mcp_probe_goes_through_the_manual_proxy_and_keeps_its_headers() {
         use std::io::{BufRead, BufReader, Write};
@@ -4209,6 +4286,7 @@ ide_command::domain!(
     agent_cancel,
     agent_refresh_usage_limits,
     agent_context_usage,
+    agent_conversation,
     agent_changes,
     agent_recorded_changes,
     agent_cli_install,

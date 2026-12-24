@@ -190,6 +190,7 @@ function SyncCommitsPopup({
             range: section.range,
             skip: 0,
             limit: LIMIT,
+            listOnly: true,
           }),
         ),
       ),
