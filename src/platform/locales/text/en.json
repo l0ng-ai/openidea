@@ -9179,5 +9179,6 @@
   "The test file name must end with .py": "The test file name must end with .py",
   "The test file name must not contain a path": "The test file name must not contain a path",
   "A class named {name} already exists and is not a unittest.TestCase": "A class named {name} already exists and is not a unittest.TestCase",
-  "pytest": "pytest"
+  "pytest": "pytest",
+  "Transform explicit iterations with 'yield' into 'yield from' expressions": "Transform explicit iterations with 'yield' into 'yield from' expressions"
 }

@@ -158,6 +158,10 @@ When an `if` holds nothing but another `if`, and neither has an `elif` or `else`
 
 With the caret in a `lambda`, `⌥⏎` / `Alt+Enter` offers **Convert lambda to function**. `f = lambda x: x + 1` becomes `def f(x):` with `return x + 1`. A lambda anywhere else, such as `sorted(users, key=lambda u: u.age)`, moves to a `def` above the statement, and its new name is selected in both places so that you can type another. The action is not offered when the function would not work there, for example when the lambda uses the variable of a comprehension around it or has a default value such as `q[0]` or `[]`, or when the statement does not start its line.
 
+### Yield from
+
+With the caret in a simple `for` loop, `⌥⏎` / `Alt+Enter` offers **Transform explicit iterations with 'yield' into 'yield from' expressions**: a loop over `items` whose body is just `yield x` becomes `yield from items`. The action is offered only when the loop has a single target, no `else` part, and a body that is exactly one plain `yield x` of the same name. It is not offered when the loop contains comments, has a tuple target, or yields an attribute, call or parenthesized value.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
