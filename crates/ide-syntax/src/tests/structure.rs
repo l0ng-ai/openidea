@@ -412,13 +412,14 @@ fn identifiers_in_files_loads_in_parallel_and_skips_misses() {
     assert_eq!(got, [("/p/a.ts".to_owned(), 1), ("/p/d.rs".to_owned(), 2)]);
 }
 
-/// The usages search skips files of these languages (`dataFileMasks` in `languages.ts`).
+/// The usages search skips files of these languages (`dataFileMasks` in `languages.ts`), except the
+/// file at the caret: a YAML anchor is only visible in its own file.
 #[test]
-fn data_languages_have_no_identifiers() {
+fn data_languages_have_no_identifiers_of_other_files() {
     for (id, text) in [
         ("json", "{ \"total\": \"total\" }\n"),
         ("jsonc", "{ \"total\": \"total\" } // total\n"),
-        ("yaml", "total: total\nlist: [total, &total 1, *total]\n"),
+        ("yaml", "total: total\nlist: [total, 'total'] # total\n"),
         ("unity-yaml", "total: total\n"),
         ("log", "total\n"),
     ] {
