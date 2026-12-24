@@ -201,6 +201,10 @@ const OWN_MODES = [
     load: () => import("./restructuredtext").then((m) => new LanguageSupport(m.restructuredtextLanguage)),
   }),
   LanguageDescription.of({
+    name: "LaTeX",
+    load: () => import("./latex").then((m) => new LanguageSupport(m.latexLanguage)),
+  }),
+  LanguageDescription.of({
     name: "Typst",
     extensions: ["typ"],
     load: async () => new LanguageSupport(StreamLanguage.define((await import("./typst")).typstParser)),
