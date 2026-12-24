@@ -1235,11 +1235,15 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
   const toggle = useCallback((nodes: ChangeNode[]) => {
     const files = filesOf(nodes);
     const { status: st, root: r } = useVcs.getState();
-    const cur = withListDefaults(st, r ?? "", useChangelists.getState().state, useCommit.getState().checks);
+    const { checks: own, dialogList: chosen } = useCommit.getState();
+    const lists = useChangelists.getState().state;
+    // The list chosen in the Commit dialog is included by default, active or not.
+    const others = chosen ? st.filter((f) => !inDialogList(f, r ?? "", lists, chosen)) : st;
+    const next = withListDefaults(others, r ?? "", lists, own);
+    const cur = chosen ? dialogListChecks(st, r ?? "", lists, own, chosen) : new Map(next);
     const includeByDefault = workflowSettings().vcs.commit.includeChangesByDefault;
     const agg = aggregateCheck(files, cur, includeByDefault);
     const target = agg.on === files.length && !agg.indeterminate ? "none" : "all";
-    const next = new Map(cur);
     for (const f of files)
       next.set(f.path, files.length === 1 ? toggledCheck(checkOf(f, cur, includeByDefault)) : target);
     useCommit.setState({ checks: next });
