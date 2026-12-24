@@ -904,17 +904,10 @@ fn apply_project_settings_file(host: &Arc<Host>, project: &Arc<Project>) {
         } else {
             Vec::new()
         };
-        let inspections_before = (key == "inspections" || key.starts_with("inspections."))
-            .then(|| before.inspections.clone());
-        let applied = apply_written(
-            host,
-            Some(project.clone()),
-            true,
-            key,
-            after.clone(),
-            variants_before,
-            inspections_before,
-        );
+        let inspections_before =
+            (key == "inspections" || key.starts_with("inspections.")).then(|| before.inspections.clone());
+        let applied =
+            apply_written(host, Some(project.clone()), true, key, after.clone(), variants_before, inspections_before);
         if let Some(window) = project.views.windows().first() {
             apply_setting(host, window, key);
         }
