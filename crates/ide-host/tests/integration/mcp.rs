@@ -935,6 +935,32 @@ async fn mutations_preserve_unsaved_text_and_reject_metadata_and_escapes() {
     }
 }
 
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn patches_take_absolute_windows_paths_and_keep_the_project_boundary() {
+    let h = Harness::new();
+    h.trust().await;
+    let base = h.root.parent().unwrap().to_path_buf();
+    for dir in [&base.join("restricted"), &h.root.join("nested"), &h.root.join(".git")] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "old\n").unwrap();
+    }
+    let root = h.root.display().to_string();
+    for (path, expected) in [
+        ("nested\\notes.txt", "1 out of 1"),
+        ("..\\restricted\\notes.txt", "outside"),
+        ("nested\\..\\.git\\notes.txt", "VCS metadata"),
+    ] {
+        let patch = format!("*** Begin Patch\n*** Update File: {root}\\{path}\n-old\n+new\n*** End Patch");
+        let output = h.call("apply_patch", json!({ "input": patch })).await;
+        assert!(output.contains(expected), "{path}: {output}");
+    }
+    let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+    assert!(read(&h.root.join("nested/notes.txt")).starts_with("new"));
+    assert_eq!(read(&base.join("restricted/notes.txt")), "old\n");
+    assert_eq!(read(&h.root.join(".git/notes.txt")), "old\n");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn execution_requires_a_window_and_denial_never_runs_a_build() {
     let h = Harness::new();

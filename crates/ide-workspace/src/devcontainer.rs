@@ -472,7 +472,7 @@ pub fn parse_run_args_limits(args: &[String]) -> (Option<f64>, Option<u64>) {
     let cpus = explicit_cpus.or_else(|| {
         let quota = cpu_quota?;
         let period = cpu_period.unwrap_or(100_000);
-        (period > 0).then(|| quota as f64 / period as f64)
+        (period > 0).then_some(quota as f64 / period as f64)
     });
     (cpus, memory_bytes)
 }

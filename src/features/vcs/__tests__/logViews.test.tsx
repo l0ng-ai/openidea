@@ -16,16 +16,20 @@ vi.mock("@/platform/ipc", async (original) => {
   };
 });
 
-import { logTabLabel } from "../gitTabs";
+import { commands } from "@/platform/ipc";
+import { type EditorService, provideEditorService } from "@/workbench/contributions";
+import { gitTabs, logTabLabel, shownTab } from "../gitTabs";
 import { LogScope } from "../LogScope";
 import { DEFAULT_LOG_OPTIONS, useLogOptions } from "../logOptions";
 import {
   closeLogTab,
   emptyFilters,
+  goToRef,
   installGitLog,
   openLogTab,
   recentLogFilters,
   reloadLog,
+  revealCommit,
   selectGitTab,
   setLogBranches,
   setLogFilters,
@@ -53,6 +57,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  provideEditorService(undefined);
   for (const tab of useGitLog.getState().logTabs) closeLogTab(tab.id);
   await reloadLog();
 });
@@ -92,6 +97,114 @@ describe("independent log views", () => {
     expect(useGitLog.getState().tab).toBe(id);
     // The folder's history opens again in a tab of its own.
     expect(openLogTab("history", "/repo/src")).not.toBe(id);
+  });
+
+  it.each([
+    ["Go to Hash", "/repo/src/a.ts", (id: string) => goToRef(id)],
+    ["Extract Selected Changes", "/repo/src/a.ts", (id: string, tab: string) => revealCommit(id, "/repo", tab)],
+    // The rule has no exception for the repository's own folder.
+    ["Go to Hash", "/repo", (id: string) => goToRef(id)],
+  ])("turns a history tab into a log when %s leaves %s for a commit it doesn't list", async (_, path, go) => {
+    const left = openLogTab("history", path);
+    const outside = {
+      id: "b".repeat(40),
+      shortId: "bbbbbbbb",
+      parents: [],
+      refs: [],
+      author: "A",
+      email: "a@example.com",
+      committer: "A",
+      committerEmail: "a@example.com",
+      timeMs: 1,
+      commitTimeMs: 1,
+      summary: "Other",
+      message: "Other",
+      messageTruncated: false,
+    };
+    // Only the log without filters has the commit.
+    const log = vi
+      .spyOn(commands, "vcsLog")
+      .mockImplementation((_repo, query) =>
+        Promise.resolve({ status: "ok", data: query.path || query.paths?.length ? [] : [outside] }),
+      );
+    await reloadLog();
+    await go(outside.id, left);
+    log.mockRestore();
+    expect(useGitLog.getState().selected).toContain(outside.id);
+    expect(useGitLog.getState().logTabs.map(logTabLabel)).toEqual(["Log: repo"]);
+
+    const again = openLogTab("history", path);
+    expect(useGitLog.getState().filters.path).toBe(path);
+    expect(openLogTab("history", path)).toBe(again);
+    expect(useGitLog.getState().logTabs).toHaveLength(2);
+  });
+
+  it("opens a history again after its tab was filtered by another path, and keeps that tab", () => {
+    const narrowed = openLogTab("history", "/repo/src");
+    setLogFilters({ path: null, paths: ["/repo/src/a.ts"] });
+    const folder = openLogTab("history", "/repo/src");
+    expect(folder).not.toBe(narrowed);
+    expect(useGitLog.getState().filters.path).toBe("/repo/src");
+    // Filters other than the path stay with the history they narrow.
+    setLogFilters({ text: "docs" });
+    selectGitTab(narrowed);
+    expect(useGitLog.getState().filters.paths).toEqual(["/repo/src/a.ts"]);
+    expect(openLogTab("history", "/repo/src")).toBe(folder);
+    expect(useGitLog.getState().filters).toMatchObject({ path: "/repo/src", text: "docs" });
+    // The Paths filter may name the same folder again.
+    setLogFilters({ path: null, paths: ["/repo/src"] });
+    expect(openLogTab("history", "/repo/src")).toBe(folder);
+  });
+
+  it("shows a file's history where it was asked for, not in a tab open elsewhere", () => {
+    const openInput = vi.fn(() => Promise.resolve());
+    provideEditorService({ openInput } as unknown as EditorService);
+    const inEditor = openLogTab("history", "/repo/src/a.ts", "editor");
+    const inToolWindow = openLogTab("history", "/repo/src/a.ts");
+    expect(inToolWindow).not.toBe(inEditor);
+    const { tab, logTabs } = useGitLog.getState();
+    const shown = gitTabs({ modal: false, combine: false, shelfCount: 0, stashCount: 0, tab, logTabs });
+    expect(shownTab(tab, shown, false)).toBe(inToolWindow);
+    expect(openLogTab("history", "/repo/src/a.ts", "editor")).toBe(inEditor);
+    expect(openInput).toHaveBeenCalledTimes(2);
+    expect(useGitLog.getState().tab).toBe(inToolWindow);
+  });
+
+  it("brings an external log open in the editor back there", () => {
+    const openInput = vi.fn(() => Promise.resolve());
+    provideEditorService({ openInput } as unknown as EditorService);
+    const external = openLogTab("external", "/other", "editor", ["/other"]);
+    selectGitTab("log");
+    expect(openLogTab("external", "/other", "editor", ["/other"])).toBe(external);
+    expect(openInput).toHaveBeenCalledTimes(2);
+    expect(useGitLog.getState().tab).toBe("log");
+  });
+
+  it("restores a history tab that 0.1.62 saved without its path as a log of its repository", () => {
+    const off = installGitLog();
+    openLogTab("history", "/repo/src/a.ts");
+    useVcs.setState({ root: "/another", repo: "/another", roots: ["/another"] });
+    const key = "openidea.vcs.logSession.v1:/repo";
+    const session = JSON.parse(localStorage.getItem(key)!);
+    for (const view of session.views) view.filters.path = null;
+    localStorage.setItem(key, JSON.stringify(session));
+    useVcs.setState({ root: "/repo", repo: "/repo", roots: ["/repo"] });
+    off();
+    expect(useGitLog.getState().logTabs.map(logTabLabel)).toEqual(["Log: repo"]);
+    openLogTab("history", "/repo/src/a.ts");
+    expect(useGitLog.getState().filters.path).toBe("/repo/src/a.ts");
+    expect(useGitLog.getState().logTabs).toHaveLength(2);
+  });
+
+  it("reuses a history opened before the repositories were known until they are", () => {
+    useVcs.setState({ root: "/repo", repo: "/repo", roots: [] });
+    const early = openLogTab("history", "/repo/src/a.ts");
+    expect(openLogTab("history", "/repo/src/a.ts")).toBe(early);
+    useVcs.setState({ roots: ["/repo"] });
+    const known = openLogTab("history", "/repo/src/a.ts");
+    expect(useGitLog.getState().filters.path).toBe("/repo/src/a.ts");
+    expect(openLogTab("history", "/repo/src/a.ts")).toBe(known);
+    expect(useGitLog.getState().logTabs).toHaveLength(2);
   });
 
   it("keeps both scopes visible and activates the target before applying an edit", async () => {
