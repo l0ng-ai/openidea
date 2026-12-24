@@ -507,6 +507,19 @@ describe("installModifierPathLinks — hover & click interactions", () => {
     controller.dispose();
   });
 
+  it("leaves a location grouped under its file to the terminal's own link", async () => {
+    const { term, host, controller } = setupTerm();
+    await write(term, "src/a.ts\r\n12:const x\r\nother\r\n12:const x");
+    const passed = (clientX: number, clientY: number) =>
+      host.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX, clientY, metaKey: true }),
+      );
+    expect(passed(15, 30)).toBe(true);
+    expect(passed(45, 30)).toBe(false);
+    expect(passed(15, 70)).toBe(false);
+    controller.dispose();
+  });
+
   it("opens a location on a wrapped line that the wrap leaves whole", async () => {
     mocks.entryKinds.set("/repo/Makefile", "file");
     const { term, host, controller } = setupTerm(14);

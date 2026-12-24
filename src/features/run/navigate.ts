@@ -148,20 +148,16 @@ async function openJvmClass(target: FileTarget, focus: boolean, module?: string 
     await editorService().openFile(first.path, { selection: { line: first.line, col: 0 }, focus });
     return;
   }
-  const [{ locationItems }, { openPopup }] = await Promise.all([
-    import("@/editor/lsp/navigation"),
-    import("@/editor/lsp/popupStore"),
-  ]);
-  const items = await locationItems(
+  await executeAction(
+    "navigate.chooseTargetFile",
     places.map(({ path, line }) => ({
       path,
       range: { start: { line, col: 0 }, end: { line, col: 0 } },
       name: className.slice(className.lastIndexOf(".") + 1),
-      kind: "class" as const,
+      kind: "class",
       container: dirname(path),
     })),
   );
-  openPopup({ kind: "list", anchor: "center", targetKind: "targetFile", title: tx`Choose Target File`, items });
 }
 
 /** The best of `nameCandidates`, reading other files only when none is under the printed path. */

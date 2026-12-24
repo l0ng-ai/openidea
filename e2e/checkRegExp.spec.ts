@@ -55,7 +55,7 @@ test("checks a sample as it is typed and writes the edited expression back", asy
   const editor = page.locator(".cm-content");
   await expect(editor).toBeFocused();
   await expect(editor).toContainText("slug = /^[a-z]+\\//i;");
-  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("Meta+z");
   await expect(editor).toContainText("slug = /^[a-z]+$/i;");
 });
 
