@@ -2462,6 +2462,40 @@ export function registerEditorActions(): () => void {
       },
     },
     {
+      // IDEA's ShowContextMenu: opens the same menu as a right-click, at the caret in the
+      // editor, else on the focused element (fields, lists and trees build it from the event).
+      // No default binding: Shift+F10 belongs to Run in several keymaps and the Menu key is
+      // handled per view, so users assign their own in Settings › Keymap.
+      id: "edit.showContextMenu",
+      title: "Show Context Menu",
+      category: "Edit",
+      keywords: ["context menu", "right click", "popup menu"],
+      run: () => {
+        const active = document.activeElement;
+        if (!(active instanceof Element)) return;
+        const view = activeEditor()?.view;
+        if (view && view.contentDOM.contains(active)) {
+          const caret = view.state.selection.main.head;
+          const coords =
+            view.coordsAtPos(caret) ??
+            (() => {
+              const r = view.dom.getBoundingClientRect();
+              return { left: r.left + r.width / 2, top: r.top + r.height / 2, bottom: r.top + r.height / 2 };
+            })();
+          view.contentDOM.dispatchEvent(
+            new MouseEvent("contextmenu", {
+              bubbles: true,
+              cancelable: true,
+              clientX: coords.left,
+              clientY: (coords.top + coords.bottom) / 2,
+            }),
+          );
+          return;
+        }
+        active.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      },
+    },
+    {
       id: "file.save",
       title: "Save All",
       category: "File",
