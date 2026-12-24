@@ -22,7 +22,7 @@ import {
   hasTableProperties,
   mysqlRowFormats,
   propertySupport,
-  sqlServerCompressions,
+  dataCompressions,
   tablePropertiesOf,
   type TableProperties,
   alterTableSql,
@@ -1292,10 +1292,10 @@ describe("table properties in Modify Table", () => {
     });
 
     it("offers the compressions the table's storage takes", () => {
-      expect(sqlServerCompressions("page")).toEqual(["none", "row", "page"]);
-      expect(sqlServerCompressions("mixed")).toEqual(["mixed", "none", "row", "page"]);
-      expect(sqlServerCompressions("columnstore")).toEqual(["columnstore", "columnstore_archive"]);
-      expect(sqlServerCompressions("mixed columnstore")).toEqual([
+      expect(dataCompressions("sqlServer", "page")).toEqual(["none", "row", "page"]);
+      expect(dataCompressions("sqlServer", "mixed")).toEqual(["mixed", "none", "row", "page"]);
+      expect(dataCompressions("sqlServer", "columnstore")).toEqual(["columnstore", "columnstore_archive"]);
+      expect(dataCompressions("sqlServer", "mixed columnstore")).toEqual([
         "mixed columnstore",
         "columnstore",
         "columnstore_archive",
@@ -1304,26 +1304,79 @@ describe("table properties in Modify Table", () => {
     });
   });
 
-  it.each<DbDriver>(["sqlite", "oracle", "sqlServer", "snowflake", "clickhouse"])(
-    "changes no property on %s",
-    (driver) => {
-      expect(Object.values(propertySupport(driver)).some(Boolean)).toBe(false);
+  describe("Oracle", () => {
+    const stored = tablePropertiesOf(
+      details({
+        tablespace: "USERS",
+        storageOptions: [
+          ["pctfree", "20"],
+          ["initrans", "2"],
+          ["data_compression", "none"],
+        ],
+      }),
+    );
+    const change = (value: Partial<TableProperties>, name = "ORDERS") =>
+      alterTableSql("oracle", "SHOP", "ORDERS", name, users.map(draftOf), undefined, undefined, {
+        original: stored,
+        value: { ...stored, ...value },
+      });
+
+    it.each<[string, Partial<TableProperties>, string[]]>([
+      ["nothing", {}, []],
+      [
+        "an attribute without a move",
+        { storageOptions: "pctfree=5, INITRANS=2" },
+        ["alter table SHOP.ORDERS pctfree 5;"],
+      ],
+      ["a removed attribute", { storageOptions: "pctfree=20" }, ["alter table SHOP.ORDERS initrans 1;"]],
+      [
+        "to basic compression, keeping pctfree",
+        { compression: "basic" },
+        ["alter table SHOP.ORDERS move pctfree 20 row store compress basic update indexes;"],
+      ],
+      ["the tablespace", { tablespace: "FAST" }, ["alter table SHOP.ORDERS move tablespace FAST update indexes;"]],
+      [
+        "all of them in one move",
+        { tablespace: "fast one", storageOptions: "pctfree=5, initrans=2", compression: "advanced" },
+        [`alter table SHOP.ORDERS move tablespace "fast one" pctfree 5 row store compress advanced update indexes;`],
+      ],
+    ])("changes %s", (_, value, expected) => {
+      expect(change(value)).toEqual(expected);
+    });
+
+    it("moves the table before a rename, and takes its compression off", () => {
+      const packed = { ...stored, compression: "basic" };
       expect(
-        alter(
-          {
-            accessMethod: "z",
-            owner: "x",
-            tablespace: "y",
-            rowFormat: "w",
-            storageOptions: "",
-            persistence: "permanent",
-          },
-          "bulk",
-          driver,
-        ),
-      ).toEqual([]);
-    },
-  );
+        alterTableSql("oracle", "SHOP", "ORDERS", "SALES", users.map(draftOf), undefined, undefined, {
+          original: packed,
+          value: { ...packed, compression: "none" },
+        }),
+      ).toEqual([
+        "alter table SHOP.ORDERS move nocompress update indexes;",
+        "alter table SHOP.ORDERS rename to SALES;",
+      ]);
+      expect(dataCompressions("oracle", "basic")).toEqual(["none", "basic", "advanced"]);
+      expect(dataCompressions("oracle", "query low")).toContain("query low");
+    });
+  });
+
+  it.each<DbDriver>(["sqlite", "sqlServer", "snowflake", "clickhouse"])("changes no property on %s", (driver) => {
+    expect(Object.values(propertySupport(driver)).some(Boolean)).toBe(false);
+    expect(
+      alter(
+        {
+          accessMethod: "z",
+          owner: "x",
+          tablespace: "y",
+          rowFormat: "w",
+          storageOptions: "",
+          persistence: "permanent",
+        },
+        "bulk",
+        driver,
+      ),
+    ).toEqual([]);
+  });
 });
 
 describe("table grants", () => {

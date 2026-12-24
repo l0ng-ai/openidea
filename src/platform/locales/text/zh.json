@@ -14206,6 +14206,7 @@
   "files directly in a folder": "直接位于文件夹中的文件",
   "fillfactor=70, autovacuum_enabled=false": "fillfactor=70, autovacuum_enabled=false",
   "key_block_size=8, stats_persistent=1": "key_block_size=8, stats_persistent=1",
+  "pctfree=10, initrans=2": "pctfree=10, initrans=2",
   "find references": "查找用法",
   "flutter --version did not answer in {root}.": "{root} 中的 flutter --version 没有响应。",
   "flutter on PATH": "PATH 中的 flutter",
