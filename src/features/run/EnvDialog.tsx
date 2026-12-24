@@ -1,9 +1,10 @@
 import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import clsx from "clsx";
 import { commands, isTauri, type RunConfig } from "@/platform/ipc";
 import { useTx, useTxTemplate } from "@/platform/i18n";
-import { Checkbox, Dialog, IconButton, Input, T } from "@/ui";
+import { hasPrimaryModifier } from "@/platform/keymap";
+import { Checkbox, Dialog, IconButton, Input, selectedRows, selectRow, T, type RowSelection } from "@/ui";
 import { envLine, parsePastedEnv } from "./configs";
 import styles from "./Run.module.css";
 
@@ -29,37 +30,6 @@ export function envFromRows(rows: readonly EnvRow[]): { env: RunConfig["env"]; e
 
 /** Rows as `NAME=value` lines (what Copy puts on the clipboard). */
 export const rowsText = (rows: readonly EnvRow[]) => rows.map((r) => envLine(r.key, r.value)).join("\n");
-
-/** Next selection after a row click: Ctrl/Cmd toggles the row, Shift selects the range from the anchor. */
-export function clickedSelection(
-  prev: ReadonlySet<number>,
-  clicked: number,
-  anchor: number,
-  { ctrl, shift }: { ctrl?: boolean; shift?: boolean },
-): Set<number> {
-  if (shift) {
-    const [from, to] = anchor <= clicked ? [anchor, clicked] : [clicked, anchor];
-    const next = new Set(prev);
-    for (let i = from; i <= to; i++) next.add(i);
-    return next;
-  }
-  if (ctrl) {
-    const next = new Set(prev);
-    if (next.has(clicked)) next.delete(clicked);
-    else next.add(clicked);
-    return next;
-  }
-  return new Set([clicked]);
-}
-
-/** The rows Copy puts on the clipboard: the selected ones in table order, else every row. */
-export const copiedRows = (rows: readonly EnvRow[], selected: ReadonlySet<number>): EnvRow[] => {
-  if (!selected.size) return [...rows];
-  return [...selected]
-    .sort((a, b) => a - b)
-    .map((i) => rows[i])
-    .filter((r): r is EnvRow => !!r);
-};
 
 /** Pasted variables replace rows with the same name and are appended otherwise. */
 export function pasteRows(rows: readonly EnvRow[], text: string): EnvRow[] {
@@ -93,10 +63,7 @@ export function EnvDialog({
   onClose: () => void;
 }) {
   const [rows, setRows] = useState<EnvRow[]>(() => envRows(env));
-  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
-  const anchorRef = useRef(0);
-  // A row mousedown decides the selection; the input focus it causes must not collapse it back to one row.
-  const mouseSelectingRef = useRef(false);
+  const [selection, setSelection] = useState<RowSelection | null>(null);
   const [include, setInclude] = useState(includeSystemEnv);
   const [system, setSystem] = useState<Array<[string, string]> | null>(() => (isTauri() ? null : []));
   const lastName = useRef<HTMLInputElement>(null);
@@ -132,8 +99,7 @@ export function EnvDialog({
   const remove = () => {
     if (!selected.size) return;
     setRows((r) => r.filter((_, j) => !selected.has(j)));
-    setSelected(new Set());
-    anchorRef.current = 0;
+    setSelection(null);
   };
   const paste = async () => {
     try {
@@ -144,6 +110,20 @@ export function EnvDialog({
     }
   };
   const overridden = new Set(rows.map((r) => r.key));
+  // Rows have no identity but their position: names can repeat while they are typed.
+  const positions = rows.map((_, i) => ({ key: String(i) }));
+  const selected = new Set(selection ? selectedRows(positions, selection).map((r) => Number(r.key)) : []);
+  const select = (i: number, mode?: "single" | "range" | "toggle") =>
+    setSelection((s) => selectRow(positions, s ?? { lead: -1, anchor: i, keys: null }, i, mode));
+  const onRowMouseDown = (e: ReactMouseEvent<HTMLDivElement>, i: number) => {
+    if (e.button !== 0) return;
+    const mode = e.shiftKey ? "range" : hasPrimaryModifier(e) ? "toggle" : "single";
+    // Shift+click in the row being edited extends the text selection of its field.
+    if (mode === "range" && selected.size === 1 && selected.has(i)) return;
+    // Focus stays where it is: the field under the pointer would select its row alone.
+    if (mode !== "single") e.preventDefault();
+    select(i, mode);
+  };
 
   return (
     <Dialog
@@ -189,7 +169,9 @@ export function EnvDialog({
               iconSize={13}
               title="Copy"
               disabled={!rows.length}
-              onClick={() => void writeClipboard(rowsText(copiedRows(rows, selected)))}
+              onClick={() =>
+                void writeClipboard(rowsText(selected.size ? rows.filter((_, i) => selected.has(i)) : rows))
+              }
             />
             <IconButton icon="paste" size="small" iconSize={13} title="Paste" onClick={() => void paste()} />
           </div>
@@ -208,23 +190,8 @@ export function EnvDialog({
                 key={i}
                 role="row"
                 className={clsx(styles.envGridRow, selected.has(i) && styles.editItemSelected)}
-                onMouseDown={(e) => {
-                  if (e.button !== 0) return;
-                  mouseSelectingRef.current = true;
-                  setSelected((s) =>
-                    clickedSelection(s, i, anchorRef.current, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }),
-                  );
-                  if (!e.shiftKey) anchorRef.current = i;
-                }}
-                onFocus={() => {
-                  if (mouseSelectingRef.current) {
-                    mouseSelectingRef.current = false;
-                    return;
-                  }
-                  // Keyboard navigation (Tab, ArrowUp/Down) selects just the row it lands on.
-                  setSelected(new Set([i]));
-                  anchorRef.current = i;
-                }}
+                onMouseDown={(e) => onRowMouseDown(e, i)}
+                onFocus={() => select(i)}
               >
                 <div role="cell">
                   <Input

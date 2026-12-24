@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import styles from "./Run.module.css";
-import { clickedSelection, copiedRows, EnvDialog, rowsText, type EnvRow } from "./EnvDialog";
+import { usePlatform } from "@/platform/platformInfo";
+import { EnvDialog } from "./EnvDialog";
 
 vi.mock("@/platform/clipboard", () => ({
   writeClipboardText: vi.fn(async () => {}),
@@ -12,14 +13,12 @@ vi.mock("@/platform/clipboard", () => ({
 
 import { writeClipboardText } from "@/platform/clipboard";
 
-afterEach(cleanup);
-
-const rows: EnvRow[] = [
-  { key: "A", value: "1" },
-  { key: "B", value: "2" },
-  { key: "C", value: "3" },
-  { key: "D", value: "4" },
-];
+const initialOs = usePlatform.getState().os;
+beforeEach(() => usePlatform.setState({ os: "linux" }));
+afterEach(() => {
+  cleanup();
+  usePlatform.setState({ os: initialOs });
+});
 
 // Data rows carry an input; table headers (user and system) don't.
 const rowCells = () =>
@@ -105,30 +104,42 @@ describe("env variable multi-select", () => {
     expect(keys).toEqual(["A", "D"]);
   });
 
+  it("Shift+click replaces the previous range, and a plain click goes back to one row", () => {
+    render(
+      <EnvDialog
+        env={{ A: "1", B: "2", C: "3", D: "4" }}
+        includeSystemEnv={false}
+        onOk={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const selection = () => [0, 1, 2, 3].filter(selectedRow);
+    fireEvent.mouseDown(cell(1), { button: 0 });
+    fireEvent.mouseDown(cell(3), { button: 0, shiftKey: true });
+    fireEvent.mouseDown(cell(0), { button: 0, shiftKey: true });
+    expect(selection()).toEqual([0, 1]);
+    fireEvent.mouseDown(cell(0), { button: 0 });
+    expect(selection()).toEqual([0]);
+  });
+
+  it("follows keyboard focus after a click in the field that already had it", () => {
+    render(<EnvDialog env={{ A: "1", B: "2", C: "3" }} includeSystemEnv={false} onOk={() => {}} onClose={() => {}} />);
+    act(() => cell(0).focus());
+    fireEvent.mouseDown(cell(0), { button: 0 });
+    act(() => cell(1).focus());
+    expect([0, 1, 2].filter(selectedRow)).toEqual([1]);
+  });
+
+  it("Shift+click in the only selected row is left to its field", () => {
+    render(<EnvDialog env={{ A: "1", B: "2" }} includeSystemEnv={false} onOk={() => {}} onClose={() => {}} />);
+    act(() => cell(0).focus());
+    expect(fireEvent.mouseDown(cell(0), { button: 0, shiftKey: true })).toBe(true);
+    expect(fireEvent.mouseDown(cell(1), { button: 0, shiftKey: true })).toBe(false);
+  });
+
   it("with no selection Copy still exports every row", async () => {
     render(<EnvDialog env={{ A: "1", B: "2" }} includeSystemEnv={false} onOk={() => {}} onClose={() => {}} />);
     await copySelected();
     expect(writeClipboardText).toHaveBeenLastCalledWith("A=1\nB=2");
-  });
-});
-
-describe("clickedSelection", () => {
-  it("plain click collapses to the clicked row", () => {
-    expect(clickedSelection(new Set([1, 2]), 3, 1, {})).toEqual(new Set([3]));
-  });
-  it("ctrl toggles; shift fills the range from the anchor either direction", () => {
-    expect(clickedSelection(new Set([1]), 2, 1, { ctrl: true })).toEqual(new Set([1, 2]));
-    expect(clickedSelection(new Set([1, 2]), 1, 1, { ctrl: true })).toEqual(new Set([2]));
-    expect(clickedSelection(new Set(), 3, 1, { shift: true })).toEqual(new Set([1, 2, 3]));
-    expect(clickedSelection(new Set(), 1, 3, { shift: true })).toEqual(new Set([1, 2, 3]));
-  });
-});
-
-describe("copiedRows", () => {
-  it("returns selected rows in index order and ignores stale indices", () => {
-    expect(copiedRows(rows, new Set([2, 0]))).toEqual([rows[0], rows[2]]);
-    expect(copiedRows(rows, new Set([9]))).toEqual([]);
-    expect(copiedRows(rows, new Set())).toEqual(rows);
-    expect(rowsText(copiedRows(rows, new Set([3, 1])))).toBe("B=2\nD=4");
   });
 });
