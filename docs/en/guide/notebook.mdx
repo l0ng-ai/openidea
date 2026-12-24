@@ -63,6 +63,13 @@ Every cell has a small toolbar:
 - **Run Cell** (code cells), or **Edit Markdown** / **Preview Markdown** (Markdown cells). Double-click a rendered Markdown cell to edit it.
 - **Move Cell Up**, **Move Cell Down**, **Insert Code Cell Below**, **Delete Cell**.
 
+Right-click a cell, or use Find Action, to divide or join cells:
+
+- **Split Cell** divides the cell at the caret. The text before the caret moves to a new cell above; the outputs stay with the text after it. Both cells keep the metadata and attachments.
+- **Merge Cell Above** and **Merge Cell Below** join the selected cell with its neighbour of the same type, with a blank line between the two texts. A merged code cell has no outputs until you run it.
+
+Undo reverts a split or a merge in one step. The commands have no shortcut by default; assign one in **Settings › Keymap**.
+
 Use **Add Code Cell** and **Add Markdown Cell** at the end of the notebook to append cells.
 
 Code cells show the execution count (`[3]`) next to the cell toolbar. Raw cells and cell types OpenIDEA doesn't know are shown read-only; their content is kept as it is.
@@ -151,4 +158,4 @@ A breakpoint goes to the cell's current code. In a cell edited since it last ran
 
 - Local kernels are Python only. A Jupyter server's other kernels can run cells, but code intelligence is for Python.
 - Interactive widgets (ipywidgets) and JavaScript outputs do not run.
-- Undo and redo are not available while cells are running.
+- Undo, redo, Split Cell and Merge Cell are not available while cells are running.
