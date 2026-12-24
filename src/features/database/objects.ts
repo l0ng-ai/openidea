@@ -108,11 +108,18 @@ export function columnReference(
 const exists = (driver: DbDriver, o: DbObjectRef) =>
   driver !== "snowflake" || (o.kind !== "index" && o.kind !== "trigger");
 
-export const canRename = (driver: DbDriver, o: DbObjectRef) =>
+/** The schema of the Oracle user a data source's `user` names: `scott` is `SCOTT`, `"scott"` stays. */
+const oracleSchema = (user: string) => {
+  const name = user.trim();
+  return /^".+"$/.test(name) ? name.slice(1, -1) : name.toUpperCase();
+};
+
+/** `user` is the data source's: Oracle renames a view only in the connected user's own schema. */
+export const canRename = (driver: DbDriver, o: DbObjectRef, user = "") =>
   driver !== "jdbc" &&
   (o.kind === "table" ||
     o.kind === "column" ||
-    (o.kind === "view" && driver !== "sqlite") ||
+    (o.kind === "view" && driver !== "sqlite" && (driver !== "oracle" || o.schema === oracleSchema(user))) ||
     (o.kind === "index" && driver === "postgres") ||
     (o.kind === "schema" && (driver === "postgres" || driver === "snowflake")));
 
@@ -137,7 +144,8 @@ export function renameSql(driver: DbDriver, o: DbObjectRef, to: string): string 
       // Snowflake resolves an unqualified new name in the session's schema: a rename could move the object.
       if (driver === "snowflake") return `alter view ${q} rename to ${qualifiedName(driver, o.schema, to)};`;
       if (driver === "postgres") return `alter view ${q} rename to ${ident(driver, to)};`;
-      if (driver === "oracle") return `rename ${q} to ${ident(driver, to)};`;
+      // Oracle's RENAME takes no schema.
+      if (driver === "oracle") return `rename ${ident(driver, o.name)} to ${ident(driver, to)};`;
       return `rename table ${q} to ${qualifiedName(driver, o.schema, to)};`;
     default:
       if (driver === "mysql" || driver === "clickhouse")
