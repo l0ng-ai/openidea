@@ -6,6 +6,8 @@ import {
   Icon,
   List,
   SearchField,
+  SegmentedControl,
+  Select,
   Spinner,
   T,
   listNavigate,
@@ -15,8 +17,11 @@ import {
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { hasPrimaryModifier } from "@/platform/keymap";
-import { relativePath, useProject } from "@/platform/project";
+import { basename, relativePath, samePath, useProject } from "@/platform/project";
+import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { useTx } from "@/platform/i18n";
+import { useGitEnabled } from "@/platform/gitEnabled";
+import type { SessionWorktree } from "@/bindings";
 import { age } from "./model";
 import {
   agentIcon,
@@ -27,6 +32,12 @@ import {
   refreshExternalSessions,
   useAgents,
 } from "./store";
+import {
+  setSessionListOptions,
+  useSessionListOptions,
+  type SessionScope,
+  type SessionSort,
+} from "./sessionListOptions";
 import styles from "./Agents.module.css";
 import { sessionTooltip } from "./sessionTooltip";
 
@@ -38,6 +49,7 @@ interface Row {
   sessionId: string;
   title: string;
   cwd: string | null;
+  /** Where it ran, shown as written when that is another project. */
   folder: string;
   updatedMs: number;
   createdMs: number | null;
@@ -45,6 +57,8 @@ interface Row {
   inUse: boolean;
   /** Has a transcript to copy; a session an ACP agent lists can only be imported. */
   forkable: boolean;
+  /** The worktree it ran in, listed for the repository only. */
+  worktree: SessionWorktree | null;
 }
 
 interface Selection {
@@ -58,10 +72,41 @@ export function ImportSessionsOverlay() {
   return open ? <ImportSessionsDialog /> : null;
 }
 
-/** `cwd` shown relative to the project; empty when it is the project root. */
-function folderOf(cwd: string | null, root: string | undefined): string {
-  if (!cwd || cwd === root) return "";
-  return root ? relativePath(root, cwd) : cwd;
+/** `cwd` shown relative to the project; another project's own folder name when it ran elsewhere. */
+function folderOf(
+  cwd: string | null,
+  root: string | undefined,
+  scope: SessionScope,
+  worktree: SessionWorktree | null,
+): string {
+  if (!cwd || (root && samePath(cwd, root))) return "";
+  if (root && isSameOrInside(cwd, root)) return relativePath(root, cwd);
+  if (worktree) {
+    const [folder, tree] = [ipcPath(cwd), ipcPath(worktree.path)];
+    return isSameOrInside(folder, tree) ? `${basename(tree)}${folder.slice(tree.length)}` : basename(folder);
+  }
+  // All-projects rows name the project they belong to, not the whole path.
+  return scope === "all" ? basename(cwd) : cwd;
+}
+
+const SCOPE_OPTIONS: { value: SessionScope; label: string }[] = [
+  { value: "project", label: "This project" },
+  { value: "repository", label: "This repository" },
+  { value: "all", label: "All projects" },
+];
+
+const SORT_OPTIONS: { value: SessionSort; label: string }[] = [
+  { value: "newest", label: "Newest first" },
+  { value: "oldest", label: "Oldest first" },
+  { value: "inUse", label: "In use first" },
+];
+
+/** Orders the listed sessions by the chosen sort, newest activity first for the ties. */
+function sortedSessions(rows: readonly Row[], sort: SessionSort): Row[] {
+  const newest = (a: Row, b: Row) => b.updatedMs - a.updatedMs;
+  if (sort === "newest") return [...rows].sort(newest);
+  if (sort === "oldest") return [...rows].sort((a, b) => a.updatedMs - b.updatedMs);
+  return [...rows].sort((a, b) => Number(b.inUse === true) - Number(a.inUse === true) || newest(a, b));
 }
 
 function ImportSessionsDialog() {
@@ -73,16 +118,26 @@ function ImportSessionsDialog() {
   const externalError = useAgents((s) => s.externalError);
   const importing = useAgents((s) => s.importing);
   const providers = useAgents((s) => s.providers);
+  const gitOn = useGitEnabled();
+  const inRepository = useProject((s) => s.project?.isGit ?? false) && gitOn;
+  const chosenScope = useSessionListOptions((s) => s.scope);
+  // The choice is shared by every project: one without Git has no repository to list.
+  const scope = chosenScope === "repository" && !inRepository ? "project" : chosenScope;
+  const sort = useSessionListOptions((s) => s.sort);
   // Scanned on every open, so sessions started meanwhile show up; no stale rows or "nothing found" first.
-  const [loading, setLoading] = useState(true);
+  const [scannedScope, setScannedScope] = useState<SessionScope | null>(null);
+  const loading = scannedScope !== scope;
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
-    void refreshExternalSessions().finally(() => live.current && setLoading(false));
     return () => {
       live.current = false;
     };
   }, []);
+  // A new scope lists again: the other project's transcripts were never read before.
+  useEffect(() => {
+    void refreshExternalSessions(scope).finally(() => live.current && setScannedScope(scope));
+  }, [scope]);
   const [query, setQuery] = useState("");
   // By key, so a filter or rescan never moves the selection onto another session.
   const [sel, setSel] = useState<Selection>({ leadKey: null, anchorKey: null, keys: null });
@@ -93,28 +148,33 @@ function ImportSessionsDialog() {
 
   const matched = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
-    return external
-      .map((s) => ({
-        key: externalKey(s.provider, s.sessionId),
-        provider: s.provider,
-        sessionId: s.sessionId,
-        title: s.title,
-        cwd: s.cwd ?? null,
-        folder: folderOf(s.cwd ?? null, root),
-        updatedMs: s.updatedMs ?? 0,
-        createdMs: s.createdMs ?? null,
-        inUse: s.inUse,
-        forkable: s.forkable,
-      }))
-      .filter((r) => !importing.has(r.key))
-      .filter(
-        (r) =>
-          !q ||
-          r.title.toLowerCase().includes(q) ||
-          r.folder.toLowerCase().includes(q) ||
-          r.sessionId.toLowerCase().includes(q),
-      );
-  }, [external, importing, query, root]);
+    return sortedSessions(
+      external
+        .map((s) => ({
+          key: externalKey(s.provider, s.sessionId),
+          provider: s.provider,
+          sessionId: s.sessionId,
+          title: s.title,
+          cwd: s.cwd ?? null,
+          folder: folderOf(s.cwd ?? null, root, scope, s.worktree ?? null),
+          updatedMs: s.updatedMs ?? 0,
+          createdMs: s.createdMs ?? null,
+          inUse: s.inUse,
+          forkable: s.forkable,
+          worktree: s.worktree ?? null,
+        }))
+        .filter((r) => !importing.has(r.key))
+        .filter(
+          (r) =>
+            !q ||
+            r.title.toLowerCase().includes(q) ||
+            r.folder.toLowerCase().includes(q) ||
+            r.worktree?.branch?.toLowerCase().includes(q) ||
+            r.sessionId.toLowerCase().includes(q),
+        ),
+      sort,
+    );
+  }, [external, importing, query, root, scope, sort]);
   // Every match is listed: the list is virtual, so a long history costs only the rows on screen.
   const view = frozen ?? matched;
 
@@ -127,7 +187,9 @@ function ImportSessionsDialog() {
   const busy = progress !== null;
   const shown = !loading && !externalError;
   // Importing a session another app has open would let both write to it: a fork is a safe copy.
-  const canFork = chosen.every((r) => r.forkable);
+  // An agent continues a session in the folder it ran in, so that folder has to exist.
+  const canImport = !chosen.some((r) => r.worktree?.missing);
+  const canFork = canImport && chosen.every((r) => r.forkable);
   const forkByDefault = canFork && chosen.some((r) => r.inUse);
 
   const select = (index: number, e?: KeyboardEvent | MouseEvent) => {
@@ -143,14 +205,16 @@ function ImportSessionsDialog() {
   };
   const selectAll = () => {
     if (busy || !view.length) return;
+    const present = view.filter((r) => !r.worktree?.missing);
+    const rows = present.length ? present : view;
     setSel({
-      leadKey: view[Math.max(lead, 0)]!.key,
-      anchorKey: view[0]!.key,
-      keys: new Set(view.map((r) => r.key)),
+      leadKey: (rows.find((r) => r.key === view[lead]?.key) ?? rows[0]!).key,
+      anchorKey: rows[0]!.key,
+      keys: new Set(rows.map((r) => r.key)),
     });
   };
   const runChosen = (fork: boolean) => {
-    if (busy || !shown || !chosen.length || (fork && !canFork)) return;
+    if (busy || !shown || !chosen.length || !(fork ? canFork : canImport)) return;
     setFrozen(chosen);
     setSel({ leadKey: chosen[0]!.key, anchorKey: chosen[0]!.key, keys: new Set(chosen.map((r) => r.key)) });
     const total = chosen.length;
@@ -223,6 +287,10 @@ function ImportSessionsDialog() {
                 ? tx`Forking ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
                 : tx`Importing ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`}
             </span>
+          ) : shown && !canImport ? (
+            <span className={styles.chooserHint}>
+              <T>The folder this session ran in is missing.</T>
+            </span>
           ) : shown && forkByDefault ? (
             <span className={styles.chooserHint}>
               <T>Another app has this session open. Fork copies it so both can continue.</T>
@@ -242,11 +310,25 @@ function ImportSessionsDialog() {
           label: importLabel,
           role: forkByDefault ? undefined : "default",
           onClick: importChosen,
-          disabled: busy || !shown || !chosen.length,
+          disabled: busy || !shown || !chosen.length || !canImport,
         },
       ]}
     >
       <div className={styles.chooser}>
+        <div className={styles.chooserControls}>
+          <SegmentedControl
+            aria-label={tx("Sessions to list")}
+            value={scope}
+            options={inRepository ? SCOPE_OPTIONS : SCOPE_OPTIONS.filter((o) => o.value !== "repository")}
+            onChange={(value) => setSessionListOptions({ scope: value })}
+          />
+          <Select
+            value={sort}
+            options={SORT_OPTIONS}
+            onChange={(value) => setSessionListOptions({ sort: value })}
+            aria-label={tx("Sort sessions")}
+          />
+        </div>
         <SearchField
           value={query}
           onChange={setQuery}
@@ -285,7 +367,15 @@ function ImportSessionsDialog() {
               aria-label={tx("Sessions from other apps")}
               empty={
                 <div className={styles.empty}>
-                  {query.trim() ? <T>No matching sessions</T> : <T>No sessions from other apps</T>}
+                  {query.trim() ? (
+                    <T>No matching sessions</T>
+                  ) : scope === "all" ? (
+                    <T>No sessions on this machine</T>
+                  ) : scope === "repository" ? (
+                    <T>No sessions in this repository</T>
+                  ) : (
+                    <T>No sessions in this project</T>
+                  )}
                 </div>
               }
               renderItem={(r) => (
@@ -293,6 +383,17 @@ function ImportSessionsDialog() {
                   <Icon name={agentIcon(r.provider, providers)} size={16} label={providerName(r.provider)} />
                   <span className={styles.title}>{r.title}</span>
                   {r.folder && <span className={styles.chooserFolder}>{r.folder}</span>}
+                  {r.worktree?.branch && (
+                    <span className={styles.chooserBranch}>
+                      <Icon name="branch" size={12} />
+                      <span>{r.worktree.branch}</span>
+                    </span>
+                  )}
+                  {r.worktree?.missing && (
+                    <span className={styles.inUse}>
+                      <T>Missing</T>
+                    </span>
+                  )}
                   {r.inUse && (
                     <span className={styles.inUse} title={tx("Open in another app")}>
                       <T>In use</T>

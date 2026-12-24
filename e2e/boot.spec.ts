@@ -12,6 +12,27 @@ test("a module evaluation failure replaces the splash with copyable details", as
   await expect(page.getByRole("link", { name: "Report an issue" })).toHaveAttribute("href", /github.com/);
 });
 
+test("a startup script that fails to load once doesn't stop the app from starting", async ({ page }) => {
+  let failures = 1;
+  await page.route("**/src/main.tsx", (route) => (failures-- > 0 ? route.abort() : route.continue()));
+  await page.goto("/");
+  await expect(page.locator("#splash")).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator("#boot-error")).toHaveCount(0);
+  expect(failures).toBeLessThan(0);
+});
+
+test("a startup script that keeps failing shows the failure, and Try again starts over", async ({ page }) => {
+  let broken = true;
+  await page.route("**/src/main.tsx", (route) => (broken ? route.abort() : route.continue()));
+  await page.goto("/");
+  await expect(page.getByRole("textbox", { name: "Startup error details" })).toHaveValue(
+    /Could not load startup script: .*main\.tsx/,
+  );
+  broken = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator("#splash, #boot-error")).toHaveCount(0, { timeout: 30_000 });
+});
+
 test("an unresolved module gets a startup timeout", async ({ page }) => {
   await page.clock.install();
   await page.route("**/src/main.tsx", (route) =>

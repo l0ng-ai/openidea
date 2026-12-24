@@ -199,7 +199,7 @@ impl NotebookService {
     }
 
     pub(crate) fn open_for(&self, path: &Path, window: &str) -> IdeResult<NotebookSnapshot> {
-        let path = dunce::canonicalize(path)?;
+        let path = ide_core::canonicalize(path)?;
         // Serialize first load with path insertion: split views share one incarnation.
         let mut registry = self.registry.lock();
         if registry.stopped {
@@ -795,7 +795,7 @@ mod tests {
         let opened = service.open(&dir.path().join("session.ipynb")).unwrap();
         assert_eq!(
             service.path_of(&opened.id).unwrap(),
-            dunce::canonicalize(dir.path().join("session.ipynb")).unwrap()
+            ide_core::canonicalize(dir.path().join("session.ipynb")).unwrap()
         );
         let edit = NotebookEdit::SetSource { cell: "second".into(), source: "print(x + 1)".into() };
         let edited = service.edit(&opened.id, opened.version, edit).unwrap();
@@ -841,7 +841,7 @@ mod tests {
     async fn the_notebook_path_reaches_the_ui_as_the_project_tree_names_it() {
         let (dir, service, _) = fixture();
         let ui_path =
-            format!("{}/session.ipynb", ide_core::ipc_path::to_ipc(&dunce::canonicalize(dir.path()).unwrap()));
+            format!("{}/session.ipynb", ide_core::ipc_path::to_ipc(&ide_core::canonicalize(dir.path()).unwrap()));
         let snapshot = service.open(Path::new(&ui_path)).unwrap();
         assert_eq!(serde_json::to_value(&snapshot).unwrap()["path"], ui_path);
         service.shutdown().await;

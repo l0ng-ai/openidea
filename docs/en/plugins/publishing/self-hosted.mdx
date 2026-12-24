@@ -23,11 +23,12 @@ With `--publisher`, `--name` and `--key`, `index`:
 
 Without a key, `index` lists every package in the folder, each checked against the publishers the index already has. A package from a publisher the index doesn't know is refused.
 
-| Option                | Meaning                                                                                                                      |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `--out FILE`          | Write the index somewhere other than `<dir>/index.json`                                                                      |
-| `--download-base URL` | Write absolute download URLs (`<URL>/<file>`), so each version stays where it was first published                            |
-| `--previous-key F`    | The publisher's earlier key, which endorses the new `--key` (see [key rotation](/en/plugins/publishing/policy#key-rotation)) |
+| Option                                     | Meaning                                                                                                                      |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `--out FILE`                               | Write the index somewhere other than `<dir>/index.json`                                                                      |
+| `--download-base URL`                      | Write absolute download URLs (`<URL>/<file>`), so each version stays where it was first published                            |
+| `--screenshots DIR --screenshots-base URL` | Write the plugins' screenshots to `DIR`, served at `URL`, instead of `<dir>/screenshots` next to the index                   |
+| `--previous-key F`                         | The publisher's earlier key, which endorses the new `--key` (see [key rotation](/en/plugins/publishing/policy#key-rotation)) |
 
 `index` refuses to rewrite an index in a newer format than the tool writes; update `openidea-plugin` first.
 
@@ -74,6 +75,8 @@ The IDE reads one index. If you want users to keep seeing the registry's plugins
       "digest": "<BLAKE3 digest of the package contents>",
       "capabilities": ["project.read"],
       "engine": "^1.0, ^1.4",
+      "publishedAt": 1700000000,
+      "updatedAt": 1700010000,
       "categories": ["tools"],
       "icon": { "light": "<svg …>", "dark": null }
     }
@@ -95,6 +98,10 @@ The IDE reads one index. If you want users to keep seeing the registry's plugins
 | `moved`                        | Optional URL of the index that replaces this one                                                                                                       |
 
 `openidea-plugin` has no command for revocations: add entries to `revoked`, or set `"revoked": true` on a key, by editing `index.json`. `index` and `merge` keep them.
+
+The **Sort By** menu ranks rated plugins by average stars, then review count. Unrated plugins come last. Rating is disabled when the index has no ratings.
+
+Date sorting uses two optional Unix timestamps in seconds. `publishedAt` marks the first listing of the plugin and `updatedAt` the listing of this version. Plugins without a date sort last. A date option is disabled if the entire index lacks that date.
 
 ## Compatibility of the format
 

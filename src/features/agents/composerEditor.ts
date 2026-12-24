@@ -6,8 +6,8 @@
  * A chip moves and deletes as one piece. Backspace right after one turns it back into its
  * text to edit (the completion opens on it); it folds again once the caret leaves it.
  *
- * Web links (`https://…`, `[label](url)`) are chips too, once the caret leaves them: a click
- * opens the page.
+ * Links to an issue, a pull request or a commit, and `[label](url)`, are chips too once the caret
+ * leaves them: a click opens the page. Any other URL stays as written.
  *
  * A ``` block (pasted code or terminal output) is a card while the caret is outside it; a click
  * on the card, or the caret at its end, opens it as text.
@@ -26,7 +26,7 @@ import {
   type FileRef,
   type Mention,
 } from "./composerModel";
-import { linkSpans } from "./composerLinks";
+import { linkInfo, linkSpans } from "./composerLinks";
 import { chipElement, chipStyles, codeCardElement, linkChipElement, openReference } from "./ReferenceChip";
 import { imagePlaceholders, retainedImages } from "./composerImages";
 import { imageSrc } from "./imageActions";
@@ -285,7 +285,9 @@ class ArgHintWidget extends WidgetType {
 }
 
 const quoteMarker = Decoration.replace({});
-const codeLine = Decoration.line({ class: chipStyles.codeLine });
+/** A fence line hidden while the caret edits inside its block (the text stays in the draft). */
+const hiddenFenceLine = Decoration.line({ class: chipStyles.hiddenFence });
+const hiddenFence = Decoration.replace({});
 
 interface Painted {
   decorations: DecorationSet;
@@ -311,8 +313,27 @@ function paint(state: EditorState): Painted {
     const from = doc.line(fence.open + 1).from;
     const to = doc.line(fence.close + 1).to;
     for (let n = fence.open + 1; n <= fence.close + 1; n++) coded.add(n);
-    if (head > from && head <= to) {
-      for (let n = fence.open + 1; n <= fence.close + 1; n++) decorations.push(codeLine.range(doc.line(n).from));
+    const isPlainMarkdown = fence.info.trim() === "";
+    if (isPlainMarkdown || (head > from && head <= to)) {
+      // Hide both fence lines while the caret edits inside the block (and always for plain
+      // markdown blocks, which stay as a shaded rounded zone instead of collapsing to a card).
+      for (let n = fence.open + 1; n <= fence.close + 1; n++) {
+        const line = doc.line(n);
+        const isFence = n === fence.open + 1 || n === fence.close + 1;
+        if (isFence) {
+          decorations.push(hiddenFenceLine.range(line.from));
+          if (line.length > 0) decorations.push(hiddenFence.range(line.from, line.to));
+          continue;
+        }
+        const cls = [
+          chipStyles.codeBlock,
+          n === fence.open + 2 ? chipStyles.codeBlockFirst : "",
+          n === fence.close ? chipStyles.codeBlockLast : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        decorations.push(Decoration.line({ class: cls }).range(line.from));
+      }
       continue;
     }
     const body =
@@ -340,8 +361,10 @@ function paint(state: EditorState): Painted {
         continue;
       }
       if (token.kind === "link") {
+        // A chip of a plain page would hide the scheme and the query and say nothing more.
+        const plain = !token.label && linkInfo(token.url!).kind === "web";
         // Still being typed or pasted (the caret at its end), or opened to edit: as text.
-        if (editing === token.from || (selection.empty && head > token.from && head <= token.to)) {
+        if (plain || editing === token.from || (selection.empty && head > token.from && head <= token.to)) {
           decorations.push(Decoration.mark({ class: chipStyles.pending }).range(token.from, token.to));
           continue;
         }

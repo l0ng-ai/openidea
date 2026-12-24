@@ -6,7 +6,7 @@
 
 use crate::server::{Running, Server};
 use crate::{LspManager, virtual_doc};
-use ide_core::{DocId, IdeEvent};
+use ide_core::{CancellationToken, DocId, IdeEvent};
 use ide_jsonrpc::RpcError;
 use lsp_types as lsp;
 use serde_json::{Value, json};
@@ -17,6 +17,9 @@ use std::time::Duration;
 /// How long typing must pause before a changed file is pulled again.
 pub(crate) const AFTER_EDIT: Duration = Duration::from_millis(300);
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// First compilation of a large C# solution in Roslyn (e.g. a multi-project Unity workspace)
+/// can exceed 30 s; aborting the pull early cancels Roslyn's compilation before it can cache.
+const ROSLYN_TIMEOUT: Duration = Duration::from_secs(300);
 /// Retries of a pull the server cancelled (`ServerCancelled`, e.g. while indexing).
 const RETRIES: u32 = 20;
 
@@ -52,12 +55,10 @@ impl LspManager {
                 .filter(|a| only.is_none_or(|s| s.id == a.server.id))
                 .filter_map(|a| {
                     let run = a.server.running()?;
-                    (a.opened_gen == Some(run.generation) && provides_pull(&run)).then(|| PullTarget {
-                        server: a.server.clone(),
-                        run,
-                        path: d.path.clone(),
-                        uri: d.uri.clone(),
-                    })
+                    (a.opened_gen == Some(run.generation)
+                        && provides_pull(&run)
+                        && !a.server.roslyn_loading_workspace(&run))
+                    .then(|| PullTarget { server: a.server.clone(), run, path: d.path.clone(), uri: d.uri.clone() })
                 })
                 .collect()
         };
@@ -65,12 +66,17 @@ impl LspManager {
             if t.server.suppresses_diagnostics(&t.path) {
                 continue;
             }
-            let pull = t.server.next_pull(&t.path);
+            let (pull, cancel) = t.server.next_pull(&t.path);
             let me = self.me.clone();
             self.runtime.spawn(async move {
-                tokio::time::sleep(delay).await;
+                if !delay.is_zero() {
+                    tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                }
                 if let Some(me) = me.upgrade() {
-                    me.pull(t, pull).await;
+                    me.pull(t, pull, cancel).await;
                 }
             });
         }
@@ -159,9 +165,9 @@ impl LspManager {
         }
     }
 
-    async fn pull(&self, t: PullTarget, pull: u64) {
+    async fn pull(&self, t: PullTarget, pull: u64, cancel: CancellationToken) {
         let (server, path) = (t.server.clone(), t.path.clone());
-        self.pull_and_show(t, pull).await;
+        self.pull_and_show(t, pull, cancel).await;
         let again = {
             let mut pulling = server.pulling.lock();
             if pulling.get(&path) == Some(&pull) {
@@ -179,10 +185,10 @@ impl LspManager {
         }
     }
 
-    async fn pull_and_show(&self, t: PullTarget, pull: u64) {
+    async fn pull_and_show(&self, t: PullTarget, pull: u64, cancel: CancellationToken) {
         let mut attempt = 0;
         loop {
-            if !t.server.is_latest_pull(&t.path, pull) {
+            if cancel.is_cancelled() || !t.server.is_latest_pull(&t.path, pull) {
                 return;
             }
             let mut params = json!({ "textDocument": { "uri": t.uri } });
@@ -194,23 +200,33 @@ impl LspManager {
             }
             // Ids only grow: an older pull reaching this point late does not hide a newer one.
             t.server.pulling.lock().entry(t.path.clone()).and_modify(|p| *p = (*p).max(pull)).or_insert(pull);
-            let request = t.run.peer.request::<Value, Value>("textDocument/diagnostic", params, None);
-            let report = match tokio::time::timeout(TIMEOUT, request).await {
+            let timeout = if t.server.name == crate::roslyn::NAME { ROSLYN_TIMEOUT } else { TIMEOUT };
+            let request = t.run.peer.request::<Value, Value>("textDocument/diagnostic", params, Some(cancel.clone()));
+            let report = match tokio::time::timeout(timeout, request).await {
                 Ok(Ok(report)) => report,
-                // This request has no cancellation of its own: the server cancelled it
-                // (`ServerCancelled` while busy, which asks to be asked again).
+                // Superseded by a newer pull or closed file: stop without retrying.
+                Ok(Err(RpcError::Cancelled)) if cancel.is_cancelled() => return,
+                // The server cancelled it (`ServerCancelled` while busy, which asks to be asked again).
                 Ok(Err(RpcError::Cancelled)) if attempt < RETRIES => {
                     attempt += 1;
-                    tokio::time::sleep(Duration::from_millis(250 * u64::from(attempt.min(8)))).await;
+                    tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        _ = tokio::time::sleep(Duration::from_millis(250 * u64::from(attempt.min(8)))) => {}
+                    }
                     continue;
                 }
                 // The server's text moved on while the request was in flight
                 // (`ContentModified`, e.g. rust-analyzer mid-analysis after an edit): ask again
                 // like a cancel, else an edit that interrupted the pull leaves the file stale
                 // until the next edit or save.
-                Ok(Err(RpcError::Server { code: ide_jsonrpc::codes::CONTENT_MODIFIED, .. })) if attempt < RETRIES => {
+                Ok(Err(RpcError::Server { code: ide_jsonrpc::codes::CONTENT_MODIFIED, .. }))
+                    if !cancel.is_cancelled() && attempt < RETRIES =>
+                {
                     attempt += 1;
-                    tokio::time::sleep(Duration::from_millis(250 * u64::from(attempt.min(8)))).await;
+                    tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        _ = tokio::time::sleep(Duration::from_millis(250 * u64::from(attempt.min(8)))) => {}
+                    }
                     continue;
                 }
                 Ok(Err(e)) => {

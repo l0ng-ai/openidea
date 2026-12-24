@@ -112,7 +112,14 @@ async fn real_editor_attach_breakpoint_step_variables_and_detach() {
         .set_breakpoints(
             "smoke",
             source.clone(),
-            vec![Breakpoint { line, condition: None, hit_condition: None, log_message: None, enabled: true }],
+            vec![Breakpoint {
+                line,
+                condition: None,
+                hit_condition: None,
+                log_message: None,
+                suspend_thread: false,
+                enabled: true,
+            }],
         )
         .await
         .unwrap();

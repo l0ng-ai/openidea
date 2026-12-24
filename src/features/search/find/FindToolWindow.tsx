@@ -33,11 +33,13 @@ import {
   groupState,
   loadReplacePreview,
   pendingUsages,
+  remapExcluded,
   replaceTargets,
   skipTargets,
   startReplace,
   summaryText,
   toggleExcluded,
+  type AppliedReplace,
   type ReplaceMarks,
   type ReplaceProgress,
   type ReplaceRun,
@@ -193,27 +195,28 @@ function FindTabView({ tab }: { tab: FindTab }) {
 
   const replace = async (usages: Usage[], allInScope = false) => {
     if (tab.replacement === null || !usages.length || running) return;
+    const applied: AppliedReplace[] = [];
     const run = startReplace(
       {
         query: tab.query,
         replacement: tab.replacement,
         preserveCase: !!tab.preserveCase,
-        targets: allInScope ? skipTargets(roots.flatMap(nodeGroups), marks) : replaceTargets(usages),
+        targets: allInScope ? skipTargets(marks) : replaceTargets(usages),
         allInScope,
       },
-      setProgress,
+      { onProgress: setProgress, onApplied: (file) => applied.push(file) },
     );
     setRunning(run);
+    let completed = false;
     try {
       const summary = await run.result;
+      completed = true;
       notifications().notify({
         group: "search",
         level: summary.failed || summary.unsaved ? "warning" : "info",
         title: summaryText(summary),
         key: "search.replace",
       });
-      // Replaced usages disappear from the view, as in IDEA; exclusions are kept.
-      rerunFindTab(tab.id);
     } catch (e) {
       notifications().notify({
         group: "search",
@@ -222,6 +225,12 @@ function FindTabView({ tab }: { tab: FindTab }) {
         body: String((e as Error)?.message ?? e),
       });
     } finally {
+      if (completed || applied.length) {
+        const current = useFindMarks.getState().byTab[tab.id] ?? NO_MARKS;
+        const next = remapExcluded(current, applied);
+        if (next !== current) setFindMarks(tab.id, next);
+        rerunFindTab(tab.id);
+      }
       setRunning(null);
       setProgress(null);
     }

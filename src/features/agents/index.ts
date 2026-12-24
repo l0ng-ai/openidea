@@ -17,6 +17,7 @@ import { Badge, lazyComponent, lazyWhen } from "@/ui";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { call, commands } from "@/platform/ipc";
 import {
+  type CommitMessageTarget,
   maybeEditorService,
   notifyTabTitlesChanged,
   provideAgentsService,
@@ -127,6 +128,15 @@ export { activateSettingsPages } from "./settingsPages";
 function AutomationPromptMark() {
   const changed = useAutomations((s) => s.draftPrompt !== (s.dialog.editing?.prompt.text ?? ""));
   return changed ? createElement(Badge, { dot: true, tone: "accent", children: tx("Unsaved prompt changes") }) : null;
+}
+
+function isCommitMessageTarget(arg: unknown): arg is CommitMessageTarget {
+  const target = arg as Partial<CommitMessageTarget> | undefined;
+  return (
+    typeof target?.changes === "function" &&
+    typeof target.revision === "function" &&
+    typeof target.setMessage === "function"
+  );
 }
 
 function trackAgentButtonSetting(): () => void {
@@ -338,6 +348,7 @@ export function activate(): () => void {
       trailing: (input) => createElement(TaskStatusMark, { task: (input.data as { task: string }).task }),
       // Tabs of tasks deleted meanwhile are closed when the tasks load (`connect`).
       restorable: true,
+      listedInRecent: true,
       canNavigate: (input, open) => {
         if (open) return true;
         const task = (input.data as { task?: string } | undefined)?.task;
@@ -788,9 +799,9 @@ export function activate(): () => void {
         when: "projectOpen && vcsAvailable",
         keywords: ["agent", "commit", "message", "ai", "copilot", "generate"],
         indicatesRunning: true,
-        run: async () => {
+        run: async ({ arg }) => {
           const { generateCommitMessage } = await import("./commitMessage");
-          await generateCommitMessage();
+          await generateCommitMessage(isCommitMessageTarget(arg) ? arg : undefined);
         },
       },
       {

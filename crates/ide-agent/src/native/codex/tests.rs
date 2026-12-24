@@ -7,6 +7,7 @@
 
 use super::translate::*;
 use super::*;
+use crate::{AgentEntry, AgentToolStatus};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -109,6 +110,9 @@ for line in sys.stdin:
     elif method == 'config/read':
         result = {'config': {'model': 'one', 'model_reasoning_effort': 'high',
             'approval_policy': 'never', 'sandbox_mode': 'danger-full-access'}}
+    elif method == 'configRequirements/read':
+        result = {'requirements': {'allowedSandboxModes': ['workspace-write', 'read-only'],
+            'allowedApprovalPolicies': ['on-request', 'untrusted']}}
     elif method == 'model/list':
         cursor = request['params']['cursor']
         model = 'one' if cursor is None else 'two'
@@ -162,7 +166,9 @@ for line in sys.stdin:
     };
     assert_eq!(current("model"), "one");
     assert_eq!(current(EFFORT), "high");
-    assert_eq!(current(MODE), "full-access");
+    // `config/read` spells full access, but the managed baseline does not allow it: the
+    // mode falls back to the closest one the requirements permit.
+    assert_eq!(current(MODE), "auto");
     assert!(found.config.iter().any(|o| o.id == SERVICE_TIER));
     assert!(found.levels["one"].iter().any(|o| o.id == SERVICE_TIER));
     assert!(found.levels["two"].iter().all(|o| o.id != SERVICE_TIER));
@@ -170,11 +176,11 @@ for line in sys.stdin:
     let requests: Vec<Value> = requests.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(
         requests.iter().map(|r| r["method"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["initialize", "initialized", "model/list", "model/list", "config/read"]
+        ["initialize", "initialized", "configRequirements/read", "model/list", "model/list", "config/read"]
     );
-    assert_eq!(requests[2]["params"]["cursor"], Value::Null);
-    assert_eq!(requests[3]["params"]["cursor"], "second-page");
-    assert_eq!(requests[4]["params"]["cwd"], tmp.path().to_string_lossy().into_owned());
+    assert_eq!(requests[3]["params"]["cursor"], Value::Null);
+    assert_eq!(requests[4]["params"]["cursor"], "second-page");
+    assert_eq!(requests[5]["params"]["cwd"], tmp.path().to_string_lossy().into_owned());
     let pid = std::fs::read_to_string(tmp.path().join("pid")).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -202,20 +208,26 @@ fn fast_is_offered_only_when_the_model_advertises_it() {
         model.as_object_mut().unwrap().extend(capability.as_object().unwrap().clone());
         let models = models_of(&json!({ "data": [model, { "id": "unsupported" }] }));
         let mut settings = Settings::of(&json!({}), &models);
-        let options = config_options(&models, &settings);
+        let options = config_options_allowed(&models, &settings, None);
         let fast = options.as_array().unwrap().iter().find(|o| o["id"] == "service_tier").expect("Fast option");
         assert_eq!(fast["category"], "model_config");
         assert_eq!(fast["currentValue"], "false");
-        assert!(settings.set(&models, "service_tier", "true").is_ok());
-        assert!(settings.set(&models, "service_tier", "invalid").is_err());
+        assert!(settings.set_allowed(&models, "service_tier", "true", None).is_ok());
+        assert!(settings.set_allowed(&models, "service_tier", "invalid", None).is_err());
         let selected = settings.service_tier_override(&models).map(str::to_owned);
-        settings.set(&models, "model", "unsupported").unwrap();
-        assert!(config_options(&models, &settings).as_array().unwrap().iter().all(|o| o["id"] != "service_tier"));
-        assert!(settings.set(&models, "service_tier", "true").is_err());
+        settings.set_allowed(&models, "model", "unsupported", None).unwrap();
+        assert!(
+            config_options_allowed(&models, &settings, None)
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|o| o["id"] != "service_tier")
+        );
+        assert!(settings.set_allowed(&models, "service_tier", "true", None).is_err());
         assert_eq!(settings.service_tier_override(&models), Some("default"));
-        settings.set(&models, "model", "supported").unwrap();
+        settings.set_allowed(&models, "model", "supported", None).unwrap();
         assert_eq!(settings.service_tier_override(&models), selected.as_deref());
-        let options = config_options(&models, &settings);
+        let options = config_options_allowed(&models, &settings, None);
         assert_eq!(
             options.as_array().unwrap().iter().find(|o| o["id"] == SERVICE_TIER).unwrap()["currentValue"],
             "true"
@@ -226,7 +238,13 @@ fn fast_is_offered_only_when_the_model_advertises_it() {
         model.as_object_mut().unwrap().extend(capability.as_object().unwrap().clone());
         let models = models_of(&json!({ "data": [model] }));
         let settings = Settings::of(&json!({}), &models);
-        assert!(config_options(&models, &settings).as_array().unwrap().iter().all(|o| o["id"] != "service_tier"));
+        assert!(
+            config_options_allowed(&models, &settings, None)
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|o| o["id"] != "service_tier")
+        );
     }
 }
 
@@ -244,15 +262,15 @@ fn fast_defaults_do_not_become_user_overrides() {
         (json!({ "serviceTier": "default" }), "false"),
     ] {
         let mut settings = Settings::of(&reported, &models);
-        let options = config_options(&models, &settings);
+        let options = config_options_allowed(&models, &settings, None);
         assert_eq!(
             options.as_array().unwrap().iter().find(|o| o["id"] == SERVICE_TIER).unwrap()["currentValue"],
             current
         );
         assert_eq!(settings.service_tier_override(&models), None);
-        settings.set(&models, SERVICE_TIER, "true").unwrap();
+        settings.set_allowed(&models, SERVICE_TIER, "true", None).unwrap();
         assert_eq!(settings.service_tier_override(&models), Some("fast"));
-        settings.set(&models, SERVICE_TIER, "false").unwrap();
+        settings.set_allowed(&models, SERVICE_TIER, "false", None).unwrap();
         assert_eq!(settings.service_tier_override(&models), Some("default"));
     }
 }
@@ -298,6 +316,128 @@ fn configured_values_fill_the_discovery_defaults() {
     assert!(!s.reports_reviewer);
 }
 
+fn modes_of(options: &Value) -> Vec<String> {
+    options
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == MODE)
+        .unwrap()
+        .pointer("/options")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["value"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn enterprise_requirements_hide_forbidden_modes() {
+    // What a configRequirements/read reply carries on an enterprise-managed baseline.
+    let enterprise = Requirements::of(&json!({"requirements": {
+        "allowedSandboxModes": ["workspace-write", "read-only"],
+        "allowedApprovalPolicies": ["on-request", "untrusted"]
+    }}));
+    assert_eq!(
+        enterprise,
+        Requirements {
+            sandbox_modes: Some(["workspace-write".into(), "read-only".into()].into()),
+            approval_policies: Some(["on-request".into(), "untrusted".into()].into()),
+        }
+    );
+    for mode in [Mode::ReadOnly, Mode::Ask, Mode::Auto] {
+        assert!(enterprise.allows(mode));
+    }
+    assert!(!enterprise.allows(Mode::FullAccess));
+
+    let models = models();
+    let mut s = Settings::of(&json!({"sandbox": {"type": "dangerFullAccess"}, "approvalPolicy": "never"}), &models);
+    assert_eq!(s.mode, Mode::FullAccess);
+    assert!(s.set_allowed(&models, MODE, "full-access", Some(&enterprise)).is_err());
+    s.fit_mode(&enterprise);
+    assert_eq!(s.mode, Mode::Auto, "a forbidden mode falls back to the closest allowed one");
+    let options = config_options_allowed(&models, &s, Some(&enterprise));
+    assert_eq!(modes_of(&options), ["read-only", "ask", "auto", "auto-review"], "Full Access is hidden");
+    assert_eq!(options.as_array().unwrap().iter().find(|o| o["id"] == MODE).unwrap()["currentValue"], "auto");
+}
+
+#[test]
+fn a_forbidden_mode_falls_back_to_a_stricter_one_first() {
+    let fitted = |mode: Mode, sandbox: &[&str], approval: &[&str]| {
+        let r = Requirements::of(&json!({"requirements": {
+            "allowedSandboxModes": sandbox, "allowedApprovalPolicies": approval
+        }}));
+        let mut s = Settings { mode, ..Settings::of(&json!({}), &models()) };
+        s.fit_mode(&r);
+        s.mode
+    };
+    let workspace = ["workspace-write"];
+    assert_eq!(fitted(Mode::AutoReview, &workspace, &["untrusted"]), Mode::Ask);
+    assert_eq!(fitted(Mode::Auto, &["read-only", "danger-full-access"], &["on-request", "never"]), Mode::ReadOnly);
+    assert_eq!(fitted(Mode::ReadOnly, &workspace, &["on-request", "untrusted"]), Mode::Ask, "the strictest one left");
+}
+
+#[test]
+fn missing_or_null_requirements_leave_modes_unrestricted() {
+    let models = models();
+    let mut s = Settings::of(&json!({}), &models);
+    for reply in [
+        json!({"requirements": null}),
+        json!({}),
+        // Null lists inside the requirements object are not restrictions either.
+        json!({"requirements": {"allowedSandboxModes": null, "allowedApprovalPolicies": null}}),
+        json!({"error": {"code": -32601, "message": "unsupported"}}),
+    ] {
+        let r = Requirements::of(&reply);
+        assert!(r.allows(Mode::FullAccess), "{reply}");
+        s.set_allowed(&models, MODE, "full-access", None).unwrap();
+        s.fit_mode(&r);
+        assert_eq!(s.mode, Mode::FullAccess, "{reply}");
+        let options = config_options_allowed(&models, &s, Some(&r));
+        assert_eq!(modes_of(&options), ["read-only", "ask", "auto", "auto-review", "full-access"], "{reply}");
+        assert!(!s.set_allowed(&models, MODE, "full-access", Some(&r)).is_err(), "{reply}");
+    }
+}
+
+#[test]
+fn partial_requirements_restrict_only_the_dimension_they_name() {
+    let models = models();
+    let mut s = Settings::of(&json!({}), &models);
+    // Only the sandbox list is set: the approval dimension stays unrestricted.
+    let sandbox_only = Requirements::of(&json!({"requirements": {"allowedSandboxModes": ["read-only"]}}));
+    let options = config_options_allowed(&models, &s, Some(&sandbox_only));
+    assert_eq!(modes_of(&options), ["read-only"], "only read-only's sandbox is allowed");
+    assert!(s.set_allowed(&models, MODE, "full-access", Some(&sandbox_only)).is_err());
+    // Only the approval list is set: the sandbox dimension stays unrestricted.
+    let approval_only = Requirements::of(&json!({"requirements": {"allowedApprovalPolicies": ["never"]}}));
+    let options = config_options_allowed(&models, &s, Some(&approval_only));
+    assert_eq!(modes_of(&options), ["full-access"], "only never's approvals are allowed");
+}
+
+#[test]
+fn an_allowed_set_without_modes_keeps_the_picker_full() {
+    let models = models();
+    // Empty-but-nonnull lists allow nothing; the picker must never end up empty.
+    let none = Requirements::of(&json!({"requirements": {"allowedSandboxModes": [], "allowedApprovalPolicies": []}}));
+    assert!(!none.allows(Mode::ReadOnly));
+    let mut s = Settings::of(&json!({}), &models);
+    s.set_allowed(&models, MODE, "auto", None).unwrap();
+    s.fit_mode(&none);
+    assert_eq!(s.mode, Mode::Auto, "nothing allowed keeps the current mode");
+    let options = config_options_allowed(&models, &s, Some(&none));
+    assert_eq!(modes_of(&options), ["read-only", "ask", "auto", "auto-review", "full-access"]);
+    // Unknown wire values are ignored: only modes named by the lists are offered.
+    let unknown = Requirements::of(&json!({"requirements": {
+        "allowedSandboxModes": ["read-only", "made-up"],
+        "allowedApprovalPolicies": ["never", "on-request", "untrusted"]
+    }}));
+    let options = config_options_allowed(&models, &s, Some(&unknown));
+    assert_eq!(modes_of(&options), ["read-only"]);
+    assert!(s.set_allowed(&models, MODE, "full-access", Some(&unknown)).is_err());
+    s.set_allowed(&models, MODE, "read-only", Some(&unknown)).unwrap();
+}
+
 fn models() -> Vec<ModelInfo> {
     models_of(&json!({"data": [
         {"id": "big", "model": "big", "displayName": "Big", "description": "d", "hidden": false, "isDefault": true,
@@ -330,7 +470,7 @@ fn settings_follow_the_thread_and_the_models() {
         }
     );
 
-    let options = config_options(&models, &s);
+    let options = config_options_allowed(&models, &s, None);
     let ids: Vec<&str> = options.as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect();
     assert_eq!(ids, [MODEL, EFFORT, MODE, COLLABORATION_MODE]);
     // The modes carry the names IntelliJ IDEA gives Codex's modes; their ids are what tasks store.
@@ -357,30 +497,30 @@ fn settings_follow_the_thread_and_the_models() {
     assert_eq!(options[3]["currentValue"], "default");
 
     // A model without efforts drops the option; its slug is what codex gets.
-    s.set(&models, MODEL, "plain").unwrap();
+    s.set_allowed(&models, MODEL, "plain", None).unwrap();
     assert_eq!((s.effort.as_deref(), s.model_slug(&models).as_str()), (None, "plain-slug"));
-    assert_eq!(config_options(&models, &s).as_array().unwrap().len(), 3);
-    assert!(s.set(&models, EFFORT, "low").is_err());
-    assert!(s.set(&models, MODEL, "nope").is_err());
+    assert_eq!(config_options_allowed(&models, &s, None).as_array().unwrap().len(), 3);
+    assert!(s.set_allowed(&models, EFFORT, "low", None).is_err());
+    assert!(s.set_allowed(&models, MODEL, "nope", None).is_err());
     // A typed model codex doesn't list (a relay's) is sent as written, without another model's effort.
     let mut relay = Settings::of(&result, &models);
     relay.set_unlisted_model("relay/glm-6");
     assert_eq!((relay.effort.as_deref(), relay.model_slug(&models).as_str()), (None, "relay/glm-6"));
-    let options = config_options(&models, &relay);
+    let options = config_options_allowed(&models, &relay, None);
     assert_eq!(options[0]["currentValue"], "relay/glm-6");
     assert_eq!(options[0]["options"][2], json!({"value": "relay/glm-6", "name": "relay/glm-6"}));
     assert_eq!(options[1]["id"], MODE, "no effort is made up for it");
-    s.set(&models, MODE, "full-access").unwrap();
+    s.set_allowed(&models, MODE, "full-access", None).unwrap();
     assert_eq!((s.mode.approval_policy(), s.mode.sandbox_policy()), ("never", json!({"type": "dangerFullAccess"})));
-    s.set(&models, COLLABORATION_MODE, PLAN_COLLABORATION_MODE).unwrap();
+    s.set_allowed(&models, COLLABORATION_MODE, PLAN_COLLABORATION_MODE, None).unwrap();
     assert_eq!(collaboration_mode(&s, &models)["mode"], PLAN_COLLABORATION_MODE);
-    s.set(&models, COLLABORATION_MODE, DEFAULT_COLLABORATION_MODE).unwrap();
+    s.set_allowed(&models, COLLABORATION_MODE, DEFAULT_COLLABORATION_MODE, None).unwrap();
     assert_eq!(collaboration_mode(&s, &models)["mode"], DEFAULT_COLLABORATION_MODE);
 
     // A model codex runs that it doesn't list is still offered.
     let s = Settings::of(&json!({"model": "custom", "sandbox": {"type": "readOnly"}}), &models);
     assert_eq!(s.mode, Mode::ReadOnly);
-    let options = config_options(&models, &s);
+    let options = config_options_allowed(&models, &s, None);
     assert_eq!(options[0]["options"][2], json!({"value": "custom", "name": "custom"}));
 }
 
@@ -402,6 +542,12 @@ fn prompts_become_user_input() {
             json!({"type": "image", "url": "data:image/jpeg;base64,AAA"}),
         ]
     );
+
+    // Blob resources fall back to their file path rather than being dropped.
+    let blob_input = user_input(&json!([
+        {"type": "resource", "resource": {"uri": "file:///p/my%20spec.pdf", "mimeType": "application/pdf", "blob": "JVBERi0="}},
+    ]));
+    assert_eq!(blob_input, vec![json!({"type": "text", "text": "/p/my spec.pdf"})]);
 }
 
 #[test]
@@ -469,6 +615,41 @@ fn commands_are_titled_by_what_they_do() {
     assert_eq!((call["sessionUpdate"].as_str(), call["status"].as_str()), (Some("tool_call_update"), Some("failed")));
     assert_eq!(call["title"], "/bin/zsh -lc 'x'");
     assert_eq!(call["rawOutput"], json!({"exitCode": 1}));
+}
+
+#[test]
+fn a_windows_powershell_command_keeps_its_raw_line_and_an_unwrapped_title() {
+    let raw = r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command 'git status --short'"#;
+    let item = json!({"id": "c", "type": "commandExecution", "command": raw, "cwd": "C:\\repo",
+        "status": "inProgress", "commandActions": [{"type": "unknown", "command": "git status --short"}]});
+    let call = tool_call(&item, false, Some("C:\\repo"), None).unwrap();
+    assert_eq!(call["title"], "git status --short");
+    assert_eq!(call["kind"], "execute");
+    // The structured input keeps the whole PowerShell line; the timeline unwraps it for display.
+    assert_eq!(call["rawInput"]["command"], raw);
+}
+
+#[test]
+fn an_unclassified_powershell_read_is_titled_by_what_it_does() {
+    let call = |actions: Value, script: &str| {
+        let raw = format!(r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -Command '{script}'"#);
+        let item = json!({"id": "c", "type": "commandExecution", "command": raw, "cwd": "C:\\repo",
+            "status": "inProgress", "commandActions": actions});
+        (tool_call(&item, false, Some("C:\\repo"), None).unwrap(), raw)
+    };
+    for actions in [json!([]), json!([{"type": "unknown", "command": "Get-Content README.md"}])] {
+        let (call, raw) = call(actions, "Get-Content README.md");
+        assert_eq!((call["title"].as_str(), call["kind"].as_str()), (Some("Read README.md"), Some("read")));
+        assert_eq!(call["locations"], json!([{"path": "C:\\repo\\README.md"}]));
+        assert_eq!(call["rawInput"]["command"], raw);
+    }
+    let script = "Get-Content a.txt; Remove-Item a.txt";
+    let (call, _) = call(json!([{"type": "unknown", "command": script}]), script);
+    assert_eq!((call["title"].as_str(), call["kind"].as_str()), (Some(script), Some("execute")));
+    // Only in PowerShell do these words mean its cmdlets.
+    let item = json!({"id": "c", "type": "commandExecution", "command": "/bin/zsh -lc 'type ls'", "cwd": "/p",
+        "status": "inProgress", "commandActions": [{"type": "unknown", "command": "type ls"}]});
+    assert_eq!(tool_call(&item, false, Some("/p"), None).unwrap()["title"], "type ls");
 }
 
 #[test]
@@ -744,6 +925,18 @@ fn history_replays_turns() {
 }
 
 #[test]
+fn a_compaction_in_history_is_one_finished_call_without_a_duration() {
+    let thread =
+        json!({"turns": [{"id": "t", "status": "completed", "items": [{"type": "contextCompaction", "id": "k"}]}]});
+    let updates = history(&thread, None);
+    assert_eq!(updates.len(), 1);
+    let mut timeline = crate::timeline::Timeline::default();
+    timeline.apply(&updates[0]);
+    assert!(matches!(&timeline.entries[..], [AgentEntry::Tool {
+        status: AgentToolStatus::Completed, started_ms: None, compaction: Some(c), .. }] if !c.stopped));
+}
+
+#[test]
 fn viewed_generated_and_attached_images_carry_their_pixels() {
     let dir = tempfile::tempdir().unwrap();
     let png = dir.path().join("shot.png");
@@ -925,6 +1118,7 @@ enum Scenario {
     Approvals,
     UsageLimit,
     Subagent,
+    SubagentRollback,
     /// Chooses the mode, then sends one prompt.
     Mode(&'static str),
 }
@@ -946,6 +1140,7 @@ impl Scenario {
             Scenario::Approvals => "approvals",
             Scenario::UsageLimit => "usage_limit",
             Scenario::Subagent => "subagent",
+            Scenario::SubagentRollback => "subagent_rollback",
             Scenario::Mode(_) => "simple",
         }
     }
@@ -995,6 +1190,14 @@ async fn drive(scenario: Scenario, acp: &Peer, client: &Client, cwd: &str, threa
     match scenario {
         Scenario::AuthFailure | Scenario::Simple | Scenario::UsageLimit | Scenario::Subagent => {
             out.push(("prompt", request(acp, "session/prompt", prompt("Reply with the single word: hi")).await));
+        }
+        Scenario::SubagentRollback => {
+            out.push(("prompt", request(acp, "session/prompt", prompt("Spawn a worker")).await));
+            out.push((
+                "rollback",
+                request(acp, "_openidea/rollback", rollback_child(&session, &load(scenario.file()).meta["child"]))
+                    .await,
+            ));
         }
         Scenario::Compact => {
             out.push(("prompt", request(acp, "session/prompt", prompt("/compact")).await));
@@ -1145,8 +1348,9 @@ async fn play<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 // Older recordings predate config inspection, skill discovery, thread naming and
                 // background terminals; play an unsupported server.
                 let method = actual["method"].as_str().unwrap_or_default();
-                let unrecorded = matches!(method, "config/read" | "skills/list" | "thread/sample")
-                    || method.starts_with("thread/backgroundTerminals/");
+                let unrecorded =
+                    matches!(method, "config/read" | "configRequirements/read" | "skills/list" | "thread/sample")
+                        || method.starts_with("thread/backgroundTerminals/");
                 if unrecorded && frame["method"] != method {
                     let reply = json!({ "id": actual["id"], "error": { "code": -32601, "message": "unsupported" } });
                     write.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
@@ -1218,6 +1422,56 @@ fn sent<'a>(frames: &'a [Value], method: &str) -> Vec<&'a Value> {
 
 fn session_of(results: &Results, label: &str) -> String {
     result(results, label).as_ref().unwrap()["sessionId"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forbidden_mode_falls_back_with_a_notice() {
+    let transcript = Transcript {
+        meta: Value::Null,
+        frames: vec![
+            (true, json!({"id": 1, "method": "initialize"})),
+            (false, json!({"id": 1, "result": {}})),
+            (true, json!({"method": "initialized"})),
+            (true, json!({"id": 2, "method": "configRequirements/read"})),
+            (
+                false,
+                json!({"id": 2, "result": {"requirements": {
+                    "allowedSandboxModes": ["workspace-write", "read-only"],
+                    "allowedApprovalPolicies": ["on-request", "untrusted"]
+                }}}),
+            ),
+            (true, json!({"id": 3, "method": "model/list"})),
+            (false, json!({"id": 3, "result": {"data": []}})),
+            (true, json!({"id": 4, "method": "thread/resume"})),
+            (
+                false,
+                json!({"id": 4, "result": {"thread": {"id": "s", "cwd": "/work", "turns": []}, "cwd": "/work",
+                    "approvalPolicy": "never", "sandbox": {"type": "dangerFullAccess"}}}),
+            ),
+        ],
+    };
+    let (ours, theirs) = tokio::io::duplex(1 << 16);
+    let client = Arc::new(Client::default());
+    let acp = attach(client.clone(), |events| {
+        let (read, write) = tokio::io::split(ours);
+        Ok(Peer::connect_framed(read, write, events, Framing::Lines))
+    })
+    .unwrap();
+    let (read, write) = tokio::io::split(theirs);
+    let player = tokio::spawn(async move { play(&transcript, read, write).await });
+    request(&acp, "initialize", json!({})).await.unwrap();
+    let loaded =
+        request(&acp, "session/load", json!({"sessionId": "s", "cwd": "/work", "mcpServers": []})).await.unwrap();
+    let mode = loaded["configOptions"].as_array().unwrap().iter().find(|o| o["id"] == MODE).unwrap();
+    assert_eq!(mode["currentValue"], "auto");
+    assert!(!mode["options"].as_array().unwrap().iter().any(|o| o["value"] == "full-access"));
+    let (frames, _read, _write) = player.await.unwrap();
+    assert!(sent(&frames, "configRequirements/read").len() == 1);
+    assert_eq!(
+        client.text("s", "agent_message_chunk"),
+        "Mode changed to Workspace access: Full access is not allowed on this machine"
+    );
+    acp.kill();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1615,8 +1869,50 @@ async fn a_simple_turn_streams_reasoning_text_and_usage() {
     let kinds: Vec<String> =
         client.of(&session).iter().map(|u| u["sessionUpdate"].as_str().unwrap().to_owned()).collect();
     assert!(kinds.contains(&"usage_update".to_owned()));
+    let tokens = client.of(&session).into_iter().find(|u| u["sessionUpdate"] == crate::TOKENS_UPDATE).unwrap();
+    assert_eq!(tokens["tokens"], json!({"input": 12000, "cached": 0, "output": 200}));
     let info = client.of(&session).into_iter().find(|u| u["sessionUpdate"] == "session_info_update").unwrap();
     assert_eq!(info["title"], "Say hi");
+}
+
+/// The input tokens reported on the session when its thread and its subagent's send
+/// `reports`: whether it is the subagent's, its turn, and `total` and `last`.
+async fn input_tokens(reports: &[(bool, &str, u32, u32)]) -> Vec<u64> {
+    let mut t = load(Scenario::Subagent.file());
+    let (main, child) = ("01a18300-0000-7000-8000-000000000001", "01a18300-0000-7000-8000-0000000000c1");
+    let counts = |n: u32| json!({"totalTokens": n, "inputTokens": n, "cachedInputTokens": 0, "outputTokens": 0});
+    let at = t.frames.iter().position(|(_, f)| f["method"] == "turn/completed").unwrap();
+    let frames = reports.iter().map(|&(sub, turn, total, last)| {
+        let usage = json!({"total": counts(total), "last": counts(last), "modelContextWindow": 258_400});
+        let params = json!({"threadId": if sub { child } else { main }, "turnId": turn, "tokenUsage": usage});
+        (false, json!({"method": "thread/tokenUsage/updated", "params": params}))
+    });
+    t.frames.splice(at..at, frames);
+    let (results, client, ..) = replay_transcript(Scenario::Subagent, t).await;
+    let updates = client.of(&session_of(&results, "new"));
+    let tokens = updates.iter().filter(|u| u["sessionUpdate"] == crate::TOKENS_UPDATE);
+    tokens.map(|u| u["tokens"]["input"].as_u64().unwrap()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_request_is_counted_once() {
+    const TURN: &str = "01a18300-0000-7000-8000-000000000001";
+    const CHILD: &str = "01a18300-0000-7000-8000-00000000c0c1";
+    // Codex repeats a report when only the rate limits changed.
+    assert_eq!(
+        input_tokens(&[(false, TURN, 100, 100), (false, TURN, 250, 150), (false, TURN, 250, 150)]).await,
+        [100, 150, 0]
+    );
+    // A resumed thread's total has its earlier turns, and its last request is one of theirs.
+    assert_eq!(input_tokens(&[(false, "old", 9000, 3000), (false, TURN, 9100, 100)]).await, [100]);
+    assert_eq!(input_tokens(&[(false, TURN, 9100, 100)]).await, [100]);
+    // A total that starts over adds its last request.
+    assert_eq!(input_tokens(&[(false, TURN, 100, 100), (false, TURN, 30, 30)]).await, [100, 30]);
+    // A subagent works for the session that started it.
+    assert_eq!(
+        input_tokens(&[(false, TURN, 100, 100), (true, CHILD, 40, 40), (true, CHILD, 60, 20)]).await,
+        [100, 40, 20]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1726,7 +2022,7 @@ fn status_names_the_reviewer_codex_is_told_about() {
     // An app-server that never reported a reviewer is told none, and keeps its own default.
     assert!(!status(&thread(None)).contains("Reviewer"));
     let mut review = thread(None);
-    review.set(&models, MODE, "auto-review").unwrap();
+    review.set_allowed(&models, MODE, "auto-review", None).unwrap();
     assert!(status(&review).contains("**Reviewer:** auto_review"));
 }
 
@@ -1899,9 +2195,13 @@ async fn plan_toggles_collaboration_mode_and_updates_the_composer() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn plan_applies_to_the_next_normal_turn() {
-    let (results, _client, frames, _meta, _codex) =
+    let (results, client, frames, _meta, _codex) =
         replay_transcript(Scenario::PlanThenPrompt, load(Scenario::Simple.file())).await;
     assert_eq!(result(&results, "plan").as_ref().unwrap(), &json!({ "stopReason": "end_turn" }));
+    // The command is a turn of its own that used nothing.
+    let updates = client.of(&session_of(&results, "new"));
+    let tokens: Vec<&Value> = updates.iter().filter(|u| u["sessionUpdate"] == crate::TOKENS_UPDATE).collect();
+    assert_eq!((tokens[0]["tokens"]["input"].as_u64(), tokens[1]["tokens"]["input"].as_u64()), (Some(0), Some(12000)));
     assert_eq!(result(&results, "prompt").as_ref().unwrap(), &json!({ "stopReason": "end_turn" }));
     let start = sent(&frames, "turn/start")[0];
     assert_eq!(start["params"]["collaborationMode"]["mode"], "plan");
@@ -2637,7 +2937,7 @@ fn terminal(process: &str, command: &str) -> Value {
 }
 
 /// A session over a codex playing `server`; the codex peer and the ACP peer.
-async fn terminal_session(server: Arc<TerminalServer>, client: Arc<Client>) -> (Peer, Peer) {
+async fn terminal_session(server: Arc<dyn Handler>, client: Arc<Client>) -> (Peer, Peer) {
     let (ours, theirs) = tokio::io::duplex(1 << 16);
     let (read, write) = tokio::io::split(theirs);
     let native = Peer::connect_framed(read, write, server, Framing::Lines);
@@ -2650,6 +2950,121 @@ async fn terminal_session(server: Arc<TerminalServer>, client: Arc<Client>) -> (
     assert_eq!(init["agentCapabilities"]["_meta"]["openidea"]["backgroundTasks"], true);
     request(&acp, "session/new", json!({"cwd": "/w", "mcpServers": []})).await.unwrap();
     (native, acp)
+}
+
+fn rollback_child(session: &str, child: &Value) -> Value {
+    json!({"sessionId": session, "turns": 1, "_meta": {"openidea": {"droppedSubagents": [child]}}})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recorded_rollback_stops_the_subagent_first() {
+    let scenario = Scenario::SubagentRollback;
+    let (results, _, frames, _) = replay(scenario).await;
+    result(&results, "prompt").as_ref().unwrap();
+    result(&results, "rollback").as_ref().unwrap();
+    let expected = load(scenario.file())
+        .frames
+        .into_iter()
+        .filter(|(out, frame)| *out && frame.get("params").is_some())
+        .map(|(_, frame)| (frame["method"].clone(), frame["params"].clone()))
+        .collect::<Vec<_>>();
+    let actual = &frames[frames.len() - expected.len()..];
+    assert_eq!(actual.iter().map(|f| (f["method"].clone(), f["params"].clone())).collect::<Vec<_>>(), expected);
+}
+
+struct RollbackServer {
+    terminals: Arc<TerminalServer>,
+    notify_completion: Mutex<Option<Peer>>,
+}
+
+impl Handler for RollbackServer {
+    fn on_notification(&self, _: &str, _: Value) {}
+
+    fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+        if method == "thread/rollback" {
+            self.terminals.calls.lock().push((method.into(), params));
+            return Ok(json!({}));
+        }
+        let reply = self.terminals.on_request(method, params.clone());
+        if method == "turn/interrupt"
+            && let Some(peer) = self.notify_completion.lock().as_ref()
+        {
+            peer.notify(
+                "turn/completed",
+                json!({"threadId": params["threadId"],
+                "turn": {"id": params["turnId"], "status": "interrupted"}}),
+            )
+            .unwrap();
+        }
+        reply
+    }
+}
+
+async fn rollback_with_running_children(complete: bool) -> (Result<Value, RpcError>, Vec<(String, Value)>) {
+    let terminals = TerminalServer::new(vec![], true);
+    let server = Arc::new(RollbackServer { terminals: terminals.clone(), notify_completion: Mutex::default() });
+    let client = Arc::new(Client::default());
+    let (native, acp) = terminal_session(server.clone(), client.clone()).await;
+    if complete {
+        *server.notify_completion.lock() = Some(native.clone());
+    }
+    for (id, parent) in [("s", None), ("kept", Some("s")), ("child", Some("s")), ("nested", Some("child"))] {
+        native.notify("thread/started", json!({"thread": {"id": id, "parentThreadId": parent}})).unwrap();
+        native.notify("turn/started", json!({"threadId": id, "turn": {"id": format!("turn-{id}")}})).unwrap();
+    }
+    until("the nested turn to start", || {
+        client
+            .of("child")
+            .iter()
+            .any(|u| u["sessionId"] == "nested" && u["state"]["state"] == "running" && u.get("capabilities").is_none())
+    })
+    .await;
+    let reply = tokio::time::timeout(
+        Duration::from_secs(10),
+        request(&acp, "_openidea/rollback", rollback_child("s", &json!("child"))),
+    )
+    .await
+    .unwrap();
+    server.notify_completion.lock().take();
+    let calls = terminals
+        .calls
+        .lock()
+        .iter()
+        .filter(|(m, _)| {
+            matches!(m.as_str(), "turn/interrupt" | "thread/backgroundTerminals/clean" | "thread/rollback")
+        })
+        .cloned()
+        .collect();
+    native.kill();
+    acp.kill();
+    (reply, calls)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_interrupts_the_subagents_it_drops() {
+    let (reply, mut calls) = rollback_with_running_children(true).await;
+    reply.unwrap();
+    assert_eq!(calls.pop(), Some(("thread/rollback".into(), json!({"threadId": "s", "numTurns": 1}))));
+    assert_eq!(calls.len(), 4);
+    assert!(calls[..2].iter().all(|(method, _)| method == "turn/interrupt"));
+    for id in ["child", "nested"] {
+        let own: Vec<_> = calls.iter().filter(|(_, p)| p["threadId"] == id).cloned().collect();
+        assert_eq!(
+            own,
+            [
+                ("turn/interrupt".into(), json!({"threadId": id, "turnId": format!("turn-{id}")})),
+                ("thread/backgroundTerminals/clean".into(), json!({"threadId": id})),
+            ]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_fails_while_a_dropped_subagent_works_on() {
+    let (reply, calls) = rollback_with_running_children(false).await;
+    reply.unwrap_err();
+    assert!(calls.iter().any(|(m, _)| m == "turn/interrupt"));
+    assert!(!calls.iter().any(|(m, _)| m == "thread/rollback"));
 }
 
 fn shown_tasks(client: &Client) -> Vec<Value> {
@@ -2784,6 +3199,40 @@ async fn a_command_left_running_by_a_completed_turn_is_not_a_failure() {
             Vec::new()
         };
         assert_eq!(updates, expected, "turn {status}");
+        acp.kill();
+        native.kill();
+    }
+}
+
+/// How a compaction's row ends when its item completes, and when its turn ends without that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compaction_ends_with_its_item_or_its_turn() {
+    let failed = json!({"id": "t1", "status": "failed", "error": {"message": "Stream disconnected"}});
+    for (completes, turn, expected) in [
+        (true, json!({"id": "t1", "status": "completed"}), (AgentToolStatus::Completed, false, None)),
+        (false, json!({"id": "t1", "status": "completed"}), (AgentToolStatus::Completed, false, None)),
+        (false, json!({"id": "t1", "status": "interrupted"}), (AgentToolStatus::Failed, true, None)),
+        (false, failed, (AgentToolStatus::Failed, false, Some("Stream disconnected".to_owned()))),
+    ] {
+        let client = Arc::new(Client::default());
+        let (native, acp) = terminal_session(TerminalServer::new(Vec::new(), true), client.clone()).await;
+        let item = json!({"threadId": "s", "turnId": "t1", "item": {"type": "contextCompaction", "id": "k"}});
+        native.notify("item/started", item.clone()).unwrap();
+        if completes {
+            native.notify("item/completed", item).unwrap();
+        }
+        native.notify("turn/completed", json!({"threadId": "s", "turn": turn})).unwrap();
+        until("the compaction to end", || client.of("s").iter().any(|u| u["sessionUpdate"] == "tool_call_update"))
+            .await;
+        let mut timeline = crate::timeline::Timeline::default();
+        client.of("s").iter().for_each(|u| drop(timeline.apply(u)));
+        let [AgentEntry::Tool { status, output, compaction: Some(c), started_ms, ended_ms, .. }] =
+            &timeline.entries[..]
+        else {
+            panic!("{:?}", timeline.entries)
+        };
+        assert_eq!((*status, c.stopped, output.clone()), expected, "{turn}");
+        assert!(started_ms.is_some() && ended_ms.is_some());
         acp.kill();
         native.kill();
     }

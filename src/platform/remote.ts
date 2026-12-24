@@ -15,6 +15,7 @@ import {
   isErrorKind,
   isTauri,
   type ChannelFrame,
+  type IrohLinkInfo,
   type RemoteProgress,
   type RemoteProject,
   type RemoteSession,
@@ -35,6 +36,8 @@ interface RemoteState {
   takenOver: boolean;
   /** A reconnection to the lost host is in progress. */
   reconnecting: boolean;
+  /** Live iroh P2P transport diagnostics for this window's active connection (null when non-iroh or unknown). */
+  irohLink: IrohLinkInfo | null;
 }
 
 export const useRemote = create<RemoteState>(() => ({
@@ -42,6 +45,7 @@ export const useRemote = create<RemoteState>(() => ({
   lost: null,
   takenOver: false,
   reconnecting: false,
+  irohLink: null,
 }));
 
 let routed = new Set<string>();
@@ -171,13 +175,16 @@ export function enableRemote(session: RemoteSession) {
   routed = new Set(session.commands);
   const takenOver = session.takenOver === true;
   setInvokeRoute(route);
-  useRemote.setState({ session, lost: takenOver ? session.host : null, takenOver, reconnecting: false });
+  const prevLink = useRemote.getState().irohLink;
+  const irohLink =
+    !takenOver && session.target.kind === "iroh" && prevLink?.hostId === session.target.host ? prevLink : null;
+  useRemote.setState({ session, lost: takenOver ? session.host : null, takenOver, reconnecting: false, irohLink });
 }
 
 export function disableRemote() {
   routed = new Set();
   setInvokeRoute(null);
-  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false });
+  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false, irohLink: null });
 }
 
 export function isRemoteWindow(): boolean {
@@ -310,7 +317,7 @@ async function attachRemote(
     if (!guard?.isSuperseded()) {
       disableRemote();
       if (guard?.previousSession) {
-        useRemote.setState({ session: guard.previousSession, lost: guard.previousSession.host });
+        useRemote.setState({ session: guard.previousSession, lost: guard.previousSession.host, irohLink: null });
       }
       if (guard && (!guard.isCurrent() || isErrorKind(error, "timedOut"))) {
         if (isTauri()) await commands.remoteDisconnect().catch(() => {});
@@ -346,6 +353,30 @@ export function provideBackendBusyPrompt(value: (target: RemoteTarget) => Promis
   };
 }
 
+type DevContainerTarget = Extract<RemoteTarget, { kind: "devContainer" }>;
+/** What to do right before connecting to a dev container: remove the one to rebuild, or nothing. */
+export type DevContainerOpening = () => Promise<void>;
+type DevContainerPrompt = (target: DevContainerTarget, signal?: AbortSignal) => Promise<DevContainerOpening | null>;
+
+const openAsIs: DevContainerOpening = async () => {};
+let devContainerPrompt: DevContainerPrompt | null = null;
+
+/** Asks about a dev container whose configuration changed; `signal` closes the question. */
+export function provideDevContainerPrompt(value: DevContainerPrompt): () => void {
+  devContainerPrompt = value;
+  return () => {
+    if (devContainerPrompt === value) devContainerPrompt = null;
+  };
+}
+
+/** How to open dev container `target`, once the user has answered; `null`: cancelled. */
+export async function askDevContainer(
+  target: DevContainerTarget,
+  signal?: AbortSignal,
+): Promise<DevContainerOpening | null> {
+  return devContainerPrompt ? devContainerPrompt(target, signal) : openAsIs;
+}
+
 /** Connects; when another build's backend still holds the project, stops it once the user agrees. */
 async function connectOrReplace(target: RemoteTarget, path: string, onProgress: Channel<RemoteProgress>) {
   try {
@@ -359,9 +390,14 @@ async function connectOrReplace(target: RemoteTarget, path: string, onProgress: 
 
 /**
  * Opens `path` of `target` (an SSH host or a WSL distribution) in this window. A dev container's
- * project folder is the one in the container: `path` is then only a label.
+ * project folder is the one in the container: `path` is then only a label, and `opening` the
+ * answer of `askDevContainer` when the caller has asked already.
  */
-export async function connectRemote(target: RemoteTarget, path: string): Promise<RemoteProject> {
+export async function connectRemote(
+  target: RemoteTarget,
+  path: string,
+  opening?: DevContainerOpening,
+): Promise<RemoteProject> {
   const location = remoteLocation(target, path);
   const previousSession = useRemote.getState().session;
   useProject.setState({ opening: true, openingPath: location });
@@ -378,6 +414,15 @@ export async function connectRemote(target: RemoteTarget, path: string): Promise
     location,
   });
   try {
+    if (target.kind === "devContainer") {
+      const abandoned = new AbortController();
+      const off = useRemoteProgress.subscribe(() => !current() && abandoned.abort());
+      const prepare = opening ?? (await askDevContainer(target, abandoned.signal).finally(off));
+      off();
+      if (!prepare || !current()) throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
+      await prepare();
+      if (!current()) throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
+    }
     const r = await connectOrReplace(target, path, onProgress);
     // Another connect replaced this one, or the user cancelled. Disconnecting here
     // would drop the connection that replacement published.
@@ -394,6 +439,7 @@ export async function connectRemote(target: RemoteTarget, path: string): Promise
           lost: previousSession.host,
           takenOver: false,
           reconnecting: false,
+          irohLink: null,
         });
       }
       throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
@@ -403,7 +449,7 @@ export async function connectRemote(target: RemoteTarget, path: string): Promise
   } catch (error) {
     if (!current()) throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
     if (!isErrorKind(error, "timedOut") || !retryOpenPrompt) throw error;
-    if ((await retryOpenPrompt()) && current()) return connectRemote(target, path);
+    if ((await retryOpenPrompt()) && current()) return connectRemote(target, path, openAsIs);
     throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
   } finally {
     if (current()) {

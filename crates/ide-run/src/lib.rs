@@ -35,6 +35,7 @@ pub use detect::cmake::presets::{listed as cmake_listed_profiles, load as cmake_
 pub use detect::cmake::toolchain as cmake_toolchain;
 pub use detect::cmake::{build_configs as cmake_build_configs, file_api as cmake_file_api, prepare as prepare_cmake};
 pub use process::{CondaEnvironment, DetachedProcessKills, DirectStop, ProcessManager, RunClient, StartOptions};
+pub use utf8::OutputDecoder;
 #[cfg(windows)]
 pub use windows_console::run_interrupt_helper;
 
@@ -466,6 +467,12 @@ fn strings(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>)
 /// Complete environment for a preparatory tool belonging to this run configuration.
 pub fn resolved_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
     process::resolved_env(root, config)
+}
+
+/// What `config` sets for its process: its `.env` files, its own variables and the search path
+/// its program is found on. Unlike [`resolved_env`], without the inherited variables.
+pub fn configured_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
+    process::configured_env(root, config)
 }
 
 /// Run configurations from another IDE's project file (`.vscode/launch.json`), not yet saved:

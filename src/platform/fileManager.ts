@@ -1,4 +1,5 @@
 import type { RemoteTarget } from "./ipc";
+import { isArchiveFilePath } from "./paths";
 import { call, commands, isTauri } from "./ipc";
 import { usePlatform } from "./platformInfo";
 import { useRemote } from "./remote";
@@ -38,12 +39,6 @@ export function archiveContainerPath(path: string): string | null {
  * `ILCreateFromPathW` rejects `\\?\UNC\...`.
  */
 /**
- * Archive extensions whose contents the IDE browses through virtual `<archive>!…` paths; mirrors
- * the backend's `ARCHIVE_EXTENSIONS`.
- */
-const ARCHIVE_EXTENSIONS = /\.(?:jar|zip|war|ear|aar|srcjar)$/i;
-
-/**
  * The disk path a virtual archive path stands for: `<archive>!` roots and `<archive>!/<entry>`
  * entries (the External Libraries jars) reveal as the archive file itself — the OS file manager
  * can only show real files. A `!` inside a real name stays. Mirrors `ide_vfs::split_archive_path`.
@@ -53,7 +48,7 @@ export function archiveDiskPath(path: string): string {
     const rest = path.slice(i + 1);
     if (rest.length > 0 && !rest.startsWith("/") && !rest.startsWith("\\")) continue;
     const archive = path.slice(0, i);
-    if (ARCHIVE_EXTENSIONS.test(archive)) return archive;
+    if (isArchiveFilePath(archive)) return archive;
   }
   return path;
 }

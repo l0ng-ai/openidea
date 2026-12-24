@@ -1,6 +1,7 @@
-use crate::events::{TauriSink, coalescing_sink};
+use crate::events::TauriSink;
 use ide_core::{EventSink, IdeEvent, IdeResult, SharedSink};
 use ide_host::OpenedProject;
+use ide_host::coalesce::coalescing_sink;
 use ide_language::{LanguageRegistry, Syntax};
 use ide_workspace::RecentProjects;
 use std::path::Path;
@@ -17,6 +18,8 @@ pub struct AppState {
     pub host: Arc<Host>,
     pub startup: Startup,
     pub updates: crate::updates::Updates,
+    /// The OpenIDEA account (`None`: this build has no account service).
+    pub account: Option<Arc<ide_account::Account>>,
     pub recent: RecentProjects,
     /// Plugins (`ide_host::plugins`), shared by all windows.
     pub plugins: Arc<ide_host::plugins::PluginHost>,
@@ -159,6 +162,8 @@ impl AppState {
         Ok(Self {
             recent: RecentProjects::load(&config_dir),
             updates: Default::default(),
+            account: ide_account::service_url()
+                .map(|url| Arc::new(ide_account::Account::new(url, data_dir.join("account.json")))),
             askpass,
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
@@ -212,7 +217,15 @@ impl AppState {
         Ok(opened)
     }
 
+    /// Applies Settings › General › Project › recent projects limit (0 = the default cap),
+    /// trimming the stored list when the cap went down.
+    pub fn sync_recent_limit(&self) -> IdeResult<()> {
+        let limit = self.host.global_settings.effective().general.recent_projects_limit;
+        self.recent.set_max(if limit == 0 { ide_workspace::recent::MAX_RECENT_PROJECTS } else { limit as usize })
+    }
+
     pub fn record_project(&self, project: &Project) -> IdeResult<()> {
+        self.sync_recent_limit()?;
         ide_host::ops::project::record_recent(&self.recent, project)?;
         crate::jump_list::refresh(&self.app, self.recent.list());
         Ok(())

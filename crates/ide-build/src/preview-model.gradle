@@ -66,6 +66,31 @@ abstract class OpenideaPreviewModelTask extends DefaultTask {
     @Optional
     abstract ConfigurableFileCollection getExplodedAarDirs()
 
+    @Internal
+    abstract ConfigurableFileCollection getKotlinCompilerClasspathFiles()
+
+    @Internal
+    abstract ConfigurableFileCollection getKotlinPluginClasspathFiles()
+
+    @Internal
+    abstract ConfigurableFileCollection getKotlinCompileLibrariesFiles()
+
+    @Input
+    @Optional
+    abstract ListProperty<String> getKotlinFreeCompilerArgs()
+
+    @Input
+    @Optional
+    abstract ListProperty<String> getKotlinPluginOptions()
+
+    @Input
+    @Optional
+    abstract Property<String> getKotlinJvmTarget()
+
+    @Input
+    @Optional
+    abstract Property<String> getKotlinModuleName()
+
     static String canon(File f) {
         if (f == null) return null
         try { f.canonicalPath } catch (Throwable ignored) { f.absolutePath }
@@ -84,7 +109,10 @@ abstract class OpenideaPreviewModelTask extends DefaultTask {
     static boolean jarHasComposeViewAdapter(File f) {
         if (f == null) return false
         def lower = f.absolutePath.replace('\\', '/').toLowerCase(Locale.ROOT)
-        if (!lower.contains('ui-tooling') || lower.contains('ui-tooling-preview') || lower.contains('ui-tooling-data')) {
+        if (lower.contains('ui-tooling-preview') || lower.contains('ui-tooling-data')) {
+            return false
+        }
+        if (!lower.contains('ui-tooling') && !lower.endsWith('/classes.jar')) {
             return false
         }
         if (f.isDirectory()) {
@@ -178,7 +206,10 @@ abstract class OpenideaPreviewModelTask extends DefaultTask {
         boolean hasUiTooling = false
         for (String id : resolvedComponentIds.getOrElse([])) {
             if (id != null && (id.startsWith('androidx.compose.ui:ui-tooling:')
-                    || id.startsWith('androidx.compose.ui:ui-tooling-android:'))) {
+                    || id.startsWith('androidx.compose.ui:ui-tooling-android:')
+                    || id.startsWith('org.jetbrains.compose.ui:ui-tooling:')
+                    || id.startsWith('org.jetbrains.compose.ui:ui-tooling-android:')
+                    || id.startsWith('org.jetbrains.compose.ui:ui-tooling-desktop:'))) {
                 hasUiTooling = true
                 break
             }
@@ -201,16 +232,42 @@ abstract class OpenideaPreviewModelTask extends DefaultTask {
         addCpCollection(runtimeClasspathFiles)
         addCpCollection(compileClasspathFiles)
 
+        def collectFiles = { ConfigurableFileCollection fc ->
+            def out = new LinkedHashSet<String>()
+            try {
+                fc.files.each { File f ->
+                    if (f != null && f.exists()) {
+                        def lower = f.name.toLowerCase(Locale.ROOT)
+                        if (f.isDirectory() || lower.endsWith('.jar')) {
+                            out.add(canon(f))
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            out as List<String>
+        }
+        def fastCompilerCp = collectFiles(kotlinCompilerClasspathFiles)
+        def fastCompileSpec = fastCompilerCp.isEmpty() ? null : [
+            compilerClasspath: fastCompilerCp,
+            pluginClasspath  : collectFiles(kotlinPluginClasspathFiles),
+            compileLibraries : collectFiles(kotlinCompileLibrariesFiles),
+            freeCompilerArgs : kotlinFreeCompilerArgs.getOrElse([]),
+            pluginOptions    : kotlinPluginOptions.getOrElse([]),
+            jvmTarget        : kotlinJvmTarget.getOrNull(),
+            moduleName       : kotlinModuleName.getOrNull(),
+        ]
+
         def payload = [
-            projectPath     : projectPath.get(),
-            variant         : variant,
-            classDirs       : existingClassDirs as List<String>,
-            rClassJars      : existingRJars as List<String>,
-            classpath       : fullClasspath as List<String>,
-            aarResDirs      : aarRes as List<String>,
-            mergedAssetsDirs: mergedAssets as List<String>,
-            hasUiTooling    : hasUiTooling,
-            compileTasks    : compileTaskNames.getOrElse([]),
+            projectPath      : projectPath.get(),
+            variant          : variant,
+            classDirs        : existingClassDirs as List<String>,
+            rClassJars       : existingRJars as List<String>,
+            classpath        : fullClasspath as List<String>,
+            aarResDirs       : aarRes as List<String>,
+            mergedAssetsDirs : mergedAssets as List<String>,
+            hasUiTooling     : hasUiTooling,
+            compileTasks     : compileTaskNames.getOrElse([]),
+            kotlinFastCompile: fastCompileSpec,
         ]
         println '@openidea-preview-model\t' + JsonOutput.toJson(payload)
     }
@@ -478,6 +535,85 @@ gradle.beforeProject { Project p ->
                     t.compileTaskNames.add(kmpMergeAssetsTask)
                 }
             }
+
+            // Wire public KotlinCompile task properties for single-file Fast Preview compilation.
+            try {
+                def ktCompileTask = p.tasks.findByName(kotlinTask) ?: p.tasks.findByName(kmpKotlinTask)
+                if (ktCompileTask != null) {
+                    def compilerCfg = p.configurations.findByName('kotlinCompilerClasspath')
+                            ?: p.configurations.findByName('kotlinBuildToolsApiClasspath')
+                    if (compilerCfg != null && compilerCfg.canBeResolved) {
+                        t.kotlinCompilerClasspathFiles.from(compilerCfg)
+                    } else if (ktCompileTask.hasProperty('defaultCompilerClasspath')) {
+                        t.kotlinCompilerClasspathFiles.from(ktCompileTask.defaultCompilerClasspath)
+                    }
+                    if (ktCompileTask.hasProperty('pluginClasspath')) {
+                        t.kotlinPluginClasspathFiles.from(ktCompileTask.pluginClasspath)
+                    }
+                    if (ktCompileTask.hasProperty('pluginOptions')) {
+                        try {
+                            t.kotlinPluginOptions.addAll(ktCompileTask.pluginOptions.map { cfgs ->
+                                def out = new LinkedHashSet<String>()
+                                cfgs?.each { cfg ->
+                                    try {
+                                        def map = cfg?.allOptions
+                                        if (map instanceof Map) {
+                                            map.each { pluginId, optList ->
+                                                optList?.each { opt ->
+                                                    if (opt != null && opt.hasProperty('key') && opt.hasProperty('value')) {
+                                                        out.add("plugin:${pluginId}:${opt.key}=${opt.value}".toString())
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } catch (Throwable ignored) {}
+                                }
+                                out as List<String>
+                            })
+                        } catch (Throwable ignored) {}
+                    }
+                    // KGP also accepts compiler plugin arguments as `-P plugin:<id>:<key>=<value>`
+                    // inside `freeCompilerArgs` (what AGP's Compose setup emits). Pick those up so a
+                    // single-file Fast Preview compile keeps the same Compose transforms the Gradle
+                    // build applies; without them the overlay class lacks the plugin's synthetic
+                    // members and layoutlib fails to inflate it.
+                    if (ktCompileTask.hasProperty('compilerOptions')) {
+                        try {
+                            def opts = ktCompileTask.compilerOptions
+                            if (opts != null && opts.hasProperty('freeCompilerArgs')) {
+                                t.kotlinPluginOptions.addAll(opts.freeCompilerArgs.map { args ->
+                                    def out = new LinkedHashSet<String>()
+                                    def list = args instanceof List ? args : (args?.getOrElse([]) ?: [])
+                                    list.each { a ->
+                                        if (a == null) return
+                                        def s = a.toString().trim()
+                                        if (s.startsWith('-P') && s.length() > 2) {
+                                            def value = s.substring(2).trim()
+                                            if (value.startsWith('plugin:')) out.add(value)
+                                        }
+                                    }
+                                    out as List<String>
+                                })
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    if (ktCompileTask.hasProperty('libraries')) {
+                        t.kotlinCompileLibrariesFiles.from(ktCompileTask.libraries)
+                    }
+                    if (ktCompileTask.hasProperty('compilerOptions')) {
+                        def opts = ktCompileTask.compilerOptions
+                        if (opts != null && opts.hasProperty('freeCompilerArgs')) {
+                            t.kotlinFreeCompilerArgs.addAll(opts.freeCompilerArgs)
+                        }
+                        if (opts != null && opts.hasProperty('jvmTarget')) {
+                            t.kotlinJvmTarget.set(opts.jvmTarget.map { it?.target })
+                        }
+                        if (opts != null && opts.hasProperty('moduleName')) {
+                            t.kotlinModuleName.set(opts.moduleName)
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
         }
     }
 }

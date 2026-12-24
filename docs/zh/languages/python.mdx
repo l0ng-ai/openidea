@@ -104,6 +104,12 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 - **激活 virtualenv**（**终端** 分组）：新的终端会话会运行虚拟环境的激活脚本。
 - **文档字符串格式**（**文档字符串** 分组）：纯文本、reStructuredText、Epytext、NumPy 或 Google。在 `def` 或 `class` 下输入 `"""` 并按 Enter，会按该格式插入文档字符串存根（参数、返回值、抛出的异常），文档字符串里的标签和关键字也按该格式高亮。将光标放在函数名上，按 **Alt+Enter**（macOS：**⌥↵**）并选择 **插入文档字符串存根**，会在函数头之后立即插入相同格式的存根，光标停在摘要行。函数已有文档字符串时不会提供该意图操作。
 
+### 输入辅助
+
+在方法名后输入 `(` 会自动补上第一个参数，光标停在它后面：普通方法为 `self`，`@classmethod`、`__new__`、`__init_subclass__` 和 `__class_getitem__` 为 `cls`，`@staticmethod` 不补。紧接着手动输入参数（例如习惯性地输入 `self`）会替换已插入的内容。可在 **设置 › 编辑器 › 常规 › 智能键** 的 **Python** 分组中关闭 **定义方法时插入 'self'**。
+
+在语句中间按 Enter 时，语句仍保持为一条。在表达式、元组或 `from … import` 的名称列表中，会为其加上圆括号并对齐新行：`total = price + tax` 变为 `total = (price +` / `tax)`。不能加圆括号的位置（例如 `assert` 中，或 `with` 的各项之间）会在行尾加上反斜杠。在括号内 Python 会自动续行，因此只换行。若要始终使用反斜杠，请在 **设置 › 编辑器 › 常规 › 智能键** 的 **Python** 分组中关闭 **断行时使用圆括号代替反斜杠**。
+
 ### 格式化
 
 **重新格式化代码**（`⌘⌥L` / `Ctrl+Alt+L`）使用 Ruff。在 **设置 › 语言和框架 › Ruff** 中可以设置 Ruff 路径、配置目录、**格式化工具**（**自动（优先语言服务器）** 或 Ruff）以及 **保存时格式化**。不指定配置目录时，Ruff 读取最近的 `pyproject.toml`（`[tool.ruff]`）、`ruff.toml` 或 `.ruff.toml`。项目和用户配置里都没有时，Ruff 按编辑器使用的缩进和行宽格式化：先看文件的 `.editorconfig`（`indent_size`、`indent_style`、`max_line_length`），再看 **设置 › 编辑器 › 代码样式 › Python** 中设置的缩进、制表符和硬换行。两处都没设置的值不会传给 Ruff，Ruff 仍用自己的默认值（4 个空格、88 列）。
@@ -115,6 +121,42 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 **优化导入**（`⌃⌥O` / `Ctrl+Alt+O`）对导入排序。在 Ruff 配置所在目录及其子目录中由 Ruff 服务器完成，未使用的导入保持不变（由 Ruff 的一键修复删除）。其他位置由 IDE 对文件运行 `ruff check --extend-select I --fixable I,F401 --fix`，除非 Ruff 规则不包含 F401，否则同时删除未使用的导入；需要安装 Ruff。保存时、提交前和代码清理中的优化导入也是如此。
 
 **重新排列代码**（在查找操作或代码菜单中）对文件中每个类的方法排序：`__new__`、`__init__` 和 `__post_init__`，其他双下划线方法，公开方法，`_受保护` 方法，最后是 `__私有` 方法；同组内保持原有顺序。第一个方法之前的文档字符串和类属性不动；方法连同装饰器和紧贴其上方的注释行一起移动，同名定义（property 及其 setter、`@overload` 声明）一起移动。移动可能改变类的行为时，类保持不变：方法之间夹有其他语句、独立注释或 `# region` / `# fmt: off` 标记，或者装饰器、默认值、类型注解引用了本类的其他方法。有语法错误的文件不会重新排列。
+
+### 字典
+
+将光标放在字典中，按 `⌥⏎` / `Alt+Enter` 会提供 **将字典字面量转换为 dict 构造函数**，把 `{'a': 1}` 改为 `dict(a=1)`；反向操作是 **将 dict 构造函数转换为字典字面量**。只有当每个键都是可用作参数名的普通字符串时，才能转换字面量；`dict(...)` 则只能包含 `name=value` 形式的参数。如果文件定义了自己的 `dict`，则两者都不提供。
+
+### 条件表达式
+
+将光标放在赋值或 `return` 中的 `a if c else b` 上，`⌥⏎` / `Alt+Enter` 会提供 **将条件表达式转换为 if/else 语句**：`x = a if c else b` 会变成包含 `x = a` 的 `if c:` 和包含 `x = b` 的 `else:`。`x: int = …` 的类型只在 `if` 上方声明一次。只有当条件表达式就是整个值，并且语句所在行除注释外没有其他内容时，才会提供该操作。条件表达式各部分之间有注释时不提供。
+
+### 快速文档中的导入语句
+
+对于模块中的函数、类或变量，悬停时以及 **快速文档**（`F1` / `Ctrl+Q`）显示的文档末尾会给出导入它的语句，例如 `from shop.pricing import total`，并提供 **复制导入语句** 按钮。模块取当前文件导入该符号时所用的模块，否则取声明它的项目模块。方法、局部名称和模块本身不显示这一行。
+
+### 外部文档
+
+**外部文档**（`⇧F1` / `Shift+F1`）在浏览器中打开光标处符号的文档页面。标准库模块以及内置函数、类型、方法、异常和常量链接到 `docs.python.org`；常用第三方软件包（NumPy、pandas、matplotlib、SciPy、Flask、Django、requests、pytest、SQLAlchemy、FastAPI、Pydantic 等）内置 URL 规则；导入、别名以及 `np.array(...)`、`json.loads(...)` 这样的模块限定调用会结合文件中的导入解析。**快速文档** 弹窗和 **文档** 工具窗口中的 **外部文档** 按钮也会打开同一页面。
+
+在 **设置 › 语言和框架 › Python › 外部文档** 中添加或覆盖前缀。每一行把一个模块或符号前缀映射到 URL 模板，其中 `{name}` 是前缀之后的符号路径，`{qname}` 是完整限定名，`{module}` 是匹配到的前缀。较长的前缀优先于较短的前缀，自定义映射优先于内置规则。
+
+### 德摩根定律
+
+光标位于 `and` 或 `or` 上时，按 `⌥⏎` / `Alt+Enter` 可选择**将“and”替换为“or”**（或反向替换）：`a and b` 变为 `not (not a or not b)`，`not (a and b)` 变为 `not a or not b`。对于 `not (a and b)`，光标位于 `not` 上时也可使用。`a < b` 之类的比较会变为 `not a < b`，因为对于集合和 NaN，`a >= b` 与之并不等价。如果使用的是表达式的值本身（如 `x = a and b`），则仅在从语法上能确定结果相同时提供此操作：例如 `x = a > 1 and b is None` 会提供，而 `x = a > 1 and b == 2` 不会，因为对 NumPy 数组或 pandas Series 使用 `==` 得到的不是布尔值。
+
+### 翻转比较
+
+光标位于比较表达式中时，按 `⌥⏎` / `Alt+Enter` 可交换其两侧：**将“<”翻转为“>”**把 `a < b` 变为 `b > a`，**翻转“==”**把 `None == x` 变为 `x == None`。支持 `==`、`!=`、`<`、`>`、`<=` 和 `>=`，但不支持 `a < b < c` 这样的链式比较，也不支持一侧使用另一侧通过 `:=` 赋值的名称的情况。两侧的求值顺序也会随之改变，如果两侧都调用了有副作用的函数，需要注意这一点。
+
+### 拆分与合并 if 语句
+
+光标位于 `if` 或 `elif` 条件中的 `and` 或 `or` 上时，按 `⌥⏎` / `Alt+Enter` 可选择**拆分为 2 个 if 语句**。`if a and b:` 变为 `if a:` 并在其中嵌套 `if b:`；`if a or b:` 变为 `if a:` 和 `elif b:`，两者各有一份相同的代码块。如果后面还有 `elif` 或 `else`，或者条件中括号之外还有 `or`，则不能在 `and` 处拆分。
+
+如果一个 `if` 中只有另一个 `if`，且两者都没有 `elif` 或 `else`，可在任一 `if` 行上选择**合并两个 if 语句**，将其合并为一个 `and` 条件。
+
+### 将 lambda 转换为函数
+
+光标位于 `lambda` 中时，`⌥⏎` / `Alt+Enter` 提供**将 lambda 转换为函数**。`f = lambda x: x + 1` 变为 `def f(x):` 和 `return x + 1`。其他位置的 lambda（如 `sorted(users, key=lambda u: u.age)`）会移到该语句上方的 `def` 中，新名称在两处同时选中，可直接输入其他名称。如果函数放在那里无法正常工作，则不提供该操作，例如 lambda 使用了外层推导式的变量、带有 `q[0]` 或 `[]` 这样的默认值，或该语句不在行首。
 
 ## 运行与测试
 
@@ -137,7 +179,9 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 - pytest 的 `test_*` 函数和 `Test*` 类；
 - `unittest.TestCase` 子类及其测试方法。
 
-即使项目没有声明任何测试配置，测试文件也可以用 pytest 运行（用项目解释器执行 `python -m pytest`，因此该解释器里要装有 pytest）。在 Django 项目中，`TestCase` 测试也可以用 `manage.py test` 运行。pytest 和 Django unittest 运行器的结果显示在测试树中，**重新运行失败的测试** 只重跑失败的用例。
+从编辑器运行的脚本在它自己所在的文件夹里启动，因此可以用相对路径读取旁边的文件，仍然可以从项目根目录和源代码文件夹导入。要在其他位置启动，请在它的运行配置里设置 **工作目录**。
+
+即使项目没有声明任何测试配置，测试文件也可以用 pytest 运行（用项目解释器执行 `python -m pytest`，因此该解释器里要装有 pytest）。在 Django 项目中，`TestCase` 测试也可以用 `manage.py test` 运行。pytest 和 Django unittest 运行器的结果显示在测试树中，**重新运行失败的测试** 只重跑失败的用例。`assertEqual` 失败时，**显示差异** 会并排对比它的两个值，分别标为 **第一个** 和 **第二个**。
 
 也可以在 **运行 › 编辑配置…** 中新建 **Python**（脚本或模块）、**pytest** 和 **Django 测试** 配置。详见[运行配置](/zh/guide/run)和[测试](/zh/guide/testing)。
 
@@ -168,6 +212,7 @@ Python 调试使用 debugpy。开始调试时如果缺少 debugpy，OpenIDEA 会
 - **附加到进程…**（`⌥⇧F5` / `Ctrl+Alt+F5`）会在 **Python (debugpy)** 分组下列出本机的 Python 进程。
 - **Python 远程调试 (debugpy)** 配置可以附加到用 `python -m debugpy --listen` 启动的进程，本机或远程机器都可以，并支持本地与远程根目录映射。
 - **Python 调试服务器** 配置方向相反：由 IDE 监听，程序用 `import debugpy; debugpy.connect(("localhost", 5678)); debugpy.wait_for_client()` 连接进来，也可以从容器或其他机器连接。程序所在环境要安装与 IDE 调试器相同版本的 debugpy，版本不同时调试控制台会给出警告。VS Code 里带 `"listen"` 的 `attach` 会导入成这种配置；其中 `listen.host` 的 `0.0.0.0` 是 VS Code 的绑定地址，所以导入成 `localhost`。程序在容器或其他机器上时，要把 IDE 主机名改成程序能访问到的地址，例如 `host.docker.internal`。
+- 在 **变量** 视图中，pandas 或 polars 的 `DataFrame`、`Series` 以及 numpy 数组的上下文菜单里有 **以表格查看**，按页显示行和列。
 
 相关选项：
 
@@ -178,7 +223,7 @@ Python 调试使用 debugpy。开始调试时如果缺少 debugpy，OpenIDEA 会
 
 ## 框架支持
 
-Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
+Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。在 `Product.objects.filter(` 这样的查询中，关键字参数会补全模型的字段、关联（`brand__name`）和查找类型，这些信息读取自各应用的 `models.py` 或 `models` 包。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
 
 ### Flask 和 FastAPI
 
@@ -194,6 +239,8 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 
 安装 **Django Template LSP**（`djlsp`，在 **设置 › 语言和框架 › 语言服务器** 中安装）后，项目的模板标签、过滤器、模板名（`{% extends %}`、`{% include %}`）、静态文件和 URL 名可以补全、悬停查看文档，**转到声明** 会打开对应模板或标签的 Python 源码。它通过项目解释器运行 Django 读取这些信息，因此解释器中需要装有 Django。
 
+Django 模板的导航无需 `djlsp` 也可用：Python 的 `render(request, …)`、`render_to_string`、`TemplateResponse` 或 `template_name = …` 所在行的行号栏图标会打开它命名的模板，`{% extends %}` 和 `{% include %}` 所在行的图标会打开引用的模板。模板文件第一行的图标会打开渲染该模板的视图（有多个时显示选择列表）；`{% block name %}` 块的图标跳转到基础模板链上最近的同名块，而基础模板中的块图标跳转到覆盖它的子模板块。模板名优先在项目的 `templates` 文件夹中查找，其次在项目内各应用的 `templates` 文件夹中查找；保存在变量里的模板名不会被跟踪。
+
 其他位置含有 Django 标签的 HTML 文件会显示一个横幅，可以切换为 Django Template 或保留为 HTML；两种选择都会成为该文件的 **覆盖文件类型**。
 
 ### Jinja2 模板
@@ -202,7 +249,7 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 
 如果上层最近的相关文件夹（声明 `django` 的文件夹、含 `package.json` 或 `.git` 的文件夹会终止向上查找）的 `pyproject.toml`、`requirements*.txt`、`Pipfile`、`setup.cfg` 或 `setup.py` 声明了 `flask`、`quart`、`fastapi`、`starlette` 或 `jinja2`，`templates` 文件夹下的 `.html` 文件也以 Jinja2 HTML 打开。Django 项目（有 `manage.py`）中它们仍是 Django 模板，**覆盖文件类型** 优先于两者。
 
-在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string` 和 `template_name` 里的模板名同样支持。模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；不读取自定义的 `template_folder`。
+在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string`、`@register.inclusion_tag(…)`、`template_name`（以及 `email_template_name`、`html_email_template_name` 和 `subject_template_name`）、`ModelAdmin` 与 `AdminSite` 的模板属性（如 `change_list_template`）里的模板名同样支持。Jinja2 标签中的模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；Python 调用中的模板名先在项目的 `templates` 文件夹中查找，再找最近的 `templates` 文件夹。不读取自定义的 `template_folder`。
 
 ### Celery
 

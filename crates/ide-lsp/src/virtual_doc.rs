@@ -241,7 +241,7 @@ pub(crate) fn matches_class(uri: &str, jar: &std::path::Path, package: &str, nam
         && jdt_archive(uri).is_some_and(|p| {
             let path = std::path::Path::new(&p);
             path == jar
-                || dunce::canonicalize(path).ok().zip(dunce::canonicalize(jar).ok()).is_some_and(|(a, b)| a == b)
+                || ide_core::canonicalize(path).ok().zip(ide_core::canonicalize(jar).ok()).is_some_and(|(a, b)| a == b)
         })
 }
 

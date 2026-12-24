@@ -47,8 +47,13 @@ pub fn tools() -> Vec<Tool> {
 
 /// Standalone tools exposed to an internal automation `caller_task` even when its working folder
 /// is not an open project window (e.g. `ChatOnly` or headless `--scheduler` runs).
-pub(super) fn standalone_task_tools() -> Vec<ide_mcp::Tool> {
-    vec![schedule_next_run().metadata, preview_automation_schedule().metadata]
+pub(super) fn standalone_task_tools(allow_self_schedule: bool) -> Vec<ide_mcp::Tool> {
+    let mut tools = Vec::new();
+    if allow_self_schedule {
+        tools.push(schedule_next_run().metadata);
+    }
+    tools.push(preview_automation_schedule().metadata);
+    tools
 }
 
 fn trigger_schema(description: &'static str) -> Value {
@@ -116,13 +121,13 @@ fn ensure_not_scheduled_caller(call: &Call) -> IdeResult<()> {
 }
 
 fn ensure_project_owns_automation(host: &Host, project_root: &Path, id: &str) -> IdeResult<AgentAutomation> {
-    let canon_project = dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let canon_project = ide_core::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
     let Some(auto) = host.automations.get(id) else {
         return Err(IdeError::not_found(format!("unknown automation '{id}'")));
     };
     match &auto.workspace {
         AutomationWorkspace::Project { root, .. } => {
-            let canon_auto = dunce::canonicalize(&root.0).unwrap_or_else(|_| root.0.clone());
+            let canon_auto = ide_core::canonicalize(&root.0).unwrap_or_else(|_| root.0.clone());
             if canon_auto != canon_project {
                 return Err(IdeError::not_found(format!("unknown automation '{id}'")));
             }
@@ -211,7 +216,7 @@ Scoped strictly to the target project. Pass `automationId` to inspect one automa
             let host = call.host();
             let h = host.clone();
             let project_agents = call.project.agents.clone();
-            let root = dunce::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
+            let root = ide_core::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
             host.blocking(move || {
                 let roots = [root];
                 let automations = if let Some(ref id) = filter_id {
@@ -401,10 +406,10 @@ Validates the trigger, workspace trust, and provider first, then always asks the
 Never modifies OS login-service settings (`autoStartService`) or global approval ceilings, and refuses calls from unattended scheduled runs.",
         |call| async move {
             ensure_not_scheduled_caller(&call)?;
-            call.project.require_trust()?;
+            call.require_trust()?;
 
             let host = call.host();
-            let root = dunce::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
+            let root = ide_core::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
             let id = call.opt_str("id")?;
             let existing = match id.as_deref() {
                 Some(existing_id) => Some(ensure_project_owns_automation(&host, &root, existing_id)?),
@@ -733,11 +738,11 @@ fn control_automation() -> Tool {
 Always asks for confirmation in an open project window first (even in MCP brave mode), and refuses calls from unattended scheduled runs.",
         |call| async move {
             ensure_not_scheduled_caller(&call)?;
-            call.project.require_trust()?;
+            call.require_trust()?;
 
             let action = call.str("action")?;
             let host = call.host();
-            let root = dunce::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
+            let root = ide_core::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
 
             match action.as_str() {
                 "pause_all" => {

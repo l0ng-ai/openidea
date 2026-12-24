@@ -109,15 +109,64 @@ pub(crate) fn create_venv_with(
             if inherit {
                 args.push("--system-site-packages".to_owned());
             }
-            stream(&program, &args, None, &[], cancel, on_line)?;
+            let before = LocationBefore::of(location);
             let python = location.join(bin_dir()).join(exe("python"));
-            crate::discover::python_sdk(&python, "venv", location.parent().and_then(Path::parent))
-                .ok_or_else(|| IdeError::internal(format!("{} was not created", python.display())))
+            stream(&program, &args, None, &[], cancel, on_line)
+                .and_then(|_| {
+                    crate::discover::python_sdk(&python, "venv", location.parent().and_then(Path::parent))
+                        .ok_or_else(|| IdeError::internal(format!("{} was not created", python.display())))
+                })
+                .inspect_err(|_| before.restore(location))
         }
         VenvTool::Poetry => create_poetry_env(base, location, &which, cancel, on_line),
         VenvTool::Conda => create_conda_env(base, location, &which, cancel, on_line),
         VenvTool::Pipenv => create_pipenv_env(base, location, install, &which, cancel, on_line),
         VenvTool::Hatch => create_hatch_env(base, location, &which, cancel, on_line),
+    }
+}
+
+/// What was at the location of a new environment before the tool ran. `python -m venv` writes the
+/// interpreter first and the activate scripts last, so a failed or cancelled run leaves an
+/// environment that looks usable but cannot be activated.
+enum LocationBefore {
+    Missing,
+    EmptyDir,
+    /// The user's own files, or a location that cannot be read: never cleaned up.
+    InUse,
+}
+
+impl LocationBefore {
+    fn of(location: &Path) -> Self {
+        let missing = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        match std::fs::read_dir(location).map(|mut entries| entries.next().is_none()) {
+            Ok(true) => Self::EmptyDir,
+            Err(_) if location.symlink_metadata().is_err_and(missing) => Self::Missing,
+            _ => Self::InUse,
+        }
+    }
+
+    /// Removes what the failed run left behind.
+    fn restore(&self, location: &Path) {
+        let result = match self {
+            Self::InUse => return,
+            Self::Missing => std::fs::remove_dir_all(location),
+            Self::EmptyDir => std::fs::read_dir(location).and_then(|entries| {
+                for entry in entries {
+                    let entry = entry?;
+                    if entry.file_type()?.is_dir() {
+                        std::fs::remove_dir_all(entry.path())?;
+                    } else {
+                        std::fs::remove_file(entry.path())?;
+                    }
+                }
+                Ok(())
+            }),
+        };
+        if let Err(e) = result
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("cannot remove the unfinished environment {}: {e}", location.display());
+        }
     }
 }
 
@@ -748,6 +797,60 @@ pub fn install_package(
     let _busy = Busy::take(python)?;
     let installer = installer(python)?;
     pip_install(python, &installer, &requirement, upgrade, editable, cancel, on_line)
+}
+
+/// The uv project `python` is the environment of: the nearest folder from `dir` up to `top` with
+/// a `pyproject.toml` and a `uv.lock` (or a `[tool.uv]` table), when `python` is in its `.venv`.
+pub fn uv_project(python: &Path, dir: &Path, top: &Path) -> Option<PathBuf> {
+    let venv = venv_of(python)?;
+    let project = dir.ancestors().take_while(|d| d.starts_with(top)).find(|d| d.join("pyproject.toml").is_file())?;
+    let is_uv = project.join("uv.lock").is_file()
+        || std::fs::read_to_string(project.join("pyproject.toml"))
+            .is_ok_and(|text| text.lines().any(|l| l.trim_start().starts_with("[tool.uv")));
+    let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().is_some_and(|a| b.canonicalize().ok() == Some(a));
+    (is_uv && same(&venv, &project.join(".venv"))).then(|| project.to_path_buf())
+}
+
+/// Installs the package an unresolved import names, for the file in `dir`: `uv add` in a uv
+/// project whose `.venv` is `python`'s (PyCharm does the same for a uv interpreter), so the
+/// dependency is also recorded in `pyproject.toml`; otherwise as the Python Packages tool window
+/// installs it (pip, `uv pip`, conda).
+pub fn add_package(
+    python: &Path,
+    package: &str,
+    dir: &Path,
+    top: &Path,
+    cancel: &CancellationToken,
+    on_line: &dyn Fn(String),
+) -> IdeResult<()> {
+    let uv = ide_core::tool_path::find_command("uv", &crate::exec::search_path(), Path::new(""));
+    add_package_with(python, package, dir, top, uv, cancel, on_line)
+}
+
+pub(crate) fn add_package_with(
+    python: &Path,
+    package: &str,
+    dir: &Path,
+    top: &Path,
+    uv: Option<PathBuf>,
+    cancel: &CancellationToken,
+    on_line: &dyn Fn(String),
+) -> IdeResult<()> {
+    let valid = !package.is_empty()
+        && package.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && package.starts_with(|c: char| c.is_ascii_alphanumeric());
+    if !valid {
+        return Err(IdeError::invalid(format!("{package} is not a package name")));
+    }
+    if let (Some(project), Some(uv)) = (uv_project(python, dir, top), uv) {
+        let _busy = Busy::take(python)?;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let args = ["add".to_owned(), package.to_owned()];
+        return stream(&uv, &args, Some(&project), &pip_env(python), cancel, on_line).map(|_| ());
+    }
+    install_package(python, package, false, false, Some(top), cancel, on_line)
 }
 
 /// Installs Django stubs into the IDE-owned container analysis venv. Only call on explicit install.

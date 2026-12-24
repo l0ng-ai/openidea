@@ -3,13 +3,16 @@
  * them all, with the actions on the task's work (accept, rollback).
  */
 import { firstTurn } from "../historyPage";
-import type { AgentChange, AgentCommit, AgentTask } from "@/bindings";
+import type { AgentChange, AgentCommit, AgentRecordedChange, AgentTask } from "@/bindings";
 import { CombinedDiffView, type CombinedDiffHandle, type CombinedDiffItem } from "@/features/vcs/CombinedDiff";
 import { commitFileDiffData, diffInput, openDiff, withChain, type DiffData } from "@/features/vcs/diffInput";
+import { useDiffSource } from "@/features/vcs/diffSource";
 import { repositoryPath } from "@/features/vcs/repositoryPaths";
 import { useFormFactor } from "@/platform/formFactor";
+import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
+import { isMacHost, macStroke, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { isSameOrInside } from "@/platform/paths";
 import { basename, dirname, relativeDir, useProject } from "@/platform/project";
 import {
@@ -28,13 +31,14 @@ import {
 } from "@/ui";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import styles from "../Session.module.css";
 import compareStyles from "../ParallelComparison.module.css";
 import { setChangesOptions, useChangesOptions, type ChangesScope } from "../changesOptions";
 import { attemptDisplayLabel } from "../compareModel";
 import { formatSentAt } from "../conversation";
 import { branchLabel, CHANGES_KIND, changesKey, isBusy, turnNumbers } from "../model";
+import { deriveRecordedChangesFromEntries, recordedPathKey } from "../recordedChanges";
 import {
   acceptChanges,
   refreshChanges,
@@ -79,16 +83,17 @@ const KIND_COLOR: Partial<Record<AgentChange["kind"], string>> = {
   conflicted: "var(--vcs-conflict)",
 };
 
-/** What a task's changes look like as the options show them: the files, and the commits they're grouped by. */
+/** What a task's changes look like as the options show them: the files, commits, and recorded edits. */
 export function useTaskChanges(id: string) {
   // Grouping needs commits of the task's own: local checkouts keep the flat list.
   const isolation = useAgents((s) => s.tasks.get(id)?.isolation);
   const grouped = useChangesOptions((s) => s.groupByCommit) && isolation === "worktree";
   const sinceStart = useAgents((s) => s.changes.get(id));
   const review = useAgents((s) => s.groupedChanges.get(id));
+  const recorded = useAgents((s) => s.recordedChanges.get(id));
   const changes = (grouped ? review?.uncommitted : sinceStart) ?? null;
   const commits = (grouped ? review?.commits : undefined) ?? NO_COMMITS;
-  return { grouped, changes, commits };
+  return { grouped, changes, commits, recorded };
 }
 
 const NO_COMMITS: readonly AgentCommit[] = [];
@@ -131,7 +136,7 @@ type ChangeRow =
   | {
       key: string;
       type: "group";
-      label: "Uncommitted" | "Committed";
+      label: "Uncommitted" | "Committed" | "Recorded edits";
       count: number;
       added: number;
       removed: number;
@@ -139,7 +144,8 @@ type ChangeRow =
     }
   | { key: string; type: "commit"; commit: AgentCommit; children: ChangeRow[] }
   | { key: string; type: "repo"; root: string; children: ChangeRow[] }
-  | { key: string; type: "file"; change: AgentChange; commit?: AgentCommit };
+  | { key: string; type: "file"; change: AgentChange; commit?: AgentCommit }
+  | { key: string; type: "recorded"; recorded: AgentRecordedChange };
 
 /** `files` under a row per repository, when the task changed files in several. */
 function byRepository(files: ChangeRow[], prefix: string): ChangeRow[] {
@@ -172,12 +178,31 @@ function statsOf(changes: readonly AgentChange[]) {
   });
 }
 
+function recordedStatsOf(changes: readonly AgentRecordedChange[]) {
+  return changes.reduce((n, c) => ({ added: n.added + c.added, removed: n.removed + c.removed }), {
+    added: 0,
+    removed: 0,
+  });
+}
+
+function recordedGroupRow(recorded: readonly AgentRecordedChange[]): ChangeRow {
+  return {
+    key: "group:recorded",
+    type: "group",
+    label: "Recorded edits",
+    count: recorded.length,
+    ...recordedStatsOf(recorded),
+    children: recorded.map((item) => ({ key: `recorded:${item.path}`, type: "recorded" as const, recorded: item })),
+  };
+}
+
 function changeRows(
   uncommitted: readonly AgentChange[],
   commits: readonly AgentCommit[],
   grouped: boolean,
+  extraRecorded: readonly AgentRecordedChange[] = [],
 ): ChangeRow[] {
-  if (!grouped)
+  if (!grouped && !extraRecorded.length)
     return byRepository(
       uncommitted.map((change) => ({ key: change.path, type: "file" as const, change })),
       "",
@@ -196,7 +221,7 @@ function changeRows(
       ),
     });
   }
-  if (commits.length) {
+  if (grouped && commits.length) {
     const files = commits.flatMap((commit) => commit.files);
     roots.push({
       key: "group:committed",
@@ -217,7 +242,70 @@ function changeRows(
       })),
     });
   }
+  if (extraRecorded.length) {
+    roots.push(recordedGroupRow(extraRecorded));
+  }
   return roots;
+}
+
+function indexChangeRows(rows: readonly ChangeRow[], out = new Map<string, ChangeRow>()): Map<string, ChangeRow> {
+  for (const row of rows) {
+    out.set(row.key, row);
+    if (row.type !== "file" && row.type !== "recorded") indexChangeRows(row.children, out);
+  }
+  return out;
+}
+
+type LeafChangeRow = Extract<ChangeRow, { type: "file" } | { type: "recorded" }>;
+
+function leafRowsOf(rows: readonly ChangeRow[]): LeafChangeRow[] {
+  const seen = new Set<string>();
+  const out: LeafChangeRow[] = [];
+  const walk = (row: ChangeRow) => {
+    if (row.type === "file" || row.type === "recorded") {
+      if (seen.has(row.key)) return;
+      seen.add(row.key);
+      out.push(row);
+      return;
+    }
+    row.children.forEach(walk);
+  };
+  rows.forEach(walk);
+  return out;
+}
+
+function rowPath(row: LeafChangeRow): string {
+  return row.type === "file" ? row.change.path : row.recorded.path;
+}
+
+function copyPaths(paths: readonly string[], kind: "absolute" | "name"): boolean {
+  const seen = new Set<string>();
+  const values: string[] = [];
+  for (const path of paths) {
+    if (seen.has(path)) continue;
+    seen.add(path);
+    values.push(kind === "name" ? basename(path) : path);
+  }
+  if (!values.length) return false;
+  void writeClipboardText(values.join("\n"));
+  return true;
+}
+
+function copyChangeRowPaths(rows: readonly ChangeRow[], kind: "absolute" | "name"): boolean {
+  return copyPaths(leafRowsOf(rows).map(rowPath), kind);
+}
+
+function jumpablePaths(rows: readonly ChangeRow[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const leaf of leafRowsOf(rows)) {
+    if (leaf.type === "file" && leaf.change.kind === "deleted") continue;
+    const p = rowPath(leaf);
+    if (seen.has(p)) continue;
+    seen.add(p);
+    out.push(p);
+  }
+  return out;
 }
 
 export function ChangesTab({ input }: { input: EditorInput }) {
@@ -230,10 +318,19 @@ export function ChangesTab({ input }: { input: EditorInput }) {
 function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   const phone = useFormFactor((s) => s.formFactor === "phone");
   useChangesRefresh(task.id);
-  const { grouped: groupedView, changes: taskChanges, commits: taskCommits } = useTaskChanges(task.id);
+  const {
+    grouped: groupedView,
+    changes: taskChanges,
+    commits: taskCommits,
+    recorded: taskRecorded,
+  } = useTaskChanges(task.id);
   const scope = useChangesOptions((s) => s.scope);
   const lastTurn = useAgents((s) => s.turnChanges.get(task.id));
   const entries = useAgents((s) => s.entries.get(task.id));
+  const recorded = useMemo(
+    () => taskRecorded ?? (entries ? deriveRecordedChangesFromEntries(entries, task.cwd) : []),
+    [taskRecorded, entries, task.cwd],
+  );
   const expired = task.expiredCheckpoints;
   const turnCount = useMemo(
     () => (expired && entries ? firstTurn(entries) + turnNumbers(entries).size : 0),
@@ -247,9 +344,31 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   );
   const changes = scope === "turn" ? (lastTurn ?? null) : taskChanges;
   const commits = scope === "turn" ? NO_COMMITS : taskCommits;
-  const grouped = groupedView && scope === "task";
+  const extraRecorded = useMemo(() => {
+    if (scope !== "task" || changes === null || !recorded.length) return [];
+    const covered = new Set<string>();
+    for (const c of changes) covered.add(recordedPathKey(c.path));
+    for (const commit of commits) {
+      for (const f of commit.files) covered.add(recordedPathKey(f.path));
+    }
+    return recorded.filter((r) => !covered.has(recordedPathKey(r.path)));
+  }, [scope, changes, commits, recorded]);
+  const showingRecorded =
+    scope === "task" && changes !== null && changes.length === 0 && commits.length === 0 && extraRecorded.length > 0;
+  const grouped = groupedView && scope === "task" && !showingRecorded;
   // The views key their rows differently, and list different changes: a selection doesn't carry over.
-  const view = scope === "turn" ? "turn" : grouped ? "grouped" : "flat";
+  const view =
+    scope === "turn"
+      ? "turn"
+      : showingRecorded
+        ? "recorded"
+        : extraRecorded.length
+          ? grouped
+            ? "grouped-recorded"
+            : "flat-recorded"
+          : grouped
+            ? "grouped"
+            : "flat";
   const [selection, setSelection] = useState<{
     view: string;
     keys: ReadonlySet<string>;
@@ -259,24 +378,36 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   }));
   const selected = selection.view === view ? selection.keys : NO_SELECTION;
   const setSelected = (keys: ReadonlySet<string>) => setSelection({ view, keys });
-  const rows = useMemo(() => changeRows(changes ?? [], commits, grouped), [changes, commits, grouped]);
-  // Only the working files roll back; a commit's files are history.
+  const rows = useMemo(
+    () =>
+      showingRecorded
+        ? extraRecorded.map((item): ChangeRow => ({ key: `recorded:${item.path}`, type: "recorded", recorded: item }))
+        : changeRows(changes ?? [], commits, grouped, extraRecorded),
+    [showingRecorded, extraRecorded, changes, commits, grouped],
+  );
+  const rowByKey = useMemo(() => indexChangeRows(rows), [rows]);
+  // Only the working files roll back; a commit's files and recorded history don't.
   const rollbackable = useMemo(() => {
     const out = new Map<string, AgentChange>();
     const walk = (row: ChangeRow) => {
       if (row.type === "file") {
         if (!row.commit) out.set(row.key, row.change);
-      } else if (row.type !== "commit") row.children.forEach(walk);
+      } else if (row.type !== "commit" && row.type !== "recorded") row.children.forEach(walk);
     };
     rows.forEach(walk);
     return out;
   }, [rows]);
   // Selection keys that no longer name a working file (a commit's file, a stale row) don't count.
   const picked = [...selected].flatMap((key) => rollbackable.get(key) ?? []);
-  const added = changes?.reduce((n, c) => n + c.added, 0) ?? 0;
-  const removed = changes?.reduce((n, c) => n + c.removed, 0) ?? 0;
-  const rollback = async () => {
-    const count = picked.length || changes?.length || 0;
+  const added = showingRecorded
+    ? recorded.reduce((n, c) => n + c.added, 0)
+    : (changes?.reduce((n, c) => n + c.added, 0) ?? 0);
+  const removed = showingRecorded
+    ? recorded.reduce((n, c) => n + c.removed, 0)
+    : (changes?.reduce((n, c) => n + c.removed, 0) ?? 0);
+  const rollback = async (explicit?: readonly AgentChange[]) => {
+    const targetList = explicit ?? (picked.length ? picked : (changes ?? []));
+    const count = targetList.length;
     if (!count || rollbackExpired) return;
     const ok = await confirm({
       title: "Rollback Changes",
@@ -284,7 +415,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
         <>
           <p>
             {count === 1
-              ? tx`Roll back the changes to ${basename((picked[0] ?? changes![0]!).path)}?`
+              ? tx`Roll back the changes to ${basename(targetList[0]!.path)}?`
               : tx`Roll back the changes to ${count} files?`}
           </p>
           <p>
@@ -307,11 +438,8 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     });
     if (!ok) return;
     try {
-      await rollbackChanges(
-        task.id,
-        picked.length ? picked.map((c) => c.relPath) : null,
-        scope === "turn" ? "lastTurn" : grouped ? "group" : "sinceStart",
-      );
+      const relPaths = explicit ? explicit.map((c) => c.relPath) : picked.length ? picked.map((c) => c.relPath) : null;
+      await rollbackChanges(task.id, relPaths, scope === "turn" ? "lastTurn" : grouped ? "group" : "sinceStart");
       setSelected(new Set());
     } catch (e) {
       notifications().notify({
@@ -321,14 +449,14 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       });
     }
   };
-  const accept = async () => {
+  const accept = async (explicit?: readonly AgentChange[]) => {
     // Accepting brings over the task's whole work, committed or not: grouping and the last turn
     // only change the listing.
     const all =
-      (grouped || scope === "turn") && !picked.length
+      !explicit && (grouped || scope === "turn") && !picked.length
         ? await call(commands.agentChanges(task.id, null)).catch(() => changes ?? [])
         : (changes ?? []);
-    const targets = picked.length ? picked : all;
+    const targets = explicit ?? (picked.length ? picked : all);
     const count = targets.length;
     if (!count) return;
     const name = basename(targets[0]!.path);
@@ -349,7 +477,8 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     });
     if (!ok) return;
     try {
-      const outcome = await acceptChanges(task.id, picked.length ? picked.map((c) => c.relPath) : null);
+      const relPaths = explicit ? explicit.map((c) => c.relPath) : picked.length ? picked.map((c) => c.relPath) : null;
+      const outcome = await acceptChanges(task.id, relPaths);
       setSelected(new Set());
       if (outcome.skipped.length) {
         const skippedNames = outcome.skipped.map((s) => s.path).join(", ");
@@ -380,7 +509,72 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   );
   const items = useDiffItems(diffTask, rows, grouped, scope);
   const diff = useRef<CombinedDiffHandle>(null);
+  const treeWrapRef = useRef<HTMLDivElement>(null);
   const busy = task.status === "starting" || task.status === "running";
+  const treeCtxRef = useRef({ rollback, accept, busy, rollbackExpired, scope, changes, grouped });
+  useLayoutEffect(() => {
+    treeCtxRef.current = { rollback, accept, busy, rollbackExpired, scope, changes, grouped };
+  });
+  const fileRowDiff = useCallback(
+    async (fileRow: Extract<ChangeRow, { type: "file" }>): Promise<DiffData> => {
+      const ctx = treeCtxRef.current;
+      if (fileRow.commit) {
+        const commit = fileRow.commit;
+        const idx = Math.max(
+          0,
+          commit.files.findIndex((f) => f.path === fileRow.change.path),
+        );
+        await ensureTaskRepo(diffTask);
+        return withChain(
+          commit.files.map((f) => commitFileDiff(diffTask, commit, f)),
+          idx,
+        );
+      }
+      if (ctx.grouped) {
+        const list = ctx.changes ?? [fileRow.change];
+        const idx = Math.max(
+          0,
+          list.findIndex((f) => f.path === fileRow.change.path),
+        );
+        await ensureTaskRepo(diffTask);
+        return withChain(
+          list.map((f) => uncommittedDiffData(diffTask, f)),
+          idx,
+        );
+      }
+      const { changes: liveChanges, turnChanges } = useAgents.getState();
+      const listed = (ctx.scope === "turn" ? turnChanges : liveChanges).get(diffTask.id) ?? [];
+      const changed = listed.map((change) => change.path);
+      const paths = changed.includes(fileRow.change.path) ? changed : [fileRow.change.path];
+      const kinds = new Map(listed.map((change) => [change.path, change.kind]));
+      const diffs = await Promise.all(paths.map((file) => changeDiffData(diffTask, file, ctx.scope, kinds.get(file))));
+      return withChain(diffs, Math.max(0, paths.indexOf(fileRow.change.path)));
+    },
+    [diffTask],
+  );
+  const openFileRowDiff = useCallback(
+    (fileRow: Extract<ChangeRow, { type: "file" }>) => {
+      void fileRowDiff(fileRow).then((data) => openDiff(data));
+    },
+    [fileRowDiff],
+  );
+  useDiffSource(treeWrapRef, {
+    diff: async () => {
+      const selRows = [...selected].map((k) => rowByKey.get(k)).filter((r): r is ChangeRow => !!r);
+      const leaf = leafRowsOf(selRows)[0];
+      if (!leaf) return null;
+      if (leaf.type === "file") return fileRowDiff(leaf);
+      if (!leaf.recorded.hasBefore) return null;
+      const recordedList = (useAgents.getState().recordedChanges.get(diffTask.id) ?? []).filter((c) => c.hasBefore);
+      const paths = recordedList.some((c) => c.path === leaf.recorded.path)
+        ? recordedList.map((c) => c.path)
+        : [leaf.recorded.path];
+      return withChain(
+        paths.map((file) => recordedChangeDiffData(diffTask, file)),
+        Math.max(0, paths.indexOf(leaf.recorded.path)),
+      );
+    },
+  });
   // Memoized like the diffs: a task update (every token count while it runs) mustn't render every row again.
   const loading = changes === null;
   const fileTree = useMemo(
@@ -388,103 +582,269 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       loading ? (
         <Spinner />
       ) : (
-        <Tree<ChangeRow>
-          key={view}
-          aria-label="Changed files"
-          roots={rows}
-          getKey={(n) => n.key}
-          getLabel={(n) =>
-            n.type === "file"
-              ? basename(n.change.path)
-              : n.type === "commit"
-                ? n.commit.summary
-                : n.type === "repo"
-                  ? basename(n.root)
-                  : n.label
-          }
-          getChildren={(n) => (n.type === "file" ? undefined : n.children)}
-          isExpandable={(n) => n.type !== "file" && n.children.length > 0}
-          defaultExpanded={[...(grouped ? ["group:uncommitted", "group:committed"] : []), ...repositoryKeys(rows)]}
-          activateExpandable={(n) => n.type === "commit"}
-          selected={selected}
-          onSelectionChange={(sel, lead) => {
-            if (lead?.type === "file" && !lead.commit) setSelection({ view, keys: sel });
-            // The diff follows the tree: a row shows its first file.
-            const first = lead && firstFile(lead);
-            if (first) diff.current?.reveal(first);
+        <div
+          ref={treeWrapRef}
+          className={styles.changesTreeWrap}
+          onKeyDown={(e) => {
+            if (e.defaultPrevented) return;
+            // IDEA: Ctrl+C copies the file names, Ctrl+Shift+C the absolute paths (#1877).
+            const stroke = strokeOf(e.nativeEvent);
+            const copy = stroke && normalizeBinding(macStroke(stroke));
+            if (copy === "Meta+C" || copy === "Shift+Meta+C") {
+              e.preventDefault();
+              e.stopPropagation();
+              const selRows = [...selected].map((k) => rowByKey.get(k)).filter((r): r is ChangeRow => !!r);
+              copyChangeRowPaths(selRows, copy === "Meta+C" ? "name" : "absolute");
+            }
           }}
-          onActivate={(n) => {
-            const first = firstFile(n);
-            if (first) diff.current?.reveal(first);
-          }}
-          renderNode={(n) => {
-            if (n.type === "group") {
+        >
+          <Tree<ChangeRow>
+            key={view}
+            aria-label="Changed files"
+            roots={rows}
+            getKey={(n) => n.key}
+            getLabel={(n) =>
+              n.type === "file"
+                ? basename(n.change.path)
+                : n.type === "recorded"
+                  ? basename(n.recorded.path)
+                  : n.type === "commit"
+                    ? n.commit.summary
+                    : n.type === "repo"
+                      ? basename(n.root)
+                      : n.label
+            }
+            getChildren={(n) => (n.type === "file" || n.type === "recorded" ? undefined : n.children)}
+            isExpandable={(n) => n.type !== "file" && n.type !== "recorded" && n.children.length > 0}
+            defaultExpanded={[
+              ...(grouped || extraRecorded.length ? ["group:uncommitted", "group:committed", "group:recorded"] : []),
+              ...repositoryKeys(rows),
+            ]}
+            activateExpandable={(n) => n.type === "commit"}
+            selected={selected}
+            onSelectionChange={(sel, lead, reason) => {
+              setSelection({ view, keys: sel });
+              if (reason === "contextMenu") return;
+              // The diff follows the tree: a row shows its first file.
+              if (lead?.type === "recorded") {
+                if (lead.recorded.hasBefore) diff.current?.reveal(lead.key);
+                return;
+              }
+              const first = lead && firstFile(lead);
+              if (first) diff.current?.reveal(first);
+            }}
+            onActivate={(n) => {
+              if (n.type === "recorded") {
+                if (n.recorded.hasBefore) diff.current?.reveal(n.key);
+                else void editorService().openFile(n.recorded.path, { focus: true });
+                return;
+              }
+              const first = firstFile(n);
+              if (first) diff.current?.reveal(first);
+            }}
+            onJumpToSource={(n) => {
+              const selRows = [...selected].map((k) => rowByKey.get(k)).filter((r): r is ChangeRow => !!r);
+              const targets = selRows.some((r) => r.key === n.key) ? selRows : [n];
+              for (const path of jumpablePaths(targets)) void editorService().openFile(path, { focus: true });
+            }}
+            onContextMenu={(n, sel, e) => {
+              if (!n) return;
+              const selRows = [...sel].map((k) => rowByKey.get(k)).filter((r): r is ChangeRow => !!r);
+              const targets = selRows.some((r) => r.key === n.key) ? selRows : [n];
+              const leaves = leafRowsOf(targets);
+              if (!leaves.length) return;
+              const ctx = treeCtxRef.current;
+
+              if (targets.length === 1 && n.type === "recorded") {
+                const menuItems: MenuItem[] = [];
+                if (n.recorded.hasBefore) {
+                  menuItems.push({
+                    id: "view-before",
+                    label: "View Before Task",
+                    icon: "history",
+                    run: () => void openRecordedChangeDiff(diffTask, n.recorded.path),
+                  });
+                }
+                menuItems.push(
+                  {
+                    id: "open-file",
+                    label: "Open File",
+                    icon: "file",
+                    run: () => void editorService().openFile(n.recorded.path, { focus: true }),
+                  },
+                  { kind: "separator" },
+                  {
+                    id: "copy-path",
+                    label: "Copy Path",
+                    icon: "copy",
+                    run: () => copyChangeRowPaths(targets, "absolute"),
+                  },
+                  {
+                    id: "copy-name",
+                    label: "Copy File Name",
+                    icon: "copy",
+                    run: () => copyChangeRowPaths(targets, "name"),
+                  },
+                );
+                showContextMenu(e, menuItems);
+                return;
+              }
+
+              const menuItems: MenuItem[] = [];
+              if (targets.length === 1 && n.type === "file") {
+                const fileRow = n;
+                menuItems.push({
+                  id: "show-diff",
+                  label: "Show Diff",
+                  icon: "diff",
+                  shortcut: shortcutLabel("vcs.showDiff"),
+                  run: () => openFileRowDiff(fileRow),
+                });
+              }
+
+              const sources = jumpablePaths(targets);
+              menuItems.push(
+                {
+                  id: "jump-to-source",
+                  label: "Jump to Source",
+                  icon: "external-link",
+                  shortcut: "F4",
+                  disabled: sources.length === 0,
+                  run: () => {
+                    for (const path of sources) void editorService().openFile(path, { focus: true });
+                  },
+                },
+                { kind: "separator" },
+                {
+                  id: "copy-path",
+                  label: "Copy Path",
+                  icon: "copy",
+                  run: () => copyChangeRowPaths(targets, "absolute"),
+                },
+                {
+                  id: "copy-name",
+                  label: "Copy File Name",
+                  icon: "copy",
+                  run: () => copyChangeRowPaths(targets, "name"),
+                },
+              );
+
+              const workingTargets = leaves.flatMap((leaf) =>
+                leaf.type === "file" && !leaf.commit ? [leaf.change] : [],
+              );
+              if (workingTargets.length) {
+                menuItems.push({ kind: "separator" });
+                if (diffTask.isolation === "worktree") {
+                  menuItems.push({
+                    id: "accept-changes",
+                    label: "Accept Changes…",
+                    icon: "check",
+                    disabled: ctx.busy,
+                    run: () => void ctx.accept(workingTargets),
+                  });
+                }
+                menuItems.push({
+                  id: "rollback-changes",
+                  label: "Rollback…",
+                  icon: "revert",
+                  disabled: ctx.rollbackExpired || ctx.busy,
+                  run: () => void ctx.rollback(workingTargets),
+                });
+              }
+
+              showContextMenu(e, menuItems);
+            }}
+            renderNode={(n) => {
+              if (n.type === "recorded") {
+                const dir = relativeDir(diffTask.cwd, n.recorded.path);
+                return (
+                  <span className={styles.change} title={n.recorded.relPath}>
+                    <Icon name={fileIconName(basename(n.recorded.path), n.recorded.path)} size={16} />
+                    <span className={styles.changeName}>{basename(n.recorded.path)}</span>
+                    <span className={styles.changeDir}>{dir}</span>
+                    <span className={styles.changeStat}>
+                      {n.recorded.added > 0 && <span className={styles.added}>+{n.recorded.added}</span>}{" "}
+                      {n.recorded.removed > 0 && <span className={styles.removed}>−{n.recorded.removed}</span>}
+                    </span>
+                  </span>
+                );
+              }
+              if (n.type === "group") {
+                return (
+                  <span className={styles.changeGroup}>
+                    <span className={styles.changeGroupName}>
+                      {n.label === "Uncommitted" ? (
+                        <T>Uncommitted</T>
+                      ) : n.label === "Committed" ? (
+                        <T>Committed</T>
+                      ) : (
+                        <T>Recorded edits</T>
+                      )}
+                    </span>
+                    <span className={styles.muted}>
+                      {n.label === "Committed"
+                        ? tx(n.count === 1 ? "1 commit" : "{count} commits").replace("{count}", String(n.count))
+                        : `${n.count} ${tx(n.count === 1 ? "file" : "files")}`}
+                    </span>
+                    <span className={styles.changeStat}>
+                      {n.added > 0 && <span className={styles.added}>+{n.added}</span>}{" "}
+                      {n.removed > 0 && <span className={styles.removed}>−{n.removed}</span>}
+                    </span>
+                  </span>
+                );
+              }
+              if (n.type === "repo") {
+                const files = n.children.flatMap((c) => (c.type === "file" ? [c.change] : []));
+                const stats = statsOf(files);
+                return (
+                  <span className={styles.changeGroup} title={n.root}>
+                    <Icon name="folder" size={14} />
+                    <span className={styles.changeGroupName}>{basename(n.root)}</span>
+                    <span
+                      className={styles.muted}
+                    >{`${files.length} ${tx(files.length === 1 ? "file" : "files")}`}</span>
+                    <span className={styles.changeStat}>
+                      {stats.added > 0 && <span className={styles.added}>+{stats.added}</span>}{" "}
+                      {stats.removed > 0 && <span className={styles.removed}>−{stats.removed}</span>}
+                    </span>
+                  </span>
+                );
+              }
+              if (n.type === "commit") {
+                const stats = statsOf(n.commit.files);
+                return (
+                  <span className={styles.changeCommit} title={n.commit.message}>
+                    <Icon name="commit" size={14} />
+                    <span className={styles.changeCommitHash}>{n.commit.shortId}</span>
+                    <span className={styles.changeCommitSummary}>{n.commit.summary}</span>
+                    {n.commit.timeMs != null && (
+                      <span className={styles.changeCommitTime}>{formatSentAt(n.commit.timeMs)}</span>
+                    )}
+                    <span className={styles.changeStat}>
+                      {stats.added > 0 && <span className={styles.added}>+{stats.added}</span>}{" "}
+                      {stats.removed > 0 && <span className={styles.removed}>−{stats.removed}</span>}
+                    </span>
+                  </span>
+                );
+              }
               return (
-                <span className={styles.changeGroup}>
-                  <span className={styles.changeGroupName}>
-                    {n.label === "Uncommitted" ? <T>Uncommitted</T> : <T>Committed</T>}
+                <span className={styles.change} title={n.change.relPath}>
+                  <Icon name={fileIconName(basename(n.change.path), n.change.path)} size={16} />
+                  <span className={styles.changeName} style={{ color: KIND_COLOR[n.change.kind] }}>
+                    {basename(n.change.path)}
                   </span>
-                  <span className={styles.muted}>
-                    {n.label === "Committed"
-                      ? tx(n.count === 1 ? "1 commit" : "{count} commits").replace("{count}", String(n.count))
-                      : `${n.count} ${tx(n.count === 1 ? "file" : "files")}`}
-                  </span>
+                  <span className={styles.changeDir}>{changeDir(diffTask, n.change)}</span>
                   <span className={styles.changeStat}>
-                    {n.added > 0 && <span className={styles.added}>+{n.added}</span>}{" "}
-                    {n.removed > 0 && <span className={styles.removed}>−{n.removed}</span>}
+                    {n.change.added > 0 && <span className={styles.added}>+{n.change.added}</span>}{" "}
+                    {n.change.removed > 0 && <span className={styles.removed}>−{n.change.removed}</span>}
                   </span>
                 </span>
               );
-            }
-            if (n.type === "repo") {
-              const files = n.children.flatMap((c) => (c.type === "file" ? [c.change] : []));
-              const stats = statsOf(files);
-              return (
-                <span className={styles.changeGroup} title={n.root}>
-                  <Icon name="folder" size={14} />
-                  <span className={styles.changeGroupName}>{basename(n.root)}</span>
-                  <span className={styles.muted}>{`${files.length} ${tx(files.length === 1 ? "file" : "files")}`}</span>
-                  <span className={styles.changeStat}>
-                    {stats.added > 0 && <span className={styles.added}>+{stats.added}</span>}{" "}
-                    {stats.removed > 0 && <span className={styles.removed}>−{stats.removed}</span>}
-                  </span>
-                </span>
-              );
-            }
-            if (n.type === "commit") {
-              const stats = statsOf(n.commit.files);
-              return (
-                <span className={styles.changeCommit} title={n.commit.message}>
-                  <Icon name="commit" size={14} />
-                  <span className={styles.changeCommitHash}>{n.commit.shortId}</span>
-                  <span className={styles.changeCommitSummary}>{n.commit.summary}</span>
-                  {n.commit.timeMs != null && (
-                    <span className={styles.changeCommitTime}>{formatSentAt(n.commit.timeMs)}</span>
-                  )}
-                  <span className={styles.changeStat}>
-                    {stats.added > 0 && <span className={styles.added}>+{stats.added}</span>}{" "}
-                    {stats.removed > 0 && <span className={styles.removed}>−{stats.removed}</span>}
-                  </span>
-                </span>
-              );
-            }
-            return (
-              <span className={styles.change} title={n.change.relPath}>
-                <Icon name={fileIconName(basename(n.change.path), n.change.path)} size={16} />
-                <span className={styles.changeName} style={{ color: KIND_COLOR[n.change.kind] }}>
-                  {basename(n.change.path)}
-                </span>
-                <span className={styles.changeDir}>{changeDir(diffTask, n.change)}</span>
-                <span className={styles.changeStat}>
-                  {n.change.added > 0 && <span className={styles.added}>+{n.change.added}</span>}{" "}
-                  {n.change.removed > 0 && <span className={styles.removed}>−{n.change.removed}</span>}
-                </span>
-              </span>
-            );
-          }}
-        />
+            }}
+          />
+        </div>
       ),
-    [loading, view, rows, grouped, selected, diffTask],
+    [loading, view, rows, rowByKey, grouped, extraRecorded.length, selected, diffTask, openFileRowDiff],
   );
   const changeScope = (id: string) => {
     if (id === scope) return;
@@ -582,6 +942,12 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
         empty={
           items === null ? (
             <Spinner />
+          ) : showingRecorded ? (
+            rollbackExpired ? (
+              <T>File rollback is unavailable because this checkpoint expired.</T>
+            ) : (
+              <T>Pre-task snapshots are unavailable. Select a file to open it.</T>
+            )
           ) : scope === "turn" ? (
             <T>The last turn changed no files</T>
           ) : (
@@ -608,18 +974,21 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                 items={scopes}
               />
             )}
-            {(phone || scope === "turn" || comparisonBase) && (
+            {(phone || scope === "turn" || showingRecorded || comparisonBase) && (
               <span className={styles.changesSummary}>
                 {scope === "turn"
                   ? !phone && <T>Since the last turn started</T>
-                  : comparisonBase && (
-                      <span className={styles.changesBase} title={comparisonBase}>
-                        <T>vs</T> {comparisonBase}
-                      </span>
-                    )}
-                {changes && changes.length > 0 && (
+                  : showingRecorded
+                    ? !phone && <T>Recorded edits</T>
+                    : comparisonBase && (
+                        <span className={styles.changesBase} title={comparisonBase}>
+                          <T>vs</T> {comparisonBase}
+                        </span>
+                      )}
+                {((changes && changes.length > 0) || (showingRecorded && (added > 0 || removed > 0))) && (
                   <span className={styles.changeStat}>
-                    <span className={styles.added}>+{added}</span> <span className={styles.removed}>−{removed}</span>
+                    {added > 0 && <span className={styles.added}>+{added}</span>}{" "}
+                    {removed > 0 && <span className={styles.removed}>−{removed}</span>}
                   </span>
                 )}
               </span>
@@ -666,6 +1035,7 @@ type DiffTask = Pick<AgentTask, "id" | "base" | "isolation" | "branch" | "cwd">;
 /** Key of the first file row at or under `row`: what the diff scrolls to for it. */
 function firstFile(row: ChangeRow): string | null {
   if (row.type === "file") return row.key;
+  if (row.type === "recorded") return row.recorded.hasBefore ? row.key : null;
   for (const child of row.children) {
     const key = firstFile(child);
     if (key) return key;
@@ -673,9 +1043,11 @@ function firstFile(row: ChangeRow): string | null {
   return null;
 }
 
-/** The file rows under `rows`, in tree order (collapsed ones included). */
-function fileRows(rows: readonly ChangeRow[]): Extract<ChangeRow, { type: "file" }>[] {
-  return rows.flatMap((r) => (r.type === "file" ? [r] : fileRows(r.children)));
+/** The diff-backed file rows under `rows`, in tree order (collapsed ones included). */
+function fileRows(rows: readonly ChangeRow[]): Extract<ChangeRow, { type: "file" } | { type: "recorded" }>[] {
+  return rows.flatMap((r) =>
+    r.type === "file" ? [r] : r.type === "recorded" ? (r.recorded.hasBefore ? [r] : []) : fileRows(r.children),
+  );
 }
 
 /**
@@ -695,6 +1067,7 @@ function useDiffItems(
     let live = true;
     const files = fileRows(rows);
     const detail = (row: (typeof files)[number]) => {
+      if (row.type === "recorded") return relativeDir(task.cwd, row.recorded.path);
       const dir = changeDir(task, row.change);
       return row.commit ? [row.commit.shortId, dir].filter(Boolean).join(" · ") : dir;
     };
@@ -702,6 +1075,13 @@ function useDiffItems(
       if (grouped) await ensureTaskRepo(task);
       return Promise.all(
         files.map(async (row) => {
+          if (row.type === "recorded") {
+            return {
+              key: row.key,
+              data: recordedChangeDiffData(task, row.recorded.path),
+              detail: detail(row),
+            };
+          }
           const data = row.commit
             ? commitFileDiff(task, row.commit, row.change)
             : grouped
@@ -768,6 +1148,26 @@ async function changeDiffData(
         : { type: "file", path, label: right },
     title: `${basename(path)} (${baseLabel} ↔ ${right})`,
   };
+}
+
+/** Diff of `path` between its pre-task snapshot (`.before/` or `base_commit`) and the file on disk. */
+function recordedChangeDiffData(task: Pick<AgentTask, "id">, path: string): DiffData {
+  const baseLabel = tx("Before Task");
+  const right = "Working tree";
+  return {
+    path,
+    left: { type: "agentBase", task: task.id, label: baseLabel, beforeTask: true },
+    right: { type: "file", path, label: right },
+    title: `${basename(path)} (${baseLabel} ↔ ${right})`,
+  };
+}
+
+/** Opens the diff of a recorded edited file between its pre-task snapshot and the current file on disk. */
+export async function openRecordedChangeDiff(task: Pick<AgentTask, "id">, path: string) {
+  const recorded = (useAgents.getState().recordedChanges.get(task.id) ?? []).filter((c) => c.hasBefore);
+  const paths = recorded.some((c) => c.path === path) ? recorded.map((c) => c.path) : [path];
+  const diffs = paths.map((file) => recordedChangeDiffData(task, file));
+  await openDiff(withChain(diffs, paths.indexOf(path)));
 }
 
 /** Opens the diff of `path` between the task's start (or its last turn's) and now. */
@@ -1061,8 +1461,56 @@ export function ComparisonChangesView({
   const targetForAccept = mode === "pairwise" ? rightAttempt : activeAttempt;
   const targetChangesCount = targetForAccept ? (changesMap.get(targetForAccept.id)?.length ?? 0) : 0;
 
+  const matrixRowTarget = (row: MatrixRow): { path: string; deleted: boolean } => {
+    const preferred = targetForAccept ? attempts.indexOf(targetForAccept) : -1;
+    const change = (preferred >= 0 ? row.byAttempt[preferred] : undefined) ?? row.byAttempt.find(Boolean);
+    if (change) return { path: change.path, deleted: change.kind === "deleted" };
+    return {
+      path: targetForAccept ? repositoryPath(targetForAccept.cwd, row.relPath) : row.relPath,
+      deleted: false,
+    };
+  };
+
+  const matrixRef = useRef<HTMLDivElement>(null);
+  useDiffSource(matrixRef, {
+    diff: () => {
+      if (!selectedRelPath) return null;
+      const itemIndex = diffItems.findIndex((d) => d.key === selectedRelPath);
+      if (itemIndex < 0) return null;
+      return withChain(
+        diffItems.map((d) => d.data),
+        itemIndex,
+      );
+    },
+  });
+
   const matrixTree = (
-    <div className={compareStyles.matrixScroller}>
+    <div
+      ref={matrixRef}
+      className={compareStyles.matrixScroller}
+      onKeyDown={(e) => {
+        if (e.defaultPrevented || !selectedRelPath) return;
+        const row = matrixRows.find((r) => r.relPath === selectedRelPath);
+        if (!row) return;
+        const stroke = strokeOf(e.nativeEvent);
+        const copy = stroke && normalizeBinding(macStroke(stroke));
+        if (copy === "Meta+C" || copy === "Shift+Meta+C") {
+          e.preventDefault();
+          e.stopPropagation();
+          copyPaths([matrixRowTarget(row).path], copy === "Meta+C" ? "name" : "absolute");
+          return;
+        }
+        const jumpKey = e.key === "F4" || (isMacHost() && e.metaKey && e.key === "ArrowDown");
+        if (jumpKey && !e.altKey && !e.shiftKey && !e.ctrlKey) {
+          const target = matrixRowTarget(row);
+          if (!target.deleted) {
+            e.preventDefault();
+            e.stopPropagation();
+            void editorService().openFile(target.path, { focus: true });
+          }
+        }
+      }}
+    >
       {matrixRows.length === 0 ? (
         <EmptyState title="No changes" />
       ) : (
@@ -1074,6 +1522,52 @@ export function ComparisonChangesView({
             onClick={() => {
               setSelectedRelPath(row.relPath);
               diffRef.current?.reveal(row.relPath);
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setSelectedRelPath(row.relPath);
+              const { path: absPath, deleted: isDeleted } = matrixRowTarget(row);
+              const itemIndex = diffItems.findIndex((d) => d.key === row.relPath);
+              const menuItems: MenuItem[] = [];
+              if (itemIndex >= 0) {
+                menuItems.push({
+                  id: "show-diff",
+                  label: "Show Diff",
+                  icon: "diff",
+                  shortcut: shortcutLabel("vcs.showDiff"),
+                  run: () =>
+                    void openDiff(
+                      withChain(
+                        diffItems.map((d) => d.data),
+                        itemIndex,
+                      ),
+                    ),
+                });
+              }
+              menuItems.push(
+                {
+                  id: "jump-to-source",
+                  label: "Jump to Source",
+                  icon: "external-link",
+                  shortcut: "F4",
+                  disabled: isDeleted,
+                  run: () => void editorService().openFile(absPath, { focus: true }),
+                },
+                { kind: "separator" },
+                {
+                  id: "copy-path",
+                  label: "Copy Path",
+                  icon: "copy",
+                  run: () => copyPaths([absPath], "absolute"),
+                },
+                {
+                  id: "copy-name",
+                  label: "Copy File Name",
+                  icon: "copy",
+                  run: () => copyPaths([absPath], "name"),
+                },
+              );
+              showContextMenu(e, menuItems);
             }}
           >
             <span className={compareStyles.matrixFileTop}>
@@ -1103,12 +1597,15 @@ export function ComparisonChangesView({
     </div>
   );
 
+  const compareTabKey = `agent-compare-changes:${batchId}:${mode}:${activeAttempt?.id ?? ""}:${leftAttempt?.id ?? ""}:${rightAttempt?.id ?? ""}`;
+
   return (
     <section className={styles.changes} aria-label={tx("Changes")}>
       <CombinedDiffView
+        key={compareTabKey}
         handle={diffRef}
         items={diffItems}
-        tabKey={`agent-compare-changes:${batchId}:${mode}:${activeAttempt?.id ?? ""}:${leftAttempt?.id ?? ""}:${rightAttempt?.id ?? ""}`}
+        tabKey={compareTabKey}
         toolbarStart={
           <>
             {canPairwise && (

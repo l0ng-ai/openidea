@@ -15,8 +15,9 @@ import { isImeKey } from "@/platform/ime";
 import { copySelectionOnKeyDown, copyText } from "@/ui/selectableText";
 import { useConsoleSelection } from "@/ui/useConsoleSelection";
 import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
-import { EmptyState, IconButton, showContextMenu, T, type MenuItem } from "@/ui";
-import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim } from "@/platform/keymap";
+import { EmptyState, Icon, IconButton, showContextMenu, T, type MenuItem } from "@/ui";
+import { commandLineFolds, commandLinePlaceholder } from "@/ui/commandLineFold";
+import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
 import { setConsoleSoftWrap, useWorkflowSettings } from "@/platform/workflowSettings";
 import { useConsoleFont } from "@/platform/consoleFont";
@@ -32,6 +33,7 @@ import {
   type ConsoleRuleMatch,
   type PluginConsoleLinkMatch,
 } from "@/ui/consoleRules";
+import { useClearableConsole } from "@/workbench/clearConsole";
 import { useConsoleLinks, useConsoleRules } from "@/workbench/contributions";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
 import { AppendedFind, DEFAULT_FIND_OPTIONS, marksByRow, type FindOptions, type FindResult } from "@/ui/consoleFind";
@@ -53,6 +55,7 @@ import { findOutputLinks } from "@/features/run/links";
 import { debugConsoleUrl, openTarget, openUrl, runDirectory } from "@/features/run/navigate";
 import { containerTarget } from "@/features/run/remote";
 import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "@/features/run/segments";
+import { useLoggerLinks } from "@/features/run/useLoggerLinks";
 import styles from "./DebugToolWindow.module.css";
 import { textColumns, WidestColumns } from "@/platform/consoleColumns";
 
@@ -63,6 +66,23 @@ const EMPTY_FIND: FindResult = { matches: [], overflow: false, invalid: false };
 const NO_LINES: readonly ConsoleLine[] = [];
 /** A full row without a line break was cut at MAX_LINE_LENGTH: the next row continues its line. */
 const cut = (line: ConsoleLine) => line.text.length >= MAX_LINE_LENGTH && !line.text.endsWith("\n");
+/** `line` without its line break, so a button can follow its text on the same row. */
+function withoutLineBreak(line: ConsoleLine): ConsoleLine {
+  if (!line.text.endsWith("\n")) return line;
+  const spans = [...line.spans];
+  while (spans.length && spans.at(-1)!.text.endsWith("\n")) {
+    const last = spans.pop()!;
+    const text = last.text.slice(0, -1);
+    if (text) {
+      spans.push({ ...last, text });
+      break;
+    }
+  }
+  return { ...line, text: line.text.slice(0, -1), spans };
+}
+
+/** Output the IDE or the adapter printed (the launch command line among it), not the program's. */
+const printedByIde = (line: ConsoleLine) => line.category === "console" || line.category === "system";
 
 const MARK_COLOR = "var(--bg-search-match)";
 const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
@@ -89,7 +109,8 @@ const DebugLine = memo(
     container?: string | null;
   }) {
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
-    const links = line.category === "system" ? [] : mergeSegmentLinks(findOutputLinks(line.text), pluginLinks);
+    const { links: outputLinks, hover } = useLoggerLinks(line.text, findOutputLinks(line.text), module);
+    const links = line.category === "system" ? [] : mergeSegmentLinks(outputLinks, pluginLinks);
     const segments = segmentLine(spans, links, marks);
     const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
@@ -101,7 +122,7 @@ const DebugLine = memo(
           JSON.stringify({ text, line: line.text, argument: link.argument ?? null }),
         );
       } else if (link.kind !== "url") void openTarget(link.target, cwd, true, module, container);
-      else if (!debugConsoleUrl(e, link.url)) void openUrl(link.url);
+      else if (!debugConsoleUrl(e, link.url)) void openUrl(link.url, true);
     };
     if (segments.length === 0) return <>{"\u200B"}</>;
     return (
@@ -127,18 +148,19 @@ const DebugLine = memo(
               onClick={(e) => activate(e, seg.link!)}
               role="link"
               tabIndex={-1}
+              {...hover}
               {...marked}
             >
               {seg.text}
             </a>
           ) : seg.mark ? (
             // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position in an immutable line is stable
-            <mark key={i} className={styles.findMatch} style={style} {...marked}>
+            <mark key={i} className={styles.findMatch} style={style} {...hover} {...marked}>
               {seg.text}
             </mark>
           ) : (
             // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position in an immutable line is stable
-            <span key={i} style={style}>
+            <span key={i} style={style} {...hover}>
               {seg.text}
             </span>
           );
@@ -171,6 +193,7 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const dropped = useDebug((s) => s.consoleDropped[session.id] ?? 0);
   const count = dropped.toLocaleString();
   const scroller = useRef<HTMLDivElement>(null);
+  useClearableConsole(scroller, () => clearConsole(session.id));
   const inner = useRef<HTMLDivElement>(null);
   // Scroll to End: follows new output; scrolling up turns it off, back to the end turns it on.
   const [follow, setFollow] = useState(true);
@@ -192,6 +215,58 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const consoleLinks = compileConsoleLinks(useConsoleLinks((s) => s.providers));
   const [widest] = useState(() => new WidestColumns());
   const columns = useMemo(() => widest.measure(lines ?? []), [widest, lines]);
+  // IDEA's command line folding: a long launch command line shows as its program and ` ...`.
+  const commandFolds = useMemo(() => commandLineFolds(lines ?? NO_LINES, printedByIde, cut), [lines]);
+  const [expandedCommands, setExpandedCommands] = useState<ReadonlySet<number>>(() => new Set());
+  const collapsed = useMemo(() => {
+    const starts = new Set<number>();
+    const hidden = new Set<number>();
+    /** The last row of each expanded command line, by its first row. */
+    const ends = new Map<number, number>();
+    for (const [start, count] of commandFolds) {
+      if (expandedCommands.has(lines![start]!.id)) {
+        ends.set(start + count - 1, start);
+        continue;
+      }
+      starts.add(start);
+      for (let i = start + 1; i < start + count; i++) hidden.add(i);
+    }
+    return { starts, hidden, ends };
+  }, [commandFolds, expandedCommands, lines]);
+  // Rows of the output: the lines, less the rows a collapsed command line continues on (they
+  // take no room, so a fold leaves no gap). `null` while nothing is hidden: a row is its line.
+  const shown = useMemo(() => {
+    if (!collapsed.hidden.size || !lines) return null;
+    const rowLines: number[] = [];
+    const rowOfLine = new Map<number, number>();
+    for (let i = 0; i < lines.length; i++) {
+      if (collapsed.hidden.has(i)) continue;
+      rowOfLine.set(i, rowLines.length);
+      rowLines.push(i);
+    }
+    return { rowLines, rowOfLine };
+  }, [collapsed, lines]);
+  /** The line on `row` (the prompt's row is past the last line). */
+  const lineAt = (row: number) =>
+    shown ? (shown.rowLines[row] ?? (lines?.length ?? 0) + row - shown.rowLines.length) : row;
+  /** The row showing `line`, or the folded command line's when it is hidden. */
+  const rowOf = (line: number) => {
+    if (!shown) return line;
+    for (let l = line; l >= 0; l--) {
+      const row = shown.rowOfLine.get(l);
+      if (row !== undefined) return row;
+    }
+    return 0;
+  };
+  const toggleCommand = (start: number) => {
+    const id = lines?.[start]?.id;
+    if (id === undefined) return;
+    setExpandedCommands((s) => {
+      const next = new Set(s);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  };
   const programmatic = useRef(false);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState("");
@@ -199,7 +274,8 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const prompt = useRef<HTMLInputElement>(null);
   const program = interactive && readsProgramInput(session);
   const last = lines?.at(-1);
-  const rowCount = (lines?.length ?? 0) + (program && (!last || last.text.endsWith("\n")) ? 1 : 0);
+  const lineRows = shown ? shown.rowLines.length : (lines?.length ?? 0);
+  const rowCount = lineRows + (program && (!last || last.text.endsWith("\n")) ? 1 : 0);
   const history = useRef<string[]>(readHistory("console"));
   const historyPos = useRef(-1);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -239,7 +315,7 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
     estimateSize: () => rowHeight,
     overscan: 30,
     // Move the same input with the last row when output arrives, without losing focus.
-    getItemKey: (i) => (program && i === rowCount - 1 ? "prompt" : (lines?.[i]?.id ?? i)),
+    getItemKey: (i) => (program && i === rowCount - 1 ? "prompt" : (lines?.[lineAt(i)]?.id ?? i)),
   });
 
   // Wrapping changes every row's height; the end is pinned again below.
@@ -284,7 +360,7 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
     const offset = scroller.current?.scrollTop ?? 0;
     const items = virtualizer.getVirtualItems();
     const first = items.find((item) => item.start + item.size > offset) ?? items[0];
-    return first?.index ?? 0;
+    return lineAt(first?.index ?? 0);
   };
   const openFind = () => {
     findAnchor.current = topLine();
@@ -354,10 +430,17 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
     if (!findOpen || !current) return;
     const key = `${current.lineId}:${current.start}`;
     if (scrolledMatch.current === key) return;
-    virtualizer.scrollToIndex(current.line, { align: "center" });
+    for (const [start, count] of commandFolds) {
+      if (current.line >= start && current.line < start + count && collapsed.starts.has(start)) {
+        toggleCommand(start);
+        return;
+      }
+    }
+    virtualizer.scrollToIndex(rowOf(current.line), { align: "center" });
     scrolledMatch.current = key;
-    revealRow.current = current.line;
-  }, [findOpen, current, virtualizer]);
+    revealRow.current = rowOf(current.line);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- toggleCommand reads the same lines
+  }, [findOpen, current, virtualizer, commandFolds, collapsed]);
   // A virtualized row may mount a render after the scroll above; then bring the match on a wide line into view.
   useEffect(() => {
     if (revealRow.current === null) return;
@@ -453,7 +536,22 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
     const el = scroller.current;
     const s = el?.ownerDocument.getSelection();
     if (!s || !el || !s.anchorNode || !el.contains(s.anchorNode)) return "";
-    return s.toString();
+    const range = s.rangeCount ? s.getRangeAt(0).cloneContents() : null;
+    const folded = range?.querySelectorAll<HTMLElement>("[data-command-fold]");
+    const collapseButtons = range?.querySelectorAll("[data-command-collapse]");
+    if (!range || (!folded?.length && !collapseButtons?.length)) return s.toString();
+    for (const button of collapseButtons ?? []) button.remove();
+    // A collapsed command line copies as the whole line, as IDEA copies a folded region.
+    for (const button of folded ?? []) {
+      const start = Number(button.dataset.commandFold);
+      const count = commandFolds.get(start) ?? 1;
+      const text = (lines ?? [])
+        .slice(start, start + count)
+        .map((l) => l.text)
+        .join("");
+      button.replaceWith(text);
+    }
+    return range.textContent ?? "";
   };
   const selectedText = () => {
     const el = scroller.current;
@@ -504,7 +602,12 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
       { label: "Copy All", run: () => void copyText(bufferText(), scroller.current?.ownerDocument) },
       { label: "Find…", icon: "search", shortcut: formatBinding(hostBinding("Meta+F")), run: openFind },
       { kind: "separator" },
-      { label: "Clear All", icon: "trash", run: () => clearConsole(session.id) },
+      {
+        label: "Clear All",
+        icon: "trash",
+        shortcut: shortcutLabel("console.clearAll"),
+        run: () => clearConsole(session.id),
+      },
     ]);
   };
 
@@ -588,10 +691,15 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
           >
             {virtualizer.getVirtualItems().map((item) => {
               const atPrompt = program && item.index === rowCount - 1;
-              const l = lines?.[item.index] ?? (atPrompt ? EMPTY_LINE : undefined);
+              const index = lineAt(item.index);
+              // The prompt shares the last line's row while that line is still open.
+              const l = lines?.[index] ?? (atPrompt ? EMPTY_LINE : undefined);
               if (!l) return null;
               // As in the Run console: a whole-line rule replaces the level colour, and a line the
               // program coloured itself keeps its own colours.
+              const folded = collapsed.starts.has(index);
+              const expandedCommand = !folded && commandFolds.has(index);
+              const commandEnd = collapsed.ends.has(index);
               const ruled = matchConsoleRules(l.text, l.category, consoleRules);
               const pluginLinks = matchConsoleLinks(l.text, l.category, consoleLinks);
               const color = ruled?.line
@@ -607,16 +715,59 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
                   className={clsx(styles.out, styles[`cat-${l.category}`])}
                   style={{ transform: `translateY(${item.start}px)`, color, background: ruled?.line?.bg }}
                 >
-                  <DebugLine
-                    line={l}
-                    marks={marksByLine.get(item.index)}
-                    rules={ruled}
-                    pluginLinks={pluginLinks}
-                    length={l.text.length}
-                    cwd={cwd}
-                    module={module}
-                    container={container}
-                  />
+                  {expandedCommand && (
+                    <button
+                      type="button"
+                      className={styles.commandFoldToggle}
+                      title={tx("Collapse folded lines")}
+                      aria-label={tx("Collapse folded lines")}
+                      aria-expanded={true}
+                      onClick={() => toggleCommand(index)}
+                    >
+                      <Icon name="chevron-down" size={10} />
+                    </button>
+                  )}
+                  {folded ? (
+                    <>
+                      <button
+                        type="button"
+                        className={styles.commandFold}
+                        data-command-fold={index}
+                        title={tx("Expand folded lines")}
+                        aria-expanded={false}
+                        onClick={() => toggleCommand(index)}
+                      >
+                        {commandLinePlaceholder(l.text)}
+                      </button>
+                      {"\n"}
+                    </>
+                  ) : (
+                    <DebugLine
+                      line={commandEnd ? withoutLineBreak(l) : l}
+                      marks={marksByLine.get(index)}
+                      rules={ruled}
+                      pluginLinks={pluginLinks}
+                      length={l.text.length}
+                      cwd={cwd}
+                      module={module}
+                      container={container}
+                    />
+                  )}
+                  {commandEnd && (
+                    // A long line wraps over many rows and the arrow before it scrolls away: fold it from its end too.
+                    <button
+                      type="button"
+                      className={styles.commandFoldEnd}
+                      data-command-collapse=""
+                      title={tx("Collapse folded lines")}
+                      aria-label={tx("Collapse folded lines")}
+                      aria-expanded={true}
+                      onClick={() => toggleCommand(collapsed.ends.get(index)!)}
+                    >
+                      <Icon name="chevron-up" size={10} />
+                    </button>
+                  )}
+                  {commandEnd && l.text.endsWith("\n") && "\n"}
                   {atPrompt && (
                     <input
                       ref={prompt}

@@ -58,7 +58,7 @@ pub async fn term_spawn(
                     &mut options.env,
                 );
             }
-            // Python activation is typed into the same shell the PTY starts.
+            // Generate activation for the same shell the PTY starts.
             let activation = ide_sdk::apply::terminal_activation(&project.root, &settings, &shell);
             Ok((options, activation))
         })
@@ -66,18 +66,15 @@ pub async fn term_spawn(
     } else {
         (options, None)
     };
-    let info = host.terminals.spawn(
+    let info = host.terminals.spawn_shell(
         options,
+        activation.as_deref(),
         (host.terminal_key(window), host.owner_window(window).to_owned()),
         host.window_sink(window),
         Box::new(move |chunk| {
             let _ = on_output.send(chunk);
         }),
-        None,
     )?;
-    if let Some(line) = activation {
-        let _ = host.terminals.write(info.id, &format!(" {line}\r"));
-    }
     announce_terminal(host, window, &info);
     Ok(info)
 }
@@ -292,8 +289,8 @@ pub fn term_default_shell() -> String {
 
 /// Installed shells for the Terminal's "New Predefined Session" menu.
 #[command(trust = always)]
-pub fn term_available_shells() -> Vec<String> {
-    ide_terminal::available_shells()
+pub async fn term_available_shells() -> Vec<String> {
+    super::blocking_value(ide_terminal::available_shells).await.unwrap_or_default()
 }
 
 #[cfg(test)]

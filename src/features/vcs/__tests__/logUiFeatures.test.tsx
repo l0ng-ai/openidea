@@ -637,7 +637,7 @@ describe("commit details", () => {
     let signature = "E";
     api.details.mockImplementation(async () => ({
       status: "ok",
-      data: { signature, signer: "", fingerprint: "" },
+      data: { containingBranches: [], signature, signer: "", fingerprint: "" },
     }));
     api.invalidate.mockImplementation(async () => {
       signature = "G";
@@ -657,6 +657,7 @@ describe("commit details", () => {
     api.details.mockImplementation(async (id: string) => ({
       status: "ok",
       data: {
+        containingBranches: [],
         signature: id === "verified-tip" ? "G" : "N",
         signer: id === "verified-tip" ? "Test Signer" : "",
         fingerprint: id === "verified-tip" ? "test-fingerprint" : "",
@@ -768,6 +769,36 @@ describe("commit details", () => {
     fireEvent.pointerMove(subject);
     await screen.findByRole("tooltip", {}, { timeout: 3000 });
     expect(chip).not.toHaveAttribute("title");
+  });
+
+  it("keeps the row's hover card while the pointer crosses the gap to it", async () => {
+    api.commits = [c("hover-path", ["middle"]), c("middle")];
+    render(<LogView />);
+    const list = await screen.findByRole("listbox", { name: "Commits" });
+    const subject = within(list).getByText("hover-path").parentElement!;
+    fireEvent.pointerMove(subject, { clientX: 150, clientY: 110 });
+    const tip = await screen.findByRole("tooltip", {}, { timeout: 3000 });
+    const rect = (left: number, top: number, width: number, height: number): DOMRect =>
+      ({
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+        width,
+        height,
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    vi.spyOn(subject, "getBoundingClientRect").mockReturnValue(rect(100, 100, 200, 20));
+    vi.spyOn(tip, "getBoundingClientRect").mockReturnValue(rect(100, 124, 420, 100));
+    // Leaving the subject into the offset gap keeps the card open well past the leave delay.
+    fireEvent.pointerOut(subject, { relatedTarget: document.body, clientX: 150, clientY: 122 });
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    expect(screen.getByRole("tooltip")).toBe(tip);
+    // Moving away from both the subject and the card closes it.
+    fireEvent.pointerMove(document.body, { clientX: 700, clientY: 400 });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   });
 
   it("keeps the file when both selected history commits predate its rename", async () => {

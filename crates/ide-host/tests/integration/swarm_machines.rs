@@ -27,7 +27,7 @@ fn commit(dir: &Path, file: &str, text: &str) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_member_branch_goes_to_another_machine_and_its_commits_come_back() {
     let tmp = tempfile::tempdir().unwrap();
-    let tmp = dunce::canonicalize(tmp.path()).unwrap();
+    let tmp = ide_core::canonicalize(tmp.path()).unwrap();
     let home = tmp.join("box's home");
     std::fs::create_dir_all(&home).unwrap();
     // Cover a non-POSIX login shell where installed, including paths and arguments with quotes.
@@ -214,7 +214,7 @@ async fn a_machine_that_cannot_be_reached_answers_at_once_until_asked_again() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_repo_path_borrows_objects_and_remove_dir_cleans_up_safely() {
     let tmp = tempfile::tempdir().unwrap();
-    let tmp = dunce::canonicalize(tmp.path()).unwrap();
+    let tmp = ide_core::canonicalize(tmp.path()).unwrap();
     let home = tmp.join("remote home");
     std::fs::create_dir_all(&home).unwrap();
     let port = {
@@ -295,7 +295,7 @@ async fn remote_repo_path_borrows_objects_and_remove_dir_cleans_up_safely() {
 
     let swarm_repo = there_path.parent().unwrap().parent().unwrap().join("repo");
     let alternates = std::fs::read_to_string(swarm_repo.join(".git/objects/info/alternates")).unwrap();
-    let expected_objects = dunce::canonicalize(remote_clone.join(".git/objects")).unwrap();
+    let expected_objects = ide_core::canonicalize(remote_clone.join(".git/objects")).unwrap();
     assert!(
         alternates.lines().any(|line| Path::new(line) == expected_objects),
         "alternates should point to remote clone objects: {alternates:?}"

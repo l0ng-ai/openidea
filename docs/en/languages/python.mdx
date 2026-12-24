@@ -104,6 +104,12 @@ Other options on the page:
 - **Activate virtualenv** (section **Terminal**): new terminal sessions run the virtualenv's activate script.
 - **Documentation string format** (section **Docstrings**): Plain, reStructuredText, Epytext, NumPy or Google. Typing `"""` and Enter under a `def` or `class` inserts a docstring stub in that format (parameters, return value, raised exceptions), and docstring tags and keywords are highlighted in it. With the caret on a function name, **Alt+Enter** (macOS: **⌥↵**) › **Insert a documentation string stub** inserts the same stub immediately after the function header, with the caret on its summary. The intention is not offered when the function already has a docstring.
 
+### Typing aids
+
+Typing `(` after the name of a method adds its first parameter and leaves the caret behind it: `self`, or `cls` in a `@classmethod`, `__new__`, `__init_subclass__` or `__class_getitem__`; a `@staticmethod` gets none. A parameter you type right after it, such as `self` out of habit, replaces it. Turn it off with **Insert 'self' when defining a method** in **Settings › Editor › General › Smart Keys**, section **Python**.
+
+Enter in the middle of a statement keeps it one statement. Inside an expression, a tuple or the names of a `from … import`, it puts them in parentheses and aligns the new line: `total = price + tax` becomes `total = (price +` / `tax)`. Where parentheses cannot go, as in `assert` or between the items of a `with`, it ends the line with a backslash. Inside brackets, where Python joins lines itself, it only breaks the line. To always get a backslash, turn off **Use parentheses instead of backslashes for breaking lines** in **Settings › Editor › General › Smart Keys**, section **Python**.
+
 ### Formatting
 
 **Reformat Code** (`⌘⌥L` / `Ctrl+Alt+L`) uses Ruff. In **Settings › Languages & Frameworks › Ruff** you can set the Ruff path, a configuration directory, the **Formatting provider** (**Automatic (language server first)** or Ruff), and **Format on save**. Without a configuration directory, Ruff reads the nearest `pyproject.toml` (`[tool.ruff]`), `ruff.toml` or `.ruff.toml`. When neither the project nor your user configuration has one, Ruff formats with the indentation and line length the editor uses: the file's `.editorconfig` (`indent_size`, `indent_style`, `max_line_length`), then the indent, tab character and hard wrap you set in **Settings › Editor › Code Style › Python**. Values set in neither are not passed, so Ruff keeps its own (4 spaces, 88 columns).
@@ -115,6 +121,42 @@ Black formats instead of Ruff below a `pyproject.toml` with a `[tool.black]` tab
 **Optimize Imports** (`⌃⌥O` / `Ctrl+Alt+O`) sorts the imports. Below a Ruff configuration the Ruff server does it and leaves unused imports alone (Ruff's fix-all removes them). Elsewhere the IDE runs `ruff check --extend-select I --fixable I,F401 --fix` on the file, which also removes unused imports unless your Ruff rules leave out F401; Ruff must be installed. The same goes for Optimize imports on save, before commit and in Code Cleanup.
 
 **Rearrange Code** (Find Action, or the Code menu) orders the methods of every class in the file: `__new__`, `__init__` and `__post_init__`, other dunder methods, public methods, `_protected`, then `__private` ones, each group in its original order. The docstring and class attributes before the first method stay put; a method moves with its decorators and the comment lines directly above it, and definitions sharing a name (a property and its setter, `@overload` stubs) move together. A class is left as it is when moving could change it: other statements, standalone comments or `# region` / `# fmt: off` markers among its methods, or a decorator, default value or annotation that names another of its methods. Files with syntax errors are not rearranged.
+
+### Dictionaries
+
+With the caret in a dictionary, `⌥⏎` / `Alt+Enter` offers **Convert dict literal to dict constructor**, which turns `{'a': 1}` into `dict(a=1)`, and **Convert dict constructor to dict literal** for the way back. A literal can be converted when each key is a plain string that is valid as an argument name, and `dict(...)` when it has only `name=value` arguments. Neither is offered when the file defines its own `dict`.
+
+### Conditional expressions
+
+With the caret on `a if c else b` in an assignment or a `return`, `⌥⏎` / `Alt+Enter` offers **Transform conditional expression into if/else statement**: `x = a if c else b` becomes an `if c:` with `x = a` and an `else:` with `x = b`. The type of `x: int = …` is declared once, above the `if`. The action is offered when the conditional is the whole value and the statement shares its line with nothing but a comment. It is not offered when there is a comment between the parts of the conditional.
+
+### Import statement in Quick Documentation
+
+For a module's function, class or variable, the documentation shown on hover and by **Quick Documentation** (`F1` / `Ctrl+Q`) ends with the statement that imports it, such as `from shop.pricing import total`, and a **Copy Import Statement** button. The module is the one the current file imports the symbol from, or the project module that declares it. Methods, local names and modules have no such line.
+
+### External documentation
+
+**External Documentation** (`⇧F1` / `Shift+F1`) opens the documentation page of the symbol at the caret in the browser. Standard-library modules, built-in functions, types, methods, exceptions and constants link to `docs.python.org`; common third-party packages (NumPy, pandas, matplotlib, SciPy, Flask, Django, requests, pytest, SQLAlchemy, FastAPI, Pydantic and others) have built-in URL patterns; imports, aliases and module-qualified calls such as `np.array(...)` and `json.loads(...)` are resolved from the file. The same page is available from **External Documentation** in the **Quick Documentation** popup and the **Documentation** tool window.
+
+Add or override prefixes under **Settings › Languages & Frameworks › Python › External Documentation**. Each row maps a module or symbol prefix to a URL template where `{name}` is the symbol path after the prefix, `{qname}` is the full qualified name and `{module}` is the matched prefix. Longer prefixes win over shorter ones, and your mappings take precedence over the built-in tables.
+
+### De Morgan's laws
+
+With the caret on `and` or `or`, `⌥⏎` / `Alt+Enter` offers **Replace 'and' with 'or'** (or the reverse): `a and b` becomes `not (not a or not b)`, and `not (a and b)` becomes `not a or not b`. On `not (a and b)` it also works with the caret on the `not`. Comparisons such as `a < b` become `not a < b`, because `a >= b` is not the same for sets and NaN. Where the value itself is used, as in `x = a and b`, the action is offered only if the syntax shows that the result is the same: for `x = a > 1 and b is None`, but not for `x = a > 1 and b == 2`, because `==` on a NumPy array or a pandas Series does not give a boolean.
+
+### Flip comparison
+
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '<' to '>'** turns `a < b` into `b > a`, and **Flip '=='** turns `None == x` into `x == None`. It works for `==`, `!=`, `<`, `>`, `<=` and `>=`, but not for a chain such as `a < b < c`, or when one side uses a name the other assigns with `:=`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
+
+### Split and join if statements
+
+With the caret on an `and` or `or` in the condition of an `if` or `elif`, `⌥⏎` / `Alt+Enter` offers **Split into 2 'if' statements**. `if a and b:` becomes `if a:` with `if b:` nested in it, and `if a or b:` becomes `if a:` and `elif b:`, each with a copy of the body. An `and` is not split when an `elif` or `else` follows, or when the condition also has an `or` outside parentheses.
+
+When an `if` holds nothing but another `if`, and neither has an `elif` or `else`, **Join two 'if' statements** on either `if` line turns them into one `and` condition.
+
+### Convert a lambda to a function
+
+With the caret in a `lambda`, `⌥⏎` / `Alt+Enter` offers **Convert lambda to function**. `f = lambda x: x + 1` becomes `def f(x):` with `return x + 1`. A lambda anywhere else, such as `sorted(users, key=lambda u: u.age)`, moves to a `def` above the statement, and its new name is selected in both places so that you can type another. The action is not offered when the function would not work there, for example when the lambda uses the variable of a comprehension around it or has a default value such as `q[0]` or `[]`, or when the statement does not start its line.
 
 ## Run and test
 
@@ -137,7 +179,9 @@ In the editor, gutter icons run or debug:
 - pytest functions `test_*` and classes `Test*`,
 - `unittest.TestCase` subclasses and their test methods.
 
-A test file runs with pytest even when the project declares no test setup (`python -m pytest` with the project interpreter, so pytest must be installed there). In a Django project, `TestCase` tests can also run with `manage.py test`. Results of pytest and of Django's unittest runner appear in the test tree, where **Rerun Failed Tests** runs only the failures.
+A script run from the editor starts in its own folder, so it finds the files next to it by relative path, and still imports from the project root and the source folders. To start it elsewhere, set **Working directory** in its run configuration.
+
+A test file runs with pytest even when the project declares no test setup (`python -m pytest` with the project interpreter, so pytest must be installed there). In a Django project, `TestCase` tests can also run with `manage.py test`. Results of pytest and of Django's unittest runner appear in the test tree, where **Rerun Failed Tests** runs only the failures. For a failed `assertEqual`, **Show Diff** opens its two values side by side, labelled **First** and **Second**.
 
 You can also create **Python** (a script or module), **pytest** and **Django tests** configurations in **Run › Edit Configurations…**. See [Run configurations](/en/guide/run) and [Testing](/en/guide/testing).
 
@@ -168,6 +212,7 @@ Python debugging uses debugpy. If it is missing when you start a debug session, 
 - **Attach to Process…** (`⌥⇧F5` / `Ctrl+Alt+F5`) lists local Python processes under **Python (debugpy)**.
 - The **Python Remote Debug (debugpy)** configuration attaches to a process started with `python -m debugpy --listen`, locally or on another machine, with local and remote root mapping.
 - The **Python Debug Server** configuration works the other way round: the IDE listens and the program connects with `import debugpy; debugpy.connect(("localhost", 5678)); debugpy.wait_for_client()`, from a container or another machine too. Install the IDE debugger's debugpy version where the program runs; the Debug console warns when they differ. A VS Code `attach` with `"listen"` imports as this configuration; its `listen.host` `0.0.0.0` is where VS Code binds, so it imports as `localhost`. For a program in a container or on another machine, set the IDE host name to an address it can reach, such as `host.docker.internal`.
+- **View as Table** in the context menu of a pandas or polars `DataFrame` or `Series`, or a numpy array, in the **Variables** view shows it as a table, one page of rows and columns at a time.
 
 Options:
 
@@ -178,7 +223,7 @@ See [Debugging](/en/guide/debugging) for breakpoints, stepping and the debugger 
 
 ## Framework support
 
-Django has the `manage.py runserver` and `manage.py test` configurations, the **Django tests** configuration type (target, settings module, options), running single `TestCase` tests from the gutter, and Django mode in the debugger. Other frameworks run as ordinary scripts or console scripts, except Flask and FastAPI below.
+Django has the `manage.py runserver` and `manage.py test` configurations, the **Django tests** configuration type (target, settings module, options), running single `TestCase` tests from the gutter, and Django mode in the debugger. In a query such as `Product.objects.filter(`, the keywords complete with the model's fields, relations (`brand__name`) and lookups, read from each app's `models.py` or `models` package. Other frameworks run as ordinary scripts or console scripts, except Flask and FastAPI below.
 
 ### Flask and FastAPI
 
@@ -194,6 +239,8 @@ The HTML and text files in a `templates` folder of a Django project (one with a 
 
 With **Django Template LSP** (`djlsp`, installed from **Settings › Languages & Frameworks › Language Servers**), the template tags, filters, template names (`{% extends %}`, `{% include %}`), static files and URL names of the project complete, show their documentation on hover, and **Go to Declaration** opens the template or the tag's Python source. It reads them by running Django with the project interpreter, so Django has to be installed there.
 
+Template navigation in the gutter and **Go to Declaration** work without `djlsp`: a gutter icon on a Python `render(request, …)`, `render_to_string`, `TemplateResponse` or `template_name = …` line opens the template it names, and one on `{% extends %}` or `{% include %}` opens the referenced template. A template's first line has an icon that opens the views rendering it (a chooser when several do), and a `{% block name %}` block's icon jumps to the matching block in the nearest base template, while a base template's block icon jumps to the blocks overriding it. Template names resolve in the project's `templates` folder first, then in the apps' `templates` folders inside the project; names held in variables are not followed.
+
 An HTML file elsewhere with Django tags shows a banner that switches it to Django Template or keeps it as HTML; either choice is the file's **Override File Type**.
 
 ### Jinja2 templates
@@ -202,7 +249,7 @@ An HTML file elsewhere with Django tags shows a banner that switches it to Djang
 
 `.html` files under a `templates` folder open as Jinja2 HTML too when the project declares `flask`, `quart`, `fastapi`, `starlette` or `jinja2` in `pyproject.toml`, `requirements*.txt`, `Pipfile`, `setup.cfg` or `setup.py` in the nearest folder above it that says (a folder declaring `django`, or a `package.json` or `.git`, ends the search). A Django project (`manage.py`) keeps them as Django templates, and **Override File Type** wins over both.
 
-In Jinja2 templates, the template names of `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}` complete and ⌘-click / **Go to Declaration** opens the file. So do the names in Python's `render_template`, `stream_template`, `get_template`, `select_template` and `TemplateResponse` calls, and in Django's `render(request, …)`, `render_to_string` and `template_name`. A name resolves against the file's own `templates` folder, then the closest ones; a custom `template_folder` is not read.
+In Jinja2 templates, the template names of `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}` complete and ⌘-click / **Go to Declaration** opens the file. So do the names in Python's `render_template`, `stream_template`, `get_template`, `select_template` and `TemplateResponse` calls, and in Django's `render(request, …)`, `render_to_string`, `@register.inclusion_tag(…)`, `template_name` (also `email_template_name`, `html_email_template_name` and `subject_template_name`) and the template attributes of `ModelAdmin` and `AdminSite`, such as `change_list_template`. Jinja2 tag names resolve against the file's own `templates` folder, then the closest ones; names in Python calls resolve in the project's `templates` folder first, then the closest `templates` folders. A custom `template_folder` is not read.
 
 ### Celery
 

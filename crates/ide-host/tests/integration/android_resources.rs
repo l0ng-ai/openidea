@@ -34,7 +34,7 @@ fn copy(from: &Path, to: &Path) {
 impl Project {
     async fn open(model: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("notes");
         copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/android-app"), &root);
         std::fs::write(root.join("model.txt"), model.replace("\"/p", &format!("\"{}", root.display()))).unwrap();
@@ -52,7 +52,7 @@ impl Project {
         ops::project::open(&host, WINDOW, &root).await.unwrap();
         let (request, channel) = (RequestId(1), ops::Channel::new(|_| {}));
         let tool = ide_build::BuildTool::Gradle;
-        ops::build::build_sync(&host, WINDOW, tool, request, false, vec![], None, channel, false).await.unwrap();
+        ops::build::build_sync(&host, WINDOW, tool, request, false, vec![], None, channel, false, false).await.unwrap();
         Project { host, root, _tmp: tmp }
     }
 

@@ -93,6 +93,8 @@ interface Case {
   statements?: { execute: string; observe: [string, RegExp] }[];
   /** A server: the breakpoint is in this request's handler, and the session is stopped at the end. */
   request?: string;
+  /** The exit line the console ends with once the program has finished. */
+  exitLine?: string;
   /** JVM languages: the live instances of a class the paused program holds (Memory tab). */
   memory?: { className: string; instances: number };
   /** JVM languages: a class of the heap snapshot captured there and its instance count. */
@@ -188,6 +190,7 @@ const CASES: Record<string, Case> = {
     tools: ["java-analyzer"],
     settings: { "languageServers.jdtls.enabled": false },
     adapter: "java-analyzer",
+    exitLine: "Process finished with exit code 0",
     file: "src/main/java/com/example/orders/App.java",
     variable: "book",
     evaluate: ["book.size()", /^3$/],
@@ -655,6 +658,10 @@ async function smoke(language: string, c = CASES[language]!) {
   }
   // Every session ends (a JVM that listens again as its debugger detaches may be attached once more).
   await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+  if (c.exitLine) {
+    const output = (useDebug.getState().console[s.id] ?? []).map((l) => l.text).join("");
+    expect(output, shown()).toContain(c.exitLine);
+  }
 }
 
 /** The line of `path` holding `text`, 0-based like every IPC line. */

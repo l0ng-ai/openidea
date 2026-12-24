@@ -7,6 +7,7 @@
 //! * streaming results use a `Channel<T>` argument; cancellable requests take a
 //!   UI-allocated `RequestId` and are cancelled via `cancel_request`.
 
+pub mod account;
 pub mod android;
 pub mod app;
 pub mod caches;
@@ -189,6 +190,7 @@ pub(crate) use command_paths;
 /// Every command, sorted by name: the commands in the bindings, and each command's declaration.
 fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
     let (commands, declarations) = command_paths!(@go []
+        desktop account;
         desktop android;
         desktop app;
         desktop caches;
@@ -272,16 +274,21 @@ mod tests {
         }
     }
 
-    /// The only command a window editing loose files gets beyond Restricted Mode's: a plugin's page
-    /// comes from its package, never from the folder of the file.
+    /// What a window editing loose files gets beyond Restricted Mode's without trusting a file: a
+    /// plugin's page comes from its package and the tools are the IDE's own, never from the folder of
+    /// the file; language servers run there only for a trusted one.
     #[test]
-    fn loose_files_allow_plugin_pages_only() {
-        let allowed: Vec<_> = super::declarations()
+    fn loose_files_allow_nothing_from_their_folder() {
+        let mut allowed: Vec<_> = super::declarations()
             .iter()
             .filter(|c| c.trust == super::TrustClass::OutsideProject)
             .map(|c| c.name)
             .collect();
-        assert_eq!(allowed, ["plugin_web_page"]);
+        allowed.sort_unstable();
+        assert_eq!(
+            allowed,
+            ["lsp_message_request_answer", "lsp_restart", "lsp_stop", "plugin_web_page", "tools_install", "tools_list"]
+        );
     }
 
     /// `openidea-server --web` serves the desktop's shell commands itself: each must be one the

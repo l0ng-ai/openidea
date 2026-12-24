@@ -25,7 +25,7 @@ const SCRIPTS: &[&str] = &["jdtls", "jdtls.bat", "jdtls.cmd", "jdtls.py"];
 /// The directory with `plugins/` of the jdtls `executable` belongs to (`<home>/bin/jdtls`,
 /// or Homebrew's `<prefix>/bin/jdtls` wrapper with the install under `libexec`).
 pub fn jdtls_home(executable: &Path) -> Option<PathBuf> {
-    let exe = dunce::canonicalize(executable).ok()?;
+    let exe = ide_core::canonicalize(executable).ok()?;
     let home = exe.parent()?.parent()?;
     [home.to_path_buf(), home.join("libexec")].into_iter().find(|h| h.join("plugins").is_dir())
 }
@@ -279,7 +279,7 @@ pub(crate) fn script_for(cfg: &LanguageServerConfig) -> Option<PathBuf> {
     }
     let search = cfg.env.get("PATH").map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
     let script = search.and_then(|s| ide_core::process::find_executable(&cfg.command, &s))?;
-    let resolved = dunce::canonicalize(script).ok()?;
+    let resolved = ide_core::canonicalize(script).ok()?;
     let name = resolved.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
     match name.as_deref() {
         Some(n) if SCRIPTS.contains(&n) => Some(resolved),
@@ -685,7 +685,7 @@ mod tests {
         };
         let mut direct = cfg("jdtls");
         launch_directly(&mut direct);
-        let java = dunce::canonicalize(&jdk).unwrap().join("bin/java");
+        let java = ide_core::canonicalize(&jdk).unwrap().join("bin/java");
         assert_eq!(Path::new(&direct.command), java);
         assert_eq!(direct.args[0], "-Djdk.xml.maxGeneralEntitySizeLimit=0");
         assert!(direct.args.iter().any(|a| a == "-Xmx1G"));
@@ -819,7 +819,7 @@ mod tests {
         };
         let mut direct = cfg();
         launch_directly(&mut direct);
-        let java = dunce::canonicalize(&jdk).unwrap().join("bin").join(crate::exe("java"));
+        let java = ide_core::canonicalize(&jdk).unwrap().join("bin").join(crate::exe("java"));
         assert_eq!(Path::new(&direct.command), java);
         assert!(direct.args.iter().any(|a| a == "-Xmx1G"));
         let jar = direct.args.iter().position(|a| a == "-jar").unwrap();

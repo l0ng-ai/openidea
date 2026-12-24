@@ -61,6 +61,8 @@ export interface DocEntry {
   source?: () => Promise<Location | null>;
   /** Trusted external documentation supplied by the language, never parsed from Markdown. */
   externalUrl?: string;
+  /** The statement that imports the documented symbol, resolved on demand. */
+  importStatement?: () => Promise<string | null>;
 }
 
 export interface DefinitionTarget {
@@ -84,7 +86,8 @@ export interface ReformatOptions {
 export type LspPopup =
   | {
       kind: "importsOnPaste";
-      imports: string[];
+      /** Imports with the same `choice` are candidates for one name: at most one is selected. */
+      imports: { title: string; choice: number | null }[];
       onApply: (selected: number[]) => void;
       onClose: () => void;
     }

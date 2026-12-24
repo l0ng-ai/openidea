@@ -7,6 +7,7 @@ import {
   parseDelimited,
   parseOrderBy,
   passesObjectFilter,
+  duplicateRows,
   revertRows,
   rowsHaveEdits,
   type Cell,
@@ -525,5 +526,28 @@ describe("Revert Selected", () => {
     const none: PendingEdits = { updates: new Map([[0, new Map()]]), deletes: new Set(), inserts: [] };
     expect(rowsHaveEdits(none, [0, 1], 3)).toBe(false);
     expect(rowsHaveEdits(none, [3], 3)).toBe(false);
+  });
+
+  it("duplicates rows as new ones, with edits, and without the primary key", () => {
+    const rows = [
+      ["1", "a", "x"],
+      ["2", "b", null],
+    ];
+    const valueAt = (row: number, col: number) => (row === 0 && col === 1 ? "a edited" : (rows[row]?.[col] ?? null));
+    const copy = [
+      { name: "name", index: 1 },
+      { name: "note", index: 2 },
+    ];
+    const out = duplicateRows(edits(), [1, 0], copy, valueAt);
+    expect(out.inserts).toHaveLength(4);
+    expect([...out.inserts[2]!]).toEqual([
+      ["name", "a edited"],
+      ["note", "x"],
+    ]);
+    expect([...out.inserts[3]!]).toEqual([
+      ["name", "b"],
+      ["note", null],
+    ]);
+    expect(out.deletes).toEqual(edits().deletes);
   });
 });

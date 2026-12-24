@@ -490,6 +490,22 @@
   border-radius: 50%;
   background: var(--warning);
 }
+.quickPopover {
+  --h-list-row: var(--phone-hit, 44px);
+  min-width: 240px;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: var(--space-1);
+}
+.quickMeta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-2) var(--space-2);
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+  border-bottom: 1px solid var(--border-popup);
+  margin-bottom: var(--space-1);
+}
 :global(html[data-phone-scanning]),
 :global(html[data-phone-scanning]) body,
 :global(html[data-phone-scanning]) .panel,

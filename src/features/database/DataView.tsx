@@ -26,6 +26,7 @@ import {
   Icon,
   IconButton,
   Input,
+  Menu,
   Popup,
   SearchField,
   Select,
@@ -53,7 +54,7 @@ import {
   type LocalSort,
   type SearchOptions,
 } from "./resultView";
-import { openDialog } from "./store";
+import { openDialog, TABLE_COLOR_MAPPING_SCOPES, TABLE_COLOR_MAPPINGS } from "./store";
 import { hasLineBreak } from "./cellPreview";
 import {
   initialJsonText,
@@ -66,6 +67,7 @@ import {
 import { JsonValueEditor, JsonValueWindow, type JsonEditorApi } from "./JsonValueEditor";
 import styles from "./Database.module.css";
 import { tx, txPart } from "@/platform/i18n";
+import { formatBinding } from "@/platform/keymap";
 
 export type DataPanel = "record" | "value" | "aggregates";
 
@@ -204,6 +206,42 @@ function setPanelPosition(position: PanelPosition): void {
   }
 }
 
+/** The rows of Table Coloring Options, as in IDEA's group: the mapping, its range, boolean columns. Each row is checked by its action. */
+const TABLE_COLORING_ITEMS: MenuItem[] = [
+  { kind: "header", label: "Table Color Mapping" },
+  ...TABLE_COLOR_MAPPINGS.map(({ action, label }): MenuItem => ({ kind: "action", action, label })),
+  { kind: "header", label: "Options" },
+  ...TABLE_COLOR_MAPPING_SCOPES.map(({ action, label }): MenuItem => ({ kind: "action", action, label })),
+  { kind: "separator" },
+  { kind: "action", action: "db.toggleColorBooleanColumns" },
+];
+
+/** The toolbar's Table Coloring Options menu (IDEA's TableViewColoringGroup, which follows its record view toggle). */
+export function TableColoringMenu() {
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <IconButton
+        ref={button}
+        icon="db-table-coloring"
+        title="Table Coloring Options"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      />
+      <Menu
+        open={open}
+        anchor={button}
+        items={TABLE_COLORING_ITEMS}
+        placement="bottom-end"
+        onClose={() => setOpen(false)}
+        aria-label="Table Coloring Options"
+      />
+    </>
+  );
+}
+
 /** The Record / Value / Aggregates panel's toggle (IDEA's "Show Value Editor"). */
 export function PanelToggle({ panel, onChange }: { panel: DataPanel | null; onChange: (p: DataPanel | null) => void }) {
   const bottom = usePanelPosition((s) => s.position === "bottom");
@@ -233,13 +271,17 @@ export interface DataViewProps extends Pick<
   | "onEdit"
   | "onResetCell"
   | "driver"
+  | "pasteInsertTarget"
+  | "pasteInsertColumns"
   | "sort"
   | "onSort"
   | "rowMenu"
+  | "columnReference"
   | "truncated"
   | "loadFull"
   | "initialScrollLeft"
   | "onHorizontalScroll"
+  | "onReachEnd"
 > {
   columns: readonly GridColumn[];
   rowCount: number;
@@ -477,6 +519,8 @@ export function DataView(props: DataViewProps) {
             columns={columns}
             rowCount={shown}
             value={(r, c) => value(at(r), c)}
+            loadedValue={value}
+            loadedRowCount={rowCount}
             truncated={props.truncated && ((r, c) => props.truncated!(at(r), c))}
             loadFull={
               props.loadFull && ((cells) => props.loadFull!(cells.map(({ row, col }) => ({ row: at(row), col }))))
@@ -488,9 +532,12 @@ export function DataView(props: DataViewProps) {
             onResetCell={props.onResetCell && ((r, c) => props.onResetCell!(at(r), c))}
             onEdit={props.onEdit && ((r, c, v) => props.onEdit!(at(r), c, v))}
             driver={props.driver}
+            pasteInsertTarget={props.pasteInsertTarget}
+            pasteInsertColumns={props.pasteInsertColumns}
             sort={sort}
             onSort={onSort}
             copySelectedCells={copySelectedCells}
+            columnReference={props.columnReference}
             copyAs={extractor && ((rows) => sqlCopies(rows.map(at), extractor))}
             rowMenu={(rows, cols) => {
               const own = props.rowMenu?.(rows.map(at), cols) ?? [];
@@ -505,6 +552,7 @@ export function DataView(props: DataViewProps) {
             filtered={(col) => filter.has(col)}
             initialScrollLeft={props.initialScrollLeft}
             onHorizontalScroll={props.onHorizontalScroll}
+            onReachEnd={!order ? props.onReachEnd : undefined}
           />
           {filter.size > 0 && (
             <div className={styles.filterPill} role="status">
@@ -627,7 +675,7 @@ function GridSearchBar(props: {
             id: "case",
             icon: "case",
             title: "Match Case",
-            shortcut: "⌥C",
+            shortcut: formatBinding("Alt+C"),
             pressed: search.options.caseSensitive,
             onToggle: () => toggle("caseSensitive"),
           },
@@ -635,7 +683,7 @@ function GridSearchBar(props: {
             id: "word",
             icon: "word",
             title: "Words",
-            shortcut: "⌥W",
+            shortcut: formatBinding("Alt+W"),
             pressed: search.options.wholeWord,
             onToggle: () => toggle("wholeWord"),
           },
@@ -643,7 +691,7 @@ function GridSearchBar(props: {
             id: "regex",
             icon: "regex",
             title: "Regex",
-            shortcut: "⌥X",
+            shortcut: formatBinding("Alt+X"),
             pressed: search.options.regex,
             onToggle: () => toggle("regex"),
           },
@@ -655,7 +703,7 @@ function GridSearchBar(props: {
       <IconButton
         icon="arrow-up"
         title="Previous Occurrence"
-        shortcut="⇧↵"
+        shortcut={formatBinding("Shift+Enter")}
         size="small"
         disabled={count === 0}
         onClick={onPrevious}

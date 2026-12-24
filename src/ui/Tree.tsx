@@ -26,12 +26,13 @@ import {
 } from "react";
 import clsx from "clsx";
 import { observeElementOffset, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
-import { Icon, type IconName } from "./icons";
+import type { IconName } from "./icons";
 import { Spinner } from "./Feedback";
 import { Scrollbar, hideNativeHorizontalScrollbar, hideNativeScrollbar, scrollNow } from "./Scrollbar";
 import { IconButton } from "./Button";
 import { fuzzyMatch } from "./match";
 import { acquirePopup } from "./popupState";
+import { SpeedSearchQuery } from "./SpeedSearchQuery";
 import styles from "./Tree.module.css";
 import { T } from "./T";
 import { setContext } from "@/platform/context";
@@ -187,6 +188,22 @@ export interface TreeProps<T> {
   empty?: ReactNode;
   /** Rows wider than the pane scroll horizontally instead of clipping. */
   horizontalScroll?: boolean;
+  /**
+   * Rows keep their inset rounded left edge and run to the pane's right border, as IDEA's
+   * Commit view rows do, clipping overflowing rows at the same 2px gap.
+   */
+  flushRows?: boolean;
+  /**
+   * With `horizontalScroll`, a row cut off by the pane's right edge breaks out past the pane
+   * while hovered, showing its full content; the row stays interactive while out.
+   */
+  expandOnHover?: boolean;
+  /**
+   * With `expandOnHover`, selects a row's trailing action. While hovered over the action's
+   * place the row stays at the pane edge so the action can be shown and pressed, and the
+   * action is hidden while the row is broken out.
+   */
+  rowActionSelector?: string;
   /** Use a fading horizontal overlay and follow the dominant wheel axis. */
   overlayHorizontalScrollbar?: boolean;
   /** Optional display reordering between siblings; the caller owns the order. */
@@ -235,7 +252,9 @@ function useContentWidth<T>(
       if (element.clientWidth === 0) return;
       const rows = latestRows.current;
       // Sticky rows copy real rows; their real rows are measured.
-      const mounted = [...element.querySelectorAll<HTMLElement>("[data-row]:not([data-sticky])")];
+      const mounted = [
+        ...element.querySelectorAll<HTMLElement>("[data-row]:not([data-sticky]):not([data-tree-popout])"),
+      ];
       const measuring = remeasure ? mounted : mounted.filter((row) => !observed.has(row) || resized.has(row));
       remeasure = false;
       resized.clear();
@@ -378,6 +397,16 @@ export function Tree<T>(props: TreeProps<T>) {
   if (!query && opened.size) setOpened(new Set());
   const scrollRef = useRef<HTMLDivElement>(null);
   const localHandleRef = useRef<TreeHandle | null>(null);
+  // The row currently broken out past the pane's edge while hovered.
+  const [popout, setPopout] = useState<{
+    key: string;
+    left: number;
+    top: number;
+    height: number;
+    maxWidth: number;
+    /** Where the row's trailing action stays while the row is in place, in viewport coordinates. */
+    action: { left: number; right: number; top: number; bottom: number } | null;
+  } | null>(null);
   const baseId = useId();
 
   const allRows = useMemo(() => {
@@ -934,6 +963,71 @@ export function Tree<T>(props: TreeProps<T>) {
     } else selectIndex(i);
   };
 
+  // A row cut off by the pane's right edge breaks out past its edge while hovered so its content reads.
+  // Hovering its trailing action's place keeps the row in place instead, revealing the action.
+  const popoutFor = (el: HTMLElement, row: Row<T>, e: React.PointerEvent) => {
+    if (!props.expandOnHover || !props.horizontalScroll) return;
+    const tree = scrollRef.current;
+    if (!tree) return;
+    if (popout?.key === row.key) {
+      const { action } = popout;
+      if (
+        action &&
+        e.clientX >= action.left &&
+        e.clientX <= action.right &&
+        e.clientY >= action.top &&
+        e.clientY <= action.bottom
+      ) {
+        setPopout(null);
+      }
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const box = tree.getBoundingClientRect();
+    const visibleRight = box.right - (tree.hasAttribute("data-scrollbar-shown") ? 8 : 2);
+    const actionEl = props.rowActionSelector ? el.querySelector<HTMLElement>(props.rowActionSelector) : null;
+    const actionRect = actionEl?.getBoundingClientRect();
+    // The action keeps its place at the pane's right edge: hovering that band shows the action
+    // instead of breaking the row out, so the action never jumps with the row.
+    const overAction =
+      !!actionRect &&
+      e.clientX >= actionRect.left &&
+      e.clientX <= visibleRight &&
+      e.clientY >= rect.top &&
+      e.clientY <= rect.bottom;
+    if (overAction) {
+      if (popout) setPopout(null);
+      return;
+    }
+    // A row narrower than the pane still spans to the border; only overflowing content counts.
+    const paddingRight = parseFloat(getComputedStyle(el).paddingRight) || 0;
+    if (rect.right - paddingRight <= visibleRight + 0.5) return;
+    const paddingLeft = parseFloat(getComputedStyle(tree).paddingLeft) || 0;
+    const left = Math.max(0, rect.left, box.left + paddingLeft);
+    const view = el.ownerDocument.defaultView ?? window;
+    setPopout({
+      key: row.key,
+      left,
+      top: rect.top,
+      height: rect.height,
+      maxWidth: Math.max(0, view.innerWidth - left - 8),
+      action: actionRect ? { left: actionRect.left, right: visibleRight, top: rect.top, bottom: rect.bottom } : null,
+    });
+  };
+  const clearPopout = (key: string) => setPopout((current) => (current?.key === key ? null : current));
+  useEffect(() => {
+    if (!popout) return;
+    const clear = () => setPopout(null);
+    const view = scrollRef.current?.ownerDocument.defaultView ?? window;
+    view.addEventListener("resize", clear);
+    return () => view.removeEventListener("resize", clear);
+  }, [popout]);
+  // A row removed by a refresh must not leave the tree raised and unclipped.
+  useEffect(() => {
+    if (popout && !indexOfKey.has(popout.key)) setPopout(null);
+  }, [popout, indexOfKey]);
+  const activePopout = popout && indexOfKey.has(popout.key) ? popout : null;
+
   const leadRow = leadIndex >= 0 ? rows[leadIndex] : undefined;
   useTreeDirectoryContext(
     scrollRef,
@@ -1088,7 +1182,11 @@ export function Tree<T>(props: TreeProps<T>) {
   if (emptyState) return <div className={clsx(styles.tree, styles.emptyWrap, className)}>{empty}</div>;
 
   return (
-    <div className={clsx(styles.wrap, className)}>
+    <div
+      className={clsx(styles.wrap, className)}
+      data-row-flush={props.flushRows ? "" : undefined}
+      data-row-popout={activePopout ? "" : undefined}
+    >
       <div
         ref={scrollRef}
         role="tree"
@@ -1102,6 +1200,8 @@ export function Tree<T>(props: TreeProps<T>) {
         }
         tabIndex={0}
         className={clsx(styles.tree, hideNativeScrollbar, horizontalOverlay && hideNativeHorizontalScrollbar)}
+        data-row-popout={activePopout ? "" : undefined}
+        onScroll={activePopout ? () => setPopout(null) : undefined}
         onKeyDown={onKeyDown}
         onMouseDownCapture={onTreeMouseDownCapture}
         onPaste={onPaste}
@@ -1180,12 +1280,23 @@ export function Tree<T>(props: TreeProps<T>) {
               sticky: false,
             };
             const tint = rowTint?.(row.node);
+            const popped = activePopout?.key === row.key;
+            const rowStyle: CSSProperties = popped
+              ? {
+                  ...style,
+                  top: activePopout.top,
+                  left: activePopout.left,
+                  height: activePopout.height,
+                  maxWidth: activePopout.maxWidth,
+                }
+              : style;
             return (
               <div
                 key={v.key}
                 id={`${baseId}-${v.index}`}
                 data-row={v.index}
                 data-tree-key={row.key}
+                data-tree-popout={popped ? "" : undefined}
                 role="treeitem"
                 aria-label={props.getAriaLabel?.(row.node)}
                 aria-level={row.depth + 1}
@@ -1197,6 +1308,7 @@ export function Tree<T>(props: TreeProps<T>) {
                 className={clsx(
                   styles.row,
                   props.horizontalScroll && styles.wideRow,
+                  popped && styles.popout,
                   rowClassName?.(row.node),
                   tint && styles.tinted,
                   isSelected && styles.selected,
@@ -1205,7 +1317,10 @@ export function Tree<T>(props: TreeProps<T>) {
                   isLead && styles.lead,
                   reordering.drop?.key === row.key && styles[reordering.drop.position],
                 )}
-                style={tint ? ({ ...style, "--row-tint": tint } as CSSProperties) : style}
+                style={tint ? ({ ...rowStyle, "--row-tint": tint } as CSSProperties) : rowStyle}
+                onPointerEnter={(e) => popoutFor(e.currentTarget, row, e)}
+                onPointerMove={(e) => popoutFor(e.currentTarget, row, e)}
+                onPointerLeave={() => clearPopout(row.key)}
                 onPointerDown={
                   props.reorder
                     ? (e) => reordering.start(e, row)
@@ -1256,15 +1371,8 @@ export function Tree<T>(props: TreeProps<T>) {
       {searching &&
         (speedSearchField ? (
           // Typing stays in the tree: a press here must not take its focus, which would end the search.
-          <div
-            className={clsx(styles.speedSearch, styles.speedField, noMatch && styles.noMatch)}
-            onMouseDown={(e) => e.preventDefault()}
-          >
-            <Icon name="search" size={14} />
-            <span className={styles.speedQuery} role="status" aria-live="polite">
-              {query}
-            </span>
-            <span className={styles.caret} aria-hidden="true" />
+          <div className={clsx(styles.speedSearch, styles.speedField)} onMouseDown={(e) => e.preventDefault()}>
+            <SpeedSearchQuery caret noMatch={noMatch} query={query} iconSize={14} queryClassName={styles.fieldQuery} />
             <IconButton
               icon="filter"
               size="small"
@@ -1275,14 +1383,14 @@ export function Tree<T>(props: TreeProps<T>) {
             />
           </div>
         ) : (
-          <div
-            className={clsx(styles.speedSearch, speedSearchAbove && styles.speedAbove, noMatch && styles.noMatch)}
-            role="status"
-            aria-live="polite"
-          >
-            <Icon name="search" size={speedSearchAbove ? 16 : 12} />
-            <span className={styles.speedQuery}>{query}</span>
-            {speedSearchAbove && <span className={styles.caret} aria-hidden="true" />}
+          <div className={clsx(styles.speedSearch, speedSearchAbove && styles.speedAbove)}>
+            <SpeedSearchQuery
+              caret={speedSearchAbove}
+              noMatch={noMatch}
+              query={query}
+              iconSize={speedSearchAbove ? 16 : 12}
+              caretClassName={styles.aboveCaret}
+            />
           </div>
         ))}
     </div>

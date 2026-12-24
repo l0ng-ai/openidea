@@ -88,6 +88,74 @@ it("scopes a declared Cargo integration test to its actual target and test name"
     "--exact",
   ]);
 });
+it("runs the benchmarks of a Cargo target with cargo bench and its tests with cargo test", () => {
+  const content = "#[bench]\nfn sum(b: &mut Bencher) {}\n#[test]\nfn works() {}\n";
+  const at = (kind: "bin" | "bench", name: string, line: number) =>
+    produceContext(
+      {
+        root: ROOT,
+        path: `${ROOT}/${kind === "bin" ? "src/main" : "benches/parse"}.rs`,
+        configs: [],
+        content,
+        line,
+        cargoTargets: () => [{ kind, name, packageName: "app", manifestPath: `${ROOT}/Cargo.toml` }],
+      },
+      OPTIMISTIC,
+    )?.config;
+  expect(at("bench", "parse", 1)).toMatchObject({
+    name: "sum",
+    args: ["bench", "--package", "app", "--bench", "parse", "--", "sum", "--exact"],
+    isTest: true,
+    debugAdapter: null,
+  });
+  expect(at("bin", "app", 1)).toMatchObject({
+    args: ["bench", "--package", "app", "--bin", "app", "--", "sum", "--exact"],
+    debugAdapter: null,
+  });
+  // `cargo bench` would report the test as ignored.
+  expect(at("bench", "parse", 3)).toMatchObject({
+    args: ["test", "--package", "app", "--bench", "parse", "--", "works", "--exact"],
+    debugAdapter: "codelldb",
+  });
+  expect(at("bench", "parse", 4)?.args).toEqual(["bench", "--package", "app", "--bench", "parse"]);
+});
+it("runs a library's benchmarks through the package's test configuration", () => {
+  const input = {
+    root: ROOT,
+    path: `${ROOT}/src/parse.rs`,
+    configs: [cfg({ id: "cargo:test", kind: "cargo", command: "cargo", args: ["test", "-p", "app"], isTest: true })],
+    content: "#[bench]\nfn sum(b: &mut Bencher) {}\n",
+    line: 1,
+    // Cargo's metadata names a library by its root file only.
+    cargoTargets: () => [],
+  };
+  expect(fileTargets(input, input.content)).toMatchObject([{ name: "sum", bench: true }]);
+  expect(produceContext(input, OPTIMISTIC)?.config).toMatchObject({
+    command: "cargo",
+    args: ["bench", "-p", "app", "--", "parse::sum", "--exact"],
+    debugAdapter: null,
+  });
+});
+it("never compiles a benchmark with rustc", () => {
+  // A library deeper than the detected run configurations: metadata knows it, no configuration owns it.
+  const input = {
+    root: ROOT,
+    path: `${ROOT}/a/b/c/d/src/lib.rs`,
+    configs: [],
+    content: "fn main() {}\n#[bench]\nfn sum(b: &mut Bencher) {}\n",
+    line: 2,
+    cargoTargets: () => [],
+  };
+  expect(produceContext(input, OPTIMISTIC)).toBeNull();
+});
+it("has no benchmarks to run outside a Cargo package", () => {
+  const content = "#[bench]\nfn sum(b: &mut Bencher) {}\n#[test]\nfn works() {}\n";
+  for (const path of [`${ROOT}/notes/a.rs`, `${ROOT}/src/a.rs`, "/elsewhere/a.rs"])
+    expect(fileTargets({ root: ROOT, path, configs: [] }, content).filter((t) => t.bench)).toEqual([]);
+  expect(fileTargets({ root: ROOT, path: `${ROOT}/notes/a.rs`, configs: [] }, content)).toMatchObject([
+    { name: "works" },
+  ]);
+});
 it("offers Cargo targets from both packages that own the same source file", () => {
   const path = `${ROOT}/b/src/main.rs`;
   const choices = produceContextChoices(
@@ -286,8 +354,14 @@ describe("single-file producers (scratches)", () => {
     const venv = [cfg({ id: "python:module:app", kind: "python", command: ".venv/bin/python", args: ["-m", "app"] })];
     expect(run({ ...scratch("hi.py"), configs: venv })).toMatchObject({ command: "/work/app/.venv/bin/python" });
     expect(run({ path: `${ROOT}/tools/gen.py`, root: ROOT, configs: venv })).toMatchObject({
+      command: "/work/app/.venv/bin/python",
+      args: ["gen.py"],
+      cwd: "tools",
+    });
+    // At the project root the interpreter stays relative.
+    expect(run({ path: `${ROOT}/gen.py`, root: ROOT, configs: venv })).toMatchObject({
       command: ".venv/bin/python",
-      args: ["tools/gen.py"],
+      args: ["gen.py"],
       cwd: null,
     });
     expect(produceContext(scratch("hi.py"), ALL)!.config).toMatchObject({
@@ -316,9 +390,9 @@ describe("single-file producers (scratches)", () => {
     expect(at(`${ROOT}/scripts/gen.py`, relative)).toMatchObject({ args: ["-m", "scripts.gen"], cwd: null });
     // Without relative imports, the file runs as a script.
     expect(at(`${ROOT}/src/tasks/cli.py`, "import argparse\n")).toMatchObject({
-      command: ".venv/bin/python",
-      args: ["src/tasks/cli.py"],
-      cwd: null,
+      command: `${ROOT}/.venv/bin/python`,
+      args: ["cli.py"],
+      cwd: "src/tasks",
     });
   });
 
@@ -342,8 +416,8 @@ describe("single-file producers (scratches)", () => {
       });
       expect(run({ ...input, content: "import argparse\n" }, tools)).toMatchObject({
         command,
-        args: ["pkg/cli.py"],
-        cwd: "backend",
+        args: ["cli.py"],
+        cwd: "backend/pkg",
       });
     }
   });
@@ -537,6 +611,8 @@ describe("single-file producers (scratches)", () => {
     );
     expect(p.config!.kind).toBe("rustc");
     expect(p.debug!.build.command).toMatch(/rustc -g .* hihi\.rs$/);
+    expect(produceContext(scratch("hihi.rs", "#[allow(unused)] fn main() {}"), ALL)!.config).toEqual(p.config);
+    expect(produceContext(scratch("hihi.rs", "#[allow(\n    unused\n)] fn main() {}"), ALL)!.config).toEqual(p.config);
     expect(p.debug!.config).toMatchObject({ kind: "native", debugAdapter: "codelldb", args: [] });
     expect(p.debug!.config.command).toMatch(/^\/tmp\/openidea-run\/hihi-\w+$/);
     expect(produceContext(scratch("hihi.rs", "fn main() {}"), env({}))!.missing!.body).toMatch(/rustup/);
@@ -639,6 +715,55 @@ describe("single-file producers (scratches)", () => {
       args: ["run", "tools/gen.zig"],
       cwd: null,
     });
+  });
+
+  it("Gleam: a test module runs its project's gleam test, the main module its gleam run", () => {
+    const pinned = { PATH: "/tools/gleam/1.14.0/bin:/tools/erlang/28/bin:/usr/bin" };
+    const gleam = (over: Partial<RunConfig> & { id: string }) =>
+      cfg({ kind: "gleam", command: "gleam", env: pinned, ...over });
+    const lasagna = gleam({
+      id: "gleam:test:lasagna",
+      name: "lasagna: gleam test",
+      args: ["test"],
+      cwd: "lasagna",
+      module: "lasagna",
+      isTest: true,
+    });
+    const app = [
+      gleam({ id: "gleam:run", name: "gleam run", args: ["run"], params: { source: "src/app.gleam" } }),
+      gleam({ id: "gleam:test", name: "gleam test", args: ["test"], isTest: true }),
+    ];
+    const main = "import gleeunit\n\npub fn main() {\n  gleeunit.main()\n}\n";
+    const plain = "pub fn cook(minutes: Int) -> Int {\n  minutes\n}\n";
+    const file = (rel: string, content: string, configs: RunConfig[], line?: number) =>
+      produceContext({ path: `${ROOT}/${rel}`, root: ROOT, configs, content, line }, OPTIMISTIC);
+
+    // Anywhere under `test/`, the whole project's tests, as listed (same id, same environment).
+    expect(file("lasagna/test/lasagna_test.gleam", plain, [lasagna])?.config).toEqual(lasagna);
+    expect(file("lasagna/test/support/helpers.gleam", plain, [lasagna])?.config).toEqual(lasagna);
+    // Test modules define `pub fn main` too.
+    expect(file("lasagna/test/lasagna_test.gleam", main, [lasagna], 2)?.config).toEqual(lasagna);
+    expect(file("lasagna/src/lasagna.gleam", plain, [lasagna])).toBeNull();
+    expect(file("test/app_test.gleam", main, app)?.config).toEqual(app[1]);
+
+    // The main module runs `gleam run`; other modules, and the main module without `main`, nothing.
+    expect(file("src/app.gleam", main, app, 2)?.config).toEqual(app[0]);
+    expect(file("src/app.gleam", plain, app)).toBeNull();
+    expect(file("src/other.gleam", main, app)).toBeNull();
+    expect(file("dev/app_dev.gleam", main, app)).toBeNull();
+
+    // Outside any Gleam project: nothing to run.
+    expect(file("tools/gen.gleam", main, [lasagna])).toBeNull();
+    expect(file("test/gen.gleam", main, [lasagna])).toBeNull();
+    expect(file("tools/gen.gleam", main, [])).toBeNull();
+
+    // A nested project's files run in the nearest project.
+    const nested = [
+      gleam({ id: "gleam:test:outer", args: ["test"], cwd: "outer", module: "outer", isTest: true }),
+      gleam({ id: "gleam:test:outer/inner", args: ["test"], cwd: "outer/inner", module: "outer/inner", isTest: true }),
+    ];
+    expect(file("outer/inner/test/inner_test.gleam", plain, nested)?.config).toEqual(nested[1]);
+    expect(file("outer/test/outer_test.gleam", plain, nested)?.config).toEqual(nested[0]);
   });
 
   it("SwiftPM tests: XCTest methods, @Test functions and suites run swift test --filter in the package", () => {
@@ -2170,6 +2295,19 @@ describe("Go test names (GoLand)", () => {
         }),
       ];
       expect(dirAt("pricing", own)!.config!.args).toEqual(["test", "-race", "./pricing/...", "-args", "-v"]);
+    });
+
+    it("replaces the packages after a two-dash boolean flag", () => {
+      const own = [
+        cfg({
+          id: "go:own",
+          kind: "go",
+          command: "go",
+          args: ["test", "--race", "./cart", "--args", "-v"],
+          isTest: true,
+        }),
+      ];
+      expect(dirAt("pricing", own)!.config!.args).toEqual(["test", "--race", "./pricing/...", "--args", "-v"]);
     });
 
     it("a Go Test form configuration gets the directory as its target", () => {

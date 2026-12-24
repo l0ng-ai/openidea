@@ -1,5 +1,5 @@
 /**
- * Path macros in a run configuration's working directory (`$PROJECT_DIR$/web`), expanded when
+ * Path macros in a run configuration's working directory and environment, expanded when
  * it runs or is debugged; the stored value keeps them, so the configuration moves with the project.
  */
 import { tx } from "@/platform/i18n";
@@ -20,6 +20,9 @@ export const CWD_MACROS = [
   "USER_HOME",
 ] as const;
 
+// Environment values can also contain shell variables and arbitrary dollar-delimited text.
+const ENV_MACRO = new RegExp("\\$(" + CWD_MACROS.join("|") + ")\\$", "g");
+
 export interface CwdContext {
   root: string;
   /** The configuration's module directory, absolute or relative to `root`. */
@@ -34,6 +37,11 @@ const join = (root: string, p: string) => (absolute(p) ? p : `${trimEnd(root)}/$
 
 /** `cwd` with its macros replaced; an error names a macro that is unknown or has no value here. */
 export function expandCwd(cwd: string, ctx: CwdContext): { cwd: string } | { error: string } {
+  const result = expandPathMacros(cwd, ctx, MACRO);
+  return "error" in result ? result : { cwd: result.value };
+}
+
+function expandPathMacros(text: string, ctx: CwdContext, pattern: RegExp): { value: string } | { error: string } {
   let error: string | null = null;
   const module = ctx.module ? join(ctx.root, ctx.module) : ctx.root;
   const values: Record<string, string | null> = {
@@ -44,7 +52,7 @@ export function expandCwd(cwd: string, ctx: CwdContext): { cwd: string } | { err
     ModuleFileDir: module,
     USER_HOME: ctx.home,
   };
-  const out = cwd.replace(MACRO, (all, name: string) => {
+  const out = text.replace(pattern, (all, name: string) => {
     const value = Object.hasOwn(values, name) ? values[name] : undefined;
     if (value) return trimEnd(value);
     const supported = CWD_MACROS.map((m) => `$${m}$`).join(", ");
@@ -54,7 +62,7 @@ export function expandCwd(cwd: string, ctx: CwdContext): { cwd: string } | { err
         : tx`${all} is not available in a remote project.`;
     return all;
   });
-  return error ? { error } : { cwd: out };
+  return error ? { error } : { value: out };
 }
 
 let home: Promise<string | null> | null = null;
@@ -63,22 +71,32 @@ const homeDir = () =>
     ? import("@tauri-apps/api/path").then((m) => m.homeDir()).catch(() => null)
     : Promise.resolve(null));
 
-/** `config` with the macros of its working directory expanded; throws when one can't be. */
-export async function withExpandedCwd(config: RunConfig): Promise<RunConfig> {
-  const cwd = config.cwd;
-  if (!cwd?.includes("$")) return config;
+/** Only the launch copy receives expanded values. Flutter package discovery needs just the cwd. */
+export async function withExpandedRunMacros(config: RunConfig, scope: "all" | "cwd" = "all"): Promise<RunConfig> {
+  const expandEnv = scope === "all" && Object.values(config.env).some((value) => value.includes("$"));
+  if (!config.cwd?.includes("$") && !expandEnv) return config;
   const root = useProject.getState().project?.root;
   if (!root) return config;
-  const result = expandCwd(cwd, {
-    root,
-    module: config.module,
-    home: isRemoteWindow() ? null : await homeDir(),
-  });
-  if ("error" in result) throw new Error(result.error);
-  return { ...config, cwd: result.cwd };
+  const ctx = { root, module: config.module, home: isRemoteWindow() ? null : await homeDir() };
+  const launch = { ...config };
+  if (config.cwd?.includes("$")) {
+    const result = expandCwd(config.cwd, ctx);
+    if ("error" in result) throw new Error(result.error);
+    launch.cwd = result.cwd;
+  }
+  if (expandEnv) {
+    launch.env = { ...config.env };
+    for (const [key, value] of Object.entries(config.env)) {
+      if (!value.includes("$")) continue;
+      const result = expandPathMacros(value, ctx, ENV_MACRO);
+      if ("error" in result) throw new Error(result.error);
+      launch.env[key] = result.value;
+    }
+  }
+  return launch;
 }
 
-export function notifyCwdError(config: RunConfig, error: unknown) {
+export function notifyMacroError(config: RunConfig, error: unknown) {
   notifications().notify({
     group: "run",
     level: "error",

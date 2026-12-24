@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { EditorView, type ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { java } from "@codemirror/lang-java";
 import { codeLensExtension } from "@/editor/core/cm/codeLens";
@@ -48,7 +48,8 @@ const { lspDoc } = await import("./lsp");
 const { useProject } = await import("@/platform/project");
 const { emitLocalIdeEvent } = await import("@/platform/ipc");
 const { useProjectRoots } = await import("@/platform/projectRoots");
-const { _resetLanguages, loadLanguageInfos } = await import("@/editor/core/cm/languages");
+const { _resetLanguages, findLanguageDescription, loadLanguageInfos, loadSupport } =
+  await import("@/editor/core/cm/languages");
 
 const ctx = { doc: 7, path: "/p/a.rs", language: "rust", uiMode: "Rust", readOnly: false };
 const views: EditorView[] = [];
@@ -114,6 +115,63 @@ describe("usages label", () => {
   });
 });
 
+describe("Go program entry point", () => {
+  async function goEditor(source: string, path = "/p/app.go") {
+    const support = await loadSupport(findLanguageDescription("Go", path)!);
+    const lines = source.split("\n");
+    const line = lines.length - 1;
+    const main = item("main", "function", line);
+    main.selection_range = {
+      start: { line, col: lines[line]!.indexOf("main") },
+      end: { line, col: lines[line]!.indexOf("main") + 4 },
+    };
+    ipc.docOutline.mockResolvedValue(ok([main]));
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: source,
+        extensions: [support!, lspDoc.of({ ...ctx, path, language: "go", uiMode: "Go" }), usagesLensExtension()],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await settle();
+    return view;
+  }
+
+  it("hides the zero count in package main and keeps the author and date", async () => {
+    const { authorLabel } = await import("./authorLens");
+    const timeMs = Date.UTC(2026, 11, 21);
+    const blame = { commit: "c1", author: "Test", timeMs, summary: "init" };
+    ipc.vcsBlame.mockResolvedValue(ok([blame, blame]));
+    ipc.lspReferences.mockResolvedValue(refs(0));
+    useProject.setState({
+      settings: { editor: { inlay: { codeVisionUsages: true, codeVisionAuthor: true } } } as never,
+    });
+    const view = await goEditor("package main\nfunc main() {}");
+    const lenses = view.state.facet(codeLenses);
+    expect(lenses.find((l) => l.kind === "usages")).toBeUndefined();
+    expect(lenses.find((l) => l.kind === "author")?.title).toBe(
+      authorLabel({ author: "Test", authors: ["Test"], others: 0, timeMs, status: "committed" }),
+    );
+  });
+
+  it.each([
+    ["package /* name */ main\nfunc main( /* empty */ ) {}", "/p/cli.go", ""],
+    ["/* package main */\npackage lib\nfunc main() {}", "/p/lib.go", "no usages"],
+    ["package main\nfunc (s Server) main() {}", "/p/cli.go", "no usages"],
+    ["package main\nfunc main(n int) {}", "/p/cli.go", "no usages"],
+    ["package main\nfunc main() int { return 1 }", "/p/cli.go", "no usages"],
+    ["package main\nfunc main() {}", "/p/cli_test.go", "no usages"],
+  ])("uses the package and signature in %s (%s)", async (source, path, title) => {
+    ipc.lspReferences.mockResolvedValue(refs(0));
+    expect(titles(await goEditor(source, path))).toEqual(title ? [title] : []);
+  });
+
+  it("keeps real references to main visible", async () => {
+    expect(titles(await goEditor("package main\nfunc main() {}"))).toEqual(["2 usages"]);
+  });
+});
+
 describe("usages lens targets", () => {
   it("skips callbacks and anonymous functions", () => {
     const items = [
@@ -122,16 +180,44 @@ describe("usages lens targets", () => {
         item("<function>", "function", 3),
       ]),
     ];
-    expect(lensTargets(items).map((t) => t.name)).toEqual(["Cart", "count"]);
+    expect(lensTargets(items, "typescript", Text.empty).map((t) => t.name)).toEqual(["Cart", "count"]);
+  });
+
+  it("skips the PHP closures and anonymous classes Intelephense names `Closure` and `class`", () => {
+    const lines = [
+      "function page($query) {",
+      "    return 1 |> (fn (int $x) => min($x, 100))",
+      "        |> (static function ($p) { return $p; });",
+      "}",
+      "$o = new class { public function named() {} };",
+      "function Closure() {}",
+    ];
+    const at = (name: string, kind: OutlineItem["kind"], line: number, word: string, children?: OutlineItem[]) => {
+      const pos = { line, col: lines[line]!.indexOf(word) };
+      return { ...item(name, kind, line, children), selection_range: { start: pos, end: pos } };
+    };
+    const items = [
+      at("page", "function", 0, "page", [at("Closure", "function", 1, "fn"), at("Closure", "function", 2, "static")]),
+      at("class", "class", 4, "class", [at("named", "method", 4, "named")]),
+      at("Closure", "function", 5, "Closure"),
+    ];
+    const targets = lensTargets(items, "php", Text.of(lines));
+    expect(targets.map((t) => [t.name, t.line])).toEqual([
+      ["page", 0],
+      ["named", 4],
+      ["Closure", 5],
+    ]);
   });
 
   it("counts a CSS selector's usages from its name, past the `.`", () => {
-    const targets = lensTargets([item(".button", "class", 0), item("button", "class", 1)]);
+    const targets = lensTargets([item(".button", "class", 0), item("button", "class", 1)], "css", Text.empty);
     expect(targets.map((t) => t.col)).toEqual([1, 0]);
   });
 });
 
 describe("author hint", () => {
+  const uncommitted = { commit: "0".repeat(40), author: "Not Committed Yet", timeMs: 1, summary: "" };
+
   it("toggles the blame annotations on every click", async () => {
     ipc.vcsBlame.mockResolvedValue(ok([{ commit: "c1", author: "Ann", timeMs: 1, summary: "init" }]));
     useProject.setState({
@@ -144,6 +230,43 @@ describe("author hint", () => {
     author.run!(view, new MouseEvent("click"));
     author.run!(view, new MouseEvent("click"));
     expect(executeAction.mock.calls).toEqual([["vcs.annotate"], ["vcs.annotate"]]);
+  });
+
+  it("shows a new hint for a declaration whose lines are all uncommitted", async () => {
+    ipc.vcsBlame.mockResolvedValue(ok([uncommitted]));
+    useProject.setState({
+      settings: { editor: { inlay: { codeVisionUsages: false, codeVisionAuthor: true } } } as never,
+    });
+    const view = editor();
+    await settle();
+    expect(view.state.facet(codeLenses)).toEqual([
+      {
+        pos: 0,
+        title: "new *",
+        tooltip: "New in the current revision, not committed yet",
+        icon: "user",
+        order: 20,
+        kind: "author",
+        run: expect.any(Function),
+      },
+    ]);
+  });
+
+  it("marks a declaration with committed and uncommitted lines as modified", async () => {
+    const target = item("f0", "function", 0);
+    ipc.docOutline.mockResolvedValue(
+      ok([{ ...target, range: { start: { line: 0, col: 0 }, end: { line: 1, col: 0 } } }]),
+    );
+    ipc.vcsBlame.mockResolvedValue(ok([{ commit: "c1", author: "Ann", timeMs: 1, summary: "init" }, uncommitted]));
+    useProject.setState({
+      settings: { editor: { inlay: { codeVisionUsages: false, codeVisionAuthor: true } } } as never,
+    });
+    const view = editor(2);
+    await settle();
+    const author = view.state.facet(codeLenses).find((l) => l.kind === "author")!;
+    expect(author.title).toContain("Ann");
+    expect(author.title).toMatch(/ \*$/);
+    expect(author.tooltip).toContain("Modified in the current revision");
   });
 });
 

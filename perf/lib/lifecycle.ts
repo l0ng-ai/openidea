@@ -34,6 +34,8 @@ export async function withDeadline<T>(operation: Promise<T>, timeoutMs: number, 
 
 export interface BrowserSession {
   browser: Browser;
+  /** PID of the launched browser process, for process-tree resource sampling. */
+  pid: number | null;
   close(): Promise<void>;
 }
 
@@ -53,7 +55,7 @@ export async function launchBrowser(options: LaunchOptions, cleanupMs = 5000): P
   };
   try {
     const browser = await chromium.connect(server.wsEndpoint(), { timeout: 30_000 });
-    return { browser, close };
+    return { browser, pid: server.process()?.pid ?? null, close };
   } catch (error) {
     try {
       await close();

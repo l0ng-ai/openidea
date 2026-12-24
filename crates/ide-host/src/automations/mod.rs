@@ -494,6 +494,24 @@ impl AutomationService {
         }
     }
 
+    /// Live local agent processes owned by headless retained project managers or the chat-only manager.
+    pub fn running_agent_processes(&self) -> Vec<(Option<PathBuf>, ide_agent::AgentProcess)> {
+        let headless: Vec<(PathBuf, Arc<AgentManager>)> =
+            self.headless_agents.lock().iter().map(|(root, mgr)| (root.clone(), mgr.clone())).collect();
+        let mut out = Vec::new();
+        for (root, mgr) in headless {
+            for proc in mgr.running_processes() {
+                out.push((Some(root.clone()), proc));
+            }
+        }
+        if let Some(chat) = self.chat_agents.lock().clone() {
+            for proc in chat.running_processes() {
+                out.push((None, proc));
+            }
+        }
+        out
+    }
+
     #[cfg(test)]
     pub(crate) fn test_headless_agents(&self, host: &Host, root: &Path) -> IdeResult<Arc<AgentManager>> {
         self.resolve_project_agents(host, root)
@@ -685,7 +703,7 @@ impl AutomationService {
         }
         let workspace = match input.workspace {
             AutomationWorkspace::Project { root, isolation, base, auto_clean_worktree } => {
-                let canon = dunce::canonicalize(&root.0).unwrap_or(root.0);
+                let canon = ide_core::canonicalize(&root.0).unwrap_or(root.0);
                 AutomationWorkspace::Project {
                     root: IpcPath(canon),
                     isolation,
@@ -1252,7 +1270,7 @@ impl AutomationService {
                 (SessionScheduleKind::Loop { interval_secs }, next)
             }
         };
-        let canon_root = dunce::canonicalize(&project_root).unwrap_or(project_root);
+        let canon_root = ide_core::canonicalize(&project_root).unwrap_or(project_root);
         let _ = host.trust.reload();
         if !host.trust.window_trusted(&canon_root).unwrap_or(false) {
             return Err(IdeError::invalid("Trust the project before scheduling turns in it"));
@@ -2468,7 +2486,7 @@ impl AutomationService {
     }
 
     fn resolve_project_agents(&self, host: &Host, root: &Path) -> IdeResult<Arc<AgentManager>> {
-        let canon = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canon = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         if let Some((_, project)) = host.window_project(&canon) {
             project.settings.reload();
             self.bridge_manager_events(&project.agents, Some(canon));
@@ -3145,7 +3163,7 @@ impl AutomationService {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
         std::io::Write::write_all(&mut tmp, &json)?;
         tmp.as_file().sync_all()?;
-        tmp.persist(&target).map_err(|e| IdeError::internal(e.error.to_string()))?;
+        ide_core::replace::persist(tmp, &target).map_err(|e| IdeError::internal(e.to_string()))?;
         Ok(())
     }
 
@@ -3357,7 +3375,7 @@ fn allocate_claimed_run_locked(
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn recompute_unread_counts(state: &mut StoredState) {

@@ -105,12 +105,21 @@ pub trait ToolRegistry: Send + Sync + 'static {
     fn resolve(&self, _path: &Path, _within: Option<&Path>) -> Option<PathBuf> {
         None
     }
+    /// Why no project serves the existing folder `path`, and what the client can do about it.
+    fn refusal(&self, _path: &Path) -> String {
+        "Ask the user to open it in OpenIDEA.".to_owned()
+    }
     /// The tools callable for `project` (one of [`Self::projects`] or a root
     /// [`Self::resolve`] gave). `Err` says why there are none (an unsupported project).
     fn tools(&self, project: &Path) -> Result<Vec<Tool>, String>;
     /// Whether `project` has other trusted projects attached to its workspace.
     fn has_attached_projects(&self, _project: &Path) -> bool {
         false
+    }
+    /// Like [`Self::tools`], scoped to the live OpenIDEA agent session identified by
+    /// `session_nonce` when the request came from one.
+    fn tools_for_session(&self, project: &Path, _session_nonce: Option<&str>) -> Result<Vec<Tool>, String> {
+        self.tools(project)
     }
     /// The tools listed on a connection whose project doesn't resolve (a folder no project
     /// serves, or no folder and not exactly one window): those a trusted project gets. Each

@@ -109,6 +109,23 @@ describe("suspend and logging (IDEA's independent options)", () => {
     ]);
   });
 
+  it("sends IDEA's Suspend: Thread and keeps it; breakpoints saved before suspend all threads", () => {
+    localStorage.setItem(
+      "openidea.debugger.breakpoints:/policy",
+      JSON.stringify({
+        files: {
+          "/x": [
+            { id: "a", line: 1, suspendPolicy: "thread" },
+            { id: "b", line: 2 },
+          ],
+        },
+      }),
+    );
+    loadBreakpoints("/policy");
+    expect(breakpointsOf("/x").map((b) => b.suspendPolicy)).toEqual(["thread", undefined]);
+    expect(toBackend(breakpointsOf("/x"), false).map((b) => !!b.suspendThread)).toEqual([true, false]);
+  });
+
   it("interpolates {expressions} in log templates", async () => {
     const out = await interpolateLog("a={a} b={ b }", async (e) => {
       if (e === "b") throw new Error("undefined");
@@ -184,6 +201,23 @@ describe("breakpoint store", () => {
     loadBreakpoints("/bad2");
     expect(breakpointsOf("/x").map((b) => b.line)).toEqual([3]);
   });
+});
+
+it("ignores a stored description that is not text and never sends one to the debugger", () => {
+  localStorage.setItem(
+    "openidea.debugger.breakpoints:/described",
+    JSON.stringify({
+      files: {
+        "/y": [
+          { line: 3, description: 5 },
+          { line: 4, description: "note" },
+        ],
+      },
+    }),
+  );
+  loadBreakpoints("/described");
+  expect(breakpointsOf("/y").map((b) => b.description)).toEqual([undefined, "note"]);
+  expect(toBackend(breakpointsOf("/y"), false)[1]).not.toHaveProperty("description");
 });
 
 describe("Evaluate and log (#10818)", () => {

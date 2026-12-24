@@ -15,15 +15,24 @@
  * 7 runs, 5 assertions, 1 failures, 1 errors, 1 skips
  * ```
  */
+import { stripAnsi } from "@/ui/ansi";
 import { parseDuration, TestStdout, type TestEvent, type TestOutputParser, type TestStatus } from "./types";
 
-// A class may be a spec description with spaces (`Spec style#test_0001_works`).
-const RESULT_RE = /^(.+?)#(\S+) = ([\d.]+ s) = ([.FES])$/;
+// Spec descriptions keep their spaces and punctuation in both the class and the test name
+// (`Stack::#push#test_0001_adds an item`).
+const RESULT_RE = /^(.+) = ([\d.]+ s) = ([.FES])$/;
 const STARTED_RE = /^(.+?)#(\S+) = (.*)$/;
-/** The result of a test that printed output first. */
-const LATE_RESULT_RE = /^([\d.]+ s) = ([.FES])$/;
+const SPEC_STARTED_RE = /^((?:(?! = ).)+?)#(test_\d{4,}_.*?) = (.*)$/;
+/**
+ * How `Class#test_name` splits, most certain first: either side may have a `#` of its own. Only a numbered
+ * spec has ` = ` in its name; after another test it starts what the test printed.
+ */
+const TEST_ID_RES = [/^(.+?)#(test_\d{4,}_.*)$/, /^(.+?)#(test_(?:(?! = ).)+)$/, /^(.+?)#(\S+)$/];
+/** The result of a test that printed output first, right after that output when it had no newline (`abc0.00 s = .`). */
+const LATE_RESULT_RE = /^(.*?)(\d{1,6}\.\d\d s) = ([.FES])$/;
 const SECTION_RE = /^\s*\d+\) (Failure|Error|Skipped):$/;
-const SECTION_TEST_RE = /^(.+?)#(\S+?)(?: \[(.+?):(\d+)\])?:$/;
+/** Where a failure is, after the test's name in the header of its section. */
+const SECTION_PLACE_RE = / \[(.+):(\d+)\]$/;
 const FRAME_RE = /^\s+(\S+?):(\d+):in /;
 const SUMMARY_RE = /^(\d+) runs, \d+ assertions, (\d+) failures, (\d+) errors, (\d+) skips/;
 const FINISHED_RE = /^Finished in ([\d.]+s)/;
@@ -37,6 +46,41 @@ const STATUS: Record<string, Exclude<TestStatus, "running">> = {
   S: "skipped",
 };
 
+const testPath = (id: string): string[] | null => {
+  for (const re of TEST_ID_RES) {
+    const m = re.exec(id);
+    if (m) return [m[1]!, m[2]!];
+  }
+  return null;
+};
+
+interface SectionTest {
+  path: string[];
+  place?: { path: string; line: number };
+}
+
+/**
+ * The test a failure section is about: `Class#test_name [file:line]:`, without the place for an error.
+ * Names and paths may have brackets too, and a name ends early at ` = ` once its test has printed something:
+ * the longest reported test the header starts with wins, then the text before the last bracket.
+ */
+function sectionTest(line: string, reported: (path: string[]) => boolean): SectionTest | null {
+  if (!line.endsWith(":")) return null;
+  const header = line.slice(0, -1);
+  const split = (end: number): SectionTest | null => {
+    const path = testPath(header.slice(0, end));
+    const place = SECTION_PLACE_RE.exec(header.slice(end));
+    return path && { path, place: place ? { path: place[1]!, line: Number(place[2]) } : undefined };
+  };
+  const ends = [...header.matchAll(/ (?:\[|= )/g)].map((m) => m.index).reverse();
+  for (const end of [header.length, ...ends]) {
+    const test = split(end);
+    if (test && reported(test.path)) return test;
+  }
+  const last = SECTION_PLACE_RE.test(header) ? header.lastIndexOf(" [") : header.length;
+  return split(last);
+}
+
 /** Minitest names no file for a passing test: its location is searched for when the user jumps to it. */
 const located = (path: string[]): TestEvent => ({
   type: "location",
@@ -44,13 +88,19 @@ const located = (path: string[]): TestEvent => ({
   location: { path: path[1]!, className: path[0], resolve: "rubyTest" },
 });
 
-/** Starts a record of the IDE's own Minitest reporter (`ide-run/src/ruby_reporter`); a JSON object follows. */
+/** Starts a record of the IDE's own Minitest and RSpec reporters (`ide-run/src/ruby_reporter`); a JSON object follows. */
 export const RECORD_MARK = "@@OPENIDEA@@";
 
 interface ReporterRecord {
-  t: "start" | "result" | "summary";
+  /** `group`: an RSpec group begins; `printed`: what the running RSpec example prints ends here. */
+  t: "group" | "start" | "printed" | "result" | "summary";
+  /** Minitest: the class and the method. */
   c?: string;
   n?: string;
+  /** RSpec: the descriptions of the groups, then the example's. */
+  p?: string[];
+  /** RSpec: the path the example started at, before RSpec named it after its matcher. */
+  from?: string[];
   s?: "passed" | "failed" | "skipped";
   /** Seconds. */
   d?: number | null;
@@ -63,14 +113,16 @@ interface ReporterRecord {
   skips?: number;
 }
 
-/** What a reporter record says: the test's real file and line, its status, time and failure text. */
-function fromRecord(json: string): TestEvent[] {
-  let r: ReporterRecord;
+function parseRecord(json: string): ReporterRecord | null {
   try {
-    r = JSON.parse(json) as ReporterRecord;
+    return JSON.parse(json) as ReporterRecord;
   } catch {
-    return [];
+    return null;
   }
+}
+
+/** What a reporter record says: the test's real file and line, its status, time and failure text. */
+function fromRecord(r: ReporterRecord): TestEvent[] {
   if (r.t === "summary") {
     const failed = (r.failures ?? 0) + (r.errors ?? 0);
     const skipped = r.skips ?? 0;
@@ -84,9 +136,10 @@ function fromRecord(json: string): TestEvent[] {
       },
     ];
   }
-  if (!r.c || !r.n) return [];
-  const path = [r.c, r.n];
+  const path = r.p ?? (r.c && r.n ? [r.c, r.n] : []);
+  if (!path.length) return [];
   const events: TestEvent[] = [];
+  if (r.from) events.push({ type: "move", from: r.from, into: path });
   if (r.t === "start") events.push({ type: "start", path });
   if (r.t === "result" && r.s) {
     events.push({
@@ -95,7 +148,7 @@ function fromRecord(json: string): TestEvent[] {
       status: r.s,
       durationMs: typeof r.d === "number" ? Math.round(r.d * 1000 * 1000) / 1000 : undefined,
     });
-    for (const line of (r.m ?? "").split("\n")) if (line) events.push({ type: "output", path, line });
+    for (const line of (r.m ?? "").split("\n")) if (line) events.push({ type: "output", path, line, failure: true });
   }
   if (r.f && r.l) {
     events.push({ type: "location", path, location: { path: r.f, line: r.l, resolve: "path" } });
@@ -109,16 +162,19 @@ function fromRecord(json: string): TestEvent[] {
  */
 export class RubyTestOutput extends TestStdout {
   constructor(feedLine: (line: string) => void) {
-    super(feedLine, (line) => {
+    const display = (line: string) => {
       const at = line.indexOf(RECORD_MARK);
       return at < 0 ? line + "\n" : line.slice(0, at);
-    });
+    };
+    super(feedLine, display, RECORD_MARK);
   }
 }
 
 export function rubyParser(): TestOutputParser {
   /** The reporter's records are the source of results; the text is then ignored (it would repeat them). */
   let records = false;
+  /** The RSpec example that is running: what is printed is its output. */
+  let printing: string[] | null = null;
   const seen = new Set<string>();
   /** The test's own location, once. */
   const locate = (path: string[]): TestEvent[] => {
@@ -129,6 +185,8 @@ export function rubyParser(): TestOutputParser {
   };
   /** A test whose result line has not been printed yet: its own output came first. */
   let pending: string[] | null = null;
+  /** `pending` has a result, but text before it: the test may have printed that line, with its real result to come. */
+  let unsure = false;
   let section: { path: string[] | null; located: boolean; expectTest: boolean } | null = null;
   let finished: number | undefined;
 
@@ -137,9 +195,17 @@ export function rubyParser(): TestOutputParser {
       const mark = line.indexOf(RECORD_MARK);
       if (mark >= 0) {
         records = true;
-        return fromRecord(line.slice(mark + RECORD_MARK.length));
+        const record = parseRecord(line.slice(mark + RECORD_MARK.length));
+        if (!record) return [];
+        // Text before `printed` is the end of the example's output; before another record, a formatter's.
+        const printed: TestEvent[] =
+          printing && record.t === "printed" && mark > 0
+            ? [{ type: "output", path: printing, line: stripAnsi(line.slice(0, mark)) }]
+            : [];
+        printing = record.t === "start" && record.p ? record.p : null;
+        return [...printed, ...fromRecord(record)];
       }
-      if (records) return [];
+      if (records) return printing ? [{ type: "output", path: printing, line: stripAnsi(line) }] : [];
       const events: TestEvent[] = [];
       let m: RegExpExecArray | null;
 
@@ -171,18 +237,14 @@ export function rubyParser(): TestOutputParser {
       }
       if (section) {
         if (section.expectTest) {
-          const t = SECTION_TEST_RE.exec(line);
+          const test = sectionTest(line, (path) => seen.has(path.join("\0")));
           section.expectTest = false;
-          if (t) {
-            section.path = [t[1]!, t[2]!];
-            events.push({ type: "output", path: section.path, line });
-            if (t[3]) {
+          if (test) {
+            section.path = test.path;
+            events.push({ type: "output", path: test.path, line });
+            if (test.place) {
               section.located = true;
-              events.push({
-                type: "location",
-                path: section.path,
-                location: { path: t[3], line: Number(t[4]), resolve: "path" },
-              });
+              events.push({ type: "location", path: test.path, location: { ...test.place, resolve: "path" } });
             }
             return events;
           }
@@ -203,24 +265,29 @@ export function rubyParser(): TestOutputParser {
         return events;
       }
 
-      if ((m = RESULT_RE.exec(line))) {
-        const path = [m[1]!, m[2]!];
-        events.push({ type: "result", path, status: STATUS[m[4]!]!, durationMs: parseDuration(m[3]) }, ...locate(path));
+      const path = (m = RESULT_RE.exec(line)) && testPath(m[1]!);
+      if (m && path) {
+        events.push({ type: "result", path, status: STATUS[m[3]!]!, durationMs: parseDuration(m[2]) }, ...locate(path));
         pending = null;
         return events;
       }
-      if (pending && (m = LATE_RESULT_RE.exec(line))) {
-        events.push({ type: "result", path: pending, status: STATUS[m[2]!]!, durationMs: parseDuration(m[1]) });
-        pending = null;
-        return events;
-      }
-      if ((m = STARTED_RE.exec(line)) && /^(test|\w*_\d+)/.test(m[2]!)) {
+      let printed: string | null = line;
+      if ((m = SPEC_STARTED_RE.exec(line) ?? STARTED_RE.exec(line)) && /^(test|\w*_\d+)/.test(m[2]!)) {
         pending = [m[1]!, m[2]!];
+        unsure = false;
         events.push({ type: "start", path: pending }, ...locate(pending));
-        if (m[3]) events.push({ type: "output", path: pending, line: m[3] });
+        printed = m[3] || null;
+      }
+      if (!pending || printed === null) return events;
+      if ((m = LATE_RESULT_RE.exec(printed))) {
+        if (m[1]) events.push({ type: "output", path: pending, line: m[1] });
+        events.push({ type: "result", path: pending, status: STATUS[m[3]!]!, durationMs: parseDuration(m[2]) });
+        unsure = m[1] !== "";
+        if (!unsure) pending = null;
         return events;
       }
-      if (pending) events.push({ type: "output", path: pending, line });
+      // The blank line before the summary is not the last test's.
+      if (printed || !unsure) events.push({ type: "output", path: pending, line: printed });
       return events;
     },
   };

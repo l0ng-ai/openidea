@@ -24,6 +24,7 @@ import { history, historyKeymap, insertNewline, isolateHistory, standardKeymap }
 import { Annotation, Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
 import { EditorView, drawSelection, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
 import type {
+  AgentCapabilities,
   AgentCommand,
   AgentCommandChoice,
   AgentConfigOption,
@@ -80,11 +81,22 @@ import {
 import {
   IMAGE_EXTENSIONS,
   MAX_IMAGE_BYTES,
+  MAX_UPLOAD_ATTACHMENT_BYTES,
   applyCompletion,
   atEdgeLine,
+  attachmentCapabilityNotice,
   commandArgSuggestions,
   commandChoices,
+  fenceAutoCreateAfterInsert,
+  fenceAutoCreateAt,
+  fenceAutoCreateAtLine,
+  fenceBlockDeleteAt,
+  fenceExitAfterAt,
+  fenceExitBeforeAt,
+  fenceForwardDeleteAt,
+  formatAttachmentSize,
   indentLineChange,
+  insideFencedBlock,
   isPathQuery,
   listContinuationAt,
   shellHistoryMatches,
@@ -104,6 +116,7 @@ import {
   nextValue,
   recall,
   toPrompt,
+  type AttachmentNotice,
   type Completion,
   type FileRef,
 } from "./composerModel";
@@ -123,6 +136,7 @@ import {
   LARGE_IMAGE_BASE64_LENGTH,
   withImageNumber,
 } from "./composerImages";
+import { normalizeImage, normalizeImageFile } from "./imageNormalize";
 import { referenceHover } from "./ReferenceChip";
 import {
   composerDraft,
@@ -298,7 +312,11 @@ export interface ComposerProps {
   toolbar?: ReactNode;
   /** Right of the bottom row: send / stop buttons. */
   actions?: ReactNode;
+  /** Below the toolbar and actions, inside the composer frame. */
+  footer?: ReactNode;
   addContextRef?: RefObject<HTMLButtonElement | null>;
+  /** Capabilities of the active agent/session for attachment hints. */
+  capabilities?: AgentCapabilities | null;
   /** Extra items for the Add Context menu, after the file and image items. */
   addMenu?: MenuItem[];
   className?: string;
@@ -339,6 +357,7 @@ function FileChip({
   path,
   name,
   title,
+  notice,
   removeLabel,
   disabled,
   onRemove,
@@ -346,14 +365,17 @@ function FileChip({
   path: string;
   name: string;
   title: string;
+  notice?: AttachmentNotice | null;
   removeLabel: string;
   disabled?: boolean;
   onRemove: () => void;
 }) {
+  const warn = notice?.level === "warning";
   return (
-    <span className={styles.attachment} title={title}>
+    <span className={clsx(styles.attachment, warn && styles.attachmentWarning)} title={title}>
       <Icon name={fileIconName(name, path)} size={14} />
       <span className={styles.attachmentName}>{name}</span>
+      {warn && <Icon name="warning" size={12} className={styles.attachmentWarnIcon} />}
       <IconButton
         className={styles.removeChip}
         title={removeLabel}
@@ -381,6 +403,8 @@ export function Composer(props: ComposerProps) {
   const editorPath = useComposerEditorPath();
   const removed = draft?.removedEditor;
   const automation = useAgents((s) => s.tasks.get(id)?.automation);
+  const taskCapabilities = useAgents((s) => s.tasks.get(id)?.capabilities);
+  const capabilities = props.capabilities !== undefined ? props.capabilities : (taskCapabilities ?? null);
   const currentFile =
     settings.attachOpenFile && editorPath && !id.startsWith("edit:") && !automation ? refOf(editorPath)?.rel : null;
   const chip =
@@ -408,10 +432,12 @@ export function Composer(props: ComposerProps) {
   const viewRef = useRef<EditorView | null>(null);
   const pendingImages = useRef(new Map<symbol, number>());
   const boxRef = useRef<HTMLDivElement>(null);
-  const imageInput = useRef<HTMLInputElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const placeholderSlot = useRef(new Compartment());
   const readOnlySlot = useRef(new Compartment());
   const pasteRawUntilRef = useRef(0);
+  /** The third backtick landed while an input method kept a composition open: transform at compositionend. */
+  const pendingFence = useRef(false);
   const [expanded, setExpanded] = useState(false);
   const [suggestionCycle, setSuggestionCycle] = useState<{ key: string; index: number }>({ key: "", index: 0 });
   const suggestions = props.suggestions?.filter((s) => s.trim().length > 0) ?? [];
@@ -446,6 +472,16 @@ export function Composer(props: ComposerProps) {
     });
     view.focus();
   }, []);
+  /** Applies the deferred code-block transform after the current update tick. */
+  const tryFenceTransformRef = useRef<() => void>(() => {});
+  const tryFenceTransform = () => {
+    const view = viewRef.current;
+    if (!pendingFence.current || !view || view.state.readOnly) return;
+    pendingFence.current = false;
+    const change = fenceAutoCreateAtLine(view.state.doc.toString(), view.state.selection.main.head);
+    if (change) replace(change.from, change.to, change.insert, change.caret);
+  };
+
   const setText = (value: string, caret = value.length) => {
     const view = viewRef.current;
     if (view) replace(0, view.state.doc.length, value, caret);
@@ -483,6 +519,12 @@ export function Composer(props: ComposerProps) {
               keydown: (e, v) => onKeyDownRef.current(e, v),
               paste: (e, v) => onPasteRef.current(e, v),
               contextmenu: (e, v) => onContextMenuRef.current(e, v),
+              // An input method that keeps a composition open reconciles any dispatch made
+              // while it is open back to the DOM: transform the block once it ends.
+              compositionend: () => {
+                if (pendingFence.current) setTimeout(() => tryFenceTransformRef.current(), 0);
+                return false;
+              },
             }),
           ),
           referenceExtensions(),
@@ -575,6 +617,26 @@ export function Composer(props: ComposerProps) {
   const onUpdate = (u: ViewUpdate) => {
     if (u.docChanged) {
       for (const [read, at] of pendingImages.current) pendingImages.current.set(read, u.changes.mapPos(at, -1));
+      // The third backtick auto-creates a code block once it is in the document, also when an
+      // input method committed it: a keydown trigger would race the open composition.
+      const change =
+        !u.transactions.some((t) => t.annotation(fromStore)) &&
+        fenceAutoCreateAfterInsert(
+          u.startState.doc.toString(),
+          u.startState.selection.main.head,
+          u.state.doc.toString(),
+          u.state.selection.main.head,
+        );
+      if (change) {
+        // Dead-key input sources on macOS WebKit keep `composing` true on the 3rd backtick
+        // commit; run the transform on the next tick so it fires immediately instead of
+        // waiting for a 4th key to end composition.
+        if (u.view.composing || u.view.compositionStarted) {
+          pendingFence.current = true;
+          setTimeout(() => tryFenceTransformRef.current(), 0);
+        } else replace(change.from, change.to, change.insert, change.caret);
+        return;
+      }
       if (!u.transactions.some((t) => t.annotation(fromStore))) {
         updateComposer(id, { text: u.state.doc.toString(), images: u.state.field(composerImages).images });
       }
@@ -1188,8 +1250,9 @@ export function Composer(props: ComposerProps) {
           const url = IMAGE_EXTENSIONS.test(path)
             ? await invokeLocal<string>("fs_read_image", { path }).catch(() => null)
             : null;
-          const image = url ? imageFromDataUrl(url, basename(path)) : null;
-          return [path, image && (image.data.length * 3) / 4 <= MAX_IMAGE_BYTES ? image : null] as const;
+          const raw = url ? imageFromDataUrl(url, basename(path)) : null;
+          const image = raw ? await normalizeImage(raw) : null;
+          return [path, image] as const;
         }),
       );
       if (!view || viewRef.current !== view || view.state.readOnly) return insert([]);
@@ -1202,37 +1265,97 @@ export function Composer(props: ComposerProps) {
     [addPaths, rememberImageCaret],
   );
 
-  const fitsLimit = (name: string, size: number) => {
-    if (size <= MAX_IMAGE_BYTES) return true;
+  const attachFiles = useCallback(() => {
+    if (isTauri() && !isWebMode() && !isRemoteWindow()) {
+      const insert = rememberImageCaret();
+      void import("@/platform/dialog")
+        .then(({ open }) => open({ multiple: true, title: tx("Attach File"), defaultPath: root || undefined }))
+        .then((picked) => {
+          const paths = typeof picked === "string" ? [picked] : (picked ?? []);
+          return paths.length ? addLocalFiles(paths, insert) : insert([]);
+        })
+        .catch(() => insert([]));
+      return;
+    }
+    fileInput.current?.click();
+  }, [addLocalFiles, rememberImageCaret, root, tx]);
+
+  const notifyImageTooLarge = (name: string) => {
     notifications().notify({
       level: "warning",
       title: "Image too large",
       body: tx`${name} is over 5 MB.`,
     });
-    return false;
   };
 
   const readImageFiles = (picked: Iterable<File>, insert = rememberImageCaret()) => {
-    const files = [...picked].filter((file) => file.type.startsWith("image/") && fitsLimit(file.name, file.size));
+    const files = [...picked].filter((file) => file.type.startsWith("image/") || IMAGE_EXTENSIONS.test(file.name));
     if (!files.length) return insert([]);
     return Promise.all(
-      files.map(
-        (file) =>
-          new Promise<AgentImage | null>((resolve) => {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              const image =
-                typeof reader.result === "string" ? imageFromDataUrl(reader.result, file.name || "image") : null;
-              if (image && image.data.length >= LARGE_IMAGE_BASE64_LENGTH) composerImageFiles.set(image, file);
-              resolve(image);
-            };
-            reader.readAsDataURL(file);
-          }),
-      ),
+      files.map(async (file) => {
+        const image = await normalizeImageFile(file);
+        if (!image) {
+          if (file.size > MAX_IMAGE_BYTES) notifyImageTooLarge(file.name || "image");
+          return null;
+        }
+        if (image.data.length >= LARGE_IMAGE_BASE64_LENGTH) composerImageFiles.set(image, file);
+        return image;
+      }),
     ).then(
       (images) => insert(images.filter((image) => image !== null)),
       () => insert([]),
     );
+  };
+
+  const uploadFiles = (picked: Iterable<File>) => {
+    const all = [...picked];
+    if (!all.length) return;
+    const images = all.filter((file) => file.type.startsWith("image/") || IMAGE_EXTENSIONS.test(file.name));
+    const others = all.filter((file) => !file.type.startsWith("image/") && !IMAGE_EXTENSIONS.test(file.name));
+    if (images.length) void readImageFiles(images);
+    if (!others.length) return;
+    const taskId = useAgents.getState().tasks.has(id) ? id : null;
+    for (const file of others) {
+      const name = file.name || "attachment";
+      if (file.size > MAX_UPLOAD_ATTACHMENT_BYTES) {
+        notifications().notify({
+          level: "warning",
+          title: "File too large",
+          body: tx`${name} is over 25 MB.`,
+        });
+        continue;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => notifications().notify({ level: "error", title: tx("Cannot attach file"), body: name });
+      reader.onloadend = () => {
+        const raw = typeof reader.result === "string" ? reader.result : "";
+        const comma = raw.indexOf(",");
+        const dataBase64 = comma >= 0 ? raw.slice(comma + 1) : "";
+        if (!dataBase64) return;
+        void call(commands.agentStageAttachment(taskId, name, dataBase64)).then(
+          (staged) => {
+            const current = composerDraft(id);
+            if (current.files.some((f) => f.path === staged.path)) return;
+            updateComposer(id, {
+              files: [
+                ...current.files,
+                {
+                  path: staged.path,
+                  rel: staged.name,
+                  attached: true,
+                  size: staged.size,
+                  mimeType: staged.mimeType ?? undefined,
+                  staged: true,
+                },
+              ],
+            });
+          },
+          (error: unknown) =>
+            notifications().notify({ level: "error", title: tx("Cannot attach file"), body: String(error) }),
+        );
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
   /**
@@ -1404,8 +1527,9 @@ export function Composer(props: ComposerProps) {
     pasteCopied(plain, view) || pasteLink(plain, view) || pastePath(plain, view) || pasteLong(plain, view);
 
   const insertPastedText = (plain: string, view: EditorView) => {
-    if (!pasteSmartText(plain, view))
-      view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
+    const smart =
+      !insideFencedBlock(view.state.doc.toString(), view.state.selection.main.head) && pasteSmartText(plain, view);
+    if (!smart) view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
     view.focus();
   };
 
@@ -1422,8 +1546,10 @@ export function Composer(props: ComposerProps) {
       if (plain) return insertPastedText(plain, view);
 
       const url = await call(commands.clipboardImage());
-      const image = url ? imageFromDataUrl(url, "image") : null;
-      insert(image && fitsLimit("image", (image.data.length * 3) / 4) ? [image] : []);
+      const raw = url ? imageFromDataUrl(url, "image") : null;
+      const image = raw ? await normalizeImage(raw) : null;
+      if (raw && !image && (raw.data.length * 3) / 4 > MAX_IMAGE_BYTES) notifyImageTooLarge("image");
+      insert(image ? [image] : []);
     } finally {
       insert([]);
     }
@@ -1454,7 +1580,9 @@ export function Composer(props: ComposerProps) {
       );
       return true;
     }
-    if (!rawPaste && plain && pasteSmartText(plain, view)) {
+    // Inside an open fence a paste goes in raw: no smart conversion, no nested fence.
+    const smartAllowed = !insideFencedBlock(view.state.doc.toString(), view.state.selection.main.head);
+    if (!rawPaste && plain && smartAllowed && pasteSmartText(plain, view)) {
       e.preventDefault();
       return true;
     }
@@ -1641,6 +1769,44 @@ export function Composer(props: ComposerProps) {
   };
 
   const onKeyDown = (e: KeyboardEvent, view: EditorView): boolean => {
+    // The fence triggers run before the IME guard: an input method can keep a composition
+    // open across these keys (a dead key has not committed the character yet), and the
+    // patterns they check are too narrow to collide with a real composition.
+    if (
+      !view.state.readOnly &&
+      view.state.selection.main.empty &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      (e.key === "`" ||
+        e.key === "Backspace" ||
+        e.key === "Delete" ||
+        e.key === "ArrowLeft" ||
+        e.key === "ArrowUp" ||
+        e.key === "ArrowRight" ||
+        e.key === "ArrowDown")
+    ) {
+      const docText = view.state.doc.toString();
+      const head = view.state.selection.main.head;
+      const change =
+        e.key === "`"
+          ? fenceAutoCreateAt(docText, head)
+          : e.key === "Backspace"
+            ? fenceBlockDeleteAt(docText, head)
+            : e.key === "Delete"
+              ? fenceForwardDeleteAt(docText, head)
+              : e.key === "ArrowLeft" || e.key === "ArrowUp"
+                ? fenceExitBeforeAt(docText, head, e.key === "ArrowUp")
+                : fenceExitAfterAt(docText, head, e.key === "ArrowDown");
+      if (change) {
+        e.preventDefault();
+        if (change.insert === "" && change.from === change.to) {
+          view.dispatch({ selection: { anchor: change.caret }, scrollIntoView: true });
+          view.focus();
+        } else replace(change.from, change.to, change.insert, change.caret);
+        return true;
+      }
+    }
     // The input method's (the editor leaves them alone too).
     if (view.composing || isImeKey(e)) return false;
     const handled = () => {
@@ -1814,6 +1980,7 @@ export function Composer(props: ComposerProps) {
     onPasteRef.current = onPaste;
     onContextMenuRef.current = onContextMenu;
     onKeyDownRef.current = onKeyDown;
+    tryFenceTransformRef.current = tryFenceTransform;
   });
 
   const [addOpen, setAddOpen] = useState(false);
@@ -1866,16 +2033,23 @@ export function Composer(props: ComposerProps) {
       data-escape-owner={props.onEscape ? "" : undefined}
       {...OWNS_FILE_DROP}
       onDragOverCapture={(e) => {
-        if (Array.from(e.dataTransfer.items).some((item) => item.kind === "file" && item.type.startsWith("image/"))) {
+        const acceptAll = !isTauri() || isWebMode() || isRemoteWindow();
+        if (
+          Array.from(e.dataTransfer.items).some(
+            (item) => item.kind === "file" && (acceptAll || item.type.startsWith("image/")),
+          )
+        ) {
           e.preventDefault();
         }
       }}
       onDropCapture={(e) => {
-        const files = [...e.dataTransfer.files].filter((file) => file.type.startsWith("image/"));
+        const acceptAll = !isTauri() || isWebMode() || isRemoteWindow();
+        const files = [...e.dataTransfer.files].filter((file) => acceptAll || file.type.startsWith("image/"));
         if (!files.length) return;
         e.preventDefault();
         e.stopPropagation();
-        readImageFiles(files);
+        if (acceptAll) uploadFiles(files);
+        else void readImageFiles(files);
       }}
       onMouseDown={(e) => {
         // The padding around the text focuses it too.
@@ -2102,20 +2276,28 @@ export function Composer(props: ComposerProps) {
               onRemove={removeEditor}
             />
           )}
-          {attached.map((file) => (
-            <FileChip
-              key={file.path}
-              path={file.path}
-              title={file.path}
-              name={file.rel}
-              removeLabel={tx("Remove File")}
-              onRemove={() =>
-                updateComposer(id, {
-                  files: composerDraft(id).files.filter((f) => f.path !== file.path),
-                })
-              }
-            />
-          ))}
+          {attached.map((file) => {
+            const notice = attachmentCapabilityNotice(file, capabilities);
+            const parts = [file.path];
+            if (file.size !== undefined) parts.push(formatAttachmentSize(file.size));
+            if (file.staged) parts.push(tx("Staged read-only copy"));
+            if (notice) parts.push(tx(notice.message));
+            return (
+              <FileChip
+                key={file.path}
+                path={file.path}
+                title={parts.join("\n")}
+                name={file.rel}
+                notice={notice}
+                removeLabel={tx("Remove File")}
+                onRemove={() =>
+                  updateComposer(id, {
+                    files: composerDraft(id).files.filter((f) => f.path !== file.path),
+                  })
+                }
+              />
+            );
+          })}
           {unplacedImages.map((img, i) => (
             <span
               // oxlint-disable-next-line react/no-array-index-key -- identical images can repeat; position is the identity
@@ -2197,8 +2379,8 @@ export function Composer(props: ComposerProps) {
             onClose={() => setAddOpen(false)}
             aria-label="Add Context"
             items={[
-              { id: "reference", label: "Reference a File (@)", icon: "paperclip", run: insertMention },
-              { id: "image", label: "Attach Image…", icon: "image", run: () => imageInput.current?.click() },
+              { id: "reference", label: "Reference a File (@)", icon: "mention", run: insertMention },
+              { id: "file", label: "Attach File…", icon: "paperclip", run: attachFiles },
               ...(!props.hideStash
                 ? [
                     {
@@ -2244,13 +2426,12 @@ export function Composer(props: ComposerProps) {
             </>
           )}
           <input
-            ref={imageInput}
+            ref={fileInput}
             type="file"
-            accept="image/png,image/jpeg,image/gif,image/webp"
             multiple
             hidden
             onChange={(e) => {
-              readImageFiles(e.target.files ?? []);
+              uploadFiles(e.target.files ?? []);
               e.target.value = "";
             }}
           />
@@ -2290,6 +2471,7 @@ export function Composer(props: ComposerProps) {
           {props.actions}
         </div>
       </div>
+      {props.footer}
     </div>
   );
 }

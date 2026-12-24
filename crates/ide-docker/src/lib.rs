@@ -618,6 +618,7 @@ fn run_streaming(
 pub fn pull(
     ep: &DockerEndpoint,
     reference: &str,
+    platform: Option<&str>,
     auth: Option<&RegistryAuth>,
     cancel: &CancellationToken,
     on_output: &dyn Fn(String),
@@ -626,11 +627,13 @@ pub fn pull(
     if reference.is_empty() || reference.starts_with('-') {
         return Err(IdeError::invalid("enter an image name, e.g. postgres:16"));
     }
-    let Some(auth) = auth else { return run_streaming(ep, None, &["pull", reference], cancel, on_output) };
+    let platform = platform.map(|p| format!("--platform={p}"));
+    let args: Vec<&str> = ["pull"].into_iter().chain(platform.as_deref()).chain([reference]).collect();
+    let Some(auth) = auth else { return run_streaming(ep, None, &args, cancel, on_output) };
     let config = TempConfig::new()?;
     on_output(format!("Logging in to {} as {}", auth.address, auth.username));
     login_in(ep, &config.dir, auth, Some(cancel))?;
-    run_streaming(ep, Some(&config.dir), &["pull", reference], cancel, on_output)
+    run_streaming(ep, Some(&config.dir), &args, cancel, on_output)
 }
 
 /// `docker push <target>`, tagging `source` as `target` first when they differ (IDEA's Push
@@ -766,6 +769,60 @@ pub fn compose_op(
     run_streaming(ep, None, &args, cancel, on_output)
 }
 
+/// A service of a Compose project, as the labels of one of its containers describe it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposeService {
+    pub project: String,
+    pub service: String,
+    pub files: Vec<String>,
+    /// The `--env-file`s the project was started with; none = its `.env`.
+    pub env_files: Vec<String>,
+    pub working_dir: Option<String>,
+}
+
+/// Runs `service` in `replicas` containers. The ones it keeps are not recreated, even when
+/// the Compose file has changed since, and no other service is started.
+pub fn compose_scale(
+    ep: &DockerEndpoint,
+    service: &ComposeService,
+    replicas: u32,
+    cancel: &CancellationToken,
+    on_output: &dyn Fn(String),
+) -> IdeResult<()> {
+    let args = compose_scale_args(service, replicas)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_streaming(ep, None, &args, cancel, on_output)
+}
+
+fn compose_scale_args(s: &ComposeService, replicas: u32) -> IdeResult<Vec<String>> {
+    // Without `--file`, docker would take whatever Compose file its working directory has.
+    let (Some(dir), false) = (&s.working_dir, s.files.is_empty()) else {
+        return Err(IdeError::invalid("the Compose files of this service are unknown"));
+    };
+    let not_found = |path: &str| IdeError::not_found(format!("{path} was not found on this machine"));
+    // Docker creates the missing folders of bind mounts, so new containers would start with empty ones.
+    if !Path::new(dir).is_dir() {
+        return Err(not_found(dir));
+    }
+    // The labels docker-compose v1 wrote can hold paths relative to the project directory.
+    let file = |f: &String| {
+        let path = Path::new(dir).join(f);
+        if path.is_file() { Ok(path.to_string_lossy().into_owned()) } else { Err(not_found(&path.to_string_lossy())) }
+    };
+    let mut args: Vec<String> = vec!["compose".into(), "--project-name".into(), s.project.clone()];
+    for f in &s.files {
+        args.extend(["--file".into(), file(f)?]);
+    }
+    for f in &s.env_files {
+        args.extend(["--env-file".into(), file(f)?]);
+    }
+    args.extend(["--project-directory".into(), dir.clone()]);
+    args.extend(["up", "--detach", "--no-recreate", "--no-deps", "--scale"].map(String::from));
+    args.extend([format!("{}={replicas}", s.service), "--".into(), s.service.clone()]);
+    Ok(args)
+}
+
 /// Whether `ep` is a daemon on this machine, where a bind mount of the project
 /// is this machine's folder. The CLI's default daemon and a context are looked
 /// up (`DOCKER_CONTEXT`, then `DOCKER_HOST`, else the current context).
@@ -864,10 +921,11 @@ pub fn cli(
 mod local_tests {
     use super::*;
 
-    /// #9060: Push Image tags the image as the target first when the names differ.
+    /// #9060: Push Image tags the image as the target first when the names differ. A pull names the
+    /// platform only when one is asked for. One test: both point `OPENIDEA_DOCKER` at a script.
     #[cfg(unix)]
     #[test]
-    fn push_tags_the_image_as_the_target_first() {
+    fn push_tags_the_image_first_and_pull_names_the_platform() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("calls");
@@ -880,17 +938,67 @@ mod local_tests {
         let cancel = CancellationToken::new();
         push(&ep, "app:latest", "registry.example.com/team/app:1.0", None, &cancel, &|_| {}).unwrap();
         push(&ep, "app:latest", "app:latest", None, &cancel, &|_| {}).unwrap();
+        pull(&ep, "nginx:1.27", None, None, &cancel, &|_| {}).unwrap();
+        pull(&ep, "nginx:1.27", Some("linux/amd64"), None, &cancel, &|_| {}).unwrap();
         let calls = std::fs::read_to_string(&log).unwrap();
         assert_eq!(
             calls.lines().collect::<Vec<_>>(),
             [
                 "tag app:latest registry.example.com/team/app:1.0",
                 "push registry.example.com/team/app:1.0",
-                "push app:latest"
+                "push app:latest",
+                "pull nginx:1.27",
+                "pull --platform=linux/amd64 nginx:1.27"
             ]
         );
         assert!(push(&ep, "app:latest", " ", None, &cancel, &|_| {}).is_err());
         assert!(push(&ep, "app:latest", "--all-tags", None, &cancel, &|_| {}).is_err());
+    }
+
+    #[test]
+    fn scaling_changes_one_service_of_the_project_it_was_started_as() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, "").unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let (base, prod, env) = (file("compose.yaml"), file("prod.yaml"), file("prod.env"));
+        let dir = tmp.path().to_str().unwrap();
+        let web = ComposeService {
+            project: "shop".into(),
+            service: "web".into(),
+            files: vec![base.clone(), prod.clone()],
+            env_files: vec![env.clone()],
+            working_dir: Some(dir.into()),
+        };
+        assert_eq!(
+            compose_scale_args(&web, 3).unwrap().join(" "),
+            format!(
+                "compose --project-name shop --file {base} --file {prod} --env-file {env} --project-directory {dir} \
+                 up --detach --no-recreate --no-deps --scale web=3 -- web"
+            )
+        );
+
+        let relative = ComposeService {
+            files: vec!["compose.yaml".into(), "prod.yaml".into()],
+            env_files: vec!["prod.env".into()],
+            ..web.clone()
+        };
+        assert_eq!(compose_scale_args(&relative, 3).unwrap(), compose_scale_args(&web, 3).unwrap());
+
+        // Never on another set of files than the one the project runs with.
+        for unknown in [
+            ComposeService { files: Vec::new(), ..web.clone() },
+            ComposeService { working_dir: None, ..relative },
+            ComposeService { working_dir: Some(format!("{dir}/moved")), ..web.clone() },
+        ] {
+            assert!(compose_scale_args(&unknown, 3).is_err());
+        }
+        for gone in [&env, &prod] {
+            std::fs::remove_file(gone).unwrap();
+            assert!(compose_scale_args(&web, 3).unwrap_err().to_string().contains(gone.as_str()));
+        }
     }
 
     #[test]

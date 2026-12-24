@@ -45,6 +45,7 @@ import {
   introducesName,
 } from "./serverIntroduce";
 import { safeDelete } from "./safeDelete";
+import { canInvertBoolean, invertBoolean } from "./invertBoolean";
 import { startHierarchyRefactoring } from "./hierarchy";
 import { SIGNATURE_LANGUAGES, startChangeSignature } from "./signature";
 import { EXTRACT_INTERFACE_LANGUAGES, startExtractInterface } from "./extractInterface";
@@ -209,8 +210,16 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
     showHint(view, cannotPerform("The file is read-only"));
     return;
   }
+  if (id === "invertBoolean") {
+    await invertBoolean(view);
+    return;
+  }
   if (id === "changeSignature" && SIGNATURE_LANGUAGES.has(ctx.language)) {
     await startChangeSignature(view);
+    return;
+  }
+  if (id === "move" && ctx.language === "http") {
+    await executeAction("http.moveRequests");
     return;
   }
   if (id === "move" && ctx.language === "python") {
@@ -355,13 +364,21 @@ async function expressionAtCaret(view: EditorView, signal: AbortSignal): Promise
 export function refactorThisItems(
   view: EditorView,
   answer: ServerAnswer,
-  facts: { symbol: boolean; expression: boolean; hierarchy?: boolean; signature?: boolean; extractInterface?: boolean },
+  facts: {
+    symbol: boolean;
+    expression: boolean;
+    hierarchy?: boolean;
+    signature?: boolean;
+    extractInterface?: boolean;
+    invertBoolean?: boolean;
+  },
   run: {
     rename: (view: EditorView) => unknown;
     safeDelete: (view: EditorView) => unknown;
     hierarchy?: (view: EditorView, kind: "pullUp" | "pushDown") => unknown;
     signature?: (view: EditorView) => unknown;
     extractInterface?: (view: EditorView) => unknown;
+    invertBoolean?: (view: EditorView) => unknown;
   },
 ): ListPopupItem[] {
   const { mapped, other } = groupActions(answer.status === "ok" ? answer.query.actions : []);
@@ -379,6 +396,8 @@ export function refactorThisItems(
       go = () => run.signature!(view);
     else if (r.id === "extractInterface" && facts.extractInterface && serverUsable && run.extractInterface)
       go = () => run.extractInterface!(view);
+    else if (r.id === "invertBoolean" && facts.invertBoolean && !docOf(view)?.readOnly && run.invertBoolean)
+      go = () => run.invertBoolean!(view);
     else if (actions.length) go = () => runActions(view, r.label.replace(/…$/, ""), actions, r.id);
     else if (r.id === "rename" && facts.symbol) go = () => run.rename(view);
     else if (r.id === "safeDelete" && facts.symbol && !docOf(view)?.readOnly) go = () => run.safeDelete(view);
@@ -429,16 +448,18 @@ export async function refactorThis(view: EditorView, rename: (view: EditorView) 
     const hierarchy = HIERARCHY_LANGUAGES.has(ctx.language) && !ctx.readOnly;
     const signature = SIGNATURE_LANGUAGES.has(ctx.language) && !ctx.readOnly && symbol;
     const extractInterface = EXTRACT_INTERFACE_LANGUAGES.has(ctx.language) && !ctx.readOnly;
+    const invertible = canInvertBoolean(view);
     items = refactorThisItems(
       view,
       answer,
-      { symbol, expression, hierarchy, signature, extractInterface },
+      { symbol, expression, hierarchy, signature, extractInterface, invertBoolean: invertible },
       {
         rename,
         safeDelete,
         hierarchy: startHierarchyRefactoring,
         signature: startChangeSignature,
         extractInterface: startExtractInterface,
+        invertBoolean,
       },
     );
   } catch (e) {

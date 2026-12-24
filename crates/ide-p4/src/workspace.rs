@@ -90,7 +90,7 @@ impl Workspace {
     pub fn discover(path: &Path) -> IdeResult<Option<Self>> {
         let Ok(exe) = cli::executable() else { return Ok(None) };
         let start = if path.is_file() { path.parent().unwrap_or(path) } else { path };
-        let start = dunce::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+        let start = ide_core::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
         let probe = Invocation { exe: exe.clone(), cwd: start.clone(), globals: Vec::new() };
         let info = probe.tagged(&args(["info"]), None)?;
         let Some(info) = info.records.into_iter().next() else { return Ok(None) };
@@ -100,7 +100,7 @@ impl Workspace {
             return Ok(None);
         }
         let root = PathBuf::from(root);
-        let root = dunce::canonicalize(&root).unwrap_or(root);
+        let root = ide_core::canonicalize(&root).unwrap_or(root);
         if !start.starts_with(&root) {
             return Ok(None);
         }

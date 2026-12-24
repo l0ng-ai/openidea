@@ -3,222 +3,312 @@
  * that registers actions, tool windows, status items and services, returning
  * a disposer. The editor provides the editor service; app must install its launch
  * barrier before welcome can restore a remembered project.
+ *
+ * Features needed for the first frame (shell, project tree) are imported
+ * synchronously. The rest load in the background after that frame: their code
+ * is most of the workbench bundle, and waiting for it only delays startup.
+ * Their activation order still follows the list below.
  */
-import { activate as mcp } from "./mcp";
-import { activate as projectTrust } from "./project-trust";
-import { activate as editor } from "@/editor/core";
-import { activate as editorLsp } from "@/editor/lsp";
-import { activate as welcome } from "./welcome";
 import { activate as projectTree } from "./project-tree";
-import { activate as search } from "./search";
-import { activate as dependencies } from "./dependencies";
-import { activate as codeInsight } from "./code-insight";
-import { activate as vcs } from "./vcs";
-import { activate as terminal } from "./terminal";
-import { activate as run } from "./run";
-import { activate as dotnet } from "./dotnet";
-import { activate as unity } from "./unity";
-import { activate as runAnything } from "./run-anything";
-import { activate as macros } from "./macros";
-import { activate as debuggerFeature } from "./debugger";
-import { activate as coverage } from "./coverage";
-import { activate as colorPreview } from "./color-preview";
-import { activate as profiler } from "./profiler";
-import { activate as logcat } from "./logcat";
-import { activate as androidPreview } from "./android-preview";
-import { activate as buildTools } from "./build-tools";
-import { activate as build } from "./build";
-import { activate as templates } from "./templates";
-import { activate as todo } from "./todo";
-import { activate as settings } from "./settings";
-import { deferredSettingsPages } from "./deferredSettingsPages";
-import { activate as app } from "./app";
-import { activate as perf } from "./perf";
-import { activate as plugins } from "./plugins";
-import { activate as tools } from "./tools";
-import { activate as scratch } from "./scratch";
-import { activate as libraries } from "./libraries";
-import { activate as viewers } from "./viewers";
-import { activate as notebook } from "./notebook";
-import { activate as plots } from "./plots";
-import { activate as pythonConsole } from "./python-console";
-import { activate as django } from "./django";
-import { activate as jinja } from "./jinja";
-import { activate as pythonPackages } from "./python-packages";
-import { activate as web } from "./web";
-import { activate as analysis } from "./analysis";
-import { activate as services } from "./services";
-import { activate as github } from "./github";
-import { activate as httpClient } from "./http-client";
-import { activate as cucumber } from "./cucumber";
-import { activate as pytest } from "./pytest";
-import { activate as rails } from "./rails";
-import { activate as aspnet } from "./aspnet";
-import { activate as thymeleaf } from "./thymeleaf";
-import { activate as jni } from "./jni";
-import { activate as xmlJava } from "./xml-java";
-import { activate as database } from "./database";
-import { activate as graphql } from "./graphql";
-import { activate as deployment } from "./deployment";
-import { activate as agents } from "./agents";
-import { activate as vim } from "./vim";
-import { activate as ssh } from "./ssh";
-import { activate as lspMessages } from "./lsp-messages";
-import { activate as mobilePairing } from "./mobile-pairing";
-import { activate as remoteDev } from "./remote-dev";
-import { activate as whatsNew } from "./whats-new";
+import { prefetchLazyComponents } from "@/ui/lazy";
+import {
+  beginFeaturesReady,
+  featuresReady as waitFeaturesReady,
+  finishFeaturesReady,
+  finishInteractiveReady,
+} from "@/platform/startupReadiness";
 
 type Activate = () => void | (() => void);
+type FeatureLoader = () => Promise<{ activate: Activate }>;
 
-const features: Array<[string, Activate]> = [
-  ["project-trust", projectTrust],
-  ["editor", editor],
-  ["editor-lsp", editorLsp],
-  ["mcp", mcp],
-  ["app", app],
-  ["whats-new", whatsNew],
-  ["welcome", welcome],
-  ["project-tree", projectTree],
-  ["search", search],
-  ["code-insight", codeInsight],
-  ["dependencies", dependencies],
-  ["vcs", vcs],
-  ["terminal", terminal],
-  ["run", run],
-  ["dotnet", dotnet],
-  ["unity", unity],
-  ["run-anything", runAnything],
-  ["macros", macros],
-  ["debugger", debuggerFeature],
-  ["coverage", coverage],
-  ["color-preview", colorPreview],
-  ["profiler", profiler],
-  ["logcat", logcat],
-  ["android-preview", androidPreview],
-  ["build-tools", buildTools],
-  ["build", build],
-  ["templates", templates],
-  ["todo", todo],
-  ["settings", settings],
-  ...deferredSettingsPages,
-  ["perf", perf],
-  ["plugins", plugins],
-  ["tools", tools],
-  ["scratch", scratch],
-  ["libraries", libraries],
-  ["notebook", notebook],
-  ["plots", plots],
-  ["python-console", pythonConsole],
-  ["django", django],
-  ["jinja", jinja],
-  ["python-packages", pythonPackages],
-  ["viewers", viewers],
-  ["web", web],
-  ["analysis", analysis],
-  ["services", services],
-  ["github", github],
-  ["http-client", httpClient],
-  ["cucumber", cucumber],
-  ["pytest", pytest],
-  ["rails", rails],
-  ["aspnet", aspnet],
-  ["thymeleaf", thymeleaf],
-  ["jni", jni],
-  ["xml-java", xmlJava],
-  ["database", database],
-  ["graphql", graphql],
-  ["deployment", deployment],
-  ["agents", agents],
-  ["vim", vim],
-  ["ssh", ssh],
-  ["lsp-messages", lspMessages],
-  ["remote-dev", remoteDev],
-  ["mobile-pairing", mobilePairing],
+interface Feature {
+  name: string;
+  activate?: Activate;
+  load?: FeatureLoader;
+}
+
+const core: Feature[] = [{ name: "project-tree", activate: projectTree }];
+
+const settingsPages: Feature[] = [
+  {
+    name: "templates.settings",
+    load: () => import("./templates/settingsPages").then((m) => ({ activate: m.activateSettingsPages })),
+  },
+  {
+    name: "todo.settings",
+    load: () => import("./todo/settingsPages").then((m) => ({ activate: m.activateSettingsPages })),
+  },
+  {
+    name: "tools.settings",
+    load: () => import("./tools/settingsPages").then((m) => ({ activate: m.activateSettingsPages })),
+  },
+  {
+    name: "vim.settings",
+    load: () => import("./vim/settingsPages").then((m) => ({ activate: m.activateSettingsPages })),
+  },
+  {
+    name: "github.settings",
+    load: () => import("./github/settingsPages").then((m) => ({ activate: m.activateSettingsPages })),
+  },
+  {
+    name: "account.settings",
+    load: () => import("./account/settingsPages").then((m) => ({ activate: m.activateSettingsPages })),
+  },
 ];
 
-function activateAll(what: string, list: Array<[string, Activate]>): () => void {
-  const disposers: Array<() => void> = [];
-  for (const [name, activate] of list) {
-    try {
-      const d = activate();
-      if (d) disposers.push(d);
-    } catch (e) {
-      console.error(`${what} of ${name} failed to activate`, e);
-    }
+const deferred: Feature[] = [
+  { name: "project-trust", load: () => import("./project-trust") },
+  { name: "editor", load: () => import("@/editor/core") },
+  { name: "editor-lsp", load: () => import("@/editor/lsp") },
+  { name: "mcp", load: () => import("./mcp") },
+  { name: "app", load: () => import("./app") },
+  { name: "whats-new", load: () => import("./whats-new") },
+  { name: "welcome", load: () => import("./welcome") },
+  { name: "search", load: () => import("./search") },
+  { name: "code-insight", load: () => import("./code-insight") },
+  { name: "dependencies", load: () => import("./dependencies") },
+  { name: "vcs", load: () => import("./vcs") },
+  { name: "terminal", load: () => import("./terminal") },
+  { name: "run", load: () => import("./run") },
+  { name: "dotnet", load: () => import("./dotnet") },
+  { name: "unity", load: () => import("./unity") },
+  { name: "run-anything", load: () => import("./run-anything") },
+  { name: "macros", load: () => import("./macros") },
+  { name: "debugger", load: () => import("./debugger") },
+  { name: "coverage", load: () => import("./coverage") },
+  { name: "cron", load: () => import("./cron") },
+  { name: "check-regexp", load: () => import("./check-regexp") },
+  { name: "color-preview", load: () => import("./color-preview") },
+  { name: "css-ruleset", load: () => import("./css-ruleset") },
+  { name: "css-shorthand", load: () => import("./css-shorthand") },
+  { name: "profiler", load: () => import("./profiler") },
+  { name: "logcat", load: () => import("./logcat") },
+  { name: "android-preview", load: () => import("./android-preview") },
+  { name: "build-tools", load: () => import("./build-tools") },
+  { name: "build", load: () => import("./build") },
+  { name: "templates", load: () => import("./templates") },
+  { name: "todo", load: () => import("./todo") },
+  { name: "settings", load: () => import("./settings") },
+  ...settingsPages,
+  { name: "perf", load: () => import("./perf") },
+  { name: "plugins", load: () => import("./plugins") },
+  { name: "tools", load: () => import("./tools") },
+  { name: "scratch", load: () => import("./scratch") },
+  { name: "libraries", load: () => import("./libraries") },
+  { name: "notebook", load: () => import("./notebook") },
+  { name: "plots", load: () => import("./plots") },
+  { name: "python-console", load: () => import("./python-console") },
+  { name: "django", load: () => import("./django") },
+  { name: "jinja", load: () => import("./jinja") },
+  { name: "editorconfig", load: () => import("./editorconfig") },
+  { name: "python-packages", load: () => import("./python-packages") },
+  { name: "viewers", load: () => import("./viewers") },
+  { name: "web", load: () => import("./web") },
+  { name: "export-html", load: () => import("./export-html") },
+  { name: "xml-actions", load: () => import("./xml-actions") },
+  { name: "analysis", load: () => import("./analysis") },
+  { name: "services", load: () => import("./services") },
+  { name: "gitlab-ci", load: () => import("./gitlab-ci") },
+  { name: "github", load: () => import("./github") },
+  { name: "github-workflows", load: () => import("./github-workflows") },
+  { name: "go-playground", load: () => import("./go-playground") },
+  { name: "github-expressions", load: () => import("./github-expressions") },
+  { name: "makefile", load: () => import("./makefile") },
+  { name: "http-client", load: () => import("./http-client") },
+  { name: "cucumber", load: () => import("./cucumber") },
+  { name: "pytest", load: () => import("./pytest") },
+  { name: "rails", load: () => import("./rails") },
+  { name: "aspnet", load: () => import("./aspnet") },
+  { name: "thymeleaf", load: () => import("./thymeleaf") },
+  { name: "jni", load: () => import("./jni") },
+  { name: "jshell", load: () => import("./jshell") },
+  { name: "javadoc", load: () => import("./javadoc") },
+  { name: "xml-java", load: () => import("./xml-java") },
+  { name: "database", load: () => import("./database") },
+  { name: "graphql", load: () => import("./graphql") },
+  { name: "deployment", load: () => import("./deployment") },
+  { name: "agents", load: () => import("./agents") },
+  { name: "vim", load: () => import("./vim") },
+  { name: "ssh", load: () => import("./ssh") },
+  { name: "lsp-messages", load: () => import("./lsp-messages") },
+  { name: "remote-dev", load: () => import("./remote-dev") },
+  { name: "mobile-pairing", load: () => import("./mobile-pairing") },
+];
+
+function activateOne(what: string, name: string, activate: Activate, push: (d: () => void) => void): void {
+  try {
+    const d = activate();
+    if (d) push(d);
+  } catch (e) {
+    console.error(`${what} of ${name} failed to activate`, e);
   }
-  return () => disposers.reverse().forEach((d) => d());
 }
 
 /**
- * What the phone's fixed pages (Agents, Editor, Git, Database) and its header need. The rest
- * start when the user first reaches for them, so opening a project asks the desktop only for
- * what is on screen.
+ * Features on the first-interaction path: opening the command palette or a file
+ * right after the first frame must not wait for tools, language support or
+ * views. Vim is here because its key claims and context decide how shortcuts
+ * replay; the engine itself still loads only when Vim mode is on.
  */
-const PHONE_STARTUP = new Set([
-  "project-trust",
-  "editor",
-  "editor-lsp",
-  // Images, media, binary files and Markdown previews in the editor.
-  "viewers",
-  "app",
-  // The title's project popup, with Switch Project.
-  "welcome",
-  "search",
-  "vcs",
-  "settings",
-  ...deferredSettingsPages.map(([name]) => name),
-  "database",
-  "agents",
-]);
+const interactiveNames = new Set(["project-trust", "editor", "app", "search", "vim"]);
+const interactive = deferred.filter((f) => interactiveNames.has(f.name));
+const background = deferred.filter((f) => !interactiveNames.has(f.name));
 
-export function activateFeatures(): () => void {
-  return activateAll("feature", features);
+/** Starts the features anyway when no frame is painted: a hidden or covered window gets none. */
+const NO_FRAME_START_MS = 1000;
+
+function afterFirstPaint(run: () => void, delayMs = 150): () => void {
+  let started = false;
+  let frame = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const start = (delay: number) => {
+    if (started) return;
+    started = true;
+    timer = undefined;
+    if (delay > 0) timer = setTimeout(run, delay);
+    else run();
+  };
+  timer = setTimeout(() => start(0), NO_FRAME_START_MS);
+  frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(() => {
+      clearTimeout(timer);
+      // Let the first frame (project tree) paint and settle before loading feature code.
+      start(delayMs);
+    });
+  });
+  return () => {
+    started = true;
+    cancelAnimationFrame(frame);
+    if (timer !== undefined) clearTimeout(timer);
+  };
 }
 
-/** Features of the tool windows people pin to the phone's bar, so a pinned one starts alone. */
-const TOOL_WINDOW_FEATURE: Readonly<Record<string, string>> = {
-  project: "project-tree",
-  terminal: "terminal",
-  run: "run",
-  debug: "debugger",
-  services: "services",
-  problems: "code-insight",
-  usages: "code-insight",
-  hierarchy: "code-insight",
-  todo: "todo",
-  build: "build",
-  coverage: "coverage",
-  // Already started with the fixed pages.
-  find: "search",
-  structure: "search",
-  bookmarks: "search",
-  notifications: "app",
-  commit: "vcs",
-  git: "vcs",
-};
+/** Resolves once every deferred feature finished activating (tests, or a caller that needs all actions). */
+export function featuresReady(): Promise<void> {
+  return waitFeaturesReady();
+}
 
-/**
- * The phone's features: the fixed pages' now. `start(toolWindow)` starts the feature of that
- * tool window, or every other one when it is not known (More lists them all).
- */
-export function activatePhoneFeatures(): { dispose: () => void; start: (toolWindow?: string) => void } {
-  const started = new Set(PHONE_STARTUP);
-  const disposers = [
-    activateAll(
-      "feature",
-      features.filter(([name]) => started.has(name)),
-    ),
-  ];
-  const startOnly = (names: (name: string) => boolean) => {
-    const list = features.filter(([name]) => !started.has(name) && names(name));
-    list.forEach(([name]) => started.add(name));
-    if (list.length) disposers.push(activateAll("feature", list));
+/** What the development run and the two stages of a launch share. */
+function activation() {
+  let disposed = false;
+  const disposers: Array<() => void> = [];
+  const push = (d: () => void) => {
+    if (disposed) d();
+    else disposers.push(d);
+  };
+  for (const f of core) activateOne("feature", f.name, f.activate!, push);
+
+  beginFeaturesReady();
+  const load = (f: Feature) =>
+    f.load!().then(
+      (m) => ({ f, activate: m.activate }),
+      (e: unknown) => {
+        console.error(`loading feature ${f.name} failed`, e);
+        return null;
+      },
+    );
+  // A task boundary, not a timer: nested `setTimeout(0)` is clamped to 4 ms, which adds up over
+  // the features. Between tasks, pending input is handled and a due frame is painted.
+  const yieldToMain = () =>
+    new Promise<void>((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        resolve();
+      };
+      channel.port2.postMessage(0);
+    });
+  /** Imports the features in parallel and activates them in their declared order. */
+  const run = (features: Feature[], done: () => void, yieldBetween = false) => {
+    const loaded = features.map(load);
+    void (async () => {
+      // Imports ran in parallel; activation stays in the declared order.
+      for (const entry of loaded) {
+        // oxlint-disable-next-line no-await-in-loop -- features activate in their declared order
+        const value = await entry;
+        if (!value || disposed) continue;
+        activateOne("feature", value.f.name, value.activate, push);
+        // Background features activate one per task so a slow one cannot block input or paint.
+        // oxlint-disable-next-line no-await-in-loop -- background features yield to input between activations
+        if (yieldBetween) await yieldToMain();
+      }
+    })().finally(done);
   };
   return {
-    dispose: () => disposers.reverse().forEach((d) => d()),
-    start: (toolWindow) => {
-      const feature = toolWindow && TOOL_WINDOW_FEATURE[toolWindow];
-      startOnly(feature ? (name) => name === feature : () => true);
+    run,
+    /** Every feature is active, or the window is done with them. */
+    allDone() {
+      finishFeaturesReady();
+      // Features register their prefetched views while activating; start the idle prefetch
+      // after that so those views are warm before the first time they are opened.
+      if (typeof window !== "undefined") prefetchLazyComponents();
     },
+    dispose() {
+      disposed = true;
+      finishInteractiveReady();
+      finishFeaturesReady();
+      disposers.reverse().forEach((d) => d());
+    },
+  };
+}
+
+export function activateFeatures(): () => void {
+  if (import.meta.env.DEV) {
+    // Development starts every feature right away so tests and HMR see every contribution.
+    const state = activation();
+    state.run(deferred, () => {
+      finishInteractiveReady();
+      state.allDone();
+    });
+    return state.dispose;
+  }
+  // A launch paints its first frame before loading the rest: the first-interaction features
+  // start as soon as it is painted; the others keep the settle delay so their downloads and
+  // activation don't compete with input.
+  return activateFeaturesInStages({
+    interactive: (run) => afterFirstPaint(run, 0),
+    background: (run) => afterFirstPaint(run, 150),
+  });
+}
+
+/** Starts one stage of deferred features; returns what cancels a start that has not run yet. */
+export type FeatureStageStart = (run: () => void) => () => void;
+
+/**
+ * The two stages of a launch: the first-interaction features, then the rest, which yield to
+ * input between activations. `featuresReady()` resolves once both ran. The starts are handed to
+ * `start`: after the first frame in a launch, by hand in tests of what holds between them.
+ */
+export function activateFeaturesInStages(start: {
+  interactive: FeatureStageStart;
+  background: FeatureStageStart;
+}): () => void {
+  const state = activation();
+  let interactiveDone = false;
+  let backgroundDone = false;
+  const stageDone = () => {
+    if (interactiveDone && backgroundDone) state.allDone();
+  };
+  const cancelInteractive = start.interactive(() =>
+    state.run(interactive, () => {
+      interactiveDone = true;
+      finishInteractiveReady();
+      stageDone();
+    }),
+  );
+  const cancelBackground = start.background(() =>
+    state.run(
+      background,
+      () => {
+        backgroundDone = true;
+        stageDone();
+      },
+      true,
+    ),
+  );
+  return () => {
+    cancelInteractive();
+    cancelBackground();
+    state.dispose();
   };
 }

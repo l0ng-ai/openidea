@@ -197,11 +197,15 @@ layout = "tab"                  # "tab", "split", "preview", or "tabs" (API 1.24
   always in the text editor.
 - `layout = "split"` or `"preview"` opens the file in the text editor with the plugin's
   editor beside it and the **Editor Only** / **Editor and Preview** / **Preview Only**
-  switch in the tab strip, as for Markdown; the value is the layout files start in.
+  switch in the tab strip, as for Markdown; the value is the layout files start in until
+  the user chooses another, which files opened later then start in.
   `"tabs"` (API 1.24) wraps the text editor with a bottom tab strip (`Text` | `<title>`)
   that starts on **Text** and switches to the plugin view when clicked (or revealed with
   `host::reveal_view`), keeping the text document open underneath; `openLocation` switches
-  the tab back to **Text**. `"tab"` (default) is a tab of its own.
+  the tab back to **Text**. With `priority = "default"`, these wrapped layouts take
+  precedence over OpenIDEA's built-in text editor previews (such as HTML, Markdown, SVG,
+  reStructuredText, and CSV); users can switch back to the built-in preview through
+  **Open With**. `"tab"` (default) is a tab of its own.
 - In `render` and `handle`, `ctx.editor()` is the editor's document. Read it with
   `document()` and change it with `apply_edits(version, edits)`. The text editor of the
   same file follows, Undo/Redo is one history with it, and Save, the dirty mark and the
@@ -287,6 +291,7 @@ web = "web/index.html"   # the page; its directory is what it can load
 | `document.get()`                     | `{ version, text, readOnly, name }` of the custom editor's document (none in a tool window)                                                                                                            |
 | `document.size()`                    | Size in bytes of the file open in a binary custom editor                                                                                                                                               |
 | `document.readRange(offset, length)` | Bytes from the open binary file as a `Uint8Array`. Each call reads at most 1 MiB and may return fewer bytes at EOF                                                                                     |
+| `document.resolveLanguage()`         | API 1.26: id of the language the text editor would use for the open binary file, such as `xml`; `plaintext` when unknown                                                                               |
 | `document.edit(version, edits)`      | Applies `[{ from, to, insert }]` (UTF-16 offsets) as one undoable change; rejects with `stale` when not at `version`                                                                                   |
 | `document.replace(version, text)`    | The same with the whole text                                                                                                                                                                           |
 | `document.onChange(fn)`              | `{ version, text }` after changes made elsewhere (text editor, Undo, another window)                                                                                                                   |
@@ -295,6 +300,12 @@ web = "web/index.html"   # the page; its directory is what it can load
 | `onFileDrop(fn)`                     | Opts into receiving dropped files (`Array<{ name, data }>` bytes, up to 10 files and 16 MiB each, no host paths) from Project, Commit Changes, Remote Host, or the OS; returns an unsubscribe function |
 | `onFileDragState(fn)`                | Called with `{ active: boolean }` while files are dragged over an opted-in frame; returns an unsubscribe function                                                                                      |
 | `postMessage` / `onMessage`          | To and from the plugin's code, when it has some                                                                                                                                                        |
+
+A web custom editor in its own tab can publish its hierarchy to the Structure tool window and
+File Structure popup. Call `document.setOutline(nodes)` with an array of nodes of the form
+`{ id, label, detail?, children }`. IDs must be unique within that outline, labels are plain text,
+and children are nested arrays. An empty array clears the tree. Register
+`document.onOutlineNavigate(fn)` to receive the selected node ID and navigate within the editor.
 
 IDE shortcuts the page doesn't handle (Save, Close, Find Action…) still work while it has
 focus; editing keys stay with the page. With the `clipboard` capability the page may use
@@ -422,6 +433,36 @@ The message fields and limits are in the
 [plugin guide](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#web-frame-ptys-api-13);
 the built fixtures `web-pty`, `web-log` and `web-content` under
 `crates/ide-plugin/tests/fixtures/` exercise them.
+
+## Caret effects
+
+With API 1.26, declare `[[contributes.caretEffects]]` with an `id`, a package `web`
+page and an optional `when`. The first eligible effect gets a separate transparent,
+non-interactive frame in each text editor. Effects are off in Restricted Mode.
+
+Use `openidea.caret.render(fn)` to draw the visible carets in frame-local CSS
+pixels. The callback receives scroll offsets, viewport size, focus and composition
+state. While `dragging` is true, the rectangles follow the moving ends of the
+selection. Track `primary` as a rectangular selection changes height. Return
+`true` after painting all carets. Stop drawing for an empty array, including
+during input method composition and when a non-empty selection settles.
+To animate a commit, keep the positions from before composition until it ends.
+
+The primary rectangle can include `fromX` and `fromY`. Use this starting point
+once per snapshot. It marks the entry edge on a click between splits or the
+visible selection anchor on a line-number drag. For quick line selections, the
+final position can arrive just after release with `dragging` set to `false`.
+When a click collapses a selection to a single caret in the same editor, the
+starting point is the previous primary selection's moving end if it is visible.
+See [Caret effects](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#caret-effects) for an example and the snapshot fields.
+
+Read `openidea.caret.settings` for your plugin's booleans, numbers, integers,
+string enums and colour controls. This read-only map starts empty. The host
+replaces it before calling `openidea.onThemeChange` on load and when the user
+applies settings. Read it again in the listener to repaint. Missing or invalid
+values use the declared defaults. Free text, collections and secrets are excluded.
+An `ink` setting with `"presentation": "color"` also supplies
+`openidea.theme.vars["--openidea-plugin-color-ink"]`.
 
 ## Progress bar skins
 
@@ -567,3 +608,40 @@ host::set_file_decoration(&path, "status", &FileDecoration {
   metadata. Disabling, unloading or a crash withdraws them; idle reclaim keeps them.
 
 A blame plugin, for example, turns `Project::vcs_blame` into end-of-line decorations.
+
+API 1.26 adds typography overrides through `host::set_font_decorations` and
+`host::set_font_labels` (WIT `decorations.set-fonts` and `decorations.set-label-fonts`,
+requiring `project.read`):
+
+```rust
+use openidea_plugin::{
+    DecorationFont, DecorationFontFamily, DecorationFontStyle, DecorationFontWeight, FontDecoration, Position,
+    Range, host,
+};
+
+let at = Position::new(3, 20);
+host::set_font_decorations(&path, "blame", &[FontDecoration {
+    range: Range::new(at, at),
+    style: "muted".into(),
+    hover: Some("Ada · 1a2b3c4d".into()),
+    after: Some("  Ada · 1a2b3c4d".into()),
+    markdown_hover: None,
+    colors: None,
+    actions: vec![],
+    font: Some(DecorationFont {
+        family: Some(DecorationFontFamily::Editor),
+        size_percent: Some(90),
+        weight: Some(DecorationFontWeight::Medium),
+        style: Some(DecorationFontStyle::Italic),
+    }),
+}])?;
+```
+
+- `family` is `editor`, `monospace` or `ui`; `size_percent` is 50–200 (percent of the
+  editor font size); `weight` is `normal`, `medium`, `semibold` or `bold`; `style` is
+  `normal` or `italic`. Unset dimensions keep the normal styling.
+- An empty `font` override is dropped; a size outside 50–200 rejects the call and stores
+  nothing. An item may leave `style` empty when it carries colors or a font.
+- `set_font_labels` applies the font to the inline label text only; the characters under
+  it are unchanged. Set ids, limits and `clear_decorations` are shared with the other
+  decoration functions.

@@ -3,15 +3,38 @@
  * so the number keeps rendering; the dot is a pseudo-element), click to
  * toggle, right-click for the properties popover, and line tracking through edits.
  */
-import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import {
+  RangeSet,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Transaction,
+} from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, ViewPlugin, lineNumberMarkers, type ViewUpdate } from "@codemirror/view";
-import { editorsFor, mirroredChange, remoteChange, useEditorRegistry, type EditorDocContext } from "@/editor/api";
-import { isConditional, mapLines, suspends, type BreakpointEntry, type BreakpointStatus } from "../breakpoints/model";
+import {
+  editorsFor,
+  lineMarks,
+  mirroredChange,
+  remoteChange,
+  useEditorRegistry,
+  type EditorDocContext,
+} from "@/editor/api";
+import { sameLineMark, type LineMark } from "@/platform/lineMark";
+import {
+  isConditional,
+  mapLines,
+  sameEntries,
+  suspends,
+  type BreakpointEntry,
+  type BreakpointStatus,
+} from "../breakpoints/model";
 import {
   addBreakpoint,
+  allBreakpointsOf,
   breakpointsOf,
   removeBreakpoint,
-  setFileBreakpoints,
+  setAllBreakpoints,
   updateBreakpoint,
   useBreakpoints,
 } from "../breakpoints/store";
@@ -24,11 +47,14 @@ import {
   removeSpecial,
   setSpecialLines,
   specialAt,
+  specialMarks,
   updateSpecial,
   useSpecialBreakpoints,
   type SpecialBreakpoint,
+  type SpecialMark,
 } from "../breakpoints/special";
 import { toggleBreakpointSmart } from "../breakpoints/toggle";
+import { mapInlineWatches } from "../inlineWatches";
 import { sessionsRunning, useDebug } from "../state";
 import { openBreakpointPopover } from "../ui/popoverStore";
 import styles from "./editor.module.css";
@@ -108,7 +134,13 @@ function buildMarkers(state: EditorState, path: string): RangeSet<BreakpointMark
   return RangeSet.of(ranges, true);
 }
 
-/** For backend patches applied to every pane: the one editor of `path` that moves the stored lines. */
+/** The user's own edits: breakpoints whose lines are deleted or joined become one, on the line that is left. */
+function followEdit<T extends LineMark>(marks: readonly T[], tr: Transaction): T[] {
+  const onLines = marks.filter((b) => !b.lost);
+  return [...mapLines(onLines, tr.startState.doc, tr.changes, tr.newDoc), ...marks.filter((b) => b.lost)];
+}
+
+/** For backend patches applied to every pane: the one editor of `path` that moves the stored inline watches. */
 function isWriter(view: EditorView, path: string): boolean {
   const editors = editorsFor(path);
   if (editors.length <= 1) return true;
@@ -168,6 +200,32 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
     );
   }
   const path = ctx.path;
+  const lines = lineMarks<BreakpointEntry>({
+    read: () => allBreakpointsOf(path),
+    write: (all) => setAllBreakpoints(path, all),
+    subscribe: (changed) =>
+      useBreakpoints.subscribe(
+        (s, prev) => (s.byFile[path] !== prev.byFile[path] || s.lost[path] !== prev.lost[path]) && changed(),
+      ),
+    same: (a, b) => sameLineMark(a, b) && sameEntries([a], [b]),
+    update: (b, patch) => ({ ...b, ...patch }),
+    edit: followEdit,
+    onePerLine: true,
+  });
+  const special = lineMarks<SpecialMark>({
+    read: () => specialMarks(path),
+    write: (all) => setSpecialLines(path, all),
+    subscribe: (changed) =>
+      useSpecialBreakpoints.subscribe(
+        (s, prev) => (s.methods !== prev.methods || s.fields !== prev.fields) && changed(),
+      ),
+    same: (a, b) => a.id === b.id && sameLineMark(a, b),
+    // The store has no line for a lost one.
+    update: (b, patch) => ({ ...b, ...patch, ...(patch.lost ? { line: 0 } : {}) }),
+    edit: followEdit,
+    onePerLine: true,
+    keepsPlace: true,
+  });
   const field = StateField.define<RangeSet<BreakpointMarker>>({
     create: (state) => buildMarkers(state, path),
     update(value, tr) {
@@ -214,6 +272,8 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
         view.dom.addEventListener("mouseover", this.onHover);
         // Inside view.dom, so this runs before the editor's gutter menu listener there.
         view.scrollDOM.addEventListener("contextmenu", this.onContextMenu);
+        // Breakpoints may have changed while this editor had no view.
+        this.scheduleRebuild();
       }
 
       scheduleRebuild() {
@@ -230,17 +290,12 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
 
       update(u: ViewUpdate) {
         if (!u.docChanged) return;
-        // Split panes mirror one document: only the originating view moves the stored lines.
+        this.scheduleRebuild();
+        // Split panes mirror one document: only the originating view moves the stored inline watches.
         const mirrored = u.transactions.some((tr) => tr.annotation(mirroredChange));
         const remote = u.transactions.some((tr) => tr.annotation(remoteChange));
-        if (!mirrored && (!remote || isWriter(u.view, path))) {
-          const list = breakpointsOf(path);
-          if (list.length) setFileBreakpoints(path, mapLines(list, u.startState.doc, u.changes, u.state.doc));
-          const special = specialAt(path).map((b) => ({ id: b.id, line: b.line! }));
-          if (special.length) setSpecialLines(path, mapLines(special, u.startState.doc, u.changes, u.state.doc));
-        } else {
-          this.scheduleRebuild();
-        }
+        if (!mirrored && (!remote || isWriter(u.view, path)))
+          mapInlineWatches(path, u.startState.doc, u.changes, u.state.doc);
       }
 
       /** Hovering a breakpoint the debugger couldn't bind shows the debugger's reason. */
@@ -340,5 +395,5 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
     },
   );
 
-  return [field, plugin, BREAKPOINT_GUTTER_THEME];
+  return [lines.extension, special.extension, field, plugin, BREAKPOINT_GUTTER_THEME];
 }

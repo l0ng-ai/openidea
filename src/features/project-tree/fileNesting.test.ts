@@ -95,6 +95,120 @@ describe("nestSiblings", () => {
     expect(result.nested.get("/demo/c.go")).toEqual([files[1]]);
   });
 
+  it("keeps a file with nested children at the top when a later rule matches it", () => {
+    const files = [node("/demo/c.go"), node("/demo/c_test.go"), node("/demo/c_test_meta.go")];
+    const result = nestSiblings(files, [
+      { parent: "_test.go", child: "_test_meta.go" },
+      { parent: ".go", child: "_test.go" },
+    ])!;
+    expect(labels(result.nodes)).toEqual(["c.go", "c_test.go"]);
+    expect(result.nested.get("/demo/c_test.go")).toEqual([files[2]]);
+  });
+
+  describe("with * in the child suffix", () => {
+    const TSX = [{ parent: ".tsx", child: ".*.tsx" }];
+    const nest = (names: string[], rules: Parameters<typeof nestSiblings>[1]) => {
+      const result = nestSiblings(
+        names.map((name) => node(`/demo/${name}`)),
+        rules,
+      );
+      return (
+        result && {
+          top: labels(result.nodes),
+          nested: Object.fromEntries([...result.nested].map(([k, kids]) => [k.slice("/demo/".length), labels(kids)])),
+        }
+      );
+    };
+
+    it("nests every variant of the parent's name and nothing else", () => {
+      const names = [
+        "Button.css",
+        "Button.dark.stories.tsx",
+        "Button.stories.tsx",
+        "Button.test.ts",
+        "Button.test.tsx",
+        "Button.tsx",
+        "ButtonGroup.test.tsx",
+      ];
+      expect(nest(names, TSX)).toEqual({
+        top: ["Button.css", "Button.test.ts", "Button.tsx", "ButtonGroup.test.tsx"],
+        nested: { "Button.tsx": ["Button.dark.stories.tsx", "Button.stories.tsx", "Button.test.tsx"] },
+      });
+    });
+
+    it("nests a whole family one level deep whatever the order of the files", () => {
+      const names = ["Button.dark.stories.tsx", "Button.dark.tsx", "Button.tsx"];
+      for (const order of [names, names.toReversed(), [names[1]!, names[0]!, names[2]!]]) {
+        const result = nest(order, TSX)!;
+        expect(result.top).toEqual(["Button.tsx"]);
+        expect(result.nested["Button.tsx"]!.toSorted()).toEqual(["Button.dark.stories.tsx", "Button.dark.tsx"]);
+      }
+    });
+
+    it("picks the closest parent that isn't nested itself", () => {
+      expect(nest(["a.ts", "app.js", "app.ts"], [{ parent: ".ts", child: "*.js" }])!.nested).toEqual({
+        "app.ts": ["app.js"],
+      });
+      const names = ["app.component.spec.ts", "app.component.ts", "app.spec.ts", "app.ts"];
+      expect(nest(names, [{ parent: ".ts", child: "*.spec.ts" }])).toEqual({
+        top: ["app.component.ts", "app.ts"],
+        nested: { "app.component.ts": ["app.component.spec.ts"], "app.ts": ["app.spec.ts"] },
+      });
+    });
+
+    it("shows every file once when two files could nest under each other", () => {
+      const names = ["a.x.x", "a.x.x.x"];
+      for (const order of [names, names.toReversed()])
+        expect(nest(order, [{ parent: ".x.x", child: "*x" }])).toEqual({
+          top: ["a.x.x.x"],
+          nested: { "a.x.x.x": ["a.x.x"] },
+        });
+    });
+
+    it("matches a pattern of many * without backtracking", () => {
+      const name = `${"a.".repeat(120)}ts`;
+      expect(nest([name, "a.tsx"], [{ parent: ".tsx", child: `${"*a".repeat(30)}*.tsx` }])).toBeNull();
+      expect(
+        nest([`${"a.".repeat(120)}tsx`, "b.tsx"], [{ parent: ".tsx", child: `${"*a".repeat(30)}*b.tsx` }]),
+      ).toBeNull();
+      expect(nest(["b.tsx", "b.test.tsx"], [{ parent: ".tsx", child: "*****.tsx" }])!.nested).toEqual({
+        "b.tsx": ["b.test.tsx"],
+      });
+    });
+
+    it("keeps a variant's own parent when the base file is missing", () => {
+      expect(nest(["Button.dark.stories.tsx", "Button.dark.tsx"], TSX)).toEqual({
+        top: ["Button.dark.tsx"],
+        nested: { "Button.dark.tsx": ["Button.dark.stories.tsx"] },
+      });
+    });
+
+    it("shows every file once when a literal rule nested some of them first", () => {
+      const names = ["Button.dark.test.tsx", "Button.dark.tsx", "Button.test.tsx", "Button.tsx"];
+      expect(nest(names, [{ parent: ".tsx", child: ".test.tsx" }, ...TSX])).toEqual({
+        top: ["Button.dark.tsx", "Button.tsx"],
+        nested: { "Button.dark.tsx": ["Button.dark.test.tsx"], "Button.tsx": ["Button.test.tsx"] },
+      });
+    });
+
+    it("takes the other characters literally and * as any run, even an empty one", () => {
+      expect(nest(["a.ts", "a+x.ts", "axx.ts"], [{ parent: ".ts", child: "+*.ts" }])!.nested).toEqual({
+        "a.ts": ["a+x.ts"],
+      });
+      expect(nest(["a.ts", "a.d.ts", "a.dXts"], [{ parent: ".ts", child: ".d*.ts" }])!.nested).toEqual({
+        "a.ts": ["a.d.ts"],
+      });
+      expect(nest(["a.ts", "a.x.gen.js", "a.gen.y.js"], [{ parent: ".ts", child: ".*gen*.js" }])!.nested).toEqual({
+        "a.ts": ["a.x.gen.js", "a.gen.y.js"],
+      });
+    });
+
+    it("never nests a file under itself", () => {
+      expect(nest(["a.ts", "b.ts"], [{ parent: ".ts", child: "*" }])).toBeNull();
+      expect(nest(["a.ts", "b.ts"], [{ parent: ".ts", child: "*.ts" }])).toBeNull();
+    });
+  });
+
   it("nests several children under one parent", () => {
     const files = [node("/demo/App.spec.tsx"), node("/demo/App.test.tsx"), node("/demo/App.tsx")];
     const result = nestSiblings(files, [
@@ -183,6 +297,14 @@ describe("configuration", () => {
       enabled: true,
       rules: [{ parent: ".ts", child: ".gen.ts" }],
     });
+  });
+
+  it("keeps a * rule for the next session", async () => {
+    const rules = [{ parent: ".tsx", child: ".*.tsx" }];
+    setFileNestingConfig({ enabled: true, rules });
+    vi.resetModules();
+    const fresh = await import("./fileNesting");
+    expect(fresh.useFileNesting.getState().config).toEqual({ enabled: true, rules });
   });
 
   it("falls back to the defaults on unparsable storage", async () => {

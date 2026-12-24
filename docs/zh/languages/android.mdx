@@ -36,6 +36,10 @@ Android 项目的 Gradle 同步结束后，OpenIDEA 会对照同步到的模块�
 
 Gradle 使用 **设置 › 构建、执行、部署 › Gradle › Gradle 使用的 JVM** 中选择的 JDK，用于 Gradle 同步、任务、运行配置和测试；运行配置中显式设置的 `JAVA_HOME` 优先。请选择你的 Android Gradle 插件支持的 JDK；AGP 8 需要 JDK 17 或更高版本。OpenIDEA 如何查找、下载 JDK，以及语言服务器使用哪个 JDK，见 Java 与 Kotlin 指南中的 [JDK 检测](/zh/languages/java#jdk-检测)。
 
+## 新建项目
+
+**文件 › 新建项目 › Android**（位于 Kotlin 分组下）会创建与 Android Studio **Empty Activity** 模板相同的应用：一个 `app` 模块，包含 Jetpack Compose 的 `MainActivity`、Material 3 主题、使用版本目录（`gradle/libs.versions.toml`）的 Gradle Kotlin DSL 构建脚本和 Gradle Wrapper。可以设置 **包名**（同时作为应用 ID；至少两段，每段以字母开头，且不能是 Java 或 Kotlin 关键字）、**最低 SDK**（API 24 到 37；Jetpack Compose 至少需要 24）以及运行 Gradle 的 JDK（17 或更高）。Wrapper 由 `PATH` 中的 `gradle` 生成；没有 `gradle` 时会跳过这一步并给出提示，之后在项目中运行 `gradle wrapper` 即可补上。首次构建时，如果缺少编译所用的 SDK 平台，会自动下载。
+
 ## 打开项目
 
 打开项目文件夹（含 `settings.gradle(.kts)` 的那一层）。OpenIDEA 按普通 Gradle 项目导入；**Gradle** 工具窗口里有任务和 **重新加载所有 Gradle 项目**，见[构建工具](/zh/guide/build-tools#gradle)。Gradle 同步同时会报告 Android 模块，构建脚本修改后加载更改时会再次同步。
@@ -88,6 +92,17 @@ Kotlin 文件默认使用 `kotlin-lsp`，Java 文件使用 `java-analyzer` 或 `
 
 包含所有 source set 和带限定符的目录（`values-zh`、`layout-land`）。框架资源（`@android:…`、`android.R`）暂不解析。
 
+## 布局与 Compose 预览
+
+OpenIDEA 内置基于公共 `layoutlib` 的本地预览引擎，支持在编辑器右侧分屏或独立预览面板中查看：
+
+- **XML 布局预览**（`res/layout*/**.xml`）：保存时自动增量刷新，支持切换设备尺寸、横竖屏、屏幕密度（DPI）、深浅色模式、语言（Locale）与主题（默认自动读取 `AndroidManifest.xml`）。
+- **Jetpack Compose `@Preview`**：自动从编译产物扫描 `@Preview` 与 Multipreview 注解（包括 `@PreviewLightDark`、`@file:JvmName`、`@PreviewParameter`），模块需添加 `debugImplementation("androidx.compose.ui:ui-tooling")`。默认关闭保存自动编译，代码改动后会提示点击 **编译并刷新预览**。
+- **交互模式（Interactive Mode）**：在 Compose 预览工具栏中点击交互模式按钮，可直接点击、拖拽和向预览画布发送键盘输入，驱动组件状态变化并通过 IPC 通道实时刷新画面（画面静止后自动休眠）。
+- **动画预览（Animation Preview）**：在 Compose 预览工具栏中点击动画预览按钮，自动追踪 `animate*AsState`、`updateTransition`、`AnimatedVisibility` 等 Compose 动画，支持播放/暂停、循环、倍速、拖动时间轴与切换动画状态。
+
+预览需要 **JDK 21 或更高版本**（Windows ARM64 需使用 x64 JDK 21+）以及首次按需下载的本地预览引擎（可在 **设置 › 语言和框架 › Android** 中管理引擎与缓存）。预览仅在本机受信任的项目中可用，不支持远程开发会话。
+
 ## 运行与调试
 
 ### 选择设备
@@ -123,23 +138,29 @@ Android 应用配置只能在本机运行：远程开发中不可用，也不支
 
 在过滤框中输入查询。所有匹配都不区分大小写。
 
-| 查询                               | 匹配                                                                              |
-| ---------------------------------- | --------------------------------------------------------------------------------- |
-| `tag:glide`                        | 标签包含 `glide`                                                                  |
-| `message:boom`                     | 消息包含 `boom`（也可以写 `msg:`）                                                |
-| `package:com.example`              | 写入该行的应用，包括它的其他进程，例如 `com.example:remote`                       |
-| `package:mine`                     | 项目自己的应用，见下文                                                            |
-| `process:MyApp`                    | 进程名包含 `MyApp`                                                                |
-| `pid:4242`                         | 进程 ID 或线程 ID 为 `4242`                                                       |
-| `level:error`                      | 日志级别；多个级别用逗号分隔（`level:warn,error`），也可以写首字母（`level:w,e`） |
-| `-tag:chatty`                      | 排除匹配的行（`!` 与 `-` 等效）                                                   |
-| `tag:Net level:error`              | 同时满足：空格或 `&` 表示“且”                                                     |
-| `tag:Net\|tag:Http`                | 满足其一：`\|` 表示“或”                                                           |
-| `(tag:Net\|tag:Http) -level:debug` | 用括号分组                                                                        |
-| `message~:^Tile.*`                 | `~:` 表示值是正则表达式                                                           |
-| `message:"two words"`              | 带引号的值，单引号或双引号均可                                                    |
+| 查询                               | 匹配                                                                                                                                                  |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tag:glide`                        | 标签包含 `glide`                                                                                                                                      |
+| `message:boom`                     | 消息包含 `boom`（也可以写 `msg:`）                                                                                                                    |
+| `package:com.example`              | 写入该行的应用，包括它的其他进程，例如 `com.example:remote`                                                                                           |
+| `package:mine`                     | 项目自己的应用，见下文                                                                                                                                |
+| `process:MyApp`                    | 进程名包含 `MyApp`                                                                                                                                    |
+| `pid:4242`                         | 进程 ID 或线程 ID 为 `4242`                                                                                                                           |
+| `level:error`                      | 该级别及更严重的级别。用逗号分隔的列表只匹配列出的级别（`level:warn,error`），单个级别后加逗号也一样（`level:error,`）。也可以写首字母（`level:w,e`） |
+| `age:5m`                           | 最近 5 分钟内的日志：数字加 `s`、`m`、`h` 或 `d`，见下文                                                                                              |
+| `is:crash`                         | 应用崩溃的日志行（Java 或原生）                                                                                                                       |
+| `is:stacktrace`                    | Java 堆栈跟踪的日志行，不限级别                                                                                                                       |
+| `-tag:chatty`                      | 排除匹配的行（`!` 与 `-` 等效）                                                                                                                       |
+| `tag:Net level:error`              | 同时满足：空格或 `&` 表示“且”                                                                                                                         |
+| `tag:Net tag:Http`                 | “或”：不写运算符而重复同一字段；`tag:Net & tag:Http` 表示“与”                                                                                         |
+| `tag:Net\|tag:Http`                | 满足其一：`\|` 表示“或”                                                                                                                               |
+| `(tag:Net\|tag:Http) -level:debug` | 用括号分组                                                                                                                                            |
+| `message~:^Tile.*`                 | `~:` 表示值是正则表达式                                                                                                                               |
+| `message:"two words"`              | 带引号的值，单引号或双引号均可                                                                                                                        |
 
 不带字段的词会匹配标签、消息或进程名，`#4242` 匹配进程或线程 ID。键名未知的 `key:value` 按普通文本处理。查询无效时，过滤框会标红，在修正之前显示所有行。最低级别选择器在查询之外另行生效。
+
+`age:` 从应用查询的时刻往前计算，已显示的行不会随时间推移而消失；按 **Enter** 可按当前时间重新计算。时间与本机时钟比较，因此设备的时间或时区与本机不同时，以及夏令时结束时重复的那一小时内，结果不准确。
 
 按 **Enter** 把查询存入历史。在过滤框中按 **↑**、**↓** 翻看历史，**过滤历史** 按钮以菜单形式打开历史（保留最近 20 条，重启后仍在）。
 

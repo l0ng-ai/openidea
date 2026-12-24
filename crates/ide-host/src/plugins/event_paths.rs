@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn matchers_use_or_semantics_and_component_boundaries() {
         let root = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(root.path()).unwrap();
+        let root = ide_core::canonicalize(root.path()).unwrap();
         let filter = PathFilter::new("file-opened", vec!["./config/*.yaml".into(), "src/**/*.rs".into()]).unwrap();
         for path in ["config/a.yaml", "src/main.rs", "src/深い/a.rs"] {
             assert!(filter.matches(&root, &root.join(path)), "{path}");

@@ -55,7 +55,8 @@ impl ReplaceHost for FakeDocs {
         &self,
         path: &Path,
         compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
-    ) -> IdeResult<(u32, bool)> {
+        applied: &mut Vec<TextEdit>,
+    ) -> IdeResult<bool> {
         let mut files = self.files.lock().unwrap();
         let text = files.get(path).cloned().ok_or_else(|| IdeError::not_found("no such file"))?;
         let edits = compute(&text)?;
@@ -66,7 +67,8 @@ impl ReplaceHost for FakeDocs {
         if let Some(c) = &self.cancel_after_first {
             c.cancel();
         }
-        Ok((edits.len() as u32, false))
+        *applied = edits;
+        Ok(false)
     }
 }
 
@@ -145,6 +147,20 @@ fn regex_templates() {
         // `$` that starts no reference is text.
         ("a", "(a)", "US$ $", "US$ $"),
         ("a", "(a)", "${ ${} ${x.y} ${1", "${ ${} ${x.y} ${1"),
+        // Case changes; Unicode letters may change the length.
+        ("foo_bar", r"_(\w)", r"\u$1", "fooBar"),
+        ("FooBar", r"^(\w+)", r"\l$1", "fooBar"),
+        ("max size", r"(\w+) (\w+)", r"\U$1_$2\E = $1", "MAX_SIZE = max"),
+        ("MAX SIZE", r"(\w+) (\w+)", r"\L$1\U-$2", "max-SIZE"),
+        ("nAME", r"(\w+)", r"\u\L$1", "Name"),
+        ("nAME", r"(\w+)", r"\L\u$1", "Name"),
+        ("nAME", r"(\w+)", r"\U\l$1", "nAME"),
+        ("ab", "(a)(x)?(b)", r"\u$2$3$1", "Ba"),
+        ("a", "(a)", r"\ubc \Ubc\E \u\E$1\u", "Bc BC a"),
+        ("a", "(a)", r"\l\u$1 \U\n$1", "A \nA"),
+        ("a", "(a)", r"\\u$1 \\U$1", r"\ua \Ua"),
+        ("straße éa ǆ", r"(\S+) (\S+) (\S+)", r"\U$1\E \u$2 \u$3", "STRASSE Éa Ǆ"),
+        ("𐐨𐐨", "(.+)", r"\u$1", "𐐀𐐨"),
     ];
     for (text, pattern, template, expected) in cases {
         assert_eq!(replace_everywhere(text, pattern, template).unwrap(), expected, "s/{pattern}/{template}/");
@@ -200,6 +216,9 @@ fn literal_replacements_are_written_as_is() {
 fn preserve_case_applies_to_the_expanded_groups() {
     let p = preview("getName GETNAME", &regex("get(name)"), "fetch$1Value", true, None).unwrap();
     assert_eq!(p.after, "fetchNameValue FETCHNAMEVALUE");
+    // A template that changes the case decides it.
+    let p = preview("foo_bar", &regex(r"_(\w)"), r"\u$1", true, None).unwrap();
+    assert_eq!(p.after, "fooBar");
 }
 
 #[test]
@@ -237,20 +256,26 @@ fn replace_files_one_step_per_file_with_progress() {
     );
     let events = events.lock().unwrap();
     assert_eq!(events.len(), 4);
-    assert!(matches!(&events[0], ReplaceEvent::File { replacements: 2, done: 1, total: 4, .. }));
-    assert!(matches!(&events[1], ReplaceEvent::File { replacements: 0, done: 2, .. }));
-    assert!(matches!(&events[3], ReplaceEvent::Failed { done: 4, .. }));
+    assert!(matches!(&events[0], ReplaceEvent::File { replacements: 2, edits, done: 1, total: 4, .. }
+        if *edits == replacement_edits("foo foo", &query("foo"), "bar", false, None).unwrap()));
+    assert!(matches!(&events[1], ReplaceEvent::File { replacements: 0, edits, done: 2, .. } if edits.is_empty()));
+    assert!(matches!(&events[3], ReplaceEvent::Failed { edits, done: 4, .. } if edits.is_empty()));
 }
 
 #[test]
 fn replace_files_honours_cancellation() {
     let cancel = CancellationToken::new();
     let docs = FakeDocs { cancel_after_first: Some(cancel.clone()), ..FakeDocs::with(&[("a", "foo"), ("b", "foo")]) };
-    let summary = replace_files(&docs, &query("foo"), "bar", false, &targets(&["a", "b"]), &cancel, &|_| {}).unwrap();
+    let events = Mutex::new(Vec::new());
+    let summary = replace_files(&docs, &query("foo"), "bar", false, &targets(&["a", "b"]), &cancel, &|e| {
+        events.lock().unwrap().push(e);
+    })
+    .unwrap();
     assert!(summary.cancelled);
     assert_eq!(summary.files, 1);
     assert_eq!(docs.text("a"), "bar");
     assert_eq!(docs.text("b"), "foo");
+    assert!(matches!(&events.into_inner().unwrap()[..], [ReplaceEvent::File { edits, .. }] if edits.len() == 1));
 }
 
 #[test]

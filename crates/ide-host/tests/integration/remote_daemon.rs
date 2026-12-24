@@ -357,7 +357,7 @@ async fn ssh_disconnect_keeps_terminals_runs_index_and_dirty_docs_until_shutdown
     let project = home.join("demo");
     let subdir = project.join("sub");
     std::fs::create_dir_all(&subdir).unwrap();
-    let subdir = dunce::canonicalize(subdir).unwrap();
+    let subdir = ide_core::canonicalize(subdir).unwrap();
     std::fs::write(project.join("app.py"), "def greet():\n    return 42\n").unwrap();
     let server_home = tmp.path().join("s");
     let guard = DaemonGuard(ide_host::daemon::host_paths(&server_home).unwrap().socket);
@@ -1371,6 +1371,9 @@ async fn a_background_ssh_attach_can_allow_a_phone_without_opening_a_project() {
     initialize(&phone).await;
     let window = format!("{}main", ide_pair::scope_for(&device));
     assert_eq!(invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap(), json!([]));
+    // The desktop workbench a phone shows in Samsung DeX draws the host's menu bar.
+    let menu = invoke_in(&phone, &window, "menu_model", json!({})).await.unwrap();
+    assert!(menu.as_array().is_some_and(|nodes| !nodes.is_empty()), "{menu}");
     phone.kill();
     // A host with a paired phone stays up even when the last client disconnects.
     let (cleanup, _) = ssh_attach(&ssh, "openidea-test-attach").await;

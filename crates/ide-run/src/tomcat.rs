@@ -318,14 +318,14 @@ pub fn detect_installations() -> Vec<TomcatInstallation> {
                 let xml_path = dir.join("options/javaeeAppServers.xml");
                 let Ok(xml) = fs::read_to_string(&xml_path) else { continue };
                 for srv in parse_idea_app_servers(&xml, home) {
-                    let Ok(canon) = dunce::canonicalize(&srv.home) else { continue };
+                    let Ok(canon) = ide_core::canonicalize(&srv.home) else { continue };
                     if !seen.insert(canon.clone()) {
                         continue;
                     }
                     if let Ok(info) = validate_home(&canon) {
                         let base = srv
                             .base
-                            .and_then(|b| dunce::canonicalize(b).ok())
+                            .and_then(|b| ide_core::canonicalize(b).ok())
                             .filter(|b| b != &canon)
                             .map(|b| b.to_string_lossy().into_owned());
                         let libraries = if srv.libraries.is_empty() { info.libraries } else { srv.libraries };
@@ -387,7 +387,7 @@ pub fn detect_installations() -> Vec<TomcatInstallation> {
         }
     }
     for candidate in candidates {
-        let Ok(canon) = dunce::canonicalize(&candidate) else { continue };
+        let Ok(canon) = ide_core::canonicalize(&candidate) else { continue };
         if !seen.insert(canon.clone()) {
             continue;
         }
@@ -426,7 +426,7 @@ fn canonical_path(path: &Path) -> IdeResult<PathBuf> {
             std::path::Component::CurDir => {}
             _ => resolved.push(component),
         }
-        match dunce::canonicalize(&resolved) {
+        match ide_core::canonicalize(&resolved) {
             Ok(path) => resolved = path,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(&resolved).is_err() => {}
             Err(e) => return Err(e.into()),
@@ -1191,6 +1191,31 @@ fn find_built_war(root: &Path, module: Option<&Path>) -> Option<PathBuf> {
     newest.map(|(_, path)| path)
 }
 
+fn recorded_artifact(base: &Path, config: &RunConfig) -> Option<PathBuf> {
+    let id = fs::read_to_string(base.join("artifact-id.txt")).ok();
+    let selected = config.extras.params.get("artifact").filter(|s| !s.is_empty());
+    if selected.is_some_and(|s| id.as_deref().map(str::trim) != Some(s.as_str())) {
+        return None;
+    }
+    let path = PathBuf::from(fs::read_to_string(base.join("artifact-path.txt")).ok()?.trim());
+    // A later jar:jar goal can replace Maven's project.artifact.file (#12419). Only accept
+    // the sibling WAR if it was produced since the WAR module probe, never a previous build.
+    if id.is_some_and(|id| id.trim().starts_with("maven:"))
+        && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jar"))
+        && !path.is_dir()
+        && let Ok(probe) = fs::metadata(base.join("artifact-project.txt")).and_then(|m| m.modified())
+    {
+        let war = path.with_extension("war");
+        if let Ok(meta) = fs::metadata(&war)
+            && meta.is_file()
+            && meta.modified().is_ok_and(|time| time >= probe)
+        {
+            return Some(war);
+        }
+    }
+    Some(path)
+}
+
 /// Whether the WAR a Tomcat config deploys is newer than the module's sources, so its
 /// "Before launch › Build" task can be skipped (IDEA's up-to-date check). Conservative:
 /// a missing WAR or a newer source/build file means it is not current. Besides the WAR
@@ -1203,11 +1228,7 @@ pub fn artifact_is_current(root: &Path, base: &Path, config: &RunConfig, modules
         return true;
     }
     let module = artifact_module_dir(root, config);
-    let selected = p.get("artifact").filter(|s| !s.is_empty());
-    let recorded_id = fs::read_to_string(base.join("artifact-id.txt")).ok();
-    let id_matches = selected.is_none_or(|id| recorded_id.as_deref().map(str::trim) == Some(id.as_str()));
-    let recorded = fs::read_to_string(base.join("artifact-path.txt")).ok().map(|s| PathBuf::from(s.trim()));
-    let war = match recorded.filter(|_| id_matches) {
+    let war = match recorded_artifact(base, config) {
         Some(war) if (war.is_file() && is_war(&war)) || war.is_dir() => war,
         // Deployment uses the matching record. Rebuild it instead of checking an unrelated WAR.
         Some(_) => return false,
@@ -1254,12 +1275,8 @@ pub fn deployment(root: &Path, base: &Path, config: &RunConfig, resources_only: 
             // A build run this launch records its archive here. Without one (Before launch ›
             // Build removed, as IDEA allows), reuse the last build's archive, or an archive a
             // build tool already left in the module output, instead of rebuilding.
-            let selected = p.get("artifact").filter(|s| !s.is_empty());
-            let recorded_id = fs::read_to_string(base.join("artifact-id.txt")).ok();
-            let id_matches = selected.is_none_or(|id| recorded_id.as_deref().map(str::trim) == Some(id.as_str()));
-            let recorded = fs::read_to_string(base.join("artifact-path.txt")).ok().map(|s| PathBuf::from(s.trim()));
             let module = artifact_module_dir(root, config);
-            let war = match recorded.filter(|_| id_matches) {
+            let war = match recorded_artifact(base, config) {
                 Some(path) if path.is_file() && is_war(&path) => path,
                 Some(path) if path.is_dir() => return Ok(path),
                 Some(path) => {
@@ -1280,7 +1297,7 @@ pub fn deployment(root: &Path, base: &Path, config: &RunConfig, resources_only: 
                 .filter(|v| !v.trim().is_empty())
                 .ok_or_else(|| invalid("Choose a WAR file or exploded directory"))?;
             let path = root.join(value);
-            let path = dunce::canonicalize(&path)
+            let path = ide_core::canonicalize(&path)
                 .map_err(|e| invalid(format!("Invalid Tomcat deployment: {} ({e})", path.display())))?;
             if (kind == "war" && (!path.is_file() || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("war"))))
                 || (kind == "directory" && !path.is_dir())
@@ -1362,7 +1379,7 @@ pub fn patch_catalina_properties(props: &str, extra_jars: &[String]) -> String {
 
 pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<()> {
     // Batch scripts and their environment variables require ordinary Windows paths.
-    let home = dunce::canonicalize(root.join(
+    let home = ide_core::canonicalize(root.join(
         config.extras.params.get("tomcatHome").ok_or_else(|| invalid("Choose a Tomcat installation directory"))?,
     ))?;
     validate_home(&home)?;
@@ -1394,17 +1411,27 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
         .iter()
         .map(|d| state_dir(&base, d))
         .flat_map(|dir| ARTIFACT_RECORDS.map(|name| dir.join(name)))
-        .filter_map(|path| fs::read(&path).ok().map(|bytes| (path, bytes)))
+        .filter_map(|path| {
+            let bytes = fs::read(&path).ok()?;
+            let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            Some((path, bytes, modified))
+        })
         .collect();
     if base.exists() {
         fs::remove_dir_all(&base)?;
     }
     fs::create_dir_all(&base)?;
-    for (path, bytes) in metadata {
+    for (path, bytes, modified) in metadata {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        fs::write(path, bytes)?;
+        fs::write(&path, bytes)?;
+        // Recreating the runtime must not move Maven's pre-package probe past the WAR.
+        if path.ends_with("artifact-project.txt")
+            && let Some(time) = modified
+        {
+            fs::OpenOptions::new().write(true).open(path)?.set_modified(time)?;
+        }
     }
     copy_tree(&source.join("conf"), &base.join("conf"))?;
     let deploy_apps = config.extras.params.get("deployTomcatApps").is_some_and(|v| v == "true");
@@ -1449,7 +1476,7 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
     let server = strip_inline_contexts(&server, inline_contexts)?;
     fs::write(base.join("conf/server.xml"), server)?;
     if let Some(jre) = config.extras.params.get("jre").filter(|s| !s.trim().is_empty()) {
-        let jre = dunce::canonicalize(root.join(jre))?;
+        let jre = ide_core::canonicalize(root.join(jre))?;
         config.env.insert("JAVA_HOME".into(), jre.to_string_lossy().into_owned());
         config.env.insert("JRE_HOME".into(), jre.to_string_lossy().into_owned());
     } else if let Some(java) = config.env.get("JAVA_HOME").cloned() {
@@ -1632,11 +1659,8 @@ fn resolve_deployment_info(root: &Path, base: &Path, d: &RunConfig, index: usize
     let deployment_kind = p.get("deployment").map(String::as_str).unwrap_or("artifact").to_owned();
     let state = state_dir(base, d);
     let doc_hint = if deployment_kind == "artifact" {
-        fs::read_to_string(state.join("artifact-path.txt"))
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
+        recorded_artifact(&state, d)
+            .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| state.join("deployment"))
     } else {
         p.get("deploymentPath")
@@ -1880,7 +1904,7 @@ mod tests {
         assert_eq!(fs::read_to_string(dest.join("WEB-INF/classes/App.class")).unwrap(), "class2");
         c.extras.params.insert("deployment".into(), "war".into());
         c.extras.params.insert("deploymentPath".into(), "web app.war".into());
-        assert_eq!(deployment(tmp.path(), &base, &c, false).unwrap(), dunce::canonicalize(&war).unwrap());
+        assert_eq!(deployment(tmp.path(), &base, &c, false).unwrap(), ide_core::canonicalize(&war).unwrap());
         fs::create_dir_all(tmp.path().join("WebContent")).unwrap();
         c.extras.params.insert("deployment".into(), "directory".into());
         c.extras.params.insert("deploymentPath".into(), "WebContent".into());
@@ -2120,6 +2144,35 @@ mod tests {
     }
 
     #[test]
+    fn deploys_the_matching_war_when_maven_reports_a_jar_after_packaging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let base = root.join("cache");
+        fs::create_dir(&base).unwrap();
+        let mut c = config();
+        c.extras.params.insert("artifact".into(), "maven:web/pom.xml".into());
+        fs::write(base.join("artifact-id.txt"), "maven:web/pom.xml").unwrap();
+        let probe = base.join("artifact-project.txt");
+        fs::write(&probe, "test:web:war:1").unwrap();
+        let war = root.join("web/custom output/web-1.war");
+        archive(&war, &[("index.html", "web")]);
+        let jar = war.with_extension("jar");
+        fs::write(&jar, "").unwrap();
+        fs::write(base.join("artifact-path.txt"), jar.to_string_lossy().as_bytes()).unwrap();
+        archive(&root.join("web/target/other.war"), &[("index.html", "unrelated")]);
+
+        let dest = deployment(root, &base, &c, false).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("index.html")).unwrap(), "web");
+        assert!(artifact_is_current(root, &base, &c, &[]));
+
+        // A new build that didn't produce this WAR must not deploy the previous one.
+        let later = fs::metadata(&war).unwrap().modified().unwrap() + std::time::Duration::from_secs(5);
+        fs::OpenOptions::new().write(true).open(&probe).unwrap().set_modified(later).unwrap();
+        assert!(!artifact_is_current(root, &base, &c, &[]));
+        assert!(deployment(root, &base, &c, false).is_err());
+    }
+
+    #[test]
     fn an_invalid_recorded_artifact_requires_a_build_even_if_another_war_exists() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -2324,7 +2377,7 @@ mod tests {
     #[test]
     fn prepares_plain_windows_paths_from_verbatim_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = PathBuf::from(format!(r"\\?\{}", dunce::canonicalize(tmp.path()).unwrap().display()));
+        let root = PathBuf::from(format!(r"\\?\{}", ide_core::canonicalize(tmp.path()).unwrap().display()));
         check_prepared_paths(&root);
     }
     #[test]
@@ -2378,10 +2431,10 @@ mod tests {
         assert_eq!(fs::read_to_string(home.join("conf/server.xml")).unwrap(), server);
         let base = PathBuf::from(&c.env["CATALINA_BASE"]);
         let context = base.join("conf/Catalina/localhost/app.xml");
-        let doc = dunce::canonicalize(root.join("WebRoot")).unwrap();
+        let doc = ide_core::canonicalize(root.join("WebRoot")).unwrap();
         assert_eq!(fs::read_to_string(&context).unwrap(), context_xml(&doc, false));
-        assert_eq!(c.env["CATALINA_HOME"], dunce::canonicalize(&home).unwrap().to_string_lossy());
-        assert_eq!(base, dunce::canonicalize(base_dir(&cache, &c.id)).unwrap());
+        assert_eq!(c.env["CATALINA_HOME"], ide_core::canonicalize(&home).unwrap().to_string_lossy());
+        assert_eq!(base, ide_core::canonicalize(base_dir(&cache, &c.id)).unwrap());
         assert!(c.env["CATALINA_OPTS"].contains("suspend=n,address=127.0.0.1:0"));
         assert_eq!(c.env["CATALINA_OPTS"].contains(" -XX:+StartAttachListener -agentlib:jdwp="), !cfg!(windows));
         assert!(c.env["CATALINA_OPTS"].contains("-Xmx256m"));
@@ -2395,7 +2448,7 @@ mod tests {
         fs::create_dir_all(root.join("JDK Home")).unwrap();
         c.extras.params.insert("jre".into(), "JDK Home".into());
         prepare(root, &cache, &mut c).unwrap();
-        let jre = dunce::canonicalize(root.join("JDK Home")).unwrap();
+        let jre = ide_core::canonicalize(root.join("JDK Home")).unwrap();
         for key in ["JAVA_HOME", "JRE_HOME"] {
             assert_eq!(c.env[key], jre.to_string_lossy());
         }
@@ -2473,7 +2526,7 @@ mod tests {
         prepare(root, &cache, &mut c).unwrap();
 
         let base = PathBuf::from(&c.env["CATALINA_BASE"]);
-        assert_eq!(base, dunce::canonicalize(base_dir(&cache, &c.id)).unwrap());
+        assert_eq!(base, ide_core::canonicalize(base_dir(&cache, &c.id)).unwrap());
         let patched_server = fs::read_to_string(base.join("conf/server.xml")).unwrap();
         assert!(patched_server.contains("port=\"18005\""));
         assert!(patched_server.contains("port=\"18080\""));
@@ -2565,7 +2618,7 @@ mod tests {
                 c.extras.params.insert("deployTomcatApps".into(), deploy.to_string());
                 prepare(root, &cache, &mut c).unwrap();
                 assert_eq!(PathBuf::from(&c.env["CATALINA_BASE"]), base);
-                assert_eq!(PathBuf::from(&c.env["CATALINA_HOME"]), dunce::canonicalize(&home).unwrap());
+                assert_eq!(PathBuf::from(&c.env["CATALINA_HOME"]), ide_core::canonicalize(&home).unwrap());
                 assert!(!base.join("work/stale").exists());
                 for dir in ["logs", "temp", "work"] {
                     assert!(base.join(dir).is_dir());
@@ -2605,7 +2658,7 @@ mod tests {
     fn rejects_runtime_overlapping_either_source_before_any_write() {
         let tmp = tempfile::tempdir().unwrap();
         check_prepared_paths(tmp.path());
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let cache = root.join("cache");
         let mut c = config();
         c.extras.params.insert("tomcatHome".into(), "Tomcat Home".into());

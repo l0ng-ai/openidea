@@ -7,12 +7,17 @@ const ipc = vi.hoisted(() => ({ files: {} as Record<string, string> }));
 vi.mock("@/platform/ipc", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   commands: {
-    findFilesNamed: () => ok(Object.keys(ipc.files)),
+    findFilesNamed: (name: string) => ok(Object.keys(ipc.files).filter((p) => p.endsWith(`/${name}`))),
+    fsReadDir: (dir: string) => {
+      const below = Object.keys(ipc.files).filter((p) => p.startsWith(`${dir}/`));
+      const names = new Set(below.map((p) => p.slice(dir.length + 1).split("/")[0]!));
+      return ok([...names].map((name) => ({ name, kind: `${dir}/${name}` in ipc.files ? "file" : "dir" })));
+    },
     fsReadText: (path: string) => ok(ipc.files[path]),
   },
 }));
 
-const { forgetModels, lookupAt, lookupCompletion, lookupOptions, modelFields, parseModels, projectModels } =
+const { forgetModels, isModels, lookupAt, lookupCompletion, lookupOptions, modelFields, parseModels, projectModels } =
   await import("./models");
 
 const SHOP = `from django.db import models
@@ -75,6 +80,140 @@ describe("Django field lookups", () => {
       { name: "parent", type: "ForeignKey", to: "self" },
     ]);
     expect(labels("shop.Tag", [])).toEqual(["pk", "id", "label"]);
+  });
+
+  const shapes = (text: string) =>
+    parseModels(text, "shop").map((m) => [m.name, m.bases, m.fields.map((f) => f.name)] as const);
+
+  it("reads a class whose bases are on several lines", () => {
+    expect(
+      shapes(`class Coffee(
+    Named,  # the title
+    make_base(Priced, "a)"),
+    mixins.Stamped,
+    metaclass=Meta,
+):
+    price = models.DecimalField()
+
+
+class Tea(Named, Stamped
+):
+    origin = models.CharField()
+
+
+class Cup(
+    Named
+): pass
+`),
+    ).toEqual([
+      ["Coffee", ["Named", 'make_base(Priced, "a)")', "Stamped"], ["price"]],
+      ["Tea", ["Named", "Stamped"], ["origin"]],
+      ["Cup", ["Named"], []],
+    ]);
+  });
+
+  it("isn't misled by text and brackets at column 0", () => {
+    expect(
+      shapes(`"""
+class Example(models.Model):
+    fake = models.CharField()
+"""
+class Coffee(Named):
+    """
+Sold by the cup.
+"""
+    name = models.CharField(
+        max_length=10,
+)
+    price = models.DecimalField()
+other = models.CharField()
+
+
+class Broken(Named):
+    a = models.CharField(
+    b = models.CharField(default="x)
+    c = models.CharField(default="x)
+def helper():
+    d = models.CharField()
+
+
+class Open(Named
+
+
+class Tea(Named):
+    origin = models.CharField()
+`),
+    ).toEqual([
+      ["Coffee", ["Named"], ["name", "price"]],
+      ["Broken", ["Named"], ["a", "b", "c"]],
+      ["Open", [], []],
+      ["Tea", ["Named"], ["origin"]],
+    ]);
+  });
+
+  it("reads a relation's model from to=", () => {
+    const [category, coffee] = parseModels(
+      `class Category(models.Model):
+    parent = models.ForeignKey(on_delete=models.CASCADE, to="self")
+
+
+class Coffee(models.Model):
+    category = models.ForeignKey(to=Category, to_field="slug", on_delete=models.CASCADE)
+    tags = models.ManyToManyField(to="blog.Tag")
+    maker = models.ForeignKey(to_field="slug", on_delete=models.CASCADE)
+    size = models.CharField(to="self")
+`,
+      "shop",
+    );
+    expect(category!.fields.map((f) => f.to)).toEqual(["self"]);
+    expect(coffee!.fields.map((f) => f.to)).toEqual(["Category", "blog.Tag", undefined, undefined]);
+    const related = modelFields([category!, coffee!]);
+    expect(lookupOptions(related, "shop.Coffee", ["category", "parent"]).map((o) => o.label)).toContain("coffee");
+  });
+
+  it.each([
+    ["from django.db import models", "models.Model"],
+    ["from django.contrib.gis.db import models as gis", "gis.Model"],
+    ["import django.db.models", "django.db.models.Model"],
+    ["from django.db.models import CharField, Model", "Model"],
+    ["from django.db.models import (\n    CharField,\n    Model as Base,\n)", "Base"],
+  ])("keeps the fields of a project model named Model to itself: %s", (imports, base) => {
+    const cars = parseModels(`${imports}\n\nclass Car(${base}):\n    plate = models.CharField()\n`, "cars");
+    const parts = parseModels(
+      `from django.db import models\n\nclass Model(models.Model):\n    year = models.IntegerField()\n\nclass Base(models.Model):\n    x = models.IntegerField()\n`,
+      "cars",
+    );
+    expect(
+      modelFields([...parts, ...cars])
+        .get("cars.Car")!
+        .map((f) => f.name),
+    ).toEqual(["pk", "id", "plate"]);
+  });
+
+  it("still inherits from the project's own class named Model", () => {
+    const core = `from django.db import models as dj\n\nclass Model(dj.Model):\n    created = dj.DateTimeField()\n`;
+    const inherits = (text: string) =>
+      modelFields([...parseModels(core, "core"), ...parseModels(text, "shop")])
+        .get("shop.Coffee")!
+        .some((f) => f.name === "created");
+    expect(inherits("from core.models import Model\nclass Coffee(Model):\n    pass\n")).toBe(true);
+    expect(inherits("from core import models\nclass Coffee(models.Model):\n    pass\n")).toBe(true);
+    // Imported over Django's, or Django's only inside a function.
+    const django = "from django.db.models import Model";
+    expect(inherits(`${django}\nfrom core.models import Model\nclass Coffee(Model):\n    pass\n`)).toBe(true);
+    expect(inherits(`from core.models import Model\ndef f():\n    ${django}\nclass Coffee(Model):\n    pass\n`)).toBe(
+      true,
+    );
+    // Defined over the import in the same file.
+    const over = parseModels(
+      "from django.db.models import Model\nclass Model(Model):\n    created = DateTimeField()\nclass Coffee(Model):\n    pass\n",
+      "shop",
+    );
+    expect(
+      modelFields(over)
+        .get("shop.Coffee")!
+        .map((f) => f.name),
+    ).toContain("created");
   });
 
   it("offers inherited fields, <fk>_id, and reverse relations by their query name", () => {
@@ -153,13 +292,145 @@ describe("project models", () => {
 
   it("asks the index again when it had no models.py yet, and completes the whole keyword", async () => {
     ipc.files = {};
-    expect((await projectModels()).size).toBe(0);
+    expect((await projectModels()).fields.size).toBe(0);
     await Promise.resolve();
     ipc.files = { "/p/shop/models.py": SHOP, "/p/blog/models.py": BLOG };
-    expect((await projectModels()).has("shop.Coffee")).toBe(true);
+    expect((await projectModels()).fields.has("shop.Coffee")).toBe(true);
     const state = EditorState.create({ doc: `Coffee.objects.filter(category__na` });
     const result = await lookupCompletion("/p/shop/views.py")(new CompletionContext(state, state.doc.length, true));
     expect(result?.from).toBe(22);
     expect(result?.options.map((o) => o.label)).toContain("category__name");
+  });
+
+  const complete = async (path: string, doc: string) => {
+    const state = EditorState.create({ doc });
+    const result = await lookupCompletion(path)(new CompletionContext(state, state.doc.length, true));
+    return result?.options.map((o) => o.label) ?? [];
+  };
+  const model = (name: string, field: string, base = "models.Model") => `class ${name}(${base}):\n    ${field}\n`;
+
+  it("reads a models package as one app, subfolders included", async () => {
+    ipc.files = {
+      "/p/shop/models/__init__.py": "from .product import Product\n",
+      "/p/shop/models/base.py": model("Named", "title = models.CharField()"),
+      "/p/shop/models/product.py": model("Product", 'brand = models.ForeignKey("Brand")', "Named"),
+      "/p/shop/models/catalog/brand.py": model("Brand", "country = models.CharField()"),
+      "/p/blog/models.py": model("Post", 'product = models.ForeignKey("shop.Product")'),
+    };
+    const { fields } = await projectModels();
+    expect([...fields.keys()].sort()).toEqual(["blog.Post", "shop.Brand", "shop.Named", "shop.Product"]);
+    expect(await complete("/p/shop/views.py", "Product.objects.filter(")).toEqual(
+      expect.arrayContaining(["title", "brand", "brand_id", "post"]),
+    );
+    expect(await complete("/p/blog/views.py", "Post.objects.filter(product__brand__")).toContain(
+      "product__brand__country",
+    );
+  });
+
+  it("prefers the app's own model in a file of its models package", async () => {
+    ipc.files = {
+      "/p/blog/models.py": model("Tag", "slug = models.SlugField()"),
+      "/p/shop/models/__init__.py": model("Tag", "label = models.CharField()"),
+      "/p/shop/models/product.py": "",
+    };
+    const options = await complete("/p/shop/models/product.py", "Tag.objects.filter(");
+    expect(options).toContain("label");
+    expect(options).not.toContain("slug");
+  });
+
+  it("leaves out folders that aren't models packages, installed packages and other files", async () => {
+    ipc.files = {
+      "/home/models/p/shop/models.py": model("Coffee", "name = models.CharField()"),
+      "/home/models/p/shop/forms.py": model("CoffeeForm", "name = forms.CharField()", "forms.Form"),
+      "/home/models/p/ml/models/net.py": model("Net", "size = IntegerField()", "Module"),
+      "/home/models/p/venv/lib/site-packages/x/models/__init__.py": model("Site", "name = models.CharField()"),
+      "/home/models/p/crm/models/__init__.py": model("Lead", "name = models.CharField()"),
+      "/home/models/p/crm/models/README.md": model("Doc", "name = models.CharField()"),
+      "/home/models/p/crm/models_old/lead.py": model("Old", "name = models.CharField()"),
+    };
+    expect([...(await projectModels()).fields.keys()].sort()).toEqual(["crm.Lead", "shop.Coffee"]);
+  });
+
+  it("keeps apps apart in a folder named models that is a package itself", async () => {
+    ipc.files = {
+      "/p/models/__init__.py": "",
+      "/p/models/shop/models.py": model("Tag", "label = models.CharField()"),
+      "/p/models/shop/api/views.py": "",
+      "/p/models/blog/models/__init__.py": "",
+      "/p/models/blog/models/models.py": model("Tag", "slug = models.SlugField()"),
+    };
+    expect([...(await projectModels()).fields.keys()].sort()).toEqual(["blog.Tag", "shop.Tag"]);
+    expect(await complete("/p/models/shop/api/views.py", "Tag.objects.filter(")).toContain("label");
+    expect(await complete("/p/models/blog/views.py", "Tag.objects.filter(")).toContain("slug");
+  });
+
+  it("prefers a model to a schema of the same name, and the source to a build copy", async () => {
+    ipc.files = {
+      "/p/api/models/__init__.py": model("Product", "name: str", "BaseModel"),
+      "/p/shop/models/__init__.py": "",
+      "/p/shop/models/product.py": model("Product", "title = models.CharField()"),
+      "/p/shop/models/schemas/__init__.py": model("Product", "name: str", "BaseModel"),
+      "/p/blog/models.py": model("Post", "product = models.ForeignKey(Product)"),
+      "/p/build/lib/shop/models.py": model("Product", "old = models.CharField()"),
+    };
+    const options = await complete("/p/core/views.py", "Product.objects.filter(");
+    expect(options).toContain("title");
+    expect(options).not.toContain("old");
+    // Also where the schema is, and for a relation.
+    expect(await complete("/p/api/views.py", "Product.objects.filter(")).toContain("title");
+    expect(await complete("/p/blog/views.py", "Post.objects.filter(product__")).toContain("product__title");
+  });
+
+  it("keeps a model that only inherits its fields, or has none of its own", async () => {
+    ipc.files = {
+      "/p/shop/models/__init__.py": model("Named", "title = models.CharField()"),
+      "/p/shop/models/product.py": model("Product", "objects = Manager()", "Named"),
+      "/p/accounts/models.py": model("User", "objects = Manager()", "AbstractUser"),
+      "/p/crm/models/__init__.py": model("User", "phone = models.CharField()"),
+      "/p/build/lib/shop/models.py": model("Product", "old = models.CharField()"),
+    };
+    expect(await complete("/p/shop/views.py", "Product.objects.filter(")).toEqual(["pk", "id", "title"]);
+    expect(await complete("/p/accounts/views.py", "User.objects.filter(")).toEqual(["pk", "id"]);
+  });
+
+  it("knows a model of a package by the base it imports from Django", async () => {
+    ipc.files = {
+      "/p/shop/models/__init__.py": "",
+      "/p/shop/models/product.py": `from django.db import models\n${model("Product", "objects = Manager()")}`,
+      "/p/shop/models/schema.py": model("Product", "name: str", "BaseModel"),
+      "/p/build/lib/shop/models.py": model("Product", "old = models.CharField()"),
+    };
+    expect(await complete("/p/shop/views.py", "Product.objects.filter(")).toEqual(["pk", "id"]);
+  });
+
+  it("takes the closest app that has the model", async () => {
+    ipc.files = {
+      "/p/blog/models.py": model("Tag", "slug = models.SlugField()"),
+      "/p/shop/models.py": model("Tag", "label = models.CharField()"),
+      "/p/shop/api/models/__init__.py": model("Order", "id: int", "BaseModel"),
+      "/p/tests/models.py": model("Dummy", "name = models.CharField()"),
+    };
+    expect(await complete("/p/shop/api/views.py", "Tag.objects.filter(")).toContain("label");
+    // No app of its own around it but `tests`: the folder's name still counts.
+    expect(await complete("/p/tests/shop/test_views.py", "Tag.objects.filter(")).toContain("label");
+  });
+
+  it("takes the last definition in a file, and reads many classes of the same names quickly", async () => {
+    const chain = ["Config(Base)", "Block(Config)", "Layer(Block)", "Output(Layer)"].map(
+      (c) => `class ${c}:\n    x = 1\n`,
+    );
+    ipc.files = {
+      "/p/shop/models.py": model("Tag", "old = models.CharField()") + model("Tag", "label = models.CharField()"),
+      "/p/ml/models/__init__.py": "",
+      ...Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`/p/ml/models/net${i}.py`, chain.join("")])),
+    };
+    expect(await complete("/p/shop/views.py", "Tag.objects.filter(")).toEqual(["pk", "id", "label"]);
+  });
+
+  it("knows which changed files can change the models", () => {
+    expect(["/p/shop/models.py", "/p/shop/models/__init__.py", "/p/shop/models/a/b.py"].every(isModels)).toBe(true);
+    // A folder renamed or moved comes without its files.
+    expect(["/p/shop/models", "/p/shop/models/a"].every(isModels)).toBe(true);
+    expect(["/p/shop", "/p/shop/views.py", "/p/shop/my_models.py", "/p/shop/models/a.txt"].some(isModels)).toBe(false);
   });
 });

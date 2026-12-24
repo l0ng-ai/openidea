@@ -91,6 +91,20 @@ fn desktop_id(state: &AppState) -> String {
 /// Printed before a probe's answer: shell start-up files and `wsl.exe` may print first.
 pub(crate) const PROBE_MARK: &str = "__OPENIDEA_PROBE__";
 
+/// What an unsupported remote operation's error names: the project kind the window actually
+/// targets, not one particular kind. `remote_download_local` and `remote_import_local` transfer
+/// files over the SSH session, so windows without one (WSL, dev containers, P2P) cannot serve
+/// them yet.
+fn unsupported_transfer_error(action: &str, target: &RemoteTarget) -> IdeError {
+    let (article, kind) = match target {
+        RemoteTarget::DevContainer { .. } => ("a", "dev container"),
+        RemoteTarget::Wsl { .. } => ("a", "WSL"),
+        RemoteTarget::Iroh { .. } => ("a", "P2P"),
+        RemoteTarget::Ssh { .. } => ("an", "SSH"),
+    };
+    IdeError::unavailable(format!("{action} is not supported in {article} {kind} project yet"))
+}
+
 /// One remote window's connection.
 pub struct Connection {
     peer: Peer,
@@ -1273,11 +1287,10 @@ pub async fn remote_connect(
             (peer, None, distro.clone(), format!("WSL: {distro}"))
         }
         RemoteTarget::DevContainer { folder, config } => {
-            let (peer, root, run) =
+            let (peer, root, run, hold) =
                 crate::remote_container::connect(&state, folder, config, replace, handler, &tail, &progress).await?;
             path = root;
-            // The MCP tools leave this container alone while a window is open in it.
-            attached = Some(state.host.dev_containers_attached.hold(run.container()));
+            attached = Some(hold);
             exec = Some(Arc::new(run));
             let name = std::path::Path::new(folder)
                 .file_name()
@@ -1687,6 +1700,60 @@ pub async fn remote_devcontainer_check_requirements(
             std::path::Path::new(&folder),
             &config,
             &ide_docker::DockerEndpoint::Default,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// The dev container of a local folder when its configuration changed since the IDE built it:
+/// opening the folder starts the old container as it is.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_config_change(
+    state: State<'_, AppState>,
+    folder: String,
+    config: String,
+) -> IdeResult<Option<ide_host::devcontainer_built::DevContainerConfigChange>> {
+    let data_dir = state.host.local_data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        ide_host::devcontainer_built::config_change(
+            &data_dir,
+            &ide_docker::DockerEndpoint::Default,
+            std::path::Path::new(&folder),
+            &config,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// Removes `container`, the dev container of a local folder, so that opening the folder builds
+/// a new one. Refused while a window is open in it.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_remove(
+    state: State<'_, AppState>,
+    folder: String,
+    config: String,
+    container: String,
+) -> IdeResult<()> {
+    let (data_dir, folder) = (state.host.local_data_dir.clone(), std::path::PathBuf::from(folder));
+    if !state.host.trust.trusted(&folder).unwrap_or(false) {
+        return Err(IdeError::unavailable(format!("Trust {} before rebuilding its container.", folder.display())));
+    }
+    if state.host.dev_containers_attached.contains(&container) {
+        return Err(IdeError::unavailable("The dev container is open in a window. Close that window to rebuild it."));
+    }
+    tokio::task::spawn_blocking(move || {
+        ide_host::devcontainer_built::remove_container(
+            &data_dir,
+            &ide_docker::DockerEndpoint::Default,
+            &folder,
+            &config,
+            &container,
         )
     })
     .await
@@ -2582,7 +2649,7 @@ pub async fn remote_import_local(
     let label = AppState::owner_window(window.label());
     let c = state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
     let Some(session) = c.session.clone() else {
-        return Err(IdeError::unavailable("Importing local files is not supported in a WSL project yet"));
+        return Err(unsupported_transfer_error("Importing local files", &c.target));
     };
     let cancel = state.host.begin_request(request);
     let result = async {
@@ -2622,7 +2689,7 @@ pub async fn remote_download_local(
     let label = AppState::owner_window(window.label());
     let c = state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
     let Some(session) = c.session.clone() else {
-        return Err(IdeError::unavailable("Downloading files is not supported in a WSL project yet"));
+        return Err(unsupported_transfer_error("Downloading files", &c.target));
     };
     let cancel = state.host.begin_request(request);
     let result = async {
@@ -2822,6 +2889,35 @@ mod tests {
         assert_eq!(forward_route(&iroh, Some("selenium")), None);
         assert_eq!(forward_route(&wsl, None), Some(ForwardRoute::Wsl));
         assert_eq!(forward_route(&wsl, Some("selenium")), None);
+    }
+
+    #[test]
+    fn unsupported_transfer_errors_name_the_project_kind() {
+        let container = RemoteTarget::DevContainer { folder: "/work/app".into(), config: String::new() };
+        let wsl = RemoteTarget::Wsl { distro: "Ubuntu".into() };
+        let iroh = RemoteTarget::Iroh { host: "abc123endpoint".into() };
+        let ssh = RemoteTarget::Ssh { config: "box".into() };
+        assert_eq!(
+            unsupported_transfer_error("Downloading files", &container).message,
+            "Downloading files is not supported in a dev container project yet"
+        );
+        assert_eq!(
+            unsupported_transfer_error("Downloading files", &wsl).message,
+            "Downloading files is not supported in a WSL project yet"
+        );
+        assert_eq!(
+            unsupported_transfer_error("Importing local files", &iroh).message,
+            "Importing local files is not supported in a P2P project yet"
+        );
+        assert_eq!(
+            unsupported_transfer_error("Importing local files", &ssh).message,
+            "Importing local files is not supported in an SSH project yet"
+        );
+        for target in [&container, &wsl, &iroh, &ssh] {
+            let e = unsupported_transfer_error("Downloading files", target);
+            assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
+            assert!(!e.message.contains("WSL") || matches!(target, RemoteTarget::Wsl { .. }));
+        }
     }
 
     #[test]
@@ -3191,6 +3287,8 @@ ide_command::desktop_domain!(
     remote_connect,
     remote_current,
     remote_devcontainer_check_requirements,
+    remote_devcontainer_config_change,
+    remote_devcontainer_remove,
     remote_devcontainer_resources,
     remote_devcontainer_set_limits,
     remote_disconnect,

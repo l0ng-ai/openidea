@@ -45,6 +45,7 @@ import { useRowHeight } from "@/ui/density";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { basename, dirname, openLocation } from "../common/open";
 import { CodePreview, MatchText, ReplaceDiffPreview } from "./parts";
+import { useEnclosingFunction } from "./enclosing";
 import { clearPreviewCache } from "./preview";
 import { confirmReplacement } from "./ReplaceAllConfirmation";
 import {
@@ -109,6 +110,8 @@ const POPUP_MAX_MATCHES = 2000;
 const SEARCH_DEBOUNCE_MS = 150;
 const ROW = 24;
 
+const FIND_FIELD_SELECTOR = "[data-find-field] :is(input, textarea)";
+
 export function FindInFilesOverlay() {
   const open = useFindPopup((s) => s.open);
   return open ? <FindInFilesDialog /> : null;
@@ -161,6 +164,7 @@ function FindInFilesDialog() {
   const [progress, setProgress] = useState<ReplaceProgress | null>(null);
   const busy = !!running;
   const patternRef = useRef<HTMLInputElement>(null);
+  const lastFieldRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const patternBoxRef = useRef<HTMLDivElement>(null);
   const replaceBoxRef = useRef<HTMLDivElement>(null);
@@ -191,7 +195,7 @@ function FindInFilesDialog() {
         !e.altKey &&
         !e.shiftKey &&
         e.target instanceof HTMLElement &&
-        e.target.matches("[data-find-field] :is(input, textarea)"),
+        e.target.matches(FIND_FIELD_SELECTOR),
     );
     return () => {
       release();
@@ -383,10 +387,10 @@ function FindInFilesDialog() {
         query,
         replacement: s.replacement,
         preserveCase: s.preserveCase,
-        targets: allInScope ? skipTargets(rows, marks) : replaceTargets(usages),
+        targets: allInScope ? skipTargets(marks) : replaceTargets(usages),
         allInScope,
       },
-      setProgress,
+      { onProgress: setProgress },
     );
     setRunning(run);
     try {
@@ -512,7 +516,7 @@ function FindInFilesDialog() {
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
-    const inField = target.matches("[data-find-field] :is(input, textarea)");
+    const inField = target.matches(FIND_FIELD_SELECTOR);
     if (e.key === "Backspace" && e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       clearOptions();
@@ -585,9 +589,33 @@ function FindInFilesDialog() {
   const navigationHint =
     s.pattern.includes("\n") && nextKey && previousKey ? tx`Use ${nextKey} and ${previousKey} to select usages` : "";
 
+  const onFieldFocus = ({ target }: React.FocusEvent<HTMLDivElement>) => {
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) lastFieldRef.current = target;
+  };
+
+  const focusLastField = () => {
+    const last = lastFieldRef.current;
+    (last?.isConnected ? last : patternRef.current)?.focus({ preventScroll: true });
+  };
+
+  // Clicking the label focuses the checkbox. Space (detail 0) should leave focus there.
+  const onToolsClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.detail > 0 && e.target instanceof Element && e.target.closest(`label.${styles.maskToggle}`)) {
+      focusLastField();
+    }
+  };
+
+  // The list doesn't take focus. Return it to the field that handles keyboard navigation.
+  const onResultsMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || document.activeElement?.matches(FIND_FIELD_SELECTOR)) return;
+    e.preventDefault();
+    focusLastField();
+  };
+
   const resultsBox = (
     <div
       ref={resultsRef}
+      onMouseDown={onResultsMouseDown}
       className={clsx(styles.results, stale && styles.outdated)}
       data-stale={stale || undefined}
       aria-busy={stale || state.status === "searching"}
@@ -639,6 +667,7 @@ function FindInFilesDialog() {
                   source={{ path: r.path, line: r.line, col: r.textCol }}
                 />
               </span>
+              {!phone && <RowFunction row={r} active={st.active} />}
               <span className={clsx(styles.rowLocation, st.active && styles.rowLocationActive)}>
                 <span
                   className={clsx(styles.rowFile, repeatedFile && styles.rowFileRepeated)}
@@ -710,7 +739,7 @@ function FindInFilesDialog() {
             </>
           )}
           {(!phone || showOptions) && (
-            <div className={styles.tools}>
+            <div className={styles.tools} onClick={onToolsClick}>
               <Checkbox
                 className={styles.maskToggle}
                 checked={s.maskEnabled}
@@ -758,7 +787,7 @@ function FindInFilesDialog() {
           )}
         </header>
         <div className={styles.fields}>
-          <div data-find-field ref={patternBoxRef}>
+          <div data-find-field ref={patternBoxRef} onFocus={onFieldFocus}>
             <SearchField
               ref={patternRef}
               data-autofocus
@@ -801,7 +830,7 @@ function FindInFilesDialog() {
           </div>
           {state.status === "invalid" && state.error && <div className={styles.error}>{state.error}</div>}
           {s.replace && (
-            <div data-find-field ref={replaceBoxRef}>
+            <div data-find-field ref={replaceBoxRef} onFocus={onFieldFocus}>
               <SearchField
                 value={s.replacement}
                 onChange={(v) => set({ replacement: v })}
@@ -1054,6 +1083,16 @@ function FindInFilesDialog() {
 }
 
 /** IDEA's header count: shown once something matched. */
+/** The function or method the result is in, beside its file as in IDEA. */
+function RowFunction({ row, active }: { row: MatchRow; active: boolean }) {
+  const name = useEnclosingFunction(row);
+  return name === null ? null : (
+    <span className={clsx(styles.rowFunction, active && styles.rowLocationActive)} title={name}>
+      {name}
+    </span>
+  );
+}
+
 function statusText(s: FindState): string {
   if (!s.matchCount) return "";
   const key = s.summary?.limitHit ? "search.find.matchesIncomplete" : "search.find.matches";

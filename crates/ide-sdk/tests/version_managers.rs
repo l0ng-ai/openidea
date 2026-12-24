@@ -32,7 +32,7 @@ fn find<'a>(sdks: &'a [Sdk], dir: &Path) -> &'a Sdk {
 #[test]
 fn mise_and_asdf_installs_are_detected_and_pinned_versions_used() {
     let tmp = tempfile::tempdir().unwrap();
-    let tmp = dunce::canonicalize(tmp.path()).unwrap();
+    let tmp = ide_core::canonicalize(tmp.path()).unwrap();
     let mise = tmp.join("mise");
     let asdf = tmp.join("asdf");
     // SAFETY: the only test in this binary that writes the environment; the daemon
@@ -179,7 +179,7 @@ fn mise_and_asdf_installs_are_detected_and_pinned_versions_used() {
 #[test]
 fn maven_daemon_run_configs_follow_the_setting_and_the_jdk() {
     let tmp = tempfile::tempdir().unwrap();
-    let tmp = dunce::canonicalize(tmp.path()).unwrap();
+    let tmp = ide_core::canonicalize(tmp.path()).unwrap();
     let project = tmp.join("project");
     write(&project.join("pom.xml"), "<project/>");
     let mvnd = tmp.join("mvnd");

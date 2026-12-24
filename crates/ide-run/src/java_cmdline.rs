@@ -154,6 +154,12 @@ fn path_options(args: &[String]) -> (Option<usize>, Option<usize>) {
     (cp, mp)
 }
 
+/// The classpath and module path entries of `java` arguments, as [`classpath_entries`].
+pub fn launch_paths(args: &[String], cwd: &Path, windows: bool) -> Vec<PathBuf> {
+    let (cp, mp) = path_options(args);
+    [cp, mp].into_iter().flatten().flat_map(|at| classpath_entries(&args[at], cwd, windows)).collect()
+}
+
 /// Where the VM options of `java` arguments end: the index of the main class, `-jar` or
 /// `-m` / `--module` (the arguments' length when there is none).
 pub fn vm_options_end(args: &[String]) -> usize {
@@ -271,13 +277,24 @@ pub fn classpath_too_long(
     extra_args_len: usize,
     windows: bool,
 ) -> bool {
+    paths_too_long(java, class_paths, module_paths, extra_args_len.max(OTHER_ARGS_RESERVE), windows)
+}
+
+/// [`classpath_too_long`] for a launcher whose other arguments are known: `other_args_len`
+/// characters exactly, as [`command_line_length`] counts them, with no reserve on top.
+pub fn paths_too_long(
+    java: &Path,
+    class_paths: &[String],
+    module_paths: &[String],
+    other_args_len: usize,
+    windows: bool,
+) -> bool {
     if class_paths.is_empty() {
         return false;
     }
     let sep = if windows { ";" } else { ":" };
     let (cp, mp) = (class_paths.join(sep), module_paths.join(sep));
-    let reserve = extra_args_len.max(OTHER_ARGS_RESERVE);
-    let len = java.as_os_str().len() + cp.len() + mp.len() + 64 + reserve;
+    let len = java.as_os_str().len() + cp.len() + mp.len() + 64 + other_args_len;
     let limit = command_line_limit(windows);
     len > limit || cp.len() > limit || mp.len() > limit
 }
@@ -288,6 +305,14 @@ pub fn pathing_jar(class_paths: &[String], cwd: &Path, windows: bool, temp_dir: 
     let file = temp_file(temp_dir, "jar");
     let entries = classpath_entries(&class_paths.join(if windows { ";" } else { ":" }), cwd, windows);
     write_pathing_jar(&entries, &file)?;
+    Ok(file)
+}
+
+/// A temporary `@argfile` holding `text` (see [`argfile_text`]).
+pub fn write_argfile(text: &str, temp_dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(temp_dir)?;
+    let file = temp_file(temp_dir, "argfile");
+    std::fs::write(&file, text)?;
     Ok(file)
 }
 
@@ -664,7 +689,7 @@ mod tests {
     fn pathing_jar_runs_with_a_local_jdk() {
         let Some(home) = std::env::var_os("JAVA_HOME").map(PathBuf::from).or_else(|| {
             let java = ide_core::process::find_executable("java", &std::env::var_os("PATH").unwrap_or_default())?;
-            dunce::canonicalize(java).ok()?.parent()?.parent().map(Path::to_path_buf)
+            ide_core::canonicalize(java).ok()?.parent()?.parent().map(Path::to_path_buf)
         }) else {
             return;
         };

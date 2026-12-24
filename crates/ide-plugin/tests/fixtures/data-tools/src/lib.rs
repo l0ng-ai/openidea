@@ -64,7 +64,7 @@ impl McpProvider for DataTools {
                 host::run_process("sh", &[], None)?;
                 Ok("unexpected".into())
             }
-            "present" => {
+            "present" | "launch" | "launch_unconfirmed" | "launch_read_only" => {
                 let args: serde_json::Value =
                     serde_json::from_str(arguments).map_err(|e| Error::Invalid(e.to_string()))?;
                 let action = args["text"].as_str().unwrap_or_default();
@@ -101,6 +101,9 @@ impl McpProvider for DataTools {
                     }
                     "exec-cmd" => {
                         let _ = host::execute_command("plugin.test.data-tools.sources", None)?;
+                    }
+                    action if action.starts_with("exec:") => {
+                        let _ = host::execute_command(&action["exec:".len()..], Some("configuration"))?;
                     }
                     other => return Err(Error::Invalid(format!("unknown action {other}"))),
                 }

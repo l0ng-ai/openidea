@@ -14,6 +14,7 @@ pub use background::{BackgroundProjects, McpBackgroundHold, McpBackgroundProject
 pub use requests::Requests;
 mod files;
 mod http;
+mod language;
 mod page;
 mod plugins;
 pub mod reports;
@@ -86,6 +87,79 @@ fn allowed(tool: &ide_mcp::Tool, trusted: bool) -> bool {
     trusted || tool.read_only
 }
 
+/// Built-in IDE tools that duplicate native agent CLI file, text-search, shell, and Git tools.
+/// Omitted from `tools/list` when `mcpServer.toolProfile == "ideOnly"`.
+const CLI_OVERLAPPING_TOOLS: &[&str] = &[
+    "read_file",
+    "list_directory_tree",
+    "search_text",
+    "search_regex",
+    "search_file",
+    "create_new_file",
+    "apply_patch",
+    "run_command",
+    "wait_for_run",
+    "send_run_input",
+    "stop_run",
+    "get_run_status",
+    "read_run_output",
+    "list_runs",
+    "get_repositories",
+    "git_status",
+    "git_diff",
+];
+
+#[derive(Default)]
+struct ContextualOmissions {
+    database: bool,
+    devcontainer: bool,
+    http_client: bool,
+    plugin_views: bool,
+}
+
+impl ContextualOmissions {
+    fn omits(&self, group: &str, name: &str) -> bool {
+        (self.database && group == "Database")
+            || (self.devcontainer && group == "Dev Containers")
+            || (self.http_client && group == "HTTP Client")
+            || (self.plugin_views && matches!(name, "list_plugin_views" | "reveal_plugin_view"))
+    }
+}
+
+/// Computes which optional tool groups have no backing assets in `root`, without opening any
+/// unloaded background project.
+fn contextual_omissions(host: &Host, root: &Path) -> ContextualOmissions {
+    if root.as_os_str().is_empty() {
+        return ContextualOmissions::default();
+    }
+    let has_db = ide_db::source::load(root)
+        .unwrap_or_default()
+        .into_iter()
+        .chain(ide_db::source::load_global(&host.data_dir).unwrap_or_default())
+        .any(|s| s.plugin_owner.is_none());
+    let has_devcontainer = !devcontainer::config_files(root).is_empty();
+    let has_plugin_views = host.plugin_host().is_some_and(|plugins| !plugins.plugin_views(root).is_empty());
+    // Only hide HTTP Client tools once a loaded project's index has finished scanning with no
+    // `.http` / `.rest` files, so nothing is prematurely hidden during initial indexing.
+    let loaded_project = {
+        let projects = host.projects.read();
+        projects.iter().find(|(w, p)| !p.light && Host::is_project_window(w) && p.root == root).map(|(_, p)| p.clone())
+    }
+    .or_else(|| host.mcp_background.project(host, root));
+    let omit_http = loaded_project.is_some_and(|project| {
+        let status = project.index.status();
+        !status.indexing
+            && status.files > 0
+            && project.index.files_with_extensions(&["http".into(), "rest".into()], 1).is_empty()
+    });
+    ContextualOmissions {
+        database: !has_db,
+        devcontainer: !has_devcontainer,
+        http_client: omit_http,
+        plugin_views: !has_plugin_views,
+    }
+}
+
 /// The tools turned off in Settings › Exposed IDE Tools (the IDE's own settings, never a project's).
 fn disabled_tools(host: &Host) -> Vec<String> {
     host.global_settings.effective().mcp_server.disabled_tools
@@ -104,8 +178,19 @@ fn tool_list(host: &Host, root: &Path, trusted: bool) -> Vec<(&'static str, ide_
 }
 
 fn tools_for(host: &Host, root: &Path, trusted: bool) -> Vec<ide_mcp::Tool> {
-    let disabled = disabled_tools(host);
-    tool_list(host, root, trusted).into_iter().map(|(_, t)| t).filter(|t| !disabled.contains(&t.name)).collect()
+    let settings = host.global_settings.effective().mcp_server;
+    let ide_only = settings.tool_profile == ide_core::settings::McpToolProfile::IdeOnly;
+    let omissions =
+        if settings.contextual_tools { contextual_omissions(host, root) } else { ContextualOmissions::default() };
+    tool_list(host, root, trusted)
+        .into_iter()
+        .filter(|(group, t)| {
+            !settings.disabled_tools.contains(&t.name)
+                && (!ide_only || !CLI_OVERLAPPING_TOOLS.contains(&t.name.as_str()))
+                && !omissions.omits(group, &t.name)
+        })
+        .map(|(_, t)| t)
+        .collect()
 }
 
 /// A plugin's tool as clients see it: it takes `projectPath` like every other tool, which the
@@ -139,6 +224,15 @@ pub(crate) fn list_tools_for_window(host: &Host, window: &str) -> Vec<(&'static 
     match host.project(window).ok().filter(|p| !p.light) {
         Some(project) => tool_list(host, &project.root, project.is_trusted()),
         None => tool_list(host, Path::new(""), true),
+    }
+}
+
+/// Count of built-in IDE and plugin-contributed MCP tools currently exposed to `window` after
+/// applying `disabledTools`, `toolProfile`, and `contextualTools` (for Agent Observability).
+pub(crate) fn active_tool_count_for_window(host: &Host, window: &str) -> u32 {
+    match host.project(window).ok().filter(|p| !p.light) {
+        Some(project) => tools_for(host, &project.root, project.is_trusted()).len() as u32,
+        None => tools_for(host, Path::new(""), true).len() as u32,
     }
 }
 
@@ -193,7 +287,7 @@ impl Registry {
     /// a background project that is not loaded is judged as its open will judge it.
     fn lists_as_trusted(&self, root: &Path) -> Result<bool, String> {
         if let Some((_, project)) = self.window(root)? {
-            return Ok(project.is_trusted());
+            return Ok(tool::trusted_in(&self.0.trust, &project, root));
         }
         if let Some(project) = self.0.mcp_background.project(&self.0, root) {
             return Ok(project.is_trusted());
@@ -204,6 +298,20 @@ impl Registry {
         Err("project is no longer open".into())
     }
 }
+/// Whether `caller` is in a scheduled turn of an [`AgentAutomation`] whose `allow_agent_schedule`
+/// flag is enabled (falls back to `task_automation_id` while `session/new` is still connecting).
+fn can_self_schedule(host: &Host, caller: &ide_agent::McpCallerSession) -> bool {
+    if !caller.is_automation_session || !caller.in_scheduled_turn {
+        return false;
+    }
+    caller
+        .active_automation_id
+        .as_deref()
+        .or(caller.task_automation_id.as_deref())
+        .and_then(|id| host.automations.get(id))
+        .is_some_and(|auto| auto.allow_agent_schedule)
+}
+
 impl ToolRegistry for Registry {
     fn projects(&self) -> Vec<PathBuf> {
         // Window projects only: a background project is reached through `resolve`, so a
@@ -225,20 +333,38 @@ impl ToolRegistry for Registry {
         }
         background::serving_root(&self.0, path, within)
     }
+    fn refusal(&self, path: &Path) -> String {
+        background::refusal(&self.0, path).to_owned()
+    }
     fn tools(&self, root: &Path) -> Result<Vec<ide_mcp::Tool>, String> {
         let trusted = self.lists_as_trusted(root)?;
         Ok(tools_for(&self.0, root, trusted))
     }
     fn has_attached_projects(&self, root: &Path) -> bool {
-        !tool::trusted_attachments(&self.0.trust, root).is_empty()
+        let window = self.window(root).ok().flatten();
+        let main = window.as_ref().map_or(root, |(_, project)| &project.root);
+        !tool::trusted_neighbours(&self.0.trust, main, root).is_empty()
+    }
+    fn tools_for_session(&self, root: &Path, session_nonce: Option<&str>) -> Result<Vec<ide_mcp::Tool>, String> {
+        let mut tools = self.tools(root)?;
+        let caller = session_nonce.and_then(|n| self.0.automations.resolve_mcp_caller(&self.0, n));
+        if !caller.as_ref().is_some_and(|c| can_self_schedule(&self.0, c)) {
+            tools.retain(|t| t.name != "schedule_next_run");
+        }
+        if caller.as_ref().is_some_and(|c| c.in_scheduled_turn) {
+            tools.retain(|t| t.name != "save_automation" && t.name != "control_automation");
+        }
+        Ok(tools)
     }
     fn tools_without_project(&self) -> Vec<ide_mcp::Tool> {
-        tools_for(&self.0, Path::new(""), true)
+        let mut tools = tools_for(&self.0, Path::new(""), true);
+        tools.retain(|t| t.name != "schedule_next_run");
+        tools
     }
     fn tools_for_session_nonce(&self, session_nonce: &str) -> Option<Vec<ide_mcp::Tool>> {
         let caller = self.0.automations.resolve_mcp_caller(&self.0, session_nonce)?;
         Some(if caller.is_automation_session {
-            automations::standalone_task_tools()
+            automations::standalone_task_tools(can_self_schedule(&self.0, &caller))
         } else {
             self.tools_without_project()
         })
@@ -346,14 +472,15 @@ impl ToolRegistry for Registry {
         // Found again: a plugin can change while a background project opens, and the call
         // runs the tool as it is now.
         let found = self.find(root, name).ok_or_else(unknown)?;
-        if found.writes() {
-            project.require_trust().map_err(|e| ToolCallError::Failed(e.message))?;
+        if found.writes() && !tool::trusted_in(&self.0.trust, &project, root) {
+            return Err(ToolCallError::Failed(crate::project::RESTRICTED_MODE.into()));
         }
         let tool = match found {
             Found::Plugin { plugins, plugin, tool, metadata } => {
                 return self.call_plugin(
                     window,
                     project,
+                    root,
                     plugins,
                     plugin,
                     tool,
@@ -372,6 +499,7 @@ impl ToolRegistry for Registry {
         let call = tool::Call {
             host: self.0.clone(),
             project,
+            root: root.to_path_buf(),
             window,
             args,
             cancel: cancel.clone(),
@@ -433,6 +561,7 @@ impl Registry {
         &self,
         window: String,
         project: Arc<crate::Project>,
+        root: &Path,
         plugins: Arc<crate::plugins::PluginHost>,
         plugin: String,
         tool: String,
@@ -450,7 +579,7 @@ impl Registry {
         let confirm_wait = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let full_tool_name = metadata.name.clone();
         let plugin_name = plugins
-            .list(Some(&project.root))
+            .list(Some(root))
             .plugins
             .into_iter()
             .find(|p| p.id == plugin)
@@ -461,6 +590,7 @@ impl Registry {
             let call = tool::Call {
                 host: self.0.clone(),
                 project: project.clone(),
+                root: root.to_path_buf(),
                 window: window.clone(),
                 args,
                 cancel: cancel.clone(),
@@ -476,11 +606,12 @@ impl Registry {
                 self.0.runtime.block_on(call.confirm(&metadata.description, None))?;
             }
             if !metadata.read_only {
-                project.require_trust()?;
+                call.require_trust()?;
             }
             let invocation = ide_plugin::Invocation {
                 client: Host::is_project_window(&window).then_some(window),
-                workspace_root: Some(project.root.clone()),
+                workspace_root: Some(root.to_path_buf()),
+                confirmed_tool_call: metadata.destructive && !metadata.read_only,
                 ..Default::default()
             };
             plugins.call_mcp_tool(&plugin, &tool, arguments, invocation, &cancel)

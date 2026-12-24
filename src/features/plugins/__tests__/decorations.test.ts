@@ -16,6 +16,7 @@ import { handleRuntimeEvent } from "../runtimeUi";
 import { defineCoreUiPoints } from "../corePoints";
 import { syncUiContributions } from "../projection";
 import { projectMarkerIcon } from "../markerIcons";
+import { hideContextMenu, useContextMenuStore } from "@/ui/Menu";
 
 const { openUrl } = vi.hoisted(() => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
@@ -157,6 +158,98 @@ it("draws inline labels over the character they mark without adding text, and ma
   await vi.waitFor(() => expect(drawn()).toEqual([["a", "😀"]]));
   setPluginDecorations("test", []);
   await vi.waitFor(() => expect(drawn()).toEqual([]));
+});
+
+it("applies typography overrides to marks, after labels, and inline labels", async () => {
+  const at = (col: number) => ({ line: 0, col });
+  const full = { family: "editor" as const, sizePercent: 150, weight: "bold" as const, style: "italic" as const };
+  const styled = {
+    range,
+    style: "highlight",
+    hover: null,
+    after: " + note",
+    markdownHover: null,
+    colors: null,
+    font: full,
+  };
+  setPluginDecorations("test", [{ ...set(), items: [styled] }]);
+  const styleText = (el: Element | null | undefined) => el?.getAttribute("style") ?? "";
+  const mark = [...editor.view.contentDOM.querySelectorAll<HTMLElement>("span")].find((el) => el.textContent === "te");
+  expect(styleText(mark)).toContain("font-family: var(--openidea-editor-font, var(--font-mono))");
+  expect(styleText(mark)).toContain("font-size: 150%");
+  expect(styleText(mark)).toContain("font-weight: 700");
+  expect(styleText(mark)).toContain("font-style: italic");
+  const after = editor.view.dom.querySelector(".cm-plugin-after")?.firstElementChild;
+  expect(styleText(after)).toContain("font-size: 150%");
+  expect(styleText(after)).toContain("font-weight: 700");
+
+  // A partial override only sets its own dimension, and an empty style is kept when font is set.
+  setPluginDecorations("test", [
+    {
+      ...set(),
+      items: [
+        {
+          range,
+          style: "",
+          hover: null,
+          after: null,
+          markdownHover: null,
+          colors: null,
+          font: { weight: "semibold" as const },
+        },
+        {
+          range: { start: at(0), end: at(0) },
+          style: "",
+          hover: null,
+          after: null,
+          markdownHover: null,
+          colors: null,
+          label: "L",
+          font: { family: "ui" as const, sizePercent: 80, weight: "medium" as const, style: "normal" as const },
+        },
+      ],
+    },
+  ]);
+  await vi.waitFor(() =>
+    expect(
+      [...editor.view.contentDOM.querySelectorAll<HTMLElement>("span")].some((el) => el.textContent === "te"),
+    ).toBe(true),
+  );
+  const partial = [...editor.view.contentDOM.querySelectorAll<HTMLElement>("span")].find(
+    (el) => el.textContent === "te",
+  );
+  expect(styleText(partial)).toContain("font-weight: 600");
+  expect(styleText(partial)).not.toContain("font-family");
+  expect(styleText(partial)).not.toContain("font-size");
+  const label = editor.view.contentDOM.querySelector<HTMLElement>('[data-label="L"]')!;
+  expect(label.style.getPropertyValue("--label-font-family")).toBe("var(--font-ui)");
+  expect(label.style.getPropertyValue("--label-font-size")).toBe("80%");
+  expect(label.style.getPropertyValue("--label-font-weight")).toBe("500");
+  expect(label.style.getPropertyValue("--label-font-style")).toBe("normal");
+
+  // Invalid or unknown font values are dropped defensively rather than injected.
+  setPluginDecorations("test", [
+    {
+      ...set(),
+      items: [
+        {
+          range,
+          style: "",
+          hover: null,
+          after: null,
+          markdownHover: null,
+          colors: null,
+          font: { family: "serif" as never, sizePercent: 20, weight: "heavy" as never, style: "oblique" as never },
+        },
+      ],
+    },
+  ]);
+  await vi.waitFor(() =>
+    expect(
+      [...editor.view.contentDOM.querySelectorAll<HTMLElement>("span")].some((el) => el.textContent === "te"),
+    ).toBe(false),
+  );
+  setPluginDecorations("test", []);
 });
 
 it("draws a label that would cross the text's right edge leftwards from its character", async () => {
@@ -916,6 +1009,57 @@ it("does not run a card action after the document changed", async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(run).not.toHaveBeenCalled();
   } finally {
+    cleanup();
+  }
+});
+
+it("shows up to four card actions as buttons and no More Actions button", async () => {
+  const card = await openActionHover(Array.from({ length: 4 }, (_, i) => cardAction({ label: `A${i}` })));
+  const buttons = [...card.querySelectorAll<HTMLButtonElement>("button.cm-plugin-card-action")];
+  expect(buttons.map((b) => b.textContent)).toEqual(["A0", "A1", "A2", "A3"]);
+  expect(card.querySelector("button.cm-plugin-card-more")).toBeNull();
+});
+
+it("puts the actions past the third in a More Actions menu that runs them and closes the card", async () => {
+  const actions = Array.from({ length: 8 }, (_, i) =>
+    cardAction({ label: `A${i}`, argument: `token-${i}`, icon: i === 5 ? "run" : null }),
+  );
+  const { card, run, cleanup } = await openCardWithCommand(actions);
+  try {
+    const buttons = [...card.querySelectorAll<HTMLButtonElement>("button.cm-plugin-card-action")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["A0", "A1", "A2"]);
+    const more = card.querySelector<HTMLButtonElement>("button.cm-plugin-card-more")!;
+    expect(more.parentElement).toBe(buttons[0]!.parentElement);
+    expect(more.previousElementSibling).toBe(buttons[2]);
+    expect(more.type).toBe("button");
+    expect(more.getAttribute("aria-label")).toBe("More Actions");
+    expect(more.title).toBe("More Actions");
+    expect(more.getAttribute("aria-haspopup")).toBe("menu");
+    expect(more.querySelector("svg")).not.toBeNull();
+    more.click();
+    const menu = useContextMenuStore.getState().menu!;
+    expect(menu.owner).toBe(more);
+    const items = menu.items as Array<{ label: string; icon?: string; run: () => void }>;
+    expect(items.map((item) => item.label)).toEqual(["A3", "A4", "A5", "A6", "A7"]);
+    expect(items.map((item) => item.icon)).toEqual([undefined, undefined, "run", undefined, undefined]);
+
+    // The menu is drawn outside the card: pointing at it, or Escape in it, keeps the card open.
+    more.setAttribute("data-context-menu-open", "");
+    const outside = document.createElement("div");
+    outside.setAttribute("role", "menu");
+    document.body.append(outside);
+    outside.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 5000, clientY: 5000 }));
+    outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(card.isConnected).toBe(true);
+    outside.remove();
+
+    items[2]!.run();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]!.slice(0, 3)).toEqual(["test", "open-decoration", "token-5"]);
+    expect(card.isConnected).toBe(false);
+  } finally {
+    hideContextMenu();
     cleanup();
   }
 });

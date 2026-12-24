@@ -86,7 +86,7 @@ pub fn repo() -> Option<Repo> {
         return None;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     let status = Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap();
     assert!(status.success());
     let url = file_url(&base.join("repo"));

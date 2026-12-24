@@ -141,7 +141,7 @@ pub fn discover_memories(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Age
     let mut all_workspaces: Vec<(PathBuf, Option<String>)> = Vec::new();
 
     for ws in workspaces {
-        let canon = dunce::canonicalize(ws).unwrap_or_else(|_| ws.clone());
+        let canon = ide_core::canonicalize(ws).unwrap_or_else(|_| ws.clone());
         if seen_workspaces.insert(canon) {
             all_workspaces.push((ws.clone(), None));
         }
@@ -150,7 +150,7 @@ pub fn discover_memories(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Age
     let base_workspaces: Vec<PathBuf> = all_workspaces.iter().map(|(w, _)| w.clone()).collect();
     for ws in &base_workspaces {
         for sub in monorepo_subdirs(ws, 2) {
-            let sub_canon = dunce::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
+            let sub_canon = ide_core::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
             if seen_workspaces.insert(sub_canon) {
                 let prefix =
                     sub.strip_prefix(ws).ok().map(|p| p.to_string_lossy().replace('\\', "/")).filter(|s| !s.is_empty());
@@ -160,7 +160,7 @@ pub fn discover_memories(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Age
     }
 
     let mut push = |mut entry: AgentMemoryEntry| {
-        let canon = dunce::canonicalize(&entry.path.0).unwrap_or_else(|_| entry.path.0.clone());
+        let canon = ide_core::canonicalize(&entry.path.0).unwrap_or_else(|_| entry.path.0.clone());
         entry.path = canon.clone().into();
         if let Some(&idx) = path_index.get(&canon) {
             let existing = &mut out[idx];
@@ -454,9 +454,9 @@ pub fn discover_memories_with_plugins(
 ) -> Vec<AgentMemoryEntry> {
     let mut out = discover_memories(workspaces, home);
     let mut seen: HashSet<PathBuf> =
-        out.iter().map(|e| dunce::canonicalize(&e.path.0).unwrap_or_else(|_| e.path.0.clone())).collect();
+        out.iter().map(|e| ide_core::canonicalize(&e.path.0).unwrap_or_else(|_| e.path.0.clone())).collect();
     for mut entry in projected {
-        let canon = dunce::canonicalize(&entry.path.0).unwrap_or_else(|_| entry.path.0.clone());
+        let canon = ide_core::canonicalize(&entry.path.0).unwrap_or_else(|_| entry.path.0.clone());
         entry.path = canon.clone().into();
         if seen.insert(canon) {
             out.push(entry);
@@ -719,6 +719,12 @@ pub fn create_memory(
         }
     };
 
+    if input.target != AgentMemoryCreateTarget::AgentsMd {
+        // As New File: a rule of this name may be the user's own, so creating never replaces it.
+        ide_vfs::create_file_bytes(&dest, formatted.as_bytes()).map_err(|e| e.message)?;
+        return Ok(dest);
+    }
+
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -788,8 +794,11 @@ pub fn reset_provider_memory(provider: &str, workspaces: &[PathBuf], home: Optio
     let mut removed = 0u32;
     match provider_key(provider) {
         "claude" => {
-            for dir in claude_auto_memory_dirs(&home.join(".claude"), home, workspaces) {
-                for f in markdown_files(&dir, 2) {
+            let dirs = claude_auto_memory_dirs(&home.join(".claude"), home, workspaces);
+            // `autoMemoryDirectory` can name any folder.
+            refuse_home_folder("Claude", &dirs, home)?;
+            for dir in dirs {
+                for f in resettable_notes(&dir) {
                     if std::fs::remove_file(f).is_ok() {
                         removed += 1;
                     }
@@ -797,12 +806,11 @@ pub fn reset_provider_memory(provider: &str, workspaces: &[PathBuf], home: Optio
             }
         }
         "codex" => {
-            for rel in [".codex/memories", ".codex/memories_v2"] {
-                let root = home.join(rel);
-                if !root.is_dir() {
-                    continue;
-                }
-                for f in markdown_files(&root, 2) {
+            let roots = [".codex/memories", ".codex/memories_v2"].map(|rel| home.join(rel));
+            // Either folder may be a link.
+            refuse_home_folder("Codex", &roots, home)?;
+            for root in roots {
+                for f in resettable_notes(&root) {
                     if std::fs::remove_file(f).is_ok() {
                         removed += 1;
                     }
@@ -826,6 +834,28 @@ pub fn reset_provider_memory(provider: &str, workspaces: &[PathBuf], home: Optio
 }
 
 // ─── Internal Helpers: Parsing, Validation & Discovery ───────────────────────────────
+
+/// In the home folder, or a folder above it, notes can't be told apart from the user's own files.
+/// Every folder is checked before the first deletion, so a refused reset changes nothing.
+fn refuse_home_folder(agent: &str, dirs: &[PathBuf], home: &Path) -> Result<(), String> {
+    let real = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let real_home = real(home);
+    match dirs.iter().find(|dir| real_home.starts_with(real(dir))) {
+        Some(dir) => Err(format!(
+            "{agent}'s memory folder `{}` contains your home folder, so nothing was deleted",
+            dir.display()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The notes a reset of the memory folder `dir` deletes. A link inside it leads to files that
+/// aren't the agent's memory, so those stay; `dir` itself may be a link to where the notes live.
+fn resettable_notes(dir: &Path) -> Vec<PathBuf> {
+    // The walk is two levels deep, so checking each file's parent covers every folder under `dir`.
+    let owned = |folder: &Path| folder == dir || std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir());
+    markdown_files(dir, 2).into_iter().filter(|f| f.parent().is_some_and(owned)).collect()
+}
 
 fn validate_slug(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches(".instructions.md").trim_end_matches(".mdc").trim_end_matches(".md");
@@ -900,7 +930,7 @@ fn claude_auto_memory_dirs(claude_home: &Path, home: &Path, workspaces: &[PathBu
     let mut seen = HashSet::new();
     let mut push = |p: PathBuf| {
         if p.is_dir() {
-            let canon = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            let canon = ide_core::canonicalize(&p).unwrap_or_else(|_| p.clone());
             if seen.insert(canon) {
                 dirs.push(p);
             }
@@ -922,7 +952,7 @@ fn claude_auto_memory_dirs(claude_home: &Path, home: &Path, workspaces: &[PathBu
 
     let projects_root = claude_home.join("projects");
     for ws in workspaces {
-        let canon_ws = dunce::canonicalize(ws).unwrap_or_else(|_| ws.clone());
+        let canon_ws = ide_core::canonicalize(ws).unwrap_or_else(|_| ws.clone());
         for candidate_ws in [ws.as_path(), canon_ws.as_path()] {
             let key = crate::native::claude::history::escape(candidate_ws);
             push(projects_root.join(key).join("memory"));
@@ -1206,7 +1236,7 @@ fn sole_import_target(path: &Path) -> Option<PathBuf> {
         return None;
     }
     let target = path.parent()?.join(rel);
-    dunce::canonicalize(target).ok()
+    ide_core::canonicalize(target).ok()
 }
 
 /// Checks `@path` imports outside Markdown fenced code blocks and inline code spans,
@@ -1424,7 +1454,7 @@ mod tests {
         write(&ws.join("packages/sub/AGENTS.md"), "Subpackage build note.\n");
 
         // Claude auto-memory + near-cap `MEMORY.md`
-        let escaped = crate::native::claude::history::escape(&dunce::canonicalize(&ws).unwrap());
+        let escaped = crate::native::claude::history::escape(&ide_core::canonicalize(&ws).unwrap());
         let claude_mem = home.join(".claude/projects").join(escaped).join("memory");
         let long_index = (0..205).map(|i| format!("- item {i}")).collect::<Vec<_>>().join("\n");
         write(&claude_mem.join("MEMORY.md"), &long_index);
@@ -1606,6 +1636,46 @@ mod tests {
     }
 
     #[test]
+    fn creating_a_rule_keeps_the_existing_file() {
+        use AgentMemoryCreateTarget::{AgentsMd, ClaudeRule, CopilotInstruction, CursorRule};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let home = tmp.path().join("home");
+        let create = |scope, target, name: &str| {
+            let input = CreateAgentMemoryInput {
+                scope,
+                target,
+                name: name.into(),
+                description: None,
+                paths: Vec::new(),
+                content: "new text".into(),
+            };
+            create_memory(&input, Some(&ws), Some(&home))
+        };
+
+        for (scope, target, existing) in [
+            (McpScope::Workspace, ClaudeRule, ws.join(".claude/rules/testing.md")),
+            (McpScope::User, ClaudeRule, home.join(".claude/rules/testing.md")),
+            (McpScope::Workspace, CopilotInstruction, ws.join(".github/instructions/testing.instructions.md")),
+            (McpScope::Workspace, CursorRule, ws.join(".cursor/rules/testing.mdc")),
+        ] {
+            write(&existing, "mine");
+
+            let error = create(scope, target, "testing").unwrap_err();
+            assert!(error.contains("already exists"), "{error}");
+            assert_eq!(std::fs::read_to_string(&existing).unwrap(), "mine");
+
+            let created = create(scope, target, "testing-2").unwrap();
+            assert!(std::fs::read_to_string(created).unwrap().contains("new text"));
+        }
+
+        write(&ws.join("AGENTS.md"), "mine");
+        create(McpScope::Workspace, AgentsMd, "").unwrap();
+        assert_eq!(std::fs::read_to_string(ws.join("AGENTS.md")).unwrap(), "mine\n\nnew text\n");
+    }
+
+    #[test]
     fn create_promote_delete_and_reset_roundtrip() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("ws");
@@ -1630,7 +1700,7 @@ mod tests {
         );
 
         // Simulate Claude auto-memory note and promote it into `AGENTS.md` with source cleanup
-        let escaped = crate::native::claude::history::escape(&dunce::canonicalize(&ws).unwrap());
+        let escaped = crate::native::claude::history::escape(&ide_core::canonicalize(&ws).unwrap());
         let note_path = home.join(".claude/projects").join(escaped).join("memory/feedback_lint.md");
         write(&note_path, "---\ntype: feedback\n---\nRun `pnpm lint` before pushing.\n");
 
@@ -1658,5 +1728,117 @@ mod tests {
         write(&home.join(".codex/memories/MEMORY.md"), "stale\n");
         assert_eq!(reset_provider_memory("codex", std::slice::from_ref(&ws), Some(&home)).unwrap(), 1);
         assert!(!home.join(".codex/memories/MEMORY.md").exists());
+    }
+
+    fn set_auto_memory_dir(home: &Path, dir: &str) {
+        write(&home.join(".claude/settings.json"), &serde_json::json!({ "autoMemoryDirectory": dir }).to_string());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn reset_leaves_files_behind_links() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let outside = tmp.path().join("outside");
+        let deeper = tmp.path().join("deeper");
+        let notes = home.join("notes");
+        set_auto_memory_dir(&home, "~/notes");
+        write(&notes.join("MEMORY.md"), "note\n");
+        write(&notes.join("topics/a.md"), "note\n");
+        write(&outside.join("keep.md"), "keep\n");
+        write(&outside.join("target.md"), "keep\n");
+        write(&deeper.join("deep.md"), "keep\n");
+        symlink(&deeper, outside.join("deeper")).unwrap();
+        symlink(&outside, notes.join("linked")).unwrap();
+        symlink(notes.join("linked"), notes.join("chained")).unwrap();
+        symlink(&outside, notes.join("topics/nested")).unwrap();
+        symlink(outside.join("target.md"), notes.join("target.md")).unwrap();
+
+        assert_eq!(reset_provider_memory("claude", &[], Some(&home)).unwrap(), 3);
+        for gone in ["MEMORY.md", "topics/a.md", "target.md"] {
+            assert!(notes.join(gone).symlink_metadata().is_err(), "{gone} should be deleted");
+        }
+        for kept in [outside.join("keep.md"), outside.join("target.md"), deeper.join("deep.md")] {
+            assert!(kept.is_file(), "{} should be kept", kept.display());
+        }
+
+        let codex = home.join(".codex/memories");
+        write(&codex.join("MEMORY.md"), "note\n");
+        symlink(&outside, codex.join("linked")).unwrap();
+        assert_eq!(reset_provider_memory("codex", &[], Some(&home)).unwrap(), 1);
+        assert!(outside.join("keep.md").is_file() && outside.join("target.md").is_file());
+
+        // The memory folder itself may be a link: the notes live where it leads.
+        let shared = tmp.path().join("shared");
+        write(&shared.join("MEMORY.md"), "note\n");
+        std::fs::remove_dir_all(&notes).unwrap();
+        symlink(&shared, &notes).unwrap();
+        assert_eq!(reset_provider_memory("claude", &[], Some(&home)).unwrap(), 1);
+        assert!(!shared.join("MEMORY.md").exists());
+
+        // An empty folder is not an error.
+        assert_eq!(reset_provider_memory("claude", &[], Some(&home)).unwrap(), 0);
+    }
+
+    #[test]
+    fn reset_refuses_the_home_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&ws).unwrap();
+        let escaped = crate::native::claude::history::escape(&ide_core::canonicalize(&ws).unwrap());
+        let files = [
+            home.join("README.md"),
+            home.join("docs/a.md"),
+            home.join(".claude/projects").join(escaped).join("memory/note.md"),
+        ];
+        for file in &files {
+            write(file, "keep\n");
+        }
+
+        // The home folder itself and a folder above it.
+        for dir in ["~/".to_owned(), tmp.path().to_string_lossy().into_owned()] {
+            set_auto_memory_dir(&home, &dir);
+            let result = reset_provider_memory("claude", std::slice::from_ref(&ws), Some(&home));
+            assert!(result.is_err(), "{dir}: {result:?}");
+            assert!(files.iter().all(|f| f.is_file()), "{dir}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn reset_refuses_the_home_folder_under_another_spelling() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        write(&home.join("README.md"), "keep\n");
+        let link = tmp.path().join("link");
+        symlink(&home, &link).unwrap();
+
+        let mut spellings = vec![link.clone()];
+        // A case-insensitive volume (the macOS default) opens the same folder under this name.
+        let upper = tmp.path().join("HOME");
+        if upper.is_dir() {
+            spellings.push(upper);
+        }
+        for dir in &spellings {
+            set_auto_memory_dir(&home, &dir.to_string_lossy());
+            let result = reset_provider_memory("claude", &[], Some(&home));
+            assert!(result.is_err(), "{}: {result:?}", dir.display());
+            assert!(home.join("README.md").is_file(), "{}", dir.display());
+        }
+
+        // The home folder handed in through a link, the setting naming it directly.
+        set_auto_memory_dir(&home, &home.to_string_lossy());
+        assert!(reset_provider_memory("claude", &[], Some(&link)).is_err());
+        assert!(home.join("README.md").is_file());
+
+        // Codex's folder linking to the home folder.
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        symlink(&home, home.join(".codex/memories_v2")).unwrap();
+        write(&home.join(".codex/memories/MEMORY.md"), "note\n");
+        assert!(reset_provider_memory("codex", &[], Some(&home)).is_err());
+        assert!(home.join("README.md").is_file() && home.join(".codex/memories/MEMORY.md").is_file());
     }
 }

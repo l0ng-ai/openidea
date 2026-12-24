@@ -4,11 +4,11 @@
  * results grids, and a table data editor. Connections, introspection and
  * statements run in Rust (`ide-db`).
  */
-import { lazyComponent, lazyWhen, type MenuItem } from "@/ui";
+import { fileIconName, lazyComponent, lazyWhen, type MenuItem } from "@/ui";
 import { activeEditor, lazyEditorExtension, registerEditorContribution } from "@/editor/api";
 import { onFileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
-import { call, commands, emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
+import { call, commands, emitLocalIdeEvent, isErrorKind, onIdeEvent } from "@/platform/ipc";
 import { registerActions, type ActionContext } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { databaseSearchIndex } from "./search";
@@ -20,12 +20,13 @@ import {
   type TableCommand,
   type TableCommandTarget,
 } from "./tableEditorFocus";
-import { useProject } from "@/platform/project";
+import { basename, useProject } from "@/platform/project";
 import { projectLocation, useRemote } from "@/platform/remote";
 import {
   editorService,
   registerEditorDropHandler,
   registerEditorKind,
+  registerFileEditorProvider,
   registerMenuGroup,
   registerOverlay,
   registerProjectViewRoot,
@@ -48,8 +49,10 @@ import { parseJetbrainsDataSources } from "./jetbrainsDataSources";
 import { offerProjectDataSources } from "./projectDataSources";
 import { DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, tableTitle, type TableRef } from "./tableInput";
+import { installTableNavigation } from "./tableNavigation";
 import { DIAGRAM_KIND, diagramTitle } from "./erDiagram";
 import { isCsvPath } from "./csv";
+import { CSV_PREVIEW_KIND, csvPreviewInput } from "./csvPreview";
 import { registerCsvLiveSource, useCsvSourceHidden } from "./csvModes";
 import { databaseRequest, projectRequest } from "./requests";
 import { nodeSchema, nodeTarget, type DbNode } from "./nodes";
@@ -60,6 +63,14 @@ import {
   consoleDecorations,
   alternateRowColors,
   setAlternateRowColors,
+  TABLE_COLOR_MAPPINGS,
+  tableColorMapping,
+  setTableColorMapping,
+  TABLE_COLOR_MAPPING_SCOPES,
+  tableColorMappingScope,
+  setTableColorMappingScope,
+  colorBooleanColumns,
+  setColorBooleanColumns,
   inEditorResults,
   setInEditorResults,
   loadSources,
@@ -158,6 +169,7 @@ const TABLE_COMMANDS: Array<[TableCommand, string, string, string[]]> = [
   ["nextPage", "db.nextPage", "Next Page", ["pagination"]],
   ["lastPage", "db.lastPage", "Last Page", ["pagination"]],
   ["addRow", "db.addRow", "Add Row", ["insert row", "new row"]],
+  ["duplicateRows", "db.duplicateRows", "Duplicate Row", ["clone row", "copy row", "insert row"]],
   ["exportData", "db.exportData", "Export Data", ["export", "save as"]],
   ["deleteRows", "db.deleteRows", "Delete Rows", ["remove rows"]],
   ["restoreRows", "db.restoreRows", "Restore Rows", ["undelete rows"]],
@@ -290,9 +302,31 @@ export function activate(): () => void {
     }),
     registerTextEditorWrapper({
       id: "database.csv",
+      title: "CSV editor view",
+      fallback: true,
       matches: isCsvPath,
       component: lazyComponent(() => import("./CsvEditor").then((m) => m.CsvEditor)),
       useSourceHidden: useCsvSourceHidden,
+    }),
+    registerEditorKind({
+      kind: CSV_PREVIEW_KIND,
+      component: lazyComponent(() => import("./CsvPreviewEditor").then((m) => m.CsvPreviewEditor)),
+      title: (input) => basename(input.path ?? input.key),
+      icon: (input) => fileIconName(basename(input.path ?? input.key)),
+      keepAlive: true,
+    }),
+    // Oversized non-binary CSV/TSV files open as a partial read-only table preview instead of Hex View.
+    registerFileEditorProvider({
+      id: "database.csvPreview",
+      order: 45,
+      resolve: async (path, ctx) => {
+        if (!isCsvPath(path)) return null;
+        const found = await ctx.probe().catch((e: unknown) => {
+          if (isErrorKind(e, "notFound")) return null;
+          throw e;
+        });
+        return found && !found.binary && found.tooLarge ? csvPreviewInput(path, found.size) : null;
+      },
     }),
     registerCsvLiveSource(),
     registerEditorKind({
@@ -350,6 +384,7 @@ export function activate(): () => void {
         catalogs: {},
         schemas: {},
         tables: {},
+        ddlFiles: {},
         tableSizes: {},
         details: {},
         objects: {},
@@ -398,6 +433,7 @@ export function activate(): () => void {
     watchConsoleSessions(),
     watchIdleConnections(),
     installTableEditorFocus(),
+    installTableNavigation(),
     installValueEditorActions(),
     installCellActions(),
     registerResultTabActions(),
@@ -550,6 +586,37 @@ export function activate(): () => void {
         keywords: ["striped", "zebra", "rows", "grid"],
         toggled: () => alternateRowColors(),
         run: () => setAlternateRowColors(!alternateRowColors()),
+      },
+      ...TABLE_COLOR_MAPPINGS.map(({ mapping, action, title, description }) => ({
+        id: action,
+        title,
+        description,
+        category: "Tools",
+        keywords: ["heatmap", "color", "numbers", "grid"],
+        toggled: () => tableColorMapping() === mapping,
+        run: () => setTableColorMapping(mapping),
+      })),
+      // The range and the boolean switch apply to a mapping: while it is Off they are disabled and
+      // unchecked, as IDEA's are before a mode is picked.
+      ...TABLE_COLOR_MAPPING_SCOPES.map(({ scope, action, title, description }) => ({
+        id: action,
+        title,
+        description,
+        category: "Tools",
+        keywords: ["heatmap", "color", "range", "grid"],
+        enabled: () => tableColorMapping() !== "off",
+        toggled: () => tableColorMapping() !== "off" && tableColorMappingScope() === scope,
+        run: () => setTableColorMappingScope(scope),
+      })),
+      {
+        id: "db.toggleColorBooleanColumns",
+        title: "Color Boolean Columns",
+        description: "Table Color Mapping also shades the true and false cells of boolean columns",
+        category: "Tools",
+        keywords: ["heatmap", "color", "boolean", "true", "false", "grid"],
+        enabled: () => tableColorMapping() !== "off",
+        toggled: () => tableColorMapping() !== "off" && colorBooleanColumns(),
+        run: () => setColorBooleanColumns(!colorBooleanColumns()),
       },
       {
         id: "db.executeScript",

@@ -24,7 +24,7 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
     }
     for (jdtls, delegate) in [(false, false), (true, false), (true, true)] {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         let pom = include_str!("../../../ide-build/tests/fixtures/jbuild-maven/pom.xml")
             .replace("</modules>", "<module>assembly</module></modules>");
@@ -129,7 +129,7 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
         return;
     }
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     write(&root, "pom.xml", include_str!("../../../ide-build/tests/fixtures/jbuild-maven/pom.xml"));
     write(&root, "lib/pom.xml", include_str!("../../../ide-build/tests/fixtures/jbuild-maven/lib/pom.xml"));
@@ -212,7 +212,8 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
 }
 
 /// A module the IDE's Java build leaves to Maven for a `process-classes` goal (#11389): Maven runs
-/// that phase, and a launch with nothing changed reuses the build instead of running Maven again.
+/// that phase, and a launch with nothing changed reuses the build instead of running Maven again,
+/// also when the build itself writes a resource again.
 /// Needs `mvn` and a JDK (`JAVA_HOME`), else it is skipped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
@@ -222,7 +223,7 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
         return;
     }
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     write(&root, "pom.xml", include_str!("../../../ide-build/tests/fixtures/jbuild-maven/pom.xml"));
     write(
@@ -236,10 +237,14 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
     <groupId>org.apache.maven.plugins</groupId><artifactId>maven-antrun-plugin</artifactId><version>3.1.0</version>
     <executions><execution><id>mark</id><phase>process-classes</phase><goals><goal>run</goal></goals>
       <configuration><target><touch file="${project.build.outputDirectory}/marked.txt"/></target></configuration>
+    </execution><execution><id>css</id><phase>generate-resources</phase><goals><goal>run</goal></goals>
+      <configuration><target><echo file="${project.basedir}/src/main/resources/site.css" message="a {}"/></target></configuration>
     </execution></executions>
   </plugin></plugins></build>
 </project>"#,
     );
+    // The build writes it again with the same bytes, as a Sass plugin does (#12400).
+    write(&root, "lib/src/main/resources/site.css", "a {}");
     write(&root, "app/pom.xml", include_str!("../../../ide-build/tests/fixtures/jbuild-maven/app/pom.xml"));
     write(
         &root,
@@ -317,7 +322,7 @@ async fn gradle_launch_compiles_with_the_ides_java_build() {
         return;
     };
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     write(&root, "settings.gradle", "rootProject.name = 'root'\ninclude 'lib', 'app'\n");
     write(&root, "build.gradle", "subprojects {\n  apply plugin: 'java'\n  group = 't'\n}\n");

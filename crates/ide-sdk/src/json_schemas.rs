@@ -26,10 +26,8 @@ pub fn configure(cfg: &mut LanguageServerConfig, root: &Path, mappings: &[JsonSc
     let base = root_glob(root);
     let anchor = |pattern: &str| {
         let pattern = pattern.trim_start_matches("./").trim_start_matches('/');
-        match &base {
-            Some(base) => format!("{base}/{pattern}"),
-            None => pattern.to_owned(),
-        }
+        let pattern = format!("{base}/{pattern}");
+        if cfg.name == YAML_SERVER { uri_pattern(&pattern) } else { pattern }
     };
     let mut taken: Vec<String> = Vec::new();
     let mappings: Vec<Mapping> = mappings
@@ -112,18 +110,44 @@ pub fn configure(cfg: &mut LanguageServerConfig, root: &Path, mappings: &[JsonSc
     cfg.settings = Some(settings);
 }
 
-/// The project folder as the servers see it in a file URI's path (`/work/app`, `c:/work/app`), or
-/// `None` when it holds glob characters, which neither server can escape: patterns then stay relative.
-fn root_glob(root: &Path) -> Option<String> {
+/// The project folder as the servers see it in a file URI's path (`/work/app`, `c:/work/app`).
+/// Neither server can escape its glob characters; `?` matches each of them.
+fn root_glob(root: &Path) -> String {
     let mut path = root.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned();
-    if path.contains(['*', '?', '[', ']', '{', '}']) {
-        return None;
-    }
     // vscode-uri lower-cases the drive letter of the file URIs both servers match against.
     if path.as_bytes().get(1) == Some(&b':') {
         path[..1].make_ascii_lowercase();
     }
-    Some(path)
+    path.replace(['*', '?', '[', ']', '{', '}', '(', ')', '^', '|'], "?")
+}
+
+/// yaml-language-server matches patterns against the file's URI as the IDE sends it
+/// (`ide_lsp::uri::path_to_uri_string`), so they need its percent-encoding; `?` matches a
+/// character in either form, spelled in the glob syntax its versions share (no `@(…)`, no `[^…]`).
+fn uri_pattern(pattern: &str) -> String {
+    const BYTE: &str = "%[0-9A-F][0-9A-F]";
+    let mut out = String::new();
+    let mut rest = pattern;
+    // The URI keeps the case of the drive letter, which `root_glob` lower-cases.
+    if let [drive @ b'a'..=b'z', b':', b'/', ..] = pattern.as_bytes() {
+        out.push_str(&format!("[{}{}]", char::from(drive.to_ascii_uppercase()), char::from(*drive)));
+        rest = &pattern[1..];
+    }
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // `?(…)` is an optional group.
+            '?' if chars.peek() == Some(&'(') => out.push(c),
+            '?' => {
+                let encoded: Vec<String> = (1..=4).map(|bytes| BYTE.repeat(bytes)).collect();
+                out.push_str(&format!("{{[$&-.0-~!],{}}}", encoded.join(",")));
+            }
+            ' ' | '"' | '#' | '%' | '<' | '>' | '`' => out.push_str(&format!("%{:02X}", c as u32)),
+            c if c.is_ascii() => out.push(c),
+            c => c.encode_utf8(&mut [0; 4]).bytes().for_each(|b| out.push_str(&format!("%{b:02X}"))),
+        }
+    }
+    out
 }
 
 /// A URL as it is; a path, relative to the project, as a `file:` URI.
@@ -157,7 +181,7 @@ mod tests {
     /// An absolute folder on every platform, and the pattern prefix the servers match it with.
     fn root() -> (std::path::PathBuf, String) {
         let root = std::env::temp_dir().join("app");
-        let base = root_glob(&root).expect("no glob characters");
+        let base = root_glob(&root);
         (root, base)
     }
 
@@ -203,9 +227,25 @@ mod tests {
 
     #[test]
     fn project_folders_become_pattern_prefixes() {
-        assert_eq!(root_glob(Path::new("/work/my app/")).as_deref(), Some("/work/my app"));
-        assert_eq!(root_glob(Path::new("C:\\work\\app")).as_deref(), Some("c:/work/app"));
-        assert_eq!(root_glob(Path::new("/work/[draft]")), None);
+        assert_eq!(root_glob(Path::new("/work/my app/")), "/work/my app");
+        assert_eq!(root_glob(Path::new("C:\\work\\app")), "c:/work/app");
+        assert_eq!(root_glob(Path::new("/work/[draft] (1)^|")), "/work/?draft? ?1???");
+    }
+
+    #[test]
+    fn yaml_patterns_are_encoded_like_the_file_uris() {
+        assert_eq!(uri_pattern("/my app/**/{a,b}/[xy]*.yaml"), "/my%20app/**/{a,b}/[xy]*.yaml");
+        assert_eq!(uri_pattern("!/50%/a#b/ж.yaml"), "!/50%25/a%23b/%D0%B6.yaml");
+        assert_eq!(uri_pattern("/@(a|b)/[^c].yaml"), "/@(a|b)/[^c].yaml");
+        assert_eq!(uri_pattern("/app?(.local).yaml"), "/app?(.local).yaml");
+        assert_eq!(uri_pattern("c:/my app/a.yaml"), "[Cc]:/my%20app/a.yaml");
+        let any = uri_pattern("?");
+        assert!(any.starts_with("{[$&-.0-~!],%[0-9A-F][0-9A-F],") && any.ends_with('}'), "{any}");
+        let mut cfg = server("json", JSON_SERVER);
+        let (root, base) = root();
+        configure(&mut cfg, &root, &[mapping("s.json", &["my app/?.json"])]);
+        let first = &cfg.settings.as_ref().unwrap()["json"]["schemas"][0]["fileMatch"][0];
+        assert_eq!(first, &json!(format!("{base}/my app/?.json")));
     }
 
     #[test]

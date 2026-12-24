@@ -27,6 +27,7 @@
     "--border-popup": "#2a333f",
     "--border-strong": "#36414f",
     "--border-window": "#36414f",
+    "--border-island": "transparent",
     "--control-off": "#515f72",
 
     // Text
@@ -48,6 +49,10 @@
     // Charts
     "--chart-series": "#e07a7c",
     "--chart-series-secondary": "#d59637",
+
+    // Table heatmap
+    "--db-heatmap-low": "#57965c70",
+    "--db-heatmap-high": "#bd575770",
 
     // Status
     "--danger": "#f57e84",

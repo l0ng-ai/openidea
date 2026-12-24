@@ -6,12 +6,20 @@
  */
 import { create } from "zustand";
 import type { MenuItem } from "@/ui";
+import { openEditorPaths } from "@/editor/api";
+import { archiveDiskPath } from "@/platform/fileManager";
+import { movedPath, pendingFileMoves } from "@/platform/fileOps";
+import { call, commands, isErrorKind, isTauri, type FileMove } from "@/platform/ipc";
+import { clip, sanitizeLineMark, type LineMark } from "@/platform/lineMark";
+import { insideAnyOf } from "@/platform/paths";
+import { useProject } from "@/platform/project";
+import { projectRelative } from "@/platform/projectRoots";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { loadJson, saveJson } from "../common/open";
 
-export interface Bookmark {
+/** A `lost` one is greyed out. */
+export interface Bookmark extends LineMark {
   path: string;
-  /** 0-based. */
-  line: number;
   /** Line text when the bookmark was set / last moved. */
   text: string;
   created: number;
@@ -55,15 +63,20 @@ export function sortBookmarks(list: readonly Bookmark[]): Bookmark[] {
   return [...list].sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
 }
 
+/** Whether `b` is what `a` points to: the bookmark of a line, or with `created` that one of several there. */
+export const isSameMark = (a: BookmarkTarget, b: BookmarkTarget) =>
+  a.path === b.path &&
+  a.line === b.line &&
+  !a.lost === !b.lost &&
+  (a.created === undefined || b.created === undefined || a.created === b.created);
+
 export function hasBookmark(list: readonly Bookmark[], path: string, line: number): boolean {
-  return list.some((b) => b.path === path && b.line === line);
+  return !!bookmarkAt(list, { path, line });
 }
 
-export function bookmarkAt(list: readonly Bookmark[], path: string, line: number): Bookmark | undefined {
-  return list.find((b) => b.path === path && b.line === line);
+export function bookmarkAt(list: readonly Bookmark[], target: LineTarget): Bookmark | undefined {
+  return list.find((b) => isSameMark(b, target));
 }
-
-const clip = (text: string) => text.trim().slice(0, 200);
 
 /** F3: removes the line's bookmark or adds one (`description`: the selected text, as IDEA). */
 export function toggleBookmark(
@@ -74,7 +87,7 @@ export function toggleBookmark(
   now = Date.now(),
   description?: string | null,
 ): Bookmark[] {
-  if (hasBookmark(list, path, line)) return list.filter((b) => !(b.path === path && b.line === line));
+  if (hasBookmark(list, path, line)) return list.filter((b) => !isSameMark(b, { path, line }));
   const b: Bookmark = { path, line, text: clip(text), created: now };
   if (description?.trim()) b.description = clip(description);
   return sortBookmarks([...list, b]);
@@ -94,7 +107,7 @@ export function assignMnemonic(
   description?: string,
   now = Date.now(),
 ): Bookmark[] {
-  const here = (b: Bookmark) => b.path === path && b.line === line;
+  const here = (b: Bookmark) => isSameMark(b, { path, line });
   const out = list.filter((b) => !here(b)).map((b) => (mnemonic && b.mnemonic === mnemonic ? withoutMnemonic(b) : b));
   const b: Bookmark = { ...(list.find(here) ?? { path, line, text: clip(text), created: now }) };
   if (mnemonic) b.mnemonic = mnemonic;
@@ -119,8 +132,8 @@ export function toggleMnemonic(
   text: string,
   mnemonic: string,
 ): Bookmark[] {
-  if (bookmarkAt(list, path, line)?.mnemonic === mnemonic)
-    return list.filter((b) => !(b.path === path && b.line === line));
+  if (bookmarkAt(list, { path, line })?.mnemonic === mnemonic)
+    return list.filter((b) => !isSameMark(b, { path, line }));
   return assignMnemonic(list, path, line, text, mnemonic);
 }
 
@@ -129,14 +142,9 @@ export function bookmarkByMnemonic(list: readonly Bookmark[], mnemonic: string):
 }
 
 /** Rename (F2 in the Bookmarks view): an empty description shows the line again. */
-export function describeBookmark(
-  list: readonly Bookmark[],
-  path: string,
-  line: number,
-  description: string,
-): Bookmark[] {
+export function describeBookmark(list: readonly Bookmark[], target: LineTarget, description: string): Bookmark[] {
   return list.map((b) => {
-    if (b.path !== path || b.line !== line) return b;
+    if (!isSameMark(b, target)) return b;
     const { description: _, ...rest } = b;
     return description.trim() ? { ...rest, description: clip(description) } : rest;
   });
@@ -149,16 +157,6 @@ export function bookmarkLabel(b: Bookmark): string {
 
 export function removeBookmarks(list: readonly Bookmark[], pred: (b: Bookmark) => boolean): Bookmark[] {
   return list.filter((b) => !pred(b));
-}
-
-export function renameBookmarks(list: readonly Bookmark[], from: string, to: string | null): Bookmark[] {
-  const out: Bookmark[] = [];
-  for (const b of list) {
-    if (b.path === from || b.path.startsWith(from + "/")) {
-      if (to !== null) out.push({ ...b, path: to + b.path.slice(from.length) });
-    } else out.push(b);
-  }
-  return sortBookmarks(out);
 }
 
 export function linesOf(list: readonly Bookmark[], path: string): number[] {
@@ -194,6 +192,7 @@ function sanitize(raw: unknown): Bookmark[] {
           text: String(b.text ?? ""),
           created: Number(b.created) || 0,
         };
+        Object.assign(out, sanitizeLineMark(b));
         if (isMnemonic(b.mnemonic)) out.mnemonic = b.mnemonic;
         if (typeof b.description === "string" && b.description.trim()) out.description = b.description;
         if (typeof b.list === "string" && b.list) out.list = b.list;
@@ -212,8 +211,11 @@ export interface BookmarkData {
   defaultList: string;
 }
 
-export function pathBookmarkAt(paths: readonly PathBookmark[], path: string): PathBookmark | undefined {
-  return paths.find((b) => b.path === path);
+export function pathBookmarkAt(
+  paths: readonly PathBookmark[],
+  { path, dir }: { path: string; dir: boolean },
+): PathBookmark | undefined {
+  return paths.find((b) => b.path === path && b.dir === dir);
 }
 
 /** Adds `targets` to the default list, or removes them all when every one is bookmarked already. */
@@ -223,11 +225,11 @@ export function togglePathBookmarks(
   now = Date.now(),
 ): BookmarkData {
   if (!targets.length) return data;
-  const all = targets.every((t) => pathBookmarkAt(data.paths, t.path));
-  const set = new Set(targets.map((t) => t.path));
-  if (all) return { ...data, paths: data.paths.filter((b) => !set.has(b.path)) };
+  const all = targets.every((t) => pathBookmarkAt(data.paths, t));
+  const set = new Set(targets.map(targetKey));
+  if (all) return { ...data, paths: data.paths.filter((b) => !set.has(targetKey(b))) };
   const added = targets
-    .filter((t) => !pathBookmarkAt(data.paths, t.path))
+    .filter((t) => !pathBookmarkAt(data.paths, t))
     .map((t) => ({ path: t.path, dir: t.dir, list: data.defaultList, created: now }));
   return { ...data, paths: sortPaths([...data.paths, ...added]) };
 }
@@ -248,7 +250,7 @@ export function fileBookmarksInList(
     files.map((path) => ({ path })),
     list,
   );
-  const have = new Set(moved.paths.map((b) => b.path));
+  const have = new Set(moved.paths.map(targetKey));
   const added = [...new Set(files)]
     .filter((path) => !have.has(path))
     .map((path) => ({ path, dir: false, list, created: now }));
@@ -296,28 +298,85 @@ export function deleteList(data: BookmarkData, id: string, fallbackName: string)
   return next;
 }
 
-/** Identifies a bookmark for moving: a line (`path` + `line`) or a file / folder (`path`). */
-export type BookmarkRef = { path: string; line?: number };
+/** What a bookmark points to: a line (`path` + `line`), a file or a folder (`dir`). */
+export type BookmarkTarget = { path: string; line?: number; dir?: boolean; lost?: boolean; created?: number };
 
-export function moveBookmarks(data: BookmarkData, refs: readonly BookmarkRef[], to: string): BookmarkData {
+/** A line's bookmark, or a `lost` one that was there. */
+export type LineTarget = { path: string; line: number; lost?: boolean; created?: number };
+
+/** Tells a folder from a file with its path, which another branch can have. */
+export const targetKey = (b: BookmarkTarget) => (b.dir ? `${b.path}/` : b.path);
+
+export function moveBookmarks(data: BookmarkData, refs: readonly BookmarkTarget[], to: string): BookmarkData {
   if (!data.lists.some((l) => l.id === to)) return data;
-  const lines = new Set(refs.filter((r) => r.line !== undefined).map((r) => `${r.path}\u0000${r.line}`));
-  const paths = new Set(refs.filter((r) => r.line === undefined).map((r) => r.path));
+  const paths = new Set(refs.filter((r) => r.line === undefined).map(targetKey));
   return {
     ...data,
-    items: data.items.map((b) => (lines.has(`${b.path}\u0000${b.line}`) ? { ...b, list: to } : b)),
-    paths: data.paths.map((b) => (paths.has(b.path) ? { ...b, list: to } : b)),
+    items: data.items.map((b) => (refs.some((r) => isSameMark(r, b)) ? { ...b, list: to } : b)),
+    paths: data.paths.map((b) => (paths.has(targetKey(b)) ? { ...b, list: to } : b)),
   };
 }
 
-export function renamePathBookmarks(list: readonly PathBookmark[], from: string, to: string | null): PathBookmark[] {
-  const out: PathBookmark[] = [];
-  for (const b of list) {
-    if (b.path === from || b.path.startsWith(from + "/")) {
-      if (to !== null) out.push({ ...b, path: to + b.path.slice(from.length) });
-    } else out.push(b);
+/** Whether `b` is greyed out: its file or folder is not on disk (IDEA's InvalidBookmark). */
+export const isBookmarkMissing = (missing: ReadonlySet<string>, b: BookmarkTarget) => missing.has(targetKey(b));
+
+/** Whether `b` is on disk, once the disk has answered if it is being looked up. */
+export async function isBookmarkThere(b: BookmarkTarget): Promise<boolean> {
+  // oxlint-disable-next-line no-await-in-loop -- a newer lookup can replace the one waited for
+  for (let lookup; (lookup = lookups.get(targetKey(b)));) await lookup;
+  return !isBookmarkMissing(useBookmarks.getState().missing, b);
+}
+
+/** Opens a bookmark whose file is there or still has a tab; looks again for a missing one first. */
+export async function openBookmark(b: BookmarkTarget, open: () => unknown) {
+  const { scope, missing } = useBookmarks.getState();
+  const key = targetKey(b);
+  const gone = isBookmarkMissing(missing, b);
+  const hasTab = !b.dir && openEditorPaths().includes(b.path);
+  if (!hasTab && (gone || lookups.has(key))) {
+    if (gone) await checkBookmarkFiles((other) => targetKey(other) === key);
+    if (!(await isBookmarkThere(b)) || useBookmarks.getState().scope !== scope) return;
   }
-  return sortPaths(out);
+  return open();
+}
+
+/** Bookmarks that another file's bookmark was moved onto: they stay when that file leaves again. */
+const covered = new WeakSet<object>();
+
+/** `next` replaces `b` in the list and is the same bookmark. */
+export function replaced<T extends object>(b: T, next: T): T {
+  if (covered.has(b)) covered.add(next);
+  return next;
+}
+
+/**
+ * Files were renamed or moved: their bookmarks follow. Those of a missing file stay (IDEA's InvalidBookmark keeps its
+ * URL), and where two meet both are kept.
+ */
+export function followMoves<T extends BookmarkTarget>(
+  list: readonly T[],
+  moves: readonly FileMove[],
+  missing: ReadonlySet<string>,
+): T[] {
+  const place = (b: T) => `${targetKey(b)}\0${b.line}`;
+  const next = list.map((b) => {
+    const path = movedPath(b.path, moves);
+    return path === b.path || isBookmarkMissing(missing, b) || covered.delete(b) ? b : { ...b, path };
+  });
+  const landed = new Set(next.filter((b, i) => b !== list[i]).map(place));
+  next.forEach((b, i) => {
+    if (b === list[i] && landed.has(place(b))) covered.add(b);
+  });
+  return next;
+}
+
+export function followFileMoves(moves: readonly FileMove[]) {
+  const { missing } = useBookmarks.getState();
+  updateBookmarkData((d) => ({
+    ...d,
+    items: sortBookmarks(followMoves(d.items, moves, missing)),
+    paths: sortPaths(followMoves(d.paths, moves, missing)),
+  }));
 }
 
 function sanitizeData(raw: unknown, items: Bookmark[], projectName: string): BookmarkData {
@@ -353,6 +412,8 @@ function sanitizeData(raw: unknown, items: Bookmark[], projectName: string): Boo
 
 interface BookmarksState extends BookmarkData {
   scope: string | null;
+  /** Targets that are not on disk; not saved, see `checkBookmarkFiles`. */
+  missing: ReadonlySet<string>;
 }
 
 const projectName = (scope: string) => scope.slice(scope.lastIndexOf("/") + 1) || scope;
@@ -364,7 +425,7 @@ const EMPTY: BookmarkData = {
   defaultList: DEFAULT_LIST_ID,
 };
 
-export const useBookmarks = create<BookmarksState>(() => ({ scope: null, ...EMPTY }));
+export const useBookmarks = create<BookmarksState>(() => ({ scope: null, missing: new Set(), ...EMPTY }));
 
 /** The tree's selection and expansion, shared with the toolbar; Editor Preview and Autoscroll to Source are remembered. */
 export const useBookmarkTreeState = create<{
@@ -405,8 +466,7 @@ useBookmarks.subscribe((s, prev) => {
   if (s.items !== prev.items)
     for (const b of addedBookmarks(prev.items, s.items, (b) => `${b.path}:${b.line}`))
       keys.push(`l:${b.list}`, `f:${b.list}:${b.path}`);
-  if (s.paths !== prev.paths)
-    for (const p of addedBookmarks(prev.paths, s.paths, (b) => b.path)) keys.push(`l:${p.list}`);
+  if (s.paths !== prev.paths) for (const p of addedBookmarks(prev.paths, s.paths, targetKey)) keys.push(`l:${p.list}`);
   if (!keys.length) return;
   const { expanded } = useBookmarkTreeState.getState();
   if (keys.every((k) => expanded.has(k))) return;
@@ -432,12 +492,80 @@ function addedBookmarks<T extends { created: number }>(previous: T[], current: T
 }
 
 export function loadBookmarks(scope: string | null) {
-  if (!scope) return useBookmarks.setState({ scope, ...EMPTY });
+  const missing = new Set<string>();
+  lookups.clear();
+  if (!scope) return useBookmarks.setState({ scope, missing, ...EMPTY });
   const items = sanitize(loadJson<unknown>(KEY_PREFIX + scope, []));
   useBookmarks.setState({
     scope,
+    missing,
     ...sanitizeData(loadJson<unknown>(LISTS_PREFIX + scope, null), items, projectName(scope)),
   });
+  void checkBookmarkFiles();
+}
+
+/**
+ * Whether nothing of the bookmark's kind is at its path; for an entry of an archive, whether the archive is gone.
+ * Undefined when the disk gives no answer.
+ */
+async function isGone({ path, dir }: BookmarkTarget): Promise<boolean | undefined> {
+  const onDisk = archiveDiskPath(path);
+  try {
+    return (await call(commands.fsEntryKind(onDisk))) !== (dir && onDisk === path ? "dir" : "file");
+  } catch (e) {
+    // `invalidInput`: a parent folder was replaced by a file.
+    return isErrorKind(e, "notFound") || isErrorKind(e, "invalidInput") || undefined;
+  }
+}
+
+/** The latest lookup of each target; an answer counts only while its lookup is still here. */
+const lookups = new Map<string, Promise<void>>();
+
+/** Looks up which bookmarked files and folders are on disk: all of them, or the `affected` ones. */
+export async function checkBookmarkFiles(affected: (b: BookmarkTarget) => boolean = () => true): Promise<void> {
+  if (!isTauri()) return;
+  // Until a move is reported, the bookmarks of the moved file have its old path.
+  const moving = pendingFileMoves(useBookmarks.getState().scope);
+  if (moving) await moving;
+  // The host being connected to may answer already; asked again once the project is open.
+  if (useProject.getState().opening) return;
+  const { items, paths } = useBookmarks.getState();
+  const targets = new Map(
+    [...items, ...paths]
+      .filter((b) => !isVirtualUri(b.path) && affected(b))
+      .map((b: BookmarkTarget) => [targetKey(b), b]),
+  );
+  await Promise.all(
+    [...targets].map(([key, b]) => {
+      const lookup: Promise<void> = isGone(b).then((gone) => {
+        if (lookups.get(key) !== lookup) return;
+        lookups.delete(key);
+        // The file may be the one being moved: its bookmarks follow first.
+        if (gone && pendingFileMoves(useBookmarks.getState().scope))
+          return checkBookmarkFiles((other) => targetKey(other) === key);
+        const { missing } = useBookmarks.getState();
+        if (gone === undefined || missing.has(key) === gone) return;
+        const next = new Set(missing);
+        if (gone) next.add(key);
+        else next.delete(key);
+        useBookmarks.setState({ missing: next });
+      });
+      lookups.set(key, lookup);
+      return lookup;
+    }),
+  );
+}
+
+/** For files that change without an event: outside the project's folders, or on a disk mounted again. */
+export function recheckBookmarkFiles() {
+  const { missing } = useBookmarks.getState();
+  void checkBookmarkFiles((b) => isBookmarkMissing(missing, b) || projectRelative(b.path) === null);
+}
+
+/** Files or folders at or above the bookmarked ones changed on disk. */
+export function checkBookmarksIn(changed: readonly string[]) {
+  const isChanged = insideAnyOf(changed);
+  void checkBookmarkFiles((b) => isChanged(archiveDiskPath(b.path)));
 }
 
 /** Changes lists / file bookmarks (and line bookmarks); new line bookmarks go to the default list. */
@@ -446,10 +574,13 @@ export function updateBookmarkData(fn: (data: BookmarkData) => BookmarkData) {
   const prev: BookmarkData = { items, paths, lists, defaultList };
   const next = fn(prev);
   if (next === prev) return;
+  const known = new Set([...items, ...paths].map(targetKey));
   const filled = next.items.some((b) => !b.list)
     ? next.items.map((b) => (b.list ? b : { ...b, list: next.defaultList }))
     : next.items;
   useBookmarks.setState({ ...next, items: filled });
+  if ([...filled, ...next.paths].some((b) => !known.has(targetKey(b))))
+    void checkBookmarkFiles((b) => !known.has(targetKey(b)));
   if (!scope) return;
   if (filled !== items) saveJson(KEY_PREFIX + scope, filled);
   if (next.paths !== paths || next.lists !== lists || next.defaultList !== defaultList)
@@ -480,7 +611,7 @@ interface BookmarkPopupsState {
   /** ⌘F3: the Bookmarks popup. */
   list: boolean;
   /** Edit Description dialog (F2 in the Bookmarks view / popup). */
-  editing: { path: string; line: number } | null;
+  editing: LineTarget | null;
   /** New / rename bookmark list dialog; `then` receives the new list's id. */
   naming: { listId?: string; then?: (id: string) => void } | null;
 }

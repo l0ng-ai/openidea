@@ -3,7 +3,7 @@ import { EditorView } from "@codemirror/view";
 import { insertNewlineAndIndent } from "@codemirror/commands";
 import { LanguageDescription, ensureSyntaxTree, foldable, indentUnit, type Language } from "@codemirror/language";
 import { describe, expect, it } from "vitest";
-import { getIndentation } from "@codemirror/language";
+import { IndentContext, getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { TreeFragment } from "@lezer/common";
 import { registerLanguageMode } from "@/editor/api";
@@ -343,6 +343,103 @@ describe("language modes", () => {
       ["https://acme.test/x", "link"],
       ["info", "info"],
       ["DEBUG", "dim"],
+    ]);
+  });
+
+  it("highlights the levels of .NET, Serilog and Monolog lines", async () => {
+    const support = await loadSupport(findLanguageDescription("Log", "/storage/logs/laravel.log")!);
+    const doc = [
+      "fail: Shop.Api[0]",
+      "      warn: not a header",
+      "00:50:27 dbug: Shop.Api[0] info",
+      "[00:50:27 WRN] slow",
+      "2026-12-24 00:50:27.789 +03:00 [INF] up",
+      "[2026-12-24 00:50:27] local.EMERGENCY: down",
+      "see local.ERROR: and [INF]",
+    ].join("\n");
+    const highlighter = tagHighlighter([
+      { tag: t.invalid, class: "error" },
+      { tag: logWarning, class: "warn" },
+      { tag: t.string, class: "info" },
+      { tag: t.comment, class: "dim" },
+    ]);
+    const highlighted: [string, string][] = [];
+    highlightTree(support!.language.parser.parse(doc), highlighter, (from, to, style) => {
+      highlighted.push([doc.slice(from, to), style]);
+    });
+    expect(highlighted).toEqual([
+      ["fail", "error"],
+      ["dbug", "dim"],
+      ["WRN", "warn"],
+      ["INF", "info"],
+      ["EMERGENCY", "error"],
+    ]);
+  });
+
+  it("highlights the keys and the level of JSON log lines", async () => {
+    const support = await loadSupport(findLanguageDescription("Log", "/var/log/api.log")!);
+    const highlighter = tagHighlighter([
+      { tag: t.invalid, class: "error" },
+      { tag: logWarning, class: "warn" },
+      { tag: t.string, class: "info" },
+      { tag: t.comment, class: "dim" },
+      { tag: t.propertyName, class: "key" },
+      { tag: t.attributeValue, class: "text" },
+      { tag: t.bool, class: "bool" },
+    ]);
+    const tokens = (line: string) => {
+      const highlighted: [string, string][] = [];
+      highlightTree(support!.language.parser.parse(line), highlighter, (from, to, style) => {
+        highlighted.push([line.slice(from, to), style]);
+      });
+      return highlighted;
+    };
+
+    expect(tokens('{"level":"error","msg":"no \\"level\\": \\"info\\" here","ok":false}')).toEqual([
+      ['"level"', "key"],
+      ['"error"', "error"],
+      ['"msg"', "key"],
+      ['"no \\"level\\": \\"info\\" here"', "text"],
+      ['"ok"', "key"],
+      ["false", "bool"],
+    ]);
+    // The level after other fields, spaced, in any case, under the names the console knows.
+    expect(tokens('{ "msg": "slow, ERROR", "log.level" : "WARN" }')).toEqual([
+      ['"msg"', "key"],
+      ['"slow, ERROR"', "text"],
+      ['"log.level"', "key"],
+      ['"WARN"', "warn"],
+    ]);
+    expect(tokens('api-1 | {"@level":"Debug"}')).toEqual([
+      ['"@level"', "key"],
+      ['"Debug"', "dim"],
+    ]);
+    // One field per line, and a second level in a nested object.
+    expect(tokens('  "severity": "info",')).toEqual([
+      ['"severity"', "key"],
+      ['"info"', "info"],
+    ]);
+    expect(tokens('{"lvl":"info","cause":{"level":"fatal"}}')).toEqual([
+      ['"lvl"', "key"],
+      ['"info"', "info"],
+      ['"cause"', "key"],
+      ['"level"', "key"],
+      ['"fatal"', "error"],
+    ]);
+    // Other keys, values that only start like a level, and quoted text in prose are not levels.
+    expect(tokens('{"loglevel":"error","level":"errors","level":30,"tags":["level","error"]}')).toEqual([
+      ['"loglevel"', "key"],
+      ['"error"', "text"],
+      ['"level"', "key"],
+      ['"errors"', "text"],
+      ['"level"', "key"],
+      ['"tags"', "key"],
+      ['"level"', "text"],
+      ['"error"', "text"],
+    ]);
+    expect(tokens('cannot open "level": "error"')).toEqual([
+      ['"level"', "text"],
+      ['"error"', "text"],
     ]);
   });
 
@@ -717,6 +814,139 @@ describe("language modes", () => {
     expect(enter("@Api(")).toBe("@Api(\n  ");
     expect(enter("class A {\n  void f() {\n    if (x) {")).toBe("class A {\n  void f() {\n    if (x) {\n      ");
     expect(enter("@interface Foo {")).toBe("@interface Foo {\n  ");
+  });
+
+  it("continues an unfinished field or constant declaration on an indented line after Enter", async () => {
+    const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
+    const enter = (doc: string) => {
+      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      return getIndentation(new IndentContext(state, { simulateBreak: doc.length }), doc.length);
+    };
+    // A member's initializer continues one level deeper, as a local variable's does in a method body.
+    expect(enter("class A {\n    void f() {\n        String s =")).toBe(12);
+    expect(enter("class A {\n    private final Map<String, Integer> m =")).toBe(8);
+    expect(enter('class A {\n    String s = "a" +')).toBe(8);
+    expect(enter("class A {\n    Runnable r = () ->")).toBe(8);
+    expect(enter("interface I {\n    int X = 1 +")).toBe(8);
+    expect(enter("enum E {\n    A;\n    int x = a +")).toBe(8);
+    expect(enter("record R(int a) {\n    static int x = a +")).toBe(8);
+    // A finished declaration, a block opened in the initializer and an annotation keep their own indentation.
+    expect(enter("class A {\n    int x = 1;")).toBe(4);
+    expect(enter('class A {\n    static final String S = "a"\n            + "b";')).toBe(4);
+    expect(enter("class A {\n    Runnable r = () -> {")).toBe(8);
+    expect(enter("class A {\n    int[] a = {")).toBe(8);
+    expect(enter("class A {\n    @Override")).toBe(4);
+    expect(enter("class A {\n    @Override\n")).toBe(4);
+    // Mid-file, with members and the closing brace after the caret.
+    const mid = "class A {\n    Map<String, Integer> m =\n    int y;\n}";
+    const midState = EditorState.create({ doc: mid, extensions: [support!, indentUnit.of("    ")] });
+    const at = mid.indexOf("=") + 1;
+    expect(getIndentation(new IndentContext(midState, { simulateBreak: at }), at)).toBe(8);
+    // Two block comments do not hide the code between them.
+    expect(enter("class A {\n    @A /* note */\n    int x = /* units */")).toBe(8);
+    // A long run of slashes after an annotation is one line comment, not a backtracking trap.
+    const started = performance.now();
+    expect(enter(`class A {\n    @Deprecated\n    ${"/".repeat(40)}\n    int x =`)).toBe(8);
+    expect(performance.now() - started).toBeLessThan(500);
+    // A text block's content, closed or not, keeps the stock indentation.
+    const reindent = (doc: string, line: number) => {
+      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      return getIndentation(state, state.doc.line(line).from);
+    };
+    const breakAt = (doc: string, pos: number) => {
+      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      return getIndentation(new IndentContext(state, { simulateBreak: pos }), pos);
+    };
+    expect(enter('class A {\n    String s = """\n        abc')).toBe(4);
+    expect(reindent('class A {\n    String s = """\n        abc\n', 4)).toBe(4);
+    expect(enter('interface I {\n    String S = """\n        ab')).toBe(4);
+    expect(enter('class A {\n    Supplier<String> s = () -> """\n        ab')).toBe(4);
+    expect(enter('class A {\n    String s = """')).toBe(4);
+    const open = 'class A {\n    String s = """;\n    int y;\n}';
+    expect(breakAt(open, open.indexOf('""";') + 3)).toBe(4);
+    const sql = 'class A {\n    // language=sql\n    String s = """\n        select x\n        """;\n}';
+    expect(breakAt(sql, sql.indexOf("select x") + 8)).toBe(4);
+    expect(reindent(sql, 4)).toBe(4);
+    expect(enter('class A {\n    // language=sql\n    String s = """\n        select x')).toBe(4);
+    const closed = 'class A {\n    String s = """\n        abcdef\n        """;\n}';
+    for (const pos of [closed.indexOf('"""') + 3, closed.indexOf("def"), closed.lastIndexOf('"""')])
+      expect(breakAt(closed, pos), String(pos)).toBe(4);
+    expect([3, 4].map((line) => reindent(closed, line))).toEqual([4, 4]);
+    // After the closing quotes the declaration continues as usual.
+    expect(breakAt(closed, closed.lastIndexOf(";"))).toBe(8);
+    expect(enter('class A {\n    String s = """\n        a\n        """ +')).toBe(8);
+    const block = 'class A {\n    String s = """\n    abcdef\n    """;\n}';
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: block,
+        selection: EditorSelection.cursor(block.indexOf("def")),
+        extensions: [support!, indentUnit.of("    ")],
+      }),
+      parent: document.body,
+    });
+    insertNewlineAndIndent(view);
+    expect(view.state.doc.toString()).toBe('class A {\n    String s = """\n    abc\n    def\n    """;\n}');
+    view.destroy();
+  });
+
+  it("leaves the next member's line to the body when a declaration misses its semicolon", async () => {
+    const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
+    const lines = (doc: string, from: number, to: number) => {
+      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      const out: (number | null)[] = [];
+      for (let n = from; n <= to; n++) out.push(getIndentation(state, state.doc.line(n).from));
+      return out;
+    };
+    expect(lines("class A {\n    int x = 1\n    int y;\n}", 3, 4)).toEqual([4, 0]);
+    expect(lines("class A {\n    int x = 1\n    int y;\n    @Override\n    void f() {}\n}", 3, 6)).toEqual([
+      4, 4, 4, 0,
+    ]);
+    expect(lines("class A {\n    int x =\n}", 3, 3)).toEqual([0]);
+    expect(lines("interface I {\n    int X = 1\n    int Y = 2;\n}", 3, 4)).toEqual([4, 0]);
+    expect(lines("interface I {\n    int X =\n}", 3, 3)).toEqual([0]);
+    expect(lines("enum E {\n    A;\n    int x = 1\n    int y;\n}", 4, 5)).toEqual([4, 0]);
+    expect(lines("record R(int a) {\n    static int x = 1\n    static int y;\n}", 3, 4)).toEqual([4, 0]);
+    expect(lines("class A {\n    int x = 1\n    void f() {\n    }\n}", 3, 5)).toEqual([4, 4, 0]);
+    expect(lines("class A {\n    int x = (1 + ;\n    int y;\n}", 3, 4)).toEqual([4, 0]);
+    expect(lines("class A {\n    int x = foo(;\n    int y;\n    void g() {}\n}", 3, 5)).toEqual([4, 4, 0]);
+    expect(lines("class A {\n    int x = 1\n    // next\n    int y;\n}", 3, 5)).toEqual([4, 4, 0]);
+    expect(lines("class A {\n    int x = 1\n    /** d */\n    int y;\n}", 3, 5)).toEqual([4, 4, 0]);
+    // An initializer's `{` on a line of its own stays at the member's column.
+    expect(lines("class A {\n    int[] b =\n    {\n        1\n    };\n}", 3, 3)).toEqual([4]);
+    // The declaration's own continuation lines still continue.
+    expect(lines("class A {\n    String s = a\n            + b\n    int y;\n}", 3, 4)).toEqual([8, 4]);
+    const breakAt = (doc: string, pos: number) => {
+      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      return getIndentation(new IndentContext(state, { simulateBreak: pos }), pos);
+    };
+    const one = "class A {\n    int x = 1\n    int y;\n}";
+    expect(breakAt(one, one.indexOf("1") + 1)).toBe(8);
+    const plus = "class A {\n    String s = a +\n    void f() {}\n}";
+    expect(breakAt(plus, plus.indexOf("+") + 1)).toBe(8);
+  });
+
+  it("keeps an annotated member's lines at the member's indentation", async () => {
+    const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
+    const doc = [
+      "class A {",
+      "    @Autowired",
+      "    private Foo foo;",
+      "    @Id",
+      "    Foo bar;",
+      '    @Value("x") // note',
+      "    static final int Y = 1;",
+      "    @Override",
+      "",
+      "    private Foo baz;",
+      "}",
+      "interface I {",
+      "    @Deprecated",
+      "    int X = 1;",
+      "}",
+    ].join("\n");
+    const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+    const indent = (line: number) => getIndentation(state, state.doc.line(line).from);
+    expect([3, 5, 7, 9, 10, 14].map(indent)).toEqual([4, 4, 4, 4, 4, 4]);
   });
 
   it("colours `this`, `super` and Rust's `self` as keywords", async () => {

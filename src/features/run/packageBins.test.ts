@@ -70,6 +70,23 @@ describe("package executables", () => {
     expect(parseExecLine("npxfoo")).toBeNull();
   });
 
+  it("keeps the runner's own options before the executable", () => {
+    const parts = (line: string) => {
+      const { runner, name, rest } = parseExecLine(line)!;
+      return [runner.prefix, runner.args, name, rest];
+    };
+    expect(parts("npx -y prisma  migrate dev")).toEqual(["npx -y", ["-y"], "prisma", "migrate dev"]);
+    expect(parts("npx --no -- commitlint --edit")).toEqual(["npx --no --", ["--no", "--"], "commitlint", "--edit"]);
+    expect(parts("bunx  --bun vite")).toEqual(["bunx --bun", ["--bun"], "vite", ""]);
+    expect(parts("npx --yes")).toEqual(["npx --yes", ["--yes"], "", ""]);
+    // After the executable they are its own; the runners don't share options.
+    expect(parts("npx prisma -y")).toEqual(["npx", [], "prisma", "-y"]);
+    expect(parts("npx --bun vite")).toEqual(["npx", [], "--bun", "vite"]);
+    expect(parts("pnpm exec -c vite")).toEqual(["pnpm exec", ["exec"], "-c", "vite"]);
+    // An option with a value, or one that picks another package, stays with the shell.
+    expect(parts("npx -p prisma vite")).toEqual(["npx", [], "-p", "prisma vite"]);
+  });
+
   it("names a string `bin` after the package without its scope", () => {
     expect(declaredBins("@prisma/cli", { bin: "x.js" })).toEqual(["cli"]);
     expect(declaredBins("eslint", { bin: { eslint: "x", eslintx: "y" } })).toEqual(["eslint", "eslintx"]);
@@ -151,6 +168,8 @@ describe("package executables", () => {
     ]);
     expect(execItems("npx c", packages)[0]).toMatchObject({ label: "npx cli", detail: "@prisma/cli · web" });
     expect(execItems("npx eslint --fix", packages)).toEqual([]);
+    expect(execItems("npx -y c", packages)[0]).toMatchObject({ label: "npx -y cli", completion: "npx -y cli " });
+    expect(execItems("bunx --bun", packages)).toHaveLength(7);
     expect(execItems("npm run", packages)).toEqual([]);
   });
 
@@ -171,6 +190,16 @@ describe("package executables", () => {
     });
   });
 
+  it("offers no JavaScript debugger for an executable forced onto Bun", () => {
+    const pkg = { dir: "", label: "mono", bins: [] };
+    const adapter = (line: string, args: string[] = []) =>
+      execConfig(parseExecLine(line)!.runner, "vite", args, pkg).debugAdapter;
+    expect(adapter("bunx --bun")).toBeNull();
+    expect(adapter("bunx --silent -b")).toBeNull();
+    expect(adapter("bunx --silent")).toBe("js-debug");
+    expect(adapter("bunx vite --bun", ["--bun"])).toBe("js-debug");
+  });
+
   it("runs a typed line in the first package that has the executable; others go to the shell", async () => {
     useProject.setState({ project: { root: "/p" } as never });
     useRun.setState({ configs: [webConfig] });
@@ -187,6 +216,18 @@ describe("package executables", () => {
       "run.runConfig",
       expect.objectContaining({ command: "npx", args: ["vite", "--port", "5 1"], cwd: "packages/web" }),
     );
+    expect(await packageBinsRunAnything.execute!("bunx --bun vite --port 5")).toBe(true);
+    expect(run).toHaveBeenLastCalledWith(
+      "run.runConfig",
+      expect.objectContaining({
+        name: "web: bunx --bun vite --port 5",
+        command: "bunx",
+        args: ["--bun", "vite", "--port", "5"],
+        cwd: "packages/web",
+      }),
+    );
+    expect(await packageBinsRunAnything.execute!("npx -y")).toBe(false);
+    expect(await packageBinsRunAnything.execute!("npx -y create-vite app")).toBe(false);
     expect(await packageBinsRunAnything.execute!("npx create-vite app")).toBe(false);
     expect(await packageBinsRunAnything.execute!("yarn install")).toBe(false);
     const shellLines = [
@@ -201,7 +242,7 @@ describe("package executables", () => {
     expect(await Promise.all(shellLines.map((l) => packageBinsRunAnything.execute!(l)))).toEqual(
       shellLines.map(() => false),
     );
-    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledTimes(2);
     unwatch();
   });
 });

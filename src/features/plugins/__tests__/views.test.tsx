@@ -5,14 +5,18 @@ import { ContextMenuHost, hideContextMenu } from "@/ui";
 import type { View, ViewEvent } from "@/bindings";
 import { getContext, setContext } from "@/platform/context";
 import { usePlugins } from "../store";
-import { executeAction, executeActionFrom, registerAction } from "@/platform/actions";
+import { executeAction, executeActionFrom, getAction, registerAction } from "@/platform/actions";
 import { bindingsFor, effectiveBindings, registerExtensionBindings, useKeymap } from "@/platform/keymap";
 import { gitBranchActions } from "@/workbench/gitActions";
 import {
+  clearTextEditorWrapperOverrides,
   provideProjectViewSelection,
   menuGroupItems,
   registerFileEditorProvider,
+  registerTextEditorWrapper,
+  textEditorWrapperFor,
   useMenuSlotItems,
+  useTextEditorWrappers,
 } from "@/workbench/contributions";
 import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "../backend";
 import { commandArgs, defineBuiltinUiPoints } from "../points";
@@ -31,6 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   clearUiContributions();
+  clearTextEditorWrapperOverrides();
   undefinePoints();
   setPluginsBackend(null);
 });
@@ -248,24 +253,68 @@ describe("plugin menus", () => {
     syncUiContributions(
       [
         { pluginId: "p", point: "commands", key: "compare", decl: { id: "compare", title: "Compare Revisions" } },
+        { pluginId: "p", point: "commands", key: "export", decl: { id: "export", title: "Export Commit" } },
         {
           pluginId: "p",
           point: "menus",
           key: "git.branch.context/compare",
           decl: { menu: "git.branch.context", command: "compare", when: "workspaceOpen" },
         },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "git.log.context/export",
+          decl: { menu: "git.log.context", command: "export", submenu: "PatchExport", when: "vcsKind == git" },
+        },
       ],
       [plugin],
     );
     expect(gitBranchActions("git.branch.context")).toMatchObject([
-      { id: "plugin.p.compare", title: "Compare Revisions", when: "workspaceOpen" },
+      { id: "plugin.p.compare", pluginId: "p", title: "Compare Revisions", when: "workspaceOpen" },
     ]);
+    expect(gitBranchActions("git.log.context")).toMatchObject([
+      {
+        id: "plugin.p.export",
+        pluginId: "p",
+        submenu: "PatchExport",
+        when: "vcsKind == git",
+      },
+    ]);
+    // Updating the command's title without changing the menu declaration leaves no stale cached label.
+    syncUiContributions(
+      [
+        { pluginId: "p", point: "commands", key: "compare", decl: { id: "compare", title: "Compare Revisions" } },
+        { pluginId: "p", point: "commands", key: "export", decl: { id: "export", title: "Export Selected Commits" } },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "git.branch.context/compare",
+          decl: { menu: "git.branch.context", command: "compare", when: "workspaceOpen" },
+        },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "git.log.context/export",
+          decl: { menu: "git.log.context", command: "export", submenu: "PatchExport", when: "vcsKind == git" },
+        },
+      ],
+      [plugin],
+    );
+    expect(gitBranchActions("git.log.context")[0]?.title).toBeUndefined();
+    expect(getAction("plugin.p.export")?.title).toBe("Export Selected Commits");
     const gitAction = {
       repositories: ["/repo/a", "/repo/b"],
       branch: { name: "origin/release", fullRef: "refs/remotes/origin/release", remote: true },
     };
     await executeAction("plugin.p.compare", { gitAction });
     expect(runGitCommand).toHaveBeenCalledWith("p", "compare", gitAction, null);
+    const logAction = {
+      repositories: ["/repo/a"],
+      branch: null,
+      commits: [{ repository: "/repo/a", hash: "a".repeat(40), subject: "feat: commit" }],
+    };
+    await executeAction("plugin.p.export", { gitAction: logAction });
+    expect(runGitCommand).toHaveBeenCalledWith("p", "export", logAction, null);
     expect(runCommand).not.toHaveBeenCalled();
     await executeAction("plugin.p.compare");
     expect(runCommand).toHaveBeenCalledWith("p", "compare", null, null, []);
@@ -528,6 +577,84 @@ describe("plugin menus", () => {
     ]);
     expect(pluginMenuItems("openIn", ["/p/mappers/Other.xml"], { line: 1, column: 0 }, [false])).toEqual([]);
     off();
+  });
+
+  it("projects changes and Git Log file menu entries with their paths", () => {
+    const off = registerAction({ id: "plugin.exp.export", title: "Export", run: () => {} });
+    const plugin = { id: "exp", name: "Export", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "exp",
+          point: "menus",
+          key: "changes.context/export",
+          decl: { menu: "changes.context", command: "export", when: "resourceExtname == .java" },
+        },
+        {
+          pluginId: "exp",
+          point: "menus",
+          key: "git.log.changes.context/export",
+          decl: { menu: "git.log.changes.context", command: "export" },
+        },
+      ],
+      [plugin],
+    );
+    expect(pluginMenuItems("changes", ["/p/A.java"])).toEqual([
+      { kind: "action", action: "plugin.exp.export", arg: { path: "/p/A.java", paths: ["/p/A.java"] } },
+    ]);
+    expect(pluginMenuItems("changes", ["/p/A.txt"])).toEqual([]);
+    expect(pluginMenuItems("changes", [])).toEqual([]);
+    expect(pluginMenuItems("gitLogChanges", ["/p/A.java", "/p/B.java"])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.exp.export",
+        arg: { path: "/p/A.java", paths: ["/p/A.java", "/p/B.java"] },
+      },
+    ]);
+    expect(pluginMenuItems("gitLogChanges", [])).toEqual([]);
+    off();
+  });
+
+  it("registers plugin menus in the changes context menu groups", () => {
+    const dispose = startViewUi(() => {});
+    const off = registerAction({ id: "plugin.exp.export", title: "Export", run: () => {} });
+    const plugin = { id: "exp", name: "Export", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "exp",
+          point: "menus",
+          key: "changes.context/export",
+          decl: { menu: "changes.context", command: "export" },
+        },
+        {
+          pluginId: "exp",
+          point: "menus",
+          key: "git.log.changes.context/export",
+          decl: { menu: "git.log.changes.context", command: "export" },
+        },
+      ],
+      [plugin],
+    );
+    try {
+      const entry = {
+        kind: "action",
+        action: "plugin.exp.export",
+        arg: { path: "/p/A.java", paths: ["/p/A.java"] },
+      };
+      expect(menuGroupItems("changes", { paths: ["/p/A.java"] })).toContainEqual(entry);
+      expect(menuGroupItems("gitLogChanges", { paths: ["/p/A.java"] })).toContainEqual(entry);
+      expect(menuGroupItems("changes", { paths: [] })).toEqual([]);
+      expect(menuGroupItems("gitLogChanges", { paths: [] })).toEqual([]);
+    } finally {
+      syncUiContributions([], []);
+      off();
+      dispose();
+    }
   });
 
   it("projects view item menu entries with the item key as argument", () => {
@@ -1232,6 +1359,263 @@ describe("custom editor Open With menu", () => {
       if (hexEntry && "run" in hexEntry && hexEntry.run) hexEntry.run();
       expect(openInput).toHaveBeenCalledOnce();
     } finally {
+      dispose();
+    }
+  });
+
+  it("lets default split and tabs customEditors override a fallback built-in wrapper and switch back via Open With", async () => {
+    const openInput = vi.fn();
+    const openTextFile = vi.fn();
+    const onBuiltinSelected = vi.fn();
+    const dispose = startViewUi(openInput, openTextFile);
+    const offWeb = registerTextEditorWrapper({
+      id: "web.html",
+      title: "Built-in Preview",
+      fallback: true,
+      matches: (path) => /\.html?$/i.test(path),
+      component: () => null,
+      onSelected: onBuiltinSelected,
+    });
+    try {
+      syncUiContributions(
+        [
+          {
+            pluginId: "p",
+            point: "customEditors",
+            key: "html-split",
+            decl: {
+              id: "html-split",
+              title: "HTML Inspector",
+              patterns: ["*.html"],
+              priority: "default",
+              layout: "split",
+            },
+          },
+          {
+            pluginId: "p",
+            point: "customEditors",
+            key: "html-option",
+            decl: {
+              id: "html-option",
+              title: "HTML Alternate",
+              patterns: ["*.htm"],
+              priority: "option",
+              layout: "split",
+            },
+          },
+          {
+            pluginId: "p",
+            point: "customEditors",
+            key: "dot-split",
+            decl: {
+              id: "dot-split",
+              title: "Graphviz",
+              patterns: ["*.dot"],
+              priority: "default",
+              layout: "split",
+            },
+          },
+        ],
+        [plugin],
+      );
+
+      const wrapperOf = (path: string) => {
+        const { wrappers, overrides } = useTextEditorWrappers.getState();
+        return textEditorWrapperFor(wrappers, path, false, overrides)?.id;
+      };
+
+      // Default-priority split custom editor takes precedence over fallback web.html.
+      expect(wrapperOf("/p/index.html")).toBe("plugin.p.html-split");
+      // Option-priority split custom editor leaves web.html as default.
+      expect(wrapperOf("/p/page.htm")).toBe("web.html");
+
+      // Single default split editor with no competing built-in wrapper omits Open With.
+      const dotItems = menuGroupItems("projectView", { paths: ["/p/graph.dot"], dirs: [false] });
+      expect(dotItems.some((item) => "label" in item && item.label === "Open With")).toBe(false);
+
+      // HTML file offers both the plugin split editor and Built-in Preview in Open With.
+      const openWithFor = (menu: "projectView" | "editorTab", path: string) => {
+        const entry = menuGroupItems(menu, { paths: [path], dirs: [false] }).find(
+          (item) => "label" in item && item.label === "Open With",
+        );
+        return entry && "submenu" in entry ? (entry.submenu ?? []) : [];
+      };
+
+      const initialSubmenu = openWithFor("editorTab", "/p/index.html");
+      expect(initialSubmenu.map((item) => ("label" in item ? item.label : item.kind))).toEqual([
+        "HTML Inspector",
+        "separator",
+        "Built-in Preview",
+      ]);
+      expect(initialSubmenu[0]).toMatchObject({ label: "HTML Inspector", checked: true });
+      expect(initialSubmenu[2]).toMatchObject({ label: "Built-in Preview", checked: false });
+
+      // Switching to Built-in Preview overrides the wrapper, opens as text, and runs onSelected.
+      const builtinItem = initialSubmenu[2];
+      if (builtinItem && "run" in builtinItem && builtinItem.run) builtinItem.run();
+      await Promise.resolve();
+      expect(wrapperOf("/p/index.html")).toBe("web.html");
+      expect(openTextFile).toHaveBeenCalledWith("/p/index.html");
+      expect(onBuiltinSelected).toHaveBeenCalledWith("/p/index.html");
+      expect(openInput).not.toHaveBeenCalled();
+
+      const afterBuiltinSubmenu = openWithFor("projectView", "/p/index.html");
+      expect(afterBuiltinSubmenu[0]).toMatchObject({ label: "HTML Inspector", checked: false });
+      expect(afterBuiltinSubmenu[2]).toMatchObject({ label: "Built-in Preview", checked: true });
+
+      // Switching back to HTML Inspector restores the split wrapper without opening a standalone tab.
+      const pluginItem = afterBuiltinSubmenu[0];
+      if (pluginItem && "run" in pluginItem && pluginItem.run) pluginItem.run();
+      expect(wrapperOf("/p/index.html")).toBe("plugin.p.html-split");
+      expect(openInput).not.toHaveBeenCalled();
+
+      // Selecting an option-priority split editor activates it as a split wrapper too.
+      const htmSubmenu = openWithFor("projectView", "/p/page.htm");
+      expect(htmSubmenu[0]).toMatchObject({ label: "HTML Alternate", checked: false });
+      expect(htmSubmenu[2]).toMatchObject({ label: "Built-in Preview", checked: true });
+      const optionItem = htmSubmenu[0];
+      if (optionItem && "run" in optionItem && optionItem.run) optionItem.run();
+      expect(wrapperOf("/p/page.htm")).toBe("plugin.p.html-option");
+      expect(openTextFile).toHaveBeenCalledWith("/p/page.htm");
+      expect(openInput).not.toHaveBeenCalled();
+
+      // Removing the plugin cleanly falls back to Built-in Preview even with a stale override.
+      clearUiContributions();
+      expect(wrapperOf("/p/index.html")).toBe("web.html");
+      expect(wrapperOf("/p/page.htm")).toBe("web.html");
+    } finally {
+      offWeb();
+      dispose();
+    }
+  });
+
+  it("handles catch-all probers, explicit file providers, matchesOpenWith, and reverting optionOnly split overrides", () => {
+    const openInput = vi.fn();
+    const openTextFile = vi.fn();
+    const dispose = startViewUi(openInput, openTextFile);
+    const offProber = registerFileEditorProvider({
+      id: "prober.assembly",
+      order: 40,
+      resolve: () => null,
+    });
+    const offNotebook = registerFileEditorProvider({
+      id: "builtin.notebook",
+      order: 5,
+      matches: (path) => path.endsWith(".ipynb"),
+      resolve: (path) => ({ kind: "notebook", key: path, path }),
+    });
+    const offWeb = registerTextEditorWrapper({
+      id: "web.html",
+      title: "Built-in Preview",
+      fallback: true,
+      matches: (path) => /\.html?$/i.test(path),
+      component: () => null,
+    });
+    const offAndroid = registerTextEditorWrapper({
+      id: "android.preview",
+      title: "Android Preview",
+      fallback: true,
+      matches: (path) => path.endsWith(".kt") || /res\/layout\/.*\.xml$/.test(path),
+      matchesOpenWith: (path) => /res\/layout\/.*\.xml$/.test(path),
+      component: () => null,
+    });
+    try {
+      syncUiContributions(
+        [
+          {
+            pluginId: "p",
+            point: "customEditors",
+            key: "html-split",
+            decl: {
+              id: "html-split",
+              title: "HTML Inspector",
+              patterns: ["*.html"],
+              priority: "default",
+              layout: "split",
+            },
+          },
+          {
+            pluginId: "p",
+            point: "customEditors",
+            key: "json-opt",
+            decl: {
+              id: "json-opt",
+              title: "JSON Graph",
+              patterns: ["*.json"],
+              priority: "option",
+              layout: "split",
+            },
+          },
+          {
+            pluginId: "p",
+            point: "customEditors",
+            key: "nb-split",
+            decl: {
+              id: "nb-split",
+              title: "Notebook Split",
+              patterns: ["*.ipynb"],
+              priority: "default",
+              layout: "split",
+            },
+          },
+          {
+            pluginId: "p",
+            point: "customEditors",
+            key: "kt-split",
+            decl: {
+              id: "kt-split",
+              title: "Kotlin Inspector",
+              patterns: ["*.kt"],
+              priority: "default",
+              layout: "split",
+            },
+          },
+        ],
+        [plugin],
+      );
+
+      const openWithFor = (path: string) => {
+        const entry = menuGroupItems("projectView", { paths: [path], dirs: [false] }).find(
+          (item) => "label" in item && item.label === "Open With",
+        );
+        return entry && "submenu" in entry ? (entry.submenu ?? []) : [];
+      };
+      const wrapperOf = (path: string) => {
+        const { wrappers, overrides } = useTextEditorWrappers.getState();
+        return textEditorWrapperFor(wrappers, path, false, overrides)?.id;
+      };
+
+      // Catch-all content probers do not suppress checked marks on unopened Project View HTML files.
+      const htmlSub = openWithFor("/p/unopened.html");
+      expect(htmlSub[0]).toMatchObject({ label: "HTML Inspector", checked: true });
+      expect(htmlSub[2]).toMatchObject({ label: "Built-in Preview", checked: false });
+
+      // A deterministic FileEditorProvider (notebook) prevents opensDirectly from hiding a split custom editor.
+      expect(openWithFor("/p/demo.ipynb").map((i) => ("label" in i ? i.label : i.kind))).toEqual(["Notebook Split"]);
+
+      // android.preview's matchesOpenWith keeps plain Kotlin files free of a spurious Android Preview menu item.
+      expect(openWithFor("/p/Main.kt")).toEqual([]);
+
+      // Activating an optionOnly split editor on a file with no built-in wrapper exposes Open as Text to revert.
+      const jsonBefore = openWithFor("/p/data.json");
+      expect(jsonBefore.map((i) => ("label" in i ? i.label : i.kind))).toEqual(["JSON Graph"]);
+      if (jsonBefore[0] && "run" in jsonBefore[0] && jsonBefore[0].run) jsonBefore[0].run();
+      expect(wrapperOf("/p/data.json")).toBe("plugin.p.json-opt");
+
+      const jsonAfter = openWithFor("/p/data.json");
+      expect(jsonAfter.map((i) => ("label" in i ? i.label : i.kind))).toEqual([
+        "JSON Graph",
+        "separator",
+        "Open as Text",
+      ]);
+      const revert = jsonAfter[2];
+      if (revert && "run" in revert && revert.run) revert.run();
+      expect(wrapperOf("/p/data.json")).toBeUndefined();
+    } finally {
+      offAndroid();
+      offWeb();
+      offNotebook();
+      offProber();
       dispose();
     }
   });

@@ -60,6 +60,7 @@ import { ThreadDumpPanel } from "./threadDump/ThreadDumpPanel";
 import { isJvmRun } from "./threadDump/actions";
 import { isDotnetRun } from "./dotnetDiagnostics/actions";
 import { CountersPanel, GcHeapPanel } from "./dotnetDiagnostics/DotnetDiagnosticsPanels";
+import { ImportedTestsPanel } from "./ImportedTestsPanel";
 import { closeRunTab, runTabMenu } from "./runTabs";
 import { showApplicationUpdate, useApplicationUpdates } from "./applicationUpdate";
 import { isUpdatable } from "./updatePolicies";
@@ -76,6 +77,7 @@ import {
   parsePluginLogFiles,
   pluginOwnerFromConfig,
   runExecutors,
+  usePaneShown,
   useRunExecutors,
 } from "@/workbench/contributions";
 import { ContributedToolbar } from "@/workbench/ContributedToolbar";
@@ -785,6 +787,8 @@ export function RunView() {
           <CountersPanel key={id} tab={current.trace} />
         ) : current.trace.kind === "gcHeap" ? (
           <GcHeapPanel key={id} tab={current.trace} />
+        ) : current.trace.kind === "tests" ? (
+          <ImportedTestsPanel key={id} tab={current.trace} />
         ) : (
           <StackTracePanel key={id} tab={current.trace} />
         )}
@@ -820,6 +824,7 @@ function PluginLogTailPane({
   module?: string | null;
   container?: string | null;
 }) {
+  const shown = usePaneShown();
   const model = useMemo(() => new ConsoleModel(), []);
   const [version, setVersion] = useState(0);
   const [exists, setExists] = useState(true);
@@ -827,6 +832,7 @@ function PluginLogTailPane({
   const offsetRef = useRef(0);
 
   useEffect(() => {
+    if (!shown) return;
     let cancelled = false;
     const poll = async () => {
       if (!isTauri()) return;
@@ -859,7 +865,7 @@ function PluginLogTailPane({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [pluginId, path, running, model]);
+  }, [pluginId, path, running, model, shown]);
 
   return (
     <>

@@ -135,6 +135,8 @@ it.each([
   ["/tmp/截图%20one.jpg", "/tmp/截图 one.jpg", undefined],
   ["/repo/main.rs:12:5", "/repo/main.rs", { line: 11, col: 4 }],
   ["/repo/main.rs#L7", "/repo/main.rs", { line: 6, col: 0 }],
+  ["/repo/main.rs#L7-L12", "/repo/main.rs", { line: 6, col: 0 }],
+  ["src/main.rs:7-12", "/repo/src/main.rs", { line: 6, col: 0 }],
   ["E:/work/notes.md:773", "E:/work/notes.md", { line: 772, col: 0 }],
   ["E:/work/my%20notes.md#L7", "E:/work/my notes.md", { line: 6, col: 0 }],
   ["E:%5Cwork%5Cnotes.md:3:5", "E:/work/notes.md", { line: 2, col: 4 }],
@@ -182,7 +184,7 @@ it("gives each text block the direction of its first letter outside code, keepin
 it("keeps web links external", () => {
   render(<Markdown text="[Website](https://example.com/image.jpg)" cwd="/repo" />);
   fireEvent.click(screen.getByRole("link"));
-  expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/image.jpg");
+  expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/image.jpg", { allowHandlers: true });
   expect(openFile).not.toHaveBeenCalled();
 });
 
@@ -215,7 +217,7 @@ it("turns inline-code http(s) URLs into external links and leaves commands, temp
   expect(container.querySelector("pre a")).toBeNull();
 
   fireEvent.click(links[0]!);
-  expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://status.example.org");
+  expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://status.example.org", { allowHandlers: true });
   expect(openFile).not.toHaveBeenCalled();
 
   const innerNode = links[1]!.querySelector("code")!.firstChild!;
@@ -233,12 +235,16 @@ it("turns inline-code http(s) URLs into external links and leaves commands, temp
     expect(openExternalUrl).toHaveBeenCalledTimes(1);
     fireEvent.click(links[1]!, { detail: 0 });
     expect(openExternalUrl).toHaveBeenCalledTimes(2);
-    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links");
+    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links", {
+      allowHandlers: true,
+    });
 
     selectNode(outerNode);
     fireEvent.click(links[1]!, { detail: 1 });
     expect(openExternalUrl).toHaveBeenCalledTimes(3);
-    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links");
+    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links", {
+      allowHandlers: true,
+    });
   } finally {
     window.getSelection()?.removeAllRanges();
   }

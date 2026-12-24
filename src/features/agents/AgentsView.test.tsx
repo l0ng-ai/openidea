@@ -555,7 +555,7 @@ describe("Agents task menu", () => {
     expect(menu).toContainEqual(expect.objectContaining({ action: "agents.renameTask" }));
   });
 
-  it("orders the single-task menu: pin, rename, copy session id, unread; fork, group; archive, archive below, delete", () => {
+  it("orders the single-task menu: pin, rename, copy session id, unread; fork, show changes, export, group; archive, archive below, delete", () => {
     const one = useAgents.getState().tasks.get("one")!;
     const two = useAgents.getState().tasks.get("two")!;
     const menu = taskMenu([{ ...one, capabilities: { fork: true } }], [two]);
@@ -569,6 +569,8 @@ describe("Agents task menu", () => {
       "agents.markTasksUnread",
       "-",
       "agents.forkTask",
+      "changes:open",
+      "agents.exportMarkdown",
       "move-to-group",
       "-",
       "agents.archiveTasks",

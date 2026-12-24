@@ -12,6 +12,7 @@
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import { executeAction } from "@/platform/actions";
+import { goSdkRecovery } from "@/platform/buildToolRecovery";
 import { getContext, setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import {
@@ -50,6 +51,8 @@ function whenMatches(when: BuildToolWindowWhen, reason: "start" | "error"): bool
  * `activate` flag: false keeps before-launch builds hidden at start.
  */
 function showBuildWindow(reason: "start" | "error", requested: boolean) {
+  // A build's output replaces the Sync tab, as in IDEA.
+  useBuildTab.setState({ tab: "build" });
   if (reason === "start" && !requested) return;
   const { openToolWindow, focusToolWindow } = workflowSettings().build;
   if (!whenMatches(openToolWindow, reason)) return;
@@ -59,6 +62,9 @@ function showBuildWindow(reason: "start" | "error", requested: boolean) {
     // No workbench (tests / settings window).
   }
 }
+
+/** The Build tool window's tab: the last build, or the last Gradle sync. */
+export const useBuildTab = create<{ tab: "build" | "sync" }>(() => ({ tab: "build" }));
 
 export const BUILD_TASK_ID = "build:compile";
 export const BUILD_RUNNING = "build.running";
@@ -548,7 +554,8 @@ async function executeBuild(
     if (isCancelled(e)) {
       useBuildRun.setState({ status: "cancelled", files: [], message: null });
     } else {
-      const text = e instanceof Error ? e.message : String(e);
+      const recovery = goSdkRecovery(e);
+      const text = recovery?.body ?? (e instanceof Error ? e.message : String(e));
       useBuildRun.setState((s) => ({
         status: "failed",
         files: [],
@@ -561,6 +568,7 @@ async function executeBuild(
         level: "error",
         title: "Build failed",
         body: text,
+        actions: recovery?.actions,
         key: "build-finished",
       });
       showFailure();

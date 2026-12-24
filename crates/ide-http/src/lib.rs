@@ -2,13 +2,15 @@
 //!
 //! [`parse`] splits a file into requests, [`env`] resolves `{{variables}}` from
 //! `http-client(.private).env.json`, [`exec`] sends a request (cancellable,
-//! timed) and [`history`] keeps the responses. [`client`] builds every HTTP client
+//! timed), [`cookies`] keeps cookies between requests and [`history`] keeps the
+//! responses. [`client`] builds every HTTP client
 //! of the backend, with the proxy of System Settings › HTTP Proxy.
 
 mod body;
 mod budget;
 mod charset;
 pub mod client;
+pub mod cookies;
 mod crypto;
 pub mod curl;
 pub mod env;
@@ -24,18 +26,21 @@ mod script;
 pub mod tunnel;
 
 pub use body::RequestBody;
-pub use env::Environments;
-pub use exec::{HttpResponse, PreparedRequest};
+pub use cookies::{CookieJar, HttpCookie};
+pub use env::{EnvSearch, Environments, HttpEnvironmentSource};
+pub use exec::{HttpResponse, PreparedRequest, RequestTags};
 pub use history::{History, HistoryEntry, HttpExchange};
 pub use import_run::{RunStep, resolve_run, resolve_run_cancellable};
 pub use parse::HttpRequestBlock;
 pub use script::{GlobalsDelta, HttpPreScriptResult, HttpScriptResult, HttpScriptTest};
 
+use cookies::RequestCookies;
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Where a request comes from and how to resolve it.
 pub struct RunInput<'a> {
@@ -50,10 +55,17 @@ pub struct RunInput<'a> {
     pub overrides: &'a [(String, String)],
     /// Folder whose environment files apply. `None` means [`Self::file`].
     pub env_file: Option<&'a Path>,
+    /// Scratch or attached content-root mount bounding environment lookup, when the request
+    /// (or [`Self::env_file`]) lives outside [`Self::root`].
+    pub env_mount: Option<&'a Path>,
+    /// Explicitly selected environment directory (must lie on the request's search path).
+    pub env_dir: Option<&'a Path>,
+    /// Saved cookies, for pre-request scripts to read those of the request's URL.
+    pub cookies: Option<&'a Arc<CookieJar>>,
 }
 
 impl<'a> RunInput<'a> {
-    /// No `run` overrides; environments load from `file`.
+    /// No `run` overrides and no saved cookies; environments load from `file`.
     pub fn new(
         text: &'a str,
         index: u32,
@@ -61,7 +73,18 @@ impl<'a> RunInput<'a> {
         root: Option<&'a Path>,
         env: Option<&'a str>,
     ) -> Self {
-        Self { text, index, file, root, env, overrides: &[], env_file: None }
+        Self {
+            text,
+            index,
+            file,
+            root,
+            env,
+            overrides: &[],
+            env_file: None,
+            env_mount: None,
+            env_dir: None,
+            cookies: None,
+        }
     }
 }
 
@@ -75,6 +98,11 @@ pub struct PreparedRun {
     pub pre_globals: GlobalsDelta,
     /// Logs of the pre-request scripts. `None` when the request has none.
     pub pre_result: Option<HttpPreScriptResult>,
+    /// `# @no-cookie-jar`: received cookies are not saved.
+    pub no_cookie_jar: bool,
+    /// Off when the environment sets `SSLConfiguration.verifyHostCertificate` to `false`.
+    pub verify_certificate: bool,
+    pub tags: RequestTags,
 }
 
 /// Prepares and sends request `index` of `text`. Preparation errors (bad
@@ -95,6 +123,10 @@ pub async fn run(
     let env = input.env.map(str::to_owned);
     let overrides = input.overrides.to_vec();
     let env_file = input.env_file.map(Path::to_path_buf);
+    let env_mount = input.env_mount.map(Path::to_path_buf);
+    let env_dir = input.env_dir.map(Path::to_path_buf);
+    let jar = input.cookies.cloned();
+    let cookies = jar.clone();
     let globals_prepare = globals.clone();
     let cancel_prepare = cancel.clone();
     let prepared = tokio::task::spawn_blocking(move || {
@@ -107,6 +139,9 @@ pub async fn run(
                 env: env.as_deref(),
                 overrides: &overrides,
                 env_file: env_file.as_deref(),
+                env_mount: env_mount.as_deref(),
+                env_dir: env_dir.as_deref(),
+                cookies: cookies.as_ref(),
             },
             &globals_prepare,
             &cancel_prepare,
@@ -114,41 +149,65 @@ pub async fn run(
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))??;
-    execute_prepared(prepared, input.file, globals, cancel).await
+    execute_prepared(prepared, input.file, globals, jar, cancel).await
 }
 
 /// Sends an already prepared request (one the user approved as shown); `file` is the
 /// request file it came from, for the history. Runs response handlers against a copy of
-/// `globals` and returns what they changed.
+/// `globals` and returns what they changed. Cookies come from `jar` and are saved there
+/// before the exchange returns, so the next request of a `run` has them.
 pub async fn execute_prepared(
     prepared: PreparedRun,
     file: Option<&Path>,
     globals: &HashMap<String, String>,
+    jar: Option<Arc<CookieJar>>,
     cancel: &CancellationToken,
 ) -> IdeResult<(HttpExchange, GlobalsDelta)> {
     // A request that cannot be built is a preparation error: it stops a `run`, leaves no history
     // entry and applies nothing its pre-request script set.
     exec::check_sendable(&prepared.request)?;
-    let mut exchange = send(prepared.request, file, cancel).await?;
+    let blocking = |e: tokio::task::JoinError| IdeError::internal(e.to_string());
+    let mut cookies = match jar.clone() {
+        Some(jar) => tokio::task::spawn_blocking(move || jar.for_request()).await.map_err(blocking)?,
+        None => RequestCookies::default(),
+    };
+    let mut exchange =
+        send(prepared.request, file, &mut cookies, prepared.verify_certificate, &prepared.tags, cancel).await?;
+    if let Some(jar) = jar.filter(|_| !prepared.no_cookie_jar) {
+        let saved = tokio::task::spawn_blocking(move || jar.save(cookies)).await.map_err(blocking)?;
+        if let Err(e) = saved {
+            tracing::warn!("http cookies: {}", e.message);
+        }
+    }
     let mut after = globals.clone();
     prepared.pre_globals.apply(&mut after);
-    exchange.script =
-        script::run_handlers(&prepared.handlers, exchange.response.as_ref(), &mut after, prepared.base_dir.as_deref());
+    exchange.script = script::run_handlers(
+        &prepared.handlers,
+        exchange.response.as_ref(),
+        &exchange.request.url,
+        &mut after,
+        prepared.base_dir.as_deref(),
+    );
     exchange.pre_script = prepared.pre_result;
     Ok((exchange, GlobalsDelta::between(globals, &after)))
 }
 
 /// Sends without running handlers (prefer [`execute_prepared`] / [`run`]).
 pub async fn send(
-    request: PreparedRequest,
+    mut request: PreparedRequest,
     file: Option<&Path>,
+    cookies: &mut RequestCookies,
+    verify_certificate: bool,
+    tags: &RequestTags,
     cancel: &CancellationToken,
 ) -> IdeResult<HttpExchange> {
     let time_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
         .unwrap_or_default();
-    let result = exec::execute(&request, cancel).await;
+    let sent_headers = exec::sent_headers(&request, cookies);
+    let result = exec::execute(&request, cookies, verify_certificate, tags, cancel).await;
+    request.headers = sent_headers;
     if let Err(e) = &result
         && e.kind == ide_core::error::ErrorKind::Cancelled
     {
@@ -179,7 +238,7 @@ pub async fn send(
 
 /// Request `index` of `text` with its variables substituted and includes read.
 pub fn prepare(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<PreparedRequest> {
-    Ok(prepare_unchecked(input, globals, &CancellationToken::new())?.request)
+    Ok(prepare_unchecked(input, globals, &CancellationToken::new())?.0.request)
 }
 
 /// Like [`prepare`], also returning response-handler sources for [`execute_prepared`].
@@ -189,7 +248,8 @@ pub fn prepare_run(
     globals: &HashMap<String, String>,
     cancel: &CancellationToken,
 ) -> IdeResult<PreparedRun> {
-    let run = prepare_unchecked(input, globals, cancel)?;
+    let (mut run, tags) = prepare_unchecked(input, globals, cancel)?;
+    run.tags = tags?;
     let files: Vec<String> = run
         .handlers
         .iter()
@@ -227,11 +287,12 @@ pub fn outside_project<'a>(paths: &'a [String], base: &Path, root: &Path) -> Opt
         .map(String::as_str)
 }
 
+/// The run without its tags, and the tags: only sending the request fails on an unreadable one.
 fn prepare_unchecked(
     input: &RunInput<'_>,
     globals: &HashMap<String, String>,
     cancel: &CancellationToken,
-) -> IdeResult<PreparedRun> {
+) -> IdeResult<(PreparedRun, IdeResult<RequestTags>)> {
     let budget = Rc::new(budget::Budget::unlimited(cancel));
     budget.check()?;
     let parsed = parse::parse_cancellable(input.text, cancel)?;
@@ -245,15 +306,19 @@ fn prepare_unchecked(
         }
         parse::Entry::Request(raw) => raw,
     };
-    let envs = Environments::load_with_budget(input.env_file.or(input.file), input.root, &budget)?;
+    let envs = Environments::load_for_with_budget(
+        input.env_file.or(input.file),
+        EnvSearch { project_root: input.root, mount_root: input.env_mount, env_dir: input.env_dir },
+        &budget,
+    )?;
     let file_dir = input.file.and_then(Path::parent);
     // An unsaved buffer has no folder of its own: its relative paths start at the project root.
     let base_dir = file_dir.or(input.root).map(Path::to_path_buf);
     let env_vars = envs.variables(input.env);
     let dynamic = Rc::new(RefCell::new(HashMap::new()));
     let mut request_globals = globals.clone();
-    let (request_vars, pre_globals, pre_result) = if raw.pre_scripts.is_empty() {
-        (HashMap::new(), GlobalsDelta::default(), None)
+    let (request_vars, pre_globals, pre_result, cookies_read) = if raw.pre_scripts.is_empty() {
+        (HashMap::new(), GlobalsDelta::default(), None, Vec::new())
     } else {
         let budget = Rc::new(budget::Budget::new(cancel));
         let scripts = load_pre_scripts(&raw.pre_scripts, base_dir.as_deref(), input.root, &budget)?;
@@ -270,6 +335,7 @@ fn prepare_unchecked(
             dynamic: &dynamic,
             base_dir: base_dir.as_deref(),
             overrides: input.overrides,
+            cookies: input.cookies,
             budget: Rc::clone(&budget),
         })
         .map_err(|error| match error {
@@ -278,7 +344,7 @@ fn prepare_unchecked(
         })?;
         let delta = GlobalsDelta::between(globals, &outcome.globals);
         delta.apply(&mut request_globals);
-        (outcome.request_vars, delta, Some(HttpPreScriptResult { logs: outcome.logs }))
+        (outcome.request_vars, delta, Some(HttpPreScriptResult { logs: outcome.logs }), outcome.cookies_read)
     };
     let request = exec::prepare_with(
         raw,
@@ -295,7 +361,29 @@ fn prepare_unchecked(
         },
     )?;
     budget.check()?;
-    Ok(PreparedRun { request, handlers: raw.handlers.clone(), base_dir, pre_globals, pre_result })
+    // Otherwise a script could collect the cookies of any site by changing the variables of the URL,
+    // and send them to another one.
+    if !cookies_read.is_empty()
+        && !request
+            .url
+            .parse::<reqwest::Url>()
+            .is_ok_and(|url| cookies_read.iter().all(|cookie| cookie.belongs_to(&url)))
+    {
+        return Err(IdeError::invalid(
+            "pre-request script: the request URL changed after request.cookiesByName() read its cookies",
+        ));
+    }
+    let run = PreparedRun {
+        request,
+        handlers: raw.handlers.clone(),
+        base_dir,
+        pre_globals,
+        pre_result,
+        no_cookie_jar: raw.no_cookie_jar,
+        verify_certificate: envs.verifies_certificate(input.env),
+        tags: RequestTags::default(),
+    };
+    Ok((run, RequestTags::of(raw)))
 }
 
 struct ScriptSource {
@@ -384,10 +472,22 @@ pub fn body_files(text: &str, index: u32) -> Vec<String> {
 
 /// Convert to cURL and Copy: request `index` of `text`, resolved, as a cURL command.
 pub fn curl(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<String> {
-    prepare(input, globals).map(|r| curl::to_curl(&r))
+    let (run, _) = prepare_unchecked(input, globals, &CancellationToken::new())?;
+    Ok(curl::to_curl(&run.request, run.verify_certificate))
 }
 
 /// Environment names available to `file`.
 pub fn environments(file: Option<&Path>, root: Option<&Path>) -> IdeResult<Vec<String>> {
     Ok(Environments::load(file, root)?.names())
+}
+
+/// Environment names available to `file` within `search`.
+pub fn environments_for(file: Option<&Path>, search: EnvSearch<'_>) -> IdeResult<Vec<String>> {
+    Ok(Environments::load_for(file, search)?.names())
+}
+
+/// Environment sources discovered along `file`'s ancestor chain up to its bounding root,
+/// nearest first.
+pub fn environment_sources(file: Option<&Path>, search: EnvSearch<'_>) -> Vec<HttpEnvironmentSource> {
+    env::environment_sources(file, search)
 }

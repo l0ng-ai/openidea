@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { java } from "@codemirror/lang-java";
 import { enterAfterDocLineComment } from "./comments";
 
 const views: EditorView[] = [];
@@ -8,7 +9,10 @@ afterEach(() => views.splice(0).forEach((v) => v.destroy()));
 
 function enter(doc: string, language: string): string | null {
   const anchor = doc.indexOf("|");
-  const v = new EditorView({ state: EditorState.create({ doc: doc.replace("|", ""), selection: { anchor } }) });
+  const extensions = language === "java" ? java() : [];
+  const v = new EditorView({
+    state: EditorState.create({ doc: doc.replace("|", ""), selection: { anchor }, extensions }),
+  });
   views.push(v);
   if (!enterAfterDocLineComment(language)(v)) return null;
   const s = v.state;
@@ -28,6 +32,16 @@ describe("Enter after a documentation line comment", () => {
     expect(enter("/// two| words", "csharp")).toBe("/// two\n/// |words");
     expect(enter("//|/ Summary", "csharp")).toBeNull();
     expect(enter("// no|te", "csharp")).toBeNull();
+  });
+
+  it("continues a Java Markdown doc comment, also when it is split", () => {
+    expect(enter("    /// Summary|\n    void f();", "java")).toBe("    /// Summary\n    /// |\n    void f();");
+    expect(enter("/// two| words", "java")).toBe("/// two\n/// |words");
+    expect(enter("//|/ Summary", "java")).toBeNull();
+    expect(enter("// note|", "java")).toBeNull();
+    expect(enter("//// banner|", "java")).toBeNull();
+    expect(enter('class A { String s = """\n    /// Summary|\n    """; }', "java")).toBeNull();
+    expect(enter("/*\n/// Summary|\n*/", "java")).toBeNull();
   });
 
   it("leaves plain comments, mid-line carets and other languages alone", () => {

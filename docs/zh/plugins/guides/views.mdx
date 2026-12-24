@@ -174,9 +174,10 @@ layout = "tab"                  # "tab"、"split"、"preview"，或 "tabs"（API
   **作为文本打开** 会打开文本编辑器；插件自己的“查看源码”可以用 `host::open_editor_as_text(path, selection)`
   （`editor.open-as-text`，API 1.19）做同样的事：像 `host::open_editor` 一样打开文件，但总是用文本编辑器。
 - `layout = "split"` 或 `"preview"` 时，文件在文本编辑器中打开，插件编辑器显示在旁边，标签栏中出现
-  **仅编辑器** / **编辑器和预览** / **仅预览** 切换，和 Markdown 一样；取值决定文件打开时的初始布局。
+  **仅编辑器** / **编辑器和预览** / **仅预览** 切换，和 Markdown 一样；取值决定文件打开时的初始布局；用户切换后，之后打开的文件使用上次选择的布局。
   `"tabs"`（API 1.24）在文本编辑器底部显示 `Text` | `<标题>` 切换标签栏，默认停留在 **Text** 页，点击底部标签（或调用
-  `host::reveal_view`）即可切换到插件视图，同时保持文本文档打开；调用 `openLocation` 会切回 **Text**。`"tab"`（默认）是独立的标签页。
+  `host::reveal_view`）即可切换到插件视图，同时保持文本文档打开；调用 `openLocation` 会切回 **Text**。
+  在 `priority = "default"` 时，这些包裹文本编辑器的布局会优先于 OpenIDEA 内置的文本预览（如 HTML、Markdown、SVG、reStructuredText 和 CSV）；用户仍可通过 **打开方式** 切回内置预览。`"tab"`（默认）是独立的标签页。
 - 在 `render` 和 `handle` 中，`ctx.editor()` 就是该编辑器的文档。用 `document()` 读取，
   用 `apply_edits(version, edits)` 修改。同一文件的文本编辑器会同步变化，撤销/重做共用一份历史，
   保存、修改标记和关闭提示都归文档所有。
@@ -250,6 +251,7 @@ web = "web/index.html"   # 页面；它所在的目录就是它能加载的范�
 | `document.get()`                     | 自定义编辑器文档的 `{ version, text, readOnly, name }`（工具窗口中没有）                                                                                                              |
 | `document.size()`                    | 当前二进制文件的字节数                                                                                                                                                                |
 | `document.readRange(offset, length)` | 从当前二进制文件的字节偏移处读取最多 1 MiB，返回 `Uint8Array`；到达文件末尾时可能更短                                                                                                 |
+| `document.resolveLanguage()`         | API 1.26：文本编辑器会为当前二进制文件使用的语言 ID，例如 `xml`；无法识别时为 `plaintext`                                                                                             |
 | `document.edit(version, edits)`      | 把 `[{ from, to, insert }]`（UTF-16 偏移）作为一次可撤销修改应用；版本不符时以 `stale` 拒绝                                                                                           |
 | `document.replace(version, text)`    | 同上，但替换整个文本                                                                                                                                                                  |
 | `document.onChange(fn)`              | 其他地方（文本编辑器、撤销、另一个窗口）修改后收到 `{ version, text }`                                                                                                                |
@@ -258,6 +260,11 @@ web = "web/index.html"   # 页面；它所在的目录就是它能加载的范�
 | `onFileDrop(fn)`                     | 显式订阅拖入的文件（`Array<{ name, data }>` 字节数组，单次最多 10 个文件、每个最大 16 MiB，不含宿主机路径），支持项目视图、提交变更、Remote Host 及操作系统窗口拖放；返回取消订阅函数 |
 | `onFileDragState(fn)`                | 文件拖过已订阅的页面时回调 `{ active: boolean }`，用于展示拖放遮罩；返回取消订阅函数                                                                                                  |
 | `postMessage` / `onMessage`          | 与插件代码（如果有）互发消息                                                                                                                                                          |
+
+独立标签页中的 Web 自定义编辑器可以通过 Structure 工具窗口和 File Structure 弹窗展示层级结构。
+调用 `document.setOutline(nodes)`，传入形如 `{ id, label, detail?, children }` 的节点数组。
+每棵树中的 ID 必须唯一，标签为纯文本，子节点为嵌套数组。传入空数组即可清空结构树。
+通过 `document.onOutlineNavigate(fn)` 接收用户选择的节点 ID，并在编辑器中定位。
 
 页面获得焦点时，它自己不处理的 IDE 快捷键（保存、关闭、查找操作等）仍然有效；编辑类按键交给页面。
 声明 `clipboard` 权限后，页面可以使用 `navigator.clipboard`。
@@ -369,6 +376,22 @@ frames = ["https://play.example.com"]   # 最多 16 个来源
 
 消息字段和限制见 [插件指南](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#web-frame-ptys-api-13)；
 `crates/ide-plugin/tests/fixtures/` 下已构建的 `web-pty`、`web-log`、`web-content` 测试插件演示了这些协议。
+
+## 光标特效
+
+从 API 1.26 起，可以通过 `[[contributes.caretEffects]]` 声明 `id`、插件包内的 `web` 页面和可选的 `when` 条件。IDE 选用第一个符合条件的特效，为每个文本编辑器创建独立的透明页面。页面不接收鼠标或键盘输入。受限模式下不加载特效。
+
+调用 `openidea.caret.render(fn)` 注册绘制函数。回调收到可见光标的矩形、滚动偏移、视口尺寸、焦点和输入法组字状态。坐标以绘制页面左上角为原点，单位为 CSS 像素，已计入滚动偏移。绘制完所有光标后同步返回 `true`。
+
+拖选时 `dragging` 为 `true`，光标矩形跟随每个选区的活动端。矩形选区增减行数时，可以通过 `primary` 跟踪主光标。选区稳定后若仍有选中文本，或输入法正在组字，IDE 会发送空数组并恢复原生光标。此时应停止绘制。若要在确认输入时播放动画，可以保留组字前的光标位置，待组字结束后再绘制到新位置的动画。
+
+主光标矩形可能包含 `fromX` 和 `fromY`，每份快照只使用一次该起点。单击另一个分屏时，起点位于进入当前分屏的边界。在行号栏拖选整行时，起点是可见的选区锚点。快速拖选时，最后的位置可能在松开鼠标后才送达，此时 `dragging` 为 `false`。
+
+在同一编辑器内单击，将选区收起为单个光标时，若原主选区的活动端仍可见，IDE 会把它作为起点。完整字段和示例见 [Caret effects](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#caret-effects)。
+
+特效页面可通过只读的 `openidea.caret.settings` 读取本插件声明的布尔值、数值、整数、字符串枚举和颜色。这个对象初始为空。页面加载和用户应用设置时，IDE 会先替换该对象，再调用 `openidea.onThemeChange`。在回调中重新读取设置即可更新画面。缺失或无效的值会回退到声明的默认值。页面无法读取自由文本、集合、密钥或其他插件的设置。
+
+若字符串设置 `ink` 指定了 `"presentation": "color"`，还可以通过 `openidea.theme.vars["--openidea-plugin-color-ink"]` 或同名 CSS 变量读取颜色。
 
 ## 进度条皮肤
 

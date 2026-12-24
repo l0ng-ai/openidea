@@ -43,6 +43,11 @@ html[data-os="windows"] {
   --ui-platform-fonts:
     "Windows UI Kana", "Windows UI Bopomofo", "Microsoft YaHei UI", "Microsoft YaHei", "Microsoft JhengHei UI",
     "Microsoft JhengHei", "Yu Gothic UI", Meiryo, "Malgun Gothic", var(--ui-system-fonts);
+  /* On Chinese Windows `monospace` is NSimSun, whose bitmap glyphs look ragged in italic comments.
+     Consolas first: the CJK faces have proportional Latin letters. */
+  --font-mono:
+    "JetBrains Mono", "JetBrains Mono Variable", Consolas, "Windows UI Kana", "Windows UI Bopomofo", "Microsoft YaHei",
+    "Microsoft JhengHei", "Yu Gothic UI", Meiryo, "Malgun Gothic", monospace;
 }
 :root {
   /* Appearance › Glass. Solidity 0 is translucent, 1 is opaque. */
@@ -103,6 +108,8 @@ html[data-os="windows"] {
   --border-popup: #33353b;
   --border-strong: #40434a;
   --border-window: #40434a;
+  /* Outline of the editor and tool window islands; the built-in themes draw none. */
+  --border-island: transparent;
   --control-off: #5f6269;
 
   /* text */
@@ -124,6 +131,12 @@ html[data-os="windows"] {
   /* charts (IDEA's first series colour) */
   --chart-series: #e07a7c;
   --chart-series-secondary: #d59637;
+
+  /* Table Color Mapping: the strongest wash of the lowest and of the highest value. The ends of IDEA's
+     gradients for dark themes (TableHeatmapColorLayer: 87,150,92 and 189,87,87), which IDEA paints
+     opaque, at the strength that keeps the cell's text at 4.5:1. */
+  --db-heatmap-low: #57965c70;
+  --db-heatmap-high: #bd575770;
 
   /* status */
   --danger: #f57e84;
@@ -208,6 +221,19 @@ html[data-os="windows"] {
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
   --syn-java-type-parameter: #16baac;
+  --syn-scala-class: var(--syn-type);
+  --syn-scala-trait: var(--syn-type);
+  --syn-scala-object: var(--syn-type);
+  --syn-scala-enum: var(--syn-type);
+  --syn-scala-enum-entry: var(--syn-constant);
+  --syn-scala-type-alias: var(--syn-type);
+  --syn-scala-type-parameter: var(--syn-java-type-parameter);
+  --syn-scala-val: var(--syn-property);
+  --syn-scala-var: var(--syn-property);
+  --syn-scala-local-variable: var(--syn-variable);
+  --syn-scala-pattern-variable: var(--syn-variable);
+  --syn-scala-implicit-parameter: var(--syn-param);
+  --syn-scala-doc-comment-tag: var(--syn-doc-comment-tag);
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -669,6 +695,7 @@ html[data-os="windows"] {
   --border-popup: #d1d3d9;
   --border-strong: #d1d3d9;
   --border-window: #d1d3d9;
+  --border-island: transparent;
   --control-off: #c3c5cb;
 
   /* text */
@@ -690,6 +717,10 @@ html[data-os="windows"] {
   /* charts */
   --chart-series: #d9686a;
   --chart-series-secondary: #b55e12;
+
+  /* table heatmap (the ends of IDEA's gradients for light themes: 54,150,80 and 228,108,120) */
+  --db-heatmap-low: #36965099;
+  --db-heatmap-high: #e46c7899;
 
   /* status */
   --danger: #c54e58;
@@ -773,6 +804,19 @@ html[data-os="windows"] {
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
   --syn-java-type-parameter: #007e8a;
+  --syn-scala-class: var(--syn-type);
+  --syn-scala-trait: var(--syn-type);
+  --syn-scala-object: var(--syn-type);
+  --syn-scala-enum: var(--syn-type);
+  --syn-scala-enum-entry: var(--syn-constant);
+  --syn-scala-type-alias: var(--syn-type);
+  --syn-scala-type-parameter: var(--syn-java-type-parameter);
+  --syn-scala-val: var(--syn-property);
+  --syn-scala-var: var(--syn-property);
+  --syn-scala-local-variable: var(--syn-variable);
+  --syn-scala-pattern-variable: var(--syn-variable);
+  --syn-scala-implicit-parameter: var(--syn-param);
+  --syn-scala-doc-comment-tag: var(--syn-doc-comment-tag);
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -1014,6 +1058,7 @@ html[data-os="windows"] {
   --border-popup: #55585f;
   --border-strong: #6f737a;
   --border-window: #6f737a;
+  --border-island: transparent;
   --control-off: #8b8e94;
 
   --fg-strong: #ffffff;
@@ -1032,6 +1077,9 @@ html[data-os="windows"] {
 
   --chart-series: #ff9b9f;
   --chart-series-secondary: #f2c55c;
+
+  --db-heatmap-low: #57965c99;
+  --db-heatmap-high: #bd575799;
 
   --danger: #ff9b9f;
   --warning: #f2c55c;
@@ -1110,6 +1158,19 @@ html[data-os="windows"] {
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
   --syn-java-type-parameter: #37cccc;
+  --syn-scala-class: var(--syn-type);
+  --syn-scala-trait: var(--syn-type);
+  --syn-scala-object: var(--syn-type);
+  --syn-scala-enum: var(--syn-type);
+  --syn-scala-enum-entry: var(--syn-constant);
+  --syn-scala-type-alias: var(--syn-type);
+  --syn-scala-type-parameter: var(--syn-java-type-parameter);
+  --syn-scala-val: var(--syn-property);
+  --syn-scala-var: var(--syn-property);
+  --syn-scala-local-variable: var(--syn-variable);
+  --syn-scala-pattern-variable: var(--syn-variable);
+  --syn-scala-implicit-parameter: var(--syn-param);
+  --syn-scala-doc-comment-tag: var(--syn-doc-comment-tag);
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -1374,6 +1435,7 @@ html[data-os="windows"] {
   --border-tab-selected-inactive: var(--palette-border);
   --border-button: var(--palette-border);
   --border-window: var(--palette-border);
+  --border-island: transparent;
   --border-popup: var(--palette-border);
   --border-tooltip: var(--palette-border);
   --border-strong: var(--palette-muted);
@@ -1436,6 +1498,8 @@ html[data-os="windows"] {
   --syn-invalid: var(--palette-red);
   --chart-series: var(--palette-red);
   --chart-series-secondary: var(--palette-yellow);
+  --db-heatmap-low: color-mix(in srgb, var(--palette-green) 18%, transparent);
+  --db-heatmap-high: color-mix(in srgb, var(--palette-red) 18%, transparent);
   --warning: var(--palette-yellow);
   --wave-warning: var(--palette-yellow);
   --fg-bulb: var(--palette-yellow);
@@ -1525,6 +1589,19 @@ html[data-os="windows"] {
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
   --syn-java-type-parameter: var(--syn-type);
+  --syn-scala-class: var(--syn-type);
+  --syn-scala-trait: var(--syn-type);
+  --syn-scala-object: var(--syn-type);
+  --syn-scala-enum: var(--syn-type);
+  --syn-scala-enum-entry: var(--syn-constant);
+  --syn-scala-type-alias: var(--syn-type);
+  --syn-scala-type-parameter: var(--syn-java-type-parameter);
+  --syn-scala-val: var(--syn-property);
+  --syn-scala-var: var(--syn-property);
+  --syn-scala-local-variable: var(--syn-variable);
+  --syn-scala-pattern-variable: var(--syn-variable);
+  --syn-scala-implicit-parameter: var(--syn-param);
+  --syn-scala-doc-comment-tag: var(--syn-doc-comment-tag);
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -1799,6 +1876,8 @@ html[data-os="windows"] {
   --success: #6aa6f0;
   --db-connected: var(--success);
   --db-connected-ring: var(--success);
+  /* The low end in the blue of IDEA's earlier gradients (54,106,207; light 88,140,243), apart from the red high end. */
+  --db-heatmap-low: #366acf70;
 }
 :root[data-theme="light"][data-red-green] {
   --vcs-added: #0a5bd1;
@@ -1808,6 +1887,7 @@ html[data-os="windows"] {
   --success: #1f66cc;
   --db-connected: var(--success);
   --db-connected-ring: var(--success);
+  --db-heatmap-low: #588cf399;
 }
 /*
  * The bundled schemes' red-green variants (IDEA's deuteranopia / protanopia values): syntax

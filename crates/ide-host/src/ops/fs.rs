@@ -4,12 +4,19 @@ use ide_command::command;
 use ide_core::{IdeError, IdeResult, IpcBytes, RequestId};
 use ide_vfs::FileEntry;
 use ide_workspace::DeletionUndo;
+use serde::{Deserialize, Serialize};
+use specta::Type;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[command(trust = always)]
 pub async fn fs_entry_kind(host: &Host, path: PathBuf) -> IdeResult<ide_vfs::EntryKind> {
     host.blocking(move || {
-        let meta = std::fs::metadata(path)?;
+        let meta = std::fs::metadata(path).map_err(|e| match e.kind() {
+            // A parent folder was replaced by a file.
+            std::io::ErrorKind::NotADirectory => IdeError::invalid(e.to_string()),
+            _ => e.into(),
+        })?;
         Ok(if meta.is_dir() { ide_vfs::EntryKind::Dir } else { ide_vfs::EntryKind::File })
     })
     .await
@@ -57,13 +64,13 @@ pub async fn fs_canonicalize(host: &Host, window: &str, path: PathBuf) -> IdeRes
             return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
         };
         let raw_roots: Vec<PathBuf> = std::iter::once(project.root.clone()).chain(project.content_roots()).collect();
-        let canonical_roots: Vec<PathBuf> = raw_roots.iter().filter_map(|r| dunce::canonicalize(r).ok()).collect();
+        let canonical_roots: Vec<PathBuf> = raw_roots.iter().filter_map(|r| ide_core::canonicalize(r).ok()).collect();
         let mut allowed_lexical: Vec<PathBuf> = raw_roots.iter().filter_map(|r| reject_parent_traversal(r)).collect();
         allowed_lexical.extend(canonical_roots.iter().cloned());
         if !inside_any_root(&clean, &allowed_lexical) {
             return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
         }
-        let real = dunce::canonicalize(&clean)
+        let real = ide_core::canonicalize(&clean)
             .map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
         if !inside_any_root(&real, &canonical_roots) {
             return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
@@ -209,32 +216,74 @@ pub async fn fs_synchronize_directories(
 /// Files of a deleted folder snapshotted in Local History.
 const DELETE_SNAPSHOT_LIMIT: usize = 2000;
 
+/// Exclusion root and repo-anchored exclude globs for `path`, shared by [`fs_read_dir`]
+/// and recursive walkers so both apply the exact same exclusion rules.
+fn dir_excludes_for(p: &Project, path: &Path) -> (PathBuf, Vec<String>) {
+    // An attached project's folders follow its own exclusions.
+    let root = p.root_of(path);
+    let globs = p.exclude_globs_in(&root);
+    // `read_dir` matches relative to the enclosing repository: re-anchor
+    // root patterns (`/build`) when the project is a repo subfolder. The
+    // watcher already found the project folder's repository; on a network
+    // share each `.git` probe up the tree is a round trip.
+    let repo = if root == p.root && p.watcher.root() == p.root {
+        p.watcher.repo_root().map(Path::to_path_buf)
+    } else {
+        root.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
+    };
+    let excludes =
+        match repo.as_deref().and_then(|r| root.strip_prefix(r).ok()).filter(|rel| !rel.as_os_str().is_empty()) {
+            Some(rel) => {
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                globs.into_iter().map(|g| if g.starts_with('/') { format!("/{rel}{g}") } else { g }).collect()
+            }
+            None => globs,
+        };
+    (root, excludes)
+}
+
+/// Precompiled ignore/exclude filter sharing [`fs_read_dir`]'s exact rules so recursive
+/// directory walks evaluate `.gitignore`/`.ignore`, `files.exclude`, `files.ignoredNames`,
+/// and `projectStructure.excluded` identically without recompiling matchers per folder.
+pub(crate) struct DirFilter {
+    exclude_base: PathBuf,
+    excludes: ide_vfs::ExcludeMatcher,
+    gitignore: Arc<ide_vfs::GitignoreStack>,
+}
+
+impl DirFilter {
+    pub(crate) fn for_dir(p: &Project, dir: &Path) -> Self {
+        let (root, excludes) = dir_excludes_for(p, dir);
+        let (gitignore, exclude_base) = if root != p.root {
+            let rules = Arc::new(ide_vfs::GitignoreStack::cached(&root));
+            let base = rules.repo_root().unwrap_or(&root).to_path_buf();
+            (rules, base)
+        } else if dir.starts_with(p.watcher.root()) {
+            let rules = p.watcher.ignore_rules();
+            let base = rules.repo_root().unwrap_or(p.watcher.root()).to_path_buf();
+            (rules, base)
+        } else {
+            let rules = Arc::new(ide_vfs::GitignoreStack::cached(dir));
+            let base = rules.repo_root().unwrap_or(dir).to_path_buf();
+            (rules, base)
+        };
+        Self { exclude_base, excludes: ide_vfs::ExcludeMatcher::new(&excludes), gitignore }
+    }
+
+    /// True when [`fs_read_dir`] would mark `path` as `ignored` or `excluded`.
+    pub(crate) fn is_ignored_or_excluded(&self, path: &Path, is_dir: bool) -> bool {
+        let rel = path.strip_prefix(&self.exclude_base).unwrap_or(path);
+        self.excludes.is_excluded(rel) || self.gitignore.is_ignored(path, is_dir)
+    }
+}
+
 #[command(trust = always)]
 pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<FileEntry>> {
     // Runs on the blocking pool: on a network share (`\\wsl.localhost`) every stat is slow.
     let project = host.project(window);
     host.blocking(move || {
         let Ok(p) = project else { return ide_vfs::read_dir(&path, &[]) };
-        // An attached project's folders follow its own exclusions.
-        let root = p.root_of(&path);
-        let globs = p.exclude_globs_in(&root);
-        // `read_dir` matches relative to the enclosing repository: re-anchor
-        // root patterns (`/build`) when the project is a repo subfolder. The
-        // watcher already found the project folder's repository; on a network
-        // share each `.git` probe up the tree is a round trip.
-        let repo = if root == p.root && p.watcher.root() == p.root {
-            p.watcher.repo_root().map(Path::to_path_buf)
-        } else {
-            root.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
-        };
-        let excludes =
-            match repo.as_deref().and_then(|r| root.strip_prefix(r).ok()).filter(|rel| !rel.as_os_str().is_empty()) {
-                Some(rel) => {
-                    let rel = rel.to_string_lossy().replace('\\', "/");
-                    globs.into_iter().map(|g| if g.starts_with('/') { format!("/{rel}{g}") } else { g }).collect()
-                }
-                None => globs,
-            };
+        let (root, excludes) = dir_excludes_for(&p, &path);
         if root != p.root {
             // An external member is outside the primary watcher but still has its own exclusion root.
             return ide_vfs::read_dir_in(&path, &root, &excludes);
@@ -319,17 +368,20 @@ pub async fn fs_create_file_bytes(host: &Host, window: &str, path: PathBuf, data
 }
 
 #[command(trust = always)]
-pub fn fs_create_dir(path: PathBuf) -> IdeResult<()> {
-    ide_vfs::create_dir(&path)
+pub async fn fs_create_dir(path: PathBuf) -> IdeResult<()> {
+    super::blocking(move || ide_vfs::create_dir(&path)).await
 }
 
 /// The scratch files' folder of this host (`<data dir>/scratches`), created. A remote window
 /// keeps its scratches on the server, where its file commands run.
 #[command(trust = always)]
-pub fn fs_scratches_dir(host: &Host) -> IdeResult<ide_core::IpcPath> {
+pub async fn fs_scratches_dir(host: &Host) -> IdeResult<ide_core::IpcPath> {
     let dir = host.data_dir.join("scratches");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir.into())
+    host.blocking(move || {
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir.into())
+    })
+    .await
 }
 
 /// Toggle Read-only Attribute: sets the writable bit (and the open document's
@@ -605,6 +657,94 @@ pub async fn fs_read_texts(host: &Host, window: &str, paths: Vec<PathBuf>) -> Id
     .await
 }
 
+/// Path and 0-based line numbers to read for a preview.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLinesQuery {
+    pub path: PathBuf,
+    pub lines: Vec<u32>,
+}
+
+/// Reads only the requested lines of each file, as `fs_read_text` reads each file: `None` for a
+/// file that can't be read, and `None` for a line past the end. Cancellable with `cancel_request`.
+#[command(trust = always)]
+pub async fn fs_read_file_lines(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    files: Vec<FileLinesQuery>,
+) -> IdeResult<Vec<Option<Vec<Option<String>>>>> {
+    let project = host.project(window).ok();
+    let cancel = host.begin_project_read_request(window, request);
+    let result = host
+        .blocking(move || {
+            let read = |query: &FileLinesQuery| {
+                if cancel.is_cancelled() {
+                    return None;
+                }
+                let text = match &project {
+                    Some(p) => p.text_of(&query.path).ok(),
+                    None => ide_vfs::load_text(&query.path).ok().map(|t| t.text),
+                }?;
+                Some(lines_at(&text, &query.lines))
+            };
+            let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+            let chunk = files.len().div_ceil(workers).max(1);
+            let out = std::thread::scope(|scope| {
+                let parts: Vec<_> = files
+                    .chunks(chunk)
+                    .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
+                    .collect();
+                parts.into_iter().flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![None; len])).collect::<Vec<_>>()
+            });
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            Ok(out)
+        })
+        .await;
+    host.end_request(request);
+    result
+}
+
+/// Lines of `text` as `text.split(/\r\n?|\n/)` would, keeping only `wanted` (0-based).
+fn lines_at(text: &str, wanted: &[u32]) -> Vec<Option<String>> {
+    let mut found = vec![None; wanted.len()];
+    if wanted.is_empty() {
+        return found;
+    }
+    let mut index: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+    for (i, line) in wanted.iter().copied().enumerate() {
+        index.entry(line).or_default().push(i);
+    }
+    let last = *wanted.iter().max().unwrap();
+    let mut line_no = 0u32;
+    let mut rest = text;
+    loop {
+        let (head, next) = match rest.find(['\r', '\n']) {
+            Some(i) => {
+                let tail = &rest[i..];
+                let skip = if tail.starts_with("\r\n") { 2 } else { 1 };
+                (&rest[..i], Some(&tail[skip..]))
+            }
+            None => (rest, None),
+        };
+        if let Some(slots) = index.get(&line_no) {
+            for &slot in slots {
+                found[slot] = Some(head.to_string());
+            }
+        }
+        match next {
+            Some(tail) if line_no < last => {
+                line_no += 1;
+                rest = tail;
+            }
+            _ => break,
+        }
+    }
+    found
+}
+
 /// The file `window` may hand to the OS's default application: `path` itself, resolved, when it is a
 /// file inside the window's project (its folder or a content root). The window must be trusted and
 /// open locally; a remote window's files live on its own machine and are not launched here.
@@ -612,13 +752,13 @@ pub fn system_open_target(host: &Host, window: &str, path: PathBuf) -> IdeResult
     host.require_trust(window)?;
     let project = host.project(window)?;
     let real =
-        dunce::canonicalize(&path).map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
+        ide_core::canonicalize(&path).map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
     if !real.is_file() {
         return Err(IdeError::invalid(format!("{}: not a file", path.display())));
     }
     let roots: Vec<PathBuf> = std::iter::once(project.root.clone())
         .chain(project.content_roots())
-        .filter_map(|root| dunce::canonicalize(root).ok())
+        .filter_map(|root| ide_core::canonicalize(root).ok())
         .collect();
     if !inside_any_root(&real, &roots) {
         return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
@@ -633,9 +773,10 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_entry, fs_canonicalize, inside_any_root, window_project};
+    use super::{FileLinesQuery, copy_entry, fs_canonicalize, fs_read_file_lines, inside_any_root, window_project};
     use crate::{Host, HostConfig};
     use ide_core::error::ErrorKind;
+    use ide_core::{Pos, Range, TextEdit};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -650,9 +791,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_entry_below_a_file_is_reported_as_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let file = tmp.path().join("config");
+        std::fs::write(&file, "").unwrap();
+        let below = super::fs_entry_kind(&host, file.join("values")).await.unwrap_err();
+        // Windows says `NotFound`.
+        assert!(matches!(below.kind, ErrorKind::InvalidInput | ErrorKind::NotFound));
+    }
+
+    #[tokio::test]
     async fn directory_sync_works_without_a_project_only_when_there_is_none() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (root, left, right) = (base.join("project"), base.join("left"), base.join("right"));
         for dir in [&root, &left, &right] {
             std::fs::create_dir_all(dir).unwrap();
@@ -676,7 +828,7 @@ mod tests {
     #[tokio::test]
     async fn fs_canonicalize_enforces_window_project_roots() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("project");
         let outside = base.join("outside");
         std::fs::create_dir_all(&root).unwrap();
@@ -692,7 +844,7 @@ mod tests {
 
         // Valid path inside the window's project root succeeds with its canonical path.
         let resolved = fs_canonicalize(&host, "main", inside.clone()).await.unwrap();
-        assert_eq!(resolved.0, dunce::canonicalize(&inside).unwrap());
+        assert_eq!(resolved.0, ide_core::canonicalize(&inside).unwrap());
 
         // Path outside the project (existing or nonexistent) is rejected with InvalidInput before touching disk.
         let outside_existing = fs_canonicalize(&host, "main", secret.clone()).await.unwrap_err();
@@ -724,6 +876,64 @@ mod tests {
         // Unknown window with no open project is rejected.
         assert!(fs_canonicalize(&host, "other", inside).await.is_err());
     }
+
+    #[tokio::test]
+    async fn fs_read_file_lines_returns_requested_lines_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let crlf = root.join("crlf.txt");
+        std::fs::write(&crlf, "alpha\r\nbeta\r\ngamma\r\n").unwrap();
+        let open = root.join("open.txt");
+        std::fs::write(&open, "disk\nkeep\n").unwrap();
+        let missing = root.join("missing.txt");
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+
+        let info = crate::ops::doc::doc_open(&host, "main", open.clone()).await.unwrap();
+        project
+            .documents
+            .apply_edits(
+                info.id,
+                &[TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 4)), new_text: "unsaved".into() }],
+            )
+            .unwrap();
+
+        let got = fs_read_file_lines(
+            &host,
+            "main",
+            ide_core::RequestId(1),
+            vec![
+                FileLinesQuery { path: crlf.clone(), lines: vec![1, 3] },
+                FileLinesQuery { path: open, lines: vec![0] },
+                FileLinesQuery { path: missing, lines: vec![0] },
+                FileLinesQuery { path: crlf, lines: vec![9] },
+            ],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(got[0], Some(vec![Some("beta".into()), Some("".into())]));
+        assert_eq!(got[1], Some(vec![Some("unsaved".into())]));
+        assert_eq!(got[2], None);
+        assert_eq!(got[3], Some(vec![None]));
+    }
+
+    #[tokio::test]
+    async fn a_line_read_cancelled_before_it_begins_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "alpha\n").unwrap();
+        let request = ide_core::RequestId(7);
+        host.cancel_request(request);
+        let files = vec![FileLinesQuery { path: file, lines: vec![0] }];
+        let error = fs_read_file_lines(&host, "main", request, files).await.unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::Cancelled));
+    }
 }
 
 ide_command::domain!(
@@ -741,6 +951,7 @@ ide_command::domain!(
     fs_find_package_dir,
     fs_has_trash,
     fs_read_dir,
+    fs_read_file_lines,
     fs_read_text,
     fs_read_texts,
     fs_refresh,

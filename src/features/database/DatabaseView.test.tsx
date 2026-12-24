@@ -7,11 +7,17 @@ import { setContext } from "@/platform/context";
 import { setLocale } from "@/platform/i18n";
 import { commands } from "@/platform/ipc";
 import { registerDatabaseTreeActions } from "./treeActions";
-import { detailsKey, schemasKey, tablesKey, useDatabase } from "./store";
+import { detailsKey, disconnect, schemasKey, tablesKey, useDatabase } from "./store";
 import { databaseKey, schemaNodeKey, treeIdentifier } from "./model";
 import { tableInput } from "./tableInput";
 import { useEditorRegistry } from "@/editor/api";
-import { provideEditorService, provideToolWindowService, type EditorInput } from "@/workbench/contributions";
+import {
+  provideEditorService,
+  provideToolWindowService,
+  useEditorNavigation,
+  type EditorInput,
+} from "@/workbench/contributions";
+import { installTableNavigation } from "./tableNavigation";
 
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
@@ -251,8 +257,8 @@ describe("table comments", () => {
   });
 });
 
-describe("column defaults", () => {
-  it("shows a column's default after its type and omits it when the column has none", () => {
+describe("column details", () => {
+  it("keeps defaults inline and shows column tooltips only when comments are enabled", async () => {
     useDatabase.setState({
       tables: {
         [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "orders", kind: "table" }] },
@@ -262,8 +268,15 @@ describe("column defaults", () => {
           status: "ok",
           value: {
             columns: [
-              { name: "status", dataType: "varchar(16)", nullable: false, default: "'new'", primaryKey: false },
-              { name: "note", dataType: "text", nullable: true, default: null, primaryKey: false },
+              {
+                name: "status",
+                dataType: "varchar(16)",
+                nullable: false,
+                default: "'new'",
+                comment: "  Status code  ",
+                primaryKey: false,
+              },
+              { name: "note", dataType: "text", nullable: true, default: null, comment: "   ", primaryKey: false },
             ],
             indexes: [],
             foreignKeys: [],
@@ -282,9 +295,42 @@ describe("column defaults", () => {
     render(<DatabaseView />);
     const status = screen.getByText("status").closest('[role="treeitem"]')!;
     expect(status).toHaveTextContent("varchar(16) = 'new'");
+    expect(status).toHaveAttribute("title", "Status code");
+    expect(status).not.toHaveTextContent("Status code");
     const note = screen.getByText("note").closest('[role="treeitem"]')!;
     expect(note).toHaveTextContent("text");
     expect(note).not.toHaveTextContent("=");
+    expect(note).not.toHaveAttribute("title");
+
+    await act(() => executeAction("db.showTableComments"));
+    const updated = screen.getByText("status").closest('[role="treeitem"]')!;
+    expect(updated).not.toHaveAttribute("title");
+    expect(updated).toHaveTextContent("varchar(16) = 'new'");
+  });
+});
+
+describe("check constraints", () => {
+  it("lists a table's checks with their expressions in a folder of their own", () => {
+    const orders = "pg/public/tables/orders";
+    useDatabase.setState({
+      tables: { [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "orders", kind: "table" }] } },
+      details: {
+        [detailsKey("pg", "public", "orders")]: {
+          status: "ok",
+          value: {
+            columns: [],
+            indexes: [],
+            foreignKeys: [],
+            triggers: [],
+            checks: [{ name: "orders_total_check", expression: "(total > 0)" }],
+          },
+        },
+      },
+      treeExpanded: new Set(["pg", "pg/public", "pg/public/tables", orders, `${orders}/checks`]),
+    });
+    render(<DatabaseView />);
+    expect(screen.getByText("checks").closest('[role="treeitem"]')).toHaveTextContent("checks1");
+    expect(screen.getByText("orders_total_check").closest('[role="treeitem"]')).toHaveTextContent("(total > 0)");
   });
 });
 
@@ -393,6 +439,145 @@ describe("Select Opened File", () => {
     expect(document.activeElement).toBe(screen.getByRole("tree", { name: "Data sources" }));
   });
 
+  it("navigates the active table or generated DDL by its database path, not the file name", async () => {
+    let changed = () => {};
+    provideEditorService({
+      activeInput: () => active,
+      onActiveInputChange: (fn: () => void) => {
+        changed = fn;
+      },
+    } as never);
+    active = tableInput("pg", "public", "adults");
+    const disposeNavigation = installTableNavigation();
+    const crumbs = () => useEditorNavigation.getState().trail?.segments;
+    try {
+      expect(crumbs()?.map((s) => s.label)).toEqual(["Database", "PostgreSQL", "public", "views", "adults"]);
+      const path = "/consoles/pg/public.order_items.sql";
+      active = { kind: "file", key: path, path };
+      changed();
+      expect(crumbs()).toBeUndefined();
+      useDatabase.setState({ ddlFiles: { [path]: { id: "pg", schema: "public", table: "order items" } } });
+      expect(crumbs()?.map((s) => s.label)).toEqual(["Database", "PostgreSQL", "public", "tables", "order items"]);
+      useDatabase.setState({ folders: [{ id: "prod", name: "Production", order: 0, sources: ["pg"] }] });
+      render(<DatabaseView />);
+      await act(() => crumbs()![2]!.run());
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg/public");
+      active = tableInput("pg", "public", "adults");
+      changed();
+      await act(() => crumbs()!.at(-1)!.run());
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/views/adults");
+    } finally {
+      disposeNavigation();
+      useDatabase.setState({ ddlFiles: {} });
+    }
+  });
+
+  it("keeps PostgreSQL view/DDL kinds and database name after disconnect and selects only visible ancestors", async () => {
+    const queryNames = [
+      "dbConnect",
+      "dbDatabases",
+      "dbSchemas",
+      "dbTables",
+      "dbTableDetails",
+      "dbDatabaseCatalog",
+      "dbExecute",
+      "dbCompletion",
+    ] as const;
+    const querySpies = queryNames.map((name) =>
+      vi.spyOn(commands, name).mockResolvedValue({ status: "ok", data: null } as never),
+    );
+    const disconnectSpy = vi.spyOn(commands, "dbDisconnect").mockResolvedValue({ status: "ok", data: null } as never);
+    let changed = () => {};
+    provideEditorService({
+      activeInput: () => active,
+      onActiveInputChange: (fn: () => void) => {
+        changed = fn;
+      },
+    } as never);
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "PostgreSQL", driver: "postgres" }],
+      folders: [],
+      connected: new Set(["pg"]),
+      databases: { pg: { status: "ok", value: { current: "app", names: ["app", "other"] } } },
+      schemas: { [schemasKey("pg")]: { status: "ok", value: ["public"] } },
+      tables: {
+        [tablesKey("pg", "public")]: {
+          status: "ok",
+          value: [
+            { name: "adults", kind: "view" },
+            { name: "summary", kind: "materializedView" },
+          ],
+        },
+      },
+      treeExpanded: new Set(["pg"]),
+    });
+    const view = tableInput("pg", "public", "adults");
+    active = view;
+    const disposeNavigation = installTableNavigation();
+    const crumbs = () => useEditorNavigation.getState().trail?.segments;
+    try {
+      expect(crumbs()?.map((s) => s.label)).toEqual(["Database", "PostgreSQL", "app", "public", "views", "adults"]);
+      expect(crumbs()?.at(-1)?.icon).toBe("db-view");
+      const path = "/consoles/pg/public.summary.sql";
+      active = { kind: "file", key: path, path };
+      changed();
+      useDatabase.setState({ ddlFiles: { [path]: { id: "pg", schema: "public", table: "summary" } } });
+      expect(crumbs()?.map((s) => s.label)).toEqual([
+        "Database",
+        "PostgreSQL",
+        "app",
+        "public",
+        "materialized views",
+        "summary",
+      ]);
+      expect(crumbs()?.at(-1)?.icon).toBe("db-matview");
+
+      render(<DatabaseView />);
+      await act(async () => {
+        await disconnect("pg");
+      });
+      expect(useDatabase.getState().databases.pg).toBeUndefined();
+      expect(useDatabase.getState().tables[tablesKey("pg", "public")]).toBeUndefined();
+      expect(crumbs()?.map((s) => s.label)).toEqual([
+        "Database",
+        "PostgreSQL",
+        "app",
+        "public",
+        "materialized views",
+        "summary",
+      ]);
+      expect(crumbs()?.at(-1)?.icon).toBe("db-matview");
+
+      querySpies.forEach((spy) => spy.mockClear());
+      show.mockClear();
+      for (const index of [1, 2, 3, 4, 5]) {
+        useDatabase.setState({ selectedNode: null, selectedNodes: [] });
+        // oxlint-disable-next-line no-await-in-loop -- each crumb click waits for the tree reveal frame
+        await act(() => crumbs()![index]!.run());
+        // oxlint-disable-next-line no-await-in-loop -- each crumb click waits for the tree reveal frame
+        await nextFrame();
+        expect(useDatabase.getState().selectedNode?.key).toBe("pg");
+        expect(show).toHaveBeenCalledWith("database");
+      }
+
+      active = view;
+      changed();
+      expect(crumbs()?.map((s) => s.label)).toEqual(["Database", "PostgreSQL", "app", "public", "views", "adults"]);
+      expect(crumbs()?.at(-1)?.icon).toBe("db-view");
+      await act(() => crumbs()!.at(-1)!.run());
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg");
+      querySpies.forEach((spy) => expect(spy).not.toHaveBeenCalled());
+    } finally {
+      disposeNavigation();
+      disconnectSpy.mockRestore();
+      querySpies.forEach((spy) => spy.mockRestore());
+      useDatabase.setState({ ddlFiles: {} });
+    }
+  });
+
   it("selects the nearest shown ancestor of a dropped table, and a console's schema", async () => {
     render(<DatabaseView />);
     active = tableInput("pg", "public", "dropped");
@@ -460,6 +645,24 @@ it("opens and reveals distinct DuckDB tables when the catalog is their only diff
   expect(useDatabase.getState().selectedNode?.key).toBe(
     `${schemaNodeKey(id, schema, catalogs[1])}/tables/${treeIdentifier(table, catalogs[1])}`,
   );
+  const disposeNavigation = installTableNavigation();
+  try {
+    const segments = useEditorNavigation.getState().trail!.segments;
+    expect(segments.map((s) => s.label)).toEqual(["Database", "DuckDB", catalogs[1], schema, "tables", table]);
+    await act(() => segments[2]!.run());
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(useDatabase.getState().selectedNode?.key).toBe(databaseKey(id, catalogs[1]!, true));
+
+    // With the catalog metadata forgotten, the path still names its catalog and falls back to the source.
+    useDatabase.setState({ databases: {}, schemas: {}, tables: {} });
+    const afterDisconnect = useEditorNavigation.getState().trail!.segments;
+    expect(afterDisconnect.map((s) => s.label)).toEqual(["Database", "DuckDB", catalogs[1], schema, "tables", table]);
+    await act(() => afterDisconnect[2]!.run());
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(useDatabase.getState().selectedNode?.key).toBe(id);
+  } finally {
+    disposeNavigation();
+  }
 });
 
 describe("Expand All", () => {

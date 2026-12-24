@@ -12,6 +12,8 @@ export interface ToolbarProps {
   step: (dir: 1 | -1) => void;
   /** Runs a command on this merge editor, whether or not it has focus. */
   run: (command: MergeCommand) => void;
+  /** Conflict cleared or replaced outside this merge editor. */
+  stale?: "resolved" | "changed";
 }
 
 /** Runs the button's command on its own editor; the action only supplies title and shortcut. */
@@ -20,14 +22,16 @@ const direct = (run: () => void) => (e: React.MouseEvent) => {
   run();
 };
 
-function statusText({ pending, conflicts }: MergeSummary) {
+function statusText({ pending, conflicts }: MergeSummary, stale?: "resolved" | "changed") {
+  if (stale === "resolved") return tx("No merge conflicts");
+  if (stale === "changed") return tx("Conflicts changed");
   if (!pending) return tx("All changes processed");
   const left = pending === 1 ? tx`${pending} change left` : tx`${pending} changes left`;
   if (!conflicts) return left;
   return `${left}, ${conflicts === 1 ? tx`${conflicts} conflict` : tx`${conflicts} conflicts`}`;
 }
 
-export function MergeToolbar({ summary, step, run }: ToolbarProps) {
+export function MergeToolbar({ summary, step, run, stale }: ToolbarProps) {
   return (
     <div className={styles.toolbar} role="toolbar" aria-label={tx("Merge")}>
       <IconButton
@@ -97,13 +101,17 @@ export function MergeToolbar({ summary, step, run }: ToolbarProps) {
         onClick={direct(() => run("compare"))}
         data-merge-menu="compare"
       />
-      <span className={clsx(styles.status, !summary.pending && styles.statusDone)} role="status">
-        {statusText(summary)}
+      <span
+        className={clsx(styles.status, (!summary.pending || stale === "resolved") && styles.statusDone)}
+        role="status"
+      >
+        {statusText(summary, stale)}
       </span>
       <IconButton
         icon="refresh"
         title="Reload from Disk"
         size="small"
+        disabled={stale === "resolved"}
         action="merge.reload"
         onClick={direct(() => run("reload"))}
       />
@@ -119,14 +127,14 @@ export function MergeToolbar({ summary, step, run }: ToolbarProps) {
   );
 }
 
-export function MergeFooter({ run }: Pick<ToolbarProps, "run">) {
+export function MergeFooter({ run, disabled = false }: Pick<ToolbarProps, "run"> & { disabled?: boolean }) {
   return (
     <div className={styles.footer}>
       <div className={styles.footerGroup}>
-        <Button onClick={() => run("acceptYours")}>
+        <Button disabled={disabled} onClick={() => run("acceptYours")}>
           <T>Accept Yours</T>
         </Button>
-        <Button onClick={() => run("acceptTheirs")}>
+        <Button disabled={disabled} onClick={() => run("acceptTheirs")}>
           <T>Accept Theirs</T>
         </Button>
       </div>
@@ -134,7 +142,7 @@ export function MergeFooter({ run }: Pick<ToolbarProps, "run">) {
         <Button onClick={() => run("cancel")}>
           <T>Cancel</T>
         </Button>
-        <Button variant="primary" onClick={() => run("apply")}>
+        <Button variant="primary" disabled={disabled} onClick={() => run("apply")}>
           <T>Apply</T>
         </Button>
       </div>

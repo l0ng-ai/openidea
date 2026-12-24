@@ -20,7 +20,7 @@ impl Fixture {
     }
     fn with_manifest(edit: impl FnOnce(&Path)) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host = PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
         host.set_project_policy(Arc::new(|_| true));
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/indexer");
@@ -313,6 +313,7 @@ fn two_windows_of_same_root_keep_unsaved_snapshots_isolated() {
                         selected_paths: Vec::new(),
                         global_settings: false,
                         git_action: None,
+                        confirmed_tool_call: false,
                     },
                 )
                 .unwrap();

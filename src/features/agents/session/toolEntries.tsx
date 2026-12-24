@@ -1,14 +1,15 @@
 import type { AgentEntry, AgentPlanItem, AgentToolDiff } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
-import { Icon, IconButton, Spinner, T, copyText, fileIconName } from "@/ui";
+import { Icon, IconButton, Spinner, T, copyText, fileIconName, tooltipAttrs } from "@/ui";
 import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
 import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
 import { useAgentSettings } from "@/platform/agentSettings";
-import { formatDuration } from "../conversation";
+import { formatTokensShort } from "../compareModel";
+import { formatClockTooltip, formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
 import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
 import { referenceHover } from "../ReferenceChip";
@@ -18,7 +19,7 @@ import { cancelTask, useAgents } from "../store";
 import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
 import { EditPreview } from "./EditPreview";
 import { Fold } from "./Folds";
-import { liveTool } from "./conversationRows";
+import { liveTool, type ToolEntryData } from "./conversationRows";
 import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
 
 /** A location as the agent reported it: absolute on any platform, or relative to the task's folder. */
@@ -50,6 +51,7 @@ export const ThoughtEntry = memo(function ThoughtEntry({
   sessionKey,
   entryIndex,
   text,
+  startedMs,
   took,
   working,
   onDiagramDrawn,
@@ -58,6 +60,8 @@ export const ThoughtEntry = memo(function ThoughtEntry({
   sessionKey?: string;
   entryIndex?: number;
   text: string;
+  /** When the reasoning started (epoch ms), when known. */
+  startedMs?: number | null;
   /** How long the finished thought took, when its times are known. */
   took: number | null;
   working: boolean;
@@ -67,6 +71,8 @@ export const ThoughtEntry = memo(function ThoughtEntry({
   const open = thinking === "expanded" || (thinking === "auto" && working);
   // Streaming reasoning in view is revealed at the reply's pace; folded, nothing is painted.
   const shown = useRevealedText(text, working && smoothText && open);
+  const clockTooltip =
+    startedMs != null ? formatClockTooltip(startedMs, took != null ? startedMs + took : null) : undefined;
   useLayoutEffect(() => {
     if (working && open) onDiagramDrawn();
   }, [shown, working, open, onDiagramDrawn]);
@@ -86,7 +92,9 @@ export const ThoughtEntry = memo(function ThoughtEntry({
               <span className={styles.thoughtPreview}>{thoughtPreview(text) || <T>Reasoning</T>}</span>
             )}
             {!working && took != null && took >= 1000 && (
-              <span className={styles.thoughtTook}>{formatDuration(took)}</span>
+              <span className={styles.thoughtTook} {...tooltipAttrs(clockTooltip, undefined, true)}>
+                {formatDuration(took)}
+              </span>
             )}
           </summary>
         }
@@ -392,6 +400,82 @@ export function EditCards({
   return <>{diffs.map(renderEdit)}</>;
 }
 
+/** A compaction of the conversation: how it stands, what it freed and how long it took. */
+function CompactionEntry({ entry, entryIndex }: { entry: ToolEntryData; entryIndex?: number }) {
+  const { expandToolOutput } = useAgentSettings();
+  const tx = useTx();
+  const { preTokens, postTokens, stopped } = entry.compaction!;
+  const live = liveTool(entry);
+  const took = toolDuration(entry);
+  const title = live
+    ? tx("Compacting conversation…")
+    : entry.status === "completed"
+      ? tx("Conversation compacted")
+      : stopped
+        ? tx("Compaction stopped")
+        : tx("Compaction failed");
+  const tokens =
+    entry.status === "completed" && preTokens && postTokens
+      ? tx`${formatTokensShort(preTokens)} → ${formatTokensShort(postTokens)} tokens`
+      : null;
+  const head = (
+    <>
+      {live ? (
+        <Spinner size={13} className={styles.toolSpinner} />
+      ) : entry.status === "completed" ? (
+        <Icon name="check" size={13} className={styles.done} />
+      ) : stopped ? (
+        <Icon name="minus" size={13} className={styles.muted} />
+      ) : (
+        <Icon name="error" size={13} className={styles.toolFailedIcon} />
+      )}
+      <span className={styles.toolTitle} title={title}>
+        {title}
+      </span>
+      {tokens && (
+        <span className={styles.compactionTokens} title={tokens}>
+          {tokens}
+        </span>
+      )}
+      {took != null && took >= 1000 && (
+        <span className={styles.toolEnd}>
+          <span
+            className={styles.muted}
+            title={entry.startedMs != null ? formatClockTooltip(entry.startedMs, entry.endedMs) : undefined}
+          >
+            {formatDuration(took)}
+          </span>
+        </span>
+      )}
+    </>
+  );
+  return (
+    <div className={clsx(styles.process, styles.toolEntry)} data-entry-index={entryIndex}>
+      {entry.output ? (
+        <Fold
+          className={styles.toolDetails}
+          open={live || expandToolOutput}
+          summary={
+            <summary className={styles.tool}>
+              <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+              {head}
+            </summary>
+          }
+        >
+          <pre className={styles.output}>
+            <ToolOutput text={entry.output} />
+          </pre>
+        </Fold>
+      ) : (
+        <div className={styles.tool}>
+          <span className={styles.toolChevronSpacer} aria-hidden="true" />
+          {head}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const ToolEntry = memo(function ToolEntry({
   task,
   entry,
@@ -408,10 +492,12 @@ export const ToolEntry = memo(function ToolEntry({
   const run = entry.kind === "execute" ? toolRun(entry) : null;
   // Commands lose the `cd <dir> &&` agents start them with; another folder shows as a tag.
   const commandText = entry.command?.trim() || run?.command || null;
-  const fullTitle = (entry.kind === "execute" && commandText) || entry.title || entry.kind;
+  // Copy Command and the tooltip keep the full line the agent ran, shell wrapper included.
+  const fullTitle =
+    (entry.kind === "execute" && (entry.rawCommand?.trim() || commandText)) || entry.title || entry.kind;
   const { title, dir } =
     entry.kind === "execute"
-      ? commandTitle(task, commandText, fullTitle)
+      ? commandTitle(task, commandText, entry.title || fullTitle)
       : { title: shortTitle(task, entry.title || entry.kind), dir: null };
   const isExecuteCard = entry.kind === "execute";
   const isEditCard = entry.diffs.length > 0;
@@ -428,6 +514,8 @@ export const ToolEntry = memo(function ToolEntry({
       path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
       line,
     });
+
+  if (entry.compaction) return <CompactionEntry entry={entry} entryIndex={entryIndex} />;
 
   if (isEditCard) {
     return (
@@ -465,7 +553,14 @@ export const ToolEntry = memo(function ToolEntry({
           </span>
         )}
         <span className={styles.toolEnd}>
-          {took != null && took >= 1000 && <span className={styles.muted}>{formatDuration(took)}</span>}
+          {took != null && took >= 1000 && (
+            <span
+              className={styles.muted}
+              title={entry.startedMs != null ? formatClockTooltip(entry.startedMs, entry.endedMs) : undefined}
+            >
+              {formatDuration(took)}
+            </span>
+          )}
           {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
           {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
           {(!entry.description || commandText) && (
@@ -537,7 +632,9 @@ export const ToolEntry = memo(function ToolEntry({
   const named = locations.map((path) => ({ path, span: pathInTitle(title, path) }));
   const inTitle = named.find((n) => n.span);
   const links = named.filter((n) => !n.span).map((n) => n.path);
-  const rowTooltip = took != null ? `${fullTitle} (${formatDuration(took)})` : fullTitle;
+  const clock = entry.startedMs != null ? formatClockTooltip(entry.startedMs, entry.endedMs) : null;
+  const timingMeta = [took != null ? formatDuration(took) : null, clock].filter(Boolean).join(" · ");
+  const rowTooltip = timingMeta ? `${fullTitle} (${timingMeta})` : fullTitle;
   const resolveAbs = (path: string) => (isAbsolute(path) ? path : `${task.cwd}/${path}`);
   const resolveRel = (path: string) => {
     const abs = resolveAbs(path);

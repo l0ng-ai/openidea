@@ -6,6 +6,7 @@ import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
+import { fileChanges, type FileChange } from "../fileChanges";
 import { mentionsRoutes, parsePhpRoutes, type PhpRoute } from "./routes";
 
 export const PHP_ENDPOINTS = "http.php";
@@ -19,8 +20,8 @@ interface Index {
   /** The routes of each source, by its path. */
   files: Promise<Map<string, PhpRoute[]>>;
   routes: EndpointEntry[] | null;
-  /** Files awaiting a read, and the latest read in flight for each file. */
-  pending: Set<string>;
+  /** Changed files not looked at again yet, and the latest read in flight for each file. */
+  pending: Map<string, FileChange>;
   reading: Map<string, Promise<void>>;
 }
 
@@ -34,10 +35,9 @@ export function registerPhpEndpointProvider(): () => void {
   const unsubscribe = onIdeEvent("fsChanged", (e) => {
     const index = cached;
     if (!index) return;
-    const changed = [...e.created, ...e.modified, ...e.removed].map((p) => ipcPath(String(p)));
-    const sources = changed.filter((path) => sourcePath(index.root, path) !== null);
-    if (!sources.length) return;
-    for (const path of sources) index.pending.add(path);
+    const changes = fileChanges(e, (path) => sourcePath(index.root, path) !== null);
+    if (!changes.size) return;
+    for (const [path, change] of changes) index.pending.set(path, change);
     if (index.pending.size > MAX_FILE_UPDATES) reset();
     else index.routes = null;
     endpointsChanged();
@@ -59,7 +59,7 @@ export async function phpRouteIndex(root: string): Promise<EndpointEntry[]> {
   if (index.routes) return index.routes;
   const files = await index.files;
   while (cached === index && (index.pending.size || index.reading.size)) {
-    for (const path of index.pending) readChangedSource(index, files, path);
+    for (const [path, change] of index.pending) readChangedSource(index, files, path, change);
     index.pending.clear();
     // Changes arriving during this read are picked up before publishing the routes.
     // oxlint-disable-next-line no-await-in-loop -- each round drains the latest reads before checking for more changes.
@@ -86,7 +86,7 @@ function current(root: string): Index {
       if (cached?.files === files) cached = null;
       throw error;
     });
-    cached = { key, root, files, routes: null, pending: new Set(), reading: new Map() };
+    cached = { key, root, files, routes: null, pending: new Map(), reading: new Map() };
   }
   return cached;
 }
@@ -97,8 +97,8 @@ const projectOf = (root: string): ProjectInfo | null => {
 };
 
 /** Reads the current version of one file; an earlier read must not overwrite it. */
-function readChangedSource(index: Index, files: Map<string, PhpRoute[]>, path: string) {
-  const read = call(commands.fsReadText(path))
+function readChangedSource(index: Index, files: Map<string, PhpRoute[]>, path: string, change: FileChange) {
+  const read = (change === "gone" ? Promise.resolve(null) : call(commands.fsReadText(path)))
     .catch(() => null)
     .then((text) => {
       if (index.reading.get(path) !== read) return;

@@ -58,6 +58,7 @@ fn lang(id: &str, ext: &str, server: LanguageServerConfig) -> LanguageConfig {
         framework_files: Vec::new(),
         formatter: None,
         scratch_template: None,
+        injections: false,
         rainbow_brackets: Default::default(),
         editing: Default::default(),
         tree_sitter: None,
@@ -74,10 +75,10 @@ async fn shared_jdtls_imports_independent_gradle_builds_and_external_root() {
     let jdtls = std::env::var("OPENIDEA_TEST_JDTLS").expect("set OPENIDEA_TEST_JDTLS");
     let gradle_home = std::env::var("OPENIDEA_TEST_GRADLE_HOME").expect("set OPENIDEA_TEST_GRADLE_HOME");
     let dir = tempfile::tempdir().unwrap();
-    let temp_root = dunce::canonicalize(dir.path()).unwrap();
+    let temp_root = ide_core::canonicalize(dir.path()).unwrap();
     let root = temp_root.join("workspace");
     std::fs::create_dir(&root).unwrap();
-    let root = dunce::canonicalize(root).unwrap();
+    let root = ide_core::canonicalize(root).unwrap();
     let external = temp_root.join("external");
     let mut files = Vec::new();
     for (name, build) in [("alpha", root.join("alpha")), ("beta", root.join("beta")), ("external", external.clone())] {
@@ -174,7 +175,7 @@ async fn gradle_protobuf_generated_sources_resolve(plugin: &str) {
     let jdtls = std::env::var("OPENIDEA_TEST_JDTLS").expect("set OPENIDEA_TEST_JDTLS");
     let gradle_home = std::env::var("OPENIDEA_TEST_GRADLE_HOME").expect("set OPENIDEA_TEST_GRADLE_HOME");
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap().join("workspace");
+    let root = ide_core::canonicalize(dir.path()).unwrap().join("workspace");
     let write = |rel: &str, text: &str| {
         let path = root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -310,7 +311,7 @@ async fn java_searches_skip_indexed_sources_but_keep_exclusions_outside_scope() 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("project");
     std::fs::create_dir(&root).unwrap();
-    let root = dunce::canonicalize(root).unwrap();
+    let root = ide_core::canonicalize(root).unwrap();
     std::fs::create_dir_all(root.join("src/demo/excluded")).unwrap();
     std::fs::write(root.join(".project"), "<projectDescription><name>search-scope</name><buildSpec><buildCommand><name>org.eclipse.jdt.core.javabuilder</name></buildCommand></buildSpec><natures><nature>org.eclipse.jdt.core.javanature</nature></natures></projectDescription>").unwrap();
     std::fs::write(root.join(".classpath"), "<classpath><classpathentry kind=\"src\" path=\"src\" excluding=\"demo/excluded/**\"/><classpathentry kind=\"con\" path=\"org.eclipse.jdt.launching.JRE_CONTAINER\"/><classpathentry kind=\"output\" path=\"bin\"/></classpath>").unwrap();
@@ -379,12 +380,12 @@ async fn java_searches_skip_indexed_sources_but_keep_exclusions_outside_scope() 
 #[ignore = "requires jdtls on PATH and a compatible JDK"]
 async fn lombok_generated_members_appear_in_document_symbols() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let source = include_str!("../fixtures/LombokSymbols.java");
     let path = root.join("src/demo/LombokSymbols.java");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, source).unwrap();
-    let agent = dunce::canonicalize(
+    let agent = ide_core::canonicalize(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../java/lombok/lombok-1.18.48-openidea.4.jar"),
     )
     .unwrap();
@@ -714,6 +715,54 @@ async fn pyrefly_python_end_to_end() {
     .await;
 }
 
+/// gopls refuses whole-file semantic tokens over 100 KB (`maxFullFileSize`): the document is
+/// answered by range instead, and a range of it has the tokens a small file gets in full.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires gopls"]
+async fn gopls_large_file_semantic_tokens_by_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join("go.mod"), "module demo\n\ngo 1.21\n").unwrap();
+    let mut text = String::from("package main\n\ntype Point struct{ X, Y int }\n\n");
+    let mut n = 0;
+    while text.len() <= 110_000 {
+        text.push_str(&format!("func f{n}(p Point) int {{\n\treturn p.X + p.Y\n}}\n\n"));
+        n += 1;
+    }
+    let path = root.join("main.go");
+    std::fs::write(&path, &text).unwrap();
+    let go = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("go")).unwrap();
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![go]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &path, &LanguageId::new("go"), 1, &text);
+    retry("gopls ready", Duration::from_secs(60), || {
+        let s = last_status(&events, "gopls");
+        if let Some((ServerStatus::Crashed | ServerStatus::Missing | ServerStatus::Misconfigured, msg)) = &s {
+            panic!("gopls failed: {msg:?}");
+        }
+        async move { matches!(s, Some((ServerStatus::Ready | ServerStatus::Busy, _))).then_some(()) }
+    })
+    .await;
+
+    let whole = retry("semantic tokens", Duration::from_secs(60), || {
+        let mgr = mgr.clone();
+        async move { mgr.semantic_tokens(doc).await.ok().flatten() }
+    })
+    .await;
+    assert!(whole.by_range && whole.data.is_empty());
+
+    // Lines 4–6 of the middle function: `func fK(p Point) int { return p.X + p.Y }`.
+    let first = (n / 2 * 4 + 4) as u32;
+    let range = Range::new(Pos::new(first, 0), Pos::new(first + 2, 1));
+    let tokens = mgr.semantic_tokens_range(doc, range, Default::default()).await.unwrap().unwrap();
+    let types: Vec<&str> = tokens.data.chunks(5).map(|t| tokens.token_types[t[3] as usize].as_str()).collect();
+    assert!(tokens.data.chunks(5).all(|t| (first..=first + 2).contains(&t[0])), "{:?}", tokens.data);
+    for kind in ["function", "parameter", "type", "variable"] {
+        assert!(types.contains(&kind), "{kind} missing from {types:?}");
+    }
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires rust-analyzer"]
 async fn rust_analyzer_end_to_end() {
@@ -891,7 +940,12 @@ fn svelte_server(tools: &Path) -> LanguageServerConfig {
 fn npm_server(tools: &Path, name: &str, bin: &str, init: Option<serde_json::Value>) -> LanguageServerConfig {
     LanguageServerConfig {
         name: name.into(),
-        command: tools.join("node_modules/.bin").join(bin).to_string_lossy().into_owned(),
+        // npm's extensionless scripts are for POSIX shells.
+        command: tools
+            .join("node_modules/.bin")
+            .join(if cfg!(windows) { format!("{bin}.cmd") } else { bin.to_owned() })
+            .to_string_lossy()
+            .into_owned(),
         args: vec!["--stdio".into()],
         env: Default::default(),
         requires_env: Vec::new(),
@@ -1039,7 +1093,7 @@ async fn svelte_plugin_goes_from_typescript_to_components() {
     for with_tsconfig in [true, false] {
         // Below the tools dir: the plugin loads the project's `svelte` from there.
         let dir = tempfile::tempdir_in(&tools).unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(
             root.join("package.json"),
@@ -1099,7 +1153,7 @@ async fn svelte_plugin_goes_from_typescript_to_components() {
 async fn bundler_path_aliases_resolve_below_tsconfig_paths() {
     let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let slash = |p: &Path| p.to_string_lossy().replace('\\', "/");
     for dir in ["src", "own", "plugin/node_modules/openidea-path-aliases"] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
@@ -1187,7 +1241,7 @@ async fn bundler_path_aliases_resolve_below_tsconfig_paths() {
 async fn vtsls_parameter_hints_follow_webstorm() {
     let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     std::fs::write(root.join("package.json"), "{\"name\":\"app\",\"private\":true}").unwrap();
     let text = "function run(task: () => void, count: number, label?: string) {}\n\
                 const n = 2;\n\
@@ -1221,6 +1275,71 @@ async fn vtsls_parameter_hints_follow_webstorm() {
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
 }
 
+/// Script libraries in a JavaScript project without a config file: a contributed `.d.ts` declares
+/// a global, files share theirs on request, an edited library is read again, and clearing takes
+/// everything back. Set `OPENIDEA_TEST_NPM_TOOLS` to a dir with
+/// `npm i @vtsls/language-server@0.3.0 typescript@6`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires @vtsls/language-server and typescript@6 (OPENIDEA_TEST_NPM_TOOLS)"]
+async fn vtsls_script_libraries_reach_configless_projects() {
+    let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
+    let dir = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
+    let (root, library) = (base.join("project"), base.join("types/host.d.ts"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+    std::fs::write(&library, "declare const HostApp: { start(): number };\n").unwrap();
+    std::fs::write(root.join("util.js"), "function sharedHelper() { return 1; }\n").unwrap();
+    let text = "HostApp;\nsharedHelper;\ndocument;\n";
+    std::fs::write(root.join("main.js"), text).unwrap();
+    let bundled = LanguageRegistry::load(None).unwrap();
+    let bundled = bundled.get(&LanguageId::new("javascript")).unwrap().language_servers;
+    let bundled = bundled.iter().find(|s| s.name == "vtsls").unwrap();
+    let mut server = npm_server(&tools, "vtsls", "vtsls", None);
+    server.initialization_options = bundled.initialization_options.clone();
+    server.tsserver_project = true;
+    let (mgr, _events) = manager(&root, LanguageRegistry::from_configs(vec![lang("javascript", "js", server)]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &root.join("main.js"), &LanguageId::new("javascript"), 1, text);
+    let hover = |line: u32| {
+        let mgr = mgr.clone();
+        async move {
+            let hover = mgr.hover(doc, Pos::new(line, 2), Default::default()).await.ok()??;
+            // An unknown name is `any`.
+            Some(format!("{hover:?}")).filter(|h| !h.contains("typescript\\nany\\n"))
+        }
+    };
+    let wait = Duration::from_secs(60);
+    let absent =
+        |line: u32| retry("no declaration", wait, move || async move { hover(line).await.is_none().then_some(()) });
+    retry("the DOM of a plain project", wait, || hover(2)).await;
+    absent(0).await;
+    absent(1).await;
+
+    let libraries = ide_lsp::ScriptLibraries {
+        files: vec![library.clone()],
+        lib: vec![ide_lsp::script_lib_file("ES2020").unwrap()],
+        shared_globals: true,
+    };
+    mgr.set_script_libraries("test", libraries);
+    let shown = retry("the library's global", wait, || hover(0)).await;
+    assert!(shown.contains("start(): number"), "{shown}");
+    retry("another file's global", wait, || hover(1)).await;
+    absent(2).await;
+
+    // Replaced in one step, as plugins write files; tsserver watches its root files itself.
+    let edited = library.with_extension("tmp");
+    std::fs::write(&edited, "declare const HostApp: { restart(): string };\n").unwrap();
+    std::fs::rename(&edited, &library).unwrap();
+    retry("the edited library", wait, || async { hover(0).await.filter(|h| h.contains("restart(): string")) }).await;
+
+    mgr.set_script_libraries("test", Default::default());
+    retry("the DOM again", wait, || hover(2)).await;
+    absent(0).await;
+    absent(1).await;
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
 /// vtsls' own commands (#6922): Go to Source Definition opens a library's JavaScript instead
 /// of its `.d.ts`, Go to Project Configuration and Open TS Server Log answer with
 /// `window/showDocument`, JSDoc `{@link}` in hovers is a `file://…#L1,1` link, and Move to File
@@ -1231,7 +1350,7 @@ async fn vtsls_parameter_hints_follow_webstorm() {
 async fn vtsls_commands_open_sources_configs_logs_and_move_to_file() {
     let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     for dir in ["src", "node_modules/greeting"] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }
@@ -1364,7 +1483,7 @@ async fn css_modules_kit_navigates_between_tsx_and_module_css() {
     // (the project has its own package, its tsconfig declares the plugin)
     for (project_copy, declared) in [(false, false), (true, false), (true, true)] {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("package.json"), "{\"name\":\"app\",\"private\":true}").unwrap();
         if project_copy {
@@ -1480,7 +1599,7 @@ async fn styled_plugin_checks_and_completes_css_in_templates() {
     ];
     for (library, import, tag, declared) in cases {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("package.json"), format!(r#"{{"name":"app","dependencies":{{"{library}":"*"}}}}"#))
             .unwrap();
@@ -1626,10 +1745,10 @@ const DIAGNOSTIC_PLUGIN: &str = "module.exports = () => ({ create(info) {\n  con
 async fn tsconfig_plugins_load_from_the_project_with_the_bundled_typescript() {
     let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     // Outside the project: a probe location resolves plugins from its ancestors' node_modules too.
     let ide = tempfile::tempdir().unwrap();
-    let ide = dunce::canonicalize(ide.path()).unwrap();
+    let ide = ide_core::canonicalize(ide.path()).unwrap();
     let plugin = |dir: &Path, name: &str, says: &str| {
         let dir = dir.join("node_modules").join(name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2174,7 +2293,7 @@ async fn intelephense_reads_a_blade_view_as_php() {
 #[ignore = "requires jdtls on PATH (or OPENIDEA_TEST_JDTLS) and a compatible JDK"]
 async fn jdtls_build_reports_cross_module_errors_in_open_and_closed_files() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(dir.path()).unwrap().join("project");
     let write = |rel: &str, text: &str| {
         let path = root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2354,7 +2473,7 @@ async fn some_sass_indented_end_to_end() {
 #[ignore = "requires jdtls on PATH (or OPENIDEA_TEST_JDTLS), a compatible JDK and Maven"]
 async fn jdtls_overlapping_windows_do_not_rebuild_the_same_maven_outputs() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap().join("reactor");
+    let root = ide_core::canonicalize(dir.path()).unwrap().join("reactor");
     let child = root.join("core");
     let source = child.join("src/main/java/demo/Greeter.java");
     std::fs::create_dir_all(source.parent().unwrap()).unwrap();
@@ -2437,7 +2556,7 @@ async fn jdtls_overlapping_windows_do_not_rebuild_the_same_maven_outputs() {
 async fn java_analyzer_finds_usages_in_libraries() {
     let analyzer = std::env::var("OPENIDEA_TEST_JAVA_ANALYZER").expect("set OPENIDEA_TEST_JAVA_ANALYZER");
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let write = |rel: &str, text: &str| {
         let path = root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2523,7 +2642,7 @@ async fn java_analyzer_resolves_project_structure_libraries() {
     use ide_core::settings::ProjectLibrary;
     let analyzer = std::env::var("OPENIDEA_TEST_JAVA_ANALYZER").expect("set OPENIDEA_TEST_JAVA_ANALYZER");
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let write = |rel: &str, text: &str| {
         let path = root.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2594,7 +2713,7 @@ async fn java_analyzer_resolves_project_structure_libraries() {
 async fn svelte_component_references_list_tags_and_imports() {
     let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     std::fs::write(root.join("package.json"), "{\"name\":\"app\",\"private\":true,\"type\":\"module\"}").unwrap();
     std::fs::write(root.join("tsconfig.json"), "{\"compilerOptions\":{\"strict\":true},\"include\":[\"src/**/*\"]}")
         .unwrap();
@@ -2638,7 +2757,7 @@ async fn svelte_component_references_list_tags_and_imports() {
 async fn svelte_component_follows_unsaved_typescript_edits() {
     let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     std::fs::write(root.join("package.json"), "{\"name\":\"app\",\"private\":true,\"type\":\"module\"}").unwrap();
     std::fs::write(root.join("tsconfig.json"), "{\"compilerOptions\":{\"strict\":true},\"include\":[\"src/**/*\"]}")
         .unwrap();
@@ -2712,7 +2831,7 @@ async fn svelte_file_moves_update_imports_in_svelte_files() {
     let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
     let node = std::env::var("OPENIDEA_TEST_NODE").unwrap_or_else(|_| "node".into());
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     std::fs::write(root.join("package.json"), "{\"name\":\"app\",\"private\":true,\"type\":\"module\"}").unwrap();
     std::fs::write(root.join("tsconfig.json"), "{\"compilerOptions\":{\"strict\":true},\"include\":[\"src/**/*\"]}")
         .unwrap();
@@ -2864,7 +2983,7 @@ async fn svelte_folder_move_edits_keep_open_components_served() {
     let tools = std::path::PathBuf::from(std::env::var("OPENIDEA_TEST_NPM_TOOLS").expect("OPENIDEA_TEST_NPM_TOOLS"));
     let node = std::env::var("OPENIDEA_TEST_NODE").unwrap_or_else(|_| "node".into());
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     std::fs::write(root.join("package.json"), "{\"name\":\"app\",\"private\":true,\"type\":\"module\"}").unwrap();
     std::fs::write(root.join("tsconfig.json"), "{\"compilerOptions\":{\"strict\":true},\"include\":[\"src/**/*\"]}")
         .unwrap();

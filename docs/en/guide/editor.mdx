@@ -53,15 +53,29 @@ The editor follows IntelliJ IDEA's behaviour and default keymap. Shortcuts below
 | **Move Caret to Page Top** / **Bottom**         | `⌘⇞` / `⌘⇟`     | `Ctrl+PageUp` / `Ctrl+PageDown`                |
 | **Toggle Insert/Overwrite**                     | `Insert`        | `Insert`                                       |
 
+In YAML, **Move Statement Up** / **Down** moves the key or list item at the caret, with everything nested in it and the comments directly above it, past its neighbour in the same mapping or list. On the line with the `-`, that is the whole item. The first entry does not move up, nor the last one down.
+
 **Transpose** swaps the Unicode code points immediately before and after each caret and moves the caret after the swapped pair; at line end it swaps the line's last two code points and leaves the caret there. With multiple selections it cycles their texts (the rightmost text moves to the leftmost selection) and keeps each replacement selected. Mixed carets and selections do nothing. It has no default shortcut.
 
 **Move Caret to Page Top** / **Bottom** put the caret on the first / last line the editor shows in full, in the same column, without scrolling; with `⇧` / `Shift` added they select up to it.
 
 **Move Caret Forward a Paragraph** / **Backward a Paragraph** jump each caret over a run of non-blank lines to the blank line after or before it (a line of only spaces or tabs counts as blank), or to the end or start of the file; their **with Selection** variants select up to there. They have no default shortcut.
 
+**Settings › Editor › General › Caret Movement › When moving by words** sets where `⌥←` / `⌥→` (`Ctrl+←` / `Ctrl+→` on Windows and Linux), also with `⇧` / `Shift`, stop: at the boundary of the current word (the word end going right, the word start going left; the default), at the next or previous word's near boundary, always at the word start, always at the word end, or at both. It also applies to CamelHumps words; deleting by word is not affected.
+
 **Move Caret to Next Word** / **Previous Word in Different "CamelHumps" Mode** (and their **with Selection** variants), **Delete to Word Start** and **Delete to Word End in Different "CamelHumps" Mode** move or delete by word the other way from **Settings › Editor › General › Smart Keys › Use "CamelHumps" words**: by hump (`parse|HTML|Document`) while it is off, by whole word while it is on. They have no default shortcut.
 
 **Edit › Sort Lines** and **Edit › Reverse Lines** reorder the selected lines (the whole file without a selection); they have no default shortcut. Sort Lines orders by character code, so uppercase letters come before lowercase ones. **Delete Duplicate Lines** works on the same lines and keeps only the first of each repeated line (the text must match exactly, whitespace included); run it from **Find Action** or assign a shortcut in **Settings › Keymap**.
+
+In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Fix list item numbering** renumbers the ordered list at the caret when its numbers are out of order. The lines below an item keep their alignment when its number gets wider or narrower. Lists that repeat one number (`1.` `1.` `1.`) are left alone.
+
+In a JSON file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Sort properties alphabetically** sorts the object at the caret. With a selection it also sorts the objects inside that the selection touches. Comments move with their property.
+
+In a JSON or YAML file checked against a JSON Schema, **Show Context Actions** (`⌥↵` / `Alt+Enter`) on a _Missing property_ problem offers **Add missing property**, or **Add missing properties** when the object lacks several. They go to the end of the object with the value the schema suggests: the default, or empty quotes or brackets of the right type (`null` in JSON when the type has no empty form, or when no space follows the `{` or a comma, as in `{"a": 1}`). In YAML the properties required inside them are added too, except in a list item that has only one key. Mappings written in braces (`{a: 1}`) are not covered in YAML.
+
+In a `.properties` file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) offers **Copy property key to the clipboard** and **Copy property value to the clipboard** for the entry at the caret. Escapes such as `\u00e9` and `\:` are resolved and the lines of a continued value are joined, so you get the text the application reads.
+
+In a shell script, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Explain shell** opens the command at the caret on [explainshell.com](https://explainshell.com), which explains each of its arguments. The whole pipeline or `&&` / `||` list is taken, or the selected text. The IDE shows the command and asks before it sends it.
 
 **Cut up to Line End** cuts from each caret to the end of its line, together with the line break when only whitespace is left (or the caret is already at the line end), so pressing it again on the same caret cuts the next line too; those repeated cuts collect into one clipboard entry. **Delete to Line Start** and **Delete to Line End** delete the same way without copying (to the line start, or the line break before the caret at the line start), or delete the selection. They have no default shortcut except in the Eclipse keymaps (`⇧⌘⌦` / `Ctrl+Shift+Delete` for Delete to Line End).
 
@@ -71,11 +85,49 @@ The editor follows IntelliJ IDEA's behaviour and default keymap. Shortcuts below
 
 **Duplicate Entire Lines** copies every line touched by a caret or selection below itself, even when only part of a line is selected, and keeps the selection on the copy. It has no default shortcut; run it from **Find Action** or assign one in **Settings › Keymap**.
 
+In a Markdown file, **Bold** (`⌘B` / `Ctrl+B`), **Italic** (`⌘I` / `Ctrl+I`), **Strikethrough** (`⇧⌘S` / `Ctrl+Shift+S`) and **Code** (`⇧⌘C` / `Ctrl+Shift+C`) put the markers around the selected text, or remove them when all of it already has the style. Each selected paragraph, heading, list item and table cell gets its own markers. Without a selection they remove the style the caret is in, or insert an empty pair of markers to type into. In a Markdown editor these shortcuts take the place of **Go to Declaration or Usages**, **Save As…** and **Copy Path/Reference…**; with the caret on a link they still run those actions. Change them in **Settings › Keymap**. The VS Code keymaps leave them unassigned, and the Eclipse, NetBeans and Visual Studio keymaps leave out the ones whose keys they use for something else.
+
+**Create Link** (`⇧⌘U` / `Ctrl+Shift+U`) makes the selected text in a Markdown file the text of a link. A URL in the clipboard becomes the address and stays selected; otherwise the caret goes between the parentheses. A selected URL becomes the address of a link without text. Run the action again with the caret in a link to leave only its text. The shortcut takes the place of **Toggle Case** in a Markdown editor, except where a link cannot go, such as in code. The VS Code keymaps leave it unassigned.
+
+In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Reformat table** lines up the columns of the table at the caret by their alignment, adds missing pipes at both ends of its rows and fills short rows with empty cells. In a cell of a table with pipes at both ends of its rows, **Insert column to the left**, **Insert column to the right**, **Move column left**, **Move column right** and **Remove column** change the whole column, **Set column alignment** aligns it to the left, center or right, and **Remove row** deletes the row at the caret.
+
+`Tab` moves the caret to the next cell of a Markdown table and `⇧Tab` / `Shift+Tab` to the previous one; from the last cell, `Tab` goes to the end of the row. Turn this off with **Use Tab/Shift+Tab to navigate table cells** in **Settings › Editor › General › Smart Keys**.
+
+Below the header of a Markdown table, **Start New Line** (`⇧↵` / `Shift+Enter`) adds an empty row under the current one and puts the caret in its first cell.
+
 **Fill Paragraph** re-wraps the paragraph at the caret to the hard wrap column (**Settings › Editor › Code Style**): a run of line comments, the `*` lines of a documentation comment up to the next blank line or `@` tag, or the lines between blank lines of a plain text file. In code it does nothing. It has no default shortcut.
 
 **Convert Indents to Spaces** and **Convert Indents to Tabs** rewrite the leading whitespace of the selected lines (the whole file without a selection) using the editor's tab size; when converting to tabs, indentation that does not reach the next tab stop stays as spaces. They have no default shortcut; run them from **Find Action** or assign one in **Settings › Keymap**.
 
-Brackets and quotes are paired as you type, and typing a quote or bracket over a selection surrounds it. These and other typing aids (smart Home, Tab out of a closing bracket, a `;` typed before a closing `)` moving to the end of the statement, smart indent on Enter, documentation comment stubs, what Backspace does with indentation, reformat on paste) are under **Settings › Editor › General › Smart Keys**.
+On an attribute of an HTML, XML or JSX tag, **Show Context Actions** (`⌥↵` / `Alt+Enter`) offers **Put attributes on separate lines**, which lines the attributes up under the first one, and **Put attributes on one line**. It also works in templates and components such as Vue, Svelte and Twig files. **Put attributes on one line** is not offered when an attribute's value spans several lines, and neither is offered when the tag has a comment or a template tag among its attributes.
+
+In an XML or JSX element without content, **Show Context Actions** › **Collapse empty tag** turns `<a></a>` into `<a/>`. It also works on components in Vue, Svelte and Astro files. HTML elements in those files and in HTML are left alone, and so is an element with whitespace between its tags, except a line break in JSX and components, which has no effect there.
+
+On a self-closing tag, **Show Context Actions** › **Expand tag** does the reverse: `<a/>` becomes `<a></a>`. It works in HTML too, where browsers ignore the slash and put what follows `<div/>` or `<script/>` inside the element. Elements that never have a closing tag, such as `<br/>`, are left alone, and so is an HTML tag that has its closing tag, as in `<div/>text</div>`.
+
+In the text of an HTML or XML element, **Show Context Actions** › **Split current tag** closes the element at the caret and opens another one with the same attributes, except the id: `<p>one| two</p>` becomes `<p>one</p><p> two</p>`. It also works in Vue and Svelte files. It is not offered where the result would be invalid, such as in the root of an XML file or on `v-else`, and in an HTML, Vue or Svelte element whose own text has braces or template tags, such as `{{#if}}`, `{#if}` or `<% %>`, unless they are a Vue or Angular `{{ }}` interpolation.
+
+In the text of an XML element, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Convert text to CDATA** puts the text into a CDATA section and replaces references such as `&lt;` with their characters; **Convert CDATA to text** does the reverse. **Convert text to CDATA** is not offered when the text uses an entity declared in the DTD, which a CDATA section cannot contain.
+
+On an attribute of an XML file, **Show Context Actions** › **Replace attribute with tag** moves its value into a new tag inside the element: `<user id="1"/>` becomes `<user>` with `<id>1</id>` in it. On the name of a tag that has only text, **Replace tag with attribute** does the reverse. It is not offered when an attribute cannot hold the same data: the tag has attributes of its own or a line break in its text, its parent already has an attribute or another tag of that name, or it stands in the middle of text. Both change only the element at the caret, and neither is offered in XAML files.
+
+**Tools › XML Actions › Generate DTD from XML File** writes a DTD for the elements and attributes of the XML file in the editor and inserts it above the first line, or under the XML declaration when there is one. It describes this file only: an attribute is `#REQUIRED` when every element of that name has it, and all attributes are `CDATA`, except `xml:space` and `xml:id`. The file must be well-formed and have no `DOCTYPE` yet.
+
+On a number in Java, JavaScript or TypeScript, **Show Context Actions** (`⌥↵` / `Alt+Enter`) writes an integer in another base (**Convert to hex**, **binary**, **octal** or **decimal**) and adds or removes the underscores between digit groups (`1000000` ↔ `1_000_000`).
+
+**Join Lines** also puts a string split over two lines back together: `"Hello, " +` with `"world"` below becomes `"Hello, world"`. It merges literals joined with `+` in Java, Kotlin, C#, Groovy, JavaScript, TypeScript, Python and Go, and literals written next to each other in Python, C and C++. Both need the same quotes and prefix, and in Kotlin, C# and Groovy no interpolation. They stay apart where one literal would have another value, as in `"a" + "b".length`.
+
+On a Java string literal with `\n` in the middle, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Break string on '\n'** splits it after each `\n` into literals joined with `+`, one per line.
+
+On a Java text block, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Replace with regular string literal** writes the same text as a string literal, or as literals joined with `+`, one per line of the text.
+
+In a YAML list, `Enter` after an item starts the next one with its `- `; an item that holds a mapping goes on with its next key instead. `Enter` on an empty item removes the marker and goes back to the level of the parent key, and `Backspace` right after `- ` removes the marker in one go. Turn off **Smart indent** under **Settings › Editor › General › Smart Keys**, section **Enter**, and `Enter` only breaks the line. Lines pasted into a list become its items with one `- ` each, whether they were copied with the marker or not, and items pasted right after a `- ` do not repeat it.
+
+Brackets and quotes are paired as you type, and typing a quote or bracket over a selection surrounds it. Typing `=` after an attribute name in an HTML or XML tag, also in Vue files and templates such as Twig, adds the quotes for its value; typing the opening quote as well does no harm, and `'` turns them into single quotes. These and other typing aids (smart Home, End moving to the indent position on a blank line, Tab out of a closing bracket, a `;` typed before a closing `)` moving to the end of the statement, smart indent on Enter, documentation comment stubs, the closing tag added when you type an HTML tag in a Javadoc comment, in JSON a missing comma added on Enter and quotes put around a property name when you type `:`, what Backspace does with indentation, reformat on paste, a key such as `server.ssl.enabled` pasted into YAML becoming nested keys) are under **Settings › Editor › General › Smart Keys**.
+
+Typing `${` in a quoted JavaScript or TypeScript string turns it into a template string: `"Hello, $"` becomes `` `Hello, ${}` `` with the caret between the braces. Undo once to get the quotes back, or turn it off in **Settings › Editor › General › Smart Keys**, section **JavaScript**.
+
+In Ruby, `#` can start an interpolation: with **Start Ruby interpolation in strings on '#'** turned on in **Settings › Editor › General › Smart Keys**, section **Ruby**, typing `#` in `"Hello, "` gives `"Hello, #{}"` with the caret between the braces. It is off by default. Undo once to keep only the `#`.
 
 ## Clipboard
 
@@ -86,13 +138,21 @@ Brackets and quotes are paired as you type, and typing a quote or bracket over a
 | **Copy Reference**       | `⌥⇧⌘C` | `Ctrl+Alt+Shift+C` |
 | **Copy Path/Reference…** | `⇧⌘C`  | `Ctrl+Shift+C`     |
 
+In a JSON file, **Copy Reference** copies the path of the property or array element at the caret (`servers[0].port`), and **Copy Path/Reference…** and the editor's **Copy / Paste Special** menu also offer its JSON Pointer (`/servers/0/port`).
+
 **Paste from History…** lists the last 30 pieces of text you copied or cut in the window, newest first. Pick one with `↵` / `Enter`; `⌫` / `Delete` removes the selected entries. The history lives in memory and is cleared when the window closes.
 
 Copying from the editor puts rich text (with syntax colours) on the clipboard as well; turn this off in **Settings › Editor › General › Rich-Text Copy**. **Copy as Plain Text** and **Copy as Rich Text** copy the selection once in the other format without changing the setting; the editor's **Copy / Paste Special** menu shows the one the setting does not already give. They have no default shortcut.
 
+**File › Export to HTML…** saves the current file or the selected text as an HTML page with the colours of **Copy as Rich Text**, optionally with line numbers, which are not copied when you select text on the page. The page needs no other files. It is written to the chosen output directory (`exportToHTML` in the project by default), and an existing file is replaced only after you confirm.
+
+**Tools › Export Markdown File to HTML…** saves the Markdown file in the editor as a page that looks like its preview, in the colours of the current theme, with highlighted code, typeset math and drawn Mermaid diagrams. Local images are embedded in the page. Images from the web keep their address, so a browser loads them when it opens the page; local audio and video stay separate files that the page links to, and audio and video from the web are left out, as in the preview. Links to other files are adjusted to the folder you save the page in. It has no default shortcut and is not offered for MDX.
+
 With no selection, `⌘C` / `Ctrl+C` copies the whole line at each distinct caret, and `⌘X` / `Ctrl+X` cuts those lines. Copy also selects the copied lines. Change these defaults in **Settings › Editor › General › Smart Keys**, section **Line Copy and Paste**: turn off line copying or turn off selection after copying.
 
 A line copied without a selection is pasted above the caret line by default, keeping the caret on its original text. **When pasting a line copied with no selection** can instead paste at the caret, or trim leading and trailing whitespace from the copied text when pasting in the middle of a line. At the start or end of a line, the trim mode still pastes above the line. With several carets, linewise paste inserts above each distinct caret line; at-caret and mid-line modes keep the usual one clipboard line per caret behavior.
+
+Text pasted between the quotes of a string literal is escaped for its language, and text copied from inside one is unescaped: `C:\new` pasted into a Java string becomes `C:\\new`. This works in JavaScript, TypeScript, Java, Kotlin, Python, Go, Rust, C, C++, C# and Swift. Raw, multi-line and interpolated strings are left as they are. Pasted line breaks become `\n`. Turn it off with **Settings › Editor › General › Smart Keys** › **Escape text on paste in string literals**.
 
 ## Folding
 
@@ -122,7 +182,7 @@ All folding commands are also in **Code › Folding**. Fold regions come from th
 
 **Reformat Code** formats the selection, or the whole file when nothing is selected, as one undo step. The formatting comes from the file's language server or from the formatter the language is configured with (for example Ruff for Python, Prettier, oxfmt or Biome for web languages, dprint in dprint projects; find their commands as **Reformat with …** in Find Action). **Reformat File…** also lets you choose the scope and optimize imports.
 
-Indentation and other style options are under **Settings › Editor › Code Style**, with a page per language. `.editorconfig` files in the project are read too.
+Indentation and other style options are under **Settings › Editor › Code Style**, with a page per language. `.editorconfig` files in the project are read too, and property names and their values complete while you edit one. A value the IDE does not read (`indent_style = spaces`), a property set twice in one section and `root` inside a section are reported; `⌥↵` / `Alt+Enter` removes the overridden line or moves `root` to the top of the file.
 
 Java has an **Imports** tab for IntelliSort-style options: **Class count to use import with '\*'** switches to a wildcard import once that many classes of one package are used, and **Names count to use static import with '\*'** does the same for statically imported names (999 keeps single imports). Both are passed through to the Java language server, whose defaults are 5 and 3, as in IDEA.
 
@@ -178,7 +238,9 @@ Double-click a tab, or the empty part of the tab strip, to maximize the editor: 
 **Scroll Up** and **Scroll Down** move the view by one line and leave the caret where it is, even when it scrolls out of sight; **Scroll Left** and **Scroll Right** do the same sideways, by one column. **Scroll Up and Move if Necessary** and **Scroll Down and Move if Necessary** also move the view by one line, but bring a caret the view doesn't show to its first or last line. **Move Up and Scroll** and **Move Down and Scroll** move the caret one line and the view with it, so the caret stays in the same place on screen; their **with Selection** variants select as they go. **Scroll to Top** and **Scroll to Bottom** show the start and the end of the file; the caret stays where it is too. They have no default shortcut: run them from Find Action or assign one in **Settings › Keymap**.
 
 - **View › Active Editor › Soft-Wrap** wraps long lines in the current editor. To wrap some file types by default, use **Settings › Editor › General**, section **Soft Wraps**.
+- To keep some lines in view above and below the caret as it moves, set **Vertical scroll offset** in **Settings › Editor › General**, section **Scrolling**. Vim mode's own motions don't use it.
 - **View › Reset Font Size** undoes font zoom in the active editor or focused surface (**View › Reset Font Size in All Editors** resets every open editor). **Increase Font Size in All Editors** and **Decrease Font Size in All Editors** resize every open editor together, starting from the active one, and have no default shortcut. Changing the font size with `⌘` / `Ctrl` + mouse wheel (scoped to **Active editor** by default, or **All editors**) can be turned on in **Settings › Editor › General**, section **Mouse Control**.
+- **View › Appearance › Enter Presentation Mode** is for showing code to others: full screen, a large editor font (24 px, or yours if it is larger), and no toolbar, tool windows or status bar. The tabs and the gutter stay. **Exit Presentation Mode** brings the previous layout and font size back.
 - **View › Appearance › Enter Distraction Free Mode** hides tool windows, tabs, the status bar and the gutter and centres the text. Run the same command again to leave.
 - **View › Appearance › Enter Zen Mode** turns on Distraction Free Mode and full screen together; **Exit Zen Mode** turns both off.
 - **Show Line Numbers**, **Show Indent Guides**, **Show Sticky Lines** and **Show Whitespaces** turn these on or off in every editor. Run them from Find Action, or right-click the gutter and open **Appearance**.

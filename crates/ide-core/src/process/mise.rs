@@ -71,8 +71,8 @@ pub fn resolve_mise_shim(cmd: &Command, cancel: Option<&CancellationToken>) -> O
     }
     let home = var("HOME").or_else(|| var("USERPROFILE")).map(PathBuf::from);
     let manager = managers_with(&var, home.as_deref()).into_iter().find(|m| m.name == MISE)?;
-    let shims = dunce::canonicalize(manager.shims()).ok()?;
-    if dunce::canonicalize(parent).ok()? != shims {
+    let shims = crate::canonicalize(manager.shims()).ok()?;
+    if crate::canonicalize(parent).ok()? != shims {
         return None;
     }
     let mise = find_executable_in("mise.exe", &var("PATH")?, true, Some(".EXE"))?;
@@ -136,7 +136,7 @@ fn mise_launch_target(
             .find(|p| (native(p) || is_cmd(p)) && p.is_file())
             .unwrap_or_else(|| target.with_added_extension("cmd"))
     };
-    if !target.is_file() || dunce::canonicalize(&target).ok()?.starts_with(shims) {
+    if !target.is_file() || crate::canonicalize(&target).ok()?.starts_with(shims) {
         return None;
     }
     let program = if native(&target) {
@@ -154,17 +154,30 @@ fn npm_program(wrapper: &Path, shims: &Path, path: &str) -> Option<MiseProgram> 
     std::fs::File::open(wrapper).ok()?.take(16 * 1024).read_to_string(&mut text).ok()?;
     let (entry, mut prefix_args) = npm_cmd_shim(&text)?;
     let dir = wrapper.parent()?;
-    let entry = dunce::canonicalize(dir.join(entry)).ok()?;
-    if !entry.is_file() || entry.starts_with(shims) {
+    let entry = resolve_npm_entry(&dir.join(entry))?;
+    if entry.starts_with(shims) {
         return None;
     }
     let executable = std::iter::once(dir.to_owned())
         .chain(std::env::split_paths(OsStr::new(path)))
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("node.exe"))
-        .find(|p| p.is_file() && dunce::canonicalize(p).is_ok_and(|p| !p.starts_with(shims)))?;
+        .find(|p| p.is_file() && crate::canonicalize(p).is_ok_and(|p| !p.starts_with(shims)))?;
     prefix_args.push(entry.to_str()?.to_owned());
     Some(MiseProgram { executable, prefix_args })
+}
+
+fn resolve_npm_entry(entry: &Path) -> Option<PathBuf> {
+    if entry.is_file() {
+        return crate::canonicalize(entry).ok();
+    }
+    if entry.extension().is_none() {
+        return ["js", "cjs", "mjs"].into_iter().find_map(|ext| {
+            let candidate = entry.with_extension(ext);
+            candidate.is_file().then(|| crate::canonicalize(candidate).ok()).flatten()
+        });
+    }
+    None
 }
 
 #[cfg(test)]
@@ -174,7 +187,7 @@ mod tests {
     #[test]
     fn oversized_mise_path_runs_the_npm_entry_with_node() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = crate::canonicalize(tmp.path()).unwrap();
         let shims = root.join("shims");
         let bin = root.join("node_modules/.bin");
         let entry = root.join("node_modules/vscode-langservers-extracted/bin/vscode-json-language-server");
@@ -207,7 +220,7 @@ mod tests {
         cmd.arg("--stdio");
         apply(&mut cmd, &program, expanded);
         assert_eq!(cmd.get_program(), node);
-        let entry = dunce::canonicalize(&entry).unwrap();
+        let entry = crate::canonicalize(&entry).unwrap();
         assert!(cmd.get_args().eq([entry.as_os_str(), OsStr::new("--stdio")]));
         assert!(cmd.get_envs().any(|(key, value)| key == "CUSTOM" && value == Some(OsStr::new("project"))));
 
@@ -219,6 +232,50 @@ mod tests {
     }
 
     #[test]
+    fn oversized_mise_path_runs_a_fallback_npm_shim_with_node() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::canonicalize(tmp.path()).unwrap();
+        let shims = root.join("shims");
+        let bin = root.join("node_modules/.bin");
+        let entry = root.join("node_modules/.mise/pkg@1.0/node_modules/pkg/bin/cli.js");
+        std::fs::create_dir(&shims).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        let node = root.join("node.exe");
+        let script = bin.join("cli");
+        let shim = shims.join("cli.exe");
+        std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        std::fs::write(&entry, "#!/usr/bin/env node\n").unwrap();
+        std::fs::write(&node, "").unwrap();
+        let wrapper = script.with_extension("cmd");
+        let target = r"%~dp0\..\.mise\pkg@1.0\node_modules\pkg\bin\cli";
+        let text = format!(
+            concat!(
+                "@SETLOCAL\r\n@SET NODE_PATH=%~dp0..;%~dp0..\\.mise\\node_modules\r\n",
+                "@IF EXIST \"%~dp0\\node.exe\" (\r\n  \"%~dp0\\node.exe\" \"{0}\" %* ",
+                "|| node \"{0}\" %*\r\n) ELSE (\r\n  node \"{0}\" %*\r\n)\r\n",
+            ),
+            target
+        );
+        std::fs::write(&wrapper, text).unwrap();
+        std::fs::write(shims.join("node.exe"), "").unwrap();
+        let padding = "x".repeat(crate::process::CMD_ENV_LIMIT);
+        let path = std::env::join_paths([shims.as_path(), &root, Path::new(&padding)]).unwrap();
+        assert!(exceeds_windows_cmd_limit(&path));
+        let (program, _expanded) = mise_launch_target(&shim, &shims, None, |args| match args {
+            ["env", "--json"] => {
+                Some(serde_json::json!({"Path": path.to_str().unwrap(), "CUSTOM": "project"}).to_string())
+            }
+            ["which", "--", "cli"] => Some(format!("{}\r\n", script.display())),
+            _ => unreachable!(),
+        })
+        .unwrap();
+        assert_eq!(program.executable, node);
+        let entry = crate::canonicalize(&entry).unwrap();
+        assert_eq!(program.prefix_args, vec![entry.to_str().unwrap().to_owned()]);
+    }
+
+    #[test]
     fn parses_npm_node_invocations_only() {
         let parse = npm_cmd_shim;
         assert_eq!(
@@ -226,10 +283,37 @@ mod tests {
             Some(("node_modules/some tool/cli.js".into(), vec!["--no-warnings".into()]))
         );
         assert_eq!(parse(r#""%_prog%" "%dp0%\..\pkg\bin\tool" %*"#), Some(("../pkg/bin/tool".into(), vec![])));
+        assert_eq!(
+            parse(concat!(
+                r#""%~dp0\node.exe" "%~dp0\..\.mise\pkg@1.0\node_modules\pkg\bin\cli.js" %* "#,
+                r#"|| node "%~dp0\..\.mise\pkg@1.0\node_modules\pkg\bin\cli.js" %*"#
+            )),
+            Some(("../.mise/pkg@1.0/node_modules/pkg/bin/cli.js".into(), vec![]))
+        );
+        assert_eq!(
+            parse(concat!(
+                "@IF EXIST \"%~dp0\\node.exe\" (\r\n",
+                "  \"%~dp0\\node.exe\"  \"%~dp0\\..\\pkg\\bin\\tool\" %*\r\n",
+                ") ELSE (\r\n",
+                "  @SETLOCAL\r\n",
+                "  @SET PATHEXT=%PATHEXT:;.JS;=;%\r\n",
+                "  node  \"%~dp0\\..\\pkg\\bin\\tool\" %*\r\n",
+                ")\r\n",
+            )),
+            Some(("../pkg/bin/tool".into(), vec![]))
+        );
+        assert_eq!(
+            parse(r#"  @node --no-warnings "%~dp0..\pkg\bin\cli.cjs" %*"#),
+            Some(("../pkg/bin/cli.cjs".into(), vec!["--no-warnings".into()]))
+        );
         assert_eq!(parse(r#""python" "%dp0%\script.py" %*"#), None);
         assert_eq!(parse(r#""%_prog%" "%dp0%\cli.js" extra %*"#), None);
         assert_eq!(parse(r#""%_prog%" "%dp0%\%file%" %*"#), None);
         assert_eq!(parse(r#""%_prog%" "%dp0%\cli.js" & echo %*"#), None);
+        assert_eq!(parse(r#"setup.exe & node "%~dp0\cli.js" %*"#), None);
+        assert_eq!(parse(r#"other.exe || node "%~dp0\cli.js" %*"#), None);
+        assert_eq!(parse(r#""%~dp0\node.exe" "%~dp0\a.js" %* || node "%~dp0\b.js" %*"#), None);
+        assert_eq!(parse(r#""C:\other\node.exe" "%dp0%\cli.js" %*"#), None);
     }
 
     #[test]
@@ -239,7 +323,7 @@ mod tests {
         let bin = tmp.path().join("node_modules/.bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir(&shims).unwrap();
-        let shims = dunce::canonicalize(shims).unwrap();
+        let shims = crate::canonicalize(shims).unwrap();
         let shim = shims.join("prettier.exe");
         let script = bin.join("prettier");
         let write = |path: &Path| std::fs::write(path, "").unwrap();
@@ -331,7 +415,7 @@ esac
         let (program, expanded) = resolve_mise_shim(&cmd, None).unwrap();
         let mut args = vec!["--stdin-filepath".into(), "a b.json".into()];
         assert_eq!(program.prepend_to(&mut args), node);
-        assert_eq!(args[0], dunce::canonicalize(&entry).unwrap().to_str().unwrap());
+        assert_eq!(args[0], crate::canonicalize(&entry).unwrap().to_str().unwrap());
         assert_eq!(args[1..], ["--stdin-filepath", "a b.json"]);
         assert!(exceeds_windows_cmd_limit(OsStr::new(&expanded["PATH"])));
         let cancelled = CancellationToken::new();

@@ -13,6 +13,7 @@ import type {
   AgentModelCatalog,
   AgentProvider,
   AgentRegistry,
+  ClaudeAuthStatus,
   CopilotAuthStatus,
   CustomAgentInput,
   RegistryAgent,
@@ -38,6 +39,7 @@ import {
   ProgressBar,
   SearchField,
   Select,
+  selectableText,
   useSheetNav,
   Spinner,
   T,
@@ -47,6 +49,7 @@ import { useSettingsForm } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
 import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
+import { formatAgentEnv, keepLineBreaks, parseAgentEnv } from "./agentEnv";
 import {
   approvalDefaults,
   cursorModelDefaults,
@@ -1175,6 +1178,32 @@ function useExecutables(backend: CommandsBackend, agent: AgentProvider): AgentEx
   return found?.agent === agent ? found.executables : null;
 }
 
+/** The account Claude Code `agent` is signed in to, asked again on each `revision`; `null` until known. */
+function useClaudeAccount(backend: CommandsBackend, agent: AgentProvider, revision: number): ClaudeAuthStatus | null {
+  const [found, setFound] = useState<{ key: string; status: ClaudeAuthStatus | null } | null>(null);
+  const load =
+    agent.installed && agent.canSignIn && (agent.base ?? agent.id) === "claude" ? backend.claudeAuthStatus : undefined;
+  const { id } = agent;
+  const key = JSON.stringify([id, agent.program, agent.env]);
+  useEffect(() => {
+    if (!load) return;
+    let live = true;
+    load(id).then(
+      (status) => live && setFound({ key, status }),
+      () => live && setFound(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [load, id, key, revision]);
+  return load && found?.key === key ? found.status : null;
+}
+
+function signedInText({ email, organization }: ClaudeAuthStatus): string {
+  if (!email) return tx("Signed in");
+  return organization ? tx`Signed in as ${email} (${organization})` : tx`Signed in as ${email}`;
+}
+
 function executableDetail(install: AgentExecutable): string | undefined {
   return (
     [install.version, install.managed ? tx("Installed by OpenIDEA") : null].filter(Boolean).join(" · ") || undefined
@@ -1196,6 +1225,9 @@ function ProviderSettings({
 }) {
   const form = useSettingsForm();
   const host = useRemote((state) => state.session?.host);
+  const [claudeRevision, setClaudeRevision] = useState(0);
+  const recheckClaudeAccount = () => setClaudeRevision((n) => n + 1);
+  const claudeAccount = useClaudeAccount(backend, agent, claudeRevision);
   const base = agent.commandOverridden ? agent.program : "";
   const { value, current, set, saving } = form.useExternal(`agents.${agent.id}.command`, base, async (draft) => {
     const command = draft.trim() || null;
@@ -1235,15 +1267,16 @@ function ProviderSettings({
     onChanged?.();
     return value;
   });
-  const envBase = formatEnv(launchEnv(agent.env));
+  const envBase = formatAgentEnv(launchEnv(agent.env));
   const env = form.useExternal(`agents.${agent.id}.env`, envBase, async (draft) => {
-    const parsed = parseEnv(draft);
+    const parsed = keepLineBreaks(agent.env, parseEnv(draft));
     const account = agent.env[COPILOT_GITHUB_ACCOUNT_ENV];
     if (account) parsed[COPILOT_GITHUB_ACCOUNT_ENV] = account;
     await backend.setEnv(agent.id, parsed);
     await refresh();
+    recheckClaudeAccount();
     onChanged?.();
-    return formatEnv(launchEnv(parsed));
+    return formatAgentEnv(launchEnv(parsed));
   });
   const saveIcon = (dark: boolean) => async (draft: string) => {
     const path = draft.trim();
@@ -1477,19 +1510,22 @@ function ProviderSettings({
       ) : (
         (agent.loginHint || canSignInInIde) && (
           <Section title="Sign In">
+            {claudeAccount?.signedIn && (
+              <p className={clsx(styles.text, selectableText)}>{signedInText(claudeAccount)}</p>
+            )}
             <div className={styles.signInRow}>
               {(canSignInInIde || installCommand) && (
                 <Button
                   ref={signIn}
                   size="small"
-                  variant="primary"
+                  variant={claudeAccount?.signedIn ? "secondary" : "primary"}
                   disabled={!canSignInInIde}
                   onClick={() => {
                     pendingAddAccountPrevLogins.current = null;
                     setSignInTarget({ kind: "agent", id: agent.id, name: agent.name });
                   }}
                 >
-                  <T>Sign In…</T>
+                  {claudeAccount?.signedIn ? <T>Switch account…</T> : <T>Sign In…</T>}
                 </Button>
               )}
               {(agent.loginHint || loginProgram || signInWithEnvironment) && (
@@ -1613,6 +1649,7 @@ function ProviderSettings({
               backend={backend}
               refresh={async () => {
                 await refresh();
+                recheckClaudeAccount();
                 onChanged?.();
               }}
             />
@@ -1676,6 +1713,7 @@ function ProviderSettings({
               });
               return;
             }
+            recheckClaudeAccount();
             void refresh().catch((e: unknown) => setError(errorText(e)));
             onChanged?.();
             if (agent.id === "copilot") void reloadCopilotStatus();
@@ -1703,24 +1741,7 @@ function ProviderSettings({
   );
 }
 
-/** `NAME=value` pairs separated by `;` or new lines. */
-function parseEnv(text: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const raw of text.split(/[;\n]/)) {
-    const pair = raw.trim();
-    if (!pair) continue;
-    const eq = pair.indexOf("=");
-    const key = eq < 0 ? "" : pair.slice(0, eq).trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(tx`Expected NAME=value: ${pair}`);
-    env[key] = pair.slice(eq + 1).trim();
-  }
-  return env;
-}
-
-const formatEnv = (env: Record<string, string>) =>
-  Object.entries(env)
-    .map(([k, v]) => `${k}=${v}`)
-    .join("; ");
+const parseEnv = (text: string) => parseAgentEnv(text, (pair) => new Error(tx`Expected NAME=value: ${pair}`));
 
 /** Login hints are plain text with optional backtick-delimited command spans. */
 function LoginHint({ text }: { text: string }) {

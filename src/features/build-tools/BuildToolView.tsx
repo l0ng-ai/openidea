@@ -4,9 +4,18 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import clsx from "clsx";
 import type { BuildTool, GradleModel, MavenModel, RunConfig } from "@/platform/ipc";
 import { chooseGradleJvmAction, gradleJvmTooOld } from "@/platform/buildToolRecovery";
+import { useBuildSync } from "@/platform/buildSync";
 import { downloadJdkActions } from "@/platform/jdk";
 import { useProject } from "@/platform/project";
-import { editorService } from "@/workbench/contributions";
+import { ContributedToolbar } from "@/workbench/ContributedToolbar";
+import {
+  buildNodeMenuItems,
+  buildNodesArg,
+  buildNodeWhenContext,
+  editorService,
+  useMenuSlotItems,
+  type BuildNodeContext,
+} from "@/workbench/contributions";
 import {
   Button,
   Checkbox,
@@ -22,6 +31,7 @@ import {
   T,
 } from "@/ui";
 import {
+  buildNodeContext,
   gradleChildren,
   gradleRoots,
   gradleProjectKey,
@@ -53,6 +63,8 @@ import {
 import { SyncOutput } from "./SyncOutput";
 import styles from "./BuildTools.module.css";
 import { tx } from "@/platform/i18n";
+import { executeAction } from "@/platform/actions";
+import { getContext } from "@/platform/context";
 
 export function MavenView() {
   return <BuildToolView tool="maven" />;
@@ -169,6 +181,26 @@ function MoreActions({ items }: { items: MenuItem[] }) {
 
 // Small buttons, separators, gaps and padding in the full toolbar.
 const FULL_TOOLBAR_WIDTH: Record<BuildTool, number> = { maven: 274, gradle: 230 };
+const CONTRIBUTED_BUTTON_WIDTH = 26;
+
+/** The project nodes among `nodes`, as plugins see them. */
+function nodeContexts(nodes: readonly BuildNode[]): BuildNodeContext[] {
+  const root = useProject.getState().project?.root ?? "";
+  const projects = useBuild.getState().model?.maven?.projects ?? [];
+  return nodes.flatMap((n) => buildNodeContext(n, root, projects) ?? []);
+}
+
+/** Toolbar entries see what the selected nodes have in common. */
+function toolbarWhenContext(nodes: readonly BuildNodeContext[]) {
+  const [first, ...rest] = nodes.map((n) => buildNodeWhenContext(n, nodes.length));
+  if (!first) return buildNodeWhenContext(undefined, 0);
+  return {
+    ...first,
+    buildNodeKind: rest.every((r) => r.buildNodeKind === first.buildNodeKind) ? first.buildNodeKind : "",
+    buildNodeName: rest.length ? "" : first.buildNodeName,
+    buildProjectPath: rest.every((r) => r.buildProjectPath === first.buildProjectPath) ? first.buildProjectPath : "",
+  };
+}
 
 function Toolbar({ tool, selection }: { tool: BuildTool; selection: BuildNode[] }) {
   const toolbar = useRef<HTMLDivElement>(null);
@@ -176,18 +208,21 @@ function Toolbar({ tool, selection }: { tool: BuildTool; selection: BuildNode[] 
   const syncing = useBuild((s) => !!s.syncing[tool]);
   const settings = useBuild((s) => s.settings[tool]);
   const model = useBuild((s) => s.model);
+  const contributed = useMenuSlotItems((s) => s.slots[`${tool}.toolbar`]?.length ?? 0);
+  const contexts = useMemo(() => nodeContexts(selection), [selection]);
   useLayoutEffect(() => {
     const node = toolbar.current;
     if (!node) return;
     const measure = () => {
-      if (node.clientWidth > 0) setCompact(node.clientWidth < FULL_TOOLBAR_WIDTH[tool]);
+      const full = FULL_TOOLBAR_WIDTH[tool] + contributed * CONTRIBUTED_BUTTON_WIDTH;
+      if (node.clientWidth > 0) setCompact(node.clientWidth < full);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [tool]);
+  }, [tool, contributed]);
   const runnable = selection.filter(isRunnable);
   const config = model && nodeConfig(runnable, model);
   const runSelected = () => {
@@ -242,6 +277,11 @@ function Toolbar({ tool, selection }: { tool: BuildTool; selection: BuildNode[] 
         iconSize={16}
         action={maven ? "maven.executeGoal" : "gradle.executeTask"}
       />
+      <ContributedToolbar
+        slot={`${tool}.toolbar`}
+        whenContext={{ ...getContext(), ...toolbarWhenContext(contexts) }}
+        defaultArg={buildNodesArg(contexts)}
+      />
       {compact ? (
         <MoreActions
           items={[...projectActions, { kind: "separator" }, ...buildActions, { kind: "separator" }, ...treeActions]}
@@ -273,6 +313,7 @@ function Banner({ tool }: { tool: BuildTool }) {
 }
 
 function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: BuildTool }) {
+  const hasSyncRun = useBuildSync((s) => s.run !== null);
   if (info.stale)
     return (
       <div className={styles.banner}>
@@ -290,6 +331,10 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
     const fixes = [
       ...(tool === "gradle" && gradleJvmTooOld(info.syncError) ? [chooseGradleJvmAction()] : []),
       ...(jdkFix ? [jdkFix] : []),
+      // The whole failure, build by build, once this session synced.
+      ...(tool === "gradle" && hasSyncRun
+        ? [{ label: tx("Show in Build"), run: () => void executeAction("build.showSync") }]
+        : []),
     ];
     return (
       <div
@@ -496,6 +541,10 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
         { label: "Copy Coordinates", icon: "copy", run: () => void writeClipboardText(coords) },
       );
     }
+    const contexts = nodeContexts(nodes);
+    // Not for a selection with nodes a plugin can't be told about.
+    const contributed = contexts.length === nodes.length ? buildNodeMenuItems(tool, contexts) : [];
+    if (contributed.length) items.push(...(items.length ? [{ kind: "separator" as const }] : []), ...contributed);
     if (items.length) showContextMenu({ x: e.clientX, y: e.clientY }, items);
   };
 

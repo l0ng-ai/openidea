@@ -9,12 +9,17 @@ import {
   BUILTIN_INSPECTIONS,
   INSPECTION_LEVELS,
   codeInspectionId,
+  copyProfileName,
   customProfileId,
   enabledByDefault,
   newProfileKey,
   overridesOf,
   producerInspectionId,
+  profileDescription,
+  profileLabel,
   profileLocation,
+  validateInspections,
+  validateProfileName,
   type CustomProfile,
   type InspectionLevel,
   type InspectionOverride,
@@ -150,18 +155,65 @@ export function buildInspectionTree(
   return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Nodes whose name, id or description (or an ancestor's name) contain every query word; ancestors kept. */
-export function filterInspectionTree(nodes: readonly InspectionNode[], query: string): InspectionNode[] {
+/** Severity of inspection `id`: its override, else its built-in default, else `inherited` (its producer's). */
+export function inspectionSeverity(
+  o: ProfileOverrides,
+  id: string,
+  inherited?: InspectionLevel,
+): InspectionLevel | undefined {
+  return o[id]?.severity ?? BUILTIN_INSPECTIONS.find((b) => b.id === id)?.defaultLevel ?? inherited;
+}
+
+export type SeverityFilter = "all" | "reported" | InspectionLevel;
+
+export const SEVERITY_FILTER_OPTIONS: readonly { value: SeverityFilter; label: string }[] = [
+  { value: "all", label: "All severities" },
+  ...INSPECTION_LEVELS.map((l) => ({ value: l.value, label: l.label })),
+  { value: "reported", label: "As reported" },
+];
+
+export interface InspectionTreeFilters {
+  /** Overrides used to resolve each inspection's severity (required for severity filtering). */
+  overrides?: ProfileOverrides;
+  severity?: SeverityFilter;
+  /** Root group name; empty keeps every group. */
+  group?: string;
+}
+
+/**
+ * Nodes whose name, id or description (or an ancestor's name) contain every query word; ancestors
+ * kept. `filters.group` keeps one root group; `filters.severity` keeps inspections at that
+ * effective severity (`reported`: none of their own or their producer's), keeping ancestors.
+ */
+export function filterInspectionTree(
+  nodes: readonly InspectionNode[],
+  query: string,
+  filters: InspectionTreeFilters = {},
+): InspectionNode[] {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!terms.length) return [...nodes];
-  const walk = (list: readonly InspectionNode[], trail: string): InspectionNode[] =>
+  const overrides = filters.overrides ?? {};
+  const severity = filters.severity ?? "all";
+  const severityActive = severity !== "all";
+  const matchesSeverity = (level: InspectionLevel | undefined) =>
+    severity === "reported" ? level === undefined : level === severity;
+  const walk = (list: readonly InspectionNode[], trail: string, inherited?: InspectionLevel): InspectionNode[] =>
     list.flatMap((n) => {
       const hay = `${trail} ${n.name} ${n.id ?? ""} ${n.description}`.toLowerCase();
-      if (terms.every((t) => hay.includes(t))) return [n];
-      const children = walk(n.children, `${trail} ${n.name}`);
+      const text = terms.every((t) => hay.includes(t));
+      if (!severityActive && text) return [n];
+      const level = n.id ? inspectionSeverity(overrides, n.id, inherited) : inherited;
+      const own = text && (!severityActive || (n.id !== undefined && matchesSeverity(level)));
+      const children = walk(n.children, `${trail} ${n.name}`, level);
+      if (own) return [{ ...n, children: severityActive ? children : n.children }];
       return children.length ? [{ ...n, children }] : [];
     });
-  return walk(nodes, "");
+  const roots = filters.group ? nodes.filter((n) => n.name === filters.group) : nodes;
+  return walk(roots, "");
+}
+
+/** `group` when it still names a root group in `nodes`; otherwise `""` (All groups). */
+export function reconcileGroupFilter(nodes: readonly InspectionNode[], group: string): string {
+  return group && nodes.some((n) => n.name === group) ? group : "";
 }
 
 /** Inspection ids of a node and its descendants. */
@@ -244,6 +296,10 @@ export const INSPECTION_KEYWORDS = [
   "copy profile",
   "rename profile",
   "delete profile",
+  "export profile",
+  "import profile",
+  "profile description",
+  "reset to empty",
   "spelling",
   "proofreading",
   "process code",
@@ -278,8 +334,175 @@ export function copyProfile(
 ): InspectionSettingsValid {
   const field = level === "project" ? "projectProfiles" : "ideProfiles";
   const key = newProfileKey(name, s[field]);
-  const copy: CustomProfile = { name: name.trim(), overrides: { ...overridesOf(s, from) } };
+  const description = profileDescription(s, from);
+  const copy: CustomProfile = {
+    name: name.trim(),
+    ...(description ? { description } : {}),
+    overrides: { ...overridesOf(s, from) },
+  };
   return { ...s, [field]: { ...s[field], [key]: copy }, profile: customProfileId(level, key) };
+}
+
+/** Sets the description of profile `id` (never its overrides). */
+export function setProfileDescription(
+  s: InspectionSettingsValid,
+  id: ProfileId,
+  description: string,
+): InspectionSettingsValid {
+  if (profileDescription(s, id) === description) return s;
+  if (id === "default") return { ...s, defaultDescription: description };
+  if (id === "project") return { ...s, projectDescription: description };
+  const { level, key } = profileLocation(id);
+  if (key === null) return s;
+  const field = level === "project" ? "projectProfiles" : "ideProfiles";
+  const existing = s[field][key];
+  if (!existing) return s;
+  const profile: CustomProfile = { ...existing };
+  if (description) profile.description = description;
+  else delete profile.description;
+  return { ...s, [field]: { ...s[field], [key]: profile } };
+}
+
+/**
+ * Overrides that leave no inspection running (PyCharm's Reset to Empty): every inspection that
+ * is on by default is turned off, including the built-in checks, language-server producers once
+ * `languages` has loaded and ids present in `existing` but absent from `nodes`; off-by-default
+ * checks stay unset.
+ */
+export function emptyProfileOverrides(
+  nodes: readonly InspectionNode[],
+  existing: ProfileOverrides = {},
+  languages: readonly LanguageServers[] = [],
+): ProfileOverrides {
+  const out: Record<string, InspectionOverride> = {};
+  const add = (id: string) => {
+    if (enabledByDefault(id)) out[id] = { enabled: false };
+  };
+  for (const b of BUILTIN_INSPECTIONS) add(b.id);
+  for (const node of nodes) for (const id of inspectionIds(node)) add(id);
+  for (const language of languages) for (const server of language.servers) add(producerInspectionId(server));
+  for (const id of Object.keys(existing)) add(id);
+  return out;
+}
+
+/** Whether `o` is exactly the minimal set of overrides that turns every inspection off. */
+export function isEmptyProfile(
+  o: ProfileOverrides,
+  nodes: readonly InspectionNode[],
+  languages: readonly LanguageServers[] = [],
+): boolean {
+  const minimal = emptyProfileOverrides(nodes, o, languages);
+  const ids = Object.keys(o);
+  return (
+    ids.length === Object.keys(minimal).length &&
+    ids.every((id) => {
+      const entry = o[id]!;
+      return minimal[id]?.enabled === false && entry.enabled === false && Object.keys(entry).length === 1;
+    })
+  );
+}
+
+/** Reset to Empty waits for the language-server list (so its inspections are known) and a non-empty profile. */
+export function canResetToEmpty(
+  languagesLoaded: boolean,
+  overrides: ProfileOverrides,
+  nodes: readonly InspectionNode[],
+  languages: readonly LanguageServers[] = [],
+): boolean {
+  return languagesLoaded && !isEmptyProfile(overrides, nodes, languages);
+}
+
+export const INSPECTION_PROFILE_FORMAT = "openidea.inspection-profile";
+export const INSPECTION_PROFILE_VERSION = 1;
+
+export interface InspectionProfileFile {
+  format: typeof INSPECTION_PROFILE_FORMAT;
+  version: typeof INSPECTION_PROFILE_VERSION;
+  name: string;
+  description?: string;
+  overrides: ProfileOverrides;
+}
+
+/** A JSON inspection profile file that cannot be imported; `message` says what is wrong with it. */
+export class InspectionProfileParseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InspectionProfileParseError";
+  }
+}
+
+/** Profile `id` serialized in the JSON format documented in docs/guide/inspections.mdx. */
+export function exportInspectionProfile(s: InspectionSettingsValid, id: ProfileId): string {
+  const description = profileDescription(s, id).trim();
+  const file: InspectionProfileFile = {
+    format: INSPECTION_PROFILE_FORMAT,
+    version: INSPECTION_PROFILE_VERSION,
+    name: profileLabel(s, id),
+    ...(description ? { description } : {}),
+    overrides: overridesOf(s, id),
+  };
+  return `${JSON.stringify(file, null, 2)}\n`;
+}
+
+export interface ParsedInspectionProfile {
+  name: string;
+  description?: string;
+  overrides: ProfileOverrides;
+}
+
+/** Parses a JSON inspection profile; throws `InspectionProfileParseError` when it is not one. */
+export function parseInspectionProfile(text: string): ParsedInspectionProfile {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch {
+    throw new InspectionProfileParseError(tx("The file is not valid JSON."));
+  }
+  const o = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  if (!o || o.format !== INSPECTION_PROFILE_FORMAT) {
+    throw new InspectionProfileParseError(tx("The file is not an OpenIDEA inspection profile."));
+  }
+  if (o.version !== INSPECTION_PROFILE_VERSION) {
+    throw new InspectionProfileParseError(tx`Unsupported inspection profile version ${String(o.version)}.`);
+  }
+  const name = typeof o.name === "string" ? o.name.trim() : "";
+  if (!name) throw new InspectionProfileParseError(tx("The profile has no name."));
+  if (!o.overrides || typeof o.overrides !== "object" || Array.isArray(o.overrides)) {
+    throw new InspectionProfileParseError(tx("The profile has no inspection overrides."));
+  }
+  const description = typeof o.description === "string" ? o.description.trim() : "";
+  const overrides = validateInspections({
+    ideProfiles: { imported: { name, description, overrides: o.overrides } },
+  }).ideProfiles.imported!.overrides;
+  return { name, ...(description ? { description } : {}), overrides };
+}
+
+/**
+ * Adds `profile` as a copied profile at `level` and selects it. An existing copy of the same
+ * name is replaced when `replace` is true, else kept and the import numbered; built-ins are
+ * never replaced.
+ */
+export function importProfile(
+  s: InspectionSettingsValid,
+  profile: ParsedInspectionProfile,
+  level: ProfileLevel,
+  replace = false,
+): InspectionSettingsValid {
+  const field = level === "project" ? "projectProfiles" : "ideProfiles";
+  const map = s[field];
+  const name = profile.name.trim();
+  const existingKey = Object.entries(map).find(([, p]) => p.name === name)?.[0];
+  const replaceKey = replace && existingKey ? existingKey : null;
+  const taken = validateProfileName(name, level, s) !== null;
+  const uniqueName = taken && !replaceKey ? copyProfileName(name, level, s) : name;
+  const key = replaceKey ?? newProfileKey(uniqueName, map);
+  const description = profile.description?.trim() ?? "";
+  const copy: CustomProfile = {
+    name: uniqueName,
+    ...(description ? { description } : {}),
+    overrides: { ...profile.overrides },
+  };
+  return { ...s, [field]: { ...map, [key]: copy }, profile: customProfileId(level, key) };
 }
 
 /** Renames a copied profile (the two defaults keep their names). */

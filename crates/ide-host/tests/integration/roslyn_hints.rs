@@ -245,7 +245,7 @@ async fn csharp_inlay_hints_and_parameter_info() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("app");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(

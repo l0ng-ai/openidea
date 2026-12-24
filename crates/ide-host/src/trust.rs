@@ -12,6 +12,11 @@ pub struct TrustDecisions {
     pub projects: Vec<PathBuf>,
     pub locations: Vec<PathBuf>,
     pub restricted: Vec<PathBuf>,
+    /// Files trusted on their own, for editing them without a project. They grant nothing to their folder.
+    /// Optional for the UI: an older server of a remote window doesn't send it.
+    #[serde(default)]
+    #[specta(optional)]
+    pub files: Vec<PathBuf>,
 }
 
 pub struct TrustStore {
@@ -71,7 +76,7 @@ impl TrustStore {
                 let projects = ide_workspace::RecentProjects::load(config)
                     .paths()
                     .into_iter()
-                    .filter_map(|p| dunce::canonicalize(p).ok())
+                    .filter_map(|p| ide_core::canonicalize(p).ok())
                     .collect();
                 let migrated = TrustDecisions { projects, ..Default::default() };
                 persist(&file, &migrated).map(|()| migrated)
@@ -206,7 +211,7 @@ impl TrustStore {
 
     /// Trusts `path` for this process without recording a decision (see [`TRUSTED_ROOT_ENV`]).
     pub fn inherit(&self, path: &Path) -> IdeResult<()> {
-        let root = dunce::canonicalize(path)?;
+        let root = ide_core::canonicalize(path)?;
         let mut inherited = self.inherited.lock();
         if !inherited.contains(&root) {
             inherited.push(root);
@@ -215,7 +220,7 @@ impl TrustStore {
     }
 
     pub fn decide(&self, path: &Path, trusted: bool, folder: bool) -> IdeResult<()> {
-        let root = match dunce::canonicalize(path) {
+        let root = match ide_core::canonicalize(path) {
             Ok(root) => root,
             Err(_) if !trusted && path.is_absolute() => path.to_path_buf(),
             Err(error) => return Err(error.into()),
@@ -240,8 +245,53 @@ impl TrustStore {
         Ok(())
     }
 
+    /// Whether loose file `path` may use language servers and external formatters: trusted itself, or
+    /// in a trusted project or location. The folder nearest to the file decides, so a restricted
+    /// project inside a trusted location isn't covered.
+    pub fn file_trusted(&self, path: &Path) -> bool {
+        let (Ok(files), Ok(decisions)) = (trust_identity(path), self.decisions()) else { return false };
+        files.iter().all(|file| covers_file(&decisions, file))
+    }
+
+    /// Records or removes the trust in loose file `path`; `folder` trusts its folder instead, as a
+    /// trusted location.
+    pub fn decide_file(&self, path: &Path, trusted: bool, folder: bool) -> IdeResult<()> {
+        let files = match trust_identity(path) {
+            Ok(files) => files,
+            // A file that is gone is still listed, and can be taken off the list.
+            Err(_) if !trusted => vec![path.to_path_buf()],
+            Err(error) => return Err(error),
+        };
+        let mut state = self.state.lock();
+        let mut next = state.clone()?;
+        if !trusted {
+            next.files.retain(|f| f != path && !files.contains(f));
+        } else {
+            if !files[0].is_file() {
+                return Err(IdeError::invalid(format!("{} is not a file", path.display())));
+            }
+            if folder && let Some(parent) = path.parent() {
+                let folders = trust_identity(parent)?;
+                next.restricted.retain(|p| !folders.contains(p));
+                for folder in folders {
+                    if !next.locations.contains(&folder) {
+                        next.locations.push(folder);
+                    }
+                }
+            }
+            for file in files {
+                if !covers_file(&next, &file) {
+                    next.files.push(file);
+                }
+            }
+        }
+        persist(&self.file, &next)?;
+        *state = Ok(next);
+        Ok(())
+    }
+
     pub fn add_location(&self, path: &Path) -> IdeResult<()> {
-        let root = dunce::canonicalize(path)?;
+        let root = ide_core::canonicalize(path)?;
         if !root.is_dir() {
             return Err(IdeError::invalid("trusted location must be an existing directory"));
         }
@@ -265,9 +315,51 @@ impl TrustStore {
     }
 }
 
+/// What has to be trusted to trust `path`: where it really is and, when a symlink leads there, the
+/// path as it is open too, because tools look for their configuration in the folders of that path.
+/// Links in the root folder (macOS's `/tmp`, `/var`) are the system's and don't count.
+fn trust_identity(path: &Path) -> IdeResult<Vec<PathBuf>> {
+    use std::path::Component;
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(IdeError::invalid("not a full path"));
+    }
+    let real = dunce::canonicalize(path)?;
+    let mut opened = PathBuf::new();
+    let mut linked = false;
+    for part in path.components() {
+        opened.push(part);
+        if !std::fs::symlink_metadata(&opened)?.is_symlink() {
+            continue;
+        }
+        // On Windows any user may add to the root folder.
+        if cfg!(unix) && opened.parent().is_some_and(|dir| dir.parent().is_none()) {
+            opened = dunce::canonicalize(&opened)?;
+        } else {
+            linked = true;
+        }
+    }
+    Ok(if linked { vec![opened, real] } else { vec![real] })
+}
+
+fn covers_file(decisions: &TrustDecisions, file: &Path) -> bool {
+    if decisions.files.iter().any(|f| f == file) {
+        return true;
+    }
+    for folder in file.ancestors().skip(1) {
+        let decided = |folders: &[PathBuf]| folders.iter().any(|p| p == folder);
+        if decided(&decisions.restricted) {
+            return false;
+        }
+        if decided(&decisions.projects) || decided(&decisions.locations) {
+            return true;
+        }
+    }
+    false
+}
+
 /// `path` without symlinks. The error for a missing folder names it.
 fn project_folder(path: &Path) -> IdeResult<PathBuf> {
-    dunce::canonicalize(path).map_err(|e| match e.kind() {
+    ide_core::canonicalize(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => {
             IdeError::not_found(format!("Project folder does not exist: {}", path.display()))
         }
@@ -377,6 +469,14 @@ impl crate::Host {
         self.refresh_project_trust().await
     }
 
+    /// Trusts loose file `path` (with `folder`, its whole folder) or takes the trust back. Its open
+    /// editors follow at once.
+    pub async fn set_file_trust(&self, path: &Path, trusted: bool, folder: bool) -> IdeResult<()> {
+        self.trust.decide_file(path, trusted, folder)?;
+        self.refresh_project_trust().await
+    }
+
+    /// Applies the trust decisions to the open projects, and to the files of LightEdit windows.
     pub async fn refresh_project_trust(&self) -> IdeResult<()> {
         // A background project that is being opened read the trust before this decision and
         // is not among the projects yet: once its open is over, the loop below corrects it.
@@ -497,6 +597,10 @@ impl crate::Host {
             crate::ops::sdk::container_python::ensure(self, &project);
             project.sink.emit(ide_core::IdeEvent::ProjectTrustChanged { root: project.root.clone().into(), trusted });
         }
+        for light in self.projects().into_iter().filter(|p| p.light) {
+            light.lsp.reconfigure().await;
+            light.sink.emit(ide_core::IdeEvent::FileTrustChanged);
+        }
         // Trust decides which projects are served without a window. The step waits for a
         // background open under way and reads files: not on an async worker.
         Self::in_place(|| self.apply_background_policy());
@@ -516,6 +620,19 @@ impl crate::Host {
             Err(_) if matches!(trust, TrustClass::OutsideRestricted | TrustClass::OutsideProject) => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    /// [`Self::authorize`] for a call with `args`: a window editing loose files is never trusted, so
+    /// there the document of a [`TrustClass::TrustedFile`] command decides.
+    pub fn authorize_call(&self, window: &str, trust: TrustClass, args: &serde_json::Value) -> IdeResult<()> {
+        if trust == TrustClass::TrustedFile
+            && let Ok(project) = self.project(window)
+            && project.light
+            && let Some(doc) = args.get("doc").and_then(|doc| ide_core::DocId::deserialize(doc).ok())
+        {
+            return project.require_file_trust(&project.documents.identity(doc)?.0);
+        }
+        self.authorize(window, trust)
     }
 }
 

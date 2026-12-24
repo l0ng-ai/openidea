@@ -14,6 +14,9 @@ pub struct VcsSettings {
     pub create_changelists_automatically: bool,
     /// Diffs the user opens show in an editor tab; off, in a separate window.
     pub diff_as_editor_tab: bool,
+    /// The plugin whose `[[contributes.mergeEditor]]` resolves conflicts; empty for the
+    /// built-in merge editor, which also opens while that plugin is not enabled.
+    pub merge_editor: String,
     /// Stop file history (Show History) after `history_limit` commits.
     pub limit_history: bool,
     pub history_limit: u32,
@@ -122,6 +125,7 @@ impl Default for VcsSettings {
             show_dirty_directories: false,
             create_changelists_automatically: false,
             diff_as_editor_tab: true,
+            merge_editor: String::new(),
             limit_history: true,
             history_limit: 1000,
             git: GitSettings::default(),
@@ -311,6 +315,8 @@ pub struct CommitSettings {
     pub cleanup: bool,
     /// Apply Ruff's safe lint fixes before composing the commit, independently of formatting.
     pub fix_on_commit: bool,
+    /// Apply the fixes `go fix` suggests to Go files before composing the commit.
+    pub go_fix: bool,
     pub blank_line_after_subject: bool,
     pub limit_subject: bool,
     pub subject_limit: u32,
@@ -353,6 +359,7 @@ impl Default for CommitSettings {
             optimize_imports: false,
             cleanup: false,
             fix_on_commit: false,
+            go_fix: false,
             blank_line_after_subject: true,
             limit_subject: true,
             subject_limit: 72,
@@ -460,11 +467,21 @@ impl Default for LogLevelColors {
 }
 
 /// Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DatabaseSettings {
     /// Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors).
     pub alternate_row_colors: bool,
+    /// Data grids shade numeric cells by value (IDEA's Table Color Mapping).
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    #[specta(type = TableColorMapping)]
+    pub table_color_mapping: TableColorMapping,
+    /// The range a value is placed in for Table Color Mapping.
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    #[specta(type = TableColorMappingScope)]
+    pub table_color_mapping_scope: TableColorMappingScope,
+    /// Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns).
+    pub color_boolean_columns: bool,
     /// A console's result sets show under the statements that produced them, in the editor,
     /// instead of in the output window's result tabs.
     pub in_editor_results: bool,
@@ -476,6 +493,47 @@ pub struct DatabaseSettings {
     pub global_sql_dialect: Option<SqlFileDialect>,
     pub project_sql_dialect: Option<SqlFileDialect>,
     pub sql_dialect_rules: Vec<SqlDialectRule>,
+}
+
+impl Default for DatabaseSettings {
+    fn default() -> Self {
+        Self {
+            alternate_row_colors: false,
+            table_color_mapping: TableColorMapping::default(),
+            table_color_mapping_scope: TableColorMappingScope::default(),
+            color_boolean_columns: true,
+            in_editor_results: false,
+            output_destination: DatabaseOutputDestination::default(),
+            resolution_scopes: Vec::new(),
+            global_sql_dialect: None,
+            project_sql_dialect: None,
+            sql_dialect_rules: Vec::new(),
+        }
+    }
+}
+
+/// Table Coloring Options › Table Color Mapping: how data grids shade numeric cells by value. The
+/// modes of IDEA's table heatmap, which is off until one is picked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TableColorMapping {
+    #[default]
+    Off,
+    /// One colour, strongest at the lowest value and faint at the highest.
+    Sequential,
+    /// Two colours, each strongest at its end of the range and gone at the middle.
+    Diverging,
+}
+
+/// Table Coloring Options › Options: the range a value is placed in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TableColorMappingScope {
+    /// The value's own column (IDEA's Each Column Independently).
+    Column,
+    /// All numeric columns of the table (IDEA's Whole Table, its default).
+    #[default]
+    Table,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -535,6 +593,8 @@ pub struct BuildSettings {
     /// Maximum heap (MB) for the IDE's resident javac server. Unset keeps the project's JVM options.
     #[specta(optional)]
     pub javac_heap_mb: Option<u32>,
+    /// JVM options for the IDE's resident javac server, after the project's `.mvn/jvm.config`.
+    pub javac_vm_options: String,
     /// Build an Xcode project in the background when xcode-build-server has no build log to read
     /// yet, so cross-file code insight works before the first Run.
     pub xcode_index_build: bool,
@@ -549,6 +609,7 @@ impl Default for BuildSettings {
             open_tool_window: "onError".into(),
             focus_tool_window: "never".into(),
             javac_heap_mb: None,
+            javac_vm_options: String::new(),
             xcode_index_build: true,
             javac_options: String::new(),
         }
@@ -720,6 +781,7 @@ pub struct TerminalSettings {
     pub env: BTreeMap<String, String>,
     /// Shell command line; empty = the login shell.
     pub shell_path: String,
+    /// Name of new tabs; empty = "Local", or the host's name in a remote window.
     pub tab_name: String,
     /// Title a program sets (OSC 0/2) as the tab's name: `running` (while a command runs),
     /// `always`, or `off`.
@@ -765,7 +827,7 @@ impl Default for TerminalSettings {
             start_directory: String::new(),
             env: BTreeMap::new(),
             shell_path: String::new(),
-            tab_name: "Local".into(),
+            tab_name: String::new(),
             app_title_as_tab_name: "running".into(),
             keep_ssh_tab_name: false,
             audible_bell: true,
@@ -901,6 +963,14 @@ mod tests {
         assert!(!old.use_project_sdks);
         let on: TerminalSettings = serde_json::from_str(r#"{"useProjectSdks":true}"#).unwrap();
         assert_eq!(serde_json::to_value(on).unwrap()["useProjectSdks"], true);
+    }
+
+    #[test]
+    fn a_typed_local_tab_name_differs_from_the_default() {
+        let missing: TerminalSettings = serde_json::from_str("{}").unwrap();
+        let typed: TerminalSettings = serde_json::from_str(r#"{"tabName":"Local"}"#).unwrap();
+        assert_eq!(serde_json::to_value(&missing).unwrap()["tabName"], "");
+        assert_eq!(serde_json::to_value(&typed).unwrap()["tabName"], "Local");
     }
 
     #[test]

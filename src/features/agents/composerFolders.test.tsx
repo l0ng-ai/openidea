@@ -358,7 +358,7 @@ describe("Composer reference chips", () => {
   it("selects whole reference and link chips and clears the selected state when the caret collapses", () => {
     const box = renderComposer();
     act(() => updateComposer(ID, { files: [{ path: "/p/src/a.ts", rel: "src/a.ts" }] }));
-    const text = "@src/a.ts https://example.com text";
+    const text = "@src/a.ts https://github.com/o/r/pull/7 text";
     typeIn(box, text);
     const link = box.querySelector("[data-link-url]")!;
     expect(chips()[0]).not.toHaveClass(chipStyles.selected!);
@@ -530,14 +530,21 @@ describe("Composer links", () => {
     expect(textOf(box)).toBe("fix and see [the spec](https://a.dev/spec) ");
   });
 
+  it("keeps the URL of any other page as written", () => {
+    const box = renderComposer();
+    typeIn(box, "see https://example.com/a?b=1 ");
+    expect(links()).toHaveLength(0);
+    expect(screen.getByText("https://example.com/a?b=1")).toHaveClass(chipStyles.pending!);
+  });
+
   it("edits a link as text while the caret is at its end", () => {
     const box = renderComposer();
-    typeIn(box, "see https://a.dev/x ");
+    typeIn(box, "see https://github.com/o/r/pull/12 ");
     expect(links()).toHaveLength(1);
     fireEvent.keyDown(box, { key: "Backspace" });
     expect(links()).toHaveLength(0);
     fireEvent.keyDown(box, { key: "Backspace" });
-    expect(textOf(box)).toBe("see https://a.dev/");
+    expect(textOf(box)).toBe("see https://github.com/o/r/pull/1");
     setCaret(box, 0);
     expect(links()).toHaveLength(1);
   });
@@ -589,6 +596,16 @@ describe("Composer links", () => {
     expect(document.querySelector("[data-ref-path]")).toHaveAttribute("data-ref-path", "/p/src/a.ts");
     fireEvent.click(chip);
     expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/o/r/pull/12");
+  });
+
+  it("renders plain triple-backtick blocks as formatted markdown and labeled blocks as cards", () => {
+    const { container } = render(
+      <ReferencedText text={"```\n**bold** item\n```\n```ts\nconst x = 1;\n```"} cwd="/p" />,
+    );
+    const md = container.querySelector(`.${chipStyles.markdownBlock}`);
+    expect(md).not.toBeNull();
+    expect(md?.querySelector("strong")).toHaveTextContent("bold");
+    expect(screen.getByRole("group", { name: "TypeScript" })).toBeInTheDocument();
   });
 });
 
@@ -734,7 +751,9 @@ describe("Composer pasted code and terminal output", () => {
     expect(card.querySelector("pre")).toHaveTextContent("$ pnpm test");
     fireEvent.click(card);
     expect(screen.queryByRole("group")).toBeNull();
-    expect(box.querySelectorAll(`.${chipStyles.codeLine}`)).toHaveLength(5);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlock}`)).toHaveLength(3);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlockFirst}`)).toHaveLength(1);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlockLast}`)).toHaveLength(1);
   });
 
   it("pastes a single line copied from a terminal as plain text", () => {

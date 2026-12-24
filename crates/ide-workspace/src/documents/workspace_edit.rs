@@ -134,12 +134,12 @@ fn normalized(path: &Path) -> IdeResult<PathBuf> {
     let clean = lexical_path(path)?;
     let Some(name) = clean.file_name() else { return Ok(clean) };
     let parent = clean.parent().expect("absolute path");
-    let parent = dunce::canonicalize(parent).map_err(IdeError::from).or_else(|_| normalized(parent))?;
+    let parent = ide_core::canonicalize(parent).map_err(IdeError::from).or_else(|_| normalized(parent))?;
     Ok(parent.join(name))
 }
 
 fn text_path(path: &Path) -> IdeResult<PathBuf> {
-    dunce::canonicalize(path).map_err(IdeError::from).or_else(|_| normalized(path))
+    ide_core::canonicalize(path).map_err(IdeError::from).or_else(|_| normalized(path))
 }
 
 /// Resolve existing parent links one component at a time. Stop before entering
@@ -172,7 +172,7 @@ fn after_resources(path: &Path, changed: &[(PathBuf, PathBuf)], links: u32) -> I
             }
             _ => {}
         }
-        if let Ok(canonical) = dunce::canonicalize(&current) {
+        if let Ok(canonical) = ide_core::canonicalize(&current) {
             current = canonical;
         }
     }
@@ -611,7 +611,7 @@ impl Documents {
         for id in self.open_documents() {
             self.with_doc(id, |state| {
                 if roots.iter().any(|p| text_path(&state.path).is_ok_and(|file| file.starts_with(p))) {
-                    documents.push((id, state.clone(), dunce::canonicalize(&state.path).ok()));
+                    documents.push((id, state.clone(), ide_core::canonicalize(&state.path).ok()));
                 }
                 Ok(())
             })?;
@@ -649,7 +649,7 @@ impl Documents {
     }
 
     fn preflight(&self, record: &Record, edit: &WorkspaceEdit) -> IdeResult<()> {
-        let stage = dunce::canonicalize(record.directory.path())?.join("stage");
+        let stage = ide_core::canonicalize(record.directory.path())?.join("stage");
         let map = |path: &Path| -> PathBuf {
             let volume = path.ancestors().last().expect("absolute path");
             let key = blake3::hash(volume.as_os_str().as_encoded_bytes()).to_hex();
@@ -929,7 +929,7 @@ impl Documents {
                         *replaced
                             && (file.as_ref().is_some_and(|file| file.starts_with(left))
                                 || state.path.starts_with(left)
-                                || dunce::canonicalize(&state.path).is_ok_and(|path| path.starts_with(left)))
+                                || ide_core::canonicalize(&state.path).is_ok_and(|path| path.starts_with(left)))
                     });
                 let dirty = disk_failed || ((before.dirty || replaced) && differs_from_disk(state)?);
                 let disk_conflict = state.disk_conflict;
