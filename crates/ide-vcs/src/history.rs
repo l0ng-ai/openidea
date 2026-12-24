@@ -474,6 +474,10 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
+    if q.list_only {
+        // Its own index: a list neither waits for a Log that is loading nor changes its caches.
+        return log_indexed(r, q, cancel, &Default::default());
+    }
     let result = if q.summary_only {
         let mut all = q.clone();
         all.skip = 0;
@@ -670,7 +674,11 @@ fn log_indexed(
     shared: &std::sync::Mutex<crate::log_index::LogIndex>,
 ) -> IdeResult<Vec<Commit>> {
     let repo = r.gix()?;
-    lock(shared).mailmap(&repo, r);
+    if q.list_only {
+        lock(shared).load_mailmap(&repo, r, true);
+    } else {
+        lock(shared).mailmap(&repo, r);
+    }
     let shallow: HashSet<ObjectId> =
         repo.shallow_commits().map_err(gx)?.map(|ids| ids.iter().copied().collect()).unwrap_or_default();
     let (decorations, head, _) = r.ref_decorations(&repo)?;
@@ -691,6 +699,7 @@ fn log_indexed(
     let authors: Vec<_> =
         q.author.iter().chain(&q.authors).map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect();
     if !q.summary_only
+        && !q.list_only
         && q.skip == 0
         && q.limit == 1
         && range.is_none()
@@ -752,6 +761,14 @@ fn log_indexed(
             return Err(IdeError::cancelled());
         }
         out.push(materialize_row(&repo, index, table.as_ref(), row, &shallow, &decorations, q.summary_only, None)?);
+    }
+    if q.list_only {
+        for commit in &mut out {
+            commit.graph_parents = None;
+            commit.graph_boundary_parents.clear();
+            commit.on_current_branch = None;
+        }
+        return Ok(out);
     }
     // Which branches contain each row, so the graph can colour a shared stretch by the branch that
     // outranks the others even when that branch's own commits are outside the visible page.
@@ -938,9 +955,11 @@ fn log_indexed_rows(
     let index = &mut *guard;
     // Under the guard that builds the rows: a query run meanwhile (after a branch switch)
     // may have moved the shared set to another HEAD.
-    update_head_reachable(&repo, index, head, cancel)?;
+    if !q.list_only {
+        update_head_reachable(&repo, index, head, cancel)?;
+    }
     // A query started before a shallow change may have reset `nodes` to its older set.
-    if index.shallow != shallow {
+    if !q.list_only && index.shallow != shallow {
         index.ensure_nodes(&repo, &tips, &shallow, cancel)?;
     }
     let db = index.db().cloned();
@@ -989,7 +1008,7 @@ fn log_indexed_rows(
                 .collect::<IdeResult<Vec<_>>>()?;
             (parents, (record.commit_time_ms / 1000.0) as i64)
         };
-        let shown_parents = if shallow.contains(&id) {
+        let shown_parents = if q.list_only || shallow.contains(&id) {
             Vec::new()
         } else if unfiltered {
             parents

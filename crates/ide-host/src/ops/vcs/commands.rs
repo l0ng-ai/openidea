@@ -1125,7 +1125,10 @@ pub async fn vcs_log(host: &Host, window: &str, repo: Option<PathBuf>, query: Lo
             return backend.log(&query, &cancel);
         }
         project.with_log_repo_at(repo.as_deref(), |r| {
-            r.enable_log_index(&project.cache);
+            // Opening the shared index waits for a Log that is loading.
+            if !query.list_only {
+                r.enable_log_index(&project.cache);
+            }
             (r as &dyn Backend).log(&query, &cancel)
         })
     })
