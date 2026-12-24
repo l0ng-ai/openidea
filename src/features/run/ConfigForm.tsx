@@ -14,6 +14,7 @@ import { commands, isTauri, type BuildPolicy, type ComposeOverride, type RunConf
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { relativePath, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { usePlatform } from "@/platform/platformInfo";
 import { choosePath, choosePaths as chooseHostPaths } from "@/platform/choosePath";
 import { txPart, useTx, useTxTemplate } from "@/platform/i18n";
 import {
@@ -446,6 +447,7 @@ export function ConfigForm({
 
   const terminal = terminalApplies(config, type);
   const watchApplies = config.isTest && frameworkFor(config) === "js";
+  const onWindows = usePlatform((s) => s.os === "windows");
   // A terminal has no separate input file: the two options exclude each other.
   const blocked = (id: OptionId) =>
     (id === "emulateTerminal" && (isShown("stdinFile") || !!config.elevated)) ||
@@ -460,7 +462,8 @@ export function ConfigForm({
           (id !== "beforeLaunch" || !type?.ownsBeforeLaunch) &&
           (id !== "emulateTerminal" || terminal || !!config.emulateTerminal) &&
           (id !== "buildPolicy" || buildPolicyApplies(config)) &&
-          (id !== "watch" || watchApplies),
+          (id !== "watch" || watchApplies) &&
+          (id !== "elevated" || onWindows || !!config.elevated),
       )
       .map((id): MenuItem => ({
         label: OPTION_LABELS[id],

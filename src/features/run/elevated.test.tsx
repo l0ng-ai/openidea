@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 vi.mock("@/platform/ipc", async (importOriginal) => ({
@@ -7,7 +7,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 }));
 
 import type { RunConfig } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
 import { ConfigForm, optionPatch, optionSet } from "./ConfigForm";
+
+const initialOs = usePlatform.getState().os;
 
 const config: RunConfig = {
   id: "app",
@@ -22,7 +25,12 @@ const config: RunConfig = {
   debugAdapter: null,
 };
 
-afterEach(cleanup);
+beforeEach(() => usePlatform.setState({ os: "windows" }));
+
+afterEach(() => {
+  cleanup();
+  usePlatform.setState({ os: initialOs });
+});
 
 describe("Run with elevated privileges option", () => {
   it("is offered under Modify options › Operating System instead of a top-level field", async () => {
@@ -36,6 +44,28 @@ describe("Run with elevated privileges option", () => {
     await waitFor(() =>
       expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ elevated: true, emulateTerminal: false })),
     );
+  });
+
+  it("is hidden on non-Windows unless it is already set", async () => {
+    usePlatform.setState({ os: "linux" });
+    render(<ConfigForm config={config} all={[]} type={undefined} errors={{}} onChange={vi.fn()} modifyRequest={0} />);
+    fireEvent.click(screen.getByRole("button", { name: /Modify options/ }));
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Run with elevated privileges" })).toBeNull();
+    cleanup();
+
+    usePlatform.setState({ os: "macos" });
+    render(
+      <ConfigForm
+        config={{ ...config, elevated: true }}
+        all={[]}
+        type={undefined}
+        errors={{}}
+        onChange={vi.fn()}
+        modifyRequest={0}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Modify options/ }));
+    expect(await screen.findByRole("menuitemcheckbox", { name: "Run with elevated privileges" })).toBeTruthy();
   });
 
   it("keeps elevated and terminal emulation mutually exclusive", () => {

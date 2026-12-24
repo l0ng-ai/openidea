@@ -192,6 +192,17 @@ fn authenticate_as_parent(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Resu
     stream.flush()
 }
 
+#[cfg(any(windows, test))]
+fn authenticate_accepted_stream(mut stream: TcpStream, secret: &[u8; 32]) -> io::Result<TcpStream> {
+    // On Windows an accepted socket inherits the listener's non-blocking mode; make it
+    // blocking before the challenge-response exchange.
+    stream.set_nonblocking(false)?;
+    let _ = stream.set_read_timeout(Some(AUTH_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(AUTH_TIMEOUT));
+    authenticate_as_parent(&mut stream, secret)?;
+    Ok(stream)
+}
+
 fn authenticate_as_helper(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Result<()> {
     let mut parent_challenge = [0u8; 32];
     stream.read_exact(&mut parent_challenge)?;
@@ -463,10 +474,7 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
                 std::thread::Builder::new()
                     .name("openidea-elevated-auth".into())
                     .spawn(move || {
-                        let mut stream = stream;
-                        let _ = stream.set_read_timeout(Some(AUTH_TIMEOUT));
-                        let _ = stream.set_write_timeout(Some(AUTH_TIMEOUT));
-                        let result = authenticate_as_parent(&mut stream, &secret_bytes).map(|()| stream);
+                        let result = authenticate_accepted_stream(stream, &secret_bytes);
                         let _ = tx.send(result);
                     })
                     .map_err(|e| IdeError::internal(format!("elevated auth worker: {e}")))?;
@@ -556,7 +564,7 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
         })
         .map_err(|e| IdeError::internal(format!("elevated reader: {e}")))?;
 
-    Ok(Self {
+    Ok(ElevatedProcess {
         pid,
         writer,
         stdout: Arc::new(Mutex::new(Some(out_rx))),
@@ -965,6 +973,33 @@ mod tests {
         fake_parent.write_all(&[0u8; 32]).unwrap();
         fake_parent.flush().unwrap();
         assert!(helper.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn authenticates_from_nonblocking_listener() {
+        let secret = random_bytes();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let helper = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            authenticate_as_helper(&mut stream, &secret)
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "helper did not connect");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("accept failed: {e}"),
+            }
+        };
+        authenticate_accepted_stream(stream, &secret).unwrap();
+        helper.join().unwrap().unwrap();
     }
 
     #[test]
