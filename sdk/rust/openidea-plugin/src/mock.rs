@@ -259,6 +259,7 @@ struct State {
     next_child: u64,
     refreshed: Vec<String>,
     line_marker_refreshes: Vec<(String, Option<String>)>,
+    tab_title_refreshes: Vec<(String, Option<String>)>,
     rendered_doc_refreshes: Vec<(String, Option<String>)>,
     project_view_refreshes: Vec<(String, Option<String>)>,
     project_view_selections: Vec<(String, String, bool)>,
@@ -934,6 +935,11 @@ impl MockHost {
     /// Project roots and optional paths passed to [`crate::Project::refresh_line_markers`], in order.
     pub fn line_marker_refreshes(&self) -> Vec<(String, Option<String>)> {
         self.state.borrow().line_marker_refreshes.clone()
+    }
+
+    /// Refresh requests recorded for editor tab titles.
+    pub fn tab_title_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().tab_title_refreshes.clone()
     }
 
     /// Project roots and optional paths passed to [`crate::Project::refresh_rendered_docs`], in order.
@@ -2380,6 +2386,11 @@ pub mod current {
 
     pub fn project_refresh_line_markers(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
         with(|s| s.line_marker_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
+    }
+
+    pub fn project_refresh_tab_titles(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.tab_title_refreshes.push((p.root.clone(), path.map(str::to_owned))));
         Ok(())
     }
 
