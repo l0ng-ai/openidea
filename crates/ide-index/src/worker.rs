@@ -2118,29 +2118,16 @@ mod metric_tests {
         assert_eq!((snapshot.len(), snapshot.files_left_out()), (1, false));
     }
 
-    /// A project whose own folder name is not UTF-8, holding `files`, scanned once.
-    #[cfg(target_os = "linux")]
-    fn scanned_unreadable_project(dir: &Path, files: &[&str]) -> Shared {
-        use std::os::unix::ffi::OsStrExt;
-        let root = dir.join(std::ffi::OsStr::from_bytes(b"project\xff"));
-        std::fs::create_dir_all(&root).unwrap();
-        let root = ide_core::canonicalize(root).unwrap();
-        for file in files {
-            std::fs::write(root.join(file), "").unwrap();
-        }
-        let mut index = shared(&root);
-        index.store = Some(Store::open(&dir.join("cache"), &root, "metrics-test").unwrap());
-        index.scan(None, &[], None, SystemTime::now()).unwrap();
-        index
-    }
-
     /// Paths below the root are what is saved, so the root's own name does not matter.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_project_with_an_unreadable_name_and_no_ignore_file_starts_warm() {
+    fn a_project_with_an_unreadable_name_starts_warm() {
+        use std::os::unix::ffi::OsStrExt;
         let dir = tempfile::tempdir().unwrap();
-        let index = scanned_unreadable_project(dir.path(), &["main.rs"]);
-        assert_eq!(index.try_fast_start(), Ok(()));
+        let name = std::ffi::OsStr::from_bytes(b"project\xff");
+        let root = project_at(dir.path().join(name), &["main.rs", ".gitignore"]);
+        let open = scanned(root, dir.path().join("cache"));
+        assert_eq!(open().try_fast_start(), Ok(()));
     }
 
     /// A project at `root` holding the empty `files`, with their folders.
