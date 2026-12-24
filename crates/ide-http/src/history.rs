@@ -7,7 +7,7 @@ use ide_core::{IdeError, IdeResult, IpcPath};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const MAX_ENTRIES: usize = 100;
 const INDEX: &str = "index.json";
@@ -57,6 +57,11 @@ impl History {
         Self { dir, lock: Mutex::new(()) }
     }
 
+    /// Directory holding history metadata (`<id>.json`) and raw response body files (`<id>.bin`).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     fn read_index(&self) -> Vec<HistoryEntry> {
         std::fs::read_to_string(self.dir.join(INDEX))
             .ok()
@@ -64,11 +69,54 @@ impl History {
             .unwrap_or_default()
     }
 
-    fn file(&self, id: &str) -> IdeResult<PathBuf> {
+    fn validate_id(id: &str) -> IdeResult<()> {
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(IdeError::invalid("invalid history id"));
         }
+        Ok(())
+    }
+
+    fn file(&self, id: &str) -> IdeResult<PathBuf> {
+        Self::validate_id(id)?;
         Ok(self.dir.join(format!("{id}.json")))
+    }
+
+    /// Path of the optional raw response body file saved alongside history entry `id`.
+    pub fn raw_body_file(&self, id: &str) -> IdeResult<PathBuf> {
+        Self::validate_id(id)?;
+        Ok(self.dir.join(format!("{id}.bin")))
+    }
+
+    /// Copies the saved raw response bytes (or decoded text body) of history entry `id` to
+    /// `target`, returning the number of bytes written.
+    pub fn save_response(&self, id: &str, target: &Path) -> IdeResult<u64> {
+        let raw_file = self.raw_body_file(id)?;
+        let copy_to = |source: &Path| -> IdeResult<u64> {
+            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            Ok(std::fs::copy(source, target)?)
+        };
+        if raw_file.is_file() {
+            return copy_to(&raw_file);
+        }
+        let exchange = self.get(id)?;
+        let Some(response) = exchange.response else {
+            return Err(IdeError::not_found("Response body is no longer available"));
+        };
+        if let Some(saved_to) = response.saved_to.as_ref()
+            && saved_to.0.is_file()
+        {
+            return copy_to(&saved_to.0);
+        }
+        if let Some(body) = response.body {
+            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(target, body.as_bytes())?;
+            return Ok(body.len() as u64);
+        }
+        Err(IdeError::not_found("Response body is no longer available"))
     }
 
     pub fn list(&self) -> Vec<HistoryEntry> {
@@ -93,6 +141,9 @@ impl History {
             if let Ok(p) = self.file(&old.id) {
                 let _ = std::fs::remove_file(p);
             }
+            if let Ok(p) = self.raw_body_file(&old.id) {
+                let _ = std::fs::remove_file(p);
+            }
         }
         self.write_index(&index)
     }
@@ -107,6 +158,9 @@ impl History {
         let _g = self.lock.lock();
         for e in self.read_index() {
             if let Ok(p) = self.file(&e.id) {
+                let _ = std::fs::remove_file(p);
+            }
+            if let Ok(p) = self.raw_body_file(&e.id) {
                 let _ = std::fs::remove_file(p);
             }
         }
@@ -209,5 +263,70 @@ mod tests {
         h.add(&saved).unwrap();
         let loaded = h.get("p1").unwrap();
         assert_eq!(loaded.pre_script.unwrap().logs, vec!["signed".to_owned(), "again".to_owned()]);
+    }
+
+    #[test]
+    fn saves_raw_and_text_responses_and_cleans_up_raw_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("h");
+        let h = History::new(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let raw_bytes = [0x89, 0x50, 0x4e, 0x47, 0x00, 0xff];
+        std::fs::write(h.raw_body_file("bin1").unwrap(), raw_bytes).unwrap();
+        let mut bin_ex = exchange("bin1");
+        bin_ex.response = Some(HttpResponse {
+            status: 200,
+            status_text: "OK".into(),
+            version: "HTTP/1.1".into(),
+            headers: vec![("content-type".into(), "image/png".into())],
+            content_type: Some("image/png".into()),
+            redirects: vec![],
+            body: None,
+            size: raw_bytes.len() as f64,
+            truncated: false,
+            saved_to: None,
+            raw_body_saved: true,
+            ttfb_ms: 1.0,
+            total_ms: 2.0,
+        });
+        h.add(&bin_ex).unwrap();
+
+        let dest = tmp.path().join("out/pic.png");
+        assert_eq!(h.save_response("bin1", &dest).unwrap(), raw_bytes.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), raw_bytes);
+
+        let mut text_ex = exchange("txt1");
+        text_ex.response = Some(HttpResponse {
+            status: 200,
+            status_text: "OK".into(),
+            version: "HTTP/1.1".into(),
+            headers: vec![],
+            content_type: Some("application/json".into()),
+            redirects: vec![],
+            body: Some("{\"ok\":true}".into()),
+            size: 11.0,
+            truncated: false,
+            saved_to: None,
+            raw_body_saved: false,
+            ttfb_ms: 1.0,
+            total_ms: 2.0,
+        });
+        h.add(&text_ex).unwrap();
+        let txt_dest = tmp.path().join("out/data.json");
+        assert_eq!(h.save_response("txt1", &txt_dest).unwrap(), 11);
+        assert_eq!(std::fs::read_to_string(&txt_dest).unwrap(), "{\"ok\":true}");
+
+        h.clear().unwrap();
+        assert!(!h.raw_body_file("bin1").unwrap().exists());
+    }
+
+    #[test]
+    fn legacy_history_response_without_download_fields_deserializes() {
+        let json = r#"{"entry":{"id":"e1","timeMs":1.0,"name":null,"method":"GET","url":"http://x","status":200,"totalMs":3.0,"file":null,"error":null},"request":{"name":null,"method":"GET","url":"http://x","headers":[],"body":null},"response":{"status":200,"statusText":"OK","version":"HTTP/1.1","headers":[],"contentType":"application/octet-stream","redirects":[],"body":null,"size":4.0,"truncated":false,"ttfbMs":1.0,"totalMs":3.0},"script":null}"#;
+        let ex: HttpExchange = serde_json::from_str(json).unwrap();
+        let r = ex.response.unwrap();
+        assert!(r.saved_to.is_none());
+        assert!(!r.raw_body_saved);
     }
 }

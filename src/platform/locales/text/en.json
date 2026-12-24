@@ -9164,5 +9164,10 @@
   "The test file name must end with .py": "The test file name must end with .py",
   "The test file name must not contain a path": "The test file name must not contain a path",
   "A class named {name} already exists and is not a unittest.TestCase": "A class named {name} already exists and is not a unittest.TestCase",
-  "pytest": "pytest"
+  "pytest": "pytest",
+  "Save Response…": "Save Response…",
+  "Save Response": "Save Response",
+  "Saved to": "Saved to",
+  "Cannot save the response": "Cannot save the response",
+  "Saved response to {path}": "Saved response to {path}"
 }
