@@ -2744,4 +2744,162 @@ describe("All rows", () => {
     expect(tab.outcome.result!.hasMore).toBe(true);
     expect(tab.busy).toBeFalsy();
   });
+
+  it("cancels and releases a result's All load when its tab is closed before the first chunk", async () => {
+    backend.driver = "postgres";
+    const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    let settle!: (value: unknown) => void;
+    let request!: number;
+    let statement!: SqlStatement;
+    let load = "";
+    backend.execute.mockImplementation(
+      (
+        r: number,
+        _id: unknown,
+        statements: SqlStatement[],
+        _skip: number,
+        _max: number,
+        _schema: unknown,
+        _cell: unknown,
+        _console: unknown,
+        _manual: unknown,
+        cursorLoad: string | null,
+      ) => {
+        request = r;
+        statement = statements[0]!;
+        load = cursorLoad!;
+        return new Promise((resolve) => {
+          settle = resolve;
+        });
+      },
+    );
+    const pending = loadResultPage(tab.id, 0, ALL_ROWS);
+    await vi.waitFor(() => expect(load).toBeTruthy());
+    expect(useDatabase.getState().results[0]).toMatchObject({ busy: true, page: 0, pageSize: ALL_ROWS, total: null });
+    closeResult(tab.id);
+    expect(useDatabase.getState().results).toEqual([]);
+    expect(backend.cancel).toHaveBeenCalledWith(request);
+    expect(backend.releaseResult).toHaveBeenCalledWith("pg", "SELECT * FROM users", "public", "console.sql", load);
+    settle(execResult(statement, chunk([["9", "Stale"]], false)));
+    await pending;
+    expect(useDatabase.getState().results).toEqual([]);
+    expect(useDatabase.getState().output.map((line) => line.text)).not.toContain("Stale");
+  });
+
+  it("cancels and releases a result's All load when its tab is closed between chunks", async () => {
+    backend.driver = "postgres";
+    const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    const requests: number[] = [];
+    let load = "";
+    let secondStatement!: SqlStatement;
+    let settleSecond!: (value: unknown) => void;
+    backend.execute.mockImplementation(
+      (
+        r: number,
+        _id: unknown,
+        statements: SqlStatement[],
+        skip: number,
+        _max: number,
+        _schema: unknown,
+        _cell: unknown,
+        _console: unknown,
+        _manual: unknown,
+        cursorLoad: string | null,
+      ) => {
+        requests.push(r);
+        load = cursorLoad!;
+        if (skip === 0) return Promise.resolve(execResult(statements[0]!, chunk([["1", "Ann"]], true)));
+        secondStatement = statements[0]!;
+        return new Promise((resolve) => {
+          settleSecond = resolve;
+        });
+      },
+    );
+    const pending = loadResultPage(tab.id, 0, ALL_ROWS);
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    closeResult(tab.id);
+    expect(useDatabase.getState().results).toEqual([]);
+    expect(backend.cancel).toHaveBeenCalledWith(requests[1]);
+    expect(backend.cancel).not.toHaveBeenCalledWith(requests[0]);
+    expect(backend.releaseResult).toHaveBeenCalledWith("pg", "SELECT * FROM users", "public", "console.sql", load);
+    settleSecond(execResult(secondStatement, chunk([["2", "Stale"]], false)));
+    await pending;
+    expect(useDatabase.getState().results).toEqual([]);
+    expect(useDatabase.getState().output.map((line) => line.text)).not.toContain("Stale");
+  });
+
+  it("cancels and releases a result's All load when a new console run replaces its tab", async () => {
+    backend.driver = "postgres";
+    const old = {
+      ...show("SELECT * FROM old", [{ name: "id" }, { name: "name" }], [["1", "Old"]]),
+      id: 1000000,
+      path: "replace-all.sql",
+    };
+    useDatabase.setState({
+      maxRows: 500,
+      sources: [{ id: "pg", name: "Local", driver: "postgres", readOnly: false }],
+      completion: { pg: { defaultSchema: "public", tables: [], foreignKeys: [] } },
+      consoles: { "replace-all.sql": "pg" },
+      consoleSchemas: {},
+      results: [old],
+      inline: [],
+      activeResult: old.id,
+      output: [],
+      details: {},
+      running: {},
+      executions: {},
+      manualCommit: new Set(),
+      pendingTx: new Set(),
+      consoleModes: new Map(),
+      consolePendingTx: new Set(),
+      connected: new Set(["pg"]),
+    });
+    backend.statements.mockImplementation((_id: unknown, text: string) =>
+      Promise.resolve({ status: "ok", data: [{ from: 0, to: text.length, text }] }),
+    );
+    backend.setConsoleManualCommit.mockResolvedValue({ status: "ok", data: false });
+    let settleOld!: (value: unknown) => void;
+    let oldRequest!: number;
+    let oldStatement!: SqlStatement;
+    let oldLoad = "";
+    backend.execute.mockImplementation(
+      (
+        request: number,
+        _id: unknown,
+        statements: SqlStatement[],
+        _skip: number,
+        _max: number,
+        _schema: unknown,
+        _cell: unknown,
+        _console: unknown,
+        _manual: unknown,
+        cursorLoad: string | null,
+      ) => {
+        if (cursorLoad) {
+          oldRequest = request;
+          oldStatement = statements[0]!;
+          oldLoad = cursorLoad;
+          return new Promise((resolve) => {
+            settleOld = resolve;
+          });
+        }
+        return Promise.resolve(execResult(statements[0]!, chunk([["2", "New"]], false)));
+      },
+    );
+    const pending = loadResultPage(old.id, 0, ALL_ROWS);
+    await vi.waitFor(() => expect(oldLoad).toBeTruthy());
+    await executeConsole("replace-all.sql", "SELECT * FROM new", 0, 17);
+    const results = useDatabase.getState().results;
+    expect(results).toHaveLength(1);
+    expect(results[0]?.id).not.toBe(old.id);
+    expect(results[0]?.outcome.result?.rows).toEqual([["2", "New"]]);
+    expect(backend.cancel).toHaveBeenCalledWith(oldRequest);
+    expect(backend.releaseResult).toHaveBeenCalledWith("pg", "SELECT * FROM old", "public", "replace-all.sql", oldLoad);
+    settleOld(execResult(oldStatement, chunk([["9", "Stale"]], false)));
+    await pending;
+    const after = useDatabase.getState().results;
+    expect(after).toHaveLength(1);
+    expect(after[0]?.outcome.result?.rows).toEqual([["2", "New"]]);
+    expect(useDatabase.getState().output.map((line) => line.text)).not.toContain("Stale");
+  });
 });

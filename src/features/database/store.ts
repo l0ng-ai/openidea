@@ -1623,6 +1623,7 @@ interface AllLoad {
   loaded?: boolean;
   parent?: RequestId;
   loadId?: string;
+  cursor?: { sourceId: string; statement: string; schema: string | null; path: string };
   before?: { page?: number; pageSize?: number; total?: number | null };
 }
 /** Progressive All loads by result tab id (query results and console result tabs). */
@@ -1638,15 +1639,11 @@ function quietProgress() {
   };
 }
 
-function releaseLoadCursor(tabId: number, loadId: string | undefined) {
-  if (!loadId) return;
-  const tab = findResult(tabId);
-  if (!tab) return;
-  const schema = tab.schema ?? consoleSchema(tab.path);
-  const console = sourceById(tab.sourceId)?.driver === "postgres" ? tab.path : null;
-  void call(commands.dbReleaseResult(tab.sourceId, tab.outcome.statement.text, schema || null, console, loadId)).catch(
-    () => {},
-  );
+function releaseLoadCursor(load: AllLoad) {
+  if (!load.loadId || !load.cursor) return;
+  const { sourceId, statement, schema, path } = load.cursor;
+  const console = sourceById(sourceId)?.driver === "postgres" ? path : null;
+  void call(commands.dbReleaseResult(sourceId, statement, schema, console, load.loadId)).catch(() => {});
 }
 
 /** Keeps the rows loaded so far after an All load stops: more rows may exist, so not a total. */
@@ -1678,11 +1675,21 @@ function cancelAllLoad(tabId: number) {
   load.cancelled = true;
   // Before the first chunk, restore the page that was showing; after it, keep the partial rows
   // marked as stopped (still more rows, unknown total).
-  if (load.loaded) stopPartialAllLoad(tabId);
-  else patchResult(tabId, { busy: false, ...(load.before ?? {}) });
-  releaseLoadCursor(tabId, load.loadId);
+  if (findResult(tabId)) {
+    if (load.loaded) stopPartialAllLoad(tabId);
+    else patchResult(tabId, { busy: false, ...(load.before ?? {}) });
+  }
+  releaseLoadCursor(load);
   if (load.request !== null) void commands.cancelRequest(load.request);
 }
+
+// Closing or replacing a tab drops its All load; release its cursor before the tab is gone.
+useDatabase.subscribe((state, previous) => {
+  if (state.results === previous.results && state.inline === previous.inline) return;
+  if (!allResultLoads.size) return;
+  const live = new Set([...state.results, ...state.inline].map((tab) => tab.id));
+  for (const tabId of [...allResultLoads.keys()]) if (!live.has(tabId)) cancelAllLoad(tabId);
+});
 
 /** Stops an All-rows load of result tab `tabId` (its partial rows stay shown). */
 export function cancelResultLoad(tabId: number) {
@@ -3363,11 +3370,17 @@ async function loadAllResult(tab: ResultTab, _rerun: boolean): Promise<void> {
   if (!pageable(tab) || !supportsAllRows(sourceById(tab.sourceId)?.driver ?? "sqlite")) return;
   const tabId = tab.id;
   const before = { page: tab.page, pageSize: tab.pageSize, total: tab.total };
-  const load: AllLoad = { cancelled: false, request: null, loaded: false, before };
+  const schema = tab.schema ?? consoleSchema(tab.path);
+  const load: AllLoad = {
+    cancelled: false,
+    request: null,
+    loaded: false,
+    before,
+    cursor: { sourceId: tab.sourceId, statement: tab.outcome.statement.text, schema: schema || null, path: tab.path },
+  };
   allResultLoads.set(tabId, load);
   const current = () => !load.cancelled && allResultLoads.get(tabId) === load && findResult(tabId) !== undefined;
   patchResult(tabId, { busy: true, page: 0, pageSize: ALL_ROWS, total: null });
-  const schema = tab.schema ?? consoleSchema(tab.path);
   const progress = quietProgress();
   let completed = false;
   try {
@@ -3447,8 +3460,12 @@ async function loadAllResult(tab: ResultTab, _rerun: boolean): Promise<void> {
     if (allResultLoads.get(tabId) === load) {
       allResultLoads.delete(tabId);
       if (!completed) {
-        if (load.loaded) stopPartialAllLoad(tabId);
-        else if (findResult(tabId)?.busy) patchResult(tabId, { busy: false });
+        if (load.request !== null) void commands.cancelRequest(load.request);
+        releaseLoadCursor(load);
+        if (findResult(tabId)) {
+          if (load.loaded) stopPartialAllLoad(tabId);
+          else if (findResult(tabId)?.busy) patchResult(tabId, { busy: false });
+        }
       }
     }
   }
@@ -3472,25 +3489,26 @@ async function loadConsoleAllRows(
   // Re-running a mutating statement could execute it again: only read-only queries can be
   // read past the first chunk by running them again.
   if (!isReadOnlyQuery(tab.outcome.statement.text, driver) || !supportsAllRows(driver)) return;
+  const schema = tab.schema ?? consoleSchema(path);
   const load: AllLoad = {
     cancelled: false,
     request: null,
     loaded: true,
     parent: runRequest,
     loadId: String(runRequest),
+    cursor: { sourceId: tab.sourceId, statement: tab.outcome.statement.text, schema: schema || null, path },
     cancel: () => {
       if (load.cancelled) return;
       load.cancelled = true;
       if (allResultLoads.get(tabId) === load) allResultLoads.delete(tabId);
-      stopPartialAllLoad(tabId);
-      releaseLoadCursor(tabId, load.loadId);
+      if (findResult(tabId)) stopPartialAllLoad(tabId);
+      releaseLoadCursor(load);
       if (load.request !== null) cancelExecution(load.request);
     },
   };
   allResultLoads.set(tabId, load);
   const current = () =>
     !load.cancelled && allResultLoads.get(tabId) === load && ownsRun() && findResult(tabId) !== undefined;
-  const schema = tab.schema ?? consoleSchema(path);
   const progress = quietProgress();
   const base: DbQueryResult = {
     ...initial,
@@ -3556,7 +3574,11 @@ async function loadConsoleAllRows(
     // newer page or a retried All load that replaced its map entry.
     if (allResultLoads.get(tabId) === load) {
       allResultLoads.delete(tabId);
-      if (!completed) stopPartialAllLoad(tabId);
+      if (!completed) {
+        if (findResult(tabId)) stopPartialAllLoad(tabId);
+        releaseLoadCursor(load);
+        if (load.request !== null) cancelExecution(load.request);
+      }
     }
   }
 }

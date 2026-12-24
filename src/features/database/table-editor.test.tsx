@@ -20,6 +20,7 @@ const backend = vi.hoisted(() => ({
   page: vi.fn(),
   catalogPage: vi.fn(),
   releaseCursor: vi.fn(),
+  cancel: vi.fn(),
   applyEdits: vi.fn(),
   openDdl: vi.fn(),
   completion: {} as Record<string, unknown>,
@@ -31,7 +32,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     ...actual,
     commands: {
       ...actual.commands,
-      cancelRequest: vi.fn().mockResolvedValue({ status: "ok", data: null }),
+      cancelRequest: backend.cancel,
       dbReleaseCursor: backend.releaseCursor,
       dbConsolesDir: async () => ({ status: "ok", data: "/data/consoles/db" }),
       dbTablePage: backend.page,
@@ -98,6 +99,7 @@ beforeEach(() => {
   backend.driver = "clickhouse";
   backend.page.mockResolvedValue({ status: "ok", data: page });
   backend.releaseCursor.mockResolvedValue({ status: "ok", data: null });
+  backend.cancel.mockResolvedValue({ status: "ok", data: null });
   backend.applyEdits.mockClear();
 });
 
@@ -1621,9 +1623,11 @@ describe("All rows", () => {
   it("drops a late chunk after the table input changes", async () => {
     let releaseStale!: (value: unknown) => void;
     let staleAll = false;
+    let staleRequest!: number;
+    let staleLoad = "";
     backend.page.mockImplementation(
       (
-        _r: unknown,
+        request: number,
         _id: unknown,
         _s: unknown,
         table: unknown,
@@ -1631,9 +1635,12 @@ describe("All rows", () => {
         _so: unknown,
         offset: number,
         limit: number,
+        load: string | null,
       ) => {
         if (limit === ALL_ROWS_CHUNK && table === "users" && !staleAll) {
           staleAll = true;
+          staleRequest = request;
+          staleLoad = load!;
           return new Promise((resolve) => (releaseStale = resolve));
         }
         if (limit === ALL_ROWS_CHUNK)
@@ -1649,10 +1656,14 @@ describe("All rows", () => {
     fireEvent.click(screen.getByRole("button", { name: "Page size" }));
     await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
     await vi.waitFor(() => expect(staleAll).toBe(true));
+    backend.releaseCursor.mockClear();
+    backend.cancel.mockClear();
     await act(async () => {
       rendered.rerender(<TableEditor input={tableInput("source", "default", "orders")} />);
     });
     expect(await screen.findByRole("gridcell", { name: "New" })).toBeVisible();
+    expect(backend.cancel).toHaveBeenCalledWith(staleRequest);
+    expect(backend.releaseCursor).toHaveBeenCalledWith(staleLoad);
     releaseStale({
       status: "ok",
       data: tablePage([["9", "Stale"]], false),
@@ -1660,5 +1671,99 @@ describe("All rows", () => {
     await act(async () => {});
     expect(screen.queryByRole("gridcell", { name: "Stale" })).toBeNull();
     expect(screen.getByRole("gridcell", { name: "New" })).toBeVisible();
+  });
+
+  it("cancels and releases the All cursor when leaving the table view before the first chunk", async () => {
+    backend.driver = "postgres";
+    let pendingFirst: { request: number; load: string; resolve: (value: unknown) => void } | null = null;
+    backend.page.mockImplementation(
+      (
+        request: number,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        _f: unknown,
+        _so: unknown,
+        offset: number,
+        limit: number,
+        load: string | null,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK) {
+          return new Promise((resolve) => {
+            pendingFirst = { request, load: load!, resolve };
+          });
+        }
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) });
+      },
+    );
+    let rendered!: ReturnType<typeof render>;
+    await act(async () => {
+      rendered = render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    backend.releaseCursor.mockClear();
+    backend.cancel.mockClear();
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    await vi.waitFor(() => expect(pendingFirst).not.toBeNull());
+    expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
+    await act(async () => {
+      rendered.unmount();
+    });
+    expect(backend.cancel).toHaveBeenCalledWith(pendingFirst!.request);
+    expect(backend.releaseCursor).toHaveBeenCalledWith(pendingFirst!.load);
+    await act(async () => {
+      pendingFirst!.resolve({ status: "ok", data: tablePage([["9", "Stale"]], false) });
+    });
+    expect(backend.page.mock.calls.filter((call) => call[7] === ALL_ROWS_CHUNK)).toHaveLength(1);
+  });
+
+  it("cancels and releases the All cursor when leaving the table view during a continuation chunk", async () => {
+    backend.driver = "postgres";
+    let pendingSecond: { request: number; load: string; resolve: (value: unknown) => void } | null = null;
+    const loadIds: string[] = [];
+    backend.page.mockImplementation(
+      (
+        request: number,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        _f: unknown,
+        _so: unknown,
+        offset: number,
+        limit: number,
+        load: string | null,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK) {
+          loadIds.push(load!);
+          if (offset === 0) return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], true, offset) });
+          return new Promise((resolve) => {
+            pendingSecond = { request, load: load!, resolve };
+          });
+        }
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) });
+      },
+    );
+    let rendered!: ReturnType<typeof render>;
+    await act(async () => {
+      rendered = render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    backend.releaseCursor.mockClear();
+    backend.cancel.mockClear();
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    await vi.waitFor(() => expect(pendingSecond).not.toBeNull());
+    expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeVisible();
+    expect(pendingSecond!.load).toBe(loadIds[0]);
+    await act(async () => {
+      rendered.unmount();
+    });
+    expect(backend.cancel).toHaveBeenCalledWith(pendingSecond!.request);
+    expect(backend.releaseCursor).toHaveBeenCalledWith(loadIds[0]);
+    await act(async () => {
+      pendingSecond!.resolve({ status: "ok", data: tablePage([["2", "Stale"]], false, 1) });
+    });
+    expect(backend.page.mock.calls.filter((call) => call[7] === ALL_ROWS_CHUNK)).toHaveLength(2);
   });
 });
