@@ -6375,14 +6375,7 @@ async fn imports_jcode_sessions_and_loads_their_history() {
     assert_eq!(task.provider, "jcode");
     assert_eq!(task.title, "Fix the parser");
 
-    for _ in 0..200 {
-        if agent.calls.lock().iter().any(|call| call == "session/load")
-            && mgr.entries(&task.id, None).unwrap().len() >= 2
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    mgr.load_history(&task.id).await.unwrap();
     assert!(agent.calls.lock().iter().any(|call| call == "session/load"));
     assert!(
         mgr.entries(&task.id, None)
@@ -6405,14 +6398,7 @@ async fn imports_copilot_sessions_and_loads_their_history() {
     let task = mgr.import_session("copilot", NATIVE_SOURCE).unwrap();
     assert_eq!(task.provider, "copilot");
 
-    for _ in 0..200 {
-        if agent.calls.lock().iter().any(|call| call == "session/load")
-            && mgr.entries(&task.id, None).unwrap().len() >= 2
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    mgr.load_history(&task.id).await.unwrap();
     assert!(agent.calls.lock().iter().any(|call| call == "session/load"));
     assert!(
         mgr.entries(&task.id, None)
@@ -6438,12 +6424,8 @@ async fn import_without_history(dir: &Path) -> String {
     let _down = ShutDown(&mgr);
     plant_claude_session(&mgr, dir, NATIVE_SOURCE);
     let id = mgr.import_session("claude", NATIVE_SOURCE).unwrap().id;
-    for _ in 0..300 {
-        if !session_calls(&agent).is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let error = mgr.load_history(&id).await.unwrap_err();
+    assert!(error.message.contains("Claude Code exited"), "{error}");
     assert_eq!(session_calls(&agent), ["session/load"]);
     assert_eq!(saved_task(&task_file(dir, &id)).unwrap().1, 0);
     id
@@ -6466,6 +6448,74 @@ async fn an_imported_task_without_its_history_loads_it_when_shown() {
     let entries = mgr.entries(&id, None).unwrap();
     assert!(matches!(&entries[0], AgentEntry::User { text, .. } if text == "earlier question"), "{entries:?}");
     assert_eq!(session_calls(&agent), ["session/load"], "loaded once, however often it is shown");
+}
+
+/// Each load runs an agent with its MCP servers: dozens at once exhausted the memory (#13307).
+#[tokio::test(flavor = "multi_thread")]
+async fn importing_many_sessions_starts_no_agent_until_one_is_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let sessions: Vec<String> = (0..5).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    let ids: Vec<String> = sessions
+        .iter()
+        .map(|session| {
+            plant_claude_session(&mgr, tmp.path(), session);
+            mgr.import_session("claude", session).unwrap().id
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(session_calls(&agent).is_empty(), "{:?}", session_calls(&agent));
+
+    mgr.load_history(&ids[3]).await.unwrap();
+    let entries = mgr.entries(&ids[3], None).unwrap();
+    assert!(matches!(&entries[0], AgentEntry::User { text, .. } if text == "earlier question"), "{entries:?}");
+    assert_eq!(session_calls(&agent), ["session/load"]);
+    mgr.load_history(&ids[3]).await.unwrap();
+    assert_eq!(session_calls(&agent), ["session/load"], "loaded once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_history_load_is_reported_and_tried_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent {
+        open_errors: Mutex::new([(codes::INTERNAL_ERROR, "database is locked".into(), None)].into()),
+        ..Default::default()
+    });
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    plant_claude_session(&mgr, tmp.path(), NATIVE_SOURCE);
+    let id = mgr.import_session("claude", NATIVE_SOURCE).unwrap().id;
+    let error = mgr.load_history(&id).await.unwrap_err();
+    assert!(error.message.contains("database is locked"), "{error}");
+    mgr.load_history(&id).await.unwrap();
+    assert!(!mgr.entries(&id, None).unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_of_forks_does_not_keep_its_agents_running() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let mut ids = Vec::new();
+    for _ in 0..8 {
+        let session = uuid::Uuid::new_v4().to_string();
+        plant_claude_session(&mgr, tmp.path(), &session);
+        ids.push(mgr.fork_session("claude", &session, tmp.path()).unwrap().id);
+    }
+    let tasks: Vec<_> = ids.iter().map(|id| mgr.task(id).unwrap()).collect();
+    for task in &tasks {
+        let mut load = task.recorded_load.subscribe();
+        tokio::time::timeout(Duration::from_secs(10), load.wait_for(|l| *l == RecordedLoad::Done))
+            .await
+            .expect("every fork loads")
+            .unwrap();
+    }
+    assert_eq!(agent.forks.lock().len(), 8);
+    let running = tasks.iter().filter(|t| t.live.lock().is_some()).count();
+    assert!(running <= MAX_HISTORY_LOADS, "{running} agents still run");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -14249,11 +14299,8 @@ async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
 
     let task = mgr.import_session("gemini", "p1").unwrap();
     assert_eq!(task.title, "Fix the lexer");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !agent.calls.lock().iter().any(|c| c == "session/load") && std::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(agent.calls.lock().iter().any(|c| c == "session/load"), "importing loads the session");
+    mgr.load_history(&task.id).await.unwrap();
+    assert!(agent.calls.lock().iter().any(|c| c == "session/load"), "opening the import loads the session");
     assert!(
         mgr.listed_sessions(SessionScope::Project).await.unwrap().iter().all(|s| s.session_id != "p1"),
         "an imported session is not listed"
