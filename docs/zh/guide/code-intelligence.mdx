@@ -157,6 +157,12 @@ static final String FIND = "SELECT id, total FROM orders WHERE customer_id = ?";
 
 将光标放在字符串中，**显示上下文操作**（`⌥↵` / `Alt+Enter`）› **注入语言…** 会为所选语言写入这条注释：写在上一行，或紧贴写在调用或对象中靠后的字符串之前。**取消注入语言** 会删除该注释。两者适用于 Java、JavaScript、TypeScript、Python、Go、Rust、C、C++、PHP 和 YAML；在 Kotlin 中，以及注解或模板标签已指定语言时，不提供这两项。
 
+## JSON Schema
+
+语言服务器按文件对应的 Schema 检查 JSON 和 YAML 文件，并补全其中的键。状态栏的 **JSON Schema** 微件显示当前 Schema 的名称，悬停可查看它的地址。单击微件，或在查找操作中运行 **选择 JSON Schema**，可以为文件换一个 Schema：已有的映射、Schema 文件或 URL。**自动** 会取消对该文件的选择，重新由匹配模式和内置 Schema 决定。
+
+选择保存在 **设置 › 语言和框架 › JSON Schema 映射** 中，在那里还可以按模式为映射指定文件。文件自身的 `$schema`（YAML 中为 `# yaml-language-server: $schema=…`）优先于所有映射。
+
 ## 不工作时怎么排查
 
 - 先看状态栏的 **语言服务** 微件：服务器可能还在启动、启动失败，或者没有安装。

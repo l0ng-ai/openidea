@@ -15783,5 +15783,19 @@
   "No matching inspections": "没有匹配的检查",
   "Inspections are listed once a language server has reported a problem.": "语言服务器报告过问题后，检查才会列在这里。",
   "An inspection that the profile turns off runs too. The profile sets its severity.": "配置文件中已关闭的检查也会运行。严重程度以配置文件为准。",
-  "Inspection": "检查"
+  "Inspection": "检查",
+  "Built-in schema": "内置 Schema",
+  "Cannot change the JSON schema mappings": "无法更改 JSON Schema 映射",
+  "Edit Schema Mappings…": "编辑 Schema 映射…",
+  "Enter an http or https URL": "请输入 http 或 https URL",
+  "Enter Schema URL…": "输入 Schema URL…",
+  "JSON Schema": "JSON Schema",
+  "JSON Schema URL": "JSON Schema URL",
+  "JSON Schema: {label}": "JSON Schema：{label}",
+  "No JSON schema": "无 JSON Schema",
+  "No JSON schema applies to this file": "此文件没有适用的 JSON Schema",
+  "Select Schema File…": "选择 Schema 文件…",
+  "Set by $schema in the file": "由文件中的 $schema 指定",
+  "The file is outside the project": "该文件在项目之外",
+  "Select JSON Schema": "选择 JSON Schema"
 }

@@ -9003,5 +9003,19 @@
   "No matching inspections": "No matching inspections",
   "Inspections are listed once a language server has reported a problem.": "Inspections are listed once a language server has reported a problem.",
   "An inspection that the profile turns off runs too. The profile sets its severity.": "An inspection that the profile turns off runs too. The profile sets its severity.",
-  "Inspection": "Inspection"
+  "Inspection": "Inspection",
+  "Built-in schema": "Built-in schema",
+  "Cannot change the JSON schema mappings": "Cannot change the JSON schema mappings",
+  "Edit Schema Mappings…": "Edit Schema Mappings…",
+  "Enter an http or https URL": "Enter an http or https URL",
+  "Enter Schema URL…": "Enter Schema URL…",
+  "JSON Schema": "JSON Schema",
+  "JSON Schema URL": "JSON Schema URL",
+  "JSON Schema: {label}": "JSON Schema: {label}",
+  "No JSON schema": "No JSON schema",
+  "No JSON schema applies to this file": "No JSON schema applies to this file",
+  "Select Schema File…": "Select Schema File…",
+  "Set by $schema in the file": "Set by $schema in the file",
+  "The file is outside the project": "The file is outside the project",
+  "Select JSON Schema": "Select JSON Schema"
 }

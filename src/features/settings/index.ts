@@ -51,6 +51,7 @@ import { showAssignShortcut, useAssignShortcut } from "./keymap/assignShortcutSt
 import { settingsSearchEntries } from "./searchIndex";
 import { activatePythonStatus } from "./languages/PythonStatus";
 import { activatePhpStatus } from "./languages/PhpStatus";
+import { activateJsonSchemaStatus } from "./languages/JsonSchemaStatus";
 import { trackIconThemePages } from "./iconThemePages";
 
 export { activateSettingsWindow };
@@ -84,6 +85,7 @@ export function activate(): () => void {
     trackIconThemePages(),
     activatePythonStatus(),
     activatePhpStatus(),
+    activateJsonSchemaStatus(),
     unloadBuiltinPages,
     registerOverlay({ id: "settings.dialog", component: LazySettingsDialog }),
     registerOverlay({ id: "settings.projectStructure", component: LazyProjectStructureDialog }),
