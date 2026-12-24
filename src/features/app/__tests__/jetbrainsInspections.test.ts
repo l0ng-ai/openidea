@@ -78,3 +78,14 @@ it("merges Default into the Default profile and replaces an earlier import by na
   expect(Object.keys(customs)).toEqual(["strict"]);
   expect(customs.strict!.overrides).not.toHaveProperty("builtin:sql");
 });
+
+it("carries the unresolved TOML reference inspection over to version catalogs", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="TomlUnresolvedReference" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:gradle-catalog-unresolved-reference": { enabled: false, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
