@@ -795,7 +795,7 @@ describe("editor context", () => {
     expect(suggestVariableName("new ArrayList<>()", "java")).toBe("arrayList");
     expect(suggestVariableName("self.items.iter()", "rust")).toBe("items");
     expect(suggestVariableName("loadUserProfile(id)", "python")).toBe("load_user_profile");
-    expect(suggestVariableName("fetchUsers()", "typescript")).toBe("fetchUsers");
+    expect(suggestVariableName("fetchUsers()", "typescript")).toBe("fetchUsersValue");
     expect(suggestVariableName("42", "typescript")).toBe("value");
     expect(suggestVariableName("args.Object", "csharp")).toBe("objectValue");
     expect(suggestVariableName("args.object", "java")).toBe("object");
@@ -809,6 +809,73 @@ describe("editor context", () => {
     expect(suggestVariableName("static_cast<int>(x)", "cpp")).toBe("value");
     expect(suggestVariableName("std::map<int, std::vector<int>>()", "cpp")).toBe("map");
     expect(suggestVariableName("Foo::Register()", "cpp")).toBe("registerValue");
+  });
+
+  it.each([
+    ["typescript", "user(id)", "userValue"],
+    ["vue", "user", "userValue"],
+    ["typescript", "api.user(user)", "userValue"],
+    ["typescript", "max(...max)", "maxValue"],
+    ["typescript", "getUser({ user })", "userValue"],
+    ["typescript", "getUser(ok ? user : guest)", "userValue"],
+    ["typescript", "getUser(ok ? guest:user)", "userValue"],
+    ["typescript", "getUser(`${user}`)", "userValue"],
+    ["typescript", "getUser(`${ok ? `x` : user}`)", "userValue"],
+    ["typescript", "getUser({id:1,user:user})", "userValue"],
+    ["typescript", "user(userValue)", "userValueValue"],
+    ["typescript", "$(id)", "$Value"],
+    ["typescript", "(value + 1)", "result"],
+    ["typescript", "(value + result)", "resultValue"],
+    ["python", "user(id)", "user_value"],
+    ["python", 'get_user(f"{user}")', "user_value"],
+    ["python", 'get_user(f"{user=}")', "user_value"],
+    ["python", "get_user(user=user)", "user_value"],
+    ["python", "get_user({user: 1})", "user_value"],
+    ["java", "repo.user(user)", "userValue"],
+    ["java", "repo.user(id->user)", "userValue"],
+    ["csharp", "user(id)", "userValue"],
+    ["csharp", "repo.user(user:user)", "userValue"],
+    ["csharp", 'clock.date($"{date:yyyy-MM-dd}")', "dateValue"],
+    ["csharp", 'repo.user($"{(ok ? "a" : user)}")', "userValue"],
+    ["zig", "user(id)", "userValue"],
+  ])("doesn't hide a name the expression uses (%s: %s)", (language, expr, name) => {
+    expect(suggestVariableName(expr, language)).toBe(name);
+  });
+
+  it.each([
+    ["typescript", "this.user", "user"],
+    ["typescript", "api?.user(id)", "user"],
+    ["typescript", "getUser(userId, $user)", "user"],
+    ["typescript", 'getUser("user")', "user"],
+    ["typescript", "getUser({ user: 1 })", "user"],
+    ["typescript", "(1 + 2)", "value"],
+    ["python", "get_user(user=1)", "user"],
+    ["java", "user(id)", "user"],
+    ["java", 'api.user("/users/{user}")', "user"],
+    ["csharp", "repo.user(user: 1)", "user"],
+    ["csharp", "User(id)", "user"],
+    ["rust", "user(id)", "user"],
+    ["go", "user(id)", "user"],
+    ["kotlin", "user(id)", "user"],
+  ])("keeps a name the expression doesn't use or may reuse (%s: %s)", (language, expr, name) => {
+    expect(suggestVariableName(expr, language)).toBe(name);
+  });
+
+  it.each([
+    ["typescript", "api.delete(id)", "deleteValue"],
+    ["javascript", "x.function", "functionValue"],
+    ["python", "msg.from", "from_value"],
+    ["python", "x.lambda", "lambda_value"],
+    ["java", "x.getInt()", "intValue"],
+    ["rust", "x.ref()", "ref_value"],
+    ["kotlin", "x.getObject()", "objectValue"],
+    ["zig", "x.error", "errorValue"],
+    ["zig", "x.f32", "f32Value"],
+    ["typescript", "msg.from", "from"],
+    ["python", "api.delete(id)", "delete"],
+    ["java", "x.ref()", "ref"],
+  ])("avoids the language's own keywords (%s: %s)", (language, expr, name) => {
+    expect(suggestVariableName(expr, language)).toBe(name);
   });
 });
 
