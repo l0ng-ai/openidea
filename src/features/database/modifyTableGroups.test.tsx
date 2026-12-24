@@ -236,6 +236,42 @@ describe("Modify Table's list (DataGrip)", () => {
     expect(screen.getByRole("button", { name: "Data compression" }).textContent).toContain("mixed");
   });
 
+  it("chooses an Oracle table's tablespace and compression from lists and moves it in one statement", () => {
+    useDatabase.setState({
+      sources: [{ id: "ora", name: "ora", driver: "oracle" }],
+      details: {
+        [detailsKey("ora", "SHOP", "ORDERS")]: {
+          status: "ok",
+          value: {
+            columns: [column("ID", "NUMBER")],
+            indexes: [],
+            foreignKeys: [],
+            triggers: [],
+            tablespace: "USERS",
+            tablespaces: ["FAST", "USERS"],
+            storageOptions: [
+              ["pctfree", "10"],
+              ["data_compression", "none"],
+            ],
+          },
+        },
+      },
+    } as never);
+    openDialog({ kind: "modifyTable", id: "ora", schema: "SHOP", table: "ORDERS" });
+    render(<ObjectDialogs />);
+    fireEvent.click(screen.getByRole("tab", { name: "Properties" }));
+    expect(screen.getByLabelText("Storage options")).toHaveProperty("value", "pctfree=10");
+    const choose = (field: string, option: string) => {
+      fireEvent.click(screen.getByRole("button", { name: field }));
+      fireEvent.click(within(screen.getByRole("listbox")).getByText(option));
+    };
+    choose("Tablespace", "FAST");
+    choose("Data compression", "basic");
+    expect(screen.getByLabelText("Preview SQL").textContent).toBe(
+      "alter table SHOP.ORDERS move tablespace FAST pctfree 10 row store compress basic update indexes;",
+    );
+  });
+
   it("has no Properties tab where the engine reports none", () => {
     open();
     expect(screen.queryByRole("tab", { name: "Properties" })).toBeNull();

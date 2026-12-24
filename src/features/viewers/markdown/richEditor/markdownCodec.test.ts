@@ -111,6 +111,25 @@ describe("Markdown <-> TipTap JSON codec", () => {
     ).toBe("a b");
   });
 
+  it("keeps bold, italic, or struck text that has punctuation next to a letter", () => {
+    const marked = (type: string, text: string): JSONContent => ({ type: "text", text, marks: [{ type }] });
+    const plain = (text: string): JSONContent => ({ type: "text", text });
+    const saved = (...content: JSONContent[]) =>
+      tipTapDocToMarkdown({ type: "doc", content: [{ type: "paragraph", content }] }, false);
+    const readBack = (md: string) => markdownToTipTapDoc(md).content?.[0]?.content;
+
+    const typed = saved(marked("bold", "注意："), plain("先保存"));
+    expect(typed).toBe("**注意**：先保存");
+    expect(readBack(typed)).toEqual([marked("bold", "注意"), plain("：先保存")]);
+    expect(saved(plain("see"), marked("italic", "(later)"), plain(" on"))).toBe("see(*later)* on");
+    expect(saved(plain("a"), marked("strike", "“b”"), plain("c"))).toBe("a“~~b~~”c");
+    expect(saved(marked("bold", "Really?!"), marked("italic", "yes"))).toBe("**Really**?!*yes*");
+
+    // Bold text that already reads back stays as it is.
+    expect(saved(marked("bold", "Note:"), plain(" text"))).toBe("**Note:** text");
+    expect(saved(marked("bold", "Note:"))).toBe("**Note:**");
+  });
+
   it("keeps resized images editable beside ordinary images and inside links", () => {
     const tag = '<img src="./diagram.png" alt="Flow" title="Overview" width="240">';
     const md = `${tag}\n![Original](./diagram.png)\n\nSee [${tag}](guide.md).\n`;
