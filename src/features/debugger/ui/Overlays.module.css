@@ -627,7 +627,12 @@
   min-width: 0;
   /* Up to 10 lines, then it scrolls. */
   max-height: calc(10 * var(--evaluate-line-height, var(--lh-code)) + 2 * var(--space-1));
-  color: var(--fg-strong);
+  /* The syntax colours are the editor scheme's, so they need its background. The row's border stays visible. */
+  background: var(--bg-editor);
+  clip-path: inset(
+    1px 0 1px 1px round calc(var(--radius-control, 4px) - 1px) 0 0 calc(var(--radius-control, 4px) - 1px)
+  );
+  color: var(--fg-editor);
   font-family: var(--evaluate-font, var(--font-mono));
   font-size: var(--evaluate-font-size, var(--fs-code));
   font-weight: var(--fw-code);
