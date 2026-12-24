@@ -11,6 +11,7 @@ import {
   commands,
   isCancelled,
   nextRequestId,
+  type DbQueryResult,
   type DbSortKey,
   type DbTablePage,
   type RequestId,
@@ -51,8 +52,9 @@ import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
-import { pageWindow } from "./resultView";
+import { ALL_ROWS, ALL_ROWS_CHUNK, pageWindow, supportsAllRows } from "./resultView";
 import { discardingEdits } from "./unsubmittedEdits";
+import { hasMysqlExecutableComment } from "./sql/readOnly";
 
 const PAGE_SIZES = ["100", "500", "1000", "5000"];
 
@@ -159,8 +161,27 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const [loadedPage, setLoadedPage] = useState<{ key: string; page: DbTablePage | null; error: string | null } | null>(
     null,
   );
+  const [allLoading, setAllLoading] = useState(false);
+  const allCancel = useRef<(() => void) | null>(null);
+  // The last page state that actually reached `loadedPage`, restored when All cancels before a chunk.
+  const lastLoaded = useRef<{
+    identity: string;
+    offset: number;
+    limit: number;
+    sort: DbSortKey[];
+    filterText: string;
+    filter: string;
+    nonce: number;
+  } | null>(null);
+  const filterTextRef = useRef(filterText);
+  filterTextRef.current = filterText;
+  const identity = JSON.stringify([ref.id, ref.catalog, ref.schema, ref.table]);
   const key = JSON.stringify([ref.id, ref.catalog, ref.schema, ref.table, filter, sort, offset, limit, nonce]);
+  const loadedPageRef = useRef(loadedPage);
+  loadedPageRef.current = loadedPage;
   const loading = loadedPage?.key !== key;
+  const all = limit === ALL_ROWS;
+  const busy = loading || allLoading;
   const page = loadedPage?.page ?? null;
   const error = loadedPage?.error ?? null;
   const reload = () => setNonce((n) => n + 1);
@@ -168,43 +189,181 @@ export function TableEditor({ input }: { input: EditorInput }) {
   useEffect(() => {
     const id: RequestId = nextRequestId();
     let done = false;
+    let stopped = false;
+    let currentRequest: RequestId = id;
+    const pageRequest = (request: RequestId, pageOffset: number, pageLimit: number, cursorLoad: string | null) =>
+      withConnection(ref.id, () =>
+        call(
+          ref.catalog === undefined
+            ? commands.dbTablePage(
+                request,
+                ref.id,
+                ref.schema,
+                ref.table,
+                filter || null,
+                sort,
+                pageOffset,
+                pageLimit,
+                cursorLoad,
+              )
+            : commands.dbCatalogTablePage(
+                request,
+                ref.id,
+                ref.catalog,
+                ref.schema,
+                ref.table,
+                filter || null,
+                sort,
+                pageOffset,
+                pageLimit,
+              ),
+        ),
+      );
+    if (loadedPageRef.current?.key === key) {
+      // A cancelled/errored load restored the view that is already in `loadedPage`: do not
+      // restart it (especially a restored All view), and keep the old rows under their own key.
+      setAllLoading(false);
+      allCancel.current = null;
+      return () => {
+        stopped = true;
+      };
+    }
     prefetchDdl(ref.id, ref.schema, ref.table, ref.catalog);
+    let cancelThis: (() => void) | undefined;
+    let loadedAny = false;
+    const driver = sourceById(ref.id)?.driver ?? "sqlite";
+    const pageFilterText = filterTextRef.current;
+    const loadId = all ? String(id) : null;
+    let released = false;
+    const releaseCursor = () => {
+      if (loadId === null || released) return;
+      released = true;
+      void call(commands.dbReleaseCursor(loadId)).catch(() => {});
+    };
+    const restorePreviousPage = () => {
+      const previous = lastLoaded.current;
+      if (previous && previous.identity === identity) {
+        // Restore the whole showing page state (filter/sort included), never old rows under a new key.
+        setOffset(previous.offset);
+        setLimit(previous.limit);
+        setSort(previous.sort);
+        setFilterText(previous.filterText);
+        setFilter(previous.filter);
+        setNonce(previous.nonce);
+      } else {
+        // No previous page on this table (cold open): leave All for a usable finite page.
+        setOffset(0);
+        setLimit(500);
+      }
+    };
+    if (
+      all &&
+      (ref.catalog !== undefined ||
+        !supportsAllRows(driver) ||
+        (driver === "mysql" && hasMysqlExecutableComment(filter)))
+    ) {
+      // All rows needs a cursor-backed driver and a plain read-only filter; a persisted All view
+      // falls back to a finite page.
+      setAllLoading(false);
+      setOffset(0);
+      setLimit(500);
+      return () => {
+        stopped = true;
+      };
+    }
+    if (all) {
+      setAllLoading(true);
+      cancelThis = () => {
+        if (stopped) return;
+        stopped = true;
+        setAllLoading(false);
+        releaseCursor();
+        void commands.cancelRequest(currentRequest);
+        if (!loadedAny) restorePreviousPage();
+      };
+      allCancel.current = cancelThis;
+    } else {
+      setAllLoading(false);
+      allCancel.current = null;
+    }
     void (async () => {
       try {
-        const p = await withConnection(ref.id, () =>
-          call(
-            ref.catalog === undefined
-              ? commands.dbTablePage(id, ref.id, ref.schema, ref.table, filter || null, sort, offset, limit)
-              : commands.dbCatalogTablePage(
-                  id,
-                  ref.id,
-                  ref.catalog,
-                  ref.schema,
-                  ref.table,
-                  filter || null,
-                  sort,
-                  offset,
-                  limit,
-                ),
-          ),
-        );
-        setLoadedPage({ key, page: p, error: null });
-        setEdits(emptyEdits());
+        if (!all) {
+          const p = await pageRequest(id, offset, limit, null);
+          if (!stopped) {
+            lastLoaded.current = { identity, offset, limit, sort, filterText: pageFilterText, filter, nonce };
+            setLoadedPage({ key, page: p, error: null });
+            setEdits(emptyEdits());
+          }
+          return;
+        }
+        // All rows arrive in chunks appended to one virtualized table page.
+        let loaded: DbTablePage | null = null;
+        let nextOffset = 0;
+        while (!stopped) {
+          const request = nextOffset === 0 ? id : nextRequestId();
+          currentRequest = request;
+          // oxlint-disable-next-line no-await-in-loop -- chunks are read in order from one cursor snapshot
+          const p = await pageRequest(request, nextOffset, ALL_ROWS_CHUNK, loadId);
+          if (stopped) return;
+          if (!loaded) {
+            loaded = {
+              ...p,
+              offset: 0,
+              result: { ...p.result, rows: [], truncated: [], hasMore: p.result.hasMore },
+            };
+            setEdits(emptyEdits());
+          }
+          const rows: DbQueryResult["rows"] = loaded.result.rows;
+          const truncated: DbQueryResult["truncated"] = loaded.result.truncated ?? (loaded.result.truncated = []);
+          const rowOffset = rows.length;
+          for (const cut of p.result.truncated ?? []) truncated.push({ ...cut, row: cut.row + rowOffset });
+          rows.push(...p.result.rows);
+          loaded = {
+            ...loaded,
+            result: {
+              ...loaded.result,
+              rows,
+              truncated,
+              hasMore: p.result.hasMore,
+              elapsedMs: Math.max(loaded.result.elapsedMs ?? 0, p.result.elapsedMs ?? 0),
+            },
+          };
+          loadedAny = true;
+          lastLoaded.current = { identity, offset, limit, sort, filterText: pageFilterText, filter, nonce };
+          setLoadedPage({ key, page: loaded, error: null });
+          nextOffset += p.result.rows.length;
+          if (!p.result.hasMore || p.result.rows.length === 0) break;
+        }
       } catch (e) {
-        if (!isCancelled(e))
-          setLoadedPage((prev) => ({
-            key,
-            page: prev?.page ?? null,
-            error: e instanceof Error ? e.message : String(e),
-          }));
+        if (!stopped && !isCancelled(e)) {
+          if (all) releaseCursor();
+          if (all && !loadedAny) {
+            restorePreviousPage();
+            setAllLoading(false);
+          } else {
+            setLoadedPage((prev) => ({
+              key,
+              page: prev?.page ?? null,
+              error: e instanceof Error ? e.message : String(e),
+            }));
+          }
+        }
       } finally {
         done = true;
+        if (all) {
+          if (cancelThis && allCancel.current === cancelThis) allCancel.current = null;
+          if (!stopped) setAllLoading(false);
+        }
       }
     })();
     return () => {
-      if (!done) void commands.cancelRequest(id);
+      stopped = true;
+      if (!done) void commands.cancelRequest(currentRequest);
+      releaseCursor();
+      if (cancelThis && allCancel.current === cancelThis) allCancel.current = null;
     };
-  }, [key, ref.id, ref.catalog, ref.schema, ref.table, filter, sort, offset, limit]);
+  }, [key, identity, ref.id, ref.catalog, ref.schema, ref.table, filter, sort, offset, limit, nonce, all]);
 
   const columns = page?.result.columns ?? [];
   const names = columns.map((c) => c.name);
@@ -280,17 +439,20 @@ export function TableEditor({ input }: { input: EditorInput }) {
     });
   };
 
-  const deleteRows = (rows: number[]) =>
+  const deleteRows = (rows: number[]) => {
+    if (!editable || busy) return;
     setEdits((e) => {
       const deletes = new Set(e.deletes);
       const insertsGone = new Set(rows.filter((r) => r >= loaded).map((r) => r - loaded));
       for (const r of rows) if (r < loaded) deletes.add(r);
       return { ...e, deletes, inserts: e.inserts.filter((_, i) => !insertsGone.has(i)) };
     });
+  };
 
   // Duplicate Row selects the first copy, scrolling to it: the copies go to the end of the page.
   const [revealCell, setRevealCell] = useState<{ row: number; col: number } | null>(null);
   const duplicateSelected = (rows: number[]) => {
+    if (!editable || busy) return;
     const copy = names.flatMap((name, index) => (pk.includes(name) ? [] : [{ name, index }]));
     if (!rows.length) return;
     setRevealCell({ row: loaded + edits.inserts.length, col: copy[0]?.index ?? 0 });
@@ -298,7 +460,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   };
 
   const submit = async () => {
-    if (!page || !editable) return;
+    if (!page || !editable || busy) return;
     try {
       const n = await call(
         commands.dbApplyEdits(ref.id, ref.schema, ref.table, buildRowEdits(names, page.result.rows, pk, edits)),
@@ -391,6 +553,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
     showContextMenu({ x: left, y: bottom }, popup.items, { owner: popup.cell, title: "Go to Related Rows" });
   };
   const reloadPage = () => discardingEdits(edits, reload);
+  const cancelLoading = () => allCancel.current?.();
   const previousPage = () => showRows({ offset: Math.max(0, offset - limit) });
   const nextPage = () => showRows({ offset: offset + limit });
 
@@ -403,7 +566,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   };
 
   // The rows being loaded drop the edits: none can be added meanwhile.
-  const rowsEditable = editable && !loading;
+  const rowsEditable = editable && !busy;
   // As in IDEA, rows already marked for deletion cannot be deleted again.
   const canDeleteRows = useCallback(
     (rows: number[]) => rowsEditable && rows.length > 0 && !rows.every((r) => edits.deletes.has(r)),
@@ -430,11 +593,13 @@ export function TableEditor({ input }: { input: EditorInput }) {
     revert: () => {},
     showColumns: () => {},
   }).current;
-  handle.dirty = editable && dirty;
+  handle.dirty = editable && dirty && !busy;
   handle.submit = () => {
-    if (editable && dirty) void submit();
+    if (editable && dirty && !busy) void submit();
   };
-  handle.revert = () => setEdits(emptyEdits());
+  handle.revert = () => {
+    if (editable && !busy) setEdits(emptyEdits());
+  };
   const [columnsAt, setColumnsAt] = useState<{ x: number; y: number } | null>(null);
   const [revealColumn, setRevealColumn] = useState<{ col: number } | null>(null);
   // A column the Database view opened this table at (double-click or Edit Data on a column).
@@ -479,10 +644,10 @@ export function TableEditor({ input }: { input: EditorInput }) {
   });
   const showExport = (at: { x: number; y: number }) =>
     page && showContextMenu(at, exportMenu(exportSource(page), `${ref.schema}.${ref.table}`, extractor));
-  const canPrevious = offset > 0 && !loading;
-  const canNext = !!page?.result.hasMore && !loading;
+  const canPrevious = offset > 0 && !busy && !all;
+  const canNext = !!page?.result.hasMore && !busy && !all;
   handle.commands = {
-    reload: { enabled: () => !loading, run: reloadPage },
+    reload: { enabled: () => !busy, run: reloadPage },
     firstPage: { enabled: () => canPrevious, run: () => showRows({ offset: 0 }) },
     previousPage: { enabled: () => canPrevious, run: previousPage },
     nextPage: { enabled: () => canNext, run: nextPage },
@@ -497,9 +662,9 @@ export function TableEditor({ input }: { input: EditorInput }) {
       },
     },
     deleteRows: { enabled: canDeleteRows, run: deleteRows },
-    restoreRows: { enabled: (rows) => editable && rows.some((r) => edits.deletes.has(r)), run: restoreRows },
+    restoreRows: { enabled: (rows) => rowsEditable && rows.some((r) => edits.deletes.has(r)), run: restoreRows },
     revertRows: {
-      enabled: (rows) => editable && rowsHaveEdits(edits, rows, loaded),
+      enabled: (rows) => rowsEditable && rowsHaveEdits(edits, rows, loaded),
       run: (rows) => setEdits((e) => revertRows(e, rows, loaded)),
     },
   };
@@ -508,13 +673,13 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const orderInvalid = orderDraft !== null && !parseOrderBy(orderDraft, names);
   const hasMore = page?.result.hasMore ?? false;
   const { first, last, total } = pageWindow({
-    page: offset / limit,
+    page: all ? 0 : offset / limit,
     pageSize: limit,
     rows: loaded,
     hasMore,
     total: null,
   });
-  const singlePage = offset === 0 && !hasMore;
+  const singlePage = !all && offset === 0 && !hasMore;
   const tint = colorVar(source?.color);
   return (
     <div
@@ -529,7 +694,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           title="Reload Page"
           shortcut={shortcutLabel("db.reloadPage")}
           onClick={reloadPage}
-          disabled={loading}
+          disabled={busy}
         />
         <IconButton
           icon="search"
@@ -554,7 +719,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
               icon="plus"
               title="Add Row"
               shortcut={shortcutLabel("db.addRow")}
-              disabled={loading}
+              disabled={busy}
               onClick={addRow}
             />
             {/* After Add Row, as in IDEA's data editor toolbar. */}
@@ -562,26 +727,27 @@ export function TableEditor({ input }: { input: EditorInput }) {
               icon="minus"
               title="Delete Rows"
               shortcut={shortcutLabel("db.deleteRows")}
-              disabled={!canDeleteSelected}
+              disabled={!canDeleteSelected || busy}
               onClick={() => deleteRows(selectedRows.current)}
             />
             <IconButton
               icon="revert"
               title="Revert"
               shortcut={shortcutLabel("db.revertChanges")}
-              disabled={!dirty}
+              disabled={!dirty || busy}
               onClick={() => setEdits(emptyEdits())}
             />
             <IconButton
               icon="arrow-up"
               title="Submit"
               shortcut={shortcutLabel("db.submitChanges")}
-              disabled={!dirty}
+              disabled={!dirty || busy}
               onClick={() => void submit()}
             />
           </>
         )}
-        {loading && <Spinner size={12} />}
+        {busy && <Spinner size={12} />}
+        {allLoading && <IconButton icon="stop" title="Cancel Loading" onClick={cancelLoading} />}
         <span className={styles.spacer} />
         <ExtractorSelect value={extractor} onChange={setExtractor} />
         <IconButton
@@ -595,7 +761,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
         <IconButton
           icon="import"
           title="Import Data from File…"
-          disabled={!editable}
+          disabled={!rowsEditable}
           onClick={() => openDialog({ kind: "import", id: ref.id, schema: ref.schema, table: ref.table })}
         />
         <PanelToggle panel={panel} onChange={setPanel} />
@@ -784,7 +950,11 @@ export function TableEditor({ input }: { input: EditorInput }) {
                       onClick={previousPage}
                     />
                     <span className={styles.resultPagerRange}>
-                      {loaded ? tx`${first}-${last} of ${total ?? `${last + 1}+`}` : tx`${loaded} rows`}
+                      {all && hasMore
+                        ? tx`1-${last} loaded`
+                        : loaded
+                          ? tx`${first}-${last} of ${total ?? `${last + 1}+`}`
+                          : tx`${loaded} rows`}
                     </span>
                     <IconButton
                       size="small"
@@ -800,7 +970,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
                   variant="ghost"
                   aria-label="Page size"
                   value={String(limit)}
-                  options={PAGE_SIZES.map((v) => ({ value: v, label: v }))}
+                  options={[
+                    ...PAGE_SIZES.map((v) => ({ value: v, label: v })),
+                    {
+                      value: String(ALL_ROWS),
+                      label: tx`All`,
+                      disabled: ref.catalog !== undefined || !supportsAllRows(driver),
+                    },
+                  ]}
                   renderValue={singlePage ? () => tx`${loaded} rows` : undefined}
                   onChange={(v) => Number(v) !== limit && showRows({ offset: 0, limit: Number(v) })}
                 />

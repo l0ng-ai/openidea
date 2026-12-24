@@ -148,6 +148,8 @@ pub async fn app_metrics(app: AppHandle, state: State<'_, AppState>) -> IdeResul
         ))
     })
     .await?;
+    let app = m.memory.iter().filter(|p| p.category == MemoryCategory::App);
+    crate::ipc_trace::note_memory(app.filter_map(|p| p.bytes).sum());
     Ok(m)
 }
 

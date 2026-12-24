@@ -236,7 +236,7 @@ impl Queues {
 
     fn run(&self, on_change: OnChange) {
         while let Some((filter, events)) = self.next_batch() {
-            let (batch, _) = filter.batch_detailed(&events.into_events());
+            let (batch, ..) = filter.batch_with_folders(&events.into_events());
             if batch.is_empty() {
                 continue;
             }
