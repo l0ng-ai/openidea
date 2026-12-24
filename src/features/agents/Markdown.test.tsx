@@ -266,12 +266,24 @@ it("keeps an explicit Markdown link title beside its target", () => {
 });
 
 it.each([
+  ["file:///Users/alice/src/App.java#L10-L20", "/Users/alice/src/App.java", { line: 9, col: 0 }],
+  ["file://localhost/Users/alice/my%20file.java:3:5", "/Users/alice/my file.java", { line: 2, col: 4 }],
+  ["file:///E:/work/notes.md", "E:/work/notes.md", undefined],
+])("opens local file:// links in the editor: %s", (href, path, selection) => {
+  const { container } = render(<Markdown text={`[App.java](${href})`} cwd="/repo" />);
+  fireEvent.click(container.querySelector("a")!);
+  expect(openFile).toHaveBeenCalledWith(path, selection ? { selection, focus: true } : { focus: true });
+  expect(openExternalUrl).not.toHaveBeenCalled();
+});
+
+it.each([
   "#section",
   "//example.com/image.jpg",
   "javascript:alert(1)",
   "/tmp/%ZZ.jpg",
   "E:relative.md",
-  "file:///E:/work/notes.md",
+  "file://evil/share/notes.md",
+  "file:////evil/share/notes.md",
   "%5C%5Cevil%5Cshare%5Cx.md",
 ])("does not open unsupported links as files: %s", (href) => {
   const { container } = render(<Markdown text={`[Link](${href})`} cwd="/repo" />);
@@ -280,14 +292,16 @@ it.each([
   expect(openExternalUrl).not.toHaveBeenCalled();
 });
 
-it("does not preserve drive-letter URLs on elements other than file links", () => {
+it("does not preserve drive-letter or file:// URLs on elements other than file links", () => {
   const { container } = render(
     <Markdown
-      text={'<video src="E:/work/movie.mp4"></video><a href="javascript:alert(1)">Bad link</a>'}
+      text={
+        '<video src="E:/work/movie.mp4"></video><video src="file:///Users/alice/movie.mp4"></video><a href="javascript:alert(1)">Bad link</a>'
+      }
       cwd="C:/repo"
     />,
   );
-  expect(container.querySelector("video")).not.toHaveAttribute("src");
+  for (const video of container.querySelectorAll("video")) expect(video).not.toHaveAttribute("src");
   expect(container.querySelector("a")).not.toHaveAttribute("href");
 });
 
