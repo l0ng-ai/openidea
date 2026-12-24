@@ -852,6 +852,18 @@ mod imp {
         wit::events::subscribe_paths_with_options(kind, &opts).map_err(error)
     }
 
+    pub fn current_input_method() -> Result<Option<InputMethodSnapshot>, Error> {
+        wit::events::current_input_method()
+            .map(|snapshot| {
+                snapshot.map(|s| InputMethodSnapshot {
+                    source_id: s.source_id,
+                    language: s.language,
+                    ime_open: s.ime_open,
+                })
+            })
+            .map_err(error)
+    }
+
     pub fn subscribe(k: EventKind) -> Result<(), Error> {
         wit::events::subscribe(k.name()).map_err(error)
     }
@@ -3170,6 +3182,14 @@ pub fn subscribe_paths(kind: &str, globs: &[&str]) -> Result<(), Error> {
 /// Requires `events`. Register during activation before the events you want to observe (API 1.18).
 pub fn subscribe_paths_with_options(kind: &str, options: &crate::SubscriptionOptions) -> Result<(), Error> {
     imp::subscribe_paths_with_options(kind, options)
+}
+
+/// Samples the invoking window's current native input source under `events.input` (API 1.26).
+/// Does not subscribe or switch anything. Returns `None` for startup without a window,
+/// a window without focus, and hosts that do not support the read, including a
+/// remote project's server.
+pub fn current_input_method() -> Result<Option<InputMethodSnapshot>, Error> {
+    imp::current_input_method()
 }
 
 /// Delivers `kind` events to [`crate::Plugin::handle_events`] for the rest of

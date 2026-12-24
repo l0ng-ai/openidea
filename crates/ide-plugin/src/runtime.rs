@@ -817,6 +817,10 @@ pub trait HostApi: Send + Sync {
         timeout: Duration,
         options: Option<crate::types::ProcessOptions>,
     ) -> Result<ProcessOutput, HostError>;
+    /// Read the current OS input source for this window, if the desktop can supply it.
+    fn current_input_method(&self, _client: &str) -> Result<Option<crate::InputMethodSnapshot>, HostError> {
+        Ok(None)
+    }
     /// Delivers every event of `kind`, dropping its path filter.
     fn subscribe(&self, kind: EventKind);
     /// Delivers `kind` (`file-opened`, `file-saved`, `files-changed`) only for matching paths.

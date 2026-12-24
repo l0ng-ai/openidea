@@ -584,6 +584,18 @@ pub struct HttpEnvironmentChangedEvent {
     pub environment: Option<String>,
 }
 
+/// A fresh, read-only observation of the invoking window's system input source (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputMethodSnapshot {
+    /// Opaque, platform-specific identifier; never interpret this as a language code.
+    pub source_id: String,
+    /// A language tag, when supplied by the operating system.
+    pub language: Option<String>,
+    /// OS-reported IME open/closed state. Unknown on platforms without a corresponding flag.
+    pub ime_open: Option<bool>,
+}
+
 /// OS input-method state delivered to `input-method-changed` subscribers (API 1.25).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
