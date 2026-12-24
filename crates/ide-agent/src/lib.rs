@@ -2869,7 +2869,6 @@ impl AgentManager {
         let found = found.ok_or_else(|| IdeError::not_found(format!("unknown {provider} session {session_id}")))?;
         let root = self.shared.paths.project_root.clone();
         let cwd = found.cwd.map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| root.clone());
-        let linked = inspect_linked_worktree_safe(&self.shared, &root, &cwd);
         let config = self.shared.known_config(&spec.id);
         let now = now_ms();
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -2885,9 +2884,9 @@ impl AgentManager {
             status: AgentStatus::Ready,
             isolation: Isolation::Local,
             cwd: IpcPath(cwd),
-            branch: linked.as_ref().and_then(|w| w.branch.clone()),
-            base: linked.as_ref().and_then(|w| w.base.clone()),
-            base_commit: linked.as_ref().and_then(|w| w.base_commit.clone()),
+            branch: None,
+            base: None,
+            base_commit: None,
             error: None,
             created_ms: now,
             updated_ms: now,
@@ -2923,7 +2922,7 @@ impl AgentManager {
             pending_switch: None,
             before: BTreeMap::new(),
             saved: None,
-            touched: if linked.is_some() { None } else { Some(BTreeSet::new()) },
+            touched: Some(BTreeSet::new()),
             turn: None,
             turns: Vec::new(),
             subagents: Vec::new(),
@@ -2979,7 +2978,6 @@ impl AgentManager {
             return Err(IdeError::invalid("the session was recorded in another directory"));
         }
         let root = self.shared.paths.project_root.clone();
-        let linked = inspect_linked_worktree_safe(&self.shared, &root, &recorded);
         let config = self.shared.known_config(&spec.id);
         let now = now_ms();
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -2997,9 +2995,9 @@ impl AgentManager {
             status: AgentStatus::Ready,
             isolation: Isolation::Local,
             cwd: IpcPath(recorded),
-            branch: linked.as_ref().and_then(|w| w.branch.clone()),
-            base: linked.as_ref().and_then(|w| w.base.clone()),
-            base_commit: linked.as_ref().and_then(|w| w.base_commit.clone()),
+            branch: None,
+            base: None,
+            base_commit: None,
             error: None,
             created_ms: now,
             updated_ms: now,
@@ -3035,7 +3033,7 @@ impl AgentManager {
             pending_switch: None,
             before: BTreeMap::new(),
             saved: None,
-            touched: if linked.is_some() { None } else { Some(BTreeSet::new()) },
+            touched: Some(BTreeSet::new()),
             turn: None,
             turns: Vec::new(),
             subagents: Vec::new(),
@@ -5612,15 +5610,9 @@ impl AgentManager {
             }
             (group, guards)
         };
-        let task_project_root = task.project_root();
         let branch = branch.to_owned();
-        let (is_external_worktree, (current, head_commit, outcome)) = vcs(&self.shared, move || {
-            let is_external =
-                isolation == Isolation::Local && worktree::inspect_linked_worktree(&task_project_root, &cwd).is_some();
-            let res = worktree::checkout_branch(&cwd, &branch, create)?;
-            Ok((is_external, res))
-        })
-        .await?;
+        let (current, head_commit, outcome) =
+            vcs(&self.shared, move || worktree::checkout_branch(&cwd, &branch, create)).await?;
         let switched = matches!(
             outcome,
             ide_vcs::CheckoutOutcome::Done
@@ -5628,10 +5620,10 @@ impl AgentManager {
                 | ide_vcs::CheckoutOutcome::RestoreFailed { .. }
         );
         let mut updated = Vec::new();
-        if switched && (isolation == Isolation::Worktree || is_external_worktree) {
+        if switched && isolation == Isolation::Worktree {
             for member in &group {
                 let mut s = member.state.lock();
-                if s.task.isolation != Isolation::Worktree && !is_external_worktree {
+                if s.task.isolation != Isolation::Worktree {
                     continue;
                 }
                 s.task.branch = Some(current.clone());
@@ -5858,28 +5850,14 @@ impl AgentManager {
             .change_flights
             .read(id, async {
                 let task = self.task(id)?;
-                let project_root = task.project_root();
                 let at = task.base();
                 let (before, touched) = task.attribution();
-                let raw_wt_paths = task.raw_claude_worktree_paths();
                 let saved = task.baseline_dir();
-                let trust = self.shared.repo_trust.read().clone();
-                let (changes, backfill) = read_changes(&self.shared, at.cwd().to_path_buf(), move |wc| match wc {
-                    Some(wc) => {
-                        Ok((backend_changes::changes(wc, &before, saved.as_deref(), touched.as_deref())?, None))
-                    }
-                    None => {
-                        let touched = merge_claude_worktree_paths(&project_root, at.cwd(), touched, &raw_wt_paths);
-                        let (at, touched, linked) =
-                            resolve_effective_base(&project_root, at, touched, trust.as_deref());
-                        Ok((at.changes(&before, touched.as_deref())?, linked))
-                    }
+                read_changes(&self.shared, at.cwd().to_path_buf(), move |wc| match wc {
+                    Some(wc) => backend_changes::changes(wc, &before, saved.as_deref(), touched.as_deref()),
+                    None => at.changes(&before, touched.as_deref()),
                 })
-                .await?;
-                if let Some(wt) = backfill {
-                    task.backfill_external_worktree(wt);
-                }
-                Ok(changes)
+                .await
             })
             .await
     }
@@ -5891,28 +5869,19 @@ impl AgentManager {
             .grouped_flights
             .read(id, async {
                 let task = self.task(id)?;
-                let project_root = task.project_root();
                 let at = task.base();
                 let (before, touched) = task.attribution();
-                let raw_wt_paths = task.raw_claude_worktree_paths();
                 let saved = task.baseline_dir();
-                let trust = self.shared.repo_trust.read().clone();
-                let (grouped, backfill) = read_changes(&self.shared, at.cwd().to_path_buf(), move |wc| {
+                read_changes(&self.shared, at.cwd().to_path_buf(), move |wc| {
                     if let Some(wc) = wc {
                         let uncommitted = backend_changes::changes(wc, &before, saved.as_deref(), touched.as_deref())?;
-                        return Ok((AgentChanges { uncommitted, commits: Vec::new() }, None));
+                        return Ok(AgentChanges { uncommitted, commits: Vec::new() });
                     }
-                    let touched = merge_claude_worktree_paths(&project_root, at.cwd(), touched, &raw_wt_paths);
-                    let (at, touched, linked) = resolve_effective_base(&project_root, at, touched, trust.as_deref());
                     let mut grouped = at.grouped_changes(&before)?;
                     grouped.uncommitted = worktree::made_by_task(grouped.uncommitted, touched.as_deref());
-                    Ok((grouped, linked))
+                    Ok(grouped)
                 })
-                .await?;
-                if let Some(wt) = backfill {
-                    task.backfill_external_worktree(wt);
-                }
-                Ok(grouped)
+                .await
             })
             .await
     }
@@ -5956,27 +5925,15 @@ impl AgentManager {
             })
             .await;
         }
-        let project_root = task.project_root();
         let at = task.base();
         let (before, saved) = (task.attribution().0, task.baseline_dir());
-        let trust = self.shared.repo_trust.read().clone();
         checkout(&self.shared, at.cwd().to_path_buf(), move |wc| {
             if let Some(wc) = wc {
                 return backend_changes::base_text(wc, &path, &before, saved.as_deref());
             }
-            let (at, _, _) = resolve_effective_base(&project_root, at, None, trust.as_deref());
-            let rev = if let Some(wt_root) = worktree::nested_linked_worktree_for_path(at.cwd(), &path) {
-                match view {
-                    AgentChangesView::Group => worktree::head_commit(&wt_root)?,
-                    _ => worktree::inspect_linked_worktree(at.cwd(), &wt_root)
-                        .and_then(|info| info.base_commit)
-                        .or(worktree::head_commit(&wt_root)?),
-                }
-            } else {
-                match view {
-                    AgentChangesView::Group => worktree::head_commit(at.cwd())?,
-                    _ => at.rev()?,
-                }
+            let rev = match view {
+                AgentChangesView::Group => worktree::head_commit(at.cwd())?,
+                _ => at.rev()?,
             };
             match rev {
                 Some(rev) => worktree::file_at(at.cwd(), &path, &rev),
@@ -5994,7 +5951,6 @@ impl AgentManager {
         if task.awaits_recorded_history() {
             task.load_recorded_session(self.shared.shutdown_epoch());
         }
-        let project_root = task.project_root();
         let cwd = task.state.lock().task.cwd.0.clone();
         let task_for_read = task.clone();
         let tasks_for_evict: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
@@ -6018,7 +5974,7 @@ impl AgentManager {
                     }
                 }
                 let normalize = |raw: &Path| -> Option<String> {
-                    let abs = worktree::resolve_tool_path(Some(&project_root), &cwd, raw);
+                    let abs = worktree::normalize_lexical(&cwd.join(raw));
                     let rel = worktree::rel_in(&base_root, &abs).ok()?;
                     (!rel.is_empty()).then_some(rel)
                 };
@@ -6131,7 +6087,7 @@ impl AgentManager {
 
                 if let Some(touched) = &s.touched {
                     for raw_rel in touched.iter() {
-                        if raw_rel.is_empty() || worktree::claude_worktree_rel_root(raw_rel) == Some(raw_rel.as_str()) {
+                        if raw_rel.is_empty() {
                             continue;
                         }
                         // Legacy tasks in a subdirectory of a Git repo may have recorded cwd-relative
@@ -6313,7 +6269,7 @@ impl AgentManager {
         turn: usize,
         total_turns: usize,
     ) -> IdeResult<Vec<worktree::PutBack>> {
-        let (cwd, start, saved, touched, dropped_changed) = {
+        let (cwd, start, before, saved, touched, dropped_changed) = {
             let s = task.state.lock();
             let start = s.history.turns.get(turn).cloned().flatten();
             if s.task.turn_checkpoint_expired(turn)
@@ -6336,6 +6292,7 @@ impl AgentManager {
             (
                 s.task.cwd.0.clone(),
                 start,
+                s.before.clone(),
                 s.saved.as_ref().map(|name| self.shared.paths.store_dir.join(name)),
                 s.touched.clone(),
                 dropped_changed,
@@ -6344,18 +6301,10 @@ impl AgentManager {
         let Some(start) = start else {
             // The task's own start is the first turn's.
             if turn == 0 {
-                let project_root = task.project_root();
                 let at = task.base();
-                let (before, touched) = task.attribution();
-                let raw_wt_paths = task.raw_claude_worktree_paths();
-                let trust = self.shared.repo_trust.read().clone();
                 return checkout(&self.shared, at.cwd().to_path_buf(), move |wc| match wc {
                     Some(wc) => backend_changes::plan_restore(wc, &before, saved.as_deref(), touched.as_deref(), None),
-                    None => {
-                        let touched = merge_claude_worktree_paths(&project_root, at.cwd(), touched, &raw_wt_paths);
-                        let (at, touched, _) = resolve_effective_base(&project_root, at, touched, trust.as_deref());
-                        worktree::plan_restore(&at, &before, saved.as_deref(), touched.as_deref())
-                    }
+                    None => worktree::plan_restore(&at, &before, saved.as_deref(), touched.as_deref()),
                 })
                 .await;
             }
@@ -6445,35 +6394,23 @@ impl AgentManager {
         if task.state.lock().task.baseline_checkpoint_expired() {
             return Err(IdeError::unavailable(checkpoint_retention::EXPIRED));
         }
-        let project_root = task.project_root();
         let at = task.base();
-        let (before, touched) = task.attribution();
-        let raw_wt_paths = task.raw_claude_worktree_paths();
-        let saved = task.baseline_dir();
-        let trust = self.shared.repo_trust.read().clone();
+        let (before, saved, touched) = {
+            let s = task.state.lock();
+            (s.before.clone(), s.saved.as_ref().map(|name| self.shared.paths.store_dir.join(name)), s.touched.clone())
+        };
         let (restamped, restored) = checkout(&self.shared, at.cwd().to_path_buf(), move |wc| {
             if let Some(wc) = wc {
                 let (touched, selected) = (touched.as_deref(), rel_paths.as_deref());
                 return backend_changes::roll_back_task(wc, &before, saved.as_deref(), touched, selected);
             }
-            let touched = merge_claude_worktree_paths(&project_root, at.cwd(), touched, &raw_wt_paths);
-            let (at, touched, _) = resolve_effective_base(&project_root, at, touched, trust.as_deref());
             let (changes, rev) = match view {
                 AgentChangesView::Group => (at.grouped_changes(&before)?.uncommitted, worktree::head_commit(at.cwd())?),
-                AgentChangesView::SinceStart | AgentChangesView::LastTurn => {
-                    (at.changes(&before, touched.as_deref())?, at.rev()?)
-                }
+                AgentChangesView::SinceStart | AgentChangesView::LastTurn => (at.changes(&before, None)?, at.rev()?),
             };
             let changes = worktree::made_by_task(changes, touched.as_deref());
             let selected = changes.iter().filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)));
-            let plan = worktree::plan_selected(
-                at.cwd(),
-                rev.as_deref(),
-                view == AgentChangesView::Group,
-                selected,
-                &before,
-                saved.as_deref(),
-            )?;
+            let plan = worktree::plan_selected(at.cwd(), rev.as_deref(), selected, &before, saved.as_deref())?;
             let restored: Vec<_> = plan.iter().map(|file| file.rel.clone()).collect();
             let restamped = worktree::put_back(plan, &before, saved.as_deref())?;
             Ok((restamped, restored))
@@ -7178,95 +7115,10 @@ impl Task {
         })
     }
 
-    fn project_root(&self) -> PathBuf {
-        self.state
-            .lock()
-            .task
-            .project_root
-            .as_ref()
-            .map(|p| p.0.clone())
-            .unwrap_or_else(|| self.shared.paths.project_root.clone())
-    }
-
     /// The files already changed when the task started, and the files its turns changed.
     fn attribution(&self) -> (Arc<Snapshot>, Option<Arc<BTreeSet<String>>>) {
         let s = self.state.lock();
         (s.before.clone(), s.touched.clone())
-    }
-
-    /// Backfills branch/base metadata onto a previously persisted external linked worktree task
-    /// once a gated Git read discovers its linked worktree. Schedules persistence off-thread only
-    /// when history is already loaded so `changes()` never blocks Tokio workers or deserializes
-    /// unloaded history.
-    fn backfill_external_worktree(self: &Arc<Self>, wt: worktree::LinkedWorktree) {
-        let (changed, loaded) = {
-            let mut s = self.state.lock();
-            if s.task.isolation != Isolation::Local || s.task.branch.is_some() {
-                (false, false)
-            } else {
-                let mut dirty = false;
-                if wt.branch.is_some() {
-                    s.task.branch = wt.branch;
-                    dirty = true;
-                }
-                if s.task.base.is_none() && wt.base.is_some() {
-                    s.task.base = wt.base;
-                    dirty = true;
-                }
-                if s.task.base_commit.is_none() && wt.base_commit.is_some() {
-                    s.task.base_commit = wt.base_commit;
-                    dirty = true;
-                }
-                if s.touched.as_ref().is_some_and(|t| t.is_empty()) {
-                    s.touched = None;
-                    dirty = true;
-                }
-                (dirty, s.history.is_loaded())
-            }
-        };
-        if changed {
-            if loaded {
-                self.persist_soon_for_epoch(self.shared.shutdown_epoch());
-            }
-            self.emit_task();
-        }
-    }
-
-    /// Collects raw tool paths mentioning `.claude/worktrees/` from ALREADY-LOADED conversation
-    /// entries without touching the filesystem or deserializing unloaded history.
-    fn raw_claude_worktree_paths(&self) -> Vec<PathBuf> {
-        let s = self.state.lock();
-        if s.touched.is_none() || !s.history.is_loaded() {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        let mut maybe_push = |path: &Path| {
-            let raw = path.to_string_lossy();
-            if raw.contains(".claude/worktrees/") || raw.contains(".claude\\worktrees\\") {
-                out.push(path.to_path_buf());
-            }
-        };
-        let mut scan = |entries: &[AgentEntry]| {
-            for entry in entries {
-                let AgentEntry::Tool { kind, title, locations, diffs, status, .. } = entry else { continue };
-                if *status == AgentToolStatus::Failed {
-                    continue;
-                }
-                for diff in diffs {
-                    maybe_push(&diff.path.0);
-                }
-                if is_edit_tool_kind(kind) || is_enter_worktree_tool(title) {
-                    for loc in locations {
-                        maybe_push(&loc.0);
-                    }
-                }
-            }
-        };
-        scan(&s.history.conversation.main.entries);
-        for (_, sub_entries) in s.history.conversation.subagent_entries() {
-            scan(sub_entries);
-        }
-        out
     }
 
     /// Where the copies of the files as the task found them are kept, if there are any.
@@ -7684,44 +7536,26 @@ impl Task {
     /// back to the whole-checkout diff only when the turn reported none.
     fn reported_turn_files(&self, cwd: &Path, base_root: &Path) -> Vec<String> {
         let s = self.state.lock();
-        let project_root =
-            s.task.project_root.as_ref().map(|p| p.0.as_path()).unwrap_or(&self.shared.paths.project_root);
         let entries = &s.history.conversation.main.entries;
         let Some(index) = turn_starts(entries).last().copied() else { return Vec::new() };
-        let mut subagents_by_id: HashMap<&str, &[AgentEntry]> = s.history.conversation.subagent_entries().collect();
-        let mut visited_subagents: HashSet<String> = HashSet::new();
         let mut reported = BTreeSet::new();
-        let mut stack: Vec<&[AgentEntry]> = vec![&entries[index..]];
-        while let Some(slice) = stack.pop() {
-            for entry in slice {
-                match entry {
-                    AgentEntry::Tool { kind, title, locations, diffs, status, .. } => {
-                        if *status == AgentToolStatus::Failed {
-                            continue;
-                        }
-                        for diff in diffs {
-                            let abs = worktree::resolve_tool_path(Some(project_root), cwd, &diff.path.0);
-                            if let Ok(rel) = worktree::rel_in(base_root, &abs) {
-                                reported.insert(rel);
-                            }
-                        }
-                        if is_edit_tool_kind(kind) || is_enter_worktree_tool(title) {
-                            for loc in locations {
-                                let abs = worktree::resolve_tool_path(Some(project_root), cwd, &loc.0);
-                                if let Ok(rel) = worktree::rel_in(base_root, &abs) {
-                                    reported.insert(rel);
-                                }
-                            }
-                        }
+        for entry in &entries[index..] {
+            let AgentEntry::Tool { kind, locations, diffs, status, .. } = entry else { continue };
+            if *status == AgentToolStatus::Failed {
+                continue;
+            }
+            for diff in diffs {
+                let abs = worktree::normalize_lexical(&cwd.join(&diff.path.0));
+                if let Ok(rel) = worktree::rel_in(base_root, &abs) {
+                    reported.insert(rel);
+                }
+            }
+            if is_edit_tool_kind(kind) {
+                for loc in locations {
+                    let abs = worktree::normalize_lexical(&cwd.join(&loc.0));
+                    if let Ok(rel) = worktree::rel_in(base_root, &abs) {
+                        reported.insert(rel);
                     }
-                    AgentEntry::Subagent { id, .. } => {
-                        if visited_subagents.insert(id.clone())
-                            && let Some(sub_entries) = subagents_by_id.remove(id.as_str())
-                        {
-                            stack.push(sub_entries);
-                        }
-                    }
-                    _ => {}
                 }
             }
         }
@@ -7797,28 +7631,23 @@ impl Task {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
-            let (wt_reported, main_reported): (Vec<String>, Vec<String>) =
-                reported.into_iter().partition(|r| worktree::claude_worktree_rel_root(r).is_some());
-            if (!in_worktree.is_empty() || !wt_reported.is_empty())
+            if !in_worktree.is_empty()
                 && let Some(touched) = &s.touched
             {
                 let mut touched = (**touched).clone();
-                touched.extend(wt_reported);
-                if !in_worktree.is_empty() {
-                    if main_reported.is_empty() {
-                        // Two turns ran together and the tools reported nothing in the main
-                        // checkout: the file stays with whichever task's turn changed it first,
-                        // so neither lists the other's work.
-                        for rel in in_worktree {
-                            if self.claim_change(&cwd, &rel) {
-                                touched.insert(rel);
-                            }
+                if reported.is_empty() {
+                    // Two turns ran together and the tools reported nothing: the file stays
+                    // with whichever task's turn changed it first, so neither lists the
+                    // other's work.
+                    for rel in in_worktree {
+                        if self.claim_change(&cwd, &rel) {
+                            touched.insert(rel);
                         }
-                    } else {
-                        // The turn's own tool calls reported these files: attribute exactly them,
-                        // so a file another task's earlier turn claimed still counts as ours.
-                        touched.extend(main_reported);
                     }
+                } else {
+                    // The turn's own tool calls reported these files: attribute exactly them,
+                    // so a file another task's earlier turn claimed still counts as ours.
+                    touched.extend(reported);
                 }
                 s.touched = Some(Arc::new(touched));
             }
@@ -13142,90 +12971,6 @@ fn may_write_files(kind: &str) -> bool {
 /// ACP tool kinds that modify files on disk (excluding read/search/fetch tools).
 fn is_edit_tool_kind(kind: &str) -> bool {
     matches!(kind, "edit" | "write" | "create" | "delete" | "move")
-}
-
-/// Whether a tool call title represents Claude Code's `EnterWorktree` tool.
-fn is_enter_worktree_tool(title: &str) -> bool {
-    title == "EnterWorktree" || title == "Enter worktree" || title.starts_with("Enter worktree ")
-}
-
-/// Inspects `cwd` as a linked Git worktree only when Git is enabled, `cwd`'s repo is trusted
-/// (if a trust hook is installed), and using the project's configured Git executable.
-fn inspect_linked_worktree_safe(shared: &Shared, project_root: &Path, cwd: &Path) -> Option<worktree::LinkedWorktree> {
-    if !git_enabled(shared) {
-        return None;
-    }
-    let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
-    let trust = shared.repo_trust.read().clone();
-    ide_vcs::with_git_executable(git.as_deref(), || {
-        if let Some(ref check) = trust
-            && let Ok(Some(repo)) = Repo::discover(cwd)
-            && let Ok(canon) = ide_core::canonicalize(repo.root())
-            && !check(&canon)
-        {
-            return None;
-        }
-        worktree::inspect_linked_worktree(project_root, cwd)
-    })
-}
-
-/// Normalizes any in-memory `.claude/worktrees/` tool paths inside the blocking VCS pool (where
-/// `with_known_repos` `RepoScope` is active) and merges them into `touched` — preserving
-/// file-level attribution for file edits and whole-worktree attribution for `EnterWorktree` roots.
-fn merge_claude_worktree_paths(
-    project_root: &Path,
-    cwd: &Path,
-    touched: Option<Arc<BTreeSet<String>>>,
-    raw_wt_paths: &[PathBuf],
-) -> Option<Arc<BTreeSet<String>>> {
-    if raw_wt_paths.is_empty() {
-        return touched;
-    }
-    let touched = touched?;
-    let base_root = worktree::baseline_root(cwd);
-    let mut extra = BTreeSet::new();
-    for path in raw_wt_paths {
-        let abs = worktree::resolve_tool_path(Some(project_root), cwd, path);
-        if let Ok(rel) = worktree::rel_in(&base_root, &abs).or_else(|_| worktree::rel_in(cwd, &abs))
-            && worktree::claude_worktree_rel_root(&rel).is_some()
-            && !touched.contains(&rel)
-        {
-            extra.insert(rel);
-        }
-    }
-    if extra.is_empty() {
-        return Some(touched);
-    }
-    let mut merged = (*touched).clone();
-    merged.extend(extra);
-    Some(Arc::new(merged))
-}
-
-/// Upgrades a `TaskBase::Local` whose `cwd` is a trusted external linked Git worktree distinct
-/// from `project_root` into `TaskBase::Worktree` (with `touched = None`), returning the discovered
-/// worktree metadata so previously persisted tasks can backfill `branch`/`base`/`base_commit`.
-fn resolve_effective_base(
-    project_root: &Path,
-    at: worktree::TaskBase,
-    touched: Option<Arc<BTreeSet<String>>>,
-    repo_trust: Option<&(dyn Fn(&Path) -> bool + Send + Sync)>,
-) -> (worktree::TaskBase, Option<Arc<BTreeSet<String>>>, Option<worktree::LinkedWorktree>) {
-    if let worktree::TaskBase::Local { cwd, start } = &at
-        && cwd != project_root
-    {
-        if let Some(check) = repo_trust
-            && let Ok(Some(repo)) = Repo::discover(cwd)
-            && let Ok(canon) = ide_core::canonicalize(repo.root())
-            && !check(&canon)
-        {
-            return (at, touched, None);
-        }
-        if let Some(wt) = worktree::inspect_linked_worktree(project_root, cwd) {
-            let base = start.clone().or_else(|| wt.base_commit.clone()).unwrap_or_else(|| "HEAD".to_owned());
-            return (worktree::TaskBase::Worktree { cwd: cwd.clone(), base }, None, Some(wt));
-        }
-    }
-    (at, touched, None)
 }
 
 /// When the turn's tool calls that may write files without reporting them, and its subagents,

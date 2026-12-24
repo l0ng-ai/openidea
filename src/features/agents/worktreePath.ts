@@ -4,7 +4,7 @@ import type { AgentTask } from "@/bindings";
 export const windowsPath = (path: string) => /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
 
 /** Whether `path` is absolute on POSIX, Windows (`C:\...`, `C:/...`), or UNC (`\\server\...`). */
-export const isAbsolutePath = (path: string) => path.startsWith("/") || windowsPath(path);
+const isAbsolutePath = (path: string) => path.startsWith("/") || windowsPath(path);
 
 /** Whether `a` and `b` name the same folder (Windows: either separator, any letter case). */
 export function sameFolder(a: string, b: string): boolean {
@@ -13,7 +13,7 @@ export function sameFolder(a: string, b: string): boolean {
 }
 
 /** Parsed `.claude/worktrees/<name>(/<inner>)?` path on POSIX or Windows. */
-export interface ClaudeWorktreePath {
+interface ClaudeWorktreePath {
   prefix: string;
   name: string;
   inner: string;
@@ -44,25 +44,6 @@ export function compactClaudeWorktreeName(name: string): string {
 export function claudeWorktreeLabel(path: string): string | null {
   const wt = parseClaudeWorktreePath(path);
   return wt && !wt.inner ? `wt:${compactClaudeWorktreeName(wt.name)}` : null;
-}
-
-/** Whether `task` runs in an external linked worktree (such as a Claude Code worktree) rather than `projectRoot`. */
-export function isExternalWorktreeTask(
-  task: Pick<AgentTask, "isolation" | "cwd" | "branch"> & { projectRoot?: string | null },
-  projectRoot?: string | null,
-): boolean {
-  if (task.isolation === "worktree") return false;
-  const root = task.projectRoot ?? projectRoot ?? null;
-  if (!root || !task.cwd || sameFolder(task.cwd, root)) return false;
-  return Boolean(task.branch) || parseClaudeWorktreePath(task.cwd) !== null;
-}
-
-/** Whether `task` runs in its own Git worktree (OpenIDEA-managed or external/Claude Code). */
-export function isWorktreeSession(
-  task: Pick<AgentTask, "isolation" | "cwd" | "branch"> & { projectRoot?: string | null },
-  projectRoot?: string | null,
-): boolean {
-  return task.isolation === "worktree" || isExternalWorktreeTask(task, projectRoot);
 }
 
 function joinWithBaseSep(base: string, rel: string): string {

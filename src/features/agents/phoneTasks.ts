@@ -1,6 +1,5 @@
 import { createContext } from "react";
 import type { AgentEntry, AgentSwarm, AgentTask } from "@/bindings";
-import { isWorktreeSession } from "./worktreePath";
 import type { TaskTarget, Workspace } from "@/platform/phoneWorkspace";
 import { tx } from "@/platform/i18n";
 
@@ -38,9 +37,7 @@ export function execution(
     host: unknown ? null : machine || workspace?.hostName,
     remote: !!machine || !!unknown,
     cwd: task.remote?.cwd ?? (machine || unknown ? null : task.cwd),
-    branch:
-      task.branch ||
-      (machine || unknown || isWorktreeSession(task, workspace?.path) ? null : head || workspace?.branch),
+    branch: task.branch || (machine || unknown || task.isolation === "worktree" ? null : head || workspace?.branch),
   };
 }
 

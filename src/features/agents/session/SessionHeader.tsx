@@ -20,7 +20,6 @@ import { formatSentAt } from "../conversation";
 import { branchLabel, hasTaskTerminal, isBusy, sessionKey, statusLabel } from "../model";
 import { agentIcon, openComparison, openTask, useAgents } from "../store";
 import { taskMenu } from "../taskActions";
-import { isWorktreeSession } from "../worktreePath";
 
 export function SessionHeader({
   task,
@@ -43,7 +42,7 @@ export function SessionHeader({
   const project = useProject((s) => s.project);
   const projectRoot = task.projectRoot ?? project?.root ?? null;
   const projectName = project?.workspace && projectRoot ? basename(projectRoot) : project?.name;
-  const local = !isWorktreeSession(task, projectRoot);
+  const local = task.isolation !== "worktree";
   const busy = isBusy(task.status);
   const rawBranch = local ? head : branchLabel(task.branch) || null;
   const [checkedOut, setCheckedOut] = useState<{ taskId: string; raw: string | null; branch: string } | null>(null);

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { AgentTask } from "@/bindings";
-import { isExternalWorktreeTask } from "../worktreePath";
 import { commandTitle, resolveToolPath, shortTitle } from "./shared";
 
 const task = { cwd: "/repo/app" } as AgentTask;
@@ -73,7 +72,7 @@ describe("shortTitle", () => {
   });
 });
 
-describe("resolveToolPath & isExternalWorktreeTask", () => {
+describe("resolveToolPath", () => {
   it("resolves worktree paths without doubling the worktree prefix or mixing Windows separators", () => {
     const wtTask = {
       cwd: "/repo/.claude/worktrees/agent-ae25bd8706bde6c50",
@@ -113,28 +112,5 @@ describe("resolveToolPath & isExternalWorktreeTask", () => {
     expect(resolveToolPath(winWtTask, ".claude\\worktrees\\agent-ae25bd8706bde6c50\\tests\\test_web_x.py")).toBe(
       "C:\\repo\\.claude\\worktrees\\agent-ae25bd8706bde6c50\\tests\\test_web_x.py",
     );
-  });
-
-  it("identifies external linked worktrees without flagging plain subfolder sessions", () => {
-    expect(
-      isExternalWorktreeTask(
-        {
-          isolation: "local",
-          cwd: "/repo/.claude/worktrees/agent-ae25bd8706bde6c50",
-          branch: "worktree-agent-ae25bd8706bde6c50",
-          projectRoot: "/repo",
-        },
-        "/repo",
-      ),
-    ).toBe(true);
-    expect(
-      isExternalWorktreeTask(
-        { isolation: "local", cwd: "/repo/packages/web", branch: null, projectRoot: "/repo" },
-        "/repo",
-      ),
-    ).toBe(false);
-    expect(
-      isExternalWorktreeTask({ isolation: "local", cwd: "/repo", branch: "main", projectRoot: "/repo" }, "/repo"),
-    ).toBe(false);
   });
 });

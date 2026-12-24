@@ -2,7 +2,6 @@
 import { firstEntry } from "./historyPage";
 import { executeAction } from "@/platform/actions";
 import type { AgentTask } from "@/bindings";
-import { isWorktreeSession } from "./worktreePath";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { Button, EmptyState, Icon, IconButton, T } from "@/ui";
@@ -132,7 +131,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   useChangesRefresh(id);
   const project = useProject((s) => s.project);
   const head = useLocalHead(
-    task && !isWorktreeSession(task, project?.root) ? task.status : null,
+    task?.isolation === "local" ? task.status : null,
     project?.workspace ? (task?.projectRoot ?? project.root) : null,
   );
   // The subagent conversation shown, with the subagents that lead to it (empty: the task's own).
