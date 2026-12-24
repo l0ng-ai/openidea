@@ -119,6 +119,7 @@ describe("inspections tree", () => {
       "General",
       "Gherkin",
       "GitHub Actions",
+      "Gradle",
       "HTTP Client",
       "Java",
       "JavaScript",
