@@ -139,7 +139,7 @@ function ScopeSwitch({ pageId, scope }: { pageId: string; scope: Scope }) {
           className={clsx(styles.scopeButton, scope === value && styles.scopeOn)}
           onClick={() => setPageScope(pageId, value)}
         >
-          {label}
+          {tx(label)}
         </button>
       ))}
     </div>
