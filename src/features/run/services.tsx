@@ -564,7 +564,10 @@ function groupConfigs(kind: string, folder?: string): RunConfig[] {
 
 const MAX_CONCURRENT_LAUNCHES = 5;
 
-/** 按显示顺序派发可启动的配置，共用启动前任务的配置依次启动 */
+/**
+ * Starts the group's stopped configurations in display order, a few at a time: run (restarting the
+ * running ones first) or debug. Configurations that share a before-launch task start one after another.
+ */
 async function startAll(kind: string, restart: boolean, folder?: string, debug = false): Promise<void> {
   const root = useProject.getState().project?.root;
   const entries = groupConfigs(kind, folder).filter((c) => debug || !isDebugOnly(c));
@@ -587,14 +590,14 @@ async function startAll(kind: string, restart: boolean, folder?: string, debug =
   const worker = async () => {
     while (useProject.getState().project?.root === root) {
       const index = pending.findIndex(({ tasks }) => tasks.every((task) => !activeTasks.has(task)));
-      // 剩余任务均被占用时，等待占用者完成后继续派发
+      // The rest wait for tasks that are running: the workers running them go on with the rest.
       if (index === -1) return;
       const { config, tasks } = pending.splice(index, 1)[0]!;
       const running = serviceSessions(useRun.getState().sessions, useDebugRunSessions.getState().serviceSessions);
       if (running.some((s) => s.config.id === config.id && liveServiceSession(s))) continue;
       for (const task of tasks) activeTasks.add(task);
       try {
-        // oxlint-disable-next-line no-await-in-loop -- 每个并发位置一次只处理一个启动请求
+        // oxlint-disable-next-line no-await-in-loop -- each worker starts one configuration at a time
         await (debug
           ? executeActionOrThrow("run.debugConfig", { config, show: false })
           : startRun(config, undefined, undefined, { show: false }));
