@@ -233,6 +233,17 @@ describe("inline link tags", () => {
     expect(html[0]).toContain('data-doc-link-target="com.x.Bar#baz(int)"');
   });
 
+  it.each([
+    ["Foo#bar(int, long) the label", "Foo#bar(int, long)", "the label"],
+    ["Foo#bar(int, long)", "Foo#bar(int, long)", "Foo#bar(int, long)"],
+    ["baseColor | default color", "baseColor", "default color"],
+    ["baseColor|default color", "baseColor", "default color"],
+  ])("tells the target of {@link %s} from its label", (body, target, label) => {
+    expect(extractInlineTags(`{@link ${body}}`).html[0]).toBe(
+      `<code class="cm-openidea-docLink" data-doc-link-target="${target}">${label}</code>`,
+    );
+  });
+
   it("leaves {@code} and {@value} unlinked", () => {
     const { html } = extractInlineTags("{@code a_b}{@value MAX}");
     expect(html.join("")).not.toContain("data-doc-link-target");

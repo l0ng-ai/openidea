@@ -197,14 +197,13 @@ export function splitBody(body: string): DocBody {
   return { description: description.join("\n").trim(), tags };
 }
 
-/** Splits a link tag's body into its target and the label it shows: `{@link Foo#bar(int) the label}`. */
+/**
+ * Splits a link tag's body into its target and the label it shows: `{@link Foo#bar(int, long) the label}`
+ * (Javadoc) or `{@link Foo|the label}` (JSDoc).
+ */
 function linkTargetAndLabel(body: string): { target: string; label: string } {
-  const trimmed = body.trim();
-  const space = /\s/.exec(trimmed);
-  if (!space) return { target: trimmed, label: trimmed };
-  const target = trimmed.slice(0, space.index);
-  const label = trimmed.slice(space.index).trim();
-  return { target, label: label || target };
+  const [, target, label] = /^((?:[^\s|(]|\([^)]*\))+)\s*\|?\s*([^]*)$/.exec(body.trim()) ?? ["", "", body.trim()];
+  return { target: target!, label: label || target! };
 }
 
 /** The label an inline tag shows: `{@link Foo#bar(int) the label}` shows the label when it has one. */

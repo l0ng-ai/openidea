@@ -446,11 +446,11 @@ class DocWidget extends WidgetType {
         if (href) openDocLink(href);
         return;
       }
-      const link = target?.closest?.(`code.cm-openidea-docLink[${DOC_LINK_TARGET_ATTRIBUTE}]`);
-      if (link) {
-        e.preventDefault();
-        void openRenderedDocLink(link.getAttribute(DOC_LINK_TARGET_ATTRIBUTE) ?? "");
-      }
+      const link = target?.closest?.(`[${DOC_LINK_TARGET_ATTRIBUTE}]`)?.getAttribute(DOC_LINK_TARGET_ATTRIBUTE);
+      // The end of a drag that selected text is no click on the link.
+      if (!link || !(document.getSelection()?.isCollapsed ?? true)) return;
+      e.preventDefault();
+      void openRenderedDocLink(view, view.posAtDOM(dom), this.text, link);
     });
     return dom;
   }
@@ -1014,6 +1014,8 @@ const docsTheme = EditorView.theme({
   ".cm-openidea-renderedDoc ul, .cm-openidea-renderedDoc ol": { margin: "0 0 6px", paddingLeft: "20px" },
   // As specific as the code rule it must beat, or a link takes the plain code colour.
   ".cm-openidea-renderedDoc code.cm-openidea-docLink": { color: "var(--accent)" },
+  [`.cm-openidea-renderedDoc [${DOC_LINK_TARGET_ATTRIBUTE}]`]: { cursor: "pointer" },
+  [`.cm-openidea-renderedDoc [${DOC_LINK_TARGET_ATTRIBUTE}]:hover`]: { textDecoration: "underline" },
   ".cm-openidea-renderedDocSections": {
     display: "grid",
     gridTemplateColumns: "max-content 1fr",

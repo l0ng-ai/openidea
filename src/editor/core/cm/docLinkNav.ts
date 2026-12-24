@@ -1,48 +1,35 @@
-/**
- * Navigation for the `{@link}` targets a rendered doc comment shows (docRender.ts marks
- * them with `DOC_LINK_TARGET_ATTRIBUTE`): a symbol name the language server never
- * resolved to a href. The name resolves through `workspace/symbol` under the same rule
- * the per-language documentation link rules apply (docLinks/symbols.ts): only a unique
- * match navigates — an ambiguous or unknown name stays selectable prose rather than a
- * guess.
- */
-import type { Location } from "@/bindings";
-import { openCodeLocation } from "@/editor/api";
-import { call, commands, nextRequestId } from "@/platform/ipc";
+/** Navigation for the `{@link}` names of a rendered doc comment, which `docRender.ts` marks with their target. */
+import type { EditorView } from "@codemirror/view";
+
+const NAME = /[\p{L}_$][\p{L}\p{N}_$]*/gu;
 
 /**
- * The simple name a `{@link}` target asks for: member syntax (`Foo#bar(int)`), generics
- * (`Map<K, V>`) and qualification (`com.x.Bar`, `Vec::new`) stripped. Null for anything
- * that is not a plain identifier, so prose like `{@link foo bar.py}` never queries.
+ * Where a doc comment's source writes the name `target` ends with (`bar` of `Foo#bar(int)`), in
+ * its first link tag to `target`: links to the same target lead to the same place. Null when
+ * there is no such tag or name.
  */
-function docLinkQuery(target: string): string | null {
-  const head = target.replace(/\(.*$/, "").replace(/<.*$/, "");
-  if (/\s/.test(head)) return null;
-  const name = head.split(/[#.:]/).filter(Boolean).pop();
-  return name !== undefined && /^[A-Za-z_$][\w$]*$/.test(name) ? name : null;
-}
-
-/** Distinct declarations of exactly `target`'s simple name, in the server's order. */
-async function docLinkTargets(target: string): Promise<Location[]> {
-  const name = docLinkQuery(target);
-  if (!name) return [];
-  const symbols = await call(commands.lspWorkspaceSymbols(nextRequestId(), name)).catch(() => []);
-  const seen = new Set<string>();
-  const out: Location[] = [];
-  for (const s of symbols) {
-    if (s.name !== name) continue;
-    const key = `${s.location.path}:${s.location.range.start.line}:${s.location.range.start.col}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(s.location);
+export function docLinkOffset(comment: string, target: string): number | null {
+  const reference = target.replace(/[(<].*$/su, "");
+  const name = [...reference.matchAll(NAME)].at(-1);
+  if (!name) return null;
+  // Between the tag and its target: spaces, or a line break with the next line's `*` or `///`.
+  for (const tag of comment.matchAll(/\{@link(?:plain)?(?:\s+(?:\*|\/\/[/!])?)+/gu)) {
+    const from = tag.index + tag[0].length;
+    if (comment.startsWith(target, from) && /[\s|}]/u.test(comment[from + target.length] ?? ""))
+      return from + name.index;
   }
-  return out;
+  return null;
 }
 
-/** Opens the declaration a rendered `{@link}` names; unique matches only, else nothing. */
-export async function openRenderedDocLink(target: string): Promise<void> {
-  const targets = await docLinkTargets(target);
-  if (targets.length !== 1) return;
-  const { path, range } = targets[0]!;
-  void openCodeLocation(path, { line: range.start.line, col: range.start.col });
+/**
+ * Goes to the declaration `target` names in the rendered `comment`, whose widget starts at
+ * `start`, as the go to declaration gesture does on the name in the comment's source.
+ */
+export async function openRenderedDocLink(view: EditorView, start: number, comment: string, target: string) {
+  const offset = docLinkOffset(comment, target);
+  // The widget takes whole lines: the comment itself follows its indent.
+  const from = view.state.sliceDoc(start).indexOf(comment);
+  if (offset === null || from < 0) return;
+  const { gotoTargets } = await import("@/editor/lsp/navigation");
+  await gotoTargets(view, "definition", start + from + offset);
 }
