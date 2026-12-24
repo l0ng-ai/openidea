@@ -27,6 +27,7 @@ pub use classfile::{ClassFile, ConstantValue, class_file_access, class_file_head
 pub(crate) use javac::with_ide_options;
 pub use javac::{JavacPool, Reply, ServerKey};
 
+use ide_core::error::ErrorKind;
 use incremental::{ClassRecord, SetStamp, SetState};
 pub use model::{CompilerConfig, ProjectModel, ReactorModel, ResourceRoot, SourceSet};
 
@@ -103,8 +104,14 @@ impl JavaBuildService {
             set.sources.iter().filter_map(|s| Some((s.clone(), file_stamp(s)?))).collect();
         let previous = incremental::load_state(&set.state_file);
         let reactor: Vec<PathBuf> = set.upstream_states.iter().map(|(o, _)| o.clone()).collect();
+        let split = incremental::split_class_path(options);
+        let traceable = split.is_some();
+        let (stamp_options, class_path) = split.unwrap_or_else(|| (options.clone(), String::new()));
         let stamp = SetStamp {
-            options: options.clone(),
+            format: incremental::STATE_FORMAT,
+            options: stamp_options,
+            jvm_args: javac::semantic_jvm_args(&set.jvm_args),
+            class_path,
             libraries: set.libraries.iter().map(|e| (e.clone(), file_stamp(e))).collect(),
             reactor,
             processor_path: set
@@ -119,7 +126,7 @@ impl JavaBuildService {
         // What the upstream outputs it compiles against changed since it last compiled.
         let mut upstream = BTreeMap::new();
         let mut upstream_changed = BTreeSet::new();
-        let mut upstream_constants = BTreeSet::new();
+        let mut upstream_names = BTreeSet::new();
         let mut upstream_all = false;
         for (entry, up_state_file) in &set.upstream_states {
             let state = incremental::load_state(up_state_file);
@@ -132,7 +139,7 @@ impl JavaBuildService {
             match (recorded, state.and_then(|s| s.changes_since(recorded?))) {
                 (Some(_), Some(changed)) => {
                     upstream_changed.extend(changed.classes);
-                    upstream_constants.extend(changed.constants);
+                    upstream_names.extend(changed.names);
                 }
                 _ => upstream_all = true,
             }
@@ -155,11 +162,34 @@ impl JavaBuildService {
             .collect();
         let removed: BTreeSet<PathBuf> =
             previous.sources.keys().filter(|p| !source_stamps.contains_key(*p)).cloned().collect();
-        let mut from_scratch = !had_state
-            || previous.stamp != stamp
-            || upstream_all
-            || !set.output.is_dir()
-            || (!previous.success && previous.dirty.is_empty());
+        let mut server: Option<Arc<javac::JavacServer>> = None;
+        let start_server = || {
+            let key = ServerKey { java_home: java_home.clone(), jvm_args: set.jvm_args.clone() };
+            self.servers.server(set.jar, &key)
+        };
+        let stamp_changed = previous.stamp != stamp;
+        let mut from_scratch =
+            !had_state || upstream_all || !set.output.is_dir() || (!previous.success && previous.dirty.is_empty());
+        if stamp_changed && !from_scratch {
+            // Another library, or another version of one: javac's result is the same when every
+            // package it asked the class path for still holds the same classes.
+            let recorded = previous.lookups.as_ref().filter(|_| stamp.same_but_libraries(&previous.stamp));
+            let unchanged = match recorded {
+                Some(recorded) => {
+                    let running = start_server()?;
+                    let packages: Vec<String> = recorded.keys().cloned().collect();
+                    let now = running.inspect(options, &packages, &set.libraries, cancel);
+                    server = Some(running);
+                    match now {
+                        Ok(now) => now == *recorded,
+                        Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
+                        Err(_) => false,
+                    }
+                }
+                None => false,
+            };
+            from_scratch = !unchanged;
+        }
         if had_state && !from_scratch {
             for record in previous.classes.values() {
                 if !record.file.is_file() {
@@ -185,11 +215,12 @@ impl JavaBuildService {
                 }
             }
         }
-        let has_changes = !changed.is_empty()
-            || !removed.is_empty()
-            || !upstream_changed.is_empty()
-            || !upstream_constants.is_empty();
+        let has_changes =
+            !changed.is_empty() || !removed.is_empty() || !upstream_changed.is_empty() || !upstream_names.is_empty();
         if !from_scratch && !has_changes {
+            if stamp_changed || previous.upstream != upstream {
+                model::write_json(&set.state_file, &SetState { stamp, upstream, ..previous })?;
+            }
             return Ok(IncrementalOutcome {
                 failed: false,
                 compiled_files: 0,
@@ -221,7 +252,11 @@ impl JavaBuildService {
             ..Default::default()
         };
         let mut api_changed = BTreeSet::new();
-        let mut constants_changed = upstream_constants;
+        let mut names_changed = upstream_names;
+        // What javac asked the class path for, on top of what is recorded.
+        let mut lookups = previous.lookups.filter(|_| !from_scratch);
+        let mut listed: BTreeSet<String> = BTreeSet::new();
+        let mut opaque = !traceable || (!from_scratch && lookups.is_none());
         // A removed source takes the generated sources it produced with it.
         let mut removed_sources = removed.clone();
         for (generated, origin) in &state.generated_origins {
@@ -253,7 +288,7 @@ impl JavaBuildService {
         for name in gone {
             let record = state.classes.remove(&name).expect("listed");
             let _ = std::fs::remove_file(&record.file);
-            constants_changed.extend(record.constants.into_keys());
+            names_changed.extend(record.source_names(&name));
             api_changed.insert(name);
         }
         let mut to_compile: BTreeSet<PathBuf> = if from_scratch {
@@ -274,7 +309,7 @@ impl JavaBuildService {
             changed
                 .iter()
                 .cloned()
-                .chain(constant_users(&constants_changed, &state.generated_origins, &source_stamps))
+                .chain(name_users(&names_changed, &state.generated_origins, &source_stamps))
                 .chain(
                     dependents
                         .into_iter()
@@ -288,7 +323,6 @@ impl JavaBuildService {
         let total = source_stamps.len();
         let mut compiled: BTreeSet<PathBuf> = BTreeSet::new();
         let mut written_classes: Vec<PathBuf> = Vec::new();
-        let mut server = None;
         loop {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
@@ -336,15 +370,23 @@ impl JavaBuildService {
                 cwd: set.cwd.clone().into(),
             });
             if server.is_none() {
-                let key = ServerKey { java_home: java_home.clone(), jvm_args: set.jvm_args.clone() };
-                server = Some(self.servers.server(set.jar, &key)?);
+                server = Some(start_server()?);
             }
             let mut written: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
             let mut generated_now: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+            let mut imports: HashMap<PathBuf, Vec<String>> = HashMap::new();
             let result =
                 server.as_ref().expect("started").compile(options, &files, set.encoding, cancel, |reply| match reply {
                     Reply::Output { path, source } => written.push((path.clone(), source.clone())),
                     Reply::Generated { path, source } => generated_now.push((path.clone(), source.clone())),
+                    Reply::Imports { path, names } => {
+                        imports.insert(path.clone(), names.clone());
+                    }
+                    Reply::Lookups { packages, opaque: unknown } => {
+                        listed.extend(packages.iter().cloned());
+                        opaque |= *unknown;
+                    }
+                    Reply::Libraries { .. } => {}
                     Reply::OutputText { text } => on_event(BuildEvent::Output { text: text.clone(), stderr: false }),
                     Reply::Diagnostic { .. } => {
                         if let Some(m) = diagnostic(reply) {
@@ -427,6 +469,7 @@ impl JavaBuildService {
             };
             let mut fresh = BTreeMap::new();
             for (path, source) in written {
+                let imported = source.as_ref().and_then(|s| imports.get(s));
                 let source = source.and_then(own);
                 let class = (path.extension().is_some_and(|e| e == "class"))
                     .then(|| std::fs::read(&path).ok())
@@ -434,7 +477,10 @@ impl JavaBuildService {
                     .and_then(|bytes| classfile::parse(&bytes));
                 match (class, source) {
                     (Some(class), Some(source)) => {
-                        let (name, record) = ClassRecord::new(class, path, Some(source));
+                        let (name, mut record) = ClassRecord::new(class, path, Some(source));
+                        record.refs.extend(imported.into_iter().flatten().flat_map(|i| incremental::import_refs(i)));
+                        record.refs.sort();
+                        record.refs.dedup();
                         fresh.insert(name, record);
                     }
                     _ => state.unowned.push(path),
@@ -444,22 +490,19 @@ impl JavaBuildService {
             api_changed.extend(round.api.iter().cloned());
             state.classes.extend(fresh);
             // A source an earlier round compiled has the old value of a constant this one changed.
-            let users = constant_users(&round.constants, &state.generated_origins, &source_stamps);
-            compiled.retain(|source| !users.contains(source));
-            to_compile.extend(users);
-            constants_changed.extend(round.constants);
+            // One round of every source saw all of them.
+            if batch.len() < total {
+                let users = name_users(&round.names, &state.generated_origins, &source_stamps);
+                compiled.retain(|source| !users.contains(source));
+                to_compile.extend(users);
+            }
+            names_changed.extend(round.names);
             compiled.extend(batch);
             let affected =
                 incremental::with_subclasses(&state.classes, &round.api.union(&upstream_changed).cloned().collect());
             let dependents = incremental::dependent_sources(&state.classes, &affected);
             to_compile.extend(
                 dependents
-                    .into_iter()
-                    .filter_map(|source| compile_source(source, &state.generated_origins, &source_stamps)),
-            );
-            let shadowed = incremental::shadowed_sources(&state.classes, &round.added);
-            to_compile.extend(
-                shadowed
                     .into_iter()
                     .filter_map(|source| compile_source(source, &state.generated_origins, &source_stamps)),
             );
@@ -473,11 +516,29 @@ impl JavaBuildService {
         let class_files: BTreeSet<PathBuf> = state.classes.values().map(|r| r.file.clone()).collect();
         state.unowned.retain(|path| !class_files.contains(path));
         state.success = true;
-        if !compiled.is_empty() || !api_changed.is_empty() || !constants_changed.is_empty() {
+        if !compiled.is_empty() || !api_changed.is_empty() || !names_changed.is_empty() {
             let classes =
                 incremental::with_subclasses(&state.classes, &api_changed.union(&upstream_changed).cloned().collect());
-            state.log(now_generation(), incremental::Changes { classes, constants: constants_changed }, !had_state);
+            state.log(now_generation(), incremental::Changes { classes, names: names_changed }, !had_state);
         }
+        if opaque || (listed.is_empty() && !compiled.is_empty()) {
+            lookups = None;
+        } else if let Some(server) = server.filter(|_| !listed.is_empty()) {
+            let known = lookups.get_or_insert_default();
+            listed.retain(|package| !known.contains_key(package));
+            let packages: Vec<String> = listed.into_iter().collect();
+            if !packages.is_empty() {
+                match server.inspect(options, &packages, &set.libraries, cancel) {
+                    Ok(found) if found.len() == packages.len() => known.extend(found),
+                    _ => lookups = None,
+                }
+            }
+            // A library replaced meanwhile: the fingerprints may not be of what javac read.
+            if set.libraries.iter().map(|e| file_stamp(e)).ne(state.stamp.libraries.iter().map(|(_, s)| *s)) {
+                lookups = None;
+            }
+        }
+        state.lookups = lookups;
         model::write_json(&set.state_file, &state)?;
         written_classes.sort();
         written_classes.dedup();
@@ -920,9 +981,9 @@ fn merges_previous_output(path: &Path) -> bool {
     path.ends_with("META-INF/spring-configuration-metadata.json")
 }
 
-/// The sources of a set that may use one of the constants `names`, themselves or in a source
+/// The sources of a set that may use one of `names` (constants, classes), themselves or in a source
 /// generated from them. One that can't be read counts.
-fn constant_users(
+fn name_users(
     names: &BTreeSet<String>,
     origins: &BTreeMap<PathBuf, PathBuf>,
     sources: &BTreeMap<PathBuf, FileStamp>,
