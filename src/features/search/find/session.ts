@@ -11,6 +11,7 @@
  * files costs one view update instead of one per file.
  */
 import type { FileMatches, RequestId, SearchQuery, SearchSummary } from "@/platform/ipc";
+import { changesCase, expandReplacement, parseReplacement } from "@/platform/replacement";
 import { preserveCase } from "@/platform/search";
 
 export type FindStatus = "idle" | "validating" | "invalid" | "searching" | "done" | "error";
@@ -236,10 +237,7 @@ export function matchRows(files: readonly FileMatches[]): MatchRow[] {
   return rows;
 }
 
-/**
- * Preview of what Replace produces for one match. Regex replacements accept
- * the backend's (Rust `regex`) `$1` / `${1}` / `${name}` syntax.
- */
+/** Preview of what Replace produces for one match; regex replacements are templates. */
 export function previewReplacement(
   matched: string,
   query: Pick<SearchQuery, "pattern" | "isRegex" | "caseSensitive">,
@@ -249,9 +247,12 @@ export function previewReplacement(
   const out = (() => {
     if (!query.isRegex) return replacement;
     try {
-      const js = replacement.replace(/\$\{(\d+)\}/g, "$$$1").replace(/\$\{([A-Za-z_]\w*)\}/g, "$$<$1>");
-      const re = new RegExp(query.pattern, query.caseSensitive ? "u" : "iu");
-      return matched.replace(re, js);
+      const template = parseReplacement(replacement, query.pattern);
+      const m = new RegExp(query.pattern, query.caseSensitive ? "u" : "iu").exec(matched);
+      if (template.error !== undefined) return replacement;
+      if (!m) return matched;
+      if (changesCase(template.parts)) preserve = false;
+      return matched.slice(0, m.index) + expandReplacement(template.parts, m) + matched.slice(m.index + m[0].length);
     } catch {
       return replacement;
     }

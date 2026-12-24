@@ -88,6 +88,7 @@ import { EventBreakpointsSection } from "../js/EventBreakpointsSection";
 import { StreamChainChooser } from "../streams/StreamChainChooser";
 import { StreamAbortDialog } from "../streams/StreamAbortDialog";
 import { closeBreakpointPopover, closeMarkObjectDialog, useOverlays } from "./popoverStore";
+import { CoreDumpDialog } from "./CoreDumpDialog";
 import { TableViewDialog } from "./TableViewDialog";
 import { VariablesView, type VarRoot } from "./VariablesView";
 import { breakpointCompletionSource } from "../conditionCompletion";
@@ -109,6 +110,7 @@ export function DebuggerOverlays() {
       <MarkObjectDialog />
       <ConfigChooser />
       <AttachPopup />
+      <CoreDumpDialog />
       <SmartStepChooser />
       <StreamChainChooser />
       <StreamAbortDialog />

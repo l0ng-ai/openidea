@@ -146,6 +146,43 @@ describe("detectRunTargets", () => {
     ]);
   });
 
+  it("rust: benchmarks, and modules that hold nothing else", () => {
+    const src = [
+      "#[bench]", // 0
+      "fn top(b: &mut Bencher) {}",
+      "#[cfg(test)]",
+      "mod benches {", // 3
+      "    #[inline(never)]",
+      "    #[bench]",
+      "    pub fn sum(b: &mut Bencher) {}", // 6
+      "}",
+      "mod tests {", // 8
+      "    #[bench] fn mixed(b: &mut Bencher) {}",
+      "    #[test]",
+      "    fn works() {}", // 11
+      "    fn helper() {}",
+      "}",
+      "// #[bench]",
+      "fn plain(b: &mut Bencher) {}",
+      "#[bench]",
+      "const N: u32 = 1;",
+      "fn after() {}",
+      "#[benchmark]",
+      "fn other() {}",
+      "#[divan::bench]",
+      "fn divan() {}",
+    ].join("\n");
+    expect(
+      detectRunTargets(src, "src/parse.rs").map((t) => [t.line, t.kind, t.path.join("::"), t.bench ?? false]),
+    ).toEqual([
+      [1, "test", "parse::top", true],
+      [3, "suite", "parse::benches", true],
+      [6, "test", "parse::benches::sum", true],
+      [8, "suite", "parse::tests", false],
+      [9, "test", "parse::tests::mixed", true],
+      [11, "test", "parse::tests::works", false],
+    ]);
+  });
   it("rust: attributes on the line of the item they mark", () => {
     const src = [
       "#[tokio::main] async fn main() {}", // 0
@@ -443,6 +480,60 @@ describe("targetConfig", () => {
   const first = (src: string, rel: string, i = 0) =>
     targetConfig(detectRunTargets(src, rel).filter((t) => t.kind !== "suite")[i]!, rel, configs)!;
 
+  it("runs Rust benchmarks with cargo bench, in the packages and features of the test configuration", () => {
+    const bench = "#[bench]\nfn sum(b: &mut Bencher) {}";
+    const run = (args: string[], rel: string, src = bench) => {
+      const cargo = [cfg({ id: "cargo:test", kind: "cargo", args, debugAdapter: "codelldb" })];
+      return targetConfig(detectRunTargets(src, rel)[0]!, rel, cargo)!;
+    };
+    expect(run(["test"], "src/lib.rs")).toMatchObject({
+      name: "sum",
+      args: ["bench", "--", "sum", "--exact"],
+      isTest: true,
+      debugAdapter: null,
+    });
+    expect(run(["test"], "src/lib.rs", `mod tests {\n${bench}\n}`).args).toEqual(["bench", "--", "tests::"]);
+    expect(run(["test", "-p", "app"], "benches/parse.rs").args).toEqual([
+      "bench",
+      "-p",
+      "app",
+      "--bench",
+      "parse",
+      "--",
+      "sum",
+      "--exact",
+    ]);
+    expect(run(["test"], "crates/app/benches/parse.rs").args).toEqual([
+      "bench",
+      "--bench",
+      "parse",
+      "--",
+      "sum",
+      "--exact",
+    ]);
+    // A module of the library, not a bench target.
+    expect(run(["test"], "src/benches/parse.rs").args).toEqual(["bench", "--", "benches::parse::sum", "--exact"]);
+    // A saved run of the test isn't taken for the benchmark's.
+    expect(run(["test"], "src/lib.rs").id).not.toBe(run(["test"], "src/lib.rs", bench.replace("bench", "test")).id);
+    expect(run(["test", "--workspace"], "tests/api.rs").args).toEqual([
+      "bench",
+      "--workspace",
+      "--test",
+      "api",
+      "--",
+      "sum",
+      "--exact",
+    ]);
+    expect(
+      run(
+        ["+nightly", "nextest", "run", "--release", "--features=a b", "-j", "2", "name", "--", "--nocapture"],
+        "src/lib.rs",
+      ).args,
+    ).toEqual(["+nightly", "bench", "--features=a b", "--", "sum", "--exact"]);
+    expect(
+      run(["test", "--lib", "--target", "wasm32-wasip1", "--offline", "--no-fail-fast"], "src/lib.rs").args,
+    ).toEqual(["bench", "--lib", "--target", "wasm32-wasip1", "--offline", "--", "sum", "--exact"]);
+  });
   it("derives per-framework filters", () => {
     expect(first("mod tests {\n#[test]\nfn adds() {}\n}", "src/lib.rs").args).toEqual([
       "test",
