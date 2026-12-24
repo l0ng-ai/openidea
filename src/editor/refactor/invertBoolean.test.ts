@@ -136,6 +136,65 @@ describe("Invert Boolean planner", () => {
     );
   });
 
+  it.each([
+    ["a comparison with True", "not items", "empty == True", "bool(items)", "empty != True"],
+    ["an identity test", "not items", "empty is True", "bool(items)", "empty is not True"],
+    ["a use that loses its not", "not items", "not empty", "bool(items)", "empty"],
+    ["a use that loses its not in and", "not items", "x and not empty", "bool(items)", "x and empty"],
+    ["not before another operand", "not items", "not x or not empty", "bool(items)", "not x or empty"],
+    ["several operands", "not a and not b", "empty == True", "bool(a or b)", "empty != True"],
+    ["parentheses", "(not a) and (not b)", "(not empty) is True", "bool(a or b)", "(empty) is True"],
+    ["a conditional value", "not (a if c else b)", "empty == True", "bool(a if c else b)", "empty != True"],
+    ["a call that gives a bool", "not isinstance(a, str)", "empty == True", "isinstance(a, str)", "empty != True"],
+    ["a comparison", "not a == b", "empty == True", "a == b", "empty != True"],
+    ["a truth test", "not items", "1 if not empty else 2", "items", "1 if empty else 2"],
+    ["a use that gains a not", "not items", "[empty]", "items", "[not empty]"],
+  ])("keeps the value a bool where a use needs it: %s", (_, value, use, newValue, newUse) => {
+    expect(inverted(`|empty = ${value}\nprint(${use})\n`).text).toBe(`empty = ${newValue}\nprint(${newUse})\n`);
+  });
+
+  it("keeps an annotated value, return and argument a bool", () => {
+    expect(inverted("|empty: bool = not items\nif empty:\n    pass\n").text).toBe(
+      "empty: bool = bool(items)\nif not empty:\n    pass\n",
+    );
+    expect(inverted("def |empty() -> bool:\n    return(not items)\nif empty():\n    pass\n").text).toBe(
+      "def empty() -> bool:\n    return bool(items)\nif not empty():\n    pass\n",
+    );
+    expect(inverted("def show(|empty: bool):\n    if empty:\n        pass\nshow(not items)\n").text).toBe(
+      "def show(empty: bool):\n    if not empty:\n        pass\nshow(bool(items))\n",
+    );
+  });
+
+  it("keeps an attribute a bool", () => {
+    const doc =
+      "class C:\n    def __init__(self, items):\n        self.em|pty = not items\n        print(self.empty is True)\n";
+    expect(inverted(doc).text).toBe(
+      "class C:\n    def __init__(self, items):\n        self.empty = bool(items)\n        print(self.empty is not True)\n",
+    );
+  });
+
+  it("negates the name, not one operator, in a chain of comparisons", () => {
+    expect(inverted("|ok = True\nprint(True == ok == True)\nprint(ok == True == x)\n").text).toBe(
+      "ok = False\nprint(True == (not ok) == True)\nprint((not ok) == True == x)\n",
+    );
+  });
+
+  it("keeps a value on several lines in parentheses", () => {
+    expect(inverted("|ok = not (a\n    or b)\nif ok:\n    pass\n").text).toBe(
+      "ok = (a\n    or b)\nif not ok:\n    pass\n",
+    );
+  });
+
+  it("does not join a name to the keyword after it", () => {
+    expect(inverted("|ok = True\nprint(1 if not(ok)else 2)\n").text).toBe("ok = False\nprint(1 if (ok)else 2)\n");
+  });
+
+  it("refuses a value that is not a bool", () => {
+    expect(invertBooleanPlan(caretState("|ok = not a or b\nif ok:\n    pass\n"))).toBeNull();
+    expect(invertBooleanPlan(caretState("def |ok():\n    return a\nprint(ok() == True)\n"))).toBeNull();
+    expect(invertBooleanPlan(caretState("def |ok():\n    return a\nx = ok() and b\n"))).toBeNull();
+  });
+
   it("resolves a target from a selected declaration", () => {
     const result = invertedSelection("flag: bool = compute()\nif flag:\n    pass\n", "flag: bool = compute()");
     expect(result.target).toEqual({ kind: "variable", name: "flag" });

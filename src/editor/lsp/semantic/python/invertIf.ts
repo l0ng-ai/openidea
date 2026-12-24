@@ -292,10 +292,10 @@ export function negatePythonCondition(condition: string): string {
 }
 
 /** Whether a line of `code` ends outside brackets and strings, without a `\`. */
-const breaksLine = (code: string) => /[^\\\r]\r?\n/.test(maskPython(code));
+export const breaksLine = (code: string) => /[^\\\r]\r?\n/.test(maskPython(code));
 
 /** The negated condition as it follows `if`: in parentheses, laid out as the original ones, when it spans lines. */
-function negatedCondition(condition: string): string {
+export function negatedCondition(condition: string): string {
   const code = negatePythonCondition(condition);
   if (!breaksLine(code)) return code;
   let wrapped = condition;
