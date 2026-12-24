@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentTask } from "@/bindings";
+import { isExternalWorktreeChange, isExternalWorktreeTask } from "../worktreePath";
 import { commandTitle, resolveToolPath, shortTitle } from "./shared";
 
 const task = { cwd: "/repo/app" } as AgentTask;
@@ -112,5 +113,59 @@ describe("resolveToolPath", () => {
     expect(resolveToolPath(winWtTask, ".claude\\worktrees\\agent-ae25bd8706bde6c50\\tests\\test_web_x.py")).toBe(
       "C:\\repo\\.claude\\worktrees\\agent-ae25bd8706bde6c50\\tests\\test_web_x.py",
     );
+  });
+
+  it("identifies external linked worktrees and external worktree changes without flagging plain subfolders", () => {
+    const extTask = {
+      isolation: "local" as const,
+      cwd: "/repo/.claude/worktrees/agent-ae25bd8706bde6c50",
+      branch: "worktree-agent-ae25bd8706bde6c50",
+      projectRoot: "/repo",
+    };
+    expect(isExternalWorktreeTask(extTask, "/repo")).toBe(true);
+    expect(isExternalWorktreeChange(extTask, { repo: null }, "/repo")).toBe(true);
+    expect(
+      isExternalWorktreeTask(
+        { isolation: "local", cwd: "/repo/packages/web", branch: null, projectRoot: "/repo" },
+        "/repo",
+      ),
+    ).toBe(false);
+    expect(
+      isExternalWorktreeTask({ isolation: "local", cwd: "/repo", branch: "main", projectRoot: "/repo" }, "/repo"),
+    ).toBe(false);
+
+    const localTask = { isolation: "local" as const, cwd: "/repo", branch: null, projectRoot: "/repo" };
+    expect(
+      isExternalWorktreeChange(localTask, { repo: "/repo/.claude/worktrees/agent-ae25bd8706bde6c50" }, "/repo"),
+    ).toBe(true);
+    expect(isExternalWorktreeChange(localTask, { repo: "/repo" }, "/repo")).toBe(false);
+    expect(isExternalWorktreeChange(localTask, { repo: null }, "/repo")).toBe(false);
+
+    // When the opened project root IS itself a `.claude/worktrees/<name>` checkout, its own subfolder
+    // tasks and own repo changes are NOT treated as external read-only worktrees.
+    const openedWtRoot = "/repo/.claude/worktrees/agent-ae25bd8706bde6c50";
+    const subfolderInOpenedWt = {
+      isolation: "local" as const,
+      cwd: `${openedWtRoot}/packages/app`,
+      branch: null,
+      projectRoot: openedWtRoot,
+    };
+    expect(isExternalWorktreeTask(subfolderInOpenedWt, openedWtRoot)).toBe(false);
+    expect(isExternalWorktreeChange(subfolderInOpenedWt, { repo: openedWtRoot }, openedWtRoot)).toBe(false);
+    expect(
+      isExternalWorktreeChange(
+        {
+          isolation: "local",
+          cwd: `${openedWtRoot}/packages/app`,
+          branch: null,
+          projectRoot: `${openedWtRoot}/packages/app`,
+        },
+        { repo: openedWtRoot },
+        `${openedWtRoot}/packages/app`,
+      ),
+    ).toBe(false);
+    expect(
+      isExternalWorktreeChange(subfolderInOpenedWt, { repo: "/repo/.claude/worktrees/other-wt" }, openedWtRoot),
+    ).toBe(true);
   });
 });

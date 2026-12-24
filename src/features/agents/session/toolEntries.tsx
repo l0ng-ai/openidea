@@ -1,6 +1,6 @@
 import type { AgentEntry, AgentPlanItem, AgentToolDiff } from "@/bindings";
 import { useTx } from "@/platform/i18n";
-import { basename } from "@/platform/project";
+import { basename, useProject } from "@/platform/project";
 import { Icon, IconButton, Spinner, T, copyText, fileIconName, tooltipAttrs } from "@/ui";
 import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
@@ -16,6 +16,7 @@ import { referenceHover } from "../ReferenceChip";
 import { useRevealedText } from "../reveal";
 import { toolDuration, toolRun } from "../timeline";
 import { cancelTask, useAgents } from "../store";
+import { isExternalWorktreeChange } from "../worktreePath";
 import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
 import { EditPreview } from "./EditPreview";
 import { Fold } from "./Folds";
@@ -274,6 +275,7 @@ export function EditCards({
   isFailed?: boolean;
 }) {
   const tx = useTx();
+  const projectRoot = useProject((s) => s.project?.root ?? null);
   const { expandToolOutput } = useAgentSettings();
   const liveChanges = useAgents((s) => s.changes.get(task.id));
   const openLocation = (path: string, line?: number) =>
@@ -345,7 +347,7 @@ export function EditCards({
                 }}
               />
             )}
-            {canQuickReview && (
+            {canQuickReview && !isExternalWorktreeChange(task, liveChange, projectRoot) && (
               <IconButton
                 size="small"
                 icon="revert"

@@ -2,11 +2,13 @@ import { firstTurn } from "./historyPage";
 import { writeClipboardText } from "@/platform/clipboard";
 import type { Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
 import { confirm } from "@/workbench/messages";
 import { notifications } from "@/workbench/contributions";
 import { fileCheckpointExpired, replyOperations, replyTurns, turnNumbers } from "./model";
 import { toggleReadAloud } from "./readAloud";
 import { forkTask, quoteInComposer, rerunFrom, rollBackTo, useAgents } from "./store";
+import { isExternalWorktreeTask } from "./worktreePath";
 
 export interface CopyReply {
   text: string;
@@ -44,7 +46,12 @@ function resolveReply(arg: unknown) {
   if (!task || !entries) return null;
   const reply = [...replyTurns(entries).values()].find((r) => r.turn === target.turn);
   if (!reply) return null;
-  return { task, reply, operations: replyOperations(task, reply, firstTurn(entries) + turnNumbers(entries).size) };
+  const projectRoot = useProject.getState().project?.root ?? null;
+  return {
+    task,
+    reply,
+    operations: replyOperations(task, reply, firstTurn(entries) + turnNumbers(entries).size, projectRoot),
+  };
 }
 
 const pending = new Set<string>();
@@ -100,6 +107,7 @@ export const replyActions: Action[] = [
       const task = useAgents.getState().tasks.get(target.task);
       const entries = useAgents.getState().entries.get(target.task);
       if (!task || !entries || task.status === "archived" || !task.capabilities?.rollback) return;
+      if (isExternalWorktreeTask(task, useProject.getState().project?.root ?? null)) return;
       if (fileCheckpointExpired(task, target.turn)) return;
       const turns = turnNumbers(entries);
       const index = [...turns].find(([, turn]) => turn === target.turn)?.[0];

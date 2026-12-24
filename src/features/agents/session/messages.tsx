@@ -1,6 +1,7 @@
 import type { AgentEntry, AgentImage, AgentTurnSummary } from "@/bindings";
 import { swarmNames, swarmNotice, useSwarm, useSwarms } from "../swarm";
 import { SwarmNotice } from "./SwarmNotice";
+import { isExternalWorktreeTask } from "../worktreePath";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
@@ -480,6 +481,7 @@ export function UserMessage({
   pending?: boolean;
 }) {
   const tx = useTx();
+  const projectRoot = useProject((s) => s.project?.root ?? null);
   const [editing, setEditing] = useState<AgentImage[] | null>(null);
   const [editWidth, setEditWidth] = useState<number | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
@@ -514,9 +516,10 @@ export function UserMessage({
   const fail = failed("Couldn't send the message");
   const archived = task.status === "archived";
   const { rollback = false } = task.capabilities ?? {};
+  const externalWorktree = isExternalWorktreeTask(task, projectRoot);
   const expired = turn !== null && fileCheckpointExpired(task, turn);
   // Editing and running again from a message need an agent that can drop turns.
-  const canRewind = !archived && rollback && turn !== null;
+  const canRewind = !archived && rollback && turn !== null && !externalWorktree;
   const inPlace = canRewind && !expired;
   const canFork = turn !== null && canForkAt(task, turn, turnCount);
   const text = userMessageText(entry.text);

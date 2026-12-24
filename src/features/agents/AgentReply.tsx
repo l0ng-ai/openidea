@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { RowTask } from "./session/shared";
 import { useFormFactor } from "@/platform/formFactor";
+import { useProject } from "@/platform/project";
 import { IconButton, Menu, type MenuItem } from "@/ui";
 import { Markdown } from "./Markdown";
 import { useReadAloud } from "./readAloud";
@@ -132,7 +133,8 @@ export function ReplyActions({
   const [copied, setCopied] = useState<string | null>(null);
   const canRead = useReadAloud((s) => s.available);
   const reading = useReadAloud((s) => s.speaking === text);
-  const operations = task ? replyOperations(task, reply, turnCount) : { regenerate: false, fork: false };
+  const projectRoot = useProject((s) => s.project?.root ?? null);
+  const operations = task ? replyOperations(task, reply, turnCount, projectRoot) : { regenerate: false, fork: false };
   useEffect(() => {
     if (copied === null) return;
     const timer = setTimeout(() => setCopied(null), 2000);
