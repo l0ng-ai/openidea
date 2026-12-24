@@ -10,7 +10,8 @@
  * per file and are published at most once per `PUBLISH_INTERVAL_MS`, so a burst of
  * files costs one view update instead of one per file.
  */
-import type { FileMatches, RequestId, SearchQuery, SearchSummary } from "@/platform/ipc";
+import { currentRange, followEdits, setReadFrom, type ResultRange } from "@/editor/resultPositions";
+import type { FileMatches, LineMatch, RequestId, SearchQuery, SearchSummary } from "@/platform/ipc";
 import { changesCase, expandReplacement, parseReplacement } from "@/platform/replacement";
 import { preserveCase } from "@/platform/search";
 
@@ -60,7 +61,54 @@ function isCancelledError(e: unknown): boolean {
   return !!e && typeof e === "object" && (e as { kind?: unknown }).kind === "cancelled";
 }
 
+const placesByLine = new WeakMap<LineMatch, readonly ResultRange[]>();
+const placesByFile = new WeakMap<FileMatches, readonly ResultRange[]>();
+
+/** The places of the matches on a result line, at least one. They follow the code (`currentRange`). */
+export function placesOf(m: LineMatch): readonly ResultRange[] {
+  let places = placesByLine.get(m);
+  if (!places) {
+    const ranges = m.ranges.length ? m.ranges : [[0, 0] as const];
+    places = ranges.map(([s, e]) => ({ line: m.line, col: s + m.textOffset, endCol: e + m.textOffset }));
+    placesByLine.set(m, places);
+  }
+  return places;
+}
+
+function placesIn(file: FileMatches): readonly ResultRange[] {
+  let places = placesByFile.get(file);
+  if (!places) {
+    placesByFile.set(file, (places = file.matches.flatMap(placesOf)));
+    if (file.doc) setReadFrom(places, file.doc);
+  }
+  return places;
+}
+
+/** Where to open a result: its code's place now. */
+export function placeToOpen(place: ResultRange) {
+  const { line, col, endCol } = currentRange(place);
+  return { line, col, endLine: line, endCol };
+}
+
+/** The matches of a file where they are now, to mark them in its preview. */
+export const highlightsOf = (file: FileMatches | undefined) =>
+  (file?.matches ?? []).flatMap(placesOf).map((place) => {
+    const { line, col, endCol } = currentRange(place);
+    return { line, ranges: [[col, endCol] as const] };
+  });
+
+/** Told about each file whose results are replaced: the new ones, none when the search is done without any. */
+type OnRenewed = (path: string, old: FileMatches | undefined, now: FileMatches | undefined) => void;
+
+/** The sessions whose results are in use. */
+const live = new Set<FindSession>();
+followEdits((path) => [...live].flatMap((session) => session.resultsIn(path).map(placesIn)));
+
 export class FindSession {
+  /** The results by path. They count from when they arrive, before the view has them. */
+  private files = new Map<string, FileMatches>();
+  /** Those of the search before, of files that the running one has not reported. */
+  private before = new Map<string, FileMatches>();
   private seq = 0;
   private request: RequestId | null = null;
   private state: FindState = IDLE;
@@ -78,6 +126,23 @@ export class FindSession {
     return this.state;
   }
 
+  /** The latest results of a file. */
+  fileOf(path: string): FileMatches | undefined {
+    return this.files.get(path) ?? this.before.get(path);
+  }
+
+  /** Drops the results of files that a replace changed. */
+  forget(paths: readonly string[]) {
+    for (const path of paths) {
+      this.files.delete(path);
+      this.before.delete(path);
+    }
+  }
+
+  resultsIn(path: string): FileMatches[] {
+    return [this.files.get(path), this.before.get(path)].filter((file) => !!file);
+  }
+
   /** Invalidates immediately, before a debounced search starts, keeping the layout steady. */
   invalidate() {
     this.seq++;
@@ -85,10 +150,13 @@ export class FindSession {
     this.update({ ...this.state, stale: true, matchCount: 0, summary: null, error: null }, true);
   }
 
-  /** Starts (or restarts) a search; missing query or pattern resets to idle. */
-  async search(query: SearchQuery | null): Promise<void> {
+  /** Starts (or restarts) a search; missing query or pattern resets to idle. `prepare` runs right before it. */
+  async search(query: SearchQuery | null, prepare?: () => Promise<OnRenewed>): Promise<void> {
     const seq = ++this.seq;
     this.disposed = false;
+    live.add(this);
+    for (const [path, file] of this.files) this.before.set(path, file);
+    this.files = new Map();
     this.cancelRunning();
     if (!query?.pattern) {
       this.update({ ...IDLE }, true);
@@ -114,14 +182,21 @@ export class FindSession {
     let matchCount = 0;
     this.update({ ...this.state, status: "searching" }, true);
     try {
+      const onRenewed = await prepare?.();
+      if (seq !== this.seq) return;
       const summary = await this.deps.start(request, query, (f) => {
         if (seq !== this.seq) return;
         files.push(f);
+        onRenewed?.(f.path, this.before.get(f.path), f);
+        this.before.delete(f.path);
+        this.files.set(f.path, f);
         matchCount += countFileMatches(f);
         this.update({ ...this.state, stale: false, files: [...files], matchCount });
       });
       if (seq !== this.seq) return;
       this.request = null;
+      for (const [path, old] of this.before) onRenewed?.(path, old, undefined);
+      this.before.clear();
       this.update({ ...this.state, status: "done", stale: false, files: [...files], matchCount, summary }, true);
     } catch (e) {
       if (seq !== this.seq) return;
@@ -145,6 +220,7 @@ export class FindSession {
   /** Cancels and stops publishing; a later `search()` revives the session. */
   dispose() {
     this.cancel();
+    live.delete(this);
     this.disposed = true;
   }
 
@@ -201,6 +277,8 @@ export interface MatchRow {
   /** First match column in the real line. */
   col: number;
   endCol: number;
+  /** The first match, for where it is now. */
+  place: ResultRange;
   /** Raw matched substrings (for replace previews). */
   matched: string[];
   /** Start of every match on the line (identifies the usages to replace). */
@@ -229,6 +307,7 @@ export function matchRows(files: readonly FileMatches[]): MatchRow[] {
         ranges,
         col: first[0] + m.textOffset,
         endCol: first[1] + m.textOffset,
+        place: placesOf(m)[0]!,
         matched: m.ranges.map(([s, e]) => m.text.slice(s, e)),
         starts: m.ranges.map(([s]) => ({ line: m.line, col: s + m.textOffset })),
       });
