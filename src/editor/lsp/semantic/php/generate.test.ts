@@ -235,4 +235,54 @@ describe("PHP Generate", () => {
     await implementPhpMagicMethods(view);
     expect(view.state.doc.toString()).toMatch(/function __construct\(\)\n[^]*function __destruct\(\)\n/);
   });
+
+  const NEW = "    public function __construct()\n    {\n    }\n";
+  const NEW_X = "    public function __construct($x)\n    {\n        $this->x = $x;\n    }\n";
+  it.each([
+    ["the only method", "{ public function run() {} }", `{\n${NEW}\n    public function run() {} }`],
+    [
+      "a method behind a property",
+      "{ private $x; public function run() {} }",
+      `{ private $x;\n\n${NEW_X}\n    public function run() {} }`,
+    ],
+    ["the closing brace", "{ private $x; }", `{ private $x;\n\n${NEW_X}}`],
+    ["a comment in an empty body", "{ /* todo */ }", `{ /* todo */\n\n${NEW}}`],
+    [
+      "a method's comment with the method",
+      "{ private $x; /** Runs. */ function run() {} }",
+      `{ private $x;\n\n${NEW_X}\n    /** Runs. */ function run() {} }`,
+    ],
+    [
+      "a property's comment with the property",
+      "{\n    private $x; /* count */\n    // Runs.\n    function run() {}\n}",
+      `{\n    private $x; /* count */\n\n${NEW_X}    // Runs.\n    function run() {}\n}`,
+    ],
+    ["the indent below a comment behind the brace", "{ // note\n}", `{ // note\n\n${NEW}}`],
+    [
+      "a member the grammar cannot read",
+      "{\n    private $x;\n    private(set) int $y;\n}",
+      `{\n    private $x;\n\n${NEW_X}    private(set) int $y;\n}`,
+    ],
+  ])("keeps %s when a constructor goes in", async (_, body, expected) => {
+    const view = open(`<?php\nclass A ${body.replace("{", "{|")}\n`);
+    await generatePhpConstructor(view);
+    expect(view.state.doc.toString()).toBe(`<?php\nclass A ${expected}\n`);
+  });
+
+  it("puts accessors behind the last member of a class on one line, inside its indented braces", async () => {
+    const view = open("<?php\nif (true) {\n    class A {| private $x; function run() {} }\n}\n");
+    await generatePhpGetters(view);
+    expect(view.state.doc.toString()).toBe(
+      "<?php\nif (true) {\n    class A { private $x; function run() {}\n\n        public function getX()\n        {\n            return $this->x;\n        }\n    }\n}\n",
+    );
+  });
+
+  it("writes an accessor once for properties that share its name", async () => {
+    const view = open(
+      "<?php\nclass A\n{|\n    private $first_name;\n    private $firstName;\n    private bool $active;\n    private string $isActive;\n}\n",
+    );
+    await generatePhpGettersAndSetters(view);
+    const names = [...view.state.doc.toString().matchAll(/function (\w+)/g)].map((m) => m[1]);
+    expect(names).toEqual(["getFirstName", "setFirstName", "isActive", "setActive", "getIsActive"]);
+  });
 });
