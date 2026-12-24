@@ -12,7 +12,7 @@ const ACTION = /\/action\.ya?ml$/;
 export function expressionsExtension({ path, virtual, large }: EditorDocContext): Extension {
   const action = ACTION.test(path) && !WORKFLOW.test(path);
   if (virtual || large || !(action || WORKFLOW.test(path))) return [];
-  const completion = expressionCompletion(action);
+  const completion = expressionCompletion(path, action);
   return EditorState.languageData.of(() => [{ openideaCompletion: completion }]);
 }
 
