@@ -4,11 +4,13 @@ import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { indentService, indentUnit, LanguageSupport, StreamLanguage } from "@codemirror/language";
 import { closeBrackets, insertBracket } from "@codemirror/autocomplete";
 import { history, isolateHistory, undo } from "@codemirror/commands";
+import { html } from "@codemirror/lang-html";
 import { java } from "@codemirror/lang-java";
 import { javascript } from "@codemirror/lang-javascript";
 import { languages as cmLanguages } from "@codemirror/language-data";
 import { kotlin, csharp } from "@codemirror/legacy-modes/mode/clike";
 import { python } from "@codemirror/legacy-modes/mode/python";
+import { groovy } from "@codemirror/legacy-modes/mode/groovy";
 import { rust } from "@codemirror/legacy-modes/mode/rust";
 import { go } from "@codemirror/legacy-modes/mode/go";
 import { validateEditorExtras } from "@/platform/editorSettings";
@@ -26,6 +28,7 @@ import {
 } from "./smartKeys";
 import { prefsExtension } from "./prefs";
 import { languageDescriptionFor, loadLanguageInfos, loadSupport } from "./languages";
+import { javascriptWithTemplates } from "./templateLanguages";
 import { stickySelectionField, toggleStickySelection } from "./stickySelection";
 import { hungryBackspace } from "./lineDeletion";
 import { baseExtensions, type SetupOptions } from "./setup";
@@ -236,6 +239,132 @@ describe("Enter in a string literal", () => {
 
   it("uses the literal's own quote in JavaScript", () => {
     expect(enter("const t = 'ab|cd';", "javascript", javascript())).toBe("const t = 'ab' +\n    '|cd';");
+  });
+
+  it("does not split a JavaScript string where only a literal may stand", () => {
+    for (const text of [
+      'import x from "./a|b";',
+      'import "./a|b";',
+      'await import("./a|b");',
+      'type M = typeof import("./a|b");',
+      'import { "a|b" as x } from "m";',
+      'export * from "./a|b";',
+      'export { x } from "./a|b";',
+      '"use |strict";',
+      'let t: "a|b" | "c";',
+      'type T = Pick<X, "a|b">;',
+      'interface I { "a|b": string }',
+      'const o = { "a|b": 1 };',
+      'const { "a|b": c } = o;',
+      'class A { "a|b" = 1 }',
+      'declare module "a|b" {}',
+    ])
+      expect(enter(text, "typescript", javascript({ typescript: true })), text).toBeNull();
+    const tsx = javascript({ typescript: true, jsx: true });
+    expect(enter('const a = <a title="ab|cd" />;', "typescriptreact", tsx)).toBeNull();
+    expect(enter('const a = <a title="ab|cd"', "typescriptreact", tsx)).toBeNull();
+    expect(enter('const a = <a title="ab|cd" />;', "javascript", javascript({ jsx: true }))).toBeNull();
+    expect(enter('const a = <a title={"ab|cd"} />;', "typescriptreact", tsx)).toBe(
+      'const a = <a title={"ab" +\n    "|cd"} />;',
+    );
+  });
+
+  it("still splits JavaScript strings that are values", () => {
+    for (const text of [
+      'f("a|b");',
+      'const o = { "k": "a|b" };',
+      'const { a = "a|b" } = o;',
+      'enum E { A = "a|b" }',
+      'for (const c of "a|b") {}',
+      'x = y + "a|b";',
+      'x = y === "a|b" ? 1 : 2;',
+      'export default "a|b";',
+      'export = "a|b";',
+      'export default /* c */ "a|b";',
+      'const o = { k: /* c */ "a|b" };',
+      'class A { x = /* c */ "a|b" }',
+      'const x = a "a|b";',
+      'foo(a "a|b");',
+    ])
+      expect(enter(text, "typescript", javascript({ typescript: true })), text).toBe(
+        text.replace("a|b", 'a" +\n    "|b'),
+      );
+  });
+
+  it("does not split a quoted value of the HTML in a template literal", () => {
+    const js = javascriptWithTemplates({ typescript: true }, () => html().language);
+    expect(enter('const t = html`<script>const a = "ab|cd";</script>`;', "typescript", js)).toBe(
+      'const t = html`<script>const a = "ab" +\n    "|cd";</script>`;',
+    );
+    expect(enter('const t = html`<a title="ab|cd"></a>`;', "typescript", js)).toBeNull();
+    expect(enter('const t = html`<a title=${"ab|cd"}></a>`;', "typescript", js)).toBe(
+      'const t = html`<a title=${"ab" +\n    "|cd"}></a>`;',
+    );
+  });
+
+  it("does not take the text between two interpolations for a string", () => {
+    const ts = javascript({ typescript: true });
+    expect(enter('t = String.raw`<a href="${url}" ti|tle="${title}">`;', "typescript", ts)).toBeNull();
+    const kt = StreamLanguage.define(interpolationParser(kotlin, "Kotlin"));
+    expect(enter('val t = """<a href="$u">x|</a>""".trimIndent()', "kotlin", kt)).toBeNull();
+    expect(enter('val t = """<a href="${u}" ti|tle="${v}">"""', "kotlin", kt)).toBeNull();
+  });
+
+  it("splits computed names and strings right after = in a JSX file", () => {
+    const v = make('const o = { "abcd": 1 };', javascript({ typescript: true }), "    ");
+    v.dispatch({
+      changes: [
+        { from: 12, insert: "[" },
+        { from: 18, insert: "]" },
+      ],
+      selection: { anchor: 16 },
+    });
+    enterInStringLiteral("typescript")(v);
+    expect(show(v)).toBe('const o = { ["ab" +\n    "|cd"]: 1 };');
+    const tsx = javascript({ typescript: true, jsx: true });
+    expect(enter('el.title="ab|cd";', "typescriptreact", tsx)).toBe('el.title="ab" +\n    "|cd";');
+    expect(enter('const a = <Foo<T> title="ab|cd"', "typescriptreact", tsx)).toBeNull();
+    expect(enter('const x="ab|cd";', "typescriptreact", tsx)).toBe('const x="ab" +\n    "|cd";');
+    expect(enter('function f(x="ab|cd") {}', "typescriptreact", tsx)).toBe('function f(x="ab" +\n    "|cd") {}');
+  });
+
+  it("puts the split string in parentheses where the code around it binds tighter than +", () => {
+    const ts = javascript({ typescript: true });
+    expect(enter('x = "ab|cd".length;', "typescript", ts)).toBe('x = ("ab" +\n    "|cd").length;');
+    expect(enter('x = y + "ab|cd"\n  .trim();', "typescript", ts)).toBe('x = y + ("ab" +\n    "|cd")\n  .trim();');
+    expect(enter('x = typeof "ab|cd";', "typescript", ts)).toBe('x = typeof ("ab" +\n    "|cd");');
+    expect(enter('x = "1|2" * 2;', "typescript", ts)).toBe('x = ("1" +\n    "|2") * 2;');
+    expect(enter('x = ("ab|cd").length;', "typescript", ts)).toBe('x = ("ab" +\n    "|cd").length;');
+    // `(` after a line without `;` would call it.
+    expect(enter('foo();\n"ab|cd".trim()', "typescript", ts)).toBe('foo();\n("ab" +\n    "|cd").trim()');
+    expect(enter('foo();\n// note\n"ab|cd".trim()', "typescript", ts)).toBe(
+      'foo();\n// note\n("ab" +\n    "|cd").trim()',
+    );
+    expect(enter('function f() {}\n"ab|cd".trim()', "typescript", ts)).toBe(
+      'function f() {}\n("ab" +\n    "|cd").trim()',
+    );
+    expect(enter('if (a) "ab|cd".trim()', "typescript", ts)).toBe('if (a) ("ab" +\n    "|cd").trim()');
+    expect(enter('foo()\n"ab|cd".trim()', "typescript", ts)).toBeNull();
+    expect(enter('int n = "ab|cd".length();', "java", java())).toBe('int n = ("ab" +\n        "|cd").length();');
+    expect(enter('f("ab|cd", x.y);', "java", java())).toBe('f("ab" +\n        "|cd", x.y);');
+    // `make` reads brackets as a selection.
+    const cs = make('var c = "abcd"', StreamLanguage.define(csharp), "    ");
+    cs.dispatch({ changes: { from: 14, insert: "[1];" }, selection: { anchor: 11 } });
+    enterInStringLiteral("csharp")(cs);
+    expect(show(cs)).toBe('var c = ("ab" +\n        "|cd")[1];');
+    const kt = StreamLanguage.define(kotlin);
+    expect(enter('val r = "a|b".."c"', "kotlin", kt)).toBe('val r = "a" +\n        "|b".."c"');
+    expect(enter('val n = "ab|cd"?.length', "kotlin", kt)).toBe('val n = ("ab" +\n        "|cd")?.length');
+  });
+
+  it("splits Groovy strings, but not the name of a Spock method", () => {
+    const gr = StreamLanguage.define(groovy);
+    expect(enter('def "adds| numbers"() {', "groovy", gr)).toBeNull();
+    expect(enter('def s = "ab|cd"', "groovy", gr)).toBe('def s = "ab" +\n        "|cd"');
+    expect(enter('s = "-|=" * 20', "groovy", gr)).toBe('s = ("-" +\n        "|=") * 20');
+    // println would take the parentheses as its whole argument list.
+    expect(enter('println "-|=" * 20', "groovy", gr)).toBeNull();
+    expect(enter('return "-|=" * 20', "groovy", gr)).toBe('return ("-" +\n        "|=") * 20');
   });
 
   it("leaves text blocks, escapes, other languages and positions outside the literal alone", () => {
