@@ -1456,6 +1456,12 @@ export const commands = {
 	 *  the exchange in the response history. Cancel with `cancel_request(request)`.
 	 */
 	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[], envDir: string | null) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env, envPath, overrides, envDir })),
+	/**
+	 *  Sends request `index` of `text`, streaming response headers and body chunks over `on_event`
+	 *  as they arrive, and records the exchange in the response history. Cancelling after headers
+	 *  arrive keeps the partial response in history.
+	 */
+	httpExecuteStream: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[], envDir: string | null, onEvent: Channel<HttpStreamEvent>) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute_stream", { request, path, text, index, env, envPath, overrides, envDir, onEvent })),
 	/**  A pasted `curl …` command as `.http` request text; `None` when it isn't one. */
 	httpFromCurl: (command: string) => __TAURI_INVOKE<string | null>("http_from_curl", { command }),
 	httpHistory: () => typedError<HttpHistoryEntry[], IdeError>(__TAURI_INVOKE("http_history")),
@@ -14137,7 +14143,7 @@ export type HttpExchange = HttpExchange_Serialize | HttpExchange_Deserialize;
 export type HttpExchange_Deserialize = {
 	entry: HttpHistoryEntry,
 	request: PreparedRequest,
-	response: HttpResponse | null,
+	response: HttpResponse_Deserialize | null,
 	/**
 	 *  Response-handler script outcome; absent when the request had no handlers
 	 *  or when reading history written before scripts existed.
@@ -14154,7 +14160,7 @@ export type HttpExchange_Deserialize = {
 export type HttpExchange_Serialize = {
 	entry: HttpHistoryEntry,
 	request: PreparedRequest,
-	response: HttpResponse | null,
+	response: HttpResponse_Serialize | null,
 	/**
 	 *  Response-handler script outcome; absent when the request had no handlers
 	 *  or when reading history written before scripts existed.
@@ -14212,7 +14218,9 @@ export type HttpRequestBlock = {
 	contentType?: string | null,
 };
 
-export type HttpResponse = {
+export type HttpResponse = HttpResponse_Serialize | HttpResponse_Deserialize;
+
+export type HttpResponse_Deserialize = {
 	status: number,
 	statusText: string,
 	version: string,
@@ -14228,6 +14236,38 @@ export type HttpResponse = {
 	/**  Size in bytes as received (after decompression). */
 	size: number | null,
 	truncated: boolean,
+	/**
+	 *  True when the user stopped a streaming response after headers arrived; `body` holds what
+	 *  had been received before stopping.
+	 */
+	stopped?: boolean,
+	/**  Request start → response headers. */
+	ttfbMs: number | null,
+	/**  Request start → body fully read. */
+	totalMs: number | null,
+};
+
+export type HttpResponse_Serialize = {
+	status: number,
+	statusText: string,
+	version: string,
+	headers: ([string, string])[],
+	contentType: string | null,
+	/**  Followed redirects, first hop first; empty when not redirected. */
+	redirects: RedirectHop[],
+	/**
+	 *  Body as text, in the encoding the response declares (UTF-8 when it declares none); `None`
+	 *  for binary bodies.
+	 */
+	body: string | null,
+	/**  Size in bytes as received (after decompression). */
+	size: number | null,
+	truncated: boolean,
+	/**
+	 *  True when the user stopped a streaming response after headers arrived; `body` holds what
+	 *  had been received before stopping.
+	 */
+	stopped?: boolean,
 	/**  Request start → response headers. */
 	ttfbMs: number | null,
 	/**  Request start → body fully read. */
@@ -14247,6 +14287,26 @@ export type HttpScriptTest = {
 	passed: boolean,
 	message: string | null,
 };
+
+/**  Live progress of a single HTTP request, emitted as response headers and body chunks arrive. */
+export type HttpStreamEvent = 
+/**  Response headers arrived (after any followed redirects). */
+{ type: "head"; request: PreparedRequest; status: number; statusText: string; version: string; headers: ([string, string])[]; contentType: string | null; redirects: RedirectHop[]; ttfbMs: number | null; 
+/**  True when the response `Content-Type` identifies a binary payload. */
+binary: boolean } | 
+/**  One or more body bytes arrived. */
+{ type: "chunk"; 
+/**
+ *  Incrementally decoded text received since the last chunk event; `None` when the
+ *  response is binary or once `MAX_BODY` has been reached.
+ */
+text: string | null; 
+/**  Total decompressed bytes received so far. */
+size: number | null; 
+/**  True once received bytes exceed `MAX_BODY`. */
+truncated: boolean; 
+/**  Milliseconds elapsed since the request started. */
+elapsedMs: number | null };
 
 export type HunkKind = "added" | "modified" | "deleted";
 

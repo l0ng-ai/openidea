@@ -9164,5 +9164,9 @@
   "The test file name must end with .py": "The test file name must end with .py",
   "The test file name must not contain a path": "The test file name must not contain a path",
   "A class named {name} already exists and is not a unittest.TestCase": "A class named {name} already exists and is not a unittest.TestCase",
-  "pytest": "pytest"
+  "pytest": "pytest",
+  "Streaming": "Streaming",
+  "Stopped": "Stopped",
+  "Incomplete": "Incomplete",
+  "Receiving binary response": "Receiving binary response"
 }

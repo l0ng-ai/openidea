@@ -28,7 +28,7 @@ pub mod tunnel;
 pub use body::RequestBody;
 pub use cookies::{CookieJar, HttpCookie};
 pub use env::{EnvSearch, Environments, HttpEnvironmentSource};
-pub use exec::{HttpResponse, PreparedRequest, RequestTags};
+pub use exec::{HttpResponse, HttpStreamEvent, PreparedRequest, RequestTags};
 pub use history::{History, HistoryEntry, HttpExchange};
 pub use import_run::{RunStep, resolve_run, resolve_run_cancellable};
 pub use parse::HttpRequestBlock;
@@ -163,6 +163,34 @@ pub async fn execute_prepared(
     jar: Option<Arc<CookieJar>>,
     cancel: &CancellationToken,
 ) -> IdeResult<(HttpExchange, GlobalsDelta)> {
+    execute_prepared_inner(prepared, file, globals, jar, cancel, None).await
+}
+
+/// Like [`execute_prepared`], streaming response headers and body chunks through `on_event` as
+/// they arrive. Stopping after headers have arrived keeps the partial response in the returned
+/// exchange without running response-handler scripts.
+pub async fn execute_prepared_stream<F>(
+    prepared: PreparedRun,
+    file: Option<&Path>,
+    globals: &HashMap<String, String>,
+    jar: Option<Arc<CookieJar>>,
+    cancel: &CancellationToken,
+    on_event: F,
+) -> IdeResult<(HttpExchange, GlobalsDelta)>
+where
+    F: Fn(HttpStreamEvent) + Send + Sync,
+{
+    execute_prepared_inner(prepared, file, globals, jar, cancel, Some(&on_event)).await
+}
+
+async fn execute_prepared_inner(
+    prepared: PreparedRun,
+    file: Option<&Path>,
+    globals: &HashMap<String, String>,
+    jar: Option<Arc<CookieJar>>,
+    cancel: &CancellationToken,
+    on_event: Option<&(dyn Fn(HttpStreamEvent) + Send + Sync)>,
+) -> IdeResult<(HttpExchange, GlobalsDelta)> {
     // A request that cannot be built is a preparation error: it stops a `run`, leaves no history
     // entry and applies nothing its pre-request script set.
     exec::check_sendable(&prepared.request)?;
@@ -172,7 +200,8 @@ pub async fn execute_prepared(
         None => RequestCookies::default(),
     };
     let mut exchange =
-        send(prepared.request, file, &mut cookies, prepared.verify_certificate, &prepared.tags, cancel).await?;
+        send_inner(prepared.request, file, &mut cookies, prepared.verify_certificate, &prepared.tags, cancel, on_event)
+            .await?;
     if let Some(jar) = jar.filter(|_| !prepared.no_cookie_jar) {
         let saved = tokio::task::spawn_blocking(move || jar.save(cookies)).await.map_err(blocking)?;
         if let Err(e) = saved {
@@ -181,32 +210,56 @@ pub async fn execute_prepared(
     }
     let mut after = globals.clone();
     prepared.pre_globals.apply(&mut after);
-    exchange.script = script::run_handlers(
-        &prepared.handlers,
-        exchange.response.as_ref(),
-        &exchange.request.url,
-        &mut after,
-        prepared.base_dir.as_deref(),
-    );
+    if !exchange.response.as_ref().is_some_and(|r| r.stopped) {
+        let handler_response = exchange.response.as_ref().filter(|_| exchange.entry.error.is_none());
+        exchange.script = script::run_handlers(
+            &prepared.handlers,
+            handler_response,
+            &exchange.request.url,
+            &mut after,
+            prepared.base_dir.as_deref(),
+        );
+    }
     exchange.pre_script = prepared.pre_result;
     Ok((exchange, GlobalsDelta::between(globals, &after)))
 }
 
 /// Sends without running handlers (prefer [`execute_prepared`] / [`run`]).
 pub async fn send(
-    mut request: PreparedRequest,
+    request: PreparedRequest,
     file: Option<&Path>,
     cookies: &mut RequestCookies,
     verify_certificate: bool,
     tags: &RequestTags,
     cancel: &CancellationToken,
 ) -> IdeResult<HttpExchange> {
+    send_inner(request, file, cookies, verify_certificate, tags, cancel, None).await
+}
+
+async fn send_inner(
+    mut request: PreparedRequest,
+    file: Option<&Path>,
+    cookies: &mut RequestCookies,
+    verify_certificate: bool,
+    tags: &RequestTags,
+    cancel: &CancellationToken,
+    on_event: Option<&(dyn Fn(HttpStreamEvent) + Send + Sync)>,
+) -> IdeResult<HttpExchange> {
     let time_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
         .unwrap_or_default();
     let sent_headers = exec::sent_headers(&request, cookies);
-    let result = exec::execute(&request, cookies, verify_certificate, tags, cancel).await;
+    let mut sent_request = request.clone();
+    sent_request.headers = sent_headers.clone();
+    let result = match on_event {
+        Some(emit) => {
+            exec::execute_streaming(&request, &sent_request, cookies, verify_certificate, tags, cancel, emit).await
+        }
+        None => exec::execute(&request, cookies, verify_certificate, tags, cancel)
+            .await
+            .map(|response| exec::StreamedResponse { response, error: None }),
+    };
     request.headers = sent_headers;
     if let Err(e) = &result
         && e.kind == ide_core::error::ErrorKind::Cancelled
@@ -214,7 +267,7 @@ pub async fn send(
         return Err(e.clone());
     }
     let (response, error) = match result {
-        Ok(r) => (Some(r), None),
+        Ok(outcome) => (Some(outcome.response), outcome.error),
         Err(e) => (None, Some(e.message)),
     };
     Ok(HttpExchange {

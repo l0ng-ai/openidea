@@ -15924,5 +15924,7 @@
   "The test file name must end with .py": "测试文件名必须以 .py 结尾",
   "The test file name must not contain a path": "测试文件名不能包含路径",
   "A class named {name} already exists and is not a unittest.TestCase": "名为 {name} 的类已存在，且不是 unittest.TestCase",
-  "pytest": "pytest"
+  "pytest": "pytest",
+  "Incomplete": "未完成",
+  "Receiving binary response": "正在接收二进制响应"
 }
