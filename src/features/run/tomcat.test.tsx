@@ -400,7 +400,6 @@ describe("updating a running Tomcat deployment", () => {
     expect(commands.javaResolveLaunch).toHaveBeenCalledWith(
       "web",
       false,
-      false,
       "make",
       expect.anything(),
       false,

@@ -57,7 +57,7 @@ import {
   cancelHotSwapBuild,
   hotSwapMenuItems,
   hotSwapMessage,
-  installAnalyzerSaveHotSwap,
+  installSaveHotSwap,
   installBuildHotSwap,
   onHotCodeReplace,
   onJavaBuildCompleted,
@@ -254,11 +254,56 @@ describe("HotSwap", () => {
     },
   );
 
+  /** A java-debug session launched from the outputs of the IDE's build. */
+  function builtSession(): DebugSession {
+    const s = session(1, true);
+    const extra = { projectRoot: "/p/app", outputDirs: ["/p/app/out"] };
+    return { ...s, launch: { ...s.launch!, extraJson: JSON.stringify(extra) } };
+  }
+
+  it("builds a java-debug session's module as its launch did, instead of the jdtls workspace", async () => {
+    useDebug.setState({ sessions: { 1: builtSession() }, active: 1 });
+    await reloadChangedClasses();
+    expect(ipc.javaBuildWorkspace).not.toHaveBeenCalled();
+    expect(resolveJavaLaunch).toHaveBeenCalledWith("/p/app", false, "make", expect.any(Number), expect.anything());
+    expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(1, ["/p/app/target/classes"], null);
+
+    // A finished user build wrote the outputs already.
+    resolveJavaLaunch.mockClear();
+    await reloadChangedClasses(true, { built: true });
+    expect(resolveJavaLaunch).not.toHaveBeenCalled();
+    expect(ipc.debugRedefineClasses).toHaveBeenLastCalledWith(1, ["/p/app/out"], null);
+  });
+
+  it("reloads after a cancelled build of a java-debug session's own module", async () => {
+    useDebug.setState({ sessions: { 1: builtSession() }, active: 1 });
+    resolveJavaLaunch.mockRejectedValueOnce(new IpcError({ kind: "cancelled", message: "cancelled" }));
+    await reloadChangedClasses();
+    expect(notes.at(-1)).toMatchObject({ title: "Hot Swap cancelled" });
+    await reloadChangedClasses();
+    expect(ipc.debugRedefineClasses).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a reload on save, not after jdtls' builds, when jdtls did not compile the program", async () => {
+    useDebug.setState({ sessions: { 1: builtSession() }, active: 1 });
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
+    const off = installSaveHotSwap();
+    try {
+      onHotCodeReplace(1 as DebugSessionId, { kind: "hotCodeReplace", changeType: "BUILD_COMPLETE", message: "" });
+      expect(notes).toEqual([]);
+      _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/app/src/Main.java" });
+      await vi.waitFor(() => expect(notes.at(-1)?.title).toBe("Classes changed"), { timeout: 3_000 });
+      expect(resolveJavaLaunch).not.toHaveBeenCalled();
+    } finally {
+      off();
+    }
+  });
+
   it("offers a reload after saving a Java file in a java-analyzer session", async () => {
     useDebug.setState({ sessions: { 1: analyzerSession() }, active: 1 });
     useProject.setState({ settings: { debugger: { hotSwapAfterCompile: "ask" } } as never });
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
-    const off = installAnalyzerSaveHotSwap();
+    const off = installSaveHotSwap();
     try {
       _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/app/src/Main.java" });
       await vi.waitFor(() => expect(notes.at(-1)?.title).toBe("Classes changed"), { timeout: 3_000 });
@@ -284,7 +329,7 @@ describe("HotSwap", () => {
     useDebug.setState({ sessions: { 1: analyzerSession() }, active: 1 });
     useProject.setState({ settings: { debugger: { hotSwapAfterCompile: "always" } } as never });
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 240_000);
-    const off = installAnalyzerSaveHotSwap();
+    const off = installSaveHotSwap();
     try {
       _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/app/src/Main.java" });
       await vi.waitFor(
@@ -297,9 +342,9 @@ describe("HotSwap", () => {
     }
   });
 
-  it("leaves saves to jdtls for java-debug sessions", async () => {
+  it("leaves saves to jdtls when it compiled what the java-debug session runs", async () => {
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 360_000);
-    const off = installAnalyzerSaveHotSwap();
+    const off = installSaveHotSwap();
     try {
       _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/app/src/Main.java" });
       await new Promise((resolve) => setTimeout(resolve, 600));
@@ -318,7 +363,7 @@ describe("HotSwap", () => {
     });
     // Past the quiet window an earlier test's reload left behind, so the debounce actually runs.
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000_000);
-    const off = installAnalyzerSaveHotSwap();
+    const off = installSaveHotSwap();
     try {
       _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/app/src/Main.java" });
       useProject.setState({ project: { root: "/p/other" } as never });
@@ -336,7 +381,7 @@ describe("HotSwap", () => {
     // Real elapsed time, far past any quiet window an earlier test left behind.
     const now = Date.now;
     vi.spyOn(Date, "now").mockImplementation(() => now() + 1_000_000);
-    const off = installAnalyzerSaveHotSwap();
+    const off = installSaveHotSwap();
     let finish!: () => void;
     resolveJavaLaunch.mockImplementationOnce(
       () =>
@@ -361,7 +406,7 @@ describe("HotSwap", () => {
     useDebug.setState({ sessions: { 1: analyzerSession() }, active: 1 });
     useProject.setState({ settings: { debugger: { hotSwapAfterCompile: "ask" } } as never });
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000_000);
-    const off = installAnalyzerSaveHotSwap();
+    const off = installSaveHotSwap();
     try {
       setContext("build.running", true);
       _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/app/src/Main.java" });

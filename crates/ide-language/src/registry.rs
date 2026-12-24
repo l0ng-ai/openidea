@@ -143,6 +143,57 @@ pub struct LanguageRegistry {
 
 type PluginFilter = dyn Fn(&str) -> bool + Send + Sync;
 
+/// Maximum filename byte length lowercased on the stack by [`NameClassifier`].
+const MAX_STACK_NAME_LEN: usize = 128;
+
+/// Lightweight filename-to-language classifier backed by a snapshot of [`LanguageRegistry`]'s
+/// precomputed lookup tables (including user File Types and plugin languages).
+///
+/// Creating one clones a single `Arc`; lookups perform no disk I/O and avoid heap allocations
+/// for typical ASCII filenames.
+#[derive(Clone)]
+pub struct NameClassifier {
+    state: Arc<State>,
+}
+
+impl NameClassifier {
+    /// Detects the language of `file_name` by exact filename, filename glob, or longest matching
+    /// compound extension. Returns `None` when no definition matches (plain text / unknown).
+    pub fn detect_name(&self, file_name: &str) -> Option<&LanguageId> {
+        let (t, languages) = (&self.state.tables, &self.state.languages);
+        if let Some(&i) = t.by_name.get(file_name) {
+            return Some(&languages[i].id);
+        }
+        if let Some((_, i)) = t.name_globs.iter().find(|(p, _)| wildcard_match(p, file_name)) {
+            return Some(&languages[*i].id);
+        }
+        if !file_name.contains('.') {
+            return None;
+        }
+        if file_name.len() <= MAX_STACK_NAME_LEN && file_name.is_ascii() {
+            let mut buf = [0u8; MAX_STACK_NAME_LEN];
+            for (dst, &src) in buf.iter_mut().zip(file_name.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            let lower = std::str::from_utf8(&buf[..file_name.len()]).unwrap_or_default();
+            return Self::detect_ext(t, languages, lower);
+        }
+        let lower = file_name.to_ascii_lowercase();
+        Self::detect_ext(t, languages, &lower)
+    }
+
+    fn detect_ext<'a>(t: &Tables, languages: &'a [LanguageConfig], lower: &str) -> Option<&'a LanguageId> {
+        let mut rest = lower;
+        while let Some(dot) = rest.find('.') {
+            rest = &rest[dot + 1..];
+            if let Some(&i) = t.by_ext.get(rest) {
+                return Some(&languages[i].id);
+            }
+        }
+        None
+    }
+}
+
 /// The effective definitions and their lookup tables (the user's file types applied).
 struct State {
     languages: Vec<LanguageConfig>,
@@ -430,6 +481,12 @@ impl LanguageRegistry {
         *self.state.write() = Arc::new(state);
         *current = file_types;
         true
+    }
+
+    /// Lightweight filename-only classifier using the current effective language tables
+    /// (including user File Types and enabled plugins) without cloning definitions.
+    pub fn name_classifier(&self) -> NameClassifier {
+        NameClassifier { state: self.state() }
     }
 
     /// Built-in, user and plugin definitions.

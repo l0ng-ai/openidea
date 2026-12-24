@@ -622,6 +622,36 @@ describe("Java documentation stub tags", () => {
     expect(javaDocTags("App(int port /**/) throws IOException {")).toContain("@throws IOException");
   });
 
+  it.each([
+    ["void f(int a /* x */, int b) {", ["@param a", "@param b"]],
+    ["void f(int a, // first\n      int b // second\n) {", ["@param a", "@param b"]],
+    ["void f(int /* width */ a, int[] b /* sizes */ []) {", ["@param a", "@param b"]],
+    ["App(int a /* x */) {", ["@param a"]],
+    ["record P(int x /* px */, int y /* px */) {", ["@param x", "@param y"]],
+    ["int f(/* nothing */) throws A /* x */, B {", ["@return", "@throws A", "@throws B"]],
+  ])("reads past the comments in %s", (code, tags) => {
+    const { text } = enter(`/**|\n${code}`, "java", java().extension);
+    expect(text).toBe(`/**\n * |${tags.map((t) => `\n * ${t}`).join("")}\n */\n${code}`);
+  });
+
+  it("keeps $ and letters outside ASCII in names", () => {
+    expect(javaDocTags("void f(List<String> $list, int a$b, String имя, int größe) throws Ошибка {")).toEqual([
+      "@param $list",
+      "@param a$b",
+      "@param имя",
+      "@param größe",
+      "@throws Ошибка",
+    ]);
+    expect(javaDocTags("@Größe App(@Größe int a) {")).toEqual(["@param a"]);
+    expect(javaDocTags("public Größe größe(int e\u0301) {")).toEqual(["@param e\u0301", "@return"]);
+    expect(javaDocTags("record Größe<Ж, $T>(int $x) {")).toEqual(["@param $x", "@param <Ж>", "@param <$T>"]);
+  });
+
+  it("does not list the receiver parameter", () => {
+    expect(javaDocTags("void f(@A Foo this, int a) {")).toEqual(["@param a"]);
+    expect(javaDocTags("Inner(Outer Outer.this, int a) {")).toEqual(["@param a"]);
+  });
+
   it("adds only the summary line above an enum constant with arguments", () => {
     expect(enter("enum Color {\n  /**|\n  RED(1),\n  GREEN(2);\n}", "java", java().extension).text).toBe(
       "enum Color {\n  /**\n   * |\n   */\n  RED(1),\n  GREEN(2);\n}",

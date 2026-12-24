@@ -1173,3 +1173,298 @@ fn a_closed_file_has_the_lines_of_the_open_one() {
         }
     }
 }
+
+#[test]
+fn known_binary_extensions_are_skipped_without_reading() {
+    // Even plain ASCII bytes inside known binary formats are skipped without opening them in a
+    // default walk, while text/mixed formats (.svg, .obj, .mo, .hdr, .lib, .pdb, .prefab, .meta)
+    // remain searchable.
+    let p = project(&[
+        ("tex/hero.png", b"needle\n"),
+        ("tex/real.png", b"\x89PNG\r\n\x1a\n\0\0needle\0"),
+        ("tex/diffuse.TIF", b"needle\n"),
+        ("audio/shot.wav", b"needle\n"),
+        ("fonts/ui.woff2", b"needle\n"),
+        ("bin/native.dll", b"needle\n"),
+        ("src/Game.cs", b"needle\n"),
+        ("src/Actor.mo", b"needle\n"),
+        ("gis/map.hdr", b"needle\n"),
+        ("spice/parts.lib", b"needle\n"),
+        ("chem/mol.pdb", b"needle\n"),
+        ("ui/icon.svg", b"needle\n"),
+        ("mesh/cube.obj", b"needle\n"),
+        ("assets/shop.prefab", b"needle\n"),
+        ("assets/shop.prefab.meta", b"needle\n"),
+    ]);
+    let (views, summary) = run(p.path(), &query("needle"));
+    assert_eq!(
+        paths(&views),
+        [
+            "assets/shop.prefab",
+            "assets/shop.prefab.meta",
+            "chem/mol.pdb",
+            "gis/map.hdr",
+            "mesh/cube.obj",
+            "spice/parts.lib",
+            "src/Actor.mo",
+            "src/Game.cs",
+            "ui/icon.svg",
+        ]
+    );
+    assert_eq!((summary.files, summary.matches), (9, 9));
+
+    // An explicit include mask or `SearchScope::Files` falls back to content-based NUL detection.
+    let (views, _) = run(p.path(), &SearchQuery { include: vec!["*.png".into()], ..query("needle") });
+    assert_eq!(paths(&views), ["tex/hero.png"], "real binary .png is still rejected by NUL check");
+    let (views, _) = run(
+        p.path(),
+        &SearchQuery {
+            scope: SearchScope::Files { paths: vec!["tex/hero.png".into(), "tex/real.png".into()] },
+            ..query("needle")
+        },
+    );
+    assert_eq!(paths(&views), ["tex/hero.png"]);
+
+    // An open text overlay in Wave 0 is searched even if its extension is in KNOWN_BINARY_EXTENSIONS.
+    let png = p.path().join("tex/hero.png");
+    let png_ref = png.clone();
+    let overlay = move |path: &Path| (path == png_ref).then(|| "overlay needle\n".to_owned());
+    let out = Mutex::new(Vec::new());
+    ide_search::search_prioritized(
+        p.path(),
+        &query("overlay needle"),
+        None,
+        None,
+        TextSource::detected(&overlay),
+        Some(ide_search::SearchPriority { open_files: &[png], indexed_priority_files: &[], defer_non_priority: None }),
+        &CancellationToken::new(),
+        &|f| out.lock().unwrap().push(f.rel_path),
+    )
+    .unwrap();
+    assert_eq!(out.into_inner().unwrap(), ["tex/hero.png"]);
+}
+
+#[test]
+fn prioritized_search_streams_open_then_code_then_other_without_duplicates() {
+    let p = project(&[
+        (".gitignore", b"ignored/\n"),
+        (".git/open_git.cs", b"needle\n"),
+        ("ignored/open_ignored.cs", b"needle\n"),
+        ("ignored/stale_indexed.cs", b"needle\n"),
+        ("assets/01.meta", b"needle\n"),
+        ("assets/02.prefab", b"needle\n"),
+        ("assets/03.json", b"needle\n"),
+        ("notes/open.json", b"needle\n"),
+        ("src/y_shader.hlsl", b"needle\n"),
+        ("src/z_code.cs", b"needle needle\n"),
+    ]);
+    let open = vec![
+        p.path().join("notes/open.json"),
+        p.path().join("ignored/open_ignored.cs"),
+        p.path().join(".git/open_git.cs"),
+        p.path().join("notes/open.json"), // duplicate open path
+    ];
+    let is_code = |path: &Path| {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cs") || e.eq_ignore_ascii_case("hlsl"))
+    };
+    let collect = |q: &SearchQuery, priority: ide_search::SearchPriority<'_>| {
+        let order = Mutex::new(Vec::new());
+        let summary = ide_search::search_prioritized(
+            p.path(),
+            q,
+            None,
+            None,
+            TextSource::detected(&|_| None),
+            Some(priority),
+            &CancellationToken::new(),
+            &|f| order.lock().unwrap().push(f.rel_path),
+        )
+        .unwrap();
+        (order.into_inner().unwrap(), summary)
+    };
+
+    // Unindexed walk: Wave 0 (open) -> Wave 1 (code during walk) -> Wave 2 (deferred non-code).
+    let (order, summary) = collect(
+        &query("needle"),
+        ide_search::SearchPriority {
+            open_files: &open,
+            indexed_priority_files: &[],
+            defer_non_priority: Some(&is_code),
+        },
+    );
+    assert_eq!((summary.files, summary.matches), (6, 7));
+    assert_eq!(order.len(), 6);
+    assert_eq!(order[0], "notes/open.json");
+    let mut wave1 = order[1..3].to_vec();
+    wave1.sort();
+    assert_eq!(wave1, ["src/y_shader.hlsl", "src/z_code.cs"]);
+    let mut wave2 = order[3..].to_vec();
+    wave2.sort();
+    assert_eq!(wave2, ["assets/01.meta", "assets/02.prefab", "assets/03.json"]);
+
+    // Indexed priority files: Wave 0 -> Wave 1 (indexed, stale gitignored entry filtered out) -> Wave 2.
+    let indexed = vec![
+        p.path().join("src/z_code.cs"),
+        p.path().join("notes/open.json"),
+        p.path().join("ignored/stale_indexed.cs"),
+    ];
+    let (order, summary) = collect(
+        &query("needle"),
+        ide_search::SearchPriority { open_files: &open, indexed_priority_files: &indexed, defer_non_priority: None },
+    );
+    assert_eq!((summary.files, summary.matches), (6, 7));
+    assert_eq!(order.len(), 6);
+    assert_eq!(order[0], "notes/open.json");
+    assert_eq!(order[1], "src/z_code.cs");
+    let mut rest = order[2..].to_vec();
+    rest.sort();
+    assert_eq!(rest, ["assets/01.meta", "assets/02.prefab", "assets/03.json", "src/y_shader.hlsl"]);
+
+    // Match limit exceeded inside Wave 1 (`open.json` has 1, `z_code.cs` has 2 > budget 2): stops before Wave 2.
+    let (order, summary) = collect(
+        &SearchQuery { max_matches: 2, ..query("needle") },
+        ide_search::SearchPriority { open_files: &open, indexed_priority_files: &indexed, defer_non_priority: None },
+    );
+    assert!(summary.limit_hit);
+    assert_eq!((summary.files, summary.matches), (2, 2));
+    assert_eq!(order, ["notes/open.json", "src/z_code.cs"]);
+
+    // Explicit include mask skips Wave 1 code prioritization while still searching open files first.
+    let (order, summary) = collect(
+        &SearchQuery { include: vec!["*.json".into()], ..query("needle") },
+        ide_search::SearchPriority {
+            open_files: &open,
+            indexed_priority_files: &indexed,
+            defer_non_priority: Some(&is_code),
+        },
+    );
+    assert_eq!((summary.files, summary.matches), (2, 2));
+    assert_eq!(order, ["notes/open.json", "assets/03.json"]);
+}
+
+#[test]
+fn prioritized_search_guards_dotgit_traversal_ignored_dirs_and_case_dedup() {
+    let outside = project(&[("secret.cs", b"needle\n")]);
+    let p = project(&[
+        (".gitignore", b"venv/\n"),
+        (".git/config", b"needle\n"),
+        ("sub/keep.cs", b"needle\n"),
+        ("venv/pkg/open.py", b"needle\n"),
+        ("venv/pkg/other.py", b"needle\n"),
+    ]);
+    let collect = |q: &SearchQuery, priority: ide_search::SearchPriority<'_>| {
+        let order = Mutex::new(Vec::new());
+        let summary = ide_search::search_prioritized(
+            p.path(),
+            q,
+            None,
+            None,
+            TextSource::detected(&|_| None),
+            Some(priority),
+            &CancellationToken::new(),
+            &|f| order.lock().unwrap().push(f.rel_path),
+        )
+        .unwrap();
+        (order.into_inner().unwrap(), summary)
+    };
+
+    // 1. Nested `.git` inside a directory scope must never emit open files, matching `walk_files`.
+    let p_git = project(&[("gen/keep.cs", b"needle\n"), ("gen/.git/config", b"needle\n")]);
+    let git_open = vec![p_git.path().join("gen/.git/config")];
+    let git_order = Mutex::new(Vec::new());
+    let git_summary = ide_search::search_prioritized(
+        p_git.path(),
+        &SearchQuery {
+            scope: SearchScope::Directory { path: "gen".into() },
+            include_excluded: true,
+            ..query("needle")
+        },
+        None,
+        None,
+        TextSource::detected(&|_| None),
+        Some(ide_search::SearchPriority {
+            open_files: &git_open,
+            indexed_priority_files: &git_open,
+            defer_non_priority: None,
+        }),
+        &CancellationToken::new(),
+        &|f| git_order.lock().unwrap().push(f.rel_path),
+    )
+    .unwrap();
+    assert_eq!(git_order.into_inner().unwrap(), ["gen/keep.cs"]);
+    assert_eq!((git_summary.files, git_summary.matches), (1, 1));
+
+    // 2. `..` path traversal must never escape `scope_root` (even with `include_excluded: true`).
+    let escape = p.path().join("sub").join("..").join("..").join(outside.path().file_name().unwrap()).join("secret.cs");
+    let unnormalized = p.path().join("sub").join("..").join("sub").join("keep.cs");
+    let (order, summary) = collect(
+        &SearchQuery {
+            scope: SearchScope::Directory { path: "sub".into() },
+            include_excluded: true,
+            ..query("needle")
+        },
+        ide_search::SearchPriority {
+            open_files: &[escape.clone(), unnormalized],
+            indexed_priority_files: &[escape],
+            defer_non_priority: None,
+        },
+    );
+    assert_eq!(order, ["sub/keep.cs"]);
+    assert_eq!((summary.files, summary.matches), (1, 1));
+
+    // 3. Directory scope inside an ignored folder still prioritizes open files within it.
+    let venv_open = vec![p.path().join("venv/pkg/open.py")];
+    let (order, summary) = collect(
+        &SearchQuery { scope: SearchScope::Directory { path: "venv/pkg".into() }, ..query("needle") },
+        ide_search::SearchPriority { open_files: &venv_open, indexed_priority_files: &[], defer_non_priority: None },
+    );
+    assert_eq!(order, ["venv/pkg/open.py", "venv/pkg/other.py"]);
+    assert_eq!((summary.files, summary.matches), (2, 2));
+
+    // 4. Case-variant open path on Windows/macOS must not duplicate the file in Wave 2.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let cased = vec![p.path().join("sub/KEEP.CS")];
+        let (order, summary) = collect(
+            &SearchQuery { scope: SearchScope::Directory { path: "sub".into() }, ..query("needle") },
+            ide_search::SearchPriority { open_files: &cased, indexed_priority_files: &[], defer_non_priority: None },
+        );
+        assert_eq!(order.len(), 1, "duplicate match for case variant: {order:?}");
+        assert_eq!((summary.files, summary.matches), (1, 1));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn prioritized_search_never_follows_symlinked_ancestors_or_files() {
+    let outside = project(&[("secret.cs", b"needle\n"), ("deep/nested.cs", b"needle\n")]);
+    let p = project(&[("local.cs", b"needle\n")]);
+    std::os::unix::fs::symlink(outside.path(), p.path().join("link")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret.cs"), p.path().join("file_link.cs")).unwrap();
+
+    let linked_paths =
+        vec![p.path().join("link/secret.cs"), p.path().join("link/deep/nested.cs"), p.path().join("file_link.cs")];
+    for include_excluded in [false, true] {
+        let out = Mutex::new(Vec::new());
+        let q = SearchQuery { include_excluded, ..query("needle") };
+        let summary = ide_search::search_prioritized(
+            p.path(),
+            &q,
+            None,
+            None,
+            TextSource::detected(&|_| None),
+            Some(ide_search::SearchPriority {
+                open_files: &linked_paths,
+                indexed_priority_files: &linked_paths,
+                defer_non_priority: None,
+            }),
+            &CancellationToken::new(),
+            &|f| out.lock().unwrap().push(f.rel_path),
+        )
+        .unwrap();
+        assert_eq!(out.into_inner().unwrap(), ["local.cs"], "include_excluded={include_excluded}");
+        assert_eq!((summary.files, summary.matches), (1, 1));
+    }
+}

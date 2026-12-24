@@ -148,6 +148,10 @@ With the caret on `and` or `or`, `⌥⏎` / `Alt+Enter` offers **Replace 'and' w
 
 With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '<' to '>'** turns `a < b` into `b > a`, and **Flip '=='** turns `None == x` into `x == None`. It works for `==`, `!=`, `<`, `>`, `<=` and `>=`, but not for a chain such as `a < b < c`, or when one side uses a name the other assigns with `:=`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
 
+### Negate comparison
+
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to write it with the opposite operator: **Negate '<' to '>='** turns `a < b` into `not a >= b`, and `not a >= b` back into `a < b`. It works for the same operators as flipping, but not for a chain such as `a < b < c`. The result can differ for sets and NaN, where neither `a < b` nor `a >= b` may be true, and for NumPy arrays and pandas Series, which `not` does not accept.
+
 ### Split and join if statements
 
 With the caret on an `and` or `or` in the condition of an `if` or `elif`, `⌥⏎` / `Alt+Enter` offers **Split into 2 'if' statements**. `if a and b:` becomes `if a:` with `if b:` nested in it, and `if a or b:` becomes `if a:` and `elif b:`, each with a copy of the body. An `and` is not split when an `elif` or `else` follows, or when the condition also has an `or` outside parentheses.
@@ -157,6 +161,10 @@ When an `if` holds nothing but another `if`, and neither has an `elif` or `else`
 ### Convert a lambda to a function
 
 With the caret in a `lambda`, `⌥⏎` / `Alt+Enter` offers **Convert lambda to function**. `f = lambda x: x + 1` becomes `def f(x):` with `return x + 1`. A lambda anywhere else, such as `sorted(users, key=lambda u: u.age)`, moves to a `def` above the statement, and its new name is selected in both places so that you can type another. The action is not offered when the function would not work there, for example when the lambda uses the variable of a comprehension around it or has a default value such as `q[0]` or `[]`, or when the statement does not start its line.
+
+### Yield from
+
+With the caret in a simple `for` loop, `⌥⏎` / `Alt+Enter` offers **Transform explicit iterations with 'yield' into 'yield from' expressions**: a loop over `items` whose body is just `yield x` becomes `yield from items`. The action is offered only when the loop has a single target, no `else` part, and a body that is exactly one plain `yield x` of the same name. It is not offered when the loop contains comments, has a tuple target, or yields an attribute, call or parenthesized value.
 
 ## Run and test
 
