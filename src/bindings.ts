@@ -680,14 +680,15 @@ export const commands = {
 	 *  Runs Maven (`help:effective-pom dependency:tree`) or Gradle (`tasks --all`) in the
 	 *  background, reporting progress on `on_progress`; cancellable with `cancel_request(request)`.
 	 *  Returns the refreshed model, none with `skip_model` (a reload of several members wants only
-	 *  the last one's); a failed build is reported in its `syncError`.
+	 *  the last one's); a failed build is reported in its `syncError`. With `changed_only` (an
+	 *  automatic reload) a top-level Maven project with the inputs of a recent sync keeps its results.
 	 */
-	buildSync: (tool: BuildTool, request: RequestId, offline: boolean, profiles: string[], buildDir: string | null, onProgress: Channel<SyncProgress>, skipModel: boolean) => typedError<{
+	buildSync: (tool: BuildTool, request: RequestId, offline: boolean, profiles: string[], buildDir: string | null, onProgress: Channel<SyncProgress>, skipModel: boolean, changedOnly: boolean) => typedError<{
 	maven: MavenModel | null,
 	gradle?: GradleModel[],
 	/**  sbt builds, read from their `build.sbt` (sbt is not started). */
 	sbt?: SbtBuild[],
-} | null, IdeError>(__TAURI_INVOKE("build_sync", { tool, request, offline, profiles, buildDir, onProgress, skipModel })),
+} | null, IdeError>(__TAURI_INVOKE("build_sync", { tool, request, offline, profiles, buildDir, onProgress, skipModel, changedOnly })),
 	/**  Read-only, and the welcome window shows it too: no project needed. */
 	cachesLocalDataInfo: () => typedError<LocalDataInfo, IdeError>(__TAURI_INVOKE("caches_local_data_info")),
 	/**  Schedules the invalidation for the next start (`None` cancels a pending one). */
@@ -1312,6 +1313,11 @@ export const commands = {
 	/**  Size and text/binary classification, from the file's head only. */
 	fsProbe: (path: string) => typedError<FileProbe, IdeError>(__TAURI_INVOKE("fs_probe", { path })),
 	fsReadDir: (path: string) => typedError<FileEntry[], IdeError>(__TAURI_INVOKE("fs_read_dir", { path })),
+	/**
+	 *  Reads only the requested lines of each file, as `fs_read_text` reads each file: `None` for a
+	 *  file that can't be read, and `None` for a line past the end. Cancellable with `cancel_request`.
+	 */
+	fsReadFileLines: (request: RequestId, files: FileLinesQuery[]) => typedError<((string | null)[] | null)[], IdeError>(__TAURI_INVOKE("fs_read_file_lines", { request, files })),
 	/**  An image file as a `data:` URL. */
 	fsReadImage: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("fs_read_image", { path })),
 	/**  Up to `len` bytes from `offset` (capped per call), base64-encoded. */
@@ -1450,6 +1456,12 @@ export const commands = {
 	 *  the exchange in the response history. Cancel with `cancel_request(request)`.
 	 */
 	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[], envDir: string | null) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env, envPath, overrides, envDir })),
+	/**
+	 *  Sends request `index` of `text`, streaming response headers and body chunks over `on_event`
+	 *  as they arrive, and records the exchange in the response history. Cancelling after headers
+	 *  arrive keeps the partial response in history.
+	 */
+	httpExecuteStream: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[], envDir: string | null, onEvent: Channel<HttpStreamEvent>) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute_stream", { request, path, text, index, env, envPath, overrides, envDir, onEvent })),
 	/**  A pasted `curl …` command as `.http` request text; `None` when it isn't one. */
 	httpFromCurl: (command: string) => __TAURI_INVOKE<string | null>("http_from_curl", { command }),
 	httpHistory: () => typedError<HttpHistoryEntry[], IdeError>(__TAURI_INVOKE("http_history")),
@@ -1580,10 +1592,10 @@ export const commands = {
 	 *  A module with Kotlin / Groovy / Scala sources is built by its build system, whose class directories come first.
 	 *  The build streams its console, messages and progress on `on_event` while it runs; a launch
 	 *  whose build another launch's build joins receives that build's events.
-	 *  A Maven module is built by the IDE's Java build, except for a `debug` launch the language
-	 *  server serves: java-debug's HotSwap reloads the classes the language server compiles.
+	 *  Run and Debug build a module the same way, so HotSwap reloads classes of the compiler whose
+	 *  classes the program runs.
 	 */
-	javaResolveLaunch: (module: string, test: boolean, debug: boolean, policy: BuildPolicy, request: RequestId, includeProvided: boolean, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, debug, policy, request, includeProvided, onEvent })),
+	javaResolveLaunch: (module: string, test: boolean, policy: BuildPolicy, request: RequestId, includeProvided: boolean, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, policy, request, includeProvided, onEvent })),
 	/**
 	 *  Downloads the latest `vendor` JDK of Java `version` into `location` (default:
 	 *  [`jdk_download_location`]), streaming progress through `on_event`; cancellable
@@ -1634,7 +1646,11 @@ export const commands = {
 	lspCodeLens: (doc: DocId, implementations: boolean) => typedError<CodeLens[], IdeError>(__TAURI_INVOKE("lsp_code_lens", { doc, implementations })),
 	/**  How the server that reported `color` writes it with new components. */
 	lspColorPresentations: (doc: DocId, color: DocumentColor) => typedError<ColorPresentation[], IdeError>(__TAURI_INVOKE("lsp_color_presentations", { doc, color })),
-	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null) => typedError<CompletionList_Serialize, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger })),
+	/**
+	 *  `on_early` receives the plugins' items when the language server is slower than they are; the
+	 *  answer that follows holds them again, merged with the server's.
+	 */
+	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null, onEarly: Channel<CompletionList_Deserialize>) => typedError<CompletionList_Serialize, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger, onEarly })),
 	/**  The XML documentation comment stub for the `///` typed just before `pos` (Roslyn). */
 	lspDocCommentStub: (doc: DocId, pos: Pos, tabSize: number, insertSpaces: boolean) => typedError<{
 	range: Range,
@@ -1776,24 +1792,6 @@ export const commands = {
 	start: Pos,
 	end: Pos,
 } | null, IdeError>(__TAURI_INVOKE("lsp_prepare_rename", { doc, pos })),
-	lspPrepareTypeHierarchy: (doc: DocId, pos: Pos) => typedError<{
-	name: string,
-	kind: SymbolKind,
-	detail: string | null,
-	/**  File path, or the URI of a virtual document (see `uri`). */
-	path: IpcPath,
-	/**  Set for non-`file:` items (library classes). */
-	uri?: string | null,
-	range: Range,
-	selectionRange: Range,
-	/**  Call sites, for call hierarchy. */
-	fromRanges: Range[],
-	/**
-	 *  The file of `from_ranges` when it is not the item's own: for an outgoing call, the
-	 *  file of the prepared item that makes it (a path, or the URI of a virtual document).
-	 */
-	fromPath?: IpcPath | null,
-} | null, IdeError>(__TAURI_INVOKE("lsp_prepare_type_hierarchy", { doc, pos })),
 	/**
 	 *  References of the symbol at `pos`. `project_wide` also searches project files
 	 *  outside the language server's analysis scope; bulk scans over many symbols
@@ -1830,6 +1828,11 @@ export const commands = {
 	lspRestartNamed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart_named", { name })),
 	/**  Puts the working copy back on `path`'s servers when a revision pane goes away, so the pane's session never outlives it (a file nobody else has open closes with the pane and needs no restore). */
 	lspRestoreRevision: (path: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("lsp_restore_revision", { path })),
+	/**
+	 *  [`lsp_type_hierarchy`] with the type it is for. A command of its own: clients and servers of
+	 *  other builds expect the list from that one.
+	 */
+	lspRootedTypeHierarchy: (request: RequestId, doc: DocId, pos: Pos, direction: HierarchyDirection) => typedError<TypeHierarchy, IdeError>(__TAURI_INVOKE("lsp_rooted_type_hierarchy", { request, doc, pos, direction })),
 	lspSemanticTokens: (doc: DocId) => typedError<{
 	/**  Flattened `[line, col, len, typeIdx, modifierBits]` quintuples (absolute). */
 	data: number[],
@@ -2106,6 +2109,15 @@ export const commands = {
 	 *  fixtures visible where a fixture name goes, for completion.
 	 */
 	navPytestFixtures: (doc: DocId, pos: Pos) => typedError<PytestFixtureAt, IdeError>(__TAURI_INVOKE("nav_pytest_fixtures", { doc, pos })),
+	/**  The classes of one Python file, which need not be indexed (an installed package's). */
+	navPythonFileClasses: (path: IpcPath) => typedError<ClassInheritance[], IdeError>(__TAURI_INVOKE("nav_python_file_classes", { path })),
+	/**
+	 *  For the subclasses of the Python class at `pos` in `path`, a file outside the project (an
+	 *  installed package, the standard library): the classes of that file, and the classes of the
+	 *  installed packages that have the same name or write it as a base. [`nav_inheritance`] knows
+	 *  the project's own classes only. Cancellable.
+	 */
+	navPythonLibraryClasses: (path: IpcPath, pos: Pos, request: RequestId) => typedError<ClassInheritance[], IdeError>(__TAURI_INVOKE("nav_python_library_classes", { path, pos, request })),
 	/**
 	 *  Imports that bind `name` from the packages installed in the interpreter of the Python document
 	 *  `doc` (its workspace member's, else the project's): PyCharm's "Import this name" for library
@@ -2114,6 +2126,8 @@ export const commands = {
 	 *  re-indexes it; a request waits for the index until cancelled.
 	 */
 	navPythonLibraryImports: (doc: DocId, name: string, request: RequestId) => typedError<PythonImportCandidate[], IdeError>(__TAURI_INVOKE("nav_python_library_imports", { doc, name, request })),
+	/**  Like [`nav_resolve_module`], also in the installed packages and the standard library. */
+	navPythonLibraryModule: (name: string, from: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_python_library_module", { name, from })),
 	/**
 	 *  The dotted name the project imports the Python file `path` by; None for a file outside the
 	 *  project, or one with a folder on its path that can't be imported from.
@@ -2275,6 +2289,11 @@ export const commands = {
 	pluginDevices: (pluginId: string, providerId: string) => typedError<Device[], IdeError>(__TAURI_INVOKE("plugin_devices", { pluginId, providerId })),
 	/**  Sends one action to the owner of a review and returns its replacement snapshot. */
 	pluginDiffReviewAction: (session: string, action: DiffReviewAction) => typedError<DiffReview, IdeError>(__TAURI_INVOKE("plugin_diff_review_action", { session, action })),
+	/**  Optional plugin label and tooltip. The editor shows the normal title while this runs. */
+	pluginEditorTabTitle: (path: string) => typedError<{
+	title: string | null,
+	tooltip: string | null,
+} | null, IdeError>(__TAURI_INVOKE("plugin_editor_tab_title", { path })),
 	pluginEndpoints: (pluginId: string) => typedError<PluginEndpoint[], IdeError>(__TAURI_INVOKE("plugin_endpoints", { pluginId })),
 	/**  Kinds of workbench events plugins want (re-fetch on `subscriptionsChanged`). */
 	pluginEventKinds: () => __TAURI_INVOKE<EventKind[]>("plugin_event_kinds"),
@@ -2837,10 +2856,15 @@ export const commands = {
 	 *  With `all_in_scope` (Replace All after the search hit its match limit) the
 	 *  scope is searched again without the limit and every match in it is replaced,
 	 *  as IDEA does: `targets` then only carry the `skip` positions of their files.
+	 *  A target's `found` results are compared with the text about to be edited: a match that is no
+	 *  longer where the search found it is skipped, not whatever is there now replaced.
 	 */
-	replaceInFiles: (request: RequestId, query: SearchQuery, replacement: string, preserveCase: boolean, targets: ReplaceTarget[], allInScope: boolean, onEvent: Channel<ReplaceEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("replace_in_files", { request, query, replacement, preserveCase, targets, allInScope, onEvent })),
-	/**  Before / after text of `path` for Replace › Preview (unsaved buffer included). */
-	replacePreview: (query: SearchQuery, replacement: string, preserveCase: boolean, path: string, only: Pos[] | null) => typedError<ReplacePreview, IdeError>(__TAURI_INVOKE("replace_preview", { query, replacement, preserveCase, path, only })),
+	replaceInFiles: (request: RequestId, query: SearchQuery, replacement: string, preserveCase: boolean, targets: ReplaceTarget_Deserialize[], allInScope: boolean, onEvent: Channel<ReplaceEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("replace_in_files", { request, query, replacement, preserveCase, targets, allInScope, onEvent })),
+	/**
+	 *  Before / after text of `path` for Replace › Preview (unsaved buffer included). `only` and
+	 *  `found` as in [`ReplaceTarget`], so it shows what Replace would do.
+	 */
+	replacePreview: (query: SearchQuery, replacement: string, preserveCase: boolean, path: string, only: Pos[] | null, found: LineMatch_Deserialize[] | null) => typedError<ReplacePreview, IdeError>(__TAURI_INVOKE("replace_preview", { query, replacement, preserveCase, path, only, found })),
 	/**
 	 *  `text`, the reStructuredText file `path` as edited, as the HTML body of its preview, with
 	 *  docutils' problems inline. Runs the project's Python interpreter, so needs a trusted project.
@@ -3192,7 +3216,7 @@ export const commands = {
 	 *  Find in Files. Results stream through `on_event`; ends with `Done`.
 	 *  Cancel with `cancel_request(request)`.
 	 */
-	searchStart: (request: RequestId, query: SearchQuery, onEvent: Channel<SearchEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("search_start", { request, query, onEvent })),
+	searchStart: (request: RequestId, query: SearchQuery, onEvent: Channel<SearchEvent_Deserialize>) => typedError<null, IdeError>(__TAURI_INVOKE("search_start", { request, query, onEvent })),
 	/**  Validates a query (e.g. regex syntax), and what Replace would insert, while the user types. */
 	searchValidate: (query: SearchQuery, replacement: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("search_validate", { query, replacement })),
 	/**
@@ -3454,13 +3478,13 @@ export const commands = {
 	ancestors: SyntaxNode[],
 } | null, IdeError>(__TAURI_INVOKE("syntax_node_at", { doc, range, request })),
 	/**
-	 *  The statement at `pos` written with the opposite keyword where that reads better (Ruby's
-	 *  `if !a` as `unless a`), or nothing.
+	 *  The code at `pos` written the other way (Ruby's `if !a` as `unless a`, `{ }` as `do end`), or
+	 *  nothing.
 	 */
 	syntaxRewriteAt: (doc: DocId, pos: Pos, request: number | null) => typedError<{
-	/**  The keyword now, e.g. `if`. */
+	/**  The keyword now, e.g. `if`, or the pair of delimiters, e.g. `{ }`. */
 	from: string,
-	/**  The keyword after `edits`, e.g. `unless`. */
+	/**  The keyword after `edits`, e.g. `unless` or `do end`. */
 	to: string,
 	/**  Edits of the document that do not overlap, the keyword's first. */
 	edits: TextEdit[],
@@ -3757,8 +3781,9 @@ export const commands = {
 	vcsImageAt: (path: string, rev: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("vcs_image_at", { path, rev })),
 	/**
 	 *  `git init` in `dir` (VCS › Create Git Repository…): with the git of the window's project when
-	 *  it is trusted, the default one in a window without a project. The project's repositories are
-	 *  detected again before it returns, so the new one is known to the next command.
+	 *  it is trusted, the default one in a window without a project. An unfinished `.git` is completed
+	 *  in a trusted project only, as Git reads its config. The project's repositories are detected
+	 *  again before it returns, so the new one is known to the next command.
 	 */
 	vcsInit: (dir: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_init", { dir })),
 	/**  Reads the selected push target without prompting for remote credentials. */
@@ -5516,11 +5541,13 @@ export type AgentPluginCapabilities_Deserialize = {
 	stdioCommands?: string[],
 	/**  Language server commands (`.lsp.json`, `lsp.json`, a manifest's `lspServers`) the agent starts. */
 	lspCommands?: string[],
+	/**  Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`). */
+	monitorCommands?: string[],
 	hasLsp?: boolean,
 	hasCanvasOrApp?: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands` and `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent?: boolean,
 };
@@ -5538,11 +5565,13 @@ export type AgentPluginCapabilities_Serialize = {
 	stdioCommands?: string[],
 	/**  Language server commands (`.lsp.json`, `lsp.json`, a manifest's `lspServers`) the agent starts. */
 	lspCommands?: string[],
+	/**  Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`). */
+	monitorCommands?: string[],
 	hasLsp: boolean,
 	hasCanvasOrApp: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands` and `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent: boolean,
 };
@@ -7433,6 +7462,8 @@ export type AppearanceSettings_Deserialize = {
 	treeStickyScrollMaxRows?: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling?: boolean,
+	/**  macOS: how far a step of a notched mouse wheel scrolls, in percent (10–400) of the system's distance. */
+	mouseWheelSpeed?: number,
 	fullPathInTitle?: boolean,
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames?: boolean,
@@ -7534,6 +7565,8 @@ export type AppearanceSettings_Serialize = {
 	treeStickyScrollMaxRows: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling: boolean,
+	/**  macOS: how far a step of a notched mouse wheel scrolls, in percent (10–400) of the system's distance. */
+	mouseWheelSpeed: number,
 	fullPathInTitle: boolean,
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames: boolean,
@@ -10023,6 +10056,8 @@ export type DbColumnInfo = {
 	primaryKey: boolean,
 	/**  `None` when it has none, or the engine keeps no comments. */
 	comment?: string | null,
+	/**  The constraint that holds the default, which SQL Server drops by name. `None` on the other engines. */
+	defaultConstraint?: string | null,
 };
 
 /**  The schema model SQL completion and resolution work from. */
@@ -10524,9 +10559,12 @@ export type DbTableDetails = {
 	owner?: string | null,
 	/**
 	 *  The table's tablespace. When it names none: the database's default one (PostgreSQL), or
-	 *  empty (MySQL).
+	 *  empty (MySQL). On SQL Server the filegroup. `None` for a partitioned table on
+	 *  SQL Server and Oracle.
 	 */
 	tablespace?: string | null,
+	/**  The tablespaces to choose from (Oracle). */
+	tablespaces?: string[] | null,
 	/**
 	 *  The table access method (PostgreSQL's `heap`, …) or storage engine (MySQL's `InnoDB`, …);
 	 *  `None` for PostgreSQL's partitioned tables, and on the engines without one.
@@ -10536,11 +10574,15 @@ export type DbTableDetails = {
 	engines?: string[] | null,
 	/**
 	 *  The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
-	 *  its TOAST table's prefixed `toast.`; MySQL's row format and create options. `None` on the
-	 *  engines without any.
+	 *  its TOAST table's prefixed `toast.`; MySQL's row format and create options; SQL Server's
+	 *  `data_compression`, `mixed` or `mixed columnstore` when the partitions differ; Oracle's
+	 *  `pctfree`, `initrans` and `data_compression`. `None` on the engines without any.
 	 */
 	storageOptions?: ([string, string])[] | null,
-	/**  The partition key (`RANGE (created)`); `None` when the table isn't partitioned. */
+	/**
+	 *  The partition key (`RANGE (created)`), or SQL Server's partition scheme and column
+	 *  (`by_year (created)`); `None` when the table isn't partitioned.
+	 */
 	partitioning?: string | null,
 	/**  Whether the table is logged, unlogged or temporary (PostgreSQL). */
 	persistence?: DbPersistence | null,
@@ -11998,6 +12040,8 @@ export type EditorAppearanceSettings = {
 	/**  Right margin and visual guides from Code Style. */
 	hardWrapGuides?: boolean,
 	intentionBulb?: boolean,
+	/**  The Send to Agent button at the end of a selection. */
+	agentSelectionButton?: boolean,
 	/**
 	 *  Draw doc comments (Javadoc, KDoc, JSDoc, rustdoc) as rendered documentation
 	 *  instead of their source, as IDEA's option of the same name. View › Active
@@ -12251,6 +12295,12 @@ export type EditorSettings_Serialize = {
 	showGutterIcons: boolean,
 	codeStyle: CodeStyleSettings_Serialize,
 	encodings: EncodingSettings_Serialize,
+};
+
+/**  Optional text for an editor tab; neither field changes the document identity. */
+export type EditorTabPresentation = {
+	title: string | null,
+	tooltip: string | null,
 };
 
 /**  Editor › General › Editor Tabs. */
@@ -12796,6 +12846,12 @@ export type FileLineStats = {
 	removed: number,
 };
 
+/**  Path and 0-based line numbers to read for a preview. */
+export type FileLinesQuery = {
+	path: string,
+	lines: number[],
+};
+
 /**  The resolved gutter markers of one file. */
 export type FileMarkers = {
 	path: string,
@@ -12813,10 +12869,20 @@ export type FileMatch = {
 };
 
 /**  All matches in one file; streamed to the UI as they are found. */
-export type FileMatches = {
+export type FileMatches = FileMatches_Serialize | FileMatches_Deserialize;
+
+/**  All matches in one file; streamed to the UI as they are found. */
+export type FileMatches_Deserialize = {
 	path: IpcPath,
 	relPath: string,
-	matches: LineMatch[],
+	matches: LineMatch_Deserialize[],
+};
+
+/**  All matches in one file; streamed to the UI as they are found. */
+export type FileMatches_Serialize = {
+	path: IpcPath,
+	relPath: string,
+	matches: LineMatch_Serialize[],
 };
 
 /**  One file or folder move. */
@@ -14114,7 +14180,7 @@ export type HttpExchange = HttpExchange_Serialize | HttpExchange_Deserialize;
 export type HttpExchange_Deserialize = {
 	entry: HttpHistoryEntry,
 	request: PreparedRequest,
-	response: HttpResponse | null,
+	response: HttpResponse_Deserialize | null,
 	/**
 	 *  Response-handler script outcome; absent when the request had no handlers
 	 *  or when reading history written before scripts existed.
@@ -14131,7 +14197,7 @@ export type HttpExchange_Deserialize = {
 export type HttpExchange_Serialize = {
 	entry: HttpHistoryEntry,
 	request: PreparedRequest,
-	response: HttpResponse | null,
+	response: HttpResponse_Serialize | null,
 	/**
 	 *  Response-handler script outcome; absent when the request had no handlers
 	 *  or when reading history written before scripts existed.
@@ -14189,7 +14255,9 @@ export type HttpRequestBlock = {
 	contentType?: string | null,
 };
 
-export type HttpResponse = {
+export type HttpResponse = HttpResponse_Serialize | HttpResponse_Deserialize;
+
+export type HttpResponse_Deserialize = {
 	status: number,
 	statusText: string,
 	version: string,
@@ -14205,6 +14273,38 @@ export type HttpResponse = {
 	/**  Size in bytes as received (after decompression). */
 	size: number | null,
 	truncated: boolean,
+	/**
+	 *  True when the user stopped a streaming response after headers arrived; `body` holds what
+	 *  had been received before stopping.
+	 */
+	stopped?: boolean,
+	/**  Request start → response headers. */
+	ttfbMs: number | null,
+	/**  Request start → body fully read. */
+	totalMs: number | null,
+};
+
+export type HttpResponse_Serialize = {
+	status: number,
+	statusText: string,
+	version: string,
+	headers: ([string, string])[],
+	contentType: string | null,
+	/**  Followed redirects, first hop first; empty when not redirected. */
+	redirects: RedirectHop[],
+	/**
+	 *  Body as text, in the encoding the response declares (UTF-8 when it declares none); `None`
+	 *  for binary bodies.
+	 */
+	body: string | null,
+	/**  Size in bytes as received (after decompression). */
+	size: number | null,
+	truncated: boolean,
+	/**
+	 *  True when the user stopped a streaming response after headers arrived; `body` holds what
+	 *  had been received before stopping.
+	 */
+	stopped?: boolean,
 	/**  Request start → response headers. */
 	ttfbMs: number | null,
 	/**  Request start → body fully read. */
@@ -14224,6 +14324,26 @@ export type HttpScriptTest = {
 	passed: boolean,
 	message: string | null,
 };
+
+/**  Live progress of a single HTTP request, emitted as response headers and body chunks arrive. */
+export type HttpStreamEvent = 
+/**  Response headers arrived (after any followed redirects). */
+{ type: "head"; request: PreparedRequest; status: number; statusText: string; version: string; headers: ([string, string])[]; contentType: string | null; redirects: RedirectHop[]; ttfbMs: number | null; 
+/**  True when the response `Content-Type` identifies a binary payload. */
+binary: boolean } | 
+/**  One or more body bytes arrived. */
+{ type: "chunk"; 
+/**
+ *  Incrementally decoded text received since the last chunk event; `None` when the
+ *  response is binary or once `MAX_BODY` has been reached.
+ */
+text: string | null; 
+/**  Total decompressed bytes received so far. */
+size: number | null; 
+/**  True once received bytes exceed `MAX_BODY`. */
+truncated: boolean; 
+/**  Milliseconds elapsed since the request started. */
+elapsedMs: number | null };
 
 export type HunkKind = "added" | "modified" | "deleted";
 
@@ -15345,9 +15465,9 @@ export type JavaLaunchInfo = {
 	classPaths: string[],
 	modulePaths: string[],
 	/**
-	 *  Class directories the IDE's Java build wrote for this launch (empty when it built
-	 *  nothing and none were recorded). java-analyzer's `redefineClasses` reloads the changed
-	 *  `.class` files under them, since unlike java-debug it has no build deltas to follow.
+	 *  Class directories the IDE's Java build or the build tool wrote for this launch (empty when
+	 *  jdtls compiled it, or nothing was built and none were recorded). HotSwap reloads the changed
+	 *  `.class` files under them.
 	 */
 	outputDirs: string[],
 	/**
@@ -16243,7 +16363,9 @@ export type LineMarkers = {
 	late: string[],
 };
 
-export type LineMatch = {
+export type LineMatch = LineMatch_Serialize | LineMatch_Deserialize;
+
+export type LineMatch_Deserialize = {
 	/**  0-based line. */
 	line: number,
 	/**
@@ -16255,6 +16377,24 @@ export type LineMatch = {
 	ranges: ([number, number])[],
 	/**  Column offset of `text` in the real line (non-zero when truncated). */
 	textOffset: number,
+	/**  When the last match goes on after `text`: a checksum of what it has there. */
+	rest?: number | null,
+};
+
+export type LineMatch_Serialize = {
+	/**  0-based line. */
+	line: number,
+	/**
+	 *  Line text, truncated around the matches for very long lines: such a line comes as one
+	 *  `LineMatch` per window, so the same `line` can repeat.
+	 */
+	text: string,
+	/**  UTF-16 column ranges within `text`. */
+	ranges: ([number, number])[],
+	/**  Column offset of `text` in the real line (non-zero when truncated). */
+	textOffset: number,
+	/**  When the last match goes on after `text`: a checksum of what it has there. */
+	rest?: number | null,
 };
 
 /**  Link from an output element to the input element it came from. */
@@ -18492,6 +18632,10 @@ at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asTe
 ({ type: "documentIndexesChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  The plugin's line markers may have changed in one file or throughout the project. */
 ({ type: "lineMarkersChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**  A tab title provider registered or unregistered. */
+({ type: "tabTitleProvidersChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**  Invalidate cached tab titles for one file or the project. */
+({ type: "tabTitlesChanged"; pluginId: string; root: IpcPath; path: IpcPath | null }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**
  *  The plugin's rendered documentation may have changed in one file or
  *  throughout the project (API 1.25): ask its `rendered-doc` provider again.
@@ -18655,6 +18799,10 @@ at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asTe
 ({ type: "documentIndexesChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  The plugin's line markers may have changed in one file or throughout the project. */
 ({ type: "lineMarkersChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**  A tab title provider registered or unregistered. */
+({ type: "tabTitleProvidersChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**  Invalidate cached tab titles for one file or the project. */
+({ type: "tabTitlesChanged"; pluginId: string; root: IpcPath; path: IpcPath | null }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**
  *  The plugin's rendered documentation may have changed in one file or
  *  throughout the project (API 1.25): ask its `rendered-doc` provider again.
@@ -19715,6 +19863,8 @@ export type PromoteAgentMemoryInput = {
  *  `ui.input-multiline`, `ui.confirm`, `ui.message`).
  */
 export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; multiple: boolean; anchor: PickAnchor | null } | { kind: "searchPick"; title: string; items: PickItem[]; multiple: boolean } | { kind: "input"; prompt: string; value: string | null; multiline: boolean } | { kind: "confirm"; title: string; message: string } | { kind: "message"; level: NotificationLevel; title: string; message: string } | { kind: "pickDirectory"; title: string; initial: string | null } | { kind: "pickFile"; title: string; save: boolean; name: string | null; filters: PluginFileFilter[] } | 
+/**  A host-resolved executable for a previously granted process capability. */
+{ kind: "programPermission"; path: string } | 
 /**
  *  The host's own question under `net:ask` (never plugin-initiated): the
  *  plugin reached an HTTPS host its manifest does not list.
@@ -20594,12 +20744,17 @@ export type ReplaceSummary = {
 	 *  counted in `files` too.
 	 */
 	unsaved: number,
+	/**  Matches left alone because the file changed after the search found them. */
+	skipped?: number,
 	cancelled: boolean,
 	elapsedMs: number,
 };
 
 /**  One file to replace in. */
-export type ReplaceTarget = {
+export type ReplaceTarget = ReplaceTarget_Serialize | ReplaceTarget_Deserialize;
+
+/**  One file to replace in. */
+export type ReplaceTarget_Deserialize = {
 	path: IpcPath,
 	/**
 	 *  Start positions (0-based line, UTF-16 column) of the matches to replace,
@@ -20612,6 +20767,34 @@ export type ReplaceTarget = {
 	 *  replaced usages) when every other match in the file is replaced.
 	 */
 	skip?: Pos[] | null,
+	/**
+	 *  The search results that `only` comes from. A match whose result the search would no longer
+	 *  report there (the file changed since) is left alone and counted in
+	 *  [`ReplaceSummary::skipped`]. Lines without a result here go by the positions alone.
+	 */
+	found?: LineMatch_Deserialize[] | null,
+};
+
+/**  One file to replace in. */
+export type ReplaceTarget_Serialize = {
+	path: IpcPath,
+	/**
+	 *  Start positions (0-based line, UTF-16 column) of the matches to replace,
+	 *  as reported by the search; `None` replaces every match in the file.
+	 *  Positions where no match starts any more are skipped.
+	 */
+	only?: Pos[] | null,
+	/**
+	 *  Start positions of matches to leave as they are (excluded or already
+	 *  replaced usages) when every other match in the file is replaced.
+	 */
+	skip?: Pos[] | null,
+	/**
+	 *  The search results that `only` comes from. A match whose result the search would no longer
+	 *  report there (the file changed since) is left alone and counted in
+	 *  [`ReplaceSummary::skipped`]. Lines without a result here go by the positions alone.
+	 */
+	found?: LineMatch_Serialize[] | null,
 };
 
 export type ReportReason = "spam" | "abuse" | "off-topic" | "other";
@@ -21487,7 +21670,11 @@ export type SdkKind = "python" | "node" |
  */
 export type SearchContext = "any" | "inComments" | "inStringLiterals" | "exceptComments" | "exceptStringLiterals" | "exceptCommentsAndStringLiterals";
 
-export type SearchEvent = { type: "file"; file: FileMatches } | { type: "done"; summary: SearchSummary };
+export type SearchEvent = SearchEvent_Serialize | SearchEvent_Deserialize;
+
+export type SearchEvent_Deserialize = ({ type: "file"; file: FileMatches_Deserialize }) & { summary?: never } | ({ type: "done"; summary: SearchSummary }) & { file?: never };
+
+export type SearchEvent_Serialize = ({ type: "file"; file: FileMatches_Serialize }) & { summary?: never } | ({ type: "done"; summary: SearchSummary }) & { file?: never };
 
 export type SearchQuery = {
 	pattern: string,
@@ -23450,11 +23637,11 @@ export type SyntaxNodeSnapshot = {
 	parent: number | null,
 };
 
-/**  A statement written with another keyword (`rewrite_at`), the meaning unchanged. */
+/**  Code written with other keywords (`rewrite_at`), the meaning unchanged. */
 export type SyntaxRewrite = {
-	/**  The keyword now, e.g. `if`. */
+	/**  The keyword now, e.g. `if`, or the pair of delimiters, e.g. `{ }`. */
 	from: string,
-	/**  The keyword after `edits`, e.g. `unless`. */
+	/**  The keyword after `edits`, e.g. `unless` or `do end`. */
 	to: string,
 	/**  Edits of the document that do not overlap, the keyword's first. */
 	edits: TextEdit[],
@@ -24257,6 +24444,12 @@ export type TurnUsageSummary_Serialize = {
 
 /**  What sets a `Class` symbol apart for its icon; the kind stays `Class`, so nothing that treats classes alike changes. */
 export type TypeFlavor = "object" | "annotation" | "abstract";
+
+export type TypeHierarchy = {
+	/**  The type the hierarchy is for; `None` when the server prepared several at the position. */
+	root?: HierarchyItem | null,
+	items: HierarchyItem[],
+};
 
 export type TypeKind = "class" | "interface" | "struct" | "delegate" | "enum";
 

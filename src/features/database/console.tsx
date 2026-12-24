@@ -1059,7 +1059,8 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
   };
 }
 
-const noKeywords: CompletionSource = (ctx) => ({ from: ctx.pos, options: [] });
+// `filter: false` marks the empty list as the final answer, so the fallback does not move on to the grammar's keywords.
+const noKeywords: CompletionSource = (ctx) => ({ from: ctx.pos, options: [], filter: false });
 
 function editorDriverOf(path: string): SqlDriver {
   return sqlDriverOf(sourceById(consoleSource(path)));

@@ -31,6 +31,7 @@ const ipc = vi.hoisted(() => ({
     termResize: vi.fn(),
     termIsBusy: vi.fn(),
     termWrite: vi.fn(),
+    showSystemNotification: vi.fn(),
   },
 }));
 const workbench = vi.hoisted(() => ({
@@ -518,12 +519,45 @@ describe("terminal start directory fallback", () => {
     session.input("paste");
     await vi.waitFor(() =>
       expect(workbench.notify).toHaveBeenCalledWith({
+        key: "terminal-write-s-input-error",
         level: "error",
         title: "Cannot write to terminal",
         body: "input queue full",
       }),
     );
     session.dispose();
+  });
+
+  it("shows one error per terminal while input keeps failing", async () => {
+    const { notify, useNotifications } = await import("@/workbench/notificationStore");
+    workbench.notify.mockImplementation(notify);
+    ipc.commands.termSpawn.mockResolvedValue({ id: 9, title: "zsh" });
+    ipc.commands.termWrite.mockRejectedValue(new Error("connection lost"));
+    const open = (key: string) =>
+      new TerminalSession({ key, cwd: "/repo", onChange: () => undefined, onFocus: () => undefined });
+    const first = open("s-error-first");
+    const second = open("s-error-second");
+    const type = async (session: TerminalSession) => {
+      const before = workbench.notify.mock.calls.length;
+      session.input("x");
+      await vi.waitFor(() => expect(workbench.notify).toHaveBeenCalledTimes(before + 1));
+    };
+    try {
+      await first.start();
+      await second.start();
+      await type(first);
+      await type(first);
+      await type(first);
+      await type(second);
+      const shown = useNotifications.getState().items.filter((n) => n.title === "Cannot write to terminal");
+      expect(shown).toHaveLength(2);
+    } finally {
+      useNotifications.setState({ items: [] });
+      workbench.notify.mockReset();
+      ipc.commands.termWrite.mockReset();
+      first.dispose();
+      second.dispose();
+    }
   });
 
   it("sends keys typed during a write after it, in one write, in typing order (#9346)", async () => {

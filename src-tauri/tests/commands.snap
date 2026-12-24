@@ -465,6 +465,7 @@ fs_language                                  always             project_host bin
 fs_open_with_system                          always             desktop      bindings async
 fs_probe                                     always             project_host bindings async
 fs_read_dir                                  always             project_host bindings async
+fs_read_file_lines                           always             project_host bindings async
 fs_read_image                                always             project_host bindings async
 fs_read_range                                always             project_host bindings async
 fs_read_svg_icon                             always             project_host bindings async
@@ -512,6 +513,7 @@ http_environment_file                        trusted            project_host bin
 http_environment_sources                     trusted            project_host bindings async
 http_environments                            trusted            project_host bindings async
 http_execute                                 trusted            project_host bindings async
+http_execute_stream                          trusted            project_host bindings async
 http_from_curl                               trusted            project_host bindings sync
 http_history                                 trusted            project_host bindings async
 http_history_clear                           trusted            project_host bindings async
@@ -613,7 +615,6 @@ lsp_move_info                                trusted_file       project_host bin
 lsp_move_to_file_targets                     trusted_file       project_host bindings async
 lsp_open_typescript_file                     trusted_file       project_host bindings async
 lsp_prepare_rename                           trusted_file       project_host bindings async
-lsp_prepare_type_hierarchy                   trusted_file       project_host bindings async
 lsp_references                               trusted_file       project_host bindings async
 lsp_rename                                   trusted_file       project_host bindings async
 lsp_resend_diagnostics                       always             project_host bindings sync
@@ -626,6 +627,7 @@ lsp_resolve_library_source                   trusted            project_host bin
 lsp_restart                                  outside_project    project_host bindings async
 lsp_restart_named                            trusted            project_host bindings async
 lsp_restore_revision                         trusted            project_host bindings sync
+lsp_rooted_type_hierarchy                    trusted_file       project_host bindings async
 lsp_semantic_tokens                          trusted_file       project_host bindings async
 lsp_semantic_tokens_range                    trusted_file       project_host bindings async
 lsp_servers                                  always             project_host bindings sync
@@ -684,7 +686,10 @@ nav_pytest_fixture_rename                    always             project_host bin
 nav_pytest_fixture_target                    always             project_host bindings async
 nav_pytest_fixture_usages                    always             project_host bindings async
 nav_pytest_fixtures                          always             project_host bindings async
+nav_python_file_classes                      always             project_host bindings async
+nav_python_library_classes                   always             project_host bindings async
 nav_python_library_imports                   always             project_host bindings async
+nav_python_library_module                    always             project_host bindings async
 nav_python_module                            always             project_host bindings async
 nav_python_stubs                             always             project_host bindings async
 nav_resolve_module                           always             project_host bindings async
@@ -746,6 +751,7 @@ plugin_device_prepare                        trusted            project_host bin
 plugin_device_providers                      trusted            project_host bindings async
 plugin_devices                               trusted            project_host bindings async
 plugin_diff_review_action                    trusted            project_host bindings async
+plugin_editor_tab_title                      trusted            project_host bindings async
 plugin_endpoints                             trusted            project_host bindings async
 plugin_event_kinds                           trusted            project_host bindings async
 plugin_finish_operation                      trusted            project_host bindings sync

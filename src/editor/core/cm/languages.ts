@@ -29,11 +29,12 @@ import type { DocBackend, LanguageInfo } from "../backend";
 import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
 import { customFileTypes, isCustomFileType, withCustomFileTypes } from "@/platform/customFileTypes";
-import { wildcardMatch } from "@/platform/fileTypes";
+import { effectivePatterns, wildcardMatch, type FileTypeAssociations } from "@/platform/fileTypes";
 import { CSS_TAGS } from "./cssTags";
 import { customFileTypeMode } from "./customFileType";
 import { jsChainIndent } from "./jsChains";
 import { JS_TAGS } from "./jsTags";
+import { goLiterals } from "./goLiterals";
 import { literalBounds } from "./javaLiterals";
 import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
 import { jsonEscapes } from "./jsonEscapes";
@@ -62,6 +63,37 @@ export function loadLanguageInfos(backend: DocBackend): Promise<Map<string, Lang
 
 export function languageInfo(id: string): LanguageInfo | undefined {
   return infos?.get(id);
+}
+
+/**
+ * Data languages: a name in their files is a string, a key or plain text, never an identifier the
+ * syntax usages would list, however many such files a project has.
+ */
+const DATA_LANGUAGES: readonly string[] = ["json", "jsonc", "yaml", "unity-yaml", "log"];
+/** Data files no language claims: Unity keeps a `.meta` beside every asset. */
+const UNCLAIMED_DATA = ["*.meta"];
+
+/** Rejects patterns the search would split, negate or refuse as a glob. */
+const isPlainMask = (pattern: string) => pattern.length > 0 && !pattern.startsWith("!") && !/[,[\]{}\\]/.test(pattern);
+
+/**
+ * File masks of the data files (project assets), respecting the File Types settings: a search for
+ * the files that may use a name in code skips them. Other files stay in, since code of one
+ * language uses names of another (Java and Kotlin, TypeScript and Vue).
+ */
+export function dataFileMasks(assoc: FileTypeAssociations = {}): string[] {
+  const masks = new Set(UNCLAIMED_DATA);
+  for (const id of DATA_LANGUAGES) {
+    const info = infos?.get(id);
+    if (!info) continue;
+    for (const { pattern } of effectivePatterns(info, assoc)) {
+      const trimmed = pattern.trim();
+      if (isPlainMask(trimmed)) masks.add(trimmed);
+    }
+  }
+  for (const [id, { patterns }] of Object.entries(assoc))
+    if (!DATA_LANGUAGES.includes(id)) for (const pattern of patterns) masks.delete(pattern.trim());
+  return [...masks];
 }
 
 let syntaxOf: { infos: Map<string, LanguageInfo> | null; syntax: BracketSyntax } | null = null;
@@ -918,6 +950,7 @@ const cppAccessSpecifierIndent = [
 
 /** Extensions the stock modes lack, by CodeMirror language name. */
 const EXTRA_SUPPORT: Record<string, Extension[]> = {
+  Go: [goLiterals()],
   Java: [annotationIndent],
   Python: pythonDedent,
   C: [caseBodyIndent],
@@ -1101,6 +1134,54 @@ function scriptAwareData(
   return (state, pos) => [inScriptRange(state, pos) ? script : markup];
 }
 
+/**
+ * Languages, and markup with scripts and styles in them, whose `/* *\/` ends at the first `*\/`. In Rust,
+ * Kotlin, Swift, Scala or Dart comments nest.
+ */
+const FLAT_BLOCK_COMMENT_LANGS = new Set([
+  "arduino",
+  "arkts",
+  "astro",
+  "c",
+  "cfscript",
+  "cpp",
+  "csharp",
+  "css",
+  "d",
+  "gdshader",
+  "go",
+  "groovy",
+  "hcl",
+  "hlsl",
+  "html",
+  "java",
+  "javascript",
+  "javascriptreact",
+  "json",
+  "jsonc",
+  "less",
+  "nix",
+  "objective-c",
+  "objective-cpp",
+  "php",
+  "proto",
+  "scss",
+  "shaderlab",
+  "strings",
+  "svelte",
+  "terraform",
+  "terraform-deploy",
+  "terraform-mock",
+  "terraform-search",
+  "terraform-stack",
+  "terraform-test",
+  "terraform-vars",
+  "typescript",
+  "typescriptreact",
+  "uss",
+  "vue",
+]);
+
 /** Comment tokens and fallback indentation from the backend definition, below the mode's own data. */
 export function commentTokens(info: LanguageInfo | undefined, language = info?.id, path?: string): Extension {
   const lang = language ?? info?.id;
@@ -1115,6 +1196,7 @@ export function commentTokens(info: LanguageInfo | undefined, language = info?.i
     if (info!.lineComment) tokens.line = info!.lineComment;
     if (info!.blockComment) tokens.block = { open: info!.blockComment[0], close: info!.blockComment[1] };
     data.commentTokens = tokens;
+    if (lang && FLAT_BLOCK_COMMENT_LANGS.has(lang)) data.flatBlockComments = true;
   }
   if (needsIndent) data.indentOnInput = /^\s*[}\])]$/;
   const out: Extension[] = [Prec.lowest(EditorState.languageData.of(scriptAwareData(lang, info, data)))];

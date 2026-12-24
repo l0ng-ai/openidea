@@ -6,6 +6,7 @@
 import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { forEachDiagnostic } from "@codemirror/lint";
+import { Channel } from "@tauri-apps/api/core";
 import { whenSynced, type ContributedIntention } from "@/editor/api";
 import { commands, nextRequestId, type CompletionItem } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -66,7 +67,8 @@ async function addProperties(
   if (place.ask !== null) {
     const pos = offsetToPos(state.doc, place.ask);
     try {
-      items = (await lspRequest(() => commands.lspCompletion(nextRequestId(), doc.doc, pos, null))).items;
+      items = (await lspRequest(() => commands.lspCompletion(nextRequestId(), doc.doc, pos, null, new Channel())))
+        .items;
     } catch {
       // The names alone are still worth adding.
     }

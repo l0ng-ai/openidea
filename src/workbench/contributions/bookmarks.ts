@@ -25,6 +25,8 @@ export interface BookmarkGroupNode {
   path?: string;
   /** Zero-based line shown in the preview pane. */
   line?: number;
+  /** `line` isn't in the file at the moment: nothing is previewed. */
+  gone?: boolean;
   /** Child nodes; makes the row expandable. */
   children?: readonly BookmarkGroupNode[];
   /** Replaces the default row content (icon, label, detail) with the group's own ReactNode. */

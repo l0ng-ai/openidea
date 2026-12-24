@@ -41,15 +41,6 @@ macOS では Homebrew を使ってインストールすることもできます�
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-## スポンサー
-
-<table>
-  <tr>
-    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="150"></a></td>
-    <td><strong>HuaLongAI</strong> による本プロジェクトへのスポンサーシップに感謝します！<br>HuaLongAI は Codex、DeepSeek、Claude モデル向けの安定した高効率 API リレーサービスで、公式ソースへの 100% 直接アクセス、劣化のないモデル、99.2% 以上の平均 SLA を提供しています。1 行単位で確認可能な透明性の高いトークン従量課金に加え、法人契約や請求書発行にも対応しています。<a href="https://openidea.hualong-ai.com/">OpenIDEA 経由で登録すると $2 分の無料クレジットを獲得できます。</a></td>
-  </tr>
-</table>
-
 ## ベンチマーク
 
 キャッシュが温まった状態で [freqtrade](https://github.com/freqtrade/freqtrade)（Python、約 770 ファイル）を
@@ -76,7 +67,7 @@ IDEA は Python をより深く解析するため、双方の「準備完了」�
 コンポーネントとして動作し、テーマ、アイコンテーマ、言語サポートはコード不要で作成できます。
 
 「Settings › Plugins」からインストールするか、`openidea-plugin new` で独自のプラグインを作成できます。
-詳細は [Writing OpenIDEA plugins](https://openidea.sh/en/plugins) を参照してください。
+詳細は [Writing OpenIDEA plugins](https://openidea.sh/en/plugins/overview) を参照してください。
 プラグイン API は現在プレビュー版です。
 
 ## コミュニティ

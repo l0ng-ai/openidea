@@ -1,6 +1,7 @@
-use crate::events::{TauriSink, coalescing_sink};
+use crate::events::TauriSink;
 use ide_core::{EventSink, IdeEvent, IdeResult, SharedSink};
 use ide_host::OpenedProject;
+use ide_host::coalesce::coalescing_sink;
 use ide_language::{LanguageRegistry, Syntax};
 use ide_workspace::RecentProjects;
 use std::path::Path;

@@ -169,7 +169,7 @@ function delegated(
   id: string,
   arg: unknown,
   label: string,
-  extra: { icon?: string; shortcut?: string } = {},
+  extra: { icon?: string; shortcut?: string; shortcutAction?: string } = {},
 ): MenuItem | null {
   if (!getAction(id)) return null;
   return { id, label, ...extra, shortcut: extra.shortcut ?? shortcutLabel(id), run: () => void delegate(id, arg) };
@@ -298,6 +298,7 @@ export function contextMenuItems(
     single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },
+    ...menuGroupItems("projectView", contributionContext, "top"),
   );
 
   // Clipboard and opening files.
@@ -410,7 +411,7 @@ export function contextMenuItems(
   );
 
   // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
-  push(...menuGroupItems("projectView", contributionContext));
+  push(...menuGroupItems("projectView", contributionContext, "rest"));
 
   // Open in Right Split / Open In ›
   push(
@@ -491,7 +492,7 @@ export function contextMenuItems(
     push(
       delegated(compare.action, compare.arg, compare.label, {
         icon: "diff",
-        shortcut: keyLabel("project.compareWith"),
+        shortcutAction: "project.compareWith",
       }),
     );
   const editorPath = getContext().editorPath;

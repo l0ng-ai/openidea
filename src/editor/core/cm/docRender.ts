@@ -59,6 +59,12 @@ const BLOCK_SECTIONS: Array<{ tag: string; title: string; named: boolean }> = [
 
 const SECTION_BY_TAG = new Map(BLOCK_SECTIONS.map((s) => [s.tag, s]));
 
+/**
+ * Attribute carrying a `{@link}` target on the rendered doc-link element, so the click
+ * handler (renderedDocs.ts) can resolve the symbol the comment names.
+ */
+export const DOC_LINK_TARGET_ATTRIBUTE = "data-doc-link-target";
+
 /** `@tag` at the start of a stripped line opens a block tag; `@` inside a sentence does not. */
 const BLOCK_TAG = /^@(\w+)[ \t]*([\s\S]*)$/;
 
@@ -191,14 +197,18 @@ export function splitBody(body: string): DocBody {
   return { description: description.join("\n").trim(), tags };
 }
 
+/**
+ * Splits a link tag's body into its target and the label it shows: `{@link Foo#bar(int, long) the label}`
+ * (Javadoc) or `{@link Foo|the label}` (JSDoc).
+ */
+function linkTargetAndLabel(body: string): { target: string; label: string } {
+  const [, target, label] = /^((?:[^\s|(]|\([^)]*\))+)\s*\|?\s*([^]*)$/.exec(body.trim()) ?? ["", "", body.trim()];
+  return { target: target!, label: label || target! };
+}
+
 /** The label an inline tag shows: `{@link Foo#bar(int) the label}` shows the label when it has one. */
 function linkLabel(body: string): string {
-  const trimmed = body.trim();
-  const space = /\s/.exec(trimmed);
-  if (!space) return trimmed;
-  const target = trimmed.slice(0, space.index);
-  const label = trimmed.slice(space.index).trim();
-  return label || target;
+  return linkTargetAndLabel(body).label;
 }
 
 /**
@@ -258,8 +268,11 @@ function inlineTagHtml(tag: string, body: string): string {
     case "literal":
       return escapeHtml(body);
     case "link":
-    case "linkplain":
-      return `<code class="cm-openidea-docLink">${escapeHtml(linkLabel(body))}</code>`;
+    case "linkplain": {
+      const { target, label } = linkTargetAndLabel(body);
+      const marked = target ? ` ${DOC_LINK_TARGET_ATTRIBUTE}="${escapeHtml(target)}"` : "";
+      return `<code class="cm-openidea-docLink"${marked}>${escapeHtml(label)}</code>`;
+    }
     case "value":
       return `<code>${escapeHtml(linkLabel(body))}</code>`;
     case "inheritDoc":

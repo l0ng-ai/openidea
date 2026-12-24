@@ -223,6 +223,54 @@ describe("Drop table/view multi-selection", () => {
   );
 });
 
+describe("DropDialog for one object", () => {
+  const column = { kind: "column", schema: "app", name: "orders", column: "state" } as const;
+
+  it("shows a failed drop in the dialog without a notification, and clears it on the next try", async () => {
+    let fail = true;
+    vi.spyOn(commands, "dbExecute").mockImplementation(async (_req, _id, statements) => ({
+      status: "ok",
+      data: statements.map((statement) =>
+        fail
+          ? { statement, result: null, error: "a check constraint uses state" }
+          : { statement, result: okResult(statement.text), error: null },
+      ),
+    }));
+    vi.spyOn(commands, "dbSchemas").mockResolvedValue({ status: "ok", data: ["app"] });
+    vi.spyOn(commands, "dbTables").mockResolvedValue({ status: "ok", data: [] });
+    useDatabase.setState({ dialog: { kind: "drop", id: "shop", objects: [column] } });
+    render(<ObjectDialogs />);
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("alter table app.orders drop column state");
+    expect(alert).toHaveTextContent("a check constraint uses state");
+    expect(notify).not.toHaveBeenCalled();
+
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(useDatabase.getState().dialog).toBeNull());
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("notifies when the dialog closed while the statement ran", async () => {
+    let finish = () => {};
+    vi.spyOn(commands, "dbExecute").mockImplementation(async (_req, _id, statements) => {
+      await new Promise<void>((resolve) => (finish = resolve));
+      return { status: "ok", data: [{ statement: statements[0]!, result: null, error: "in use" }] };
+    });
+    useDatabase.setState({ dialog: { kind: "drop", id: "shop", objects: [column] } });
+    render(<ObjectDialogs />);
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(commands.dbExecute).toHaveBeenCalled());
+    useDatabase.setState({ dialog: null });
+    finish();
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "in use" })),
+    );
+  });
+});
+
 describe("dropObjects and DropDialog batch execution", () => {
   it("stops on the first failure, reports which objects were dropped and which failed, and retries only the rest", async () => {
     let callCount = 0;

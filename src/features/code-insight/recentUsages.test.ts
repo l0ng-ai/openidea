@@ -24,6 +24,7 @@ vi.mock("./ipc", async (orig) => ({
     request();
     return { locations: [], incomplete: null };
   },
+  readLinesAt: async () => new Map(),
   readManyFileLines: async () => new Map(),
   withDocument: async (path: string, fn: (doc: number) => Promise<unknown>) => {
     if (path.includes("missing")) throw new Error(`Cannot open ${path}`);

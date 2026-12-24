@@ -999,6 +999,30 @@ const schemeSwitch = (id: string, title: string, key: SchemeSwitch, keywords: st
 
 // ---------------------------------------------------------------------------------
 
+/**
+ * Opens the menu a right-click opens: at the caret of the focused editor, on the selected row of a
+ * list or tree, else on the focused element.
+ */
+function showContextMenuAtFocus() {
+  const active = document.activeElement;
+  if (!active) return;
+  const at = (target: Element, x: number, y: number) =>
+    target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+  const view = active instanceof HTMLElement ? EditorView.findFromDOM(active) : null;
+  if (view) {
+    const caret = view.state.selection.main.head;
+    view.dispatch({ effects: EditorView.scrollIntoView(caret) });
+    const box = view.coordsAtPos(caret) ?? view.dom.getBoundingClientRect();
+    at(view.contentDOM, box.left, (box.top + box.bottom) / 2);
+    return;
+  }
+  // Lists and trees keep the focus on the container and name the current row.
+  const row = active.getAttribute("aria-activedescendant");
+  const target = (row && document.getElementById(row)) || active;
+  const box = target.getBoundingClientRect();
+  at(target, (box.left + box.right) / 2, (box.top + box.bottom) / 2);
+}
+
 export function registerEditorActions(): () => void {
   const ctrl = editorController();
   const cycleTabs = (delta: 1 | -1) => {
@@ -2460,6 +2484,15 @@ export function registerEditorActions(): () => void {
         if (typeof arg === "string") copyEditorPath(arg);
         else withView((view, slot) => slot && copyEditorPath(pathWithLines(view.state, slot.model.path, "absolute")))();
       },
+    },
+    {
+      // No default shortcut: Shift+F10 is Run in several keymaps, and the browser and the views
+      // handle the Menu key.
+      id: "edit.showContextMenu",
+      title: "Show Context Menu",
+      category: "Edit",
+      keywords: ["context menu", "right click", "popup menu"],
+      run: showContextMenuAtFocus,
     },
     {
       id: "file.save",

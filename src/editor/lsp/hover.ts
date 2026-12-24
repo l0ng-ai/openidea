@@ -312,11 +312,12 @@ function renderDiagnostics(view: EditorView, diags: HoverProblem[]): HTMLElement
   const box = document.createElement("div");
   box.className = "cm-lsp-hover-diagnostics";
   for (const { diagnostic: d, from, to, contributed } of diags) {
+    const typo = d.markClass?.includes("cm-lsp-typo");
     const row = document.createElement("div");
     row.className = `cm-lsp-diag cm-lsp-diag-${d.severity}`;
     row.appendChild(
       iconNode(
-        d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "info",
+        typo ? "typo" : d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "info",
         16,
         "cm-lsp-diag-icon",
       ),

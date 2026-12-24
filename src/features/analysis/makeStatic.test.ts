@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { Location, PythonFacts, References } from "@/platform/ipc";
 
 const lspReferences = vi.fn<(...args: unknown[]) => Promise<References>>();
-const readManyFileLines = vi.fn(async (_paths: readonly string[]) => new Map<string, string[] | null>());
+const readLinesAt = vi.fn(async (_locs: readonly { path: string }[]) => new Map<string, string[] | null>());
 const showHint = vi.fn();
 const executeAction = vi.fn(async (..._args: unknown[]) => {});
 vi.mock("@/platform/ipc", async (orig) => {
@@ -13,7 +13,9 @@ vi.mock("@/platform/ipc", async (orig) => {
 });
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {} }));
 vi.mock("@/editor/lsp/lsp", () => ({ lspRequest: (run: () => Promise<unknown>) => run() }));
-vi.mock("@/editor/lsp/files", () => ({ readManyFileLines: (paths: readonly string[]) => readManyFileLines(paths) }));
+vi.mock("@/editor/lsp/files", () => ({
+  readLinesAt: (locs: readonly { path: string }[]) => readLinesAt(locs),
+}));
 vi.mock("@/editor/lsp/hint", () => ({ showHint: (...args: unknown[]) => showHint(...args) }));
 vi.mock("@/platform/actions", () => ({ executeAction: (...args: unknown[]) => executeAction(...args) }));
 
@@ -102,10 +104,10 @@ it("makes the method static when every usage calls it through an instance", asyn
   const other = "from a import C\nC().helper(2)\nclass D(C):\n    def go(self):\n        return super().helper(3)\n";
   const view = viewOf(own);
   lspReferences.mockResolvedValue(refs([usageIn("/p/a.py", own, 5), usageIn("/p/b.py", other, 4)]));
-  readManyFileLines.mockResolvedValue(new Map([["/p/b.py", other.split("\n")]]));
+  readLinesAt.mockResolvedValue(new Map([["/p/b.py", other.split("\n")]]));
   const fix = makeStaticChanges(view.state.doc, FACTS, view.state.doc.line(3).from + 10)!;
   await makeMethodStatic(view as unknown as EditorView, "/p/a.py", 1, fix);
-  expect(readManyFileLines).toHaveBeenCalledWith(["/p/b.py"]);
+  expect(readLinesAt).toHaveBeenCalledWith([usageIn("/p/b.py", other, 4)]);
   expect(view.state.doc.toString()).toBe(STATIC + "    def run(self):\n        return self.helper(1)\n");
   expect(showHint).not.toHaveBeenCalled();
 });
@@ -116,7 +118,7 @@ it("refuses when a usage elsewhere calls it through an alias or a subclass", asy
   const view = viewOf(SRC);
   const breaking = [usageIn("/p/b.py", other, 3), usageIn("/p/b.py", other, 4)];
   lspReferences.mockResolvedValue(refs(breaking));
-  readManyFileLines.mockResolvedValue(new Map([["/p/b.py", other.split("\n")]]));
+  readLinesAt.mockResolvedValue(new Map([["/p/b.py", other.split("\n")]]));
   const fix = makeStaticChanges(view.state.doc, FACTS, view.state.doc.line(3).from + 10)!;
   await makeMethodStatic(view as unknown as EditorView, "/p/a.py", 1, fix);
   expect(view.dispatch).not.toHaveBeenCalled();

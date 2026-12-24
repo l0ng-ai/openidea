@@ -474,6 +474,27 @@ fn resolve_gradle_command(root: &Path, build_dir: &Path, s: &Settings, use_wrapp
         .unwrap_or_else(|| name.into())
 }
 
+/// The launcher for a run configuration whose command names a Gradle wrapper that can't start:
+/// `*.jar` rules in `.gitignore` often leave `gradle-wrapper.jar` out of a repository. `None` keeps
+/// the configuration's own command line, so the wrapper runs or its error names the missing jar.
+fn launcher_for_jarless_wrapper(root: &Path, build_dir: &Path, command: &str, s: &Settings) -> Option<PathBuf> {
+    let path = Path::new(command);
+    if !is_wrapper(path.file_name().and_then(|n| n.to_str())) {
+        return None;
+    }
+    let wrapper = if path.is_absolute() { path.to_path_buf() } else { build_dir.join(path) };
+    if wrapper.parent().is_some_and(|dir| dir.join("gradle/wrapper/gradle-wrapper.jar").is_file()) {
+        return None;
+    }
+    // The wrapper policy's fallback; a wrapper again means it had nothing better to run.
+    let launcher = gradle_command(root, build_dir, s);
+    (!is_wrapper(launcher.file_name().and_then(|n| n.to_str()))).then_some(launcher)
+}
+
+fn is_wrapper(name: Option<&str>) -> bool {
+    matches!(name, Some("gradlew") | Some("gradlew.bat"))
+}
+
 /// `bin/gradle` of the distribution `gradle/wrapper/gradle-wrapper.properties` names, once the
 /// wrapper has unpacked it in `<gradle_user_home>/wrapper/dists` (and marked it complete).
 fn unpacked_wrapper_distribution(build_dir: &Path, gradle_user_home: &Path) -> Option<PathBuf> {
@@ -950,6 +971,18 @@ fn write_m2e_settings(root: &Path, text: &str) -> Option<PathBuf> {
 /// one, else a derived copy under `<root>/.openidea/`. `None` = m2e's default applies.
 pub fn maven_user_settings_for_m2e(root: &Path, s: &Settings) -> Option<PathBuf> {
     maven_user_settings_for_m2e_in(root, s, &crate::home_dir().unwrap_or_default())
+}
+
+/// The user `settings.xml` java-analyzer should use for Maven imports. When the IDE overrides
+/// the local repository, use the derived settings file that preserves mirrors and credentials
+/// while pointing Maven at that repository; otherwise pass through the settings file selected
+/// by Settings or `.mvn/maven.config`.
+pub fn maven_user_settings_for_java_analyzer(root: &Path, s: &Settings) -> Option<PathBuf> {
+    if setting_path(root, &s.languages.java.maven.local_repository).is_some() {
+        maven_user_settings_for_m2e(root, s)
+    } else {
+        maven_user_settings(root, &s.languages.java.maven)
+    }
 }
 
 pub(crate) fn maven_user_settings_for_m2e_in(root: &Path, s: &Settings, home: &Path) -> Option<PathBuf> {
@@ -1700,8 +1733,9 @@ pub fn configure_server_with_trust(
     }
 
     // These import the build by running `mvn` and `gradle` from `PATH` when the project has no
-    // wrapper: give them the ones the IDE's own builds use.
-    if trusted && ["kotlin-lsp", "kotlin-language-server", "metals"].contains(&name) {
+    // wrapper: give them the ones the IDE's own builds use. java-analyzer uses the same Maven
+    // lookup when it needs to fetch a dependency during import.
+    if trusted && ["java-analyzer", "kotlin-lsp", "kotlin-language-server", "metals"].contains(&name) {
         let gradle = resolve_gradle_command(root, server_root, s, false);
         let tools = [plain_maven(root, s), Some(gradle).filter(|p| p.is_file())];
         path_dirs.extend(tools.iter().flatten().filter_map(|tool| tool.parent()).map(Path::to_path_buf));
@@ -2622,6 +2656,8 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                 let build_dir = c.cwd.as_ref().map(|p| root.join(p.as_ref())).unwrap_or_else(|| root.to_path_buf());
                 if matches!(c.command.as_str(), "gradle" | "gradle.bat") {
                     c.command = resolve_gradle_command(root, &build_dir, s, false).to_string_lossy().into_owned();
+                } else if let Some(launcher) = launcher_for_jarless_wrapper(root, &build_dir, &c.command, s) {
+                    c.command = launcher.to_string_lossy().into_owned();
                 }
                 let env = gradle_build_env(root, &build_dir, &c.command, s, None);
                 apply_java_home(c, &env, java_home_is_derived(c));

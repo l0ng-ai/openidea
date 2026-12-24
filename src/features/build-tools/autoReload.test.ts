@@ -63,6 +63,8 @@ it("reloads a build made stale by a change outside the editor, not by an edit in
   await loadModel();
   expect(mocks.sync).toHaveBeenCalledTimes(1);
   expect(mocks.sync.mock.calls[0]![0]).toBe("maven");
+  // Maven may skip the projects nothing changed for.
+  expect(mocks.sync.mock.calls[0]![7]).toBe(true);
   expect(useBuild.getState().model?.maven?.stale).toBe(true);
 });
 
@@ -109,11 +111,14 @@ it("reloads only stale workspace members on external changes and keeps Reload Al
   noteExternalBuildChange();
   await loadModel();
   await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
-  expect(mocks.sync.mock.calls.map((args) => args[4])).toEqual([roots[3], roots[7]]);
+  expect(mocks.sync.mock.calls.map((args) => [args[4], args[7]])).toEqual([
+    [roots[3], true],
+    [roots[7], true],
+  ]);
   mocks.sync.mockClear();
   await loadModel();
   await syncTool("maven");
-  expect(mocks.sync.mock.calls.map((args) => args[4])).toEqual(roots);
+  expect(mocks.sync.mock.calls.map((args) => [args[4], args[7]])).toEqual(roots.map((root) => [root, false]));
 });
 
 it("targets the attached primary explicitly and accepts older workspace models", async () => {

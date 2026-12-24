@@ -1178,7 +1178,7 @@ fn servers_that_import_the_build_find_the_configured_maven_and_gradle() {
     // These servers know `mvn` only.
     s.languages.java.maven.daemon = true;
     s.languages.java.maven.mvnd_home = mvnd.parent().unwrap().to_string_lossy().into_owned();
-    for name in ["kotlin-lsp", "kotlin-language-server", "metals"] {
+    for name in ["java-analyzer", "kotlin-lsp", "kotlin-language-server", "metals"] {
         let mut cfg = server(name);
         configure_server(&mut cfg, root, root, &s);
         let path: Vec<_> = std::env::split_paths(&cfg.env["PATH"]).take(2).collect();
@@ -1859,6 +1859,51 @@ fn a_virtualenv_inherits_the_base_packages_only_when_asked() {
             .unwrap();
         let cfg = std::fs::read_to_string(location.join("pyvenv.cfg")).unwrap();
         assert!(cfg.contains(&format!("include-system-site-packages = {inherit}")), "{cfg}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_or_cancelled_virtualenv_is_removed_but_not_the_users_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    // Like `python -m venv` whose pip step fails: the interpreter is there, the activate scripts are not.
+    let base = |name: &str, end: &str| {
+        let python = tmp.path().join(name);
+        let script = format!(
+            "#!/bin/sh\nfor last; do :; done\nmkdir -p \"$last/bin\"\n\
+             touch \"$last/pyvenv.cfg\" \"$last/bin/python\"\necho ready\n{end}\n"
+        );
+        std::fs::write(&python, script).unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        python
+    };
+    let (failing, hanging) = (base("failing", "exit 1"), base("hanging", "exec sleep 30"));
+    let create = |base: &Path, location: &Path| {
+        let cancel = CancellationToken::new();
+        let on_line = |line: String| {
+            if line.contains("ready") && base == hanging {
+                cancel.cancel();
+            }
+        };
+        let venv = crate::python::VenvTool::Venv;
+        crate::python::create_venv_with(venv, base, location, false, false, |_| None, &cancel, &on_line)
+    };
+    for base in [&failing, &hanging] {
+        let missing = tmp.path().join("missing");
+        assert!(create(base, &missing).is_err());
+        assert!(!missing.exists());
+
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(create(base, &empty).is_err());
+        assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+
+        let used = tmp.path().join(format!("used-{}", base.file_name().unwrap().to_string_lossy()));
+        std::fs::create_dir_all(&used).unwrap();
+        std::fs::write(used.join("notes.txt"), "mine").unwrap();
+        assert!(create(base, &used).is_err());
+        assert!(used.join("notes.txt").is_file());
     }
 }
 
@@ -3602,6 +3647,45 @@ fn gradle_wrapper_without_its_jar_runs_the_unpacked_distribution() {
     assert_eq!(gradle_command(root, root, &settings), wrapper);
 }
 
+/// The same #3086 case for Gradle run configurations: detection names the build's own `gradlew`,
+/// which can't start without its jar, so the launcher the settings choose runs the task instead.
+#[test]
+fn gradle_config_with_a_wrapper_without_its_jar_runs_the_unpacked_distribution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let plain = if cfg!(windows) { "gradle.bat" } else { "gradle" };
+    let wrapper = if cfg!(windows) { "gradlew.bat" } else { "./gradlew" };
+    std::fs::write(root.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" }), "").unwrap();
+    std::fs::create_dir_all(root.join("gradle/wrapper")).unwrap();
+    std::fs::write(
+        root.join("gradle/wrapper/gradle-wrapper.properties"),
+        "distributionUrl=https\\://services.gradle.org/distributions/gradle-4.10-bin.zip\n",
+    )
+    .unwrap();
+    let mut settings = Settings::default();
+    settings.languages.java.gradle.user_home = "user-home".into();
+    let hash = root.join("user-home/wrapper/dists/gradle-4.10-bin/7ddd1b3f");
+    let dist = hash.join("gradle-4.10/bin").join(plain);
+    std::fs::create_dir_all(dist.parent().unwrap()).unwrap();
+    std::fs::write(&dist, "").unwrap();
+
+    // Nothing unpacked to run instead: the wrapper stays so its failure names what is missing.
+    let mut configs = [run("gradle", wrapper, &["test"])];
+    apply_to_run_configs(&mut configs, root, &settings);
+    assert_eq!(configs[0].command, wrapper);
+
+    std::fs::write(hash.join("gradle-4.10-bin.zip.ok"), "").unwrap();
+    let mut configs = [run("gradle", wrapper, &["test"])];
+    apply_to_run_configs(&mut configs, root, &settings);
+    assert_eq!(std::path::Path::new(&configs[0].command), dist);
+
+    // With its jar the configuration keeps running the wrapper.
+    std::fs::write(root.join("gradle/wrapper/gradle-wrapper.jar"), "").unwrap();
+    let mut configs = [run("gradle", wrapper, &["test"])];
+    apply_to_run_configs(&mut configs, root, &settings);
+    assert_eq!(configs[0].command, wrapper);
+}
+
 #[test]
 fn gradle_settings_precedence() {
     use crate::apply::{gradle_command, gradle_env};
@@ -3613,6 +3697,10 @@ fn gradle_settings_precedence() {
     let mut settings = Settings::default();
     assert_eq!(gradle_command(root, root, &settings), std::path::PathBuf::from(plain));
     std::fs::write(&wrapper, "").unwrap();
+    // The wrapper has its jar here: which launcher a wrapper-less one falls back to is
+    // `gradle_config_with_a_wrapper_without_its_jar_runs_the_unpacked_distribution`'s subject.
+    std::fs::create_dir_all(root.join("gradle/wrapper")).unwrap();
+    std::fs::write(root.join("gradle/wrapper/gradle-wrapper.jar"), "").unwrap();
     assert_eq!(gradle_command(root, root, &settings), wrapper);
     let fallback = std::collections::BTreeMap::from([("JAVA_HOME".into(), "project-jdk".into())]);
     assert_eq!(gradle_env(root, &settings, fallback.clone()), fallback);

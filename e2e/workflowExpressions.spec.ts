@@ -10,7 +10,9 @@ const TEXT = `jobs:
       - run: echo 
 `;
 
-test("contexts and functions complete in a GitHub workflow's expressions", async ({ workbench: page }) => {
+test("contexts and functions complete and go to their declarations in a GitHub workflow's expressions", async ({
+  workbench: page,
+}) => {
   await stubDesktop(page);
   await page.evaluate(
     async ({ path, text }) => {
@@ -45,4 +47,10 @@ test("contexts and functions complete in a GitHub workflow's expressions", async
   await expect(editor.locator(".cm-line").nth(6)).toHaveText(
     "      - run: echo ${{ steps.meta.outputs.version && contains(env.A)}}",
   );
+
+  await page.keyboard.press("Home");
+  for (let i = 0; i < "- run: echo ${{ steps.me".length; i++) await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Meta+b");
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe("meta");
+  await expect(editor.locator(".cm-activeLine")).toHaveText("      - id: meta");
 });

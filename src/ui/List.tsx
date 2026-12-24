@@ -169,7 +169,16 @@ export function List<T>({
     overscan,
     getItemKey: (i) => getKey(items[i]!, i),
   });
-  useEffect(() => virtualizer.measure(), [virtualizer, rowHeight, sectionHeight]);
+  const firstMeasure = useRef(true);
+  useEffect(() => {
+    // The fresh virtualizer starts with no cached sizes; clearing them again would notify
+    // and re-render the list right after mounting.
+    if (firstMeasure.current) {
+      firstMeasure.current = false;
+      return;
+    }
+    virtualizer.measure();
+  }, [virtualizer, rowHeight, sectionHeight]);
 
   const viewportHeight = virtualizer.scrollRect?.height;
   // Another active row is scrolled into view. The same one is kept in view while rows stream
