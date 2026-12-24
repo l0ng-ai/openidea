@@ -28,9 +28,41 @@ describe("Rust Generate", () => {
   });
 
   it.each([
+    "|struct User { id: u32, name: String }|",
+    "|    struct User { id: u32, name: String }\n|",
+    "|#[derive(Debug)]\nstruct User { id: u32, name: String }|",
     "struct User { i|d: u32, name: String }",
     "struct User { |id: u32|, name: String }",
+    "struct User { id: u32, |name: String }",
+    "struct User { id: u32, name: String } impl Us|er {}",
+    "struct User { id: u32, name: String } impl User {} impl User {\n|\n}",
+    "mod inner { #[derive(Debug)] struct User { id: u32, name: String } #[cfg(test)] impl User { | } }",
+    "impl User { | } struct User { id: u32, name: String }",
+  ])("asks for the struct actions from %s", (source) => {
+    expect(rangeOf(source)).toBe("User { id: u32, name: String }");
+  });
+
+  it("matches lifetime, bounded type and const parameters", () => {
+    expect(
+      rangeOf(
+        "struct S<'a, T: Copy, const N: usize> { x: &'a [T; N] } impl<'a, T: Copy, const N: usize> S<'a,T,N> { | }",
+      ),
+    ).toBe("S<'a, T: Copy, const N: usize> { x: &'a [T; N] }");
+  });
+
+  it("resolves a generic impl inside the same module", () => {
+    expect(rangeOf("struct S { x: u32 } mod m { struct S<T> { y: T } impl<T> S<T> { | } }")).toBe("S<T> { y: T }");
+  });
+
+  it.each([
+    "struct S<T> { x:T } impl S<u8> { | }",
+    "struct S<T> { x:T } impl<U> S<U> { | }",
+    "impl Trait for User { | } struct User { id: u32 }",
+    "mod a { struct User { id: u32 } } mod b { impl User { | } }",
+    "struct User { id: u32 } impl other::User { | }",
+    "struct User { id: u32 } impl User { |",
     "struct |User { id: u32|, name: String }",
+    "|struct Id; struct User { id: u32 }|",
     "struct Id|(u32);",
     "struct Un|it;",
     "struct Em|pty {}",

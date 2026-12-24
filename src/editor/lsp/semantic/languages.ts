@@ -7,6 +7,7 @@ import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { Tree } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
+import type { CodeAction } from "@/bindings";
 
 /** One decorated range; `source` says which parse-tree pass produced it. */
 export interface SemanticRange {
@@ -90,11 +91,21 @@ export interface LanguageSemantics {
   /** Fallback for the Override Methods action when the server offers no code action. */
   overrideMethods?(view: EditorView): Promise<boolean>;
   /** Range to ask the server about for Generate when the selection alone misses relevant actions. */
-  generateRange?(state: EditorState): { from: number; to: number } | undefined;
+  generateRange?(state: EditorState): GenerateRange | undefined;
   /** Generate (⌘N) entries when the server offers no code action (or beside its actions, see `generateWithServer`). */
   generate?(view: EditorView): GenerateEntry[];
   /** List the `generate` entries before the server's generate actions instead of only when it has none. */
   generateWithServer?: boolean;
+}
+
+/** A server action with an optional local step before applyCodeAction runs its edit. */
+export type GenerateAction = CodeAction & { run?: () => Promise<void> };
+
+export interface GenerateRange {
+  from: number;
+  to: number;
+  /** Adapt the server's generators to the original invocation site. */
+  prepare?(view: EditorView, actions: CodeAction[]): Promise<GenerateAction[]>;
 }
 
 /** A row of the Generate popup contributed by a language. */

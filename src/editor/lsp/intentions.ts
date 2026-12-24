@@ -4,7 +4,7 @@
  * Generate. Refactor This and the Refactor menu live in `@/editor/refactor`.
  */
 import { beginHistoryGroup, endHistoryGroup } from "./historyGroup";
-import { StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
+import { StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { forEachDiagnostic } from "@codemirror/lint";
 import { indentUnit } from "@codemirror/language";
@@ -29,6 +29,7 @@ import { offsetsToRange } from "./positions";
 import { showHint } from "./hint";
 import { formatLines } from "./format";
 import { languageSemantics } from "./semantic";
+import type { LanguageSemantics } from "./semantic/languages";
 import {
   caretAnchor,
   closePopup,
@@ -109,22 +110,22 @@ export function actionsForDiagnostic(actions: readonly CodeAction[], problem: Di
   );
 }
 
-type ActionRange = (state: EditorState) => { from: number; to: number } | undefined;
-
 async function fetchActions(
   view: EditorView,
   only: string[],
   whole = false,
-  rangeOf?: ActionRange,
+  rangeOf?: LanguageSemantics["generateRange"],
 ): Promise<CodeAction[]> {
   const doc = docOf(view);
   if (!doc) return [];
   await whenSynced(view);
-  const sel = rangeOf?.(view.state) ?? view.state.selection.main;
+  const target = rangeOf?.(view.state);
+  const sel = target ?? view.state.selection.main;
   const range = whole
     ? offsetsToRange(view.state.doc, 0, view.state.doc.length)
     : offsetsToRange(view.state.doc, sel.from, sel.to);
-  return lspRequest(() => commands.lspCodeActions(doc.doc, range, only));
+  const actions = await lspRequest(() => commands.lspCodeActions(doc.doc, range, only));
+  return target?.prepare ? target.prepare(view, actions) : actions;
 }
 
 interface PlacedProblem {
@@ -676,7 +677,7 @@ export async function runKindAction(
     title?: RegExp;
     predicate?: (action: CodeAction) => boolean;
     whole?: boolean;
-    range?: ActionRange;
+    range?: LanguageSemantics["generateRange"];
     none: string;
     label: string;
     compact?: boolean;
