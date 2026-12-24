@@ -118,6 +118,8 @@ import {
   trackComparisonAvailability,
   useAgentsHeaderMenu,
 } from "./taskActions";
+import { useTaskListOptions } from "./taskListOptions";
+import { sortTasksBy } from "./storeOrganize";
 import { installReadAloud } from "./readAloud";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
@@ -764,6 +766,22 @@ export function activate(): () => void {
         category: "Agents",
         hidden: true,
         run: () => setAutomatedRunFilter("hidden"),
+      },
+      {
+        id: "agents.sortByCreated",
+        title: "Sort Agent Tasks by Creation Time",
+        category: "Agents",
+        keywords: ["agent", "tasks", "sort", "order", "created"],
+        toggled: () => useTaskListOptions.getState().sortBy === "created",
+        run: () => sortTasksBy("created"),
+      },
+      {
+        id: "agents.sortByUpdated",
+        title: "Sort Agent Tasks by Last Updated",
+        category: "Agents",
+        keywords: ["agent", "tasks", "sort", "order", "updated", "recent"],
+        toggled: () => useTaskListOptions.getState().sortBy === "updated",
+        run: () => sortTasksBy("updated"),
       },
       {
         id: "agents.sendToAgent",
