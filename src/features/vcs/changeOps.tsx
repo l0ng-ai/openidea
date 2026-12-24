@@ -309,11 +309,19 @@ async function prepareAndCommit(
       sameCommitDraft(draft, useCommit.getState())
     );
   };
-  const requested = stagingAreaOn() ? currentPlan() : null;
-  await saveAll();
+  // The staging area's selection is the index; without it, what is committed is fixed at the press:
+  // the files that had changes then (a refresh must not add another program's change), plus what
+  // Commit's own save writes, so the user's edit is not dropped without a word.
+  const staging = stagingAreaOn();
+  const requested = staging ? currentPlan() : null;
+  // The status read at the press counts an edit autosaved just before it as listed.
   await refreshNow();
   if (!current()) return;
-  const plan = currentPlan();
+  const listed = staging ? undefined : new Set(useVcs.getState().status.map((f) => stripSlash(f.path)));
+  const written = await saveAll();
+  await refreshNow();
+  if (!current()) return;
+  const plan = currentPlan(staging ? undefined : { listed, written });
   if (
     requested?.stagedRepositorySelection &&
     (requested.repositories.length !== plan.repositories.length ||

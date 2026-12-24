@@ -17,7 +17,7 @@ import {
   useCommitCheckProviders,
   type CommitChanges,
 } from "@/workbench/contributions";
-import { commitRepos, planCommit, type CommitPlan } from "./changes";
+import { checkOf, commitRepos, groupOf, planCommit, type CheckState, type CommitPlan } from "./changes";
 import type { CommitProblem } from "./commitChecks";
 import { dialogListChecks, useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
@@ -190,17 +190,52 @@ export function commitTargetsGit(): boolean {
   return repositories.length ? repositories.some((r) => vcsKindOf(r) === "git") : vcsKindOf() === "git";
 }
 
+/**
+ * Restricts the plan to what Commit may take: the change list as it stood when Commit was
+ * pressed, plus the files Commit's own save wrote. A refresh while Commit runs must not add
+ * another program's change to the commit, and a file Commit saved goes in so the user's own
+ * edit is never dropped without a word.
+ */
+export interface CommitPlanRestrict {
+  /** Paths that had changes when Commit was pressed. */
+  listed?: ReadonlySet<string>;
+  /** Paths Commit's save wrote. */
+  written?: ReadonlySet<string>;
+}
+
+function restrictedChecks(
+  files: readonly FileStatus[],
+  checks: ReadonlyMap<string, CheckState>,
+  { listed, written }: CommitPlanRestrict,
+): Map<string, CheckState> {
+  const out = new Map(checks);
+  for (const f of files) {
+    const path = stripSlash(f.path);
+    if (written?.has(path)) {
+      // Commit saved it: take its change, but keep a hunk or staged-part selection as it was.
+      const c = checkOf(f, checks);
+      if (groupOf(f) === "changes" && c !== "hunks" && c !== "staged") out.set(f.path, "all");
+    } else if (listed && !listed.has(path)) {
+      // It appeared after the press: it stays in the list for the next commit.
+      out.set(f.path, "none");
+    }
+  }
+  return out;
+}
+
 /** The included changes and their target repositories from a single status snapshot. */
-export function currentPlan(): PlannedCommit {
+export function currentPlan(restrict?: CommitPlanRestrict): PlannedCommit {
   const { status, root, roots, unavailableRoots } = useVcs.getState();
   const { amend, checks: overrides, groupByRepo, excludedStagedRepos, dialogList } = useCommit.getState();
   const staging = stagingAreaOn();
   const scope = stagedRepositoryScope(status, roots, staging && groupByRepo);
   const files = statusForCommit(status, roots, scope, excludedStagedRepos);
   const lists = useChangelists.getState().state;
-  const checks = dialogList
+  let checks = dialogList
     ? dialogListChecks(files, root ?? "", lists, overrides, dialogList)
     : inclusionChecks(files, root ?? "", lists, overrides, staging);
+  // The staging area's inclusion is the index, which the save cannot change here.
+  if (restrict && !staging) checks = restrictedChecks(files, checks, restrict);
   const plan = planCommit(files, checks, workflowSettings().vcs.commit.includeChangesByDefault);
   const repositories =
     (scope && !plan.included.length) || (roots.length === 0 && unavailableRoots.length > 0)

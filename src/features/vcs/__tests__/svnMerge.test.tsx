@@ -39,7 +39,7 @@ describe("Subversion Reverse Merge", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useVcs.setState({ roots: ["/wc"], repo: "/wc", status: [] });
-    vi.spyOn(vcsOps, "saveAll").mockResolvedValue();
+    vi.spyOn(vcsOps, "saveAll").mockResolvedValue(new Set());
     vi.mocked(reviewLocalChanges).mockResolvedValue({ mode: "normal", files: [] });
   });
 
