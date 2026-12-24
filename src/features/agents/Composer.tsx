@@ -142,6 +142,7 @@ import { referenceHover } from "./ReferenceChip";
 import {
   composerDraft,
   deleteStashedPrompt,
+  readEntries,
   restoreStashedPrompt,
   stashComposerDraft,
   updateComposer,
@@ -1025,11 +1026,7 @@ export function Composer(props: ComposerProps) {
       const expectedToken = view.state.doc.sliceString(at.from, at.to);
       const cached = useAgents.getState().entries.get(item.task.id);
       const loadEntries =
-        cached !== undefined
-          ? Promise.resolve(cached)
-          : typeof commands.agentEntries === "function"
-            ? call(commands.agentEntries(item.task.id, null)).catch(() => [])
-            : Promise.resolve([]);
+        cached !== undefined ? Promise.resolve(cached) : readEntries(item.task.id, null).catch(() => []);
       void loadEntries.then((entries) => {
         if (!view.dom.isConnected || view.state.readOnly) return;
         const doc = view.state.doc;

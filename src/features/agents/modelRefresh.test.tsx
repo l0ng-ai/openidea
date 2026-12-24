@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -67,6 +68,9 @@ vi.mock("@/platform/ipc", async (original) => ({
     vcsRemotes: async () => ok([]),
     vcsBranches: async () => ok([]),
     agentCreate: (request: NewAgentTask) => backend.create(request),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async () => ok([{ type: "user", text: "Earlier message", attachments: [] }] satisfies AgentEntry[]),
     agentChanges: async () => ok([]),
     agentSetConfig: (task: string, id: string, value: string) => backend.setConfig(task, id, value),

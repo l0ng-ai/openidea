@@ -108,6 +108,11 @@ export const commands = {
 	agentCommands: (provider: string, task: string | null) => typedError<AgentCommand[], IdeError>(__TAURI_INVOKE("agent_commands", { provider, task })),
 	/**  Reads the running session's context categories without sending a prompt. */
 	agentContextUsage: (task: string) => typedError<AgentContextUsage, IdeError>(__TAURI_INVOKE("agent_context_usage", { task })),
+	/**
+	 *  [`agent_entries`] for showing the conversation: its images come as references when there are
+	 *  too many of them for one response.
+	 */
+	agentConversation: (task: string, subagent: string | null) => typedError<Conversation, IdeError>(__TAURI_INVOKE("agent_conversation", { task, subagent })),
 	/**  Default Copilot CLI sign-in status alongside authenticated `github.com` accounts in `gh`. */
 	agentCopilotAuthStatus: () => typedError<CopilotAuthStatus, IdeError>(__TAURI_INVOKE("agent_copilot_auth_status")),
 	agentCreate: (request: NewAgentTask_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_create", { request })),
@@ -9645,6 +9650,12 @@ export type ContributionCount = {
 export type ContributionInfo = {
 	point: string,
 	label: string,
+};
+
+export type Conversation = {
+	entries: AgentEntry[],
+	/**  The images left out of `entries` (their `data` is empty), to read with `agent_entry_image`. */
+	images: MobileImageRef[],
 };
 
 /**  GitHub Copilot's default sign-in status alongside the accounts available through `gh`. */

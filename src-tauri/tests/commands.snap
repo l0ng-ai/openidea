@@ -35,6 +35,7 @@ agent_cli_update                             trusted            project_host bin
 agent_cli_update_check                       trusted            project_host bindings async
 agent_commands                               always             project_host bindings async
 agent_context_usage                          trusted            project_host bindings async
+agent_conversation                           always             project_host bindings async
 agent_copilot_auth_status                    outside_restricted project_host bindings async
 agent_create                                 trusted            project_host bindings async
 agent_create_batch                           trusted            project_host bindings async
