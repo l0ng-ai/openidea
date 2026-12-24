@@ -6,6 +6,7 @@ import { java } from "@codemirror/lang-java";
 import { languages } from "@codemirror/language-data";
 import { fillParagraph } from "./fillParagraph";
 import { loadSupport } from "./languages";
+import { documentLanguage } from "./renderedDocs";
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((v) => v.destroy()));
@@ -155,6 +156,171 @@ describe("fill paragraph", () => {
     const v = make("/**\n * one\n * two|\n * <p>three\n * <pre>\n *   x();\n * </pre>\n */", java());
     fillParagraph(v, 80);
     expect(show(v)).toBe("/**\n * one two|\n * <p>three\n * <pre>\n *   x();\n * </pre>\n */");
+  });
+
+  const load = async (name: string) => (await loadSupport(languages.find((l) => l.name === name)!))!;
+
+  it.each([
+    ["/// Adds.\n///\n/// ```\n/// let a = 1;|\n/// let b = 2;\n/// ```\nfn f() {}"],
+    ["/// ```\n/// let a = 1;\n///\n/// let b = 2;|\n/// let c = 3;\n/// ```\nfn f() {}"],
+    ["///```|\n///let a = 1;\n///```\nfn f() {}"],
+    ["/// ~~~~text\n/// ```\n/// a|\n/// b\n/// ~~~~\nfn f() {}"],
+    ["/// ```\n/// struct A {/* b */}\n/// let a = 1;|\n/// let b = 2;\n/// ```\nfn f() {}"],
+    ["/// Adds.\n///\n///     let a = 1;|\n///     let b = 2;\nfn f() {}"],
+  ])("leaves code in Rust documentation alone: %j", async (text) => {
+    const v = make(text, [await load("Rust"), documentLanguage.of("rust")]);
+    expect(fillParagraph(v, 80)).toBe(false);
+    expect(show(v)).toBe(text);
+  });
+
+  it.each([
+    ["/**\n * <pre>\n * a();|\n *\n * b();\n * c();\n * </pre>\n */"],
+    ["/**\n * Use <pre>{@code\n * a();\n * b();|\n * }</pre>\n */"],
+    ["/**\n * @example\n * a();\n * b();|\n * @returns c\n */"],
+    ["/**\n * <pre>\n * a();|\n * b();\n * </pre> */"],
+    ["/** <pre>\n * a();|\n * b();\n * </pre>\n */"],
+    ["/** @example\n * a();|\n * b();\n */"],
+    ["/**\n * @example\n * ```ts\n * @Component()\n * class A {}\n * ```\n * a();\n * b();|\n */"],
+  ])("leaves code in a documentation comment alone: %j", (text) => {
+    const v = make(text, java());
+    expect(fillParagraph(v, 80)).toBe(false);
+    expect(show(v)).toBe(text);
+  });
+
+  it.each(["\t", "   ", " \t"])("leaves a block of a Go comment indented by %j alone", async (indent) => {
+    const go = [await load("Go"), documentLanguage.of("go")];
+    const text = `// Use it:\n//\n//${indent}a := 1|\n//${indent}b := 2\npackage a`;
+    const v = make(text, go);
+    expect(fillParagraph(v, 80)).toBe(false);
+    expect(show(v)).toBe(text);
+  });
+
+  it("leaves a table alone", () => {
+    const text = "// a\n// b\n// | x | y |\n// |---|---|\n// | 1 | 2 |";
+    const v = make(`|${text}`, java());
+    fillParagraph(v, 80);
+    expect(v.state.doc.toString()).toBe(text.replace("a\n// b", "a b"));
+    v.dispatch({ selection: EditorSelection.cursor(v.state.doc.length) });
+    expect(fillParagraph(v, 80)).toBe(false);
+  });
+
+  it("fills the text next to code without joining them", () => {
+    const v = make("/**\n * a\n * b|\n * ```\n * c\n * ```\n * d\n * e\n */", java());
+    fillParagraph(v, 80);
+    expect(show(v)).toBe("/**\n * a b|\n * ```\n * c\n * ```\n * d\n * e\n */");
+    v.dispatch({ selection: EditorSelection.cursor(v.state.doc.toString().indexOf("d")) });
+    fillParagraph(v, 80);
+    expect(v.state.doc.toString()).toBe("/**\n * a b\n * ```\n * c\n * ```\n * d e\n */");
+  });
+
+  it.each(["// ```", "// ~~~~", "// see <pre>", "// ```x``` y"])("does not take %s without an end for code", (line) => {
+    const v = make(`${line}\n//\n// a\n// b|`, java());
+    fillParagraph(v, 80);
+    expect(show(v)).toBe(`${line}\n//\n// a b|`);
+  });
+
+  it("does not take a <pre> named in the text for code", () => {
+    for (const mention of ["{@code <pre>}", "`<pre>`", "<pre>"]) {
+      const v = make(`/**\n * Formats ${mention} blocks|\n * in text.\n *\n * <pre>\n * x\n * </pre>\n */`, java());
+      fillParagraph(v, 80);
+      expect(show(v)).toContain(` * Formats ${mention} blocks| in text.\n *\n * <pre>\n * x\n`);
+    }
+  });
+
+  it("does not look for a fence outside the comment", () => {
+    const v = make("// ```\nint a;\n// b\n// c|\nint d;\n// ```", java());
+    fillParagraph(v, 80);
+    expect(show(v)).toBe("// ```\nint a;\n// b c|\nint d;\n// ```");
+  });
+
+  it("keeps list items apart and lines up the text of an item", () => {
+    const v = make("// Steps:\n// - one two\n//   three| four\n// - five\n// 1. six", java());
+    fillParagraph(v, 13);
+    expect(show(v)).toBe("// Steps:\n// - one two\n//   three|\n//   four\n// - five\n// 1. six");
+    fillParagraph(v, 80);
+    expect(show(v)).toBe("// Steps:\n// - one two three| four\n// - five\n// 1. six");
+  });
+
+  it("keeps a list marker next to its text and the space after it", () => {
+    const v = make("// - https://example.com/long|", java());
+    expect(fillParagraph(v, 12)).toBe(true);
+    expect(show(v)).toBe("// - https://example.com/long|");
+    const wide = make("// -   one two three four|", java());
+    fillParagraph(wide, 15);
+    expect(show(wide)).toBe("// -   one two\n//     three\n//     four|");
+    fillParagraph(wide, 80);
+    expect(show(wide)).toBe("// -   one two three four|");
+    const caret = make("// 1|. one\n//    two", java());
+    fillParagraph(caret, 80);
+    expect(show(caret)).toBe("// 1|. one two");
+  });
+
+  it("takes a number after text for a list item only if it continues a list", () => {
+    const v = make("// It came in|\n// 2024. It replaced\n// the old one.", java());
+    fillParagraph(v, 80);
+    expect(show(v)).toBe("// It came in| 2024. It replaced the old one.");
+    const list = make("// 1. one\n// 2. two|\n//    three\n// 3. four", java());
+    fillParagraph(list, 80);
+    expect(show(list)).toBe("// 1. one\n// 2. two| three\n// 3. four");
+    const aligned = "//  8. eight\n//  9. nine|\n// 10. ten";
+    const right = make(aligned, java());
+    fillParagraph(right, 80);
+    expect(show(right)).toBe(aligned);
+  });
+
+  it("fills a line that starts with a pipe but is not a table row", () => {
+    const v = make("|// a string\n// | number\n// || null", java());
+    fillParagraph(v, 80);
+    expect(v.state.doc.toString()).toBe("// a string | number || null");
+  });
+
+  it.each([
+    ["// - ```js\n//   a();\n//   b();\n//   ```\n// c|\n// d\n// ```ts\n// e();\n// ```", "// c\n// d", "// c d"],
+    ["/**\n * @returns ```json\n * {}\n * ```\n * c|\n * d\n * ```\n * e\n * ```\n */", " * c\n * d", " * c d"],
+  ])("sees a fence that opens after a list marker or a tag: %j", (text, from, to) => {
+    const v = make(text, java());
+    fillParagraph(v, 80);
+    expect(v.state.doc.toString()).toBe(text.replace("|", "").replace(from, to));
+    v.dispatch({ selection: EditorSelection.cursor(v.state.doc.line(3).to) });
+    expect(fillParagraph(v, 80)).toBe(false);
+  });
+
+  it("tells the text of a list from code by its indentation in Rust", async () => {
+    const rust = [await load("Rust"), documentLanguage.of("rust")];
+    const nested = make("/// - Foo\n///\n///     - one|\n///       two\nfn f() {}", rust);
+    fillParagraph(nested, 80);
+    expect(show(nested)).toBe("/// - Foo\n///\n///     - one| two\nfn f() {}");
+    for (const text of [
+      "/// - Foo\n///\n///       a();|\n///       b();\nfn f() {}",
+      "/// It came in\n/// 2024. It replaced\n///\n///     a();|\n///     b();\nfn f() {}",
+      "/// - Foo\n///\n/// Text.\n///\n///     a();|\n///     b();\nfn f() {}",
+    ]) {
+      const v = make(text, rust);
+      expect(fillParagraph(v, 80)).toBe(false);
+      expect(show(v)).toBe(text);
+    }
+  });
+
+  it("tells a list from code by its first line in Go", async () => {
+    const go = [await load("Go"), documentLanguage.of("go")];
+    const list = make("// Text:\n//\t- one|\n//\t  two\npackage a", go);
+    fillParagraph(list, 80);
+    expect(show(list)).toBe("// Text:\n//\t- one| two\npackage a");
+    const item = make("// - one|\n//   two\npackage a", go);
+    fillParagraph(item, 80);
+    expect(show(item)).toBe("// - one| two\npackage a");
+    const yaml = "// Text:\n//\ta:\n//\t- one|\n//\t- two\npackage a";
+    const code = make(yaml, go);
+    expect(fillParagraph(code, 80)).toBe(false);
+    expect(show(code)).toBe(yaml);
+  });
+
+  it("does not make a list item of a dash or a number in the text", () => {
+    const v = make("// aaa bbb - ccc| 10. ddd", java());
+    fillParagraph(v, 11);
+    expect(show(v)).toBe("// aaa\n// bbb -\n// ccc| 10.\n// ddd");
+    fillParagraph(v, 80);
+    expect(show(v)).toBe("// aaa bbb - ccc| 10. ddd");
   });
 
   it("keeps the other carets", () => {
