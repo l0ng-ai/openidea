@@ -30,6 +30,7 @@ function wrapFs(base: MemoryFs, isMissing: () => boolean): ProjectFs {
     rename: (a, b) => base.rename(a, b),
     delete: (p) => base.delete(p),
     copy: (a, b) => base.copy(a, b),
+    copyAll: (copies) => base.copyAll(copies),
     sameFile: (a, b) => base.sameFile(a, b),
     importLocal: (a, b) => base.importLocal(a, b),
     refresh: (paths) => base.refresh(paths),

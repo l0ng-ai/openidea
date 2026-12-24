@@ -298,6 +298,8 @@ pub enum EventKind {
     /// `paths` are bounded, deduplicated workspace paths; `full` asks for a full
     /// `problems` refresh when the change cannot be described by paths.
     ProblemsChangedPaths,
+    /// A window of the IDE took the focus (API 1.26).
+    WindowFocused,
     /// A project was closed (or its window closed): the project root path.
     ProjectClosed,
     /// Paths outside the project watched with `events.watch-paths` changed (API 1.18).
@@ -322,7 +324,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -345,6 +347,7 @@ impl EventKind {
         Self::VcsChanged,
         Self::ProblemsChanged,
         Self::ProblemsChangedPaths,
+        Self::WindowFocused,
         Self::ProjectClosed,
         Self::WatchedFilesChanged,
         Self::ProjectTreeExpanded,
@@ -380,6 +383,7 @@ impl EventKind {
             Self::VcsChanged => "vcs-changed",
             Self::ProblemsChanged => "problems-changed",
             Self::ProblemsChangedPaths => "problems-changed-paths",
+            Self::WindowFocused => "window-focused",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
@@ -664,6 +668,8 @@ pub enum WorkbenchEvent {
     /// Problems of specific files changed (API 1.26); plugins re-read those
     /// paths with `problems(Some(path))` or everything on `full`.
     ProblemsChangedPaths(ProblemsChangedPathsEvent),
+    /// The window reporting it took the focus (API 1.26).
+    WindowFocused,
     /// A project closed (API 1.18); payload is the canonical absolute root path.
     ProjectClosed(String),
     /// Changes to paths outside the project watched with `events.watch-paths` (API 1.18);
@@ -712,6 +718,7 @@ impl WorkbenchEvent {
             Self::VcsChanged(_) => EventKind::VcsChanged,
             Self::ProblemsChanged => EventKind::ProblemsChanged,
             Self::ProblemsChangedPaths(_) => EventKind::ProblemsChangedPaths,
+            Self::WindowFocused => EventKind::WindowFocused,
             Self::ProjectClosed(_) => EventKind::ProjectClosed,
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
             Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,
@@ -991,56 +998,6 @@ pub fn websocket_capability(url: &str) -> Result<ide_extension::Capability, Stri
     };
     parsed.set_scheme(scheme).map_err(|()| "invalid WebSocket URL".to_owned())?;
     net_capability(parsed.as_str())
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_restart_backoff_doubles_up_to_a_minute() {
-        let limits = Limits { restart_backoff: Duration::from_millis(150), ..Limits::default() };
-        let waits: Vec<u128> = (1..=4).map(|n| limits.backoff(n).as_millis()).collect();
-        assert_eq!(waits, [150, 300, 600, 1200]);
-        assert_eq!(limits.backoff(30), Duration::from_millis(150 * 64), "the factor stops growing");
-        let long = Limits { restart_backoff: Duration::from_secs(10), ..Limits::default() };
-        assert_eq!(long.backoff(5), Duration::from_secs(60));
-    }
-
-    use super::*;
-
-    #[test]
-    fn net_hosts() {
-        assert_eq!(net_host("https://API.example.com:8443/v1?x").unwrap(), "api.example.com");
-        assert_eq!(net_host("http://localhost:11434/api").unwrap(), "localhost");
-        assert_eq!(net_host("https://user:pw@h.io/").unwrap(), "h.io");
-        assert_eq!(
-            net_capability("http://example.com/").unwrap(),
-            ide_extension::Capability::NetHttp("example.com".into())
-        );
-        for (url, host) in [
-            ("https://EXAMPLE.com.:8443/", "example.com"),
-            ("https://bücher.example/", "xn--bcher-kva.example"),
-            ("https://xn--bcher-kva.example/", "xn--bcher-kva.example"),
-            ("https://127.1/", "127.0.0.1"),
-            ("https://[0:0:0:0:0:0:0:1]:8443/", "::1"),
-            ("https://sub.example.com/", "sub.example.com"),
-        ] {
-            assert_eq!(net_host(url).unwrap(), host);
-        }
-        assert_ne!(net_host("https://аpi.example/").unwrap(), net_host("https://api.example/").unwrap());
-        assert_eq!(
-            websocket_capability("wss://Collab.example.com/socket?room=1").unwrap(),
-            ide_extension::Capability::Net("collab.example.com".into())
-        );
-        assert_eq!(
-            websocket_capability("ws://localhost:9000/").unwrap(),
-            ide_extension::Capability::Net("localhost".into())
-        );
-        assert!(websocket_capability("https://example.com/").is_err());
-        assert!(net_host("file:///etc/passwd").is_err());
-        assert!(net_host("example.com").is_err());
-        assert!(net_host("https://*.example.com/").is_err());
-        assert!(net_host("https://./").is_err());
-    }
 }
 
 /// The document a provider request is about.
@@ -1942,4 +1899,54 @@ pub struct PluginDatabaseQueryResult {
 pub struct EditorTabPresentation {
     pub title: Option<String>,
     pub tooltip: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_restart_backoff_doubles_up_to_a_minute() {
+        let limits = Limits { restart_backoff: Duration::from_millis(150), ..Limits::default() };
+        let waits: Vec<u128> = (1..=4).map(|n| limits.backoff(n).as_millis()).collect();
+        assert_eq!(waits, [150, 300, 600, 1200]);
+        assert_eq!(limits.backoff(30), Duration::from_millis(150 * 64), "the factor stops growing");
+        let long = Limits { restart_backoff: Duration::from_secs(10), ..Limits::default() };
+        assert_eq!(long.backoff(5), Duration::from_secs(60));
+    }
+
+    use super::*;
+
+    #[test]
+    fn net_hosts() {
+        assert_eq!(net_host("https://API.example.com:8443/v1?x").unwrap(), "api.example.com");
+        assert_eq!(net_host("http://localhost:11434/api").unwrap(), "localhost");
+        assert_eq!(net_host("https://user:pw@h.io/").unwrap(), "h.io");
+        assert_eq!(
+            net_capability("http://example.com/").unwrap(),
+            ide_extension::Capability::NetHttp("example.com".into())
+        );
+        for (url, host) in [
+            ("https://EXAMPLE.com.:8443/", "example.com"),
+            ("https://bücher.example/", "xn--bcher-kva.example"),
+            ("https://xn--bcher-kva.example/", "xn--bcher-kva.example"),
+            ("https://127.1/", "127.0.0.1"),
+            ("https://[0:0:0:0:0:0:0:1]:8443/", "::1"),
+            ("https://sub.example.com/", "sub.example.com"),
+        ] {
+            assert_eq!(net_host(url).unwrap(), host);
+        }
+        assert_ne!(net_host("https://аpi.example/").unwrap(), net_host("https://api.example/").unwrap());
+        assert_eq!(
+            websocket_capability("wss://Collab.example.com/socket?room=1").unwrap(),
+            ide_extension::Capability::Net("collab.example.com".into())
+        );
+        assert_eq!(
+            websocket_capability("ws://localhost:9000/").unwrap(),
+            ide_extension::Capability::Net("localhost".into())
+        );
+        assert!(websocket_capability("https://example.com/").is_err());
+        assert!(net_host("file:///etc/passwd").is_err());
+        assert!(net_host("example.com").is_err());
+        assert!(net_host("https://*.example.com/").is_err());
+        assert!(net_host("https://./").is_err());
+    }
 }

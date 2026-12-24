@@ -5,7 +5,7 @@ import { create } from "zustand";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { useScopeContext, type NamedScope } from "@/platform/scopes";
-import { useOccurrenceNavigator } from "@/workbench/contributions";
+import { maybeEditorService, useOccurrenceNavigator } from "@/workbench/contributions";
 import {
   EmptyState,
   IconButton,
@@ -21,7 +21,7 @@ import {
   type TreeRowState,
   T,
 } from "@/ui";
-import { openLocation } from "./ipc";
+import { isUnplaced } from "@/editor/navigation/structureNav";
 import {
   closeHierarchyTab,
   collapseAllHierarchy,
@@ -34,6 +34,7 @@ import {
   hierarchyTitle,
   hierarchyTarget,
   loadChildren,
+  placedItem,
   prefetchLevel,
   refreshHierarchy,
   noneFoundLabel,
@@ -327,8 +328,21 @@ export function HierarchyView() {
     if (n.kind === "item") return hierarchyTarget(mode, direction, n.node.item);
     return root ? { path: root.path, line: root.line, col: root.col } : null;
   };
-  const show = (n: Node, focus: boolean) => {
-    const t = targetOf(n);
+  /**
+   * A row the server gave no place takes a request to open: the last one asked for wins, unless
+   * another file than the row before's was opened meanwhile.
+   */
+  const lastShown = useRef<{ turn: number; path?: string }>({ turn: 0 });
+  const show = async (n: Node, focus: boolean) => {
+    const shown = lastShown.current;
+    const turn = ++shown.turn;
+    const activePath = () => maybeEditorService()?.activePath();
+    const from = activePath();
+    const item = n.kind === "root" ? root?.unplaced : n.node.item;
+    const placed = item && isUnplaced(item) ? await placedItem(item) : null;
+    if (turn !== shown.turn || ![from, shown.path].includes(activePath())) return;
+    const t = placed ? hierarchyTarget(mode, direction, placed) : targetOf(n);
+    shown.path = t?.path;
     if (t) void openCodeLocation(t.path, { line: t.line, col: t.col }, { focus });
   };
 
@@ -336,7 +350,7 @@ export function HierarchyView() {
   useOccurrenceNavigator("hierarchy", (dir, focus) => {
     const step = tree.current?.selectOccurrence(dir);
     if (!step) return null;
-    show(step.node as Node, focus);
+    void show(step.node as Node, focus);
     return step;
   });
 
@@ -446,15 +460,12 @@ export function HierarchyView() {
           handleRef={tree}
           isOccurrence={() => true}
           onSelectionChange={(_sel, n) => {
-            if (n && useHierarchyOptions.getState().autoscroll) show(n, false);
+            if (n && useHierarchyOptions.getState().autoscroll) void show(n, false);
           }}
           renderNode={renderNode}
           activateExpandable
           multiSelect={false}
-          onActivate={(n) => {
-            const target = n.kind === "root" ? root : hierarchyTarget(mode, direction, n.node.item);
-            void openLocation(target.path, target.line, target.col);
-          }}
+          onActivate={(n) => void show(n, true)}
         />
       </div>
     </div>

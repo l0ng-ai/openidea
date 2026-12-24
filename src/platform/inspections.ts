@@ -272,6 +272,10 @@ export const CONFLICT_MARKERS_INSPECTION = "builtin:merge-conflict-markers";
 export const HTTP_JSON_BODY_PRODUCER = "http-json-body";
 export const HTTP_JSON_BODY_INSPECTION = "builtin:http-json-body";
 
+/** Names in a Gradle version catalog without an entry (`features/build-tools/unresolvedCatalogReferences.ts`). */
+export const GRADLE_CATALOG_REFERENCE_PRODUCER = "gradle-catalog-unresolved-reference";
+export const GRADLE_CATALOG_REFERENCE_INSPECTION = "builtin:gradle-catalog-unresolved-reference";
+
 /** Duplicate `<dependency>` declarations in Maven POM files (`features/build-tools/pomDuplicateDependencies.ts`). */
 export const MAVEN_DUPLICATE_DEPENDENCIES_PRODUCER = "maven-duplicate-dependencies";
 export const MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION = "builtin:maven-duplicate-dependencies";
@@ -504,6 +508,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports JSON syntax errors in HTTP Client (.http / .rest) request bodies with a JSON Content-Type or a headerless JSON-like body, while accepting {{variable}} placeholders.",
     defaultLevel: "error",
+  },
+  {
+    id: GRADLE_CATALOG_REFERENCE_INSPECTION,
+    producer: GRADLE_CATALOG_REFERENCE_PRODUCER,
+    name: "Unresolved reference in version catalog",
+    group: "Gradle",
+    description:
+      "Reports version.ref values and bundle members in a Gradle version catalog that name no version or library of the catalog. Gradle rejects such a catalog.",
+    defaultLevel: "warning",
   },
   {
     id: MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,

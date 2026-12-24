@@ -367,8 +367,9 @@ impl ReportedAndroid {
     /// source set folders as [`ReportedRoot::Hidden`] (left unmarked, as in Android Studio).
     pub fn roots(&self, variant: &AndroidVariant, build_dir: Option<&Path>) -> Vec<(PathBuf, ReportedRoot)> {
         let mut out: Vec<(PathBuf, ReportedRoot)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut push = |dir: PathBuf, kind: ReportedRoot| {
-            if !out.iter().any(|(d, _)| *d == dir) {
+            if seen.insert(dir.clone()) {
                 out.push((dir, kind));
             }
         };

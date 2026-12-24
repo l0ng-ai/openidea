@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentEvent, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
@@ -36,6 +37,9 @@ vi.mock("@/platform/ipc", async (original) => {
         for (const event of backend.during) channel.onmessage(event);
         if (backend.fail) throw new Error(backend.fail);
         return { status: "ok" as const, data: backend.tasks };
+      },
+      get agentConversation(): ReturnType<typeof conversationOf> {
+        return conversationOf(this.agentEntries);
       },
       agentEntries: async () => {
         backend.entriesCalls += 1;

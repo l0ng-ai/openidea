@@ -220,6 +220,9 @@ pub(crate) struct Snapshot {
     ignore_sizes: Vec<u64>,
     ignore_present: Vec<bool>,
     ignore_external: Vec<bool>,
+    /// A file or a folder below the root was left out, which a warm start would not see.
+    files_left_out: bool,
+    folders_left_out: bool,
 }
 
 impl Snapshot {
@@ -231,11 +234,12 @@ impl Snapshot {
         &self.filter
     }
 
-    /// Whether a folder or ignore file name was not valid UTF-8 when written: such a snapshot is
-    /// treated as one that cannot pass the folder and ignore-file checks of a warm start, which
-    /// look the lossy name up on disk. (A lossy file name fails the later file check instead.)
-    pub(crate) fn has_lossy_names(&self) -> bool {
-        self.dirs.contains('\u{FFFD}') || self.ignore_paths.contains('\u{FFFD}')
+    pub(crate) fn files_left_out(&self) -> bool {
+        self.files_left_out
+    }
+
+    pub(crate) fn folders_left_out(&self) -> bool {
+        self.folders_left_out
     }
 
     pub(crate) fn dirs_len(&self) -> usize {
@@ -562,7 +566,8 @@ impl Store {
             tracing::warn!("index cache {}: {e}", cache_dir.display());
             return None;
         }
-        let stamp = format!("{SCHEMA}\n{}\n{fingerprint}\n{}", env!("INDEX_SOURCE_HASH"), root.display());
+        // `Debug` escapes what is not UTF-8, so roots whose names read alike get different stamps.
+        let stamp = format!("{SCHEMA}\n{}\n{fingerprint}\n{root:?}", env!("INDEX_SOURCE_HASH"));
         Some(Self {
             db: RwLock::new(None),
             snapshot: cache_dir.join("index.snapshot"),
@@ -690,9 +695,12 @@ impl Store {
         let mut snap = Snapshot { filter: filter.stamp(), stamp: self.stamp.clone(), ..Default::default() };
         let mut dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         dirs.insert(String::new());
-        for dir in filter.dirs(root) {
-            if let Ok(rel) = dir.strip_prefix(root) {
-                dirs.insert(rel.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned());
+        for dir in filter.dirs(root).iter().filter(|dir| *dir != root) {
+            match filter.saved_name(dir) {
+                Some(name) => {
+                    dirs.insert(name.into_owned());
+                }
+                None => snap.folders_left_out = true,
             }
         }
         snap.rel_ends.reserve_exact(data.file_count as usize);
@@ -700,7 +708,13 @@ impl Store {
         snap.symbols.reserve_exact(data.symbol_count as usize);
         // Where each container of the file being written is in `snap.text`.
         let mut containers = Containers::new();
-        for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
+        for e in data.files.iter().flatten() {
+            // Loading joins the saved name to the root, which has to give this file back.
+            if !filter.is_saved_as(&e.path, &e.rel) {
+                // A file of an outside content root is never saved, so it is not one left out.
+                snap.files_left_out |= e.path.starts_with(root);
+                continue;
+            }
             containers.clear();
             // Siblings share a directory: allocate only when it is not already known.
             let dir = e.dir().trim_end_matches('/');
@@ -798,12 +812,16 @@ impl Store {
                 let changed = path.strip_prefix(root).unwrap_or(&path);
                 return Ok(Some(changed.to_string_lossy().replace('\\', "/")));
             }
-            snap.ignore_paths.push_str(&path.to_string_lossy());
+            // One below the root is in a listed folder, so it has a saved name; an external one is
+            // only compared, since the next start lists the same paths.
+            let is_external = external.contains(&path);
+            let saved = filter.saved_name(&path).filter(|_| !is_external);
+            snap.ignore_paths.push_str(&saved.unwrap_or_else(|| path.to_string_lossy()));
             snap.ignore_ends.push(fit(snap.ignore_paths.len())?);
             snap.ignore_mtimes.push(if present { mtime } else { 0 });
             snap.ignore_sizes.push(if present { meta.as_ref().map_or(0, |m| m.len()) } else { 0 });
             snap.ignore_present.push(present);
-            snap.ignore_external.push(external.contains(&path));
+            snap.ignore_external.push(is_external);
         }
         fit(snap.rels.len())?;
         fit(snap.text.len())?;

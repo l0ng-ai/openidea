@@ -1,7 +1,7 @@
 use super::Channel;
 use crate::{Host, Project};
 use ide_command::command;
-use ide_core::{IdeError, IdeResult, IpcBytes, RequestId};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcBytes, RequestId};
 use ide_vfs::FileEntry;
 use ide_workspace::DeletionUndo;
 use serde::{Deserialize, Serialize};
@@ -315,7 +315,7 @@ pub async fn fs_refresh(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeRe
     .await
 }
 
-fn notify_vcs_of_created_file(project: &Project, path: &Path) {
+pub(super) fn notify_vcs_of_created_file(project: &Project, path: &Path) {
     let paths = &[path.to_path_buf()];
     let result = project.with_backend_of(path, |backend| match super::svn::as_svn(backend) {
         // New SVN paths go through the same frontend confirmation as Git's.
@@ -599,6 +599,48 @@ pub async fn fs_copy(host: &Host, window: &str, from: PathBuf, to: PathBuf) -> I
     .await
 }
 
+/// How far a copy is: `path` is the item being copied, below the folder it is copied from.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct CopyProgress {
+    pub done: u32,
+    pub total: u32,
+    pub path: String,
+}
+
+/// Copies files and folders in order; why each one could not be copied. Cancelling removes the one
+/// being copied and leaves out the rest.
+pub(super) fn copy_items(
+    copies: &[ide_workspace::FileMove],
+    cancel: &CancellationToken,
+    on_progress: &Channel<CopyProgress>,
+) -> Vec<Option<IdeError>> {
+    let mut total = copies.len() as u32;
+    for c in copies {
+        // What can't be read is reported by its copy.
+        total += ide_vfs::count_items(&c.from, cancel).unwrap_or(0);
+    }
+    let mut done = 0;
+    let mut last: Option<std::time::Instant> = None;
+    let mut step = |item: &Path, top: &Path| {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if last.is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(80)) {
+            let path = top.parent().and_then(|dir| item.strip_prefix(dir).ok()).unwrap_or(item);
+            let path = path.to_string_lossy().into_owned();
+            let _ = on_progress.send(CopyProgress { done, total: total.max(done), path });
+            last = Some(std::time::Instant::now());
+        }
+        done += 1;
+        Ok(())
+    };
+    let copy = |c: &ide_workspace::FileMove| {
+        step(&c.from, &c.from)?;
+        ide_workspace::file_ops::copy_with(&c.from, &c.to, &mut |item| step(item, &c.from))
+    };
+    copies.iter().map(copy).map(Result::err).collect()
+}
+
 /// Whether both paths reach the same file, however they are spelled; fails when either is missing.
 #[command(trust = always)]
 pub async fn fs_same_file(host: &Host, a: PathBuf, b: PathBuf) -> IdeResult<bool> {
@@ -773,10 +815,14 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileLinesQuery, copy_entry, fs_canonicalize, fs_read_file_lines, inside_any_root, window_project};
+    use super::{
+        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_read_file_lines, inside_any_root,
+        window_project,
+    };
+    use crate::ops::Channel;
     use crate::{Host, HostConfig};
     use ide_core::error::ErrorKind;
-    use ide_core::{Pos, Range, TextEdit};
+    use ide_core::{CancellationToken, Pos, Range, TextEdit};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -920,6 +966,46 @@ mod tests {
         assert_eq!(got[1], Some(vec![Some("unsaved".into())]));
         assert_eq!(got[2], None);
         assert_eq!(got[3], Some(vec![None]));
+    }
+
+    #[test]
+    fn a_folder_copy_reports_progress_and_a_cancelled_one_leaves_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |path: &str| tmp.path().join(path);
+        std::fs::create_dir_all(at("from/sub")).unwrap();
+        for i in 0..20 {
+            std::fs::write(at(&format!("from/sub/{i}.txt")), "x").unwrap();
+        }
+        std::fs::write(at("one.txt"), "1").unwrap();
+        let copy = |from: &str, to: &str| ide_workspace::FileMove { from: at(from).into(), to: at(to).into() };
+
+        let seen = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let channel = Channel::new(move |p: CopyProgress| sink.lock().push(p));
+        let copies = [copy("from", "to"), copy("one.txt", "two.txt")];
+        let failed = copy_items(&copies, &CancellationToken::new(), &channel);
+        assert!(failed.iter().all(Option::is_none), "{failed:?}");
+        assert_eq!(std::fs::read_dir(at("to/sub")).unwrap().count(), 20);
+        assert!(at("two.txt").exists());
+        let first = seen.lock()[0].clone();
+        assert_eq!((first.done, first.total, first.path.as_str()), (0, 23, "from"));
+
+        // Cancelled inside the folder: what was copied of it goes, and the rest isn't started.
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let channel = Channel::new(move |_: CopyProgress| stop.cancel());
+        let copies = [copy("from", "gone"), copy("one.txt", "three.txt"), copy("missing", "four.txt")];
+        let failed = copy_items(&copies, &cancel, &channel);
+        assert!(
+            failed.iter().all(|e| e.as_ref().is_some_and(|e| matches!(e.kind, ErrorKind::Cancelled))),
+            "{failed:?}"
+        );
+        assert!(!at("gone").exists() && !at("three.txt").exists() && at("from/sub/19.txt").exists());
+
+        // An existing destination is refused and kept.
+        let channel = Channel::new(|_: CopyProgress| {});
+        assert!(copy_items(&[copy("from", "to")], &CancellationToken::new(), &channel)[0].is_some());
+        assert!(at("to/sub/19.txt").exists());
     }
 
     #[tokio::test]

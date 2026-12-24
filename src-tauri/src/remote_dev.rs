@@ -2861,7 +2861,7 @@ async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Du
         "project_trust_status" | "project_trust_set" | "project_current" => {
             return open_request(peer, "invoke", call, snapshot_timeout).await;
         }
-        "agent_entries" => Some("Loading the conversation timed out. Try again."),
+        "agent_entries" | "agent_conversation" => Some("Loading the conversation timed out. Try again."),
         "agent_providers" => Some("Loading agents timed out. Try again."),
         _ => None,
     };

@@ -23,6 +23,7 @@ import {
   type GitVcsRoot,
 } from "./originRemote";
 import { branchLabel, isBusy } from "./model";
+import { isWorktreeSession } from "./worktreePath";
 import {
   collectGhCdDirs,
   extractSessionAssets,
@@ -195,26 +196,24 @@ export function SessionAssets({
   }, [windowRoot]);
 
   const rootPaths = useMemo(() => (gitRoots ? gitRoots.map((r) => r.root) : null), [gitRoots]);
+  const isWorktree = isWorktreeSession(task, windowRoot);
   const taskRepoRoot = useMemo(() => {
     if (gitRoots === undefined) return undefined;
     if (gitRoots === null) return legacyRepoRoot;
     if (rootPaths!.length === 0) return null;
     if (rootPaths!.length === 1) return rootPaths![0]!;
-    return (
-      ownerRepoRoot(task.cwd, rootPaths!) ??
-      (task.isolation === "worktree" ? ownerRepoRoot(task.projectRoot, rootPaths!) : null)
-    );
-  }, [gitRoots, legacyRepoRoot, rootPaths, task.cwd, task.isolation, task.projectRoot]);
+    return ownerRepoRoot(task.cwd, rootPaths!) ?? (isWorktree ? ownerRepoRoot(task.projectRoot, rootPaths!) : null);
+  }, [gitRoots, isWorktree, legacyRepoRoot, rootPaths, task.cwd, task.projectRoot]);
 
   const canQueryTaskRepo = gitRoots === null || (gitRoots !== undefined && taskRepoRoot !== null);
   const activeBranch = useMemo(() => {
-    if (task.isolation === "worktree") return branchLabel(task.branch) || task.branch;
+    if (isWorktree) return branchLabel(task.branch) || task.branch;
     if (gitRoots === undefined) return null;
     if (gitRoots === null) return head;
     if (!taskRepoRoot) return null;
     const matched = gitRoots.find((r) => r.root === taskRepoRoot);
     return matched && matched.head !== undefined ? matched.head : head;
-  }, [gitRoots, head, task.branch, task.isolation, taskRepoRoot]);
+  }, [gitRoots, head, isWorktree, task.branch, taskRepoRoot]);
 
   const cdDirs = useMemo(
     () => collectGhCdDirs(entries, task.cwd, home),
