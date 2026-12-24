@@ -106,9 +106,9 @@ async fn replace_all_covers_matches_past_the_limit() {
             .map(|(path, at)| {
                 let path = root.join(path).into();
                 if case.all_in_scope {
-                    ReplaceTarget { path, only: None, skip: Some(at.clone()) }
+                    ReplaceTarget { path, only: None, skip: Some(at.clone()), found: None }
                 } else {
-                    ReplaceTarget { path, only: Some(at.clone()), skip: None }
+                    ReplaceTarget { path, only: Some(at.clone()), skip: None, found: None }
                 }
             })
             .collect();
@@ -228,8 +228,8 @@ async fn replace_reports_edits_retained_in_an_open_buffer_after_a_save_failure()
         r"😀\n$1\n".into(),
         false,
         vec![
-            ReplaceTarget { path: open.clone().into(), only: None, skip: None },
-            ReplaceTarget { path: saved.clone().into(), only: None, skip: None },
+            ReplaceTarget { path: open.clone().into(), only: None, skip: None, found: None },
+            ReplaceTarget { path: saved.clone().into(), only: None, skip: None, found: None },
         ],
         false,
         ops::Channel::new(move |event| out.lock().unwrap().push(event)),
@@ -270,7 +270,7 @@ async fn a_replacement_with_an_unknown_group_changes_no_file() {
             query(r"(\w+)\.old", true),
             "$name".into(),
             false,
-            names.map(|n| ReplaceTarget { path: root.join(n).into(), only: None, skip: None }).into(),
+            names.map(|n| ReplaceTarget { path: root.join(n).into(), only: None, skip: None, found: None }).into(),
             all_in_scope,
             ops::Channel::new(|_| {}),
         )
@@ -288,6 +288,7 @@ async fn a_replacement_with_an_unknown_group_changes_no_file() {
         "$2".into(),
         false,
         root.join("a.txt"),
+        None,
         None,
     );
     assert_eq!(preview.await.unwrap_err().message, "Invalid replacement: the pattern has no group 2");

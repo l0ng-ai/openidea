@@ -127,7 +127,17 @@ async fn completion_answer(
     let lsp = project.lsp.clone();
     let (target, cancel) = begin_position_request(host, window, request, doc, pos).await?;
     let resources = super::android_resources::completions(host, window, doc, pos, cancel.clone()).await;
-    let mut result = lsp.completion(target, pos, trigger.clone(), cancel).await;
+    // Ask the language server and plugin providers concurrently. Plugin completion is often
+    // available immediately even when a cold language server takes seconds to respond.
+    let (mut result, answer) = if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Completion)
+    {
+        tokio::join!(lsp.completion(target, pos, trigger.clone(), cancel), async {
+            let ask = move || plugins.provide_completion_for_editor(&d, pos, trigger.as_deref(), None);
+            Some(plugin_call(ask).await.unwrap_or_default())
+        },)
+    } else {
+        (lsp.completion(target, pos, trigger, cancel).await, None)
+    };
     host.end_request(request);
     if !resources.is_empty() {
         let mut list = result.unwrap_or(CompletionList { is_incomplete: false, items: Vec::new() });
@@ -135,10 +145,7 @@ async fn completion_answer(
         result = Ok(list);
     }
     // Plugin providers (`[[contributes.providers]]`) add theirs.
-    let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Completion) else { return result };
-    let answer = plugin_call(move || plugins.provide_completion_for_editor(&d, pos, trigger.as_deref(), None))
-        .await
-        .unwrap_or_default();
+    let Some(answer) = answer else { return result };
     if answer.items.is_empty() && answer.incomplete.is_empty() {
         return if answer.covered {
             Ok(result.unwrap_or(CompletionList { is_incomplete: true, items: Vec::new() }))

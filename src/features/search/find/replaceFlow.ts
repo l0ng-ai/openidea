@@ -7,11 +7,12 @@
 import { Channel } from "@tauri-apps/api/core";
 import { editorsFor, whenAllSynced, whenSynced } from "@/editor/api";
 import { comparePos } from "@/editor/lsp/positions";
-import { tx } from "@/platform/i18n";
+import { tx, txTemplate } from "@/platform/i18n";
 import {
   call,
   commands,
   nextRequestId,
+  type FileMatches,
   type Pos,
   type ReplaceEvent,
   type ReplacePreview,
@@ -75,9 +76,21 @@ function positionsByFile(usages: readonly Usage[]): Map<string, Pos[]> {
   return byPath;
 }
 
-/** Backend targets for `usages`, one per file in first-seen order, with explicit positions. */
-export function replaceTargets(usages: readonly Usage[]): ReplaceTarget[] {
-  return [...positionsByFile(usages)].map(([path, only]) => ({ path, only }));
+/** The search results of a file, by path. */
+export type ResultsOf = (path: string) => FileMatches | undefined;
+
+/**
+ * Backend targets for `usages`, one per file in first-seen order, with explicit positions and the
+ * results they are in: the backend skips a match whose result is no longer there.
+ */
+export function replaceTargets(usages: readonly Usage[], resultsOf: ResultsOf): ReplaceTarget[] {
+  return [...positionsByFile(usages)].map(([path, only]) => {
+    const wanted = new Set(only.map((p) => `${p.line}:${p.col}`));
+    const found = resultsOf(path)?.matches.filter((m) =>
+      m.ranges.some(([start]) => wanted.has(`${m.line}:${start + m.textOffset}`)),
+    );
+    return { path, only, found };
+  });
 }
 
 /**
@@ -141,6 +154,26 @@ export function remapExcluded(marks: ReplaceMarks, applied: readonly AppliedRepl
   }
   return { ...marks, excluded };
 }
+
+/** The first file of results that a replace skipped matches of: it is the same while results stream in. */
+const outdated = new WeakSet<FileMatches>();
+
+export function markOutdated(files: readonly FileMatches[]) {
+  if (files[0]) outdated.add(files[0]);
+}
+
+/**
+ * Whether results no longer say what the files hold. A replace then only searches again: at a
+ * position found before, there can be another match that reads the same.
+ */
+export const isOutdated = (files: readonly FileMatches[]): boolean => !!files[0] && outdated.has(files[0]);
+
+export const SEARCH_AGAIN_NOTICE = {
+  group: "search",
+  level: "warning",
+  title: "Files changed since the search, so it runs again. Review the results, then replace again.",
+  key: "search.replace",
+} as const;
 
 export interface ReplaceCounts {
   usages: number;
@@ -320,10 +353,13 @@ export function loadReplacePreview(
   replacement: string,
   preserveCase: boolean,
   path: string,
-  usages: readonly Usage[] | null,
+  usages: readonly Usage[],
+  resultsOf: ResultsOf,
 ): Promise<ReplacePreview> {
-  const only = usages ? usages.map((u) => ({ line: u.line, col: u.col })) : null;
-  return call(commands.replacePreview(query, replacement, preserveCase, path, only));
+  const target = replaceTargets(usages, resultsOf)[0];
+  return call(
+    commands.replacePreview(query, replacement, preserveCase, path, target?.only ?? [], target?.found ?? null),
+  );
 }
 
 /** Rejects when `replacement` can't be used with the query: a regex template naming a group it lacks. */
@@ -336,6 +372,34 @@ export function summaryText(s: ReplaceSummary): string {
   const files = `${s.files} file${s.files === 1 ? "" : "s"}`;
   if (s.unsaved) return unsavedSummaryText(s);
   return `${s.cancelled ? "Stopped after replacing" : "Replaced"} ${occ} in ${files}${s.failed ? ` (${s.failed} failed)` : ""}`;
+}
+
+/** The notification's title: {@link summaryText}, and how many matches were left alone. */
+export function replacedText(s: ReplaceSummary): string {
+  if (!s.skipped) return summaryText(s);
+  return tx`${txTemplate(s.unsaved ? summaryText(s) : replacedSentence(s))}, ${s.skipped} skipped because the file changed`;
+}
+
+/** Whole sentences, like {@link unsavedSummaryText}. */
+function replacedSentence({ replacements: n, files, failed, cancelled }: ReplaceSummary): string {
+  if (cancelled) {
+    if (failed) {
+      if (n === 1) return `Stopped after replacing 1 occurrence in 1 file (${failed} failed)`;
+      if (files === 1) return `Stopped after replacing ${n} occurrences in 1 file (${failed} failed)`;
+      return `Stopped after replacing ${n} occurrences in ${files} files (${failed} failed)`;
+    }
+    if (n === 1) return "Stopped after replacing 1 occurrence in 1 file";
+    if (files === 1) return `Stopped after replacing ${n} occurrences in 1 file`;
+    return `Stopped after replacing ${n} occurrences in ${files} files`;
+  }
+  if (failed) {
+    if (n === 1) return `Replaced 1 occurrence in 1 file (${failed} failed)`;
+    if (files === 1) return `Replaced ${n} occurrences in 1 file (${failed} failed)`;
+    return `Replaced ${n} occurrences in ${files} files (${failed} failed)`;
+  }
+  if (n === 1) return "Replaced 1 occurrence in 1 file";
+  if (files === 1) return `Replaced ${n} occurrences in 1 file`;
+  return `Replaced ${n} occurrences in ${files} files`;
 }
 
 /**

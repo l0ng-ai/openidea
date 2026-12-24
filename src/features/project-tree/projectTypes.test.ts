@@ -50,6 +50,24 @@ describe("automatic project types", () => {
     expect([...useProjectTree.getState().projectTypes.values()]).toEqual(Array(9).fill("go"));
     expect(backend.fsReadDir).toHaveBeenCalledTimes(9);
   });
+  it("does not take a native CMake solution for a .NET workspace (#13292)", async () => {
+    backend.fsReadDir.mockResolvedValue(ok([entry("CMakeLists.txt"), entry("Native.sln")]));
+    backend.fsReadText.mockResolvedValue(
+      ok('Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "ALL_BUILD", "Native/ALL_BUILD.vcxproj", "{1}"'),
+    );
+    initProjectTree("/cpp");
+    await waitFor(() => expect(useProjectTree.getState().projectTypes.get("/cpp")).toBe("cmake"));
+    expect(useProjectTree.getState().dotnet).toBe(false);
+  });
+  it("still takes a solution that lists a .NET project for .NET", async () => {
+    backend.fsReadDir.mockResolvedValue(ok([entry("App.sln")]));
+    backend.fsReadText.mockResolvedValue(
+      ok('Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "App", "App/App.csproj", "{1}"'),
+    );
+    initProjectTree("/net");
+    await waitFor(() => expect(useProjectTree.getState().dotnet).toBe(true));
+    expect(useProjectTree.getState().projectTypes.get("/net")).toBe("dotnet");
+  });
   it("finds a .NET solution whatever type wins, once every root was read", async () => {
     backend.fsReadDir.mockImplementation(async (root: string) =>
       ok(root === "/web" ? [entry("package.json"), entry("Shop.sln")] : [entry("go.mod")]),

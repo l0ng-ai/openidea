@@ -13,6 +13,7 @@ use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch}
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ignore::{WalkBuilder, WalkState};
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -146,13 +147,7 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
             whole_word: req.compiled.whole_word,
         },
     };
-    let mut searcher_builder = SearcherBuilder::new();
-    searcher_builder
-        .line_terminator(line_terminator())
-        .line_number(true)
-        .multi_line(req.compiled.multi_line)
-        .heap_limit(Some(crate::MAX_SEARCH_BUFFER_BYTES))
-        .binary_detection(BinaryDetection::quit(0));
+    let searcher_builder = searcher_builder(&req.compiled);
     let matcher = &req.compiled.matcher;
 
     // Explicitly listed files that only exist as unsaved buffers.
@@ -196,6 +191,44 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
         cancelled,
         elapsed_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
     })
+}
+
+fn searcher_builder(compiled: &Compiled) -> SearcherBuilder {
+    let mut builder = SearcherBuilder::new();
+    builder
+        .line_terminator(line_terminator())
+        .line_number(true)
+        .multi_line(compiled.multi_line)
+        .heap_limit(Some(crate::MAX_SEARCH_BUFFER_BYTES))
+        .binary_detection(BinaryDetection::quit(0));
+    builder
+}
+
+/// What a search without a match limit reports on `lines` of `text`.
+pub(crate) fn text_matches(
+    compiled: &Compiled,
+    text: &str,
+    lines: &HashSet<u32>,
+    context: Option<(SearchContext, &[LiteralRange])>,
+) -> Vec<LineMatch> {
+    let ctl = Control {
+        cancel: &CancellationToken::new(),
+        stop: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
+        limit_hit: AtomicBool::new(false),
+        matches: AtomicU32::new(0),
+        files: AtomicU32::new(0),
+        max: u32::MAX,
+        whole_word: compiled.whole_word,
+    };
+    // The text of a document has none.
+    let lone_crs = LoneCrs::default();
+    let context = context.map(|(context, literals)| (context, literals, without_bom(text)));
+    let mut sink = FileSink { wanted: Some(lines), ..FileSink::new(&compiled.matcher, &ctl, context, &lone_crs) };
+    if let Err(err) = searcher_builder(compiled).build().search_slice(&compiled.matcher, text.as_bytes(), &mut sink) {
+        tracing::debug!("search text: {err}");
+    }
+    sink.lines
 }
 
 /// Whether a walk of `roots` applies the ignore files above them. A directory scope on a
@@ -463,10 +496,20 @@ impl Ctx<'_> {
     }
 }
 
+/// FNV-1a of `text` with the line ends a document has, going on from `before`.
+pub(crate) fn checksum(before: Option<u32>, text: &[u8]) -> u32 {
+    let crlf = |i: usize| text[i] == b'\r' && text.get(i + 1) == Some(&b'\n');
+    let bytes = text.iter().enumerate().filter(|&(i, _)| !crlf(i)).map(|(_, &b)| if b == b'\r' { b'\n' } else { b });
+    bytes.fold(before.unwrap_or(0x811c_9dc5), |hash, b| (hash ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
+
 /// Keeps the first `budget` match ranges.
 fn truncate(lines: &mut Vec<LineMatch>, mut budget: usize) {
     lines.retain_mut(|line| {
-        line.ranges.truncate(budget);
+        if line.ranges.len() > budget {
+            line.ranges.truncate(budget);
+            line.rest = None;
+        }
         budget -= line.ranges.len();
         !line.ranges.is_empty()
     });
@@ -493,6 +536,8 @@ struct FileSink<'a> {
     lone_crs: &'a LoneCrs,
     /// An offset in the file and how many lone `\r`s are before it.
     counted: (u64, u64),
+    /// Keeps the results of these lines only.
+    wanted: Option<&'a HashSet<u32>>,
 }
 
 impl<'a> FileSink<'a> {
@@ -516,6 +561,7 @@ impl<'a> FileSink<'a> {
             context,
             lone_crs,
             counted: (0, 0),
+            wanted: None,
         }
     }
 
@@ -621,19 +667,28 @@ impl Sink for FileSink<'_> {
                 content_end -= 1;
             }
             ranges.clear();
+            // Without the line end, which a match can take too.
+            let text_end = line_end_incl - usize::from(matches!(block[line_end_incl - 1], b'\r' | b'\n'));
+            let mut match_end = 0;
             while let Some(&(a, b)) = next.peek() {
                 if a >= line_end_incl {
                     break;
                 }
                 next.next();
+                match_end = b;
                 let a = a.min(content_end);
                 let b = b.clamp(a, content_end);
                 ranges.push((a - line_start, b - line_start));
             }
-            if !ranges.is_empty() {
+            let line = u32::try_from(line_no).unwrap_or(u32::MAX);
+            if !ranges.is_empty() && self.wanted.is_none_or(|lines| lines.contains(&line)) {
                 self.count = self.count.saturating_add(u32::try_from(ranges.len()).unwrap_or(u32::MAX));
-                let line_no = u32::try_from(line_no).unwrap_or(u32::MAX);
-                line_matches(line_no, &block[line_start..content_end], &ranges, &mut self.lines);
+                line_matches(line, &block[line_start..content_end], &ranges, &mut self.lines);
+                if match_end > text_end
+                    && let Some(last) = self.lines.last_mut()
+                {
+                    last.rest = Some(checksum(last.rest, &block[text_end..match_end]));
+                }
                 // One match beyond the remaining budget is enough to know the limit is hit.
                 let unclaimed = self.count.saturating_sub(self.claimed);
                 if unclaimed >= CLAIM_BATCH || unclaimed > self.ctl.remaining() {

@@ -175,6 +175,7 @@ async fn properties_search_git_and_document_coordinates_agree() {
             path: closed_path.clone().into(),
             only: Some(vec![ide_core::Pos { line: 0, col: 10 }]),
             skip: None,
+            found: None,
         }],
         false,
         ide_host::ops::Channel::new(|_| {}),
