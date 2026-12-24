@@ -18,7 +18,7 @@ vi.mock("@/platform/ipc", async (original) => {
   };
 });
 
-import type { EditorDocContext } from "@/editor/api";
+import { _emitEditorEvent, type EditorDocContext } from "@/editor/api";
 import { diagnosticsFor } from "@/editor/lsp/diagnostics";
 import { useProject } from "@/platform/project";
 import { unresolvedCatalogReferences } from "./unresolvedCatalogReferences";
@@ -81,8 +81,12 @@ w = ["x.y", "xx-yy"]
     ["a key", '[versions]\n"kotlin = "1"\n[plugins]\njvm = { id = "j", version.ref = "kotlin" }'],
     ["a line without a value", '[versions]\nkotlin\n[plugins]\njvm = { id = "j", version.ref = "kotlin" }'],
     ["the value of the version meant", '[versions]\nkotlin = \n[plugins]\njvm = { id = "j", version.ref = "kotlin" }'],
+    [
+      "a table written as a value",
+      'versions = { kotlin = "1" }\n[plugins]\njvm = { id = "j", version.ref = "kotlin" }',
+    ],
     ["the reference itself", '[plugins]\njvm = { id = "j", version.ref = "" }'],
-  ])("reports nothing while %s is being typed", (_, text) => expect(unresolved(text)).toEqual([]));
+  ])("reports nothing with %s it can't read", (_, text) => expect(unresolved(text)).toEqual([]));
 });
 
 describe("in the editor", () => {
@@ -139,6 +143,26 @@ describe("in the editor", () => {
       '[libraries]\ncore = { module = "g:core", version.ref = "co.re" }\nweb = { module = "g:web", version.ref = "web" }\n',
     );
     await vi.waitFor(() => expect(messages()).toEqual(["Version 'web' is not declared in this catalog"]));
+  });
+
+  it("checks again when the settings script changes", async () => {
+    mount(TEXT);
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    files.current["/p/settings.gradle.kts"] = 'versionCatalogs { create("libs") { version("core", "2") } }';
+    _emitEditorEvent({ type: "docChanged", path: "/p/settings.gradle.kts" } as never);
+    await vi.waitFor(() => expect(messages()).toEqual([]));
+    files.current = {};
+    _emitEditorEvent({ type: "docChanged", path: "/p/settings.gradle.kts" } as never);
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+  });
+
+  it("reads the project's settings for a catalog that lies in an included build", async () => {
+    const path = "/p/build-logic/gradle/tools.versions.toml";
+    files.current["/p/build-logic/settings.gradle.kts"] = "";
+    files.current["/p/settings.gradle.kts"] =
+      'versionCatalogs { create("tools") { from(files("build-logic/gradle/tools.versions.toml")); version("core", "2") } }';
+    mount(TEXT.replace(/$/, 'web = { module = "g:web", version.ref = "web" }\n'), { path });
+    await vi.waitFor(() => expect(messages(path)).toEqual(["Version 'web' is not declared in this catalog"]));
   });
 
   it("checks a catalog of another name once the settings declare it, and no other TOML file", async () => {

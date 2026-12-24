@@ -69,7 +69,7 @@ export interface Catalog {
   entries: CatalogEntry[];
   references: CatalogReference[];
   byAlias: Map<string, CatalogEntry>;
-  /** False when a statement's key or table header can't be read, so an alias may be missing. */
+  /** False when a statement could not be read as an entry, so an alias may be missing. */
   complete: boolean;
 }
 
@@ -231,6 +231,8 @@ export function parseCatalog(name: string, path: string, text: string): Catalog 
         const value = readValue(0);
         ok = value !== null;
         const end = ok ? pos : lineEnd(text, from);
+        // `versions = { … }`: a whole table as a value, which `declare` doesn't read.
+        if (!table.length && key.length === 1 && SECTIONS.has(key[0]!.text)) complete = false;
         declare([...table, ...key], value, text.slice(from, end).trimEnd());
       } else complete = false;
     }
