@@ -513,6 +513,7 @@ http_environment_file                        trusted            project_host bin
 http_environment_sources                     trusted            project_host bindings async
 http_environments                            trusted            project_host bindings async
 http_execute                                 trusted            project_host bindings async
+http_execute_stream                          trusted            project_host bindings async
 http_from_curl                               trusted            project_host bindings sync
 http_history                                 trusted            project_host bindings async
 http_history_clear                           trusted            project_host bindings async
