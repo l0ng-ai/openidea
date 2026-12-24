@@ -131,12 +131,12 @@ async fn completion_answer(
     // available immediately even when a cold language server takes seconds to respond.
     let (mut result, answer) = if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Completion)
     {
-        tokio::join!(
-            lsp.completion(target, pos, trigger.clone(), cancel),
-            plugin_call(move || plugins.provide_completion_for_editor(&d, pos, trigger.as_deref(), None)),
-        )
+        tokio::join!(lsp.completion(target, pos, trigger.clone(), cancel), async {
+            let ask = move || plugins.provide_completion_for_editor(&d, pos, trigger.as_deref(), None);
+            Some(plugin_call(ask).await.unwrap_or_default())
+        },)
     } else {
-        (lsp.completion(target, pos, trigger.clone(), cancel).await, None)
+        (lsp.completion(target, pos, trigger, cancel).await, None)
     };
     host.end_request(request);
     if !resources.is_empty() {
@@ -146,7 +146,6 @@ async fn completion_answer(
     }
     // Plugin providers (`[[contributes.providers]]`) add theirs.
     let Some(answer) = answer else { return result };
-    let answer = answer.unwrap_or_default();
     if answer.items.is_empty() && answer.incomplete.is_empty() {
         return if answer.covered {
             Ok(result.unwrap_or(CompletionList { is_incomplete: true, items: Vec::new() }))
