@@ -733,6 +733,10 @@ fn spring_boot_can_run_with_a_provided_reactor_module() {
     assert!(boot.class_paths.contains(&lib));
     assert_eq!(f.java_build(&[]).recorded_launch(&module, false, true), Some(boot.class_paths));
     assert!(!f.launch(false).class_paths.contains(&lib));
+    let sets = f.java_build(&[]).recorded_source_sets(&module, true).unwrap();
+    assert_eq!(sets.len(), 2);
+    assert!(sets[0].classpath.contains(&lib));
+    assert_eq!(java_sources(&sets[0], &CancellationToken::new()).unwrap(), [module.join("src/main/java/a/A.java")]);
     assert!(f.launch(true).class_paths.contains(&lib));
 }
 

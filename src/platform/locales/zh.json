@@ -444,6 +444,7 @@
   "menu.db.showToolWindow": "数据库",
   "menu.db.newDataSource": "新建数据源…",
   "menu.db.openConsole": "打开查询控制台",
+  "menu.java.generateJavadoc": "生成 Javadoc…",
   "menu.java.jshellConsole": "JShell 控制台",
   "menu.xmlActions": "XML 操作",
   "menu.xml.generateDtd": "从 XML 文件生成 DTD",

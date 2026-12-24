@@ -1530,6 +1530,19 @@ export const commands = {
 	/**  Port of java-debug's DAP server inside the jdtls serving `module` (started on demand). */
 	javaDebugServer: (module: string) => typedError<number, IdeError>(__TAURI_INVOKE("java_debug_server", { module })),
 	/**
+	 *  The `javadoc` of the JDK whose launcher is `java` with an `@argfile` naming the module's sources
+	 *  and classpath, or `None` when that Java has no `javadoc` (a JRE). Gradle may run to tell them;
+	 *  cancellable with `cancel_request(request)`.
+	 */
+	javaJavadoc: (options: JavadocRequest, request: RequestId) => typedError<{
+	program: string,
+	args: string[],
+	/**  Java files to document; nothing is prepared when there are none. */
+	sources: number,
+	/**  The start page of the documentation. */
+	index: IpcPath,
+} | null, IdeError>(__TAURI_INVOKE("java_javadoc", { options, request })),
+	/**
 	 *  The `jshell` of the JDK whose launcher is `java` and its `--class-path` for the resolved
 	 *  `class_paths`, or `None` when that JDK has none (JDK 8, a JRE).
 	 */
@@ -15363,6 +15376,33 @@ export type JavaSettings = {
 	maven?: MavenSettings,
 	/**  Build Tools › Gradle. */
 	gradle?: GradleSettings,
+};
+
+/**  How to run `javadoc`: see [`java_javadoc`]. */
+export type JavadocLaunch = {
+	program: string,
+	args: string[],
+	/**  Java files to document; nothing is prepared when there are none. */
+	sources: number,
+	/**  The start page of the documentation. */
+	index: IpcPath,
+};
+
+/**  What [`java_javadoc`] documents and where to. */
+export type JavadocRequest = {
+	/**  The module, as `java_resolve_launch` took it, and what it resolved. */
+	module: string,
+	test: boolean,
+	java: string,
+	classPaths: string[],
+	modulePaths: string[],
+	/**  The module's source folders, and the folders inside them to leave out, unless its build tells. */
+	sourceRoots: string[],
+	excluded: string[],
+	/**  Absolute, relative to the project, or in the home folder (`~/…`). */
+	output: string,
+	/**  More `javadoc` options. */
+	args: string[],
 };
 
 /**  Java versions a vendor publishes. */

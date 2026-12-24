@@ -690,7 +690,7 @@ fn ant_match(pattern: &str, path: &str) -> bool {
 /// ones record a single source for it, whose removal would leave the other spelling uncompiled.
 /// Deduplication runs after includes/excludes so an excluded alias cannot hide a valid path, and
 /// prefers a path that passes through no symlink over a linked one.
-fn java_sources(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<Vec<PathBuf>> {
+pub fn java_sources(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<Vec<PathBuf>> {
     let config = set.compiler.as_ref();
     let includes = config.map(|c| c.includes.as_slice()).unwrap_or_default();
     let excludes = config.map(|c| c.excludes.as_slice()).unwrap_or_default();
@@ -1101,6 +1101,15 @@ impl JavaBuild<'_> {
         let project = record.model.projects.iter().find(|p| p.dir == module)?;
         let paths = class_paths(project, test, include_provided);
         paths.first().is_some_and(|p| p.exists()).then_some(paths)
+    }
+
+    /// The source set of `module`'s main code (and of its tests) as the last build recorded them,
+    /// `None` when it was never built here.
+    pub fn recorded_source_sets(&self, module: &Path, test: bool) -> Option<Vec<SourceSet>> {
+        let top = self.reactor_of(module)?;
+        let record = model::load_record(&model::reactor_dir(self.cache, &top.key()))?;
+        let project = record.model.projects.into_iter().find(|p| p.dir == module)?;
+        Some(if test { vec![project.main, project.test] } else { vec![project.main] })
     }
 
     /// Builds `target`. A launch gets the classpath to run with; the others an empty one.
