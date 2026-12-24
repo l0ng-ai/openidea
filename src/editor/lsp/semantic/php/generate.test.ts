@@ -263,6 +263,21 @@ describe("PHP Generate", () => {
       "{\n    private $x; /* count */\n    // Runs.\n    function run() {}\n}",
       `{\n    private $x; /* count */\n\n${NEW_X}    // Runs.\n    function run() {}\n}`,
     ],
+    [
+      "a docblock behind a property with the property, above a blank line",
+      "{\n    private $x; /** count */\n\n    function run() {}\n}",
+      `{\n    private $x; /** count */\n\n${NEW_X}\n    function run() {}\n}`,
+    ],
+    [
+      "a docblock behind a property with the property, above another docblock",
+      "{\n    private $x; /** count */\n    /** Runs. */\n    function run() {}\n}",
+      `{\n    private $x; /** count */\n\n${NEW_X}    /** Runs. */\n    function run() {}\n}`,
+    ],
+    [
+      "the docblock of a member that is only a token so far",
+      "{\n    private $x;\n    /** @var int */\n    $\n}",
+      `{\n    private $x;\n\n${NEW_X}    /** @var int */\n    $\n}`,
+    ],
     ["the indent below a comment behind the brace", "{ // note\n}", `{ // note\n\n${NEW}}`],
     [
       "a member the grammar cannot read",
@@ -291,6 +306,12 @@ describe("PHP Generate", () => {
     expect(view.state.doc.toString()).toBe(
       "<?php\nif (true) {\n    class A { private $x; function run() {}\n\n        public function getX()\n        {\n            return $this->x;\n        }\n    }\n}\n",
     );
+  });
+
+  it("keeps a stray semicolon with the method before it", async () => {
+    const view = open("<?php\nclass A\n{|\n    private $x;\n    function run() {};\n}\n");
+    await generatePhpGetters(view);
+    expect(view.state.doc.toString()).toContain("function run() {};\n\n    public function getX()");
   });
 
   it("writes an accessor once for properties that share its name", async () => {

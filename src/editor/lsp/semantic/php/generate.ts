@@ -191,19 +191,23 @@ function insertBlocks(view: EditorView, cls: PhpClass, blocks: readonly Block[],
   const lineBefore = (pos: number) => doc.sliceString(doc.lineAt(pos).from, pos);
   const lineAfter = (pos: number) => doc.sliceString(pos, doc.lineAt(pos).to);
   const members: SyntaxNode[] = [];
-  for (let m = cls.body.firstChild; m; m = m.nextSibling)
-    if (m.name !== "{" && m.name !== "}" && !m.type.isError) members.push(m);
-  const ownLine = members.find((m) => !lineBefore(m.from).trim());
+  for (let m = cls.body.firstChild; m; m = m.nextSibling) if (m.name !== "{" && m.name !== "}") members.push(m);
+  const ownLine = members.find((m) => !m.type.isError && !lineBefore(m.from).trim());
   const indent = ownLine ? lineBefore(ownLine.from) : classIndent + unit;
   const text = blocks.map((b) => b(indent, unit)).join("\n\n");
   const firstMethod = beforeMethods ? members.findIndex((m) => m.name === "MethodDeclaration") : -1;
   let count = firstMethod < 0 ? members.length : firstMethod;
   for (; count; count--) {
     const m = members[count - 1]!;
-    if (unfinished(m)) continue;
-    if (count === members.length || !m.name.endsWith("Comment")) break;
-    // A comment belongs to the member below it, or, when it ends a line and is no docblock, to what that line holds.
-    const docblock = doc.sliceString(m.from, m.from + 3) === "/**";
+    // The `;` in `function f() {};` is an error too, but stays with the method.
+    if (unfinished(m) && doc.sliceString(m.from, m.to) !== ";") continue;
+    const below = members[count];
+    if (!below || !m.name.endsWith("Comment")) break;
+    // A comment that ends the line of a member belongs to it, unless it is the docblock of what the next line starts.
+    const docblock =
+      doc.sliceString(m.from, m.from + 3) === "/**" &&
+      !below.name.endsWith("Comment") &&
+      doc.lineAt(below.from).number === doc.lineAt(m.to).number + 1;
     if (!docblock && lineBefore(m.from).trim() && !lineAfter(m.to).trim()) break;
   }
   const last = members[count - 1];
