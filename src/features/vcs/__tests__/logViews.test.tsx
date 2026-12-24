@@ -26,6 +26,7 @@ import {
   emptyFilters,
   goToRef,
   installGitLog,
+  openFoldersHistory,
   openLogTab,
   recentLogFilters,
   reloadLog,
@@ -194,6 +195,114 @@ describe("independent log views", () => {
     openLogTab("history", "/repo/src/a.ts");
     expect(useGitLog.getState().filters.path).toBe("/repo/src/a.ts");
     expect(useGitLog.getState().logTabs).toHaveLength(2);
+  });
+
+  it("shows the history of several folders in a log filtered by them, and selects it again", () => {
+    setLogFilters({ text: "main" });
+    const id = openFoldersHistory(["/repo/src", "/repo/docs"]);
+    expect(useGitLog.getState()).toMatchObject({ tab: id, shownLog: id });
+    expect(useGitLog.getState().filters).toMatchObject({ text: "", paths: ["/repo/src", "/repo/docs"] });
+    expect(useGitLog.getState().logTabs.map(logTabLabel)).toEqual(["Log: src, docs"]);
+    expect(useLogOptions.getState().showOnlyAffected).toBe(true);
+    selectGitTab("log");
+    expect(openFoldersHistory(["/repo/docs", "/repo/src"])).toBe(id);
+    setLogFilters({ paths: ["/repo/src"] });
+    expect(openFoldersHistory(["/repo/src", "/repo/docs"])).not.toBe(id);
+  });
+
+  it("names the history of several folders after their repositories once Paths is cleared", () => {
+    useVcs.setState({ roots: ["/shop", "/tools"] });
+    const id = openFoldersHistory(["/shop/src", "/tools/src"]);
+    setLogFilters({ path: null, paths: [] });
+    expect(useGitLog.getState().logTabs.map(logTabLabel)).toEqual(["Log: shop, tools"]);
+    expect(openFoldersHistory(["/shop/src", "/tools/src"])).not.toBe(id);
+  });
+
+  it("names the tab after the folders it shows once Paths is edited", () => {
+    const edited = openFoldersHistory(["/repo/src", "/repo/docs"]);
+    setLogFilters({ path: null, paths: ["/repo/src", "/repo/lib"] });
+    const again = openFoldersHistory(["/repo/src", "/repo/docs"]);
+    expect(again).not.toBe(edited);
+    expect(useGitLog.getState().logTabs.map(logTabLabel)).toEqual(["Log: src, lib", "Log: src, docs"]);
+    expect(openFoldersHistory(["/repo/lib", "/repo/src"])).toBe(edited);
+  });
+
+  it("asks the repository that owns the folders now", async () => {
+    const queried = async () => {
+      const log = vi.spyOn(commands, "vcsLog");
+      await reloadLog();
+      const repos = log.mock.calls.map(([repo]) => repo);
+      log.mockRestore();
+      return [...new Set(repos)].sort();
+    };
+    useVcs.setState({ roots: ["/repo", "/tools"] });
+    const id = openFoldersHistory(["/repo/lib/a", "/repo/lib/b"]);
+    expect(await queried()).toEqual(["/repo"]);
+    // A nested repository found later, then a recent Paths set of another repository.
+    useVcs.setState({ roots: ["/repo", "/repo/lib", "/tools"] });
+    expect(openFoldersHistory(["/repo/lib/a", "/repo/lib/b"])).toBe(id);
+    expect(await queried()).toEqual(["/repo/lib"]);
+    setLogFilters({ path: null, paths: ["/repo/src", "/tools/src"] });
+    expect(await queried()).toEqual(["/repo", "/tools"]);
+  });
+
+  it("shows several repositories with the repository filter, and names the tab after those left", async () => {
+    useVcs.setState({ roots: ["/shop", "/tools", "/infra"] });
+    const dispose = installGitLog();
+    const id = openFoldersHistory(["/shop", "/tools"]);
+    const { filters } = useGitLog.getState();
+    expect(filters).toMatchObject({ path: null, repositories: ["/shop", "/tools"] });
+    expect(filters.paths ?? []).toEqual([]);
+    const log = vi.spyOn(commands, "vcsLog");
+    await reloadLog();
+    expect([...new Set(log.mock.calls.map(([repo]) => repo))].sort()).toEqual(["/shop", "/tools"]);
+    log.mockRestore();
+    dispose();
+    useGitLog.setState({ logTabs: [], shownLog: "log", tab: "log", filters: emptyFilters() });
+    const again = installGitLog();
+    expect(openFoldersHistory(["/tools", "/shop"])).toBe(id);
+    // The repository rows of the Paths filter.
+    setLogFilters({ path: null, paths: [], repositories: ["/shop"] });
+    expect(useGitLog.getState().logTabs.map(logTabLabel)).toEqual(["Log: shop"]);
+    expect(openFoldersHistory(["/shop", "/tools"])).not.toBe(id);
+    selectGitTab(id);
+    setLogFilters({ path: null, paths: [], repositories: [] });
+    expect(useGitLog.getState().logTabs.find((t) => t.id === id)).toMatchObject({
+      kind: "log",
+      target: "shop, tools, infra",
+    });
+    again();
+  });
+
+  it("does not make the project's folders read-only over an external log", () => {
+    openLogTab("external", "/other", "toolWindow", ["/other"]);
+    const id = openFoldersHistory(["/repo/src", "/repo/docs"]);
+    expect(useGitLog.getState().logTabs.find((t) => t.id === id)?.readOnly).toBe(false);
+  });
+
+  it("shows the history of the selected folders of every repository", async () => {
+    useVcs.setState({ roots: ["/repo", "/repo/lib"] });
+    // The log it is opened over shows one repository's incoming commits.
+    setLogFilters({ repositories: ["/repo"], range: "main..origin/main" });
+    const log = vi.spyOn(commands, "vcsLog");
+    openFoldersHistory(["/repo/src", "/repo/docs", "/repo/lib/src"]);
+    await reloadLog();
+    const queries = log.mock.calls.map(([repo, query]) => [repo, query.paths]);
+    log.mockRestore();
+    expect(queries).toContainEqual(["/repo", ["/repo/src", "/repo/docs"]]);
+    expect(queries).toContainEqual(["/repo/lib", ["/repo/lib/src"]]);
+  });
+
+  it("selects a restored log of the same folders again", () => {
+    const folders = ["/repo/src", "/repo/docs"];
+    const dispose = installGitLog();
+    const id = openFoldersHistory(folders);
+    dispose();
+    useGitLog.setState({ logTabs: [], shownLog: "log", tab: "log", filters: emptyFilters() });
+    const again = installGitLog();
+    expect(openFoldersHistory(folders)).toBe(id);
+    expect(useGitLog.getState().logTabs).toHaveLength(1);
+    again();
   });
 
   it("reuses a history opened before the repositories were known until they are", () => {
