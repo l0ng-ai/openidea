@@ -79,7 +79,8 @@ const useAnyOverlay = () =>
         s.streamChooser ||
         s.streamAbort != null ||
         s.tableView ||
-        s.markObject
+        s.markObject ||
+        s.coreDump
       ),
   );
 

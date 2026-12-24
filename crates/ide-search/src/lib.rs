@@ -337,7 +337,8 @@ pub fn match_ranges(text: &str, query: &SearchQuery) -> IdeResult<Vec<(usize, us
 ///
 /// Matching is identical to [`search`] (same case, whole-word and multi-line
 /// rules). For regex queries the replacement supports `$1`, `${1}`, `$name`,
-/// `${name}` and `$$`, plus IDEA's escapes `\n`, `\t`, `\r`, `\$` and `\\`.
+/// `${name}` and `$$`, plus IDEA's escapes `\n`, `\t`, `\r`, `\$` and `\\`
+/// and its case changes `\u`, `\l`, `\U`, `\L` and `\E`.
 /// `$1` takes further digits only while the pattern has that group, `$name` every
 /// letter, digit and `_`; a group the pattern lacks is an invalid replacement.
 /// Literal queries insert `replacement` verbatim.

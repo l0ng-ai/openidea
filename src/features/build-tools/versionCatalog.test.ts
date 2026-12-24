@@ -536,8 +536,10 @@ describe("in the editor", () => {
 
   it("does nothing for files that aren't Gradle's", () => {
     const ctx = (path: string) => ({ path, virtual: false }) as unknown as EditorDocContext;
-    for (const path of ["/p/src/App.kt", "/p/pom.xml", "/p/index.ts", "/p/gradle.properties"])
+    for (const path of ["/p/pom.xml", "/p/index.ts", "/p/gradle.properties"])
       expect(versionCatalogExtension(ctx(path))).toEqual([]);
+    const app = 'class App { val x = repo.findVersion("kotlin") }';
+    expect(hoverAt(editor("/p/src/App.kt", app), app.indexOf("kotlin"))).toBeNull();
     const unrelated = editor("/p/Cargo.toml", toml);
     expect(hoverAt(unrelated, toml.indexOf('"springBoot"') + 2)).toBeNull();
     expect(goto(unrelated, toml.indexOf('"springBoot"') + 2)).toBe(false);

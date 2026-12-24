@@ -93,6 +93,7 @@ export function targetTitle(t: RunTarget): string {
   if (t.kind === "generate") return tx`Run Go Generate`;
   if (t.kind === "main") return "Run";
   if (t.doctest) return "Run doctests";
+  if (t.bench) return t.kind === "suite" ? tx`Run benchmarks` : tx`Run benchmark`;
   if (t.kind === "suite") return "Run tests";
   return "Run test";
 }
@@ -170,7 +171,12 @@ const stateQuery = (target: RunTarget, path: string): StateQuery => ({
   file: fileRootedResults(path) ? path : undefined,
   jvm: targetLanguage(path) === "jvm",
   titles: target.pest || titledTests(path),
-  spec: target.rubySpec ? { names: new RegExp(target.rubySpec), file: path } : undefined,
+  spec: target.rubySpec
+    ? { names: new RegExp(target.rubySpec, "u"), file: path }
+    : // An interpolated title (`test "adds #{i}"`) is matched by its path: the results have the values.
+      target.rubyTest && !target.name.includes("#{")
+      ? { names: new RegExp(target.rubyTest, "u") }
+      : undefined,
   instances: target.cppInstances ? new RegExp(target.cppInstances) : undefined,
 });
 
@@ -198,6 +204,7 @@ class RunMarker extends GutterMarker {
       other instanceof RunMarker &&
       other.target.kind === this.target.kind &&
       other.target.name === this.target.name &&
+      other.target.bench === this.target.bench &&
       other.path === this.path &&
       other.state === this.state
     );
@@ -305,7 +312,9 @@ export function runGutter(ctx: EditorDocContext): Extension {
                 t.pos === found[i]!.pos &&
                 t.name === found[i]!.name &&
                 t.kind === found[i]!.kind &&
-                t.cppInstances === found[i]!.cppInstances,
+                t.bench === found[i]!.bench &&
+                t.cppInstances === found[i]!.cppInstances &&
+                t.rubyTest === found[i]!.rubyTest,
             );
           if (!same) view.dispatch({ effects: setTargets.of(found) });
           this.resolveInherited(view.state.doc.toString());

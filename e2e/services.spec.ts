@@ -1689,3 +1689,81 @@ test("Services context menu shows shortcuts and keyboard shortcuts control the s
   await page.keyboard.press("Meta+F2");
   await expect.poll(async () => (await ipcCalls(page, "run_stop")).length).toBe(1);
 });
+
+test("Exec… runs a typed command in the container, or one run before", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const snapshot = {
+      availability: { kind: "ready", clientVersion: "27.3.1", serverVersion: "27.3.1", context: null },
+      executable: "/usr/local/bin/docker",
+      globalArgs: ["--context", "demo"],
+      containers: [
+        { id: "c1", name: "web", image: "nginx", state: "running", status: "Up", ports: "", composeFiles: [] },
+      ],
+      images: [],
+      volumes: [],
+      networks: [],
+      errors: [],
+    };
+    const settings = { connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }], registries: [] };
+    window.__ipc.handlers.docker_settings = () => settings;
+    window.__ipc.handlers.docker_snapshot = () => snapshot;
+    window.__ipc.handlers.docker_inspect = () => "[]";
+    window.__ipc.handlers.docker_events = () => new Promise(() => {});
+    window.__ipc.handlers.cancel_request = () => null;
+    window.__ipc.handlers.term_spawn = () => 1;
+    const storeModule = "/src/features/services/store.ts";
+    const treeModule = "/src/features/services/tree.ts";
+    const { useServices } = await import(/* @vite-ignore */ storeModule);
+    const { useServicesTree } = await import(/* @vite-ignore */ treeModule);
+    useServices.setState({
+      settings,
+      conns: { local: { snapshot, loading: false, error: null } },
+      detailTab: "inspect",
+    });
+    useServicesTree.setState({ expanded: new Set(["docker:local", "docker:local:group:containers"]) });
+  });
+  const row = page.getByRole("treeitem", { name: /^web/ });
+  const dialog = page.getByRole("dialog", { name: "Run Command in Container" });
+  const field = dialog.getByRole("combobox");
+  const open = async () => {
+    // Running a command shows the terminal in place of Services.
+    await expect(row).toBeHidden();
+    await page.keyboard.press("Meta+8");
+    await row.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Exec…", exact: true }).click();
+    await expect(field).toBeFocused();
+  };
+  for (const command of ["ls -la '/my dir'", "env"]) {
+    await open();
+    // Nothing to list the first time.
+    if (command.startsWith("ls")) {
+      await page.keyboard.press("ArrowDown");
+      await expect(field).toHaveAttribute("aria-expanded", "false");
+    }
+    await page.keyboard.type(command);
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeHidden();
+  }
+  await open();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("option")).toHaveText(["env", "ls -la '/my dir'"]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.down("Enter");
+  await expect(field).toHaveValue("ls -la '/my dir'");
+  await expect(field).toBeFocused();
+  // Still held after the choice: the command waits for an Enter of its own.
+  await page.keyboard.down("Enter");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.up("Enter");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  const prefix = ["--context", "demo", "exec", "-it", "c1"];
+  await expect
+    .poll(async () => (await ipcCalls(page, "term_spawn")).map((c) => (c.options as { args: string[] }).args))
+    .toEqual([
+      [...prefix, "ls", "-la", "/my dir"],
+      [...prefix, "env"],
+      [...prefix, "ls", "-la", "/my dir"],
+    ]);
+});

@@ -1007,14 +1007,14 @@ function newRuntime(config: RunConfig): SessionRuntime {
     if (tests && parser) applyTests(parser.feed(line));
   };
   const framework = tests && parser ? frameworkFor(config) : null;
-  // PHPUnit `--teamcity` and Gradle's test init script report through service messages, Minitest,
-  // node:test, Mocha, Jasmine and Python's unittest and doctest through the IDE's own reporters (RSpec has none: its progress dots must show as they come).
+  // PHPUnit `--teamcity` and Gradle's test init script report through service messages, Minitest, RSpec,
+  // node:test, Mocha, Jasmine and Python's unittest and doctest through the IDE's own reporters.
   const stdout =
     framework === "go"
       ? new GoTestOutput(feed)
       : framework === "phpunit" || framework === "jvm" || framework === "cypress" || framework === "catch2" // Cypress, Catch2: their `teamcity` reporter
         ? new TeamcityOutput(feed, framework !== "phpunit")
-        : framework === "ruby" && config.kind !== "rspec"
+        : framework === "ruby"
           ? new RubyTestOutput(feed)
           : framework === "node-test" ||
               framework === "mocha" ||
@@ -1148,6 +1148,8 @@ interface StartRunOptions {
   typePrepared?: boolean;
   /** Configurations whose launch led to this one (before launch tasks, compounds): breaks cycles. */
   chain?: readonly string[];
+  /** Changes the resolved command of a JVM application (see `ExecutorLaunch.resolved`). */
+  resolved?: (launch: RunConfig) => Promise<RunConfig>;
   /** Runs before the stop signal when the user stops this run (run executors). */
   beforeStop?: (runId: RunId) => Promise<void>;
   check?: { signal: AbortSignal; own: (sessionId: string) => void };
@@ -1543,7 +1545,8 @@ async function startRunIn(
       revealSession(sessionId);
   };
   try {
-    let launch = options.launch ?? config;
+    // The hook changes the configuration's own launch: with its macros expanded.
+    let launch = options.resolved ? config : (options.launch ?? config);
     // Jest / Vitest "Watch for changes". Debug and derived runs (Rerun Failed, selected tests,
     // Update Snapshot) run the tests once.
     if (!options.launch && !baseConfig && launch.watch && launch.isTest && frameworkFor(launch) === "js") {
@@ -1561,7 +1564,7 @@ async function startRunIn(
     // A Maven/Gradle configuration's own command is its build; Rebuild adds clean.
     if (!options.launch) launch = applyBuildPolicyToCommand(launch);
     // "Build and run using: Gradle": the module's Gradle build compiles and launches it.
-    const delegated = isJvmApplication(launch) ? await gradleDelegation(launch) : null;
+    const delegated = isJvmApplication(launch) && !options.resolved ? await gradleDelegation(launch) : null;
     if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     if (delegated) launch = delegated;
     else if (isJvmApplication(launch)) {
@@ -1575,6 +1578,22 @@ async function startRunIn(
         return getSession(sessionId) ?? null;
       }
       launch = resolved;
+      if (options.resolved) {
+        // Stop during a download gives up the launch.
+        const request = { id: nextRequestId(), controller: new AbortController() };
+        rt.resolveRequest = request;
+        const replaced = () => request.controller.signal.aborted || runtimes.get(sessionId)?.generation !== generation;
+        try {
+          launch = await options.resolved(launch);
+        } catch (e) {
+          // As for a device below: the tab may already have a newer run.
+          if (replaced()) return getSession(sessionId) ?? null;
+          throw e;
+        } finally {
+          if (rt.resolveRequest === request) delete rt.resolveRequest;
+        }
+        if (replaced()) return getSession(sessionId) ?? null;
+      }
     }
     // `npm run` scripts running Cypress pass the test selection the way the installed Cypress takes it, too.
     const prepare = options.typePrepared

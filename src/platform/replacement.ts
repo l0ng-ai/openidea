@@ -1,11 +1,14 @@
 /**
  * Replacement templates of regex searches, read as Replace in Files does
  * (`crates/ide-search/src/template.rs`): `$1`, `${1}`, `$name`, `${name}`, `$$` and the
- * escapes `\n`, `\t`, `\r`, `\$` and `\\`; any other `$` or backslash is text.
+ * escapes `\n`, `\t`, `\r`, `\$` and `\\`. `\u` and `\l` change the case of the next character,
+ * `\U` and `\L` of everything up to `\E`; any other `$` or backslash is text.
  */
 import { tx } from "@/platform/i18n";
 
-type Part = string | { group: number | string };
+type CaseEscape = "u" | "l" | "U" | "L" | "E";
+
+type Part = string | { group: number | string } | { case: CaseEscape };
 
 export type Replacement = { parts: Part[]; error?: undefined } | { error: string };
 
@@ -22,7 +25,7 @@ function groupsOf(pattern: string): Groups {
 
 const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", $: "$", "\\": "\\" };
 
-const TOKEN = /\\([ntr$\\])|\$(?:([$&])|\{(\w+)\}|(\d+)|([A-Za-z_]\w*))/g;
+const TOKEN = /\\([ntr$\\ulULE])|\$(?:([$&])|\{(\w+)\}|(\d+)|([A-Za-z_]\w*))/g;
 
 /** The longest prefix of `digits` that numbers a group: `$10` is group 1 and a `0` without a group 10. */
 function numbered(digits: string, count: number): number {
@@ -41,7 +44,7 @@ export function parseReplacement(template: string, pattern: string): Replacement
     const [token, escape, sign, braced, digits, name] = m;
     parts.push(template.slice(at, m.index));
     at = m.index + token.length;
-    if (escape) parts.push(ESCAPES[escape]!);
+    if (escape) parts.push(ESCAPES[escape] ?? { case: escape as CaseEscape });
     else if (sign === "$") parts.push("$");
     else if (sign) return { error: tx("Invalid replacement: use $0 for the whole match instead of $&") };
     else if (digits) {
@@ -60,15 +63,36 @@ export function parseReplacement(template: string, pattern: string): Replacement
   return { parts };
 }
 
+const changeCase = (text: string, upper: boolean) => (upper ? text.toUpperCase() : text.toLowerCase());
+
 /** The text of a template for `match`; a group that took no part in it is empty. */
 export function expandReplacement(parts: readonly Part[], match: RegExpExecArray): string {
-  return parts
-    .map((p) => {
-      if (typeof p === "string") return p;
-      return (typeof p.group === "number" ? match[p.group] : match.groups?.[p.group]) ?? "";
-    })
-    .join("");
+  let out = "";
+  // Whether the next character, and the text up to `\E`, become upper case; null leaves them as they are.
+  let next: boolean | null = null;
+  let run: boolean | null = null;
+  for (const p of parts) {
+    if (typeof p === "object" && "case" in p) {
+      if (p.case === "u" || p.case === "l") next = p.case === "u";
+      else if (p.case === "E") next = run = null;
+      else run = p.case === "U";
+      continue;
+    }
+    let text =
+      typeof p === "string" ? p : ((typeof p.group === "number" ? match[p.group] : match.groups?.[p.group]) ?? "");
+    if (next !== null && text) {
+      const first = String.fromCodePoint(text.codePointAt(0)!);
+      out += changeCase(first, next);
+      text = text.slice(first.length);
+      next = null;
+    }
+    out += run === null ? text : changeCase(text, run);
+  }
+  return out;
 }
+
+/** Whether a template sets the case itself, so that Preserve Case leaves its text alone. */
+export const changesCase = (parts: readonly Part[]) => parts.some((p) => typeof p === "object" && "case" in p);
 
 /** The template inserting `text` as written. */
 export const literalReplacement = (text: string) => text.replace(/[\\$]/g, "\\$&");

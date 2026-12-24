@@ -161,6 +161,42 @@ it("collects a failed PHP test run but skips a stopped run", async () => {
   expect(useCoverage.getState().suites[0]?.data.runner).toBe("Pest");
 });
 
+it("plans a Java application's coverage from its resolved command and collects it after Stop too", async () => {
+  const app = {
+    ...config,
+    kind: "application",
+    isTest: false,
+    command: "java",
+    args: ["-cp", "${classpath}", "com.acme.Main"],
+  };
+  expect(coverageExecutor.supports(app)).toBe(true);
+  const report = { kind: "jacocoExec", java: "/jdk/bin/java", cli: "/cli.jar", exec: "/x", classes: [], sources: [] };
+  backend.coveragePrepare.mockResolvedValue(
+    ok({ status: "ready", runner: "JaCoCo", launch: { ...app, args: ["-javaagent:/a.jar"] }, report }),
+  );
+  backend.coverageCollect.mockResolvedValue(ok({ ...data, runner: "JaCoCo" }));
+
+  const run = (await coverageExecutor.prepare(app))!;
+  expect(run.launch).toEqual(app);
+  expect(backend.coveragePrepare).not.toHaveBeenCalled();
+  // The build failed or was cancelled: there is no report to read.
+  run.finished({ stopped: true, exitCode: null });
+  expect(backend.coverageCollect).not.toHaveBeenCalled();
+
+  const resolved = { ...app, command: "/jdk/bin/java", args: ["-cp", "/p/target/classes", "com.acme.Main"] };
+  expect((await run.resolved!(resolved)).args).toEqual(["-javaagent:/a.jar"]);
+  expect(backend.coveragePrepare).toHaveBeenCalledExactlyOnceWith(resolved);
+  run.finished({ stopped: true, exitCode: null });
+  await vi.waitFor(() => expect(useCoverage.getState().suites[0]?.data.runner).toBe("JaCoCo"));
+  expect(backend.coverageCollect).toHaveBeenCalledExactlyOnceWith(report);
+});
+
+it("stops a Java launch that cannot be measured", async () => {
+  backend.coveragePrepare.mockResolvedValue(ok({ status: "unsupported", reason: "no classes" }));
+  const run = await coverageExecutor.prepare({ ...config, kind: "spring-boot", isTest: false, args: ["Main"] });
+  await expect(run!.resolved!(config)).rejects.toThrow("no classes");
+});
+
 it("does not launch coverage after leaving the project during preparation", async () => {
   const response = pending<ReturnType<typeof ok<CoveragePrepared>>>();
   backend.coveragePrepare.mockReturnValue(response.promise);

@@ -40,6 +40,68 @@ describe("copying a Java source (#5647)", () => {
     expect(out).toContain("class Helper { Bar f; }");
   });
 
+  describe("types of the same name declared elsewhere", () => {
+    const rename = (text: string) => apply(text, renameJavaTypeEdits(text, "Foo", "Bar"));
+
+    it.each([
+      ["a superclass", "class Foo extends other.Foo {}", "class Bar extends other.Foo {}"],
+      ["a generic superclass", "class Foo extends other.Foo<Foo> {}", "class Bar extends other.Foo<Bar> {}"],
+      ["an annotated type", "class Foo { other.@A Foo f; }", "class Bar { other.@A Foo f; }"],
+      ["a constructor call", "class Foo { Object o = new other.Foo(); }", "class Bar { Object o = new other.Foo(); }"],
+      ["a static member", "class Foo { int i = other.Foo.X; }", "class Bar { int i = other.Foo.X; }"],
+      ["a method reference", "class Foo { F f = other.Foo::of; }", "class Bar { F f = other.Foo::of; }"],
+      ["a class literal", "class Foo { Class<?> c = other.Foo.class; }", "class Bar { Class<?> c = other.Foo.class; }"],
+      ["a static import", "import static other.Foo.X;\nclass Foo {}", "import static other.Foo.X;\nclass Bar {}"],
+      ["a nested type's import", "import other.Foo.In;\nclass Foo {}", "import other.Foo.In;\nclass Bar {}"],
+      ["a field", "class Foo { int i = this.Foo.x; }", "class Bar { int i = this.Foo.x; }"],
+      ["a member class", "class Foo { Object o = p.new Foo(); }", "class Bar { Object o = p.new Foo(); }"],
+      [
+        "a generic member class",
+        "class Foo { Object o = p.new Foo<A>(); }",
+        "class Bar { Object o = p.new Foo<A>(); }",
+      ],
+      [
+        "a generic constructor of a member class",
+        "class Foo { Object o = p.new <A>Foo(); }",
+        "class Bar { Object o = p.new <A>Foo(); }",
+      ],
+      ["a package", "package Foo.x;\nimport Foo.y.Z;\nclass Foo {}", "package Foo.x;\nimport Foo.y.Z;\nclass Bar {}"],
+    ])("keeps %s", (_, source, renamed) => {
+      expect(rename(source)).toBe(renamed);
+    });
+
+    it("renames the type qualified with the file's own package", () => {
+      const source = `package a.b;
+import static a.b.Foo.X;
+class Foo extends Base<a.b.Foo> { Object o = a . /* c */ b.Foo.of(new a.b.Foo(), a.b.@A Foo::new, a.Foo.X); }`;
+      expect(rename(source)).toBe(`package a.b;
+import static a.b.Bar.X;
+class Bar extends Base<a.b.Bar> { Object o = a . /* c */ b.Bar.of(new a.b.Bar(), a.b.@A Bar::new, a.Foo.X); }`);
+    });
+
+    it("keeps a nested or local type of the same name with its references", () => {
+      const source = `class Foo { Helper.Foo h; Foo f; }
+class Helper { static class Foo { Foo() {} } Foo f = new Foo(); }
+enum E { A { Foo f; }; class Foo {} }
+class Local { Foo f; void m() { class Foo {} new Foo(); } }`;
+      expect(rename(source)).toBe(`class Bar { Helper.Foo h; Bar f; }
+class Helper { static class Foo { Foo() {} } Foo f = new Foo(); }
+enum E { A { Foo f; }; class Foo {} }
+class Local { Bar f; void m() { class Foo {} new Foo(); } }`);
+    });
+
+    it("renames what a nested or local type does not hide", () => {
+      const source = `package a;
+class Foo {}
+class Helper { static class Foo {} a.Foo outer = new a.Foo(); }
+class Local { void m() { Foo.of(); class Foo {} new Foo(); } Local() { Foo.of(); class Foo {} new Foo(); } }`;
+      expect(rename(source)).toBe(`package a;
+class Bar {}
+class Helper { static class Foo {} a.Bar outer = new a.Bar(); }
+class Local { void m() { Bar.of(); class Foo {} new Foo(); } Local() { Bar.of(); class Foo {} new Foo(); } }`);
+    });
+  });
+
   it("leaves a file that declares no top-level type of the old name", () => {
     expect(renameJavaTypeEdits("class Other { Foo f; }", "Foo", "Bar")).toEqual([]);
   });

@@ -763,6 +763,10 @@ impl StoreData {
 
     fn require_window(&self) -> Result<(), wit::Error> {
         self.require_interactive()?;
+        self.require_client()
+    }
+
+    fn require_client(&self) -> Result<(), wit::Error> {
         if self.invocation.client.is_none() {
             return Err(wit::Error::Invalid("requires an invoking window".into()));
         }
@@ -782,6 +786,17 @@ impl StoreData {
             return Err(wit::Error::Invalid("requires an open project window".into()));
         }
         Ok(())
+    }
+
+    /// The one action a confirmed destructive MCP tool call may run: Run or Debug through this
+    /// plugin's own executor (`src/features/plugins/executors.ts`).
+    fn confirmed_own_executor(&self, action: &str) -> bool {
+        self.in_mcp_call
+            && self.invocation.confirmed_tool_call
+            && action
+                .strip_prefix("pluginExecutor.")
+                .and_then(|rest| rest.strip_prefix(self.plugin_id.as_str()))
+                .is_some_and(|rest| matches!(rest, ".run" | ".debug"))
     }
 
     /// APIs reserved for commands and events exclude code-action resolution.
@@ -4669,7 +4684,8 @@ impl ipc::HostConnection for StoreData {
 
 impl bindings::openidea::plugin::command_runner::Host for StoreData {
     fn execute(&mut self, id: String, arg: Option<String>) -> Fallible<Option<String>> {
-        if let Err(e) = self.require_window() {
+        let window = if self.confirmed_own_executor(&id) { self.require_client() } else { self.require_window() };
+        if let Err(e) = window {
             return Ok(Err(e));
         }
         if !self.host.owns_command(&id)

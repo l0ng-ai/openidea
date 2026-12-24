@@ -13,6 +13,7 @@ import {
   type RainbowBracketOptions,
 } from "./rainbowBrackets";
 import { heavyExtension } from "./setup";
+import { twig } from "./twig";
 import { _resetLanguages, bracketSyntax, loadLanguageInfos } from "./languages";
 import type { DocBackend, LanguageInfo } from "../backend";
 import type { EditorSettings } from "@/platform/ipc";
@@ -88,6 +89,12 @@ describe("rainbow brackets", () => {
       "}1",
       ")0",
     ]);
+  });
+
+  it("skips the text of a Twig verbatim block", () => {
+    expect(
+      marks("{% verbatim %}<p>:( hi</p>{% endverbatim %}{{ f(a) }}", twig()).filter((m) => /[()]/.test(m)),
+    ).toEqual(["(2", ")2"]);
   });
 
   it("handles nested templates and escaped interpolation delimiters", async () => {
