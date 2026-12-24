@@ -21,9 +21,10 @@ function fenceAt(tree: Tree, pos: number, side: -1 | 1): SyntaxNode | null {
 function fenceContent(state: EditorState): string | null {
   const { doc } = state;
   const { head } = state.selection.main;
-  const tree = ensureSyntaxTree(state, doc.length, PARSE_MS);
-  if (!tree) return null;
   const caretLine = doc.lineAt(head);
+  // The parser reads a block to its end once it is in it.
+  const tree = ensureSyntaxTree(state, caretLine.to, PARSE_MS);
+  if (!tree) return null;
   const indentEnd = caretLine.from + /^\s*/.exec(caretLine.text)![0].length;
   const fence = fenceAt(tree, head, -1) ?? fenceAt(tree, Math.max(head, indentEnd), 1);
   if (!fence) return null;

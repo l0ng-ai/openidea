@@ -98,6 +98,15 @@ describe("Markdown Copy code fence content", () => {
     expect(await copied("- ```\n  ¦a\n\ntext")).toBe("a");
   });
 
+  it("does not need the rest of a large file parsed", async () => {
+    const text = "some *text* with `code`\n\n".repeat(200_000);
+    expect(await copied(`\`\`\`\n¦a\n\`\`\`\n\n${text}`)).toBe("a");
+    const code = "line\n".repeat(20_000);
+    expect(await copied(`- a\n\n  ¦\`\`\`\n${code.replace(/^(?=l)/gm, "  ")}  \`\`\`\n\n${text}`)).toBe(
+      code.slice(0, -1),
+    );
+  });
+
   it("adds the code to the clipboard history", async () => {
     await copied("```\n¦one value\n```");
     expect(clipboardHistory()[0]?.text).toBe("one value");
