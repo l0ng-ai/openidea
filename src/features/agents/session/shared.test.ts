@@ -158,12 +158,7 @@ describe("resolveToolPath", () => {
     expect(isReadOnlyChange(subfolderInOpenedWt, { repo: openedWtRoot }, openedWtRoot)).toBe(false);
     expect(
       isReadOnlyChange(
-        {
-          isolation: "local",
-          cwd: `${openedWtRoot}/packages/app`,
-          branch: null,
-          projectRoot: `${openedWtRoot}/packages/app`,
-        },
+        { cwd: `${openedWtRoot}/packages/app`, projectRoot: `${openedWtRoot}/packages/app` },
         { repo: openedWtRoot },
         `${openedWtRoot}/packages/app`,
       ),
