@@ -1991,13 +1991,14 @@ fn file_stamp(path: &Path) -> FileStamp {
 }
 
 /// The files a reactor walk read or looked for (POMs, `maven.config`, files of profile
-/// conditions), the module folders it found outside the root, and the folders of every project
-/// in the reactor (canonical, the root's first).
+/// conditions), the module folders it found outside the root, and the folders and POMs of every
+/// project in the reactor (canonical, the first POM's first).
 #[derive(Clone)]
 struct ReactorScan {
     stamps: Vec<(PathBuf, FileStamp)>,
     dirs: Vec<PathBuf>,
     members: Vec<PathBuf>,
+    poms: Vec<PathBuf>,
 }
 
 /// Folders of the modules that the reactor of `root/pom.xml` lists outside `root`
@@ -2007,41 +2008,45 @@ struct ReactorScan {
 /// Callers keep the outermost directory only. Memoized on the modification times and sizes of
 /// the files it read: content roots are read on hot paths (every references search, Find in Files).
 pub fn reactor_external_dirs(root: &Path, activation: &ProfileActivation, unlinked: &[String]) -> Vec<PathBuf> {
-    reactor(root, activation, unlinked).dirs
+    reactor(root, &root.join("pom.xml"), activation, unlinked).dirs
 }
 
 /// Folders of every project in the reactor of `root/pom.xml` (canonical): `root` itself and its
 /// modules, theirs in turn, including those of the active profiles. A POM elsewhere below `root`
 /// that no `<module>` reaches is a separate build.
 pub fn reactor_member_dirs(root: &Path, activation: &ProfileActivation) -> Vec<PathBuf> {
-    reactor(root, activation, &[]).members
+    reactor(root, &root.join("pom.xml"), activation, &[]).members
 }
 
-fn reactor(root: &Path, activation: &ProfileActivation, unlinked: &[String]) -> ReactorScan {
-    type Memo = HashMap<(PathBuf, ProfileActivation, Vec<String>), ReactorScan>;
+/// The reactor of the POM `first` in the project `root`.
+fn reactor(root: &Path, first: &Path, activation: &ProfileActivation, unlinked: &[String]) -> ReactorScan {
+    type Memo = HashMap<(PathBuf, PathBuf, ProfileActivation, Vec<String>), ReactorScan>;
     static MEMO: std::sync::LazyLock<Mutex<Memo>> = std::sync::LazyLock::new(Default::default);
-    let key = (root.to_path_buf(), activation.clone(), unlinked.to_vec());
+    let key = (root.to_path_buf(), first.to_path_buf(), activation.clone(), unlinked.to_vec());
     if let Some(scan) = MEMO.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
         && scan.stamps.iter().all(|(path, stamp)| file_stamp(path) == *stamp)
     {
         return scan.clone();
     }
-    let scan = scan_reactor(root, activation, unlinked);
+    let scan = scan_reactor(root, first, activation, unlinked);
     MEMO.lock().unwrap_or_else(|e| e.into_inner()).insert(key, scan.clone());
     scan
 }
 
 /// Reads only the POMs the reactor lists (no parent resolution and no directory walk).
-fn scan_reactor(root: &Path, activation: &ProfileActivation, unlinked: &[String]) -> ReactorScan {
+fn scan_reactor(root: &Path, first: &Path, activation: &ProfileActivation, unlinked: &[String]) -> ReactorScan {
     let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut resolver = Resolver::new(None, activation.clone());
     let unlinked: HashSet<String> = unlinked.iter().map(|p| normalized_pom(p.trim())).collect();
-    let first = root.join("pom.xml");
-    let mut scan =
-        ReactorScan { stamps: vec![(first.clone(), file_stamp(&first))], dirs: Vec::new(), members: Vec::new() };
+    let mut scan = ReactorScan {
+        stamps: vec![(first.to_path_buf(), file_stamp(first))],
+        dirs: Vec::new(),
+        members: Vec::new(),
+        poms: Vec::new(),
+    };
     let mut stamped: HashSet<PathBuf> = HashSet::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
-    let mut pending = vec![first];
+    let mut pending = vec![first.to_path_buf()];
     while let Some(path) = pending.pop() {
         if seen.len() >= MAX_PROJECTS {
             break;
@@ -2054,6 +2059,7 @@ fn scan_reactor(root: &Path, activation: &ProfileActivation, unlinked: &[String]
         let dir = path.parent().unwrap_or(root).to_path_buf();
         let dir_canon = ide_core::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
         scan.members.push(dir_canon.clone());
+        scan.poms.push(canonical);
         if !dir_canon.starts_with(&canonical_root) {
             if canonical_root.starts_with(&dir_canon) {
                 continue;
@@ -2532,11 +2538,22 @@ pub struct UnlinkedProjects {
 }
 
 impl UnlinkedProjects {
+    /// Reads only the unlinked POMs and their modules, not every POM of the project: the roots of a
+    /// project need them on hot paths (every Find in Files).
     pub fn load(root: &Path, settings: &ide_core::settings::MavenSettings) -> Self {
+        let mut result = Self::default();
         if settings.unlinked_projects.is_empty() {
-            return Self::default();
+            return result;
         }
-        Self::from_model(&load_linked(root, settings), settings)
+        let activation = ProfileActivation::new(root, settings, &[], None);
+        let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        for pom in &settings.unlinked_projects {
+            let pom = normalized_pom(pom);
+            let modules = reactor(root, &canonical_root.join(&pom), &activation, &[]).poms;
+            result.poms.extend(modules.iter().map(|pom| normalized_pom(&project_rel(&canonical_root, pom))));
+            result.poms.insert(pom);
+        }
+        result
     }
 
     pub fn from_model(model: &MavenModel, settings: &ide_core::settings::MavenSettings) -> Self {
@@ -7098,6 +7115,74 @@ mod linkage_tests {
         let mut restored = original.clone();
         UnlinkedProjects::from_model(&original, &MavenSettings::default()).filter(&mut restored);
         assert_eq!(restored, original);
+    }
+
+    /// The roots of a project ask for the unlinked POMs on every search: only those are read.
+    #[test]
+    fn unlinked_poms_come_with_their_modules_without_reading_the_other_poms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        for (name, body) in [
+            ("app/a", "<modules><module>child</module><module>../../outside</module></modules>"),
+            ("app/a/child", "<modules><module>leaf</module></modules>"),
+            ("app/a/child/leaf", ""),
+            ("app/b", "<modules><module>c</module></modules>"),
+            ("app/b/c", ""),
+            ("outside", ""),
+        ] {
+            std::fs::create_dir_all(tmp.path().join(name)).unwrap();
+            std::fs::write(
+                tmp.path().join(name).join("pom.xml"),
+                format!("<project><artifactId>{}</artifactId>{body}</project>", name.replace('/', "-")),
+            )
+            .unwrap();
+        }
+        let settings = MavenSettings {
+            unlinked_projects: vec!["./a/pom.xml".into(), "gone/pom.xml".into()],
+            ..Default::default()
+        };
+        let sorted = |unlinked: &UnlinkedProjects| {
+            let mut poms: Vec<String> = unlinked.poms().map(str::to_owned).collect();
+            poms.sort();
+            poms
+        };
+        let loaded = UnlinkedProjects::load(&root, &settings);
+        assert_eq!(sorted(&loaded), sorted(&UnlinkedProjects::from_model(&load_linked(&root, &settings), &settings)));
+        assert_eq!(loaded.poms().count(), 5, "{:?}", sorted(&loaded));
+        assert!(!loaded.contains("b/pom.xml"));
+
+        // A module added later is noticed.
+        std::fs::create_dir_all(root.join("a/late")).unwrap();
+        std::fs::write(root.join("a/late/pom.xml"), "<project><artifactId>late</artifactId></project>").unwrap();
+        std::fs::write(
+            root.join("a/pom.xml"),
+            "<project><artifactId>a</artifactId><modules><module>late</module></modules></project>",
+        )
+        .unwrap();
+        assert!(UnlinkedProjects::load(&root, &settings).contains("a/late/pom.xml"));
+    }
+
+    /// `cargo test -p ide-build --release -- --ignored unlinked_load_time --nocapture`
+    #[test]
+    #[ignore = "measurement"]
+    fn unlinked_load_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..800 {
+            let dir = tmp.path().join(format!("m{i}"));
+            for sub in 0..10 {
+                std::fs::create_dir_all(dir.join(format!("src/main/java/p{sub}"))).unwrap();
+            }
+            std::fs::write(dir.join("pom.xml"), format!("<project><artifactId>m{i}</artifactId></project>")).unwrap();
+        }
+        let settings = MavenSettings { unlinked_projects: vec!["m1/pom.xml".into()], ..Default::default() };
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            UnlinkedProjects::from_model(&load_linked(tmp.path(), &settings), &settings);
+            let before = t.elapsed();
+            let t = std::time::Instant::now();
+            UnlinkedProjects::load(tmp.path(), &settings);
+            println!("whole project {before:?}, unlinked only {:?}", t.elapsed());
+        }
     }
 
     #[test]
