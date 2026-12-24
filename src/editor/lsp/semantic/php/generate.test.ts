@@ -42,7 +42,8 @@ function open(doc: string): EditorView {
     extensions: [php, indentUnit.of("    ")],
   });
   ensureSyntaxTree(state, state.doc.length, 5000);
-  return new EditorView({ state, parent: document.body });
+  // The update puts the finished tree into the state, whose own first parse stops after 20 ms.
+  return new EditorView({ state: state.update({}).state, parent: document.body });
 }
 
 const CLASS = `<?php
@@ -253,6 +254,11 @@ describe("PHP Generate", () => {
       `{ private $x;\n\n${NEW_X}\n    /** Runs. */ function run() {} }`,
     ],
     [
+      "a docblock that ends the line above its method",
+      "{ private $x; /** Runs. */\n    function run() {}\n}",
+      `{ private $x;\n\n${NEW_X}\n    /** Runs. */\n    function run() {}\n}`,
+    ],
+    [
       "a property's comment with the property",
       "{\n    private $x; /* count */\n    // Runs.\n    function run() {}\n}",
       `{\n    private $x; /* count */\n\n${NEW_X}    // Runs.\n    function run() {}\n}`,
@@ -262,6 +268,16 @@ describe("PHP Generate", () => {
       "a member the grammar cannot read",
       "{\n    private $x;\n    private(set) int $y;\n}",
       `{\n    private $x;\n\n${NEW_X}    private(set) int $y;\n}`,
+    ],
+    [
+      "the comment of a member the grammar cannot read",
+      "{\n    private $x; // count\n    /** @var int */\n    private(set) int $y;\n}",
+      `{\n    private $x; // count\n\n${NEW_X}    /** @var int */\n    private(set) int $y;\n}`,
+    ],
+    [
+      "the comment of a method being typed",
+      "{\n    private $x;\n    /** Runs. */\n    public function run()\n}",
+      `{\n    private $x;\n\n${NEW_X}    /** Runs. */\n    public function run()\n}`,
     ],
   ])("keeps %s when a constructor goes in", async (_, body, expected) => {
     const view = open(`<?php\nclass A ${body.replace("{", "{|")}\n`);
@@ -284,5 +300,16 @@ describe("PHP Generate", () => {
     await generatePhpGettersAndSetters(view);
     const names = [...view.state.doc.toString().matchAll(/function (\w+)/g)].map((m) => m[1]);
     expect(names).toEqual(["getFirstName", "setFirstName", "isActive", "setActive", "getIsActive"]);
+  });
+
+  it("writes no setter to go with the getter of another property", async () => {
+    const view = open("<?php\nclass A\n{|\n    private readonly int $first_name;\n    private int $firstName;\n}\n");
+    await generatePhpGettersAndSetters(view);
+    const text = view.state.doc.toString();
+    expect(text).toContain("return $this->first_name;");
+    expect(text).not.toContain("setFirstName");
+    const setters = open(view.state.doc.toString().replace("{", "{|"));
+    await generatePhpSetters(setters);
+    expect(setters.state.doc.toString()).not.toContain("$this->first_name =");
   });
 });

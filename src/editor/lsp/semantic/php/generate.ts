@@ -192,19 +192,21 @@ function insertBlocks(view: EditorView, cls: PhpClass, blocks: readonly Block[],
   const lineAfter = (pos: number) => doc.sliceString(pos, doc.lineAt(pos).to);
   const members: SyntaxNode[] = [];
   for (let m = cls.body.firstChild; m; m = m.nextSibling)
-    if (m.name !== "{" && m.name !== "}" && !unfinished(m)) members.push(m);
+    if (m.name !== "{" && m.name !== "}" && !m.type.isError) members.push(m);
   const ownLine = members.find((m) => !lineBefore(m.from).trim());
   const indent = ownLine ? lineBefore(ownLine.from) : classIndent + unit;
   const text = blocks.map((b) => b(indent, unit)).join("\n\n");
-  const firstMethod = beforeMethods ? members.find((m) => m.name === "MethodDeclaration") : undefined;
-  const before = members.filter((m) => !firstMethod || m.to <= firstMethod.from);
-  // A comment behind a property that ends its line belongs to that property.
-  while (firstMethod && before.length) {
-    const comment = before[before.length - 1]!;
-    if (!comment.name.endsWith("Comment") || (lineBefore(comment.from).trim() && !lineAfter(comment.to).trim())) break;
-    before.pop();
+  const firstMethod = beforeMethods ? members.findIndex((m) => m.name === "MethodDeclaration") : -1;
+  let count = firstMethod < 0 ? members.length : firstMethod;
+  for (; count; count--) {
+    const m = members[count - 1]!;
+    if (unfinished(m)) continue;
+    if (count === members.length || !m.name.endsWith("Comment")) break;
+    // A comment belongs to the member below it, or, when it ends a line and is no docblock, to what that line holds.
+    const docblock = doc.sliceString(m.from, m.from + 3) === "/**";
+    if (!docblock && lineBefore(m.from).trim() && !lineAfter(m.to).trim()) break;
   }
-  const last = before[before.length - 1];
+  const last = members[count - 1];
   const from = last?.to ?? cls.body.firstChild!.to;
   const rest = lineAfter(from);
   const next = rest.trimStart();
@@ -282,16 +284,16 @@ async function generateAccessors(view: EditorView, getters: boolean, setters: bo
         : "Choose Properties to Generate Setters For";
   const chosen = await chooseProperties(view, cls, title, candidates);
   if (!chosen?.length || !unchanged(view, text)) return;
-  // `$first_name` and `$firstName` share their accessors: the first one gets them.
+  // `$first_name` and `$firstName` share their accessors: both go to the first, even if it is readonly and has no setter.
   const taken = new Set(cls.methods);
-  const add = (name: string, block: Block) => {
-    if (taken.has(name.toLowerCase())) return [];
+  const add = (name: string, block: Block, wanted: boolean) => {
+    const free = !taken.has(name.toLowerCase());
     taken.add(name.toLowerCase());
-    return [block];
+    return free && wanted ? [block] : [];
   };
   const blocks = chosen.flatMap((p) => [
-    ...(getters ? add(getterName(p), getterBlock(p)) : []),
-    ...(setters && !p.readonly ? add(setterName(p), setterBlock(p)) : []),
+    ...add(getterName(p), getterBlock(p), getters),
+    ...add(setterName(p), setterBlock(p), setters && !p.readonly),
   ]);
   insertBlocks(view, cls, blocks);
 }
