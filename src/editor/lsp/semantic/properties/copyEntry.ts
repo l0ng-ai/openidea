@@ -5,24 +5,9 @@
  */
 import type { EditorView } from "@codemirror/view";
 import type { ContributedIntention } from "@/editor/api";
-import { recordClipboard } from "@/editor/core/clipboardHistory";
 import { propertiesEntryAt } from "@/editor/core/copyReference";
-import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
-import { notifications } from "@/workbench/contributions";
-
-async function copy(text: string) {
-  try {
-    await writeClipboardText(text);
-    recordClipboard(text);
-  } catch (error) {
-    notifications().notify({
-      level: "error",
-      title: tx("Cannot access the clipboard"),
-      body: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
+import { copyText } from "../copyText";
 
 export function propertiesCopyIntentions({ state }: EditorView): ContributedIntention[] {
   const entry = propertiesEntryAt(state.doc, state.doc.lineAt(state.selection.main.from).number);
@@ -34,14 +19,14 @@ export function propertiesCopyIntentions({ state }: EditorView): ContributedInte
       id: "properties.copyKey",
       label: tx("Copy property key to the clipboard"),
       icon: "bulb",
-      run: () => copy(key),
+      run: () => copyText(key),
     });
   if (value)
     intentions.push({
       id: "properties.copyValue",
       label: tx("Copy property value to the clipboard"),
       icon: "bulb",
-      run: () => copy(value),
+      run: () => copyText(value),
     });
   return intentions;
 }

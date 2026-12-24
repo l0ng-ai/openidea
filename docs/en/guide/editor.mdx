@@ -69,6 +69,8 @@ In YAML, **Move Statement Up** / **Down** moves the key or list item at the care
 
 In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Fix list item numbering** renumbers the ordered list at the caret when its numbers are out of order. The lines below an item keep their alignment when its number gets wider or narrower. Lists that repeat one number (`1.` `1.` `1.`) are left alone.
 
+In a fenced code block, **Copy code fence content to the clipboard** copies the code between the fences, without the indentation and `>` marks it has inside a list or a block quote.
+
 In a JSON file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Sort properties alphabetically** sorts the object at the caret. With a selection it also sorts the objects inside that the selection touches. Comments move with their property.
 
 In a JSON or YAML file checked against a JSON Schema, **Show Context Actions** (`⌥↵` / `Alt+Enter`) on a _Missing property_ problem offers **Add missing property**, or **Add missing properties** when the object lacks several. They go to the end of the object with the value the schema suggests: the default, or empty quotes or brackets of the right type (`null` in JSON when the type has no empty form, or when no space follows the `{` or a comma, as in `{"a": 1}`). In YAML the properties required inside them are added too, except in a list item that has only one key. Mappings written in braces (`{a: 1}`) are not covered in YAML.

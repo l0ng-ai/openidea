@@ -4926,6 +4926,7 @@
   "Fix Ruff safe lint issues": "修复 Ruff 安全的 lint 问题",
   "Fix Stylelint Problems": "修复 Stylelint 问题",
   "Fix it": "修复",
+  "Copy code fence content to the clipboard": "将代码围栏内容复制到剪贴板",
   "Fix list item numbering": "修复列表项编号",
   "Fix safe lint issues on save": "保存时修复安全的 lint 问题",
   "Fix the compile errors to enter Play mode": "修复编译错误后才能进入播放模式",
