@@ -1176,8 +1176,7 @@ async fn spawn_elevated_adapter(
             if tcp_target.is_some() {
                 // Delve's DAP server only accepts loopback clients with the same UNIX uid.
                 // The elevated helper owns the connection as the child's user and relays it.
-                let reader =
-                    helper.tcp_reader().ok_or_else(|| IdeError::internal("adapter tcp stream unavailable"))?;
+                let reader = helper.tcp_reader().ok_or_else(|| IdeError::internal("adapter tcp stream unavailable"))?;
                 let writer = helper.tcp_writer();
                 return Ok(AdapterIo {
                     launch_after_configuration: false,
