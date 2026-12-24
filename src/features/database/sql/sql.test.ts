@@ -1246,4 +1246,19 @@ describe("params", () => {
     // A parameter the user wants to fill in keeps its `:name` form.
     expect(names("select * from t where a = :id")).toEqual([":id"]);
   });
+
+  it("leaves PostgreSQL's and Oracle's @ alone (#13107)", () => {
+    const names = (sql: string, driver: "postgres" | "oracle") => findParams(sql, driver).map((p) => p.name);
+    // PostgreSQL's only `@` is the absolute-value operator; Oracle's `@` names a database
+    // link. Neither dialect has `@name` parameters, so both must not open the dialog.
+    expect(names("select @amount from accounts where balance < 0", "postgres")).toEqual([]);
+    expect(names("select * from sales.orders@remote where id = 1", "oracle")).toEqual([]);
+    expect(names("insert into logs@replica values (1)", "oracle")).toEqual([]);
+    // A parameter keeps its own form: `$1` / `:name` for PostgreSQL, `:name` for Oracle.
+    expect(names("select * from t where a = $1 and b = :name", "postgres")).toEqual(["$1", ":name"]);
+    expect(names("select * from t where a = :id", "oracle")).toEqual([":id"]);
+    // The `@name` form stays a parameter where the dialect has it.
+    expect(findParams("select * from t where a = @id", "jdbc").map((p) => p.name)).toEqual(["@id"]);
+    expect(findParams("select * from t where a = @id", "sqlite").map((p) => p.name)).toEqual(["@id"]);
+  });
 });

@@ -469,6 +469,12 @@ pub fn resolved_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<Strin
     process::resolved_env(root, config)
 }
 
+/// What `config` sets for its process: its `.env` files, its own variables and the search path
+/// its program is found on. Unlike [`resolved_env`], without the inherited variables.
+pub fn configured_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
+    process::configured_env(root, config)
+}
+
 /// Run configurations from another IDE's project file (`.vscode/launch.json`), not yet saved:
 /// names already in `existing` are skipped, so importing again adds nothing twice.
 pub fn import_configs(

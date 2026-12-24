@@ -13,7 +13,10 @@ export function scriptEnd(text: string): number {
 
 export const INLINE_SCRIPT = /^\s*[<>]\s+\{%/;
 
-const REQUEST_LINE = new RegExp(`^\\s*(?:(?:${METHODS.join("|")})\\s+\\S|https?://|\\{\\{|/(?!/))`);
+const REQUEST_LINE = new RegExp(
+  // An extension method (`PROPFIND`) needs an address after it.
+  `^\\s*(?:(?:${METHODS.join("|")})\\s+\\S|[A-Z][A-Z0-9_-]*\\s+(?:https?://|\\{\\{|/)|https?://|\\{\\{|/(?!/))`,
+);
 
 /**
  * Whether line `number` (1-based) stands where `import` and `run` are read: not inside a

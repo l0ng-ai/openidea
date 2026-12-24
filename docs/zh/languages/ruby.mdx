@@ -59,7 +59,7 @@ ERB 文件（`.erb`、`.html.erb` 等）只有语法高亮，没有语言服务�
 - `*_test.rb` / `test_*.rb` 文件通过 `rake test`（以 `TEST=<file>` 传入）或 minitest 配置运行。
 - 其他 `.rb` 文件用 `ruby` 运行，并把项目的源代码目录加入加载路径（`-I`）。
 
-在 Minitest 和 Test::Unit 文件中，边栏图标可以单独运行某个测试类、模块或测试方法（`--name=Class#test_x`），在 Minitest spec 文件中可以单独运行某个 `describe` 分组或 `it` 用例（`*_spec.rb` 文件除外，它们通过 RSpec 运行）。IDE 会在运行时加载一个报告器（不改动项目文件），把 Minitest 结果写入测试树，并带上每个测试真实的文件和行号。支持 **重新运行失败的测试**。详见[测试](/zh/guide/testing)。
+在 Minitest 和 Test::Unit 文件中，边栏图标可以单独运行某个测试类、模块或测试方法（`--name=Class#test_x`），在 Minitest spec 文件中可以单独运行某个 `describe` 分组或 `it` 用例（`*_spec.rb` 文件除外，它们通过 RSpec 运行）。IDE 会在运行时加载一个报告器（不改动项目文件），把 Minitest 和 RSpec 结果写入测试树，并带上每个测试真实的文件和行号。RSpec 的测试树按 `describe` / `context` 分组；用例之外的错误（spec 文件加载失败、suite 钩子出错）会显示为一个单独的失败测试。详见[测试](/zh/guide/testing)。
 
 **使用覆盖率运行** 通过 SimpleCov 支持 `ruby`、`bundle`、`rake`、`rspec`、`rails` 运行；使用 Bundler 的项目需要在 Gemfile 中加入 `simplecov`。详见[覆盖率](/zh/guide/coverage)。
 
@@ -74,6 +74,7 @@ ERB 文件（`.erb`、`.html.erb` 等）只有语法高亮，没有语言服务�
 ## 已知限制
 
 - RSpec 只能按文件或整个套件运行，单个 `describe` / `it` 没有边栏运行图标。
+- Ruby 不支持 **重新运行失败的测试**。
 - 不支持附加或远程调试 Ruby 进程。
 - ERB 模板没有代码智能。
 - IDE 不会安装 `debug` gem。

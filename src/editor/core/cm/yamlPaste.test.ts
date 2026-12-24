@@ -197,3 +197,115 @@ describe("pastes left as they are in YAML", () => {
     expect(await pasted("a: 1\n|", "x.y", { language: "helm-template" })).toBe("a: 1\nx.y|");
   });
 });
+
+describe("pasting lines into a YAML list", () => {
+  it.each([
+    ["plain lines after a marker", "- x\n- |", "a\nb\n", "- x\n- a\n- b|"],
+    ["copied items after a marker", "- x\n- |", "- a\n- b\n", "- x\n- a\n- b|"],
+    ["one copied item after a marker", "- x\n- |\n- y", "- a", "- x\n- a|\n- y"],
+    ["lines with and without a marker", "- |", "- a\nb\n- c", "- a\n- b\n- c|"],
+    ["items copied from the middle of a line", "k:\n  - |\nz: 1", "- a\n      - b", "k:\n  - a\n  - b|\nz: 1"],
+    ["lines copied with their indentation", "k:\n  - |", "      a\n      b", "k:\n  - a\n  - b|"],
+    ["blank lines and comments", "- |", "\na\n\n# c\nb", "- a\n\n# c\n- b|"],
+    [
+      "values that look like more than text",
+      "- |",
+      '"a: b"\n{c: 1}\nhttp://d:1 # e',
+      '- "a: b"\n- {c: 1}\n- http://d:1 # e|',
+    ],
+    ["a wide marker", "-   |", "a\nb", "-   a\n-   b|"],
+    ["a list in a list", "- - x\n  - |", "a\nb", "- - x\n  - a\n  - b|"],
+    ["the first item of a list in a list", "- - |", "a\nb", "- - a\n  - b|"],
+    ["a blank line below the list", "k:\n  - x\n  |\nz: 1", "a\nb\n", "k:\n  - x\n  - a\n  - b\n  |\nz: 1"],
+    ["a blank line above the list", "k:\n  |\n  - x", "a\nb", "k:\n  - a\n  - b|\n  - x"],
+    ["an unindented line between two items", "k:\n  - x\n|\n  - y", "a\nb", "k:\n  - x\n  - a\n  - b|\n  - y"],
+    ["a place in front of an item", "k:\n  - x\n  |- y", "a\nb\n", "k:\n  - x\n  - a\n  - b\n  |- y"],
+    ["a line below a list in a list", "- - x\n|", "a\nb", "- - x\n- a\n- b|"],
+    ["an indented line below a script", "k:\n  - >\n    a\n  |", "a\nb", "k:\n  - >\n    a\n  - a\n  - b|"],
+  ])("%s", async (_, before, text, after) => {
+    expect(await pasted(before, text)).toBe(after);
+  });
+
+  it.each([
+    ["items with keys", "k:\n  - |\nz: 1", "- a: 1\n  b: 2\n- a: 3\n", "k:\n  - a: 1\n    b: 2\n  - a: 3|\nz: 1"],
+    ["items copied from the middle of a line", "- |", "- a: 1\n    b: 2\n  - a: 3", "- a: 1\n  b: 2\n- a: 3|"],
+    ["items copied with their indentation", "- |", "    - a: 1\n      b: 2", "- a: 1\n  b: 2|"],
+    ["an item that opens with a nested block", "- |", "- a:\n      - 1\n  - b", "- a:\n    - 1\n- b|"],
+    ["the first item of a list in a list", "- - |", "- a: 1\n  b: 2", "- - a: 1\n    b: 2|"],
+    ["a deep block before the next key", "- |", "- a:\n      c: 1\n  b: 2", "- a:\n      c: 1\n  b: 2|"],
+    ["a list in an item", "k:\n  - |", "- - a\n  - b", "k:\n  - - a\n    - b|"],
+    ["text on two lines", "k:\n  - |", "- a\n  b", "k:\n  - a\n    b|"],
+    ["a flow list on two lines", "- |", "- [a,\n   b]", "- [a,\n   b]|"],
+    ["a value below its key", "- |", "- a: foo\n    bar", "- a: foo\n    bar|"],
+    ["an empty item with a comment", "- |", "- a\n- # c\n- b", "- a\n- # c\n- b|"],
+  ])("does not repeat the marker: %s", async (_, before, text, after) => {
+    expect(await pasted(before, text)).toBe(after);
+  });
+
+  it("does not repeat the marker of a script", async () => {
+    expect(await pasted("- ~", "- run: |\n    a\n    b\n- c")).toBe("- run: |\n    a\n    b\n- c~");
+  });
+
+  it.each([
+    ["a mapping", "- |", "a: 1\nb: 2"],
+    ["a value on several lines", "- |", "'a\nb'"],
+    ["a list item on two lines", "- |", "- a\n  b"],
+    ["text on two lines", "- |", "a\n  b"],
+    ["inside an open flow list", "- [a,\n|", "b,\nc]"],
+    ["inside an open flow mapping", "k:\n  - {a: 1,\n  |", "b,\nc}"],
+    ["inside an open string", '- "a\n|', 'b\nc"'],
+    ["lines of different depth", "- |", "a\nb\n  c"],
+    ["documents", "- |", "---\na"],
+    ["one line without a marker", "- x\n|", "a"],
+    ["below a finished list", "k:\n  - x\nz: 1\n|", "a\nb"],
+    ["under a key without a value", "k:\n  |", "a\nb"],
+    ["inside an item", "- a: 1\n|\n  b: 2", "a\nb"],
+    ["inside a value on several lines", "- a\n|\n  b", "a\nb"],
+    ["inside a flow list", "- [a,\n|\n  b]", "a\nb"],
+    ["after an item's text", "- x|", "a\nb"],
+  ])("adds no markers: %s", async (_, before, text) => {
+    const dashes = (s: string) => s.replace("|", "").match(/^\s*-(?=\s|$)/gm)?.length ?? 0;
+    const own = text.startsWith("- ") ? 0 : dashes(text);
+    expect(dashes(await pasted(before, text))).toBe(dashes(before) + own);
+  });
+
+  it("leaves a script and the line below it alone", async () => {
+    expect(await pasted("- ~\n  a\n^".replace("~", "|").replace("^", "~"), "a\nb")).not.toMatch(/- [ab]/);
+    expect(await pasted("k: |\n  - x\n  ~\n  - y", "a\nb")).not.toMatch(/- [ab]/);
+  });
+
+  it("right after the dash pastes the text as it is", async () => {
+    expect(await pasted("- x\n-|", "a\nb")).toBe("- x\n-a\nb|");
+  });
+
+  it("goes on below lines pasted whole", async () => {
+    const view = await make("k:\n  - x\n  |");
+    dispatchPaste(view, "- a\n");
+    dispatchPaste(view, "b\nc\n");
+    expect(shown(view)).toBe("k:\n  - x\n  - a\n  - b\n  - c\n  |");
+  });
+
+  it("keeps an empty item with a comment among the pasted ones", async () => {
+    expect(await pasted("- x\n|", "- a\n- # c\n- b")).toBe("- x\n- a\n- # c\n- b|");
+  });
+
+  it("keeps the nesting of an item pasted on an empty line", async () => {
+    expect(await pasted("|", "- a:\n      c: 1\n  b: 2")).toMatch(/^- a:\n {3,}c: 1\n {2}b: 2\|$/);
+    expect(await pasted("|", "- k:\n      - 1\n  - b")).toMatch(/^- k:\n {2,}- 1\n- b\|$/);
+  });
+
+  it("is undone in one step", async () => {
+    const view = await make("- x\n- |");
+    dispatchPaste(view, "a\nb");
+    undo(view);
+    expect(shown(view)).toBe("- x\n- |");
+  });
+
+  it("not with Paste as Plain Text, in other languages, or in a read-only file", async () => {
+    const view = await make("- |");
+    dispatchPaste(view, "- a", "input.pastePlain");
+    expect(shown(view)).toBe("- - a|");
+    expect(await pasted("- |", "- a", { language: "helm-template" })).toBe("- - a|");
+    expect(await pasted("- |", "- a", { readOnly: true })).not.toBe("- a|");
+  });
+});

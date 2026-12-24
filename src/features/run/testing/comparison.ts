@@ -3,18 +3,21 @@
  * test's captured output, for the test tree's "Show Diff" (as in IDEA's comparison failure diff).
  */
 import { tx } from "@/platform/i18n";
+import { cppComparison } from "./cppComparison";
+import { jsComparison } from "./jsComparison";
 import type { TestNode } from "./results";
+import { unittestComparison } from "./unittestComparison";
 
 export interface Comparison {
   expected: string;
   actual: string;
-  /** Side labels when the framework doesn't say which side is expected (Rust `left` / `right`). */
+  /** Side labels when the framework doesn't say which side is expected (Rust `left` / `right`, C++). */
   labels?: { expected: string; actual: string };
 }
 
 /** The values the runner reported with the failure, else the ones its output shows. */
 export function nodeComparison(node: TestNode): Comparison | null {
-  return node.comparison ?? parseComparison(node.output);
+  return node.comparison ?? cppComparison(node.output) ?? parseComparison(node.output);
 }
 
 /**
@@ -106,6 +109,9 @@ function labelledPair(lines: readonly string[]): Comparison | null {
 }
 
 export function parseComparison(output: readonly string[]): Comparison | null {
+  // First, as the values it prints may hold lines the others look for.
+  const unittest = unittestComparison(output);
+  if (unittest) return unittest;
   // Output lines reach the parsers with ANSI escapes already stripped.
   const lines = output;
   const text = lines.join("\n");
@@ -113,6 +119,9 @@ export function parseComparison(output: readonly string[]): Comparison | null {
   // Before the others: its lines may hold what they look for.
   const diff = minitestDiff(lines);
   if (diff) return diff;
+  // Jest / Vitest / Playwright, for values over several lines.
+  const js = jsComparison(lines);
+  if (js !== undefined) return js;
   // JUnit / opentest4j / AssertJ / Hamcrest-style: `expected: <x> but was: <y>`.
   if ((m = /expected:\s*(<[\s\S]*?>|\S[^\n]*?)\s*but was:\s*(<?)/.exec(text))) {
     const rest = text.slice(m.index + m[0].length);

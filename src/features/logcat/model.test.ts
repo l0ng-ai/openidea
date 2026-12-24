@@ -59,7 +59,8 @@ describe("filter expressions", () => {
 
   it("or-s terms that repeat a field without an operator", () => {
     expect(tags("tag:glide tag:flutter")).toEqual(["Glide", "flutter"]);
-    expect(tags("tag:glide level:warn tag~:^flu level:info tag:activity")).toEqual(["ActivityManager", "Glide"]);
+    expect(tags("tag:glide level:warn, tag~:^flu level:info, tag:activity")).toEqual(["ActivityManager", "Glide"]);
+    expect(tags("level:error level:warn")).toEqual(["Glide", "flutter"]);
     expect(tags("message:boom msg:bitmap")).toEqual(["Glide", "flutter"]);
     // Operators, negations and parentheses keep their meaning.
     expect(tags("tag:glide & tag:flutter")).toEqual([]);
@@ -82,10 +83,15 @@ describe("filter expressions", () => {
     expect(tags("-(tag:glide|tag:flutter)")).toEqual(["chatty", "ActivityManager", ""]);
   });
 
-  it("matches a level by name, letter or list", () => {
+  it("matches a single level as a minimum, while comma lists stay exact", () => {
+    expect(tags("level:info")).toEqual(["ActivityManager", "Glide", "flutter"]);
     expect(tags("level:error")).toEqual(["flutter"]);
     expect(tags("level:w,e")).toEqual(["Glide", "flutter"]);
+    expect(tags("level:warn,error")).toEqual(["Glide", "flutter"]);
     expect(tags("level:ERROR")).toEqual(["flutter"]);
+    expect(tags("level:warn")).toEqual(["Glide", "flutter"]);
+    expect(tags("level:warn,")).toEqual(["Glide"]);
+    expect(tags("-level:warn")).toEqual(["chatty", "ActivityManager", ""]);
   });
 
   it("matches pid and tid, and still #pid", () => {

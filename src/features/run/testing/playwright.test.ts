@@ -122,6 +122,117 @@ describe("Playwright list reporter", () => {
   });
 });
 
+// Printed by Playwright 1.64: the header of a failure ends with the steps it happened in, and has no rule when
+// it is wider than 100 columns.
+const STEPS = `
+Running 5 tests using 1 worker
+
+  ✘  1 [chromium] › tests/cart.spec.ts:4:3 › cart › opens (4ms)
+  ✘  2 [chromium] › tests/cart.spec.ts:4:3 › cart › opens (retry #1) (15ms)
+  ✘  3 [chromium] › tests/cart.spec.ts:11:3 › cart › tagged @smoke (3ms)
+  ✘  4 [chromium] › tests/cart.spec.ts:31:1 › top › level (4ms)
+  ✘  5 [chromium] › tests/cart.spec.ts:36:1 › a very long title that goes on and on until the line is wider than the terminal (6ms)
+  ✘  6 [chromium] › tests/cart.spec.ts:41:1 › no step (4ms)
+
+
+  1) [chromium] › tests/cart.spec.ts:4:3 › cart › opens › open the cart › check the total ──────────
+
+    Error: in nested steps
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: in nested steps again
+
+  2) [chromium] › tests/cart.spec.ts:11:3 › cart › tagged @smoke › open the cart ───────────────────
+
+    Error: in a tagged test
+
+  3) [chromium] › tests/cart.spec.ts:31:1 › top › level › a › b ────────────────────────────────────
+
+    Error: in a step with a separator
+
+  4) [chromium] › tests/cart.spec.ts:36:1 › a very long title that goes on and on until the line is wider than the terminal › a step
+
+    Error: under a wide header
+
+  5) [chromium] › tests/cart.spec.ts:41:1 › no step ────────────────────────────────────────────────
+
+    Error: outside steps
+
+  5 failed
+`;
+
+describe("Playwright failures inside test.step", () => {
+  const file = "tests/cart.spec.ts";
+  /** The error lines of every node that has output, by its path. */
+  const errors = (r: TestResults) => {
+    const found: Record<string, string[]> = {};
+    const visit = (n: TestResults["roots"][number]) => {
+      const lines = n.output.map((l) => l.trim()).filter((l) => l.startsWith("Error: "));
+      if (lines.length) found[n.path.join("/")] = lines;
+      n.children.forEach(visit);
+    };
+    r.roots.forEach(visit);
+    return found;
+  };
+
+  it("belong to the test, not to a test named after the step", () => {
+    const r = results(STEPS);
+    const at = `${file}/[chromium]`;
+    expect(errors(r)).toEqual({
+      [`${at}/cart/opens`]: ["Error: in nested steps", "Error: in nested steps again"],
+      [`${at}/cart/tagged @smoke`]: ["Error: in a tagged test"],
+      [`${at}/top/level`]: ["Error: in a step with a separator"],
+      [`${at}/a very long title that goes on and on until the line is wider than the terminal`]: [
+        "Error: under a wide header",
+      ],
+      [`${at}/no step`]: ["Error: outside steps"],
+    });
+    expect(r.get(key(file, "[chromium]", "cart", "opens"))!.children).toEqual([]);
+    expect(r.counts()).toMatchObject({ passed: 0, failed: 5 });
+  });
+
+  it("are told from a test of the same titles by the line it is declared at", () => {
+    // `test("opens")` with a step "cart", and `describe("opens")` with a test "cart".
+    const r = results(`
+  ✘  1 ${file}:1:1 › opens (4ms)
+  ✘  2 ${file}:5:3 › opens › cart (4ms)
+
+  1) ${file}:1:1 › opens › cart ────────────
+
+    Error: in the step
+
+  2) ${file}:5:3 › opens › cart ────────────
+
+    Error: in the test
+
+  2 failed
+`);
+    expect(errors(r)).toEqual({
+      [`${file}/opens`]: ["Error: in the step"],
+      [`${file}/opens/cart`]: ["Error: in the test"],
+    });
+  });
+
+  it("keep numbered lines of the error", () => {
+    const r = results(`
+  ✘  1 ${file}:1:1 › opens (4ms)
+  ✓  2 ${file}:5:1 › closes (1ms)
+
+  1) ${file}:1:1 › opens › read the list ────────────
+
+    Error: list differs
+    1) first
+    2) ${file}:5:1 › closes
+  3) other.spec.ts:1:1 › not run here
+    Error: after the list
+
+  1 failed
+`);
+    expect(errors(r)).toEqual({ [`${file}/opens`]: ["Error: list differs", "Error: after the list"] });
+  });
+});
+
 describe("Playwright configurations", () => {
   it("are recognised by the recorded runner or the command line", () => {
     expect(frameworkFor(script)).toBe("playwright");

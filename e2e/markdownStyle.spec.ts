@@ -21,10 +21,10 @@ test("Bold, Italic, Strikethrough and Code shortcuts style the text of a Markdow
   await expect(page.locator(".cm-content").first()).toBeFocused();
   await page.keyboard.press("Shift+End");
   for (const [key, styled] of [
-    ["ControlOrMeta+b", "**word**"],
-    ["ControlOrMeta+i", "*word*"],
-    ["ControlOrMeta+Shift+s", "~~word~~"],
-    ["ControlOrMeta+Shift+c", "`word`"],
+    ["Meta+b", "**word**"],
+    ["Meta+i", "*word*"],
+    ["Meta+Shift+s", "~~word~~"],
+    ["Meta+Shift+c", "`word`"],
   ] as const) {
     await page.keyboard.press(key);
     await expect(line).toHaveText(styled);
@@ -33,7 +33,7 @@ test("Bold, Italic, Strikethrough and Code shortcuts style the text of a Markdow
   }
   await page.keyboard.press("End");
   await page.keyboard.type(" ");
-  await page.keyboard.press("ControlOrMeta+b");
+  await page.keyboard.press("Meta+b");
   await page.keyboard.type("new");
   await expect(line).toHaveText("word **new**");
 
@@ -41,7 +41,7 @@ test("Bold, Italic, Strikethrough and Code shortcuts style the text of a Markdow
   const code = page.locator('.cm-editor[data-language="TypeScript"] .cm-line').first();
   await expect(code).toHaveText("word;");
   await page.keyboard.press("Shift+End");
-  await page.keyboard.press("ControlOrMeta+b");
-  await page.keyboard.press("ControlOrMeta+i");
+  await page.keyboard.press("Meta+b");
+  await page.keyboard.press("Meta+i");
   await expect(code).toHaveText("word;");
 });

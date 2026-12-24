@@ -128,6 +128,8 @@ describe("IDEA keymap parity", () => {
     ["code.copyAsRichText", [], []],
     // ExportToHTML has no shortcut.
     ["file.exportToHtml", [], []],
+    // GenerateDTD has no shortcut.
+    ["xml.generateDtd", [], []],
     // ToggleZenMode has no shortcut.
     ["view.toggleZenMode", [], []],
     // TogglePresentationMode has no shortcut.
@@ -192,6 +194,7 @@ describe("IDEA keymap parity", () => {
     ["markdown.toggleItalic", ["Meta+I"], ["Ctrl+I"]],
     ["markdown.toggleStrikethrough", ["Meta+Shift+S"], ["Ctrl+Shift+S"]],
     ["markdown.toggleCodeSpan", ["Meta+Shift+C"], ["Ctrl+Shift+C"]],
+    ["markdown.createLink", ["Meta+Shift+U"], ["Ctrl+Shift+U"]],
     ["emmet.nextEditPoint", ["Ctrl+Alt+Right"], ["Alt+Shift+]"]],
     ["emmet.previousEditPoint", ["Ctrl+Alt+Left"], ["Alt+Shift+["]],
     ["navigate.nextHighlightedUsage", ["Ctrl+Alt+Down"], ["Ctrl+Alt+Down"]],
@@ -248,8 +251,8 @@ describe("IDEA keymap parity", () => {
 });
 
 it("keeps a preset's own shortcuts in Markdown files", () => {
-  const ids = Object.keys(intellijMacos).filter((id) => id.startsWith("markdown.toggle"));
-  expect(ids).toHaveLength(4);
+  const ids = Object.keys(intellijMacos).filter((id) => /^markdown\.(toggle|createLink)/.test(id));
+  expect(ids).toHaveLength(5);
   for (const [preset, keymap] of Object.entries(PRESETS)) {
     const base = preset.endsWith("macos") ? intellijMacos : intellijWindows;
     for (const key of ids.flatMap((id) => keymap[id] ?? [])) {

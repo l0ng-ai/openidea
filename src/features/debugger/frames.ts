@@ -71,6 +71,7 @@ export function frameSourceNote(session: DebugSession): string | null {
     return workflowSettings().debugger.skipLibraryCode
       ? tx`No symbols loaded for ${module}. Turn off "Do not step into library scripts" to download them from the symbol servers.`
       : tx`No symbols loaded for ${module}. The Console shows what the symbol download found.`;
+  if (frame.missingSource === "file" && frame.path) return tx`Source file not found: ${frame.path}`;
   if (frame.missingSource === "source" && frame.path)
     return tx`No source for ${basename(frame.path)}: its symbols don't say where to download it.`;
   return null;

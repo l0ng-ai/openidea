@@ -7,7 +7,7 @@ import { tx } from "@/platform/i18n";
 async function generateTableOfContents(view: EditorView) {
   const { tableOfContentsChange } = await import("./tableOfContents");
   const changes = tableOfContentsChange(view.state.doc, view.state.selection.main.head);
-  if (!changes) showHint(view, tx`No headings in this file`);
+  if (!changes) showHint(view, tx`No headings for a table of contents`);
   else if (changes.length) view.dispatch({ changes, userEvent: "input", scrollIntoView: true });
 }
 

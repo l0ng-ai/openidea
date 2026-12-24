@@ -9,7 +9,14 @@ import {
   type SyntaxNodeRef,
 } from "@lezer/common";
 import { angular, angularLanguage } from "./index";
-import { contentRanges, parserFor, templateInjection, type TemplateLanguageResolver } from "../templateLanguages";
+import { commentLanguageData, type CommentHost } from "../languageComments";
+import {
+  contentRanges,
+  JS_COMMENTS,
+  parserFor,
+  templateInjection,
+  type TemplateLanguageResolver,
+} from "../templateLanguages";
 
 function nextCode(node: SyntaxNode): SyntaxNode | null {
   let next = node.nextSibling;
@@ -61,11 +68,11 @@ function mixTemplate(node: SyntaxNodeRef, input: Input): NestedParse | null {
   return null;
 }
 
-/** Whether `value` is `styles: value` or an item of `styles: [value]` in `@Component` metadata. */
-function isComponentStyle(value: SyntaxNode, input: Input): boolean {
+/** Whether `value` is `key: value` or an item of `key: [value]` in `@Component` metadata. */
+function isComponentValue(value: SyntaxNode, key: "styles" | "template", input: Input): boolean {
   const item = value.parent?.name === "ArrayExpression" ? value.parent : value;
   const owner = item.parent;
-  if (owner?.name !== "Property" || propertyValue(owner, "styles", input)?.from !== item.from) return false;
+  if (owner?.name !== "Property" || propertyValue(owner, key, input)?.from !== item.from) return false;
   const decorator = owner.parent?.parent?.parent?.parent;
   return decorator?.name === "Decorator" && componentMetadata(decorator, input)?.from === owner.parent?.from;
 }
@@ -74,7 +81,7 @@ function mixStyles(resolve: TemplateLanguageResolver) {
   return (ref: SyntaxNodeRef, input: Input): NestedParse | null => {
     if (ref.name !== "String" && ref.name !== "TemplateString") return null;
     const value = ref.node;
-    if (!isComponentStyle(value, input)) return null;
+    if (!isComponentValue(value, "styles", input)) return null;
     const overlay = value.name === "TemplateString" ? contentRanges(value, input) : [stringContent(value, input)];
     const parser = overlay.some((r) => r.from < r.to) && parserFor("CSS", resolve, "stylesheet");
     return parser ? { parser, overlay } : null;
@@ -82,6 +89,14 @@ function mixStyles(resolve: TemplateLanguageResolver) {
 }
 
 const typescript = javascript({ typescript: true });
+
+const ANGULAR_COMMENTS: CommentHost = {
+  ...JS_COMMENTS,
+  embedded: (literal, input) =>
+    isComponentValue(literal, "template", input) ||
+    isComponentValue(literal, "styles", input) ||
+    JS_COMMENTS.embedded!(literal, input),
+};
 
 export function angularTypescript(resolve: TemplateLanguageResolver): LanguageSupport {
   const literals = templateInjection(resolve);
@@ -99,7 +114,11 @@ export function angularTypescript(resolve: TemplateLanguageResolver): LanguageSu
     },
     "angular-typescript",
   );
-  return new LanguageSupport(language, [typescript.support, angular().support]);
+  return new LanguageSupport(language, [
+    typescript.support,
+    angular().support,
+    typescript.language.data.of(commentLanguageData(ANGULAR_COMMENTS)),
+  ]);
 }
 
 // CSS mounts belong to strings, but their eligibility depends on the surrounding decorator.
