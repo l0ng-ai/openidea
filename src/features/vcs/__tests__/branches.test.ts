@@ -7,7 +7,7 @@ import {
   buildBranchTree,
   buildMergedBranchTree,
   buildRepositoryBranchTree,
-  mergedRefTooltip,
+  branchRefTooltip,
   filterBranchTree,
   isFavoriteBranch,
   preferredBranchRow,
@@ -412,7 +412,7 @@ describe("buildMergedBranchTree", () => {
     ]);
   });
 
-  it("names each repository of a shared ref in its tooltip", () => {
+  it("shows local tracking information and names each repository of a shared ref in tooltips", () => {
     const tree = buildMergedBranchTree(
       [
         repo("/b", [b("dev", { upstream: "origin/dev" }), b("origin/dev", { remote: true })], ["v1"]),
@@ -422,10 +422,15 @@ describe("buildMergedBranchTree", () => {
       null,
     );
     const name = (root: string) => root.slice(1);
-    expect(mergedRefTooltip(find(tree, "b:dev")!, name)).toBe("a: dev (no tracking branch)\nb: dev → origin/dev");
-    expect(mergedRefTooltip(find(tree, "b:origin/dev")!, name)).toBe("a\nb");
-    expect(mergedRefTooltip(find(tree, "t:v1")!, name)).toBe("a\nb");
-    expect(mergedRefTooltip(find(tree, "b:solo")!, name)).toBeUndefined();
+    expect(branchRefTooltip(find(tree, "b:dev")!, name)).toBe("a: dev (no tracking branch)\nb: dev → origin/dev");
+    expect(branchRefTooltip(find(tree, "b:origin/dev")!, name)).toBe("a\nb");
+    expect(branchRefTooltip(find(tree, "t:v1")!, name)).toBe("a\nb");
+    expect(branchRefTooltip(find(tree, "b:solo")!, name)).toBe("No tracking branch");
+
+    const single = buildBranchTree([b("main", { upstream: "origin/trunk" }), b("topic"), b("origin/trunk")], null);
+    expect(branchRefTooltip(find(single, "b:main")!, name)).toBe("origin/trunk");
+    expect(branchRefTooltip(find(single, "b:topic")!, name)).toBe("No tracking branch");
+    expect(branchRefTooltip(find(single, "b:origin/trunk")!, name)).toBeUndefined();
   });
 
   it("merges tags by name", () => {
