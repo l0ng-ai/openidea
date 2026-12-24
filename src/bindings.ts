@@ -1640,7 +1640,11 @@ export const commands = {
 	lspCodeLens: (doc: DocId, implementations: boolean) => typedError<CodeLens[], IdeError>(__TAURI_INVOKE("lsp_code_lens", { doc, implementations })),
 	/**  How the server that reported `color` writes it with new components. */
 	lspColorPresentations: (doc: DocId, color: DocumentColor) => typedError<ColorPresentation[], IdeError>(__TAURI_INVOKE("lsp_color_presentations", { doc, color })),
-	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null, onEarly: Channel<CompletionList_Serialize>) => typedError<CompletionList_Serialize, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger, onEarly })),
+	/**
+	 *  `on_early` receives the plugins' items when the language server is slower than they are; the
+	 *  answer that follows holds them again, merged with the server's.
+	 */
+	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null, onEarly: Channel<CompletionList_Deserialize>) => typedError<CompletionList_Serialize, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger, onEarly })),
 	/**  The XML documentation comment stub for the `///` typed just before `pos` (Roslyn). */
 	lspDocCommentStub: (doc: DocId, pos: Pos, tabSize: number, insertSpaces: boolean) => typedError<{
 	range: Range,
