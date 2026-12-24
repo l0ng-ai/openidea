@@ -155,6 +155,12 @@ As in IntelliJ IDEA, a `// language=<id>` or `/* language=<id> */` comment (`# l
 static final String FIND = "SELECT id, total FROM orders WHERE customer_id = ?";
 ```
 
+## JSON schemas
+
+The language servers check JSON and YAML files, and complete their keys, against the schema for the file. The **JSON Schema** widget in the status bar names it; hover it for the schema's address. Click it, or run **Select JSON Schema** from Find Action, to give the file another one: a mapping you already have, a schema file or a URL. **Automatic** drops the choice for this file, so patterns and the built-in schemas decide again.
+
+Choices are saved in **Settings › Languages & Frameworks › JSON Schema Mappings**, where a mapping can also take files by pattern. A `$schema` in the file itself (`# yaml-language-server: $schema=…` in YAML) wins over all of them.
+
 ## When something doesn't work
 
 - Check the **Language Services** status bar widget: the server may still be starting, may have failed, or may not be installed.
