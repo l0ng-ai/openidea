@@ -1969,6 +1969,9 @@ pub fn configure_server_with_trust(
     if name == crate::arduino::SERVER {
         crate::arduino::configure(cfg, root, server_root, s);
     }
+    if matches!(name, crate::docker::MODERN_SERVER | crate::docker::LEGACY_SERVER) {
+        crate::docker::configure(cfg, root, server_root, s);
+    }
 }
 
 /// Registers the companion module-resolution plugin for the Vue hybrid mode's tsserver.

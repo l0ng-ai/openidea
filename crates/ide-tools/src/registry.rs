@@ -555,6 +555,28 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
     },
     ToolSpec {
+        name: "docker-language-server",
+        display: "Docker Language Server",
+        kind: LanguageServer,
+        commands: &["docker-language-server"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "docker/docker-language-server" },
+            assets: &[
+                rule(Mac, Arm64, "docker-language-server-darwin-arm64-v*"),
+                rule(Mac, X64, "docker-language-server-darwin-amd64-v*"),
+                rule(Linux, Arm64, "docker-language-server-linux-arm64-v*"),
+                rule(Linux, X64, "docker-language-server-linux-amd64-v*"),
+                rule(Windows, Arm64, "docker-language-server-windows-arm64-v*.exe"),
+                rule(Windows, X64, "docker-language-server-windows-amd64-v*.exe"),
+            ],
+            locate: &["docker-language-server"],
+        },
+        fallback: None,
+        version: ver("docker-language-server"),
+        homepage: "https://github.com/docker/docker-language-server",
+        needs: &[],
+    },
+    ToolSpec {
         name: "astro-ls",
         display: "Astro Language Server",
         kind: LanguageServer,
@@ -1843,5 +1865,32 @@ mod tests {
         std::fs::write(&win_bin, "").unwrap();
         let win_names: Vec<String> = locate.iter().map(|n| format!("{n}.exe")).collect();
         assert_eq!(crate::archive::locate(win_dir.path(), &win_names), Some(win_bin));
+    }
+
+    #[test]
+    fn docker_language_server_picks_native_raw_binary_for_all_six_platforms() {
+        use crate::archive::ArchiveKind;
+        use crate::platform::{Platform, select_asset};
+        let spec = find("docker-language-server").expect("docker-language-server registered");
+        assert!(matches!(
+            spec.method,
+            Method::Release { source: ReleaseSource::GitHub { repo: "docker/docker-language-server" }, .. }
+        ));
+        let releases = [
+            (Mac, Arm64, "docker-language-server-darwin-arm64-v0.20.2"),
+            (Mac, X64, "docker-language-server-darwin-amd64-v0.20.2"),
+            (Linux, Arm64, "docker-language-server-linux-arm64-v0.20.2"),
+            (Linux, X64, "docker-language-server-linux-amd64-v0.20.2"),
+            (Windows, Arm64, "docker-language-server-windows-arm64-v0.20.2.exe"),
+            (Windows, X64, "docker-language-server-windows-amd64-v0.20.2.exe"),
+        ];
+        // Put `.sha256` decoys before the real binaries to ensure checksums are never selected.
+        let checksums = releases.map(|(_, _, name)| format!("{name}.sha256"));
+        let names: Vec<_> = checksums.iter().map(String::as_str).chain(releases.map(|(_, _, name)| name)).collect();
+        for (os, arch, expected) in releases {
+            let picked = select_asset(&names, spec.asset_rules(), Platform { os, arch });
+            assert_eq!(picked, Some(expected), "failed for {os:?}/{arch:?}");
+            assert_eq!(ArchiveKind::from_name(expected), ArchiveKind::Raw);
+        }
     }
 }
