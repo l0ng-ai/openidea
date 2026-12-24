@@ -21,7 +21,14 @@ import {
   type LibraryDeps,
 } from "@/editor/navigation/pythonHierarchy";
 import { incompleteNote } from "@/editor/lsp/lsp";
-import { baseName, outlineSignature, overridersInType } from "@/editor/navigation/structureNav";
+import {
+  baseName,
+  isUnplaced,
+  outlineSignature,
+  overridersInType,
+  placeItem,
+  promptOutline,
+} from "@/editor/navigation/structureNav";
 import { foreground, inForeground, onForeground } from "@/editor/lsp/foreground";
 import { rangeContains } from "@/editor/lsp/positions";
 import { IpcError, call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
@@ -66,6 +73,8 @@ export interface HierarchyRoot {
   openedAt?: HierarchyRoot;
   /** The file it was opened in, when its requests ask in another one: a method called from there. */
   openedIn?: string;
+  /** The server's item while its place isn't known (see `isUnplaced`). */
+  unplaced?: HierarchyItem;
 }
 
 /** The file `root` was opened in: the scope's current file. */
@@ -88,7 +97,21 @@ function declaredRoot(opened: HierarchyRoot, item: HierarchyItem, mode: Hierarch
     // A type shows its package, like the types below it.
     ...(mode !== "call" && { detail: item.detail }),
     openedAt: opened,
+    ...(isUnplaced(item) && { unplaced: item }),
   };
+}
+
+/** `item` at its declaration, for one the server gave no place. */
+export const placedItem = (item: HierarchyItem) =>
+  placeItem(item, (path) => withDocument(path, (doc) => promptOutline(call(commands.docOutline(doc)))));
+
+/** Moves the shown root to its declaration, after the tree is shown: a class to decompile can take a while. */
+async function placeRoot(unplaced: HierarchyItem) {
+  const item = await placeItem(unplaced, (path) => withDocument(path, (doc) => call(commands.docOutline(doc))));
+  const { root } = useHierarchy.getState();
+  if (root?.unplaced !== unplaced || isUnplaced(item)) return;
+  const { line, col } = item.selectionRange.start;
+  useHierarchy.setState({ root: { ...root, line, col, unplaced: undefined } });
 }
 
 interface HierarchyState {
@@ -476,6 +499,7 @@ async function loadRoot(quiet = false): Promise<RootResult> {
     );
     if (useHierarchy.getState().generation !== generation) return "stale";
     useHierarchy.setState({ root: called ? declaredRoot(opened, called, s.mode) : opened });
+    if (called && isUnplaced(called)) void placeRoot(called);
     const key = called ? itemKey(called) : rootKey(opened);
     setChildren(generation, ROOT_ID, [key], items, incomplete && incompleteNote(incomplete, opened.name));
     if (s.mode === "method" && root.method) void markPresence(generation, ROOT_ID, root.method);

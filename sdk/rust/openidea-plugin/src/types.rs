@@ -468,6 +468,10 @@ pub enum EventKind {
     ProblemsChanged,
     /// Problems of specific files changed (API 1.26): JSON `{paths, full}` (`Event::ProblemsChangedPaths`).
     ProblemsChangedPaths,
+    /// A window took the focus: when the user switches to it, when it opens, and once when the
+    /// plugin subscribes (`Event::Other` `"window-focused"`; API 1.26). The invocation is the
+    /// focused window's.
+    WindowFocused,
     Scheduled,
     /// A project was closed (or its window closed): the project root path (`Event::ProjectClosed`).
     ProjectClosed,
@@ -515,6 +519,7 @@ impl EventKind {
             Self::VcsChanged => "vcs-changed",
             Self::ProblemsChanged => "problems-changed",
             Self::ProblemsChangedPaths => "problems-changed-paths",
+            Self::WindowFocused => "window-focused",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
@@ -896,58 +901,6 @@ pub struct ProcessOutput {
     pub status: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_the_ide_uses() {
-        assert_eq!(EventKind::ActionPerformed.name(), "action-performed");
-        assert_eq!(EventKind::ProblemsChangedPaths.name(), "problems-changed-paths");
-        assert_eq!(ActionSource::parse("context-menu"), ActionSource::ContextMenu);
-        assert_eq!(ActionSource::parse("pen"), ActionSource::Other, "a source of a newer IDE");
-        let d = Diagnostic::new(Range::default(), Severity::Hint, "m").code("c");
-        assert_eq!((d.code.as_deref(), d.unnecessary, d.related.len()), (Some("c"), false, 0));
-    }
-
-    #[test]
-    fn decodes_document_and_websocket_events() {
-        let change = Event::from_other(
-            "document-changed".into(),
-            r#"{"path":"/p/a.rs","baseVersion":7,"version":8,"changes":[{"from":1,"to":2,"insert":"x"}]}"#.into(),
-        );
-        assert!(matches!(change, Event::DocumentChanged(DocumentChanged { base_version: 7, project: None, .. })));
-        let change = Event::from_other(
-            "document-changed".into(),
-            r#"{"path":"a.rs","project":"/p","baseVersion":7,"version":8,"changes":[]}"#.into(),
-        );
-        assert!(matches!(change, Event::DocumentChanged(DocumentChanged { project: Some(ref p), .. }) if p == "/p"));
-        let ready = Event::from_other("websocket-ready".into(), r#"{"pluginId":"collab","connection":42}"#.into());
-        assert_eq!(ready, Event::WebSocketReady(WebSocketReady { plugin_id: "collab".into(), connection: 42 }));
-        let problems =
-            Event::from_other("problems-changed-paths".into(), r#"{"paths":["/p/a.rs"],"full":false}"#.into());
-        assert_eq!(
-            problems,
-            Event::ProblemsChangedPaths(ProblemsChangedPaths { paths: vec!["/p/a.rs".into()], full: false })
-        );
-        let malformed = Event::from_other("problems-changed-paths".into(), "{".into());
-        assert!(matches!(malformed, Event::Other { ref kind, .. } if kind == "problems-changed-paths"));
-
-        let document = Document { version: 7, text: "a😀b".into() };
-        let change = DocumentChanged {
-            path: "/p/a.rs".into(),
-            project: None,
-            base_version: 7,
-            version: 8,
-            changes: vec![DocumentTextChange { from: 1, to: 3, insert: "x".into() }],
-        };
-        assert_eq!(
-            change.text_edits(&document).unwrap(),
-            [TextEdit { range: Range::new(Position::new(0, 1), Position::new(0, 3)), text: "x".into() }]
-        );
-    }
 }
 
 /// A notification button invoking a command declared by this plugin.
@@ -1575,4 +1528,57 @@ pub struct DatabaseQueryResult {
     pub affected: Option<u64>,
     pub has_more: bool,
     pub elapsed_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_the_ide_uses() {
+        assert_eq!(EventKind::ActionPerformed.name(), "action-performed");
+        assert_eq!(EventKind::ProblemsChangedPaths.name(), "problems-changed-paths");
+        assert_eq!(EventKind::WindowFocused.name(), "window-focused");
+        assert_eq!(ActionSource::parse("context-menu"), ActionSource::ContextMenu);
+        assert_eq!(ActionSource::parse("pen"), ActionSource::Other, "a source of a newer IDE");
+        let d = Diagnostic::new(Range::default(), Severity::Hint, "m").code("c");
+        assert_eq!((d.code.as_deref(), d.unnecessary, d.related.len()), (Some("c"), false, 0));
+    }
+
+    #[test]
+    fn decodes_document_and_websocket_events() {
+        let change = Event::from_other(
+            "document-changed".into(),
+            r#"{"path":"/p/a.rs","baseVersion":7,"version":8,"changes":[{"from":1,"to":2,"insert":"x"}]}"#.into(),
+        );
+        assert!(matches!(change, Event::DocumentChanged(DocumentChanged { base_version: 7, project: None, .. })));
+        let change = Event::from_other(
+            "document-changed".into(),
+            r#"{"path":"a.rs","project":"/p","baseVersion":7,"version":8,"changes":[]}"#.into(),
+        );
+        assert!(matches!(change, Event::DocumentChanged(DocumentChanged { project: Some(ref p), .. }) if p == "/p"));
+        let ready = Event::from_other("websocket-ready".into(), r#"{"pluginId":"collab","connection":42}"#.into());
+        assert_eq!(ready, Event::WebSocketReady(WebSocketReady { plugin_id: "collab".into(), connection: 42 }));
+        let problems =
+            Event::from_other("problems-changed-paths".into(), r#"{"paths":["/p/a.rs"],"full":false}"#.into());
+        assert_eq!(
+            problems,
+            Event::ProblemsChangedPaths(ProblemsChangedPaths { paths: vec!["/p/a.rs".into()], full: false })
+        );
+        let malformed = Event::from_other("problems-changed-paths".into(), "{".into());
+        assert!(matches!(malformed, Event::Other { ref kind, .. } if kind == "problems-changed-paths"));
+
+        let document = Document { version: 7, text: "a😀b".into() };
+        let change = DocumentChanged {
+            path: "/p/a.rs".into(),
+            project: None,
+            base_version: 7,
+            version: 8,
+            changes: vec![DocumentTextChange { from: 1, to: 3, insert: "x".into() }],
+        };
+        assert_eq!(
+            change.text_edits(&document).unwrap(),
+            [TextEdit { range: Range::new(Position::new(0, 1), Position::new(0, 3)), text: "x".into() }]
+        );
+    }
 }
