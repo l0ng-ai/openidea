@@ -447,7 +447,7 @@ export function ConfigForm({
 
   const terminal = terminalApplies(config, type);
   const watchApplies = config.isTest && frameworkFor(config) === "js";
-  const onWindows = usePlatform((s) => s.os === "windows");
+  const elevatedSupported = usePlatform((s) => s.os === "windows" || s.os === "linux");
   // A terminal has no separate input file: the two options exclude each other.
   const blocked = (id: OptionId) =>
     (id === "emulateTerminal" && (isShown("stdinFile") || !!config.elevated)) ||
@@ -463,7 +463,7 @@ export function ConfigForm({
           (id !== "emulateTerminal" || terminal || !!config.emulateTerminal) &&
           (id !== "buildPolicy" || buildPolicyApplies(config)) &&
           (id !== "watch" || watchApplies) &&
-          (id !== "elevated" || onWindows || !!config.elevated),
+          (id !== "elevated" || elevatedSupported || !!config.elevated),
       )
       .map((id): MenuItem => ({
         label: OPTION_LABELS[id],
