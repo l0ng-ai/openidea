@@ -563,6 +563,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "notebook.runCell": ["Ctrl+Enter", "Meta+Enter"],
   "notebook.runCellSelectBelow": ["Shift+Enter"],
   "notebook.runCellInsertBelow": ["Alt+Enter"],
+  "notebook.runAboveCells": [],
+  "notebook.runCellAndBelow": [],
   "db.nextResultTab": ["Meta+Alt+Right", "Meta+Shift+]"],
   "db.previousResultTab": ["Meta+Alt+Left", "Meta+Shift+["],
   "db.showToolWindow": [],

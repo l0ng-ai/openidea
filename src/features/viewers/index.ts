@@ -9,6 +9,7 @@ import { getContext } from "@/platform/context";
 import { call, commands, isErrorKind } from "@/platform/ipc";
 import {
   activeEditor,
+  asyncIntentionProviders,
   intentionProviders,
   registerAnchorProvider,
   registerEditorContribution,
@@ -56,6 +57,7 @@ import { markdownAnchorLine } from "./markdown/anchors";
 import { markdownGenerateEntries } from "./markdown/generate";
 import { registerMarkdownLiveSource } from "./markdown/live";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
+import { omitHeadingIntentions } from "./markdown/omitHeading";
 import { reformatTableIntentions } from "./markdown/reformatTable";
 import { tableEditIntentions } from "./markdown/tableEdits";
 import { tableNavigationKeys } from "./markdown/tableNavigation";
@@ -327,6 +329,10 @@ export function activate(): () => void {
       id: "markdown.tableEdits",
       extensions: ({ language }) =>
         language === "markdown" || language === "mdx" ? intentionProviders.of(tableEditIntentions) : [],
+    }),
+    registerEditorContribution({
+      id: "markdown.omitHeading",
+      extensions: ({ language }) => (language === "markdown" ? asyncIntentionProviders.of(omitHeadingIntentions) : []),
     }),
     registerEditorContribution({
       id: "markdown.tableNavigation",

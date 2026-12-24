@@ -15,6 +15,8 @@ If gopls is missing, OpenIDEA shows a **gopls is not installed** notification wi
 
 `.gohtml` and `.html.gotmpl` files open as Go HTML templates. The template actions are highlighted on top of the HTML, and blocks (`{{ if }}`, `{{ range }}`, `{{ with }}`, `{{ define }}`, `{{ block }}`) fold, indent their content and match their `{{ end }}`. The markup has completion, Emmet and paired tag editing, as in an HTML file. gopls serves the actions, the HTML language server the markup. **Comment with Line Comment** uses `{{/* */}}`.
 
+Typing the closing `}}` of a block action adds its `{{ end }}` after the caret, unless the block has one, and Enter between the two opens a line in the block. This works in `.tmpl` and `.gotmpl` files and Helm templates too.
+
 `.html` and `.html.tmpl` files open as HTML. To read one as a template, use **Override File Type** in its context menu and choose **Go HTML Template**.
 
 ## Setup

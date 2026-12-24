@@ -592,6 +592,7 @@
   "menu.code.expandDocComments": "Expand Doc Comments",
   "menu.code.collapseDocComments": "Collapse Doc Comments",
   "menu.analyze.inspectFile": "Inspect Current File",
+  "menu.analyze.runInspectionByName": "Run Inspection by Name…",
   "menu.project.copyElement": "Copy…",
   "menu.run.chooseDebugConfig": "Debug…",
   "menu.debug.quickEvaluate": "Quick Evaluate Expression",

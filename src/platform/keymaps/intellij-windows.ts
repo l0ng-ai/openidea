@@ -535,6 +535,8 @@ export const intellijWindows: Record<string, string[]> = {
   "notebook.runCell": ["Ctrl+Enter"],
   "notebook.runCellSelectBelow": ["Shift+Enter"],
   "notebook.runCellInsertBelow": [],
+  "notebook.runAboveCells": [],
+  "notebook.runCellAndBelow": [],
   "python.console.executeSelection": ["Alt+Shift+E"],
   "db.nextResultTab": ["Alt+Right"],
   "db.previousResultTab": ["Alt+Left"],

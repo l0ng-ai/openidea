@@ -160,12 +160,25 @@ async function openJvmClass(target: FileTarget, focus: boolean, module?: string 
   );
 }
 
+/** How many trailing segments two paths share. */
+function sharedTail(a: string, b: string): number {
+  const x = a.split("/").reverse();
+  const y = b.split("/").reverse();
+  let n = 0;
+  while (n < x.length && x[n] === y[n]) n++;
+  return n;
+}
+
 /** The best of `nameCandidates`, reading other files only when none is under the printed path. */
 export async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
   try {
     const { exact, rest } = await namedHits(target, module);
     if (exact.length) return exact[0]!;
-    if (!target.className) return rest[0] ?? null;
+    if (!target.className) {
+      // A path of another machine (a CI job's report): the file most of its folders match.
+      const shared = (path: string) => sharedTail(path, target.path);
+      return rest.reduce<string | null>((a, b) => (a !== null && shared(a) >= shared(b) ? a : b), null);
+    }
     const pkg = packageOf(target.className);
     for (const path of rest) if (await declaresPackage(path, pkg)) return path;
     return null;

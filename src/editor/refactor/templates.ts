@@ -190,6 +190,31 @@ export function isLiteral(language: string, kind: string, text: string): boolean
   }
 }
 
+const C_INT = /^(0[xX][\da-fA-F]+|0[bB][01]+|\d+)([lL]{0,2})$/;
+const C_PLAIN_CHAR = /^'(?:[^\\\u0080-\uffff]|\\(?:[0-7]{1,3}|x[\da-fA-F]+|.))'$/;
+
+/**
+ * Type of a C integer literal without a `U` suffix, with `longs` `L`s. `long` is 32 bits on
+ * Windows and 64 elsewhere, so a value past 32 bits gets `long long`, which holds it on both.
+ */
+function cIntegerType(digits: string, longs: number): string | null {
+  const octal = /^0\d/.test(digits);
+  if (octal && /[89]/.test(digits)) return null;
+  const value = BigInt(octal ? `0o${digits.slice(1)}` : digits);
+  // Only hex, octal and binary literals may take an unsigned type.
+  const decimal = /^\d+$/.test(digits) && !octal;
+  if (longs < 2 && value < 2n ** 31n) return longs ? "long" : "int";
+  if (!longs && !decimal && value < 2n ** 32n) return "unsigned int";
+  if (value < 2n ** 63n) return "long long";
+  return !decimal && value < 2n ** 64n ? "unsigned long long" : null;
+}
+
+/** `'ab'` is an int; `L'a'` and the other prefixes have types that need a header. */
+function cCharType(text: string): string | null {
+  if (!text.startsWith("'")) return null;
+  return C_PLAIN_CHAR.test(text) ? "char" : "int";
+}
+
 /** Java / C type of a literal, or null when it has none (or is not a literal). */
 export function literalType(language: string, kind: string, text: string): string | null {
   if (!isLiteral(language, kind, text)) return null;
@@ -201,13 +226,12 @@ export function literalType(language: string, kind: string, text: string): strin
     return numericType(t, ["int", "long"], ["double", "float"]);
   }
   if (language === "c") {
-    if (kind === "string_literal") return "const char *";
-    if (kind === "char_literal") return "char";
+    if (kind === "string_literal") return /^[LuU]"/.test(t) ? null : "const char *";
+    if (kind === "char_literal") return cCharType(t);
     if (kind === "true" || kind === "false") return null;
     const n = t.replace(/^-\s*/, "");
-    if (/^(0[xX][\da-fA-F]+|\d+)[uU]?[lL]{1,2}[uU]?$/.test(n))
-      return /[uU]/.test(n) ? null : /[lL]{2}/.test(n) ? "long long" : "long";
-    if (/^(0[xX][\da-fA-F]+|\d+)$/.test(n)) return "int";
+    const int = C_INT.exec(n);
+    if (int) return cIntegerType(int[1]!, int[2]!.length);
     return numericType(n, ["int", "long"], ["double", "float"]);
   }
   return null;
