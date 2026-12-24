@@ -70,6 +70,7 @@ import {
 } from "./automationsModel";
 import { openWorkspaceObservability, openSessionUsage, type TurnUsageTarget } from "./observabilityModel";
 import { trackEditorCopies } from "./references";
+import { activateAgentDiffReview } from "./AgentDiffReview";
 import { registerSelectionButton } from "./selectionButton";
 import { sendToAgent } from "./terminalAgent";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
@@ -214,6 +215,7 @@ export function activate(): () => void {
       setAutoResumeOnce,
     }),
     activateSettingsPages(),
+    activateAgentDiffReview(),
     trackEditorCopies(),
     trackComparisonAvailability(),
     registerActions(copyAgentReferenceActions),
