@@ -41,8 +41,8 @@ const PYTHON_RE = /\bFile "([^"<>]+)", line (\d+)/g;
 // `in /abs/x.php on line 12`: PHP messages.
 const ON_LINE_RE = / on line (\d+)/g;
 const IN_ABSOLUTE_RE = / in (?=(?:[A-Za-z]:)?[\\/])/g;
-// An absolute path may hold spaces when only its last word has an extension: not `/etc/a.conf near b.c`.
-const ABSOLUTE_PATH_RE = /^(?:\S*[^\s:]|(?!.*\.[A-Za-z]\w*[,;]?\s)[^'"<>]*\.[A-Za-z]\w*)$/;
+// A path with a folder may hold spaces when only its last word has an extension: not `/etc/a.conf near b.c`.
+export const SPACED_PATH_RE = /^(?:\S*[^\s:]|(?!.*\.[A-Za-z]\w*[,;]?\s)[^'"<>]*\.[A-Za-z]\w*)$/;
 const RELATIVE_PATH_RE = /^\S*\.[A-Za-z]\w*$/;
 
 /** Strips trailing punctuation that is almost never part of a URL (keeps balanced parens). */
@@ -95,7 +95,7 @@ function trailingPathStart(text: string): number {
   if (absolute) {
     const start = absolute.index + absolute[0].length;
     const path = text.slice(start);
-    if (ABSOLUTE_PATH_RE.test(path) && !path.slice(2).includes(":")) return start;
+    if (SPACED_PATH_RE.test(path) && !path.slice(2).includes(":")) return start;
   }
   const at = text.lastIndexOf(" in ");
   const path = text.slice(at + 4);
