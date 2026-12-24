@@ -238,6 +238,14 @@ const OWN_MODES = [
       return new LanguageSupport(StreamLanguage.define(shellInterpolation(shell)));
     },
   }),
+  LanguageDescription.of({
+    name: "Ruby",
+    load: async () => {
+      const { ruby } = await import("@codemirror/legacy-modes/mode/ruby");
+      const { rubyParser } = await import("./ruby");
+      return new LanguageSupport(StreamLanguage.define(rubyParser(ruby)));
+    },
+  }),
   ...(["Kotlin", "Scala", "Dart", "Groovy", "C#"] as const).map((name) =>
     LanguageDescription.of({
       name,
