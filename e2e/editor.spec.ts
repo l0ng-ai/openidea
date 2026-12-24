@@ -197,6 +197,24 @@ test("opening several files creates tabs and ⌘W closes the active one", async 
   await expect(tabs.first()).toHaveText(/build\.gradle\.kts/);
 });
 
+testWindows("Ctrl+F4 in a background tab's menu closes that tab", async ({ workbench: page }) => {
+  await openFromTree(page, "settings.gradle.kts");
+  await openFromTree(page, "build.gradle.kts");
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  const current = tabs.getByRole("tab", { name: "build.gradle.kts" });
+  const background = tabs.getByRole("tab", { name: "settings.gradle.kts" });
+  await background.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(current).toHaveAttribute("aria-selected", "true");
+  await expect(menu.getByRole("menuitem", { name: "Close Ctrl+F4", exact: true })).toBeVisible();
+
+  await page.keyboard.press("Control+F4");
+
+  await expect(menu).toBeHidden();
+  await expect(background).toHaveCount(0);
+  await expect(current).toHaveAttribute("aria-selected", "true");
+});
+
 test("breadcrumbs follow the caret into the symbol under it", async ({ workbench: page }) => {
   const editor = await openFromTree(page, "build.gradle.kts");
   const status = page.getByRole("navigation", { name: "Breadcrumbs", exact: true });

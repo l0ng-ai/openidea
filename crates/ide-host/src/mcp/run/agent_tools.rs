@@ -51,13 +51,16 @@ fn find(call: &Call) -> IdeResult<Arc<AgentRun>> {
     let name = tab_name(&call.str("name")?)?;
     call.host()
         .mcp_agent_runs
-        .get(call.root(), &name)
+        .get(call.window_root(), &name)
         .ok_or_else(|| IdeError::not_found(format!("no agent tab named `{name}` (see list_runs)")))
 }
 
 /// `status` of `run`, with interventions not told yet.
-fn result(run: &AgentRun, extra: Map<String, Value>) -> IdeResult<Output> {
+fn result(call: &Call, run: &AgentRun, extra: Map<String, Value>) -> IdeResult<Output> {
     let mut out = run.status();
+    if call.is_attached() {
+        out.insert("workingDirectory".into(), call.display(&working_directory(call, &out)).into());
+    }
     out.extend(extra);
     let interventions = run.take_interventions();
     if !interventions.is_empty() {
@@ -65,6 +68,11 @@ fn result(run: &AgentRun, extra: Map<String, Value>) -> IdeResult<Output> {
         out.insert("advice".into(), INTERVENTION_ADVICE.into());
     }
     Output::json(Value::Object(out))
+}
+
+/// Where a tab with this `status` runs: its record goes by the window's project.
+fn working_directory(call: &Call, status: &Map<String, Value>) -> PathBuf {
+    call.window_root().join(status["workingDirectory"].as_str().unwrap_or_default())
 }
 
 /// The output from `from` as the agent reads it: cleaned, then cut to `maxLinesCount` lines
@@ -149,14 +157,14 @@ pub(crate) async fn start_in_tab(call: &Call, tab: Tab, default_timeout_ms: usiz
     let ready = pattern(call)?;
     let host = call.host();
     let runs = &host.mcp_agent_runs;
-    if let Some(run) = runs.get(call.root(), &name).filter(|r| r.running()) {
+    if let Some(run) = runs.get(call.window_root(), &name).filter(|r| r.running()) {
         return Err(busy(&run));
     }
     call.confirm(&tab.subject, Some(tab.detail)).await?;
-    let shown_cwd = call.display(&tab.cwd);
+    let shown_cwd = crate::mcp::tool::shown(call.window_root(), &tab.cwd);
     let target = tab.execution.target();
     let run = runs
-        .prepare(call.root(), call.window(), &name, &tab.command, &shown_cwd, tab.execution)
+        .prepare(call.window_root(), call.window(), &name, &tab.command, &shown_cwd, tab.execution)
         .map_err(|r| busy(&r))?;
     let request = ide_core::event::McpUiRequest::AgentRun {
         name: name.clone(),
@@ -181,7 +189,7 @@ pub(crate) async fn start_in_tab(call: &Call, tab: Tab, default_timeout_ms: usiz
     let mut extra = output_view(call, &run, from)?;
     extra.insert("waitEnded".into(), end.as_str().into());
     extra.extend(tab.extra);
-    result(&run, extra)
+    result(call, &run, extra)
 }
 
 pub fn run_command() -> Tool {
@@ -189,7 +197,7 @@ pub fn run_command() -> Tool {
         "run_command",
         &format!(
             "Runs a shell command line in a new or reused tab of OpenIDEA's Run tool window, with the shell of \
-Settings › Tools › Terminal. The user is asked first (unless the IDE runs tools without \
+Settings › Tools › Terminal. Needs the project open in a window. The user is asked first (unless the IDE runs tools without \
 confirmation). Waits up to `timeout` milliseconds (default {RUN_TIMEOUT_MS}) for the command to finish, or until its \
 output matches `pattern`; a command still running then keeps running, and `wait_for_run`, `read_run_output`, \
 `get_run_status`, `send_run_input` and `stop_run` follow it up by name. A server, watcher or app never finishes: to \
@@ -283,7 +291,7 @@ pub fn wait_for_run() -> Tool {
             let end = run.wait(deadline, pattern.as_ref(), from, &call.cancel).await?;
             let mut extra = output_view(&call, &run, from)?;
             extra.insert("waitEnded".into(), end.as_str().into());
-            result(&run, extra)
+            result(&call, &run, extra)
         },
     )
     .param(Param::required("name", ParamType::String, NAME))
@@ -315,7 +323,7 @@ pub fn read_run_output() -> Tool {
             let run = find(&call)?;
             let from = offset(&call, "offset")?.unwrap_or(0);
             let extra = output_view(&call, &run, from)?;
-            result(&run, extra)
+            result(&call, &run, extra)
         },
     )
     .param(Param::required("name", ParamType::String, NAME))
@@ -335,7 +343,7 @@ for input) and `tabClosedAt` when the user closed the tab.{INTERVENTIONS}"
         ),
         |call| async move {
             let run = find(&call)?;
-            result(&run, Map::new())
+            result(&call, &run, Map::new())
         },
     )
     .param(Param::required("name", ParamType::String, NAME))
@@ -365,12 +373,12 @@ start of the command, exit code and times. `get_run_status` gives a tab's whole 
             let runs: Vec<Value> = call
                 .host()
                 .mcp_agent_runs
-                .list(call.root())
+                .list(call.window_root())
                 .iter()
                 .rev()
                 .map(|r| r.status())
                 // A tab belongs where its command runs.
-                .filter(|s| paths.matches_dir(&call.root().join(s["workingDirectory"].as_str().unwrap_or_default())))
+                .filter(|s| paths.matches_dir(&working_directory(&call, s)))
                 .filter(|s| {
                     states.as_ref().is_none_or(|states| s["state"].as_str().is_some_and(|v| states.contains(&v)))
                 })
@@ -450,7 +458,7 @@ input). Terminal keys (arrows, Escape, Backspace, Ctrl+Z…) are refused. To ans
                 return Err(IdeError::invalid("pass `text`, `keys` or both"));
             }
             let id = run.live_process().ok_or_else(|| IdeError::invalid(format!("`{}` is not running", run.name)))?;
-            call.project().require_trust()?;
+            call.require_trust()?;
             let host = call.host();
             let mut data = text;
             for key in keys {
@@ -473,7 +481,7 @@ input). Terminal keys (arrows, Escape, Backspace, Ctrl+Z…) are refused. To ans
             if !data.is_empty() {
                 host.processes.write_stdin(id, &data)?;
             }
-            result(&run, Map::new())
+            result(&call, &run, Map::new())
         },
     )
     .write()
@@ -512,7 +520,7 @@ its `state` (`stopped` or `stopping`) and `exitCode` when it has one."
             let end = run.wait(deadline, None, run.log_len(), &call.cancel).await?;
             let mut extra = Map::new();
             extra.insert("waitEnded".into(), end.as_str().into());
-            result(&run, extra)
+            result(&call, &run, extra)
         },
     )
     .write()

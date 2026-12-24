@@ -61,7 +61,15 @@ import { tx, useI18n } from "@/platform/i18n";
 import { loadMarkdown, markupToHtml, openDocLink } from "@/editor/lsp/markdown";
 import type { RenderedDocMenuContext } from "@/workbench/contributions";
 import { clipboardDocumentPath } from "./clipboard";
-import { hasContent, renderDoc, type DocComment, type DocStyle, type RenderedDoc } from "./docRender";
+import { openRenderedDocLink } from "./docLinkNav";
+import {
+  DOC_LINK_TARGET_ATTRIBUTE,
+  hasContent,
+  renderDoc,
+  type DocComment,
+  type DocStyle,
+  type RenderedDoc,
+} from "./docRender";
 import { LINE_INSET } from "./lineInset";
 import { peekRenderedDoc, watchRenderedDoc, type RenderedDocQuery } from "./renderedDocPlugins";
 import { SPACE, spaceWidth } from "./spaceWidth";
@@ -430,11 +438,19 @@ class DocWidget extends WidgetType {
       );
     }
     dom.addEventListener("click", (e) => {
-      const a = (e.target as Element | null)?.closest?.("a[href]");
-      if (!a) return;
+      const target = e.target as Element | null;
+      const a = target?.closest?.("a[href]");
+      if (a) {
+        e.preventDefault();
+        const href = a.getAttribute("href") ?? "";
+        if (href) openDocLink(href);
+        return;
+      }
+      const link = target?.closest?.(`[${DOC_LINK_TARGET_ATTRIBUTE}]`)?.getAttribute(DOC_LINK_TARGET_ATTRIBUTE);
+      // The end of a drag that selected text is no click on the link.
+      if (!link || !(document.getSelection()?.isCollapsed ?? true)) return;
       e.preventDefault();
-      const href = a.getAttribute("href") ?? "";
-      if (href) openDocLink(href);
+      void openRenderedDocLink(view, view.posAtDOM(dom), this.text, link);
     });
     return dom;
   }
@@ -998,6 +1014,8 @@ const docsTheme = EditorView.theme({
   ".cm-openidea-renderedDoc ul, .cm-openidea-renderedDoc ol": { margin: "0 0 6px", paddingLeft: "20px" },
   // As specific as the code rule it must beat, or a link takes the plain code colour.
   ".cm-openidea-renderedDoc code.cm-openidea-docLink": { color: "var(--accent)" },
+  ".cm-openidea-renderedDoc code[data-doc-link-target]": { cursor: "pointer" },
+  ".cm-openidea-renderedDoc code[data-doc-link-target]:hover": { textDecoration: "underline" },
   ".cm-openidea-renderedDocSections": {
     display: "grid",
     gridTemplateColumns: "max-content 1fr",

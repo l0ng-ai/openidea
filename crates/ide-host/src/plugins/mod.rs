@@ -2777,7 +2777,8 @@ impl PluginHost {
             return Ok(Vec::new());
         }
         let workspace = self.shared.workspace().ok_or_else(|| IdeError::unavailable("no workspace"))?;
-        let draft = api::commit_draft(&*workspace, selection, cancel).map_err(|e| match e {
+        let client = invocation.client.as_deref();
+        let draft = api::commit_draft(&*workspace, client, selection, cancel).map_err(|e| match e {
             HostError::Cancelled => IdeError::cancelled(),
             HostError::Invalid(m) => IdeError::invalid(m),
             e => IdeError::unavailable(e.to_string()),

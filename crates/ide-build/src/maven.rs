@@ -289,6 +289,43 @@ impl MavenDependency {
     }
 }
 
+/// Where the local repository `repo` keeps an artifact, whether it is there or not.
+pub fn artifact_file(
+    repo: &Path,
+    group: &str,
+    artifact: &str,
+    version: &str,
+    kind: &str,
+    classifier: Option<&str>,
+) -> Option<PathBuf> {
+    if group.is_empty() || artifact.is_empty() || version.is_empty() {
+        return None;
+    }
+    let (ext, effective_classifier) = match kind {
+        "" | "jar" | "bundle" | "maven-plugin" | "ejb" | "eclipse-plugin" => ("jar", classifier),
+        "test-jar" => ("jar", classifier.or(Some("tests"))),
+        other => (other, classifier),
+    };
+    let mut path = repo.to_path_buf();
+    for seg in group.split('.') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(['/', '\\', '\0']) {
+            return None;
+        }
+        path.push(seg);
+    }
+    if artifact == "." || artifact == ".." || version == "." || version == ".." {
+        return None;
+    }
+    path.push(artifact);
+    path.push(version);
+    let file_name = match effective_classifier.filter(|c| !c.is_empty()) {
+        Some(c) => format!("{artifact}-{version}-{c}.{ext}"),
+        None => format!("{artifact}-{version}.{ext}"),
+    };
+    path.push(file_name);
+    Some(path)
+}
+
 /// Why a dependency occurrence is not part of the resolved graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -736,6 +773,8 @@ struct Resolver {
     maven_parents: HashMap<PathBuf, Option<PathBuf>>,
     /// Maven may import a BOM the resolver couldn't read or identify.
     untracked_import: bool,
+    /// A project is [`Inherited::per_project`], or its parents go too deep to follow.
+    incomplete: bool,
 }
 
 /// `~/.m2/repository`, or `<localRepository>` from `~/.m2/settings.xml`.
@@ -791,6 +830,14 @@ pub fn settings_active_profiles(settings: &Path) -> Vec<String> {
         .map(|e| e.text.trim().to_owned())
         .filter(|id| !id.is_empty())
         .collect()
+}
+
+/// Whether a file turns on a profile of this `settings.xml`, or it exists and can't be read.
+pub(crate) fn settings_check_files(settings: &Path) -> bool {
+    settings.exists()
+        && xml::read_text(settings).as_deref().and_then(xml::parse).is_none_or(|root| {
+            root.list("profiles", "profile").iter().any(|profile| Activation::read(profile).checks_files())
+        })
 }
 
 /// `<localRepository>` of a settings file, when it names one: the repository a build
@@ -972,6 +1019,7 @@ impl Resolver {
             contexts: HashMap::new(),
             maven_parents: HashMap::new(),
             untracked_import: false,
+            incomplete: false,
         }
     }
 
@@ -1117,7 +1165,10 @@ impl Resolver {
                 Some(pp) => self.context(&pp, project_dir, packaging, depth + 1),
                 None => Inherited { parent_missing: true, ..Inherited::default() },
             },
-            _ => Inherited::default(),
+            _ => {
+                self.incomplete |= pom.parent.is_some();
+                Inherited::default()
+            }
         };
         let parent_ref = pom.parent.clone().unwrap_or_default();
         ctx.group_id = pom.group_id.clone().or(ctx.group_id).or(Some(parent_ref.group_id.clone()));
@@ -1172,6 +1223,8 @@ impl Resolver {
             } else if m.scope.as_deref().is_some_and(|scope| scope.contains("${")) {
                 // Maven can interpolate this to "import" using properties outside the hashed POMs.
                 self.untracked_import = true;
+            } else {
+                self.incomplete |= m.scope.as_deref() == Some("import");
             }
         }
         let own: Vec<RawDep> = local_managed.iter().filter(|m| m.scope.as_deref() != Some("import")).cloned().collect();
@@ -2114,8 +2167,11 @@ pub(crate) fn load_from_poms(
     linked: &[String],
     tops: Vec<PathBuf>,
 ) -> MavenModel {
-    let jdk_version = activation.jdk;
-    let mut resolver = Resolver::new(local_repo, activation.clone());
+    load_resolving(&mut Resolver::new(local_repo, activation.clone()), root, linked, tops)
+}
+
+fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops: Vec<PathBuf>) -> MavenModel {
+    let jdk_version = resolver.activation.jdk;
     let mut model = MavenModel::default();
     // Canonical POM → its project, for a module listed again by a later aggregator.
     let mut seen: HashMap<PathBuf, Option<usize>> = HashMap::new();
@@ -2245,6 +2301,7 @@ pub(crate) fn load_from_poms(
         ];
         // A profile turned on by whether some file exists reads a file the sync hash skips.
         model.untracked_inputs |= ctx.per_project;
+        resolver.incomplete |= ctx.per_project;
         // `java.version` reaches the compiler only through a parent such as spring-boot-starter-parent,
         // which is unknown until it is in the local repository.
         if ctx.parent_missing {
@@ -2343,6 +2400,129 @@ pub(crate) fn load_from_poms(
     }
     model.refresh_parent_files();
     model
+}
+
+/// A top-level project and its modules, as read at one moment.
+pub(crate) struct Reactor {
+    pub(crate) projects: Vec<MavenProject>,
+    /// What the model was read from, POMs in the local repository included.
+    pub(crate) files: Vec<PathBuf>,
+    /// The files that turn on profiles of imported BOMs, and whether each exists.
+    pub(crate) conditions: Vec<(PathBuf, bool)>,
+}
+
+/// Reads the reactor of `pom`. `None` when Maven can build other projects from the same files, or
+/// the model may have read other files than Maven does.
+pub(crate) fn read_reactor(
+    root: &Path,
+    local_repo: Option<PathBuf>,
+    activation: &ProfileActivation,
+    pom: PathBuf,
+) -> Option<Reactor> {
+    let base = pom.parent()?.to_path_buf();
+    let mut resolver = Resolver::new(local_repo, activation.clone());
+    let model = load_resolving(&mut resolver, root, &[], vec![pom]);
+    // An extension can take versions from the Git branch.
+    let extensions = model.option_files.iter().any(|f| f.ends_with("extensions.xml"));
+    if resolver.untracked_import || resolver.incomplete || extensions {
+        return None;
+    }
+    let read: HashMap<PathBuf, RawPom> =
+        resolver.poms.iter().filter_map(|(path, pom)| Some((path.clone(), pom.clone()?))).collect();
+    let mut conditions = Vec::new();
+    for (path, pom) in &read {
+        let in_repo = resolver.local_repo.as_ref().is_some_and(|repo| path.starts_with(repo));
+        if in_repo && path.parent()?.to_string_lossy().ends_with("SNAPSHOT") {
+            return None;
+        }
+        for profile in &pom.profiles {
+            // Only a BOM can have one here: `incomplete` covers the parents.
+            let Some(file) = profile.activation.file() else { continue };
+            let file = file.replace("${user.home}", &dirs::home_dir()?.to_string_lossy());
+            if !file.contains("${") {
+                let file = base.join(file);
+                conditions.push((file.clone(), file.exists()));
+            } else if pom.profiles.iter().any(|p| {
+                // Turning on another profile turns off those active by default.
+                (std::ptr::eq(p, profile) || p.activation.by_default) && sets_versions(p, &read)
+            }) {
+                return None;
+            }
+        }
+        let (mut child, mut inheritors) = (path.clone(), vec![pom]);
+        while let Some(parent) = &read.get(&child)?.parent {
+            let dir = child.parent()?;
+            // The model accepts a local parent of another version, which Maven doesn't.
+            let modelled = resolver.parent_path(dir, parent)?;
+            let maven = resolver
+                .maven_parent(dir, parent)
+                .or_else(|| resolver.repo_pom(&parent.group_id, &parent.artifact_id, &parent.version))?;
+            if parent.version.starts_with(['[', '('])
+                || ide_core::canonicalize(&modelled).ok()? != ide_core::canonicalize(maven).ok()?
+                || imports_vary(read.get(&modelled)?, &inheritors)
+                || inheritors.len() > MAX_PARENT_DEPTH
+            {
+                return None;
+            }
+            inheritors.push(read.get(&modelled)?);
+            child = modelled;
+        }
+    }
+    let mut files: Vec<PathBuf> = resolver.poms.into_keys().collect();
+    files.sort();
+    files.extend(model.option_files);
+    conditions.sort();
+    Some(Reactor { projects: model.projects, files, conditions })
+}
+
+/// Whether `profile` can change the versions its POM gives to those importing it.
+fn sets_versions(profile: &RawProfile, read: &HashMap<PathBuf, RawPom>) -> bool {
+    let mut texts = read.values().flat_map(|pom| {
+        let profiles = &pom.profiles;
+        let managed = pom.managed.iter().chain(profiles.iter().flat_map(|p| &p.managed));
+        let properties = pom.properties.iter().chain(profiles.iter().flat_map(|p| &p.properties));
+        managed
+            .flat_map(|d| [Some(&d.group_id), Some(&d.artifact_id), d.version.as_ref(), d.scope.as_ref()])
+            .flatten()
+            .chain(properties.map(|(_, value)| value))
+    });
+    !profile.deps.is_empty()
+        || !profile.managed.is_empty()
+        || texts.any(|text| profile.properties.iter().any(|(name, _)| text.contains(&format!("${{{name}}}"))))
+}
+
+/// Whether a BOM that `parent` imports can be another one for its `inheritors`: the model reads the
+/// parent's own.
+fn imports_vary(parent: &RawPom, inheritors: &[&RawPom]) -> bool {
+    let managed = parent.managed.iter().chain(parent.profiles.iter().flat_map(|p| &p.managed));
+    let imports = managed.filter(|m| m.scope.as_deref() == Some("import"));
+    let mut named: Vec<&str> = imports
+        .flat_map(|m| [Some(&m.group_id), Some(&m.artifact_id), m.version.as_ref()])
+        .flatten()
+        .map(String::as_str)
+        .filter(|text| text.contains("${"))
+        .collect();
+    let mut next = 0;
+    while let Some(&text) = named.get(next) {
+        next += 1;
+        let mut names = text.split("${").skip(1).filter_map(|rest| Some(rest.split_once('}')?.0));
+        if names.any(|name| !parent.properties.iter().any(|(own, _)| own == name)) {
+            return true;
+        }
+        let uses = |(name, _): &&(String, String)| text.contains(&format!("${{{name}}}"));
+        let set = |pom: &&RawPom| {
+            pom.properties.iter().chain(pom.profiles.iter().flat_map(|p| &p.properties)).any(|p| uses(&p))
+        };
+        if inheritors.iter().any(set) {
+            return true;
+        }
+        for (_, value) in parent.properties.iter().filter(uses) {
+            if value.contains("${") && !named.contains(&value.as_str()) {
+                named.push(value);
+            }
+        }
+    }
+    false
 }
 
 /// Shared linkage decision for every Maven consumer, including modules outside a reactor directory.
@@ -2491,13 +2671,24 @@ pub fn parse_effective_pom_in(
     text: &str,
     local_repo: Option<&Path>,
 ) -> Vec<(String, Vec<MavenPlugin>, Vec<MavenDependency>)> {
-    let Some(root) = xml::parse(text) else { return Vec::new() };
+    read_effective_pom(text, local_repo).0
+}
+
+type EffectiveProjects = Vec<(String, Vec<MavenPlugin>, Vec<MavenDependency>)>;
+
+/// The same, and whether a project asks for a version Maven looks up again each time (a range,
+/// `LATEST` or `RELEASE`) or the output can't be read.
+pub(crate) fn read_effective_pom(text: &str, local_repo: Option<&Path>) -> (EffectiveProjects, bool) {
+    let Some(root) = xml::parse(text) else { return (Vec::new(), true) };
     let projects: Vec<&Element> =
         if root.name == "projects" { root.children_named("project").collect() } else { vec![&root] };
-    projects
+    let mut floating = projects.is_empty();
+    let projects = projects
         .into_iter()
         .map(|p| {
             let raw = read_raw(p);
+            let mut versions = raw.deps.iter().chain(&raw.managed).filter_map(|d| d.version.as_deref());
+            floating |= versions.any(|v| v.starts_with(['[', '(']) || matches!(v, "LATEST" | "RELEASE"));
             let group = raw.group_id.clone().or(raw.parent.as_ref().map(|pp| pp.group_id.clone())).unwrap_or_default();
             let plugins = raw
                 .plugins
@@ -2520,7 +2711,8 @@ pub fn parse_effective_pom_in(
                 .collect();
             (format!("{group}:{}", raw.artifact_id), plugins, deps)
         })
-        .collect()
+        .collect();
+    (projects, floating)
 }
 
 /// `g:a:type[:classifier]:version[:scope]` from a `dependency:tree` line, with the
@@ -2975,6 +3167,242 @@ pub fn managed_declarations_with(
     }
     out.sort_by_key(|d| d.line);
     out
+}
+
+/// One managed dependency visible to a POM for coordinate completion (from the POM's own
+/// `<dependencyManagement>`, active profiles, parent POM chain, or imported BOMs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedCompletionDep {
+    pub group_id: String,
+    pub artifact_id: String,
+    pub dep_type: String,
+    pub classifier: Option<String>,
+    pub version: Option<String>,
+    /// Whether `<dependencyManagement>` declares a `<version>` element (even if its value
+    /// references an unresolved `${...}` property); entries managing only `<scope>` or
+    /// `<exclusions>` do not satisfy Maven's version requirement.
+    pub has_version: bool,
+}
+
+/// Inherited properties and managed dependencies visible to a live POM buffer during completion.
+#[derive(Clone, Debug, Default)]
+pub struct PomCompletionContext {
+    pub properties: HashMap<String, String>,
+    pub managed: Vec<ManagedCompletionDep>,
+}
+
+/// Fingerprint of the sections of a POM that affect [`completion_context`] (`<parent>`,
+/// `<groupId>`, `<version>`, `<packaging>`, `<properties>`, `<dependencyManagement>`,
+/// `<profiles>`), so edits solely inside `<dependencies>` reuse the resolved BOM/parent context.
+pub fn completion_context_stamp(text: &str) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    let Some(root) = xml::parse(text).filter(|e| e.name == "project") else {
+        hasher.update(b"invalid");
+        return *hasher.finalize().as_bytes();
+    };
+    for child in &root.children {
+        if matches!(
+            child.name.as_str(),
+            "parent"
+                | "groupId"
+                | "artifactId"
+                | "version"
+                | "packaging"
+                | "properties"
+                | "dependencyManagement"
+                | "profiles"
+        ) {
+            hasher.update(child.name.as_bytes());
+            hasher.update(&[0]);
+            if let Some(slice) = text.get(child.start..child.end) {
+                hasher.update(slice.as_bytes());
+            }
+            hasher.update(&[0]);
+        }
+    }
+    *hasher.finalize().as_bytes()
+}
+
+/// Interpolates one `<dependencyManagement>` entry for completion, returning `None` when
+/// `<groupId>`, `<artifactId>`, `<type>`, or `<classifier>` is unresolved so entries like
+/// `<classifier>${os.detected.classifier}</classifier>` never collapse to unclassified `jar`.
+fn resolve_managed_completion_dep(dep: &RawDep, properties: &HashMap<String, String>) -> Option<ManagedCompletionDep> {
+    let group_id = interpolate(dep.group_id.trim(), properties);
+    let artifact_id = interpolate(dep.artifact_id.trim(), properties);
+    if group_id.is_empty() || artifact_id.is_empty() || group_id.contains("${") || artifact_id.contains("${") {
+        return None;
+    }
+    let dep_type = match dep.kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let resolved = interpolate(raw, properties);
+            if resolved.is_empty() || resolved.contains("${") {
+                return None;
+            }
+            resolved
+        }
+        None => "jar".to_owned(),
+    };
+    let classifier = match dep.classifier.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let resolved = interpolate(raw, properties);
+            if resolved.is_empty() || resolved.contains("${") {
+                return None;
+            }
+            Some(resolved)
+        }
+        None => None,
+    };
+    let has_version = dep.version.as_deref().is_some_and(|v| !v.trim().is_empty());
+    let version = dep
+        .version
+        .as_deref()
+        .map(|v| interpolate(v.trim(), properties))
+        .filter(|v| !v.is_empty() && !v.contains("${"));
+    Some(ManagedCompletionDep { group_id, artifact_id, dep_type, classifier, version, has_version })
+}
+
+impl Resolver {
+    fn effective_properties(&mut self, path: &Path, project_dir: &Path, packaging: &str) -> HashMap<String, String> {
+        let Some(pom) = self.pom(path) else {
+            return HashMap::new();
+        };
+        let (group_id, version, props) = self.inherited_properties(path, project_dir, packaging, 0);
+        let dir = path.parent().unwrap_or(Path::new(""));
+        let mut map =
+            self.properties_for(&pom, &Inherited { group_id, version, properties: props, ..Inherited::default() }, dir);
+        if let Some(p) = &pom.parent {
+            map.entry("parent.groupId".into()).or_insert_with(|| p.group_id.clone());
+            map.entry("parent.artifactId".into()).or_insert_with(|| p.artifact_id.clone());
+        }
+        map
+    }
+
+    /// Collects managed dependencies in Maven precedence order (child own > child active profiles >
+    /// child imported BOMs > parent own > parent imported BOMs; first declaration wins per key).
+    #[allow(clippy::too_many_arguments)]
+    fn collect_managed_completion(
+        &mut self,
+        start: &Path,
+        project_dir: &Path,
+        packaging: &str,
+        props: &HashMap<String, String>,
+        depth: usize,
+        visited_boms: &mut HashSet<PathBuf>,
+        seen: &mut HashSet<(String, String, String, Option<String>)>,
+        out: &mut Vec<ManagedCompletionDep>,
+    ) {
+        let mut current = Some(start.to_path_buf());
+        let mut parent_hops = 0usize;
+        let mut visited_chain = HashSet::new();
+        while let Some(path) = current.take() {
+            if parent_hops >= MAX_PARENT_DEPTH || !visited_chain.insert(path.clone()) {
+                break;
+            }
+            parent_hops += 1;
+            let Some(pom) = self.pom(&path) else { break };
+            let (on, _) = self.selection(&pom, project_dir, packaging);
+            let active: Vec<&RawProfile> = pom.profiles.iter().zip(on).filter_map(|(p, on)| on.then_some(p)).collect();
+
+            let is_import = |d: &RawDep| d.scope.as_deref().is_some_and(|s| interpolate(s.trim(), props) == "import");
+            let mut record = |d: &RawDep| {
+                if let Some(item) = resolve_managed_completion_dep(d, props) {
+                    let key = (
+                        item.group_id.clone(),
+                        item.artifact_id.clone(),
+                        item.dep_type.clone(),
+                        item.classifier.clone(),
+                    );
+                    if seen.insert(key) {
+                        out.push(item);
+                    }
+                }
+            };
+
+            // 1. Own `<dependencyManagement>` non-import entries (active profiles override base POM).
+            for profile in active.iter().rev() {
+                for dep in &profile.managed {
+                    if !is_import(dep) {
+                        record(dep);
+                    }
+                }
+            }
+            for dep in &pom.managed {
+                if !is_import(dep) {
+                    record(dep);
+                }
+            }
+
+            // 2. Imported BOMs at this POM level (interpolated with each BOM's own properties).
+            if depth < MAX_PARENT_DEPTH {
+                let mut bom_paths = Vec::new();
+                for dep in active.iter().rev().flat_map(|p| p.managed.iter()).chain(pom.managed.iter()) {
+                    if is_import(dep) {
+                        let g = interpolate(dep.group_id.trim(), props);
+                        let a = interpolate(dep.artifact_id.trim(), props);
+                        let v = interpolate(dep.version.as_deref().unwrap_or_default().trim(), props);
+                        if let Some(bom) = self.repo_pom(&g, &a, &v) {
+                            bom_paths.push(bom);
+                        }
+                    }
+                }
+                for bom in bom_paths {
+                    let canon = ide_core::canonicalize(&bom).unwrap_or_else(|_| bom.clone());
+                    if !visited_boms.insert(canon) {
+                        continue;
+                    }
+                    let bom_dir = bom.parent().unwrap_or(Path::new("")).to_path_buf();
+                    let bom_packaging =
+                        self.pom_ref(&bom).map(|p| p.packaging().to_owned()).unwrap_or_else(|| "pom".into());
+                    let bom_props = self.effective_properties(&bom, &bom_dir, &bom_packaging);
+                    self.collect_managed_completion(
+                        &bom,
+                        &bom_dir,
+                        &bom_packaging,
+                        &bom_props,
+                        depth + 1,
+                        visited_boms,
+                        seen,
+                        out,
+                    );
+                }
+            }
+
+            // 3. Continue up to parent POM.
+            let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
+            current = pom.parent.as_ref().and_then(|parent| self.parent_path(&dir, parent));
+        }
+    }
+}
+
+/// Resolves inherited properties and `<dependencyManagement>` entries (including parent POMs,
+/// active profiles, and imported BOMs from the local repository) for the live POM `text` at `path`.
+pub fn completion_context(text: &str, path: &Path, options: PomNavigationOptions) -> PomCompletionContext {
+    let Some(pom) = parse_pom(text) else {
+        return PomCompletionContext::default();
+    };
+    let canonical = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut resolver = options.resolver();
+    resolver.poms.insert(path.to_path_buf(), Some(pom.clone()));
+    if canonical != path {
+        resolver.poms.insert(canonical.clone(), Some(pom.clone()));
+    }
+    let dir = canonical.parent().unwrap_or(Path::new("")).to_path_buf();
+    let packaging = pom.packaging().to_owned();
+    let properties = resolver.effective_properties(&canonical, &dir, &packaging);
+    let mut managed = Vec::new();
+    let mut seen = HashSet::new();
+    let mut visited_boms = HashSet::new();
+    resolver.collect_managed_completion(
+        &canonical,
+        &dir,
+        &packaging,
+        &properties,
+        0,
+        &mut visited_boms,
+        &mut seen,
+        &mut managed,
+    );
+    PomCompletionContext { properties, managed }
 }
 
 const MAX_DUPLICATE_SCAN_BYTES: usize = 2_000_000;

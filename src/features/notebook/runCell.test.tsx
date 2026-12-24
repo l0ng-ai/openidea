@@ -14,6 +14,7 @@ import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { _setFocusedCellEditor } from "@/editor/api";
 import { registerEditorActions } from "@/editor/core/actions";
 import { editorController } from "@/editor/core/controller";
+import { EditorTabIdProvider, useEditorOutlines } from "@/workbench/contributions";
 import { activate } from ".";
 import { NotebookEditor } from "./NotebookEditor";
 import { NotebookSession, notebookBackend } from "./session";
@@ -694,6 +695,77 @@ describe("while a cell runs", () => {
     expect(main.ran()).toEqual([]);
     expect(view.state.doc.toString()).toBe("a = 1");
     expect(main.session.getState().error).toBeNull();
+  });
+});
+
+describe("Structure outline", () => {
+  it("lists the cells, reveals a cell on navigate, and clears the outline when closed", async () => {
+    await main.session.load();
+    const tabId = "notebook-tab";
+    const { container } = render(
+      <EditorTabIdProvider value={tabId}>
+        <NotebookEditor input={{ kind: "notebook", key: PATH, path: PATH }} />
+      </EditorTabIdProvider>,
+    );
+    await settle();
+    const outline = () => useEditorOutlines.getState().byTab.get(tabId);
+    expect(outline()?.nodes.map((node) => [node.id, node.label])).toEqual([
+      ["code-a", "a = 1"],
+      ["text", "Title"],
+      ["code-b", "b = 2"],
+    ]);
+
+    act(() => outline()!.navigate("text"));
+    await settle();
+    expect(main.session.selectedCell).toBe("text");
+    expect(region(2, within(container)).className).toMatch(/selected/);
+    cleanup();
+    expect(outline()).toBeUndefined();
+  });
+
+  it("reveals the cell only in the pane whose outline navigated", async () => {
+    await main.session.load();
+    const first = render(
+      <EditorTabIdProvider value="notebook-one">
+        <NotebookEditor input={{ kind: "notebook", key: PATH, path: PATH }} />
+      </EditorTabIdProvider>,
+    );
+    const second = render(
+      <EditorTabIdProvider value="notebook-two">
+        <NotebookEditor input={{ kind: "notebook", key: PATH, path: PATH }} />
+      </EditorTabIdProvider>,
+    );
+    await settle();
+    const outline = (tabId: string) => useEditorOutlines.getState().byTab.get(tabId);
+    act(() => outline("notebook-one")!.navigate("text"));
+    await settle();
+    expect(region(2, within(first.container)).className).toMatch(/selected/);
+    expect(region(2, within(second.container)).className).not.toMatch(/selected/);
+    expect(document.activeElement).toBe(region(2, within(first.container)));
+  });
+
+  it("selects a cell while keeping focus in the structure tree and focuses it on activation", async () => {
+    await main.session.load();
+    const tabId = "notebook-tab";
+    const { container } = render(
+      <EditorTabIdProvider value={tabId}>
+        <NotebookEditor input={{ kind: "notebook", key: PATH, path: PATH }} />
+        <button type="button">Structure row</button>
+      </EditorTabIdProvider>,
+    );
+    await settle();
+    const row = screen.getByRole("button", { name: "Structure row" });
+    act(() => row.focus());
+    const outline = useEditorOutlines.getState().byTab.get(tabId)!;
+    act(() => outline.navigate("text", false));
+    await settle();
+    expect(main.session.selectedCell).toBe("text");
+    expect(region(2, within(container)).className).toMatch(/selected/);
+    expect(document.activeElement).toBe(row);
+
+    act(() => outline.navigate("text", true));
+    await settle();
+    expect(document.activeElement).toBe(region(2, within(container)));
   });
 });
 

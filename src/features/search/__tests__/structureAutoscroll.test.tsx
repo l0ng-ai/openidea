@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { _emitEditorEvent, setShownLine } from "@/editor/api";
 import type { OutlineItem } from "@/platform/ipc";
 import { useTabs } from "@/editor/core/controller";
-import { setEditorOutline } from "@/workbench/contributions";
+import { setEditorOutline, setFileDecorations } from "@/workbench/contributions";
 
 vi.mock("../structure/store", async (orig) => ({
   ...(await orig<typeof import("../structure/store")>()),
@@ -23,6 +23,10 @@ const section = (name: string, line: number, children: OutlineItem[] = []): Outl
   range: { start: { line, col: 0 }, end: { line: line + 9, col: 0 } },
   selection_range: { start: { line, col: 2 }, end: { line, col: 4 } },
   children,
+});
+const item = (name: string, kind: OutlineItem["kind"], line: number, children: OutlineItem[] = []): OutlineItem => ({
+  ...section(name, line, children),
+  kind,
 });
 const selected = () => screen.getAllByRole("treeitem").find((r) => r.getAttribute("aria-selected") === "true");
 
@@ -82,12 +86,12 @@ it("shows the outline of the selected custom editor and navigates its own tab", 
     render(<StructureView />);
     expect(screen.getAllByRole("treeitem").map((row) => row.textContent)).toEqual(["First", "Chapter"]);
     fireEvent.mouseDown(screen.getByRole("treeitem", { name: "Chapter" }), { button: 0 });
-    expect(first).toHaveBeenCalledWith("1.1");
+    expect(first).toHaveBeenCalledWith("1.1", false);
     expect(second).not.toHaveBeenCalled();
     act(() => useTabs.setState({ activePane: "right" }));
     expect(screen.getAllByRole("treeitem").map((row) => row.textContent)).toEqual(["Second"]);
     fireEvent.doubleClick(screen.getByRole("treeitem", { name: "Second" }));
-    expect(second).toHaveBeenCalledWith("2");
+    expect(second).toHaveBeenCalledWith("2", true);
   } finally {
     cleanup();
     useTabs.setState(previous);
@@ -120,7 +124,7 @@ it("opens File Structure on a custom editor's outline, ready for the keyboard", 
     await waitFor(() => expect(tree).toHaveFocus());
     fireEvent.keyDown(tree, { key: "End" });
     fireEvent.keyDown(tree, { key: "Enter" });
-    expect(navigate).toHaveBeenCalledExactlyOnceWith("2");
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("2", true);
     expect(useFileStructurePopup.getState().open).toBe(false);
   } finally {
     cleanup();
@@ -133,6 +137,7 @@ it("opens File Structure on a custom editor's outline, ready for the keyboard", 
 describe("Structure outline", () => {
   afterEach(() => {
     cleanup();
+    act(() => setFileDecorations("vcs", new Map()));
     useStructureExpansion.setState({ byDoc: new Map() });
     useStructureOptions.setState({ alphabetical: false });
   });
@@ -238,7 +243,7 @@ describe("Structure outline", () => {
       const button = screen.getByRole("button", { name: "View Options" });
       fireEvent.click(button);
       const menu = screen.getByRole("menu", { name: "View Options" });
-      expect(menu.textContent).toBe("SortAlphabeticallyShowFieldsInherited");
+      expect(menu.textContent).toBe("SortAlphabeticallyMethods by Defining TypeShowFieldsInherited");
       expect(screen.getByRole("menuitemcheckbox", { name: "Inherited", checked: true })).toBeVisible();
       expect(button).not.toHaveAttribute("aria-pressed");
       fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Inherited" }));
@@ -332,5 +337,77 @@ describe("Structure outline", () => {
     expect(screen.getAllByRole("treeitem").map((row) => row.textContent)).toEqual(["Counter", "value"]);
     expect(screen.getByRole("treeitem", { name: "Counter" })).toHaveAttribute("aria-level", "1");
     expect(screen.getByRole("treeitem", { name: "value" }).querySelector("svg")).toBeInTheDocument();
+  });
+
+  it("groups inherited members by defining type from View Options", () => {
+    const preferences = useStructureOptions.getState();
+    const dog = item("Dog", "class", 0, [item("bark", "method", 2)]);
+    const base = {
+      path: "/p/Animal.java",
+      owner: "Animal",
+      ownerKind: "class" as const,
+      ownerSelection: { line: 0, col: 6 },
+    };
+    useOutline.setState({
+      path: "/p/Dog.java",
+      doc: 4,
+      language: "java",
+      loading: false,
+      error: null,
+      items: [dog],
+      flutter: null,
+      inheritedSupported: true,
+      inherited: new Map([
+        [
+          "0:2",
+          [
+            { ...base, item: item("eat", "method", 40) },
+            { ...base, item: item("sleep", "method", 41) },
+          ],
+        ],
+      ]),
+    });
+    useStructureOptions.setState({ showInherited: true, methodsByDefiningType: false, autoscrollFromSource: false });
+    try {
+      render(
+        <>
+          <StructureHeaderActions />
+          <StructureView />
+        </>,
+      );
+      const rows = () => screen.getAllByRole("treeitem").map((row) => row.textContent);
+      expect(rows()).toEqual(["Dog", "bark", "eat↑Animal", "sleep↑Animal"]);
+
+      fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+      const option = screen.getByRole("menuitemcheckbox", { name: "Methods by Defining Type" });
+      expect(option).toHaveAttribute("aria-checked", "false");
+      fireEvent.click(option);
+      expect(useStructureOptions.getState().methodsByDefiningType).toBe(true);
+      expect(rows()).toEqual(["Dog", "bark", "Animal", "eat↑Animal", "sleep↑Animal"]);
+    } finally {
+      act(() => useStructureOptions.setState(preferences));
+    }
+  });
+
+  it("colours rows by the file's VCS status and restores them when it clears", () => {
+    const path = "/p/Order.java";
+    setFileDecorations("vcs", new Map([[path, { color: "var(--vcs-modified)" }]]));
+    useOutline.setState({
+      path,
+      doc: 5,
+      language: "java",
+      loading: false,
+      error: null,
+      items: [item("Order", "class", 0, [item("save", "method", 2)])],
+      flutter: null,
+      inheritedSupported: false,
+      inherited: null,
+    });
+    useStructureOptions.setState({ autoscrollFromSource: false });
+    render(<StructureView />);
+
+    expect(screen.getByText("save").style.color).toBe("var(--vcs-modified)");
+    act(() => setFileDecorations("vcs", new Map()));
+    expect(screen.getByText("save").style.color).toBe("");
   });
 });

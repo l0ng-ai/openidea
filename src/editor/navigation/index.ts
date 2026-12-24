@@ -335,7 +335,7 @@ export function registerNavigationActions(): () => void {
   const unregister = registerActions([
     editorAction("navigate.gotoTest", "Test", gotoTest, { keywords: ["go to test", "test subject", "create test"] }),
     editorAction("navigate.createTest", "Create Test…", createTest, {
-      keywords: ["new test", "generate test", "pytest"],
+      keywords: ["new test", "generate test", "pytest", "unittest"],
     }),
     alsoInDiff(
       editorAction("navigate.superMethod", "Super Method", superMethod, {
@@ -383,3 +383,5 @@ export { recursionGutter } from "./recursionGutter";
 export { lambdaGutter } from "./lambdaGutter";
 export { springBeanGutter } from "./springBeanGutter";
 export { pythonStubGutter } from "./pythonStubs";
+export { PythonCreateTestDialog } from "./PythonCreateTestDialog";
+export { PYTHON_CREATE_TEST_DIALOG_ID } from "./pythonTestDialogStore";

@@ -8,7 +8,8 @@
 //! upgrading or removing a package adds or removes entries there (its `.dist-info` at least).
 
 use ide_core::CancellationToken;
-use ide_language::Syntax;
+use ide_core::LanguageId;
+use ide_language::{ClassBases, Syntax};
 use parking_lot::{Condvar, Mutex};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -136,6 +137,60 @@ impl PythonLibraryIndex {
         out.truncate(MAX_CANDIDATES);
         out
     }
+}
+
+/// The classes below `roots` (`site-packages` folders) that are named `name` or write it as a base,
+/// private modules included. Only files containing the name are parsed. A module with a stub beside
+/// it answers from its source. Empty when `cancel` fired.
+pub fn classes_related_to(
+    roots: &[PathBuf],
+    name: &str,
+    syntax: &Syntax,
+    cancel: &CancellationToken,
+) -> Vec<(PathBuf, ClassBases)> {
+    let mut files = Vec::new();
+    for root in roots {
+        let walk = ignore::WalkBuilder::new(root)
+            .standard_filters(false)
+            .filter_entry(|e| e.file_name() != "__pycache__")
+            .build();
+        for entry in walk.flatten() {
+            if cancel.is_cancelled() {
+                return Vec::new();
+            }
+            let path = entry.path();
+            let source = match path.extension().and_then(std::ffi::OsStr::to_str) {
+                Some("py") => true,
+                Some("pyi") => !path.with_extension("py").is_file(),
+                _ => false,
+            };
+            if source && files.len() < MAX_MODULES {
+                files.push(entry.into_path());
+            }
+        }
+    }
+    let python = LanguageId::new("python");
+    let mut found: Vec<(PathBuf, ClassBases)> = files
+        .into_par_iter()
+        .flat_map_iter(|file| {
+            let text = (!cancel.is_cancelled()
+                && std::fs::metadata(&file).is_ok_and(|m| m.len() <= crate::MAX_SYMBOL_FILE))
+            .then(|| std::fs::read_to_string(&file).ok())
+            .flatten()
+            .filter(|text| text.contains(name));
+            let classes = text.map(|text| syntax.class_bases(&python, &text)).unwrap_or_default();
+            classes
+                .into_iter()
+                .filter(|class| class.name == name || class.bases.iter().any(|base| base == name))
+                .map(|class| (file.clone(), class))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if cancel.is_cancelled() {
+        return Vec::new();
+    }
+    found.sort_by(|(a, x), (b, y)| a.cmp(b).then(x.line.cmp(&y.line)));
+    found
 }
 
 /// A Python identifier that is not private (`_name`).
@@ -307,6 +362,43 @@ mod tests {
         let path = root.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn classes_related_to_a_name_come_from_every_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "core/_models.py", "class Chat:\n    pass\n");
+        write(
+            root,
+            "openai/chat.py",
+            "from core import Chat\n\nclass OpenAI(Chat):\n    pass\n\nclass Other:\n    pass\n",
+        );
+        write(root, "openai/chat.pyi", "class OpenAI(Chat): ...\n");
+        write(root, "native/chat.pyi", "class Native(core.Chat): ...\n");
+        write(root, "openai/__pycache__/x.py", "class Cached(Chat): ...\n");
+        write(root, "openai/words.py", "# Chat\nclass ChatHistory(Base): ...\n");
+        let roots = [root.to_path_buf()];
+        let find = |cancel: &CancellationToken| -> Vec<(String, String, u32)> {
+            classes_related_to(&roots, "Chat", &Syntax::new(), cancel)
+                .into_iter()
+                .map(|(path, class)| {
+                    (path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), class.name, class.line)
+                })
+                .collect()
+        };
+        let hit = |path: &str, name: &str, line| (path.to_owned(), name.to_owned(), line);
+        assert_eq!(
+            find(&CancellationToken::new()),
+            [
+                hit("core/_models.py", "Chat", 0),
+                hit("native/chat.pyi", "Native", 0),
+                hit("openai/chat.py", "OpenAI", 2)
+            ]
+        );
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(find(&cancelled).is_empty());
     }
 
     fn candidates(index: &PythonLibraryIndex, name: &str) -> Vec<String> {

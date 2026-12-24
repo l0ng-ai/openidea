@@ -20,7 +20,11 @@ pub struct Call {
     pub caller_session: Option<ide_agent::McpCallerSession>,
     pub tool: String,
     pub host: Arc<Host>,
+    /// The project of the window (or background key) the call runs in.
     pub project: Arc<Project>,
+    /// The project the call names: `project`'s root, or the root of one attached to it, which has
+    /// no [`Project`] of its own.
+    pub root: PathBuf,
     pub window: String,
     pub args: Value,
     pub cancel: CancellationToken,
@@ -67,10 +71,10 @@ impl Call {
         Ok(path)
     }
     pub async fn check_writable(&self, path: &Path) -> IdeResult<()> {
-        self.project.require_trust()?;
+        self.require_trust()?;
         self.ensure_writable_place(path)
     }
-    /// `path` is inside the project or a trusted project attached to it.
+    /// `path` is inside the project or another trusted project of its workspace.
     pub fn ensure_writable_place(&self, path: &Path) -> IdeResult<()> {
         ensure_inside(self.root(), path).or_else(|e| {
             if self.trusted_attachments().iter().any(|root| ensure_inside(root, path).is_ok()) {
@@ -80,9 +84,31 @@ impl Call {
             }
         })
     }
-    /// The projects attached to this one that the user trusts (each is trusted on its own).
+    /// The other projects of the workspace that the user trusts (each is trusted on its own).
     fn trusted_attachments(&self) -> Vec<PathBuf> {
-        trusted_attachments(&self.host.trust, self.root())
+        trusted_neighbours(&self.host.trust, &self.project.root, self.root())
+    }
+    /// Whether the call names a project attached to the one whose window it runs in.
+    pub fn is_attached(&self) -> bool {
+        self.root != self.project.root
+    }
+    /// Whether the user trusts the project the call names, and the one whose window it runs in.
+    pub fn is_trusted(&self) -> bool {
+        trusted_in(&self.host.trust, &self.project, self.root())
+    }
+    pub fn require_trust(&self) -> IdeResult<()> {
+        if self.is_trusted() { Ok(()) } else { Err(IdeError::unavailable(crate::project::RESTRICTED_MODE)) }
+    }
+    /// The roots besides [`Self::root`] whose files the call may name, none without trust.
+    pub fn content_roots(&self) -> Vec<PathBuf> {
+        if !self.is_trusted() {
+            return Vec::new();
+        }
+        let mut roots = self.project.content_roots();
+        if self.is_attached() {
+            roots.push(self.project.root.clone());
+        }
+        roots
     }
     pub async fn ask(&self, request: ide_core::event::McpUiRequest) -> IdeResult<()> {
         self.host.mcp_requests.ask(self, request).await
@@ -99,7 +125,7 @@ impl Call {
     /// is on — read from the IDE's own settings only, which a project's settings can't set.
     pub async fn confirm(&self, subject: &str, detail: Option<String>) -> IdeResult<()> {
         if self.host.global_settings.effective().mcp_server.run_without_confirmation {
-            return self.project.require_trust();
+            return self.require_trust();
         }
         self.confirm_always(subject, detail).await
     }
@@ -107,7 +133,7 @@ impl Call {
     /// (`mcpServer.runWithoutConfirmation`) is enabled. Used for persistent schedule mutations
     /// and unattended-automation actions so prompt injection cannot silently install schedules.
     pub async fn confirm_always(&self, subject: &str, detail: Option<String>) -> IdeResult<()> {
-        self.project.require_trust()?;
+        self.require_trust()?;
         self.ask(ide_core::event::McpUiRequest::Confirm {
             client: self.client.clone(),
             tool: self.tool.clone(),
@@ -117,7 +143,7 @@ impl Call {
             background: !Host::is_project_window(&self.window),
         })
         .await?;
-        self.project.require_trust()
+        self.require_trust()
     }
     /// Refuses a tool that works through the project's window (its editors, Problems view, Run
     /// tool window or breakpoints) when the project is served in the background without one.
@@ -127,7 +153,8 @@ impl Call {
         }
         let (tool, root) = (&self.tool, self.root().display());
         Err(IdeError::unavailable(format!(
-            "{tool} needs the project open in a window: {root} is served in the background."
+            "{tool} needs the project open in a window: {root} is served in the background. \
+             Ask the user to open it in OpenIDEA."
         )))
     }
     pub fn host(&self) -> Arc<Host> {
@@ -136,7 +163,12 @@ impl Call {
     pub fn project(&self) -> &Arc<Project> {
         &self.project
     }
+    /// The root of the project the call names: the base of its paths.
     pub fn root(&self) -> &Path {
+        &self.root
+    }
+    /// The root of the window's project, which its runs, reports and settings go by.
+    pub fn window_root(&self) -> &Path {
         &self.project.root
     }
     pub fn window(&self) -> &str {
@@ -179,14 +211,13 @@ impl Call {
         }
     }
     pub fn display(&self, path: &Path) -> String {
-        path.strip_prefix(self.root()).unwrap_or(path).to_string_lossy().replace('\\', "/")
+        shown(self.root(), path)
     }
     pub async fn resolve_readable(&self, path: &str) -> IdeResult<PathBuf> {
         let root = self.root().to_path_buf();
-        let mut roots = Vec::new();
-        if self.project.is_trusted() {
-            roots = self.project.content_roots();
-            roots.extend(self.host.mcp_reports.libraries(&self.host.windows_for_root(self.root())));
+        let mut roots = self.content_roots();
+        if self.is_trusted() {
+            roots.extend(self.host.mcp_reports.libraries(&self.host.windows_for_root(self.window_root())));
             roots.extend(
                 self.project
                     .settings
@@ -195,7 +226,7 @@ impl Call {
                     .libraries
                     .iter()
                     .flat_map(|l| l.sources.iter().chain(&l.classes).chain(&l.javadocs))
-                    .map(|p| self.root().join(p)),
+                    .map(|p| self.window_root().join(p)),
             );
         }
         let path = path.to_owned();
@@ -335,6 +366,11 @@ pub fn normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// `path` as the tools give it: relative to `root` with `/`, absolute (with `/`) outside it.
+pub(crate) fn shown(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
 pub fn request_id() -> ide_core::RequestId {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x8000_0000);
     ide_core::RequestId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
@@ -377,6 +413,28 @@ pub fn ensure_inside(root: &Path, path: &Path) -> IdeResult<()> {
 /// The projects attached to the one at `root` that the user trusts (each is trusted on its own).
 pub(crate) fn trusted_attachments(trust: &crate::trust::TrustStore, root: &Path) -> Vec<PathBuf> {
     attached_projects(root).into_iter().filter(|p| trust.trusted(p).unwrap_or(false)).collect()
+}
+
+/// The trusted projects of the workspace of the project at `main` besides the one at `root`:
+/// those attached to `main`, and `main` itself when `root` is one of them.
+pub(crate) fn trusted_neighbours(trust: &crate::trust::TrustStore, main: &Path, root: &Path) -> Vec<PathBuf> {
+    let mut roots = trusted_attachments(trust, main);
+    // The folder of a workspace that only groups projects is none itself.
+    let project = |w: ide_workspace::workspace::Workspace| !w.is_container(main);
+    if root != main
+        && trust.trusted(main).unwrap_or(false)
+        && ide_workspace::workspace::Workspace::load(main).ok().flatten().is_none_or(project)
+    {
+        roots.insert(0, main.to_path_buf());
+    }
+    roots.retain(|r| r != root);
+    roots
+}
+
+/// Whether the project at `root` is trusted in the window of `project`: `project` itself, or one
+/// attached to it, which needs its own trust as well.
+pub(crate) fn trusted_in(trust: &crate::trust::TrustStore, project: &Project, root: &Path) -> bool {
+    project.is_trusted() && (project.root == root || trust.trusted(root).unwrap_or(false))
 }
 
 /// The projects attached to the one at `root` (its workspace members), `root` itself left out.

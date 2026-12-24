@@ -680,14 +680,15 @@ export const commands = {
 	 *  Runs Maven (`help:effective-pom dependency:tree`) or Gradle (`tasks --all`) in the
 	 *  background, reporting progress on `on_progress`; cancellable with `cancel_request(request)`.
 	 *  Returns the refreshed model, none with `skip_model` (a reload of several members wants only
-	 *  the last one's); a failed build is reported in its `syncError`.
+	 *  the last one's); a failed build is reported in its `syncError`. With `changed_only` (an
+	 *  automatic reload) Maven runs only on the top-level projects whose inputs changed.
 	 */
-	buildSync: (tool: BuildTool, request: RequestId, offline: boolean, profiles: string[], buildDir: string | null, onProgress: Channel<SyncProgress>, skipModel: boolean) => typedError<{
+	buildSync: (tool: BuildTool, request: RequestId, offline: boolean, profiles: string[], buildDir: string | null, onProgress: Channel<SyncProgress>, skipModel: boolean, changedOnly: boolean) => typedError<{
 	maven: MavenModel | null,
 	gradle?: GradleModel[],
 	/**  sbt builds, read from their `build.sbt` (sbt is not started). */
 	sbt?: SbtBuild[],
-} | null, IdeError>(__TAURI_INVOKE("build_sync", { tool, request, offline, profiles, buildDir, onProgress, skipModel })),
+} | null, IdeError>(__TAURI_INVOKE("build_sync", { tool, request, offline, profiles, buildDir, onProgress, skipModel, changedOnly })),
 	/**  Read-only, and the welcome window shows it too: no project needed. */
 	cachesLocalDataInfo: () => typedError<LocalDataInfo, IdeError>(__TAURI_INVOKE("caches_local_data_info")),
 	/**  Schedules the invalidation for the next start (`None` cancels a pending one). */
@@ -1312,6 +1313,11 @@ export const commands = {
 	/**  Size and text/binary classification, from the file's head only. */
 	fsProbe: (path: string) => typedError<FileProbe, IdeError>(__TAURI_INVOKE("fs_probe", { path })),
 	fsReadDir: (path: string) => typedError<FileEntry[], IdeError>(__TAURI_INVOKE("fs_read_dir", { path })),
+	/**
+	 *  Reads only the requested lines of each file, as `fs_read_text` reads each file: `None` for a
+	 *  file that can't be read, and `None` for a line past the end. Cancellable with `cancel_request`.
+	 */
+	fsReadFileLines: (request: RequestId, files: FileLinesQuery[]) => typedError<((string | null)[] | null)[], IdeError>(__TAURI_INVOKE("fs_read_file_lines", { request, files })),
 	/**  An image file as a `data:` URL. */
 	fsReadImage: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("fs_read_image", { path })),
 	/**  Up to `len` bytes from `offset` (capped per call), base64-encoded. */
@@ -1531,6 +1537,19 @@ export const commands = {
 	javaDebugAdapter: (module: string) => typedError<string, IdeError>(__TAURI_INVOKE("java_debug_adapter", { module })),
 	/**  Port of java-debug's DAP server inside the jdtls serving `module` (started on demand). */
 	javaDebugServer: (module: string) => typedError<number, IdeError>(__TAURI_INVOKE("java_debug_server", { module })),
+	/**
+	 *  The `javadoc` of the JDK whose launcher is `java` with an `@argfile` naming the module's sources
+	 *  and classpath, or `None` when that Java has no `javadoc` (a JRE). Gradle may run to tell them;
+	 *  cancellable with `cancel_request(request)`.
+	 */
+	javaJavadoc: (options: JavadocRequest, request: RequestId) => typedError<{
+	program: string,
+	args: string[],
+	/**  Java files to document; nothing is prepared when there are none. */
+	sources: number,
+	/**  The start page of the documentation. */
+	index: IpcPath,
+} | null, IdeError>(__TAURI_INVOKE("java_javadoc", { options, request })),
 	/**
 	 *  The `jshell` of the JDK whose launcher is `java` and its `--class-path` for the resolved
 	 *  `class_paths`, or `None` when that JDK has none (JDK 8, a JRE).
@@ -2093,6 +2112,15 @@ export const commands = {
 	 *  fixtures visible where a fixture name goes, for completion.
 	 */
 	navPytestFixtures: (doc: DocId, pos: Pos) => typedError<PytestFixtureAt, IdeError>(__TAURI_INVOKE("nav_pytest_fixtures", { doc, pos })),
+	/**  The classes of one Python file, which need not be indexed (an installed package's). */
+	navPythonFileClasses: (path: IpcPath) => typedError<ClassInheritance[], IdeError>(__TAURI_INVOKE("nav_python_file_classes", { path })),
+	/**
+	 *  For the subclasses of the Python class at `pos` in `path`, a file outside the project (an
+	 *  installed package, the standard library): the classes of that file, and the classes of the
+	 *  installed packages that have the same name or write it as a base. [`nav_inheritance`] knows
+	 *  the project's own classes only. Cancellable.
+	 */
+	navPythonLibraryClasses: (path: IpcPath, pos: Pos, request: RequestId) => typedError<ClassInheritance[], IdeError>(__TAURI_INVOKE("nav_python_library_classes", { path, pos, request })),
 	/**
 	 *  Imports that bind `name` from the packages installed in the interpreter of the Python document
 	 *  `doc` (its workspace member's, else the project's): PyCharm's "Import this name" for library
@@ -2101,6 +2129,8 @@ export const commands = {
 	 *  re-indexes it; a request waits for the index until cancelled.
 	 */
 	navPythonLibraryImports: (doc: DocId, name: string, request: RequestId) => typedError<PythonImportCandidate[], IdeError>(__TAURI_INVOKE("nav_python_library_imports", { doc, name, request })),
+	/**  Like [`nav_resolve_module`], also in the installed packages and the standard library. */
+	navPythonLibraryModule: (name: string, from: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_python_library_module", { name, from })),
 	/**
 	 *  The dotted name the project imports the Python file `path` by; None for a file outside the
 	 *  project, or one with a folder on its path that can't be imported from.
@@ -9745,6 +9775,8 @@ export type CustomFileType = {
 /**  A named profile made with Copy. */
 export type CustomInspectionProfile = {
 	name?: string,
+	/**  Free-text description shown in Settings › Editor › Inspections. */
+	description?: string,
 	overrides?: { [key in string]: InspectionOverride },
 };
 
@@ -10507,16 +10539,22 @@ export type DbTableDetails = {
 	checks?: DbCheckInfo[],
 	/**  The role owning the table (PostgreSQL); `None` where the schema owns its tables. */
 	owner?: string | null,
-	/**  The table's tablespace, the database's default one when it names none (PostgreSQL). */
+	/**
+	 *  The table's tablespace. When it names none: the database's default one (PostgreSQL), or
+	 *  empty (MySQL).
+	 */
 	tablespace?: string | null,
 	/**
-	 *  The table access method (PostgreSQL's `heap`, …); `None` for a partitioned table, and on
-	 *  the engines without one.
+	 *  The table access method (PostgreSQL's `heap`, …) or storage engine (MySQL's `InnoDB`, …);
+	 *  `None` for PostgreSQL's partitioned tables, and on the engines without one.
 	 */
 	accessMethod?: string | null,
+	/**  The storage engines the server offers for a table (MySQL). */
+	engines?: string[] | null,
 	/**
 	 *  The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
-	 *  its TOAST table's prefixed `toast.`. `None` on the engines without any.
+	 *  its TOAST table's prefixed `toast.`; MySQL's row format and create options. `None` on the
+	 *  engines without any.
 	 */
 	storageOptions?: ([string, string])[] | null,
 	/**  The partition key (`RANGE (created)`); `None` when the table isn't partitioned. */
@@ -12775,6 +12813,12 @@ export type FileLineStats = {
 	removed: number,
 };
 
+/**  Path and 0-based line numbers to read for a preview. */
+export type FileLinesQuery = {
+	path: string,
+	lines: number[],
+};
+
 /**  The resolved gutter markers of one file. */
 export type FileMarkers = {
 	path: string,
@@ -14991,6 +15035,10 @@ export type InspectionSettings = {
 	default?: { [key in string]: InspectionOverride },
 	/**  The `Project Default` profile (stored with the project). */
 	project?: { [key in string]: InspectionOverride },
+	/**  Description of the `Default` profile. */
+	defaultDescription?: string,
+	/**  Description of the `Project Default` profile. */
+	projectDescription?: string,
 	/**  Profiles copied at IDE level (global settings), by key. */
 	ideProfiles?: { [key in string]: CustomInspectionProfile },
 	/**  Profiles copied at project level (project settings), by key. */
@@ -15379,6 +15427,33 @@ export type JavaSettings = {
 	maven?: MavenSettings,
 	/**  Build Tools › Gradle. */
 	gradle?: GradleSettings,
+};
+
+/**  How to run `javadoc`: see [`java_javadoc`]. */
+export type JavadocLaunch = {
+	program: string,
+	args: string[],
+	/**  Java files to document; nothing is prepared when there are none. */
+	sources: number,
+	/**  The start page of the documentation. */
+	index: IpcPath,
+};
+
+/**  What [`java_javadoc`] documents and where to. */
+export type JavadocRequest = {
+	/**  The module, as `java_resolve_launch` took it, and what it resolved. */
+	module: string,
+	test: boolean,
+	java: string,
+	classPaths: string[],
+	modulePaths: string[],
+	/**  The module's source folders, and the folders inside them to leave out, unless its build tells. */
+	sourceRoots: string[],
+	excluded: string[],
+	/**  Absolute, relative to the project, or in the home folder (`~/…`). */
+	output: string,
+	/**  More `javadoc` options. */
+	args: string[],
 };
 
 /**  Java versions a vendor publishes. */
@@ -19081,6 +19156,12 @@ export type PomCompletionOption = {
 	/**  The text the completion inserts (`org.example.lib`, `example-lib`, `1.2.0`). */
 	label: string,
 	detail: string | null,
+	/**  Owning `<groupId>` when completing `<artifactId>`, for backfilling a missing or empty sibling. */
+	groupId?: string | null,
+	/**  Suggested `<version>` when completing `<artifactId>`, for backfilling a missing or empty sibling. */
+	version?: string | null,
+	/**  Whether `<dependencyManagement>` already manages this coordinate's version. */
+	managed?: boolean,
 };
 
 /**

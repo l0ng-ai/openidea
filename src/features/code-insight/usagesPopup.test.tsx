@@ -34,6 +34,7 @@ vi.mock("./ipc", async (orig) => ({
     request();
     return referenceResponse();
   },
+  readLinesAt: async () => new Map([["/p/b.ts", ["", "    used();"]]]),
   readManyFileLines: async () => new Map([["/p/b.ts", ["", "    used();"]]]),
   openLocation: async (path: string, line: number) => void calls.push(`open ${path}:${line}`),
   hint: (text: string) => void calls.push(`hint ${text}`),

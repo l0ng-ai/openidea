@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, ipcCalls, stubDesktop, stubSettingsWrites, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, stubSettingsWrites, test, testWindows } from "./fixtures";
 
 test.describe("compacted folders", () => {
   test.beforeEach(async ({ workbench: page }) => {
@@ -308,6 +308,38 @@ test("the file deletion form keeps its option and buttons visible in a narrow wi
   await expect(dialog).toBeHidden();
   await page.setViewportSize({ width: 1100, height: 730 });
   await expect(file).toBeVisible();
+});
+
+testWindows("Ctrl+D in the Project menu compares the two selected files", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const root = "/dev/acme-api";
+    const h = window.__ipc.handlers;
+    h.fs_entry_kind = () => "file";
+    h.vcs_compare_scope = () => ({ repositories: [root], skippedPaths: [], singleFile: false });
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ storePath);
+    useVcs.setState({ available: true, root, repo: root, roots: [root] });
+    const contextPath = "/src/platform/context.ts";
+    const { setContext } = await import(/* @vite-ignore */ contextPath);
+    setContext("vcsAvailable", true);
+  });
+  const tree = page.getByRole("tree", { name: "Project", exact: true });
+  const first = tree.getByRole("treeitem", { name: "build.gradle.kts", exact: true });
+  const second = tree.getByRole("treeitem", { name: "settings.gradle.kts", exact: true });
+  await first.click();
+  await second.click({ modifiers: ["Control"] });
+  await second.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  await expect(menu.getByRole("menuitem", { name: /^Compare Files Ctrl\+D$/ })).toBeVisible();
+
+  await page.keyboard.press("Control+d");
+
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole("tab", { name: "build.gradle.kts ↔ settings.gradle.kts", selected: true })).toBeVisible();
+  expect(await ipcCalls(page, "vcs_compare_scope")).toEqual([]);
 });
 
 test("marks both selected directories from the Project tree", async ({ workbench: page }) => {

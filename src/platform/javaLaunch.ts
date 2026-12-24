@@ -275,6 +275,8 @@ export interface JavaPreparation {
    * java-debug's HotSwap reloads, instead of the IDE's Java build.
    */
   debug?: boolean;
+  /** Adds Maven's `provided` dependencies, for a tool that reads the sources. */
+  includeProvided?: boolean;
 }
 
 /** Receives the events of a launch's build as it runs, then its outcome. */
@@ -331,7 +333,7 @@ export async function prepareJavaLaunch(config: RunConfig, preparation: JavaPrep
     preparation.request,
     preparation.build,
     preparation.debug,
-    config.kind === "spring-boot" && parsed.classpath === "runtime",
+    preparation.includeProvided || (config.kind === "spring-boot" && parsed.classpath === "runtime"),
   ).catch((error: unknown) => {
     if (error instanceof IpcError && error.data?.type === "javaBuildProblems") {
       const problems = error.data.problems.join("; ");
@@ -364,7 +366,9 @@ export async function prepareJavaLaunch(config: RunConfig, preparation: JavaPrep
         : tx`Build has compile errors; '${config.name}' was not started.`;
     throw new JavaBuildFailedError(reason);
   }
-  if (parsed.classpath && !info.classPaths.length)
+  // A tool that reads the sources takes the module path too.
+  const paths = preparation.includeProvided ? [...info.classPaths, ...info.modulePaths] : info.classPaths;
+  if (parsed.classpath && !paths.length)
     throw new Error(tx("The classpath is empty: is the module imported by the Java language server?"));
   let junit: JunitLaunch | null = null;
   if (parsed.mainClass === JUNIT_RUNNER_MAIN) {

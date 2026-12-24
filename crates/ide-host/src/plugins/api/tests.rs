@@ -2137,3 +2137,434 @@ fn a_process_call_is_slow_by_its_start_or_its_run() {
     stages.spawn = Duration::from_secs(1);
     assert!(stages.slow(Duration::ZERO), "starting a process takes far less");
 }
+
+mod commit_draft_tests {
+    use super::*;
+    use crate::plugins::{CommitSelection, CommitSelectionRepo};
+    use crate::{Host, HostConfig};
+    use ide_core::ipc_path::to_ipc;
+    use ide_vcs::{CommitOptions, VcsKind};
+    use ide_workspace::SettingsScope;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    fn have(tool: &str) -> bool {
+        Command::new(tool).arg("--version").output().is_ok_and(|out| out.status.success())
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "init.defaultBranch=main", "-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn file_url(path: &Path) -> String {
+        let text = path.to_string_lossy().replace('\\', "/");
+        if text.starts_with('/') { format!("file://{text}") } else { format!("file:///{text}") }
+    }
+
+    struct SvnFixture {
+        _tmp: tempfile::TempDir,
+        base: PathBuf,
+        url: String,
+        config: PathBuf,
+    }
+
+    impl SvnFixture {
+        fn new() -> Option<Self> {
+            if !have("svn") || !have("svnadmin") {
+                return None;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let base = ide_core::canonicalize(tmp.path()).unwrap();
+            let config = base.join("svn-config");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(config.join("config"), "[auth]\npassword-stores =\n").unwrap();
+            std::fs::write(config.join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
+            std::fs::create_dir_all(base.join("config")).unwrap();
+            std::fs::write(
+                base.join("config/settings.toml"),
+                format!("[vcs.svn]\nuseCustomConfigDir = true\nconfigDir = {:?}\n", config.to_string_lossy()),
+            )
+            .unwrap();
+            assert!(Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap().success());
+            let url = file_url(&base.join("repo"));
+            let fixture = Self { _tmp: tmp, base, url, config };
+            fixture.svn(
+                &fixture.base,
+                &[
+                    "mkdir",
+                    "-q",
+                    "-m",
+                    "layout",
+                    &format!("{}/trunk", fixture.url),
+                    &format!("{}/branches", fixture.url),
+                ],
+            );
+            Some(fixture)
+        }
+
+        fn svn(&self, cwd: &Path, args: &[&str]) -> String {
+            let out = Command::new("svn")
+                .args(args)
+                .args(["--non-interactive", "--config-dir"])
+                .arg(&self.config)
+                .current_dir(cwd)
+                .env_remove("LC_ALL")
+                .env("LC_MESSAGES", "C")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "svn {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+
+        fn checkout(&self, dest: &Path) {
+            self.svn(&self.base, &["checkout", "-q", &format!("{}/trunk", self.url), dest.to_str().unwrap()]);
+        }
+    }
+
+    fn open_host(base: &Path, root: &Path) -> Arc<Host> {
+        let host = Arc::new(Host::new(HostConfig::for_test(base)).with_subversion(false));
+        host.trust.decide(root, true, false).unwrap();
+        let project = host.open_project("main", root).unwrap();
+        project.refresh_backends();
+        host
+    }
+
+    /// A committed `s.txt` in a fresh checkout, modified with `changed`.
+    fn modified_checkout(fx: &SvnFixture, root: &Path, changed: &str) -> PathBuf {
+        fx.checkout(root);
+        let file = root.join("s.txt");
+        std::fs::write(&file, "base\n").unwrap();
+        fx.svn(root, &["add", "-q", "s.txt"]);
+        fx.svn(root, &["commit", "-q", "-m", "base"]);
+        std::fs::write(&file, changed).unwrap();
+        file
+    }
+
+    fn selection(repositories: Vec<(PathBuf, Vec<PathBuf>)>, revision: u64, message: &str) -> CommitSelection {
+        CommitSelection {
+            revision,
+            message: message.into(),
+            amend: false,
+            repositories: repositories
+                .into_iter()
+                .map(|(root, stage)| CommitSelectionRepo {
+                    root: root.into(),
+                    options: CommitOptions { stage: stage.into_iter().map(Into::into).collect(), ..Default::default() },
+                })
+                .collect(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_reads_an_svn_working_copy_from_the_configured_backend() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let root = fx.base.join("wc");
+        fx.checkout(&root);
+        std::fs::write(root.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(root.join("b.txt"), "base b\n").unwrap();
+        fx.svn(&root, &["add", "-q", "a.txt", "b.txt"]);
+        fx.svn(&root, &["commit", "-q", "-m", "base"]);
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        std::fs::write(&a, "one\nDO NOT COMMIT\nthree\n").unwrap();
+        std::fs::write(&b, "changed b\n").unwrap();
+
+        let host = open_host(&fx.base, &root);
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        let draft = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(root.clone(), vec![a.clone()])], 9, "fix: svn"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!((draft.revision, draft.message.as_str(), draft.amend), (9, "fix: svn", false));
+        assert_eq!(draft.changes.len(), 1);
+        let change = &draft.changes[0];
+        assert_eq!(change.repository, to_ipc(&root));
+        assert_eq!(change.path, to_ipc(&a));
+        assert_eq!((change.status.as_str(), change.old_path.as_deref(), change.truncated), ("modified", None, false));
+        let diff = change.diff.as_deref().unwrap();
+        assert!(diff.contains("diff --git a/a.txt b/a.txt"), "{diff}");
+        assert!(diff.contains("-two\n+DO NOT COMMIT\n"), "{diff}");
+        assert!(!diff.contains("b.txt"), "only the selected file is in the draft: {diff}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_combines_git_and_svn_roots_and_keeps_svn_working_when_git_is_disabled() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let project = fx.base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        git(&project, &["init", "-q"]);
+        let g = project.join("g.txt");
+        std::fs::write(&g, "git base\n").unwrap();
+        git(&project, &["add", "."]);
+        git(&project, &["commit", "-qm", "base"]);
+        std::fs::write(&g, "git changed\n").unwrap();
+
+        let parts = project.join("parts");
+        fx.checkout(&parts);
+        let s = parts.join("s.txt");
+        std::fs::write(&s, "svn base\n").unwrap();
+        fx.svn(&parts, &["add", "-q", "s.txt"]);
+        fx.svn(&parts, &["commit", "-q", "-m", "base"]);
+        std::fs::write(&s, "svn changed\n").unwrap();
+
+        let host = open_host(&fx.base, &project);
+        let project_handle = host.project("main").unwrap();
+        assert!(project_handle.backends().iter().any(|b| b.root() == parts && b.kind() == VcsKind::Subversion));
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        let draft = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(project.clone(), vec![g.clone()]), (parts.clone(), vec![s.clone()])], 4, "fix: mixed"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(draft.changes.len(), 2);
+        let git_change = draft.changes.iter().find(|c| c.path == to_ipc(&g)).unwrap();
+        assert_eq!(git_change.repository, to_ipc(&project));
+        assert!(git_change.diff.as_deref().unwrap().contains("+git changed\n"));
+        let svn_change = draft.changes.iter().find(|c| c.path == to_ipc(&s)).unwrap();
+        assert_eq!(svn_change.repository, to_ipc(&parts));
+        assert!(svn_change.diff.as_deref().unwrap().contains("+svn changed\n"));
+
+        project_handle.settings.set(SettingsScope::Project, "vcs.git.enabled", serde_json::json!(false)).unwrap();
+        let svn_only = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(parts.clone(), vec![s.clone()])], 5, "fix: svn"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(svn_only.changes.len(), 1);
+        assert_eq!(svn_only.changes[0].path, to_ipc(&s));
+        let err = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(project.clone(), vec![g.clone()])], 6, "fix: git"),
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, HostError::Failed(ref message) if message.contains("Git integration is disabled")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_truncates_a_large_svn_diff_at_the_shared_budget() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let root = fx.base.join("big-wc");
+        fx.checkout(&root);
+        let big = root.join("big.txt");
+        std::fs::write(&big, "old\n").unwrap();
+        fx.svn(&root, &["add", "-q", "big.txt"]);
+        fx.svn(&root, &["commit", "-q", "-m", "base"]);
+        std::fs::write(&big, format!("new\n{}\n", "x".repeat(MAX_COMMIT_DIFF + 1024))).unwrap();
+
+        let host = open_host(&fx.base, &root);
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        let draft = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(root.clone(), vec![big.clone()])], 1, "fix: big"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(draft.changes.len(), 1);
+        let change = &draft.changes[0];
+        assert!(change.truncated, "the diff exceeds the shared budget");
+        let diff = change.diff.as_deref().unwrap();
+        assert!(diff.len() <= MAX_COMMIT_DIFF, "{} > {MAX_COMMIT_DIFF}", diff.len());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_finds_a_working_copy_in_an_external_content_root() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let project = fx.base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let external = fx.base.join("external");
+        let s = modified_checkout(&fx, &external, "external changed\n");
+        let host = open_host(&fx.base, &project);
+        assert!(host.project("main").unwrap().content_roots().is_empty());
+        // An actual projectStructure.contentRoots setting, not a workspace member.
+        let value = serde_json::to_string(&[&external]).unwrap();
+        crate::ops::project::set_settings(
+            &host,
+            "main",
+            SettingsScope::Project,
+            "projectStructure.contentRoots",
+            &value,
+        )
+        .unwrap();
+        let project_handle = host.project("main").unwrap();
+        project_handle.refresh_backends();
+        assert!(project_handle.content_roots().contains(&external));
+        assert!(crate::project::workspace_member_roots(&project_handle.root).is_empty());
+        assert!(project_handle.backends().iter().any(|b| b.root() == external));
+
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        let draft = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(external.clone(), vec![s.clone()])], 1, "fix: external"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(draft.changes.len(), 1);
+        assert_eq!(draft.changes[0].repository, to_ipc(&external));
+        assert_eq!(draft.changes[0].path, to_ipc(&s));
+        assert!(draft.changes[0].diff.as_deref().unwrap().contains("+external changed\n"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_finds_a_checkout_rooted_above_the_project_folder() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let wc = fx.base.join("wc");
+        fx.checkout(&wc);
+        let tracked = wc.join("tracked.txt");
+        std::fs::write(&tracked, "base\n").unwrap();
+        fx.svn(&wc, &["add", "-q", "tracked.txt"]);
+        fx.svn(&wc, &["commit", "-q", "-m", "base"]);
+        std::fs::write(&tracked, "checkout changed\n").unwrap();
+        // An unversioned folder inside the checkout: the working copy root is above the project.
+        let project = wc.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+
+        let host = open_host(&fx.base, &project);
+        let project_handle = host.project("main").unwrap();
+        let backend = project_handle.backends().into_iter().next().expect("the checkout holding the project folder");
+        assert_eq!(backend.root(), wc, "the working copy is rooted above the project");
+
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        let draft = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(wc.clone(), vec![tracked.clone()])], 1, "fix: above"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(draft.changes.len(), 1);
+        assert_eq!(draft.changes[0].repository, to_ipc(&wc));
+        assert_eq!(draft.changes[0].path, to_ipc(&tracked));
+        assert!(draft.changes[0].diff.as_deref().unwrap().contains("+checkout changed\n"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_does_not_read_another_projects_exclusive_svn_backend() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let project_a = fx.base.join("project-a");
+        std::fs::create_dir_all(&project_a).unwrap();
+        let project_b = fx.base.join("project-b");
+        let s = modified_checkout(&fx, &project_b, "b changed\n");
+
+        let host = Arc::new(Host::new(HostConfig::for_test(&fx.base)).with_subversion(false));
+        host.trust.decide(&project_a, true, false).unwrap();
+        host.trust.decide(&project_b, true, false).unwrap();
+        let a = host.open_project("main", &project_a).unwrap();
+        a.refresh_backends();
+        let b = host.open_project("other", &project_b).unwrap();
+        b.refresh_backends();
+        assert!(a.backends().is_empty());
+        assert!(b.backends().iter().any(|backend| backend.root() == project_b));
+
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        assert!(workspace.vcs_backend_at(Some("main"), &project_b).is_none());
+        assert!(workspace.vcs_backend_at(Some("other"), &project_b).is_some());
+        let err = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(project_b.clone(), vec![s])], 1, "fix: other"),
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, HostError::NotFound(_)), "not another project's SVN backend: {err:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_prefers_the_calling_project_over_an_inner_restricted_checkout() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let parent = fx.base.join("parent");
+        std::fs::create_dir_all(&parent).unwrap();
+        let inner = parent.join("inner");
+        let s = modified_checkout(&fx, &inner, "inner changed\n");
+
+        // A separate Restricted project opened at the nested checkout must not shadow the
+        // trusted parent window whose scan found that checkout as a nested root.
+        let host = Arc::new(Host::new(HostConfig::for_test(&fx.base)).with_subversion(false));
+        host.trust.decide(&parent, true, false).unwrap();
+        host.trust.decide(&inner, false, false).unwrap();
+        let parent_project = host.open_project("main", &parent).unwrap();
+        parent_project.refresh_backends();
+        let inner_project = host.open_project("inner", &inner).unwrap();
+        inner_project.refresh_backends();
+        assert!(
+            parent_project.backends().iter().any(|b| b.root() == inner),
+            "parent sees the nested working copy; backends={:?}",
+            parent_project.backends().iter().map(|b| b.root().to_path_buf()).collect::<Vec<_>>(),
+        );
+        assert!(inner_project.backends().is_empty(), "the inner project is Restricted");
+        assert!(!inner_project.is_trusted());
+
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        // The inner project's root is longer and is Restricted; the caller project still owns
+        // the nested checkout it scanned.
+        let draft = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(inner.clone(), vec![s.clone()])], 1, "fix: overlap"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(draft.changes.len(), 1);
+        assert_eq!(draft.changes[0].repository, to_ipc(&inner));
+        assert_eq!(draft.changes[0].path, to_ipc(&s));
+        assert!(workspace.vcs_backend_at(Some("main"), &inner).is_some());
+        assert!(workspace.vcs_backend_at(Some("inner"), &inner).is_none());
+    }
+
+    #[test]
+    fn a_cancelled_commit_draft_stops_before_reading_repositories() {
+        struct NoWorkspace;
+        impl PluginWorkspace for NoWorkspace {
+            fn projects(&self) -> Vec<PathBuf> {
+                Vec::new()
+            }
+            fn buffer_text(&self, _: &Path) -> Option<String> {
+                None
+            }
+            fn document(&self, _: &Path) -> Option<(u64, String)> {
+                None
+            }
+            fn apply_edits(&self, _: &Path, _: u64, _: &[ide_core::TextEdit], _: bool) -> Result<u64, HostError> {
+                Err(HostError::NotFound("unused".into()))
+            }
+            fn trusted(&self, _: &Path) -> bool {
+                true
+            }
+            fn project_of(&self, _: &str) -> Option<PathBuf> {
+                None
+            }
+            fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+                Ok(())
+            }
+        }
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err = commit_draft(
+            &NoWorkspace,
+            None,
+            selection(vec![(PathBuf::from("/nonexistent"), Vec::new())], 1, "fix: cancelled"),
+            &cancel,
+        )
+        .unwrap_err();
+        assert!(matches!(err, HostError::Cancelled), "{err:?}");
+    }
+}
