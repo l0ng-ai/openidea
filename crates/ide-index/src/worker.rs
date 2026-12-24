@@ -353,13 +353,11 @@ impl Shared {
         if filter.has_extra_roots() || snapshot.filter() != filter.stamp() {
             return Err("index scope changed");
         }
+        // Its own reason, which keeps the fallback from rewriting such a snapshot at every start.
         if snapshot.incomplete() {
             return Err("names not valid UTF-8");
         }
         let root = filter.root();
-        // A name that was not valid UTF-8 is treated as failing every warm start; telling it apart
-        // keeps the fallback from rewriting such a snapshot at every start.
-        let stale = |reason| if snapshot.has_lossy_names() { "names not valid UTF-8" } else { reason };
         let validation_started = Instant::now();
         // In parallel: on a network share each stat is a round trip.
         let cancelled = &self.cancelled;
@@ -378,7 +376,7 @@ impl Shared {
             return Err("cancelled");
         }
         if !dirs_valid {
-            return Err(stale("directory changed"));
+            return Err("directory changed");
         }
         let external = crate::store::external_ignore_candidates(root);
         let saved_external: Vec<&str> = (0..snapshot.ignore_len())
@@ -388,19 +386,19 @@ impl Shared {
         if external.len() != saved_external.len()
             || external.iter().zip(&saved_external).any(|(path, saved)| path.to_string_lossy() != **saved)
         {
-            return Err(stale("ignore files changed"));
+            return Err("ignore files changed");
         }
         for i in 0..snapshot.ignore_len() {
             let path = Path::new(snapshot.ignore_path(i));
             let meta = std::fs::metadata(path).ok();
             let present = meta.is_some();
             if present != snapshot.ignore_present(i) {
-                return Err(stale("ignore files changed"));
+                return Err("ignore files changed");
             }
             if let Some(meta) = meta
                 && (mtime_of(&meta) != snapshot.ignore_mtime(i) || meta.len() != snapshot.ignore_size(i))
             {
-                return Err(stale("ignore files changed"));
+                return Err("ignore files changed");
             }
         }
         let validation_elapsed = validation_started.elapsed();
@@ -2075,6 +2073,55 @@ mod metric_tests {
         let mut index = shared(&root);
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!(index.try_fast_start(), Err("names not valid UTF-8"));
+    }
+
+    /// U+FFFD in a name is valid UTF-8, so such a snapshot is checked like any other and the
+    /// fallback scan replaces it once a folder changed.
+    #[test]
+    fn a_change_in_a_folder_named_with_u_fffd_is_reported_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join("a\u{fffd}")).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("a\u{fffd}/new.rs"), "fn new() {}\n").unwrap();
+        assert_eq!(index.try_fast_start(), Err("directory changed"));
+    }
+
+    /// A project whose own folder name is not UTF-8, holding `files`, scanned once.
+    #[cfg(target_os = "linux")]
+    fn scanned_unreadable_project(dir: &Path, files: &[&str]) -> Shared {
+        use std::os::unix::ffi::OsStrExt;
+        let root = dir.join(std::ffi::OsStr::from_bytes(b"project\xff"));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
+        for file in files {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&dir.join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        index
+    }
+
+    /// Paths below the root are what is saved, so the root's own name does not matter.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_project_with_an_unreadable_name_and_no_ignore_file_starts_warm() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = scanned_unreadable_project(dir.path(), &["main.rs"]);
+        assert_eq!(index.try_fast_start(), Ok(()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_ignore_file_with_an_unreadable_path_refuses_the_warm_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = scanned_unreadable_project(dir.path(), &["main.rs", ".gitignore"]);
         assert_eq!(index.try_fast_start(), Err("names not valid UTF-8"));
     }
 

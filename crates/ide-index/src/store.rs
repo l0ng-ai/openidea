@@ -233,13 +233,6 @@ impl Snapshot {
         &self.filter
     }
 
-    /// Whether a folder or ignore file name was not valid UTF-8 when written: such a snapshot is
-    /// treated as one that cannot pass the folder and ignore-file checks of a warm start, which
-    /// look the lossy name up on disk. (A lossy file name fails the later file check instead.)
-    pub(crate) fn has_lossy_names(&self) -> bool {
-        self.dirs.contains('\u{FFFD}') || self.ignore_paths.contains('\u{FFFD}')
-    }
-
     pub(crate) fn incomplete(&self) -> bool {
         self.incomplete
     }
@@ -698,7 +691,11 @@ impl Store {
         dirs.insert(String::new());
         for dir in filter.dirs(root) {
             if let Ok(rel) = dir.strip_prefix(root) {
-                dirs.insert(rel.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned());
+                let Some(rel) = rel.to_str() else {
+                    snap.incomplete = true;
+                    continue;
+                };
+                dirs.insert(rel.replace('\\', "/").trim_end_matches('/').to_owned());
             }
         }
         snap.rel_ends.reserve_exact(data.file_count as usize);
@@ -809,6 +806,8 @@ impl Store {
                 let changed = path.strip_prefix(root).unwrap_or(&path);
                 return Ok(Some(changed.to_string_lossy().replace('\\', "/")));
             }
+            // A missing file may stay listed under its lossy name: it is missing under that one too.
+            snap.incomplete |= present && path.to_str().is_none();
             snap.ignore_paths.push_str(&path.to_string_lossy());
             snap.ignore_ends.push(fit(snap.ignore_paths.len())?);
             snap.ignore_mtimes.push(if present { mtime } else { 0 });
