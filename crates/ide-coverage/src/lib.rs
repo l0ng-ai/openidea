@@ -9,12 +9,14 @@
 //! | Rust (`cargo test` / `run` / `nextest`) | `cargo llvm-cov` | lcov |
 //! | JS / TS (vitest, jest scripts) | the runner's `--coverage` | lcov |
 //! | Node.js scripts | `c8` | lcov |
+//! | Deno (`deno test` / `run` / `task`) | `DENO_COVERAGE_DIR`, then `deno coverage --lcov` | lcov |
 //! | PHP (PHPUnit, Pest) | Xdebug or PCOV | Cobertura XML |
 //! | Python (pytest, scripts) | coverage.py (`coverage run`, then `coverage lcov`) | lcov |
 //! | Ruby (rspec, minitest, rake, scripts) | SimpleCov (`coverage/.resultset.json`) | SimpleCov resultset |
 //! | Go (`go test`) | `-coverprofile` | Go cover profile |
 //! | Go programs (`go run`, Go Build) | `-cover` (then `go tool covdata textfmt`) | Go cover profile |
 //! | Maven / Gradle tests | JaCoCo (plugin goals / an init script) | JaCoCo XML |
+//! | Java applications (a main class) | the JaCoCo agent, then JaCoCo's CLI | JaCoCo XML |
 //! | Xcode tests (`xcodebuild test`) | `-enableCodeCoverage YES` | the result bundle, read with `xccov` |
 //! | .NET (`dotnet test`) | coverlet.collector, or Microsoft.Testing.Extensions.CodeCoverage | Cobertura XML |
 //!
@@ -22,10 +24,12 @@
 
 mod cobertura;
 mod coveragepy;
+mod deno;
 mod dotnet;
 mod goprofile;
 mod import;
 mod jacoco;
+mod java_app;
 mod lcov;
 mod plan;
 mod report;
@@ -34,6 +38,7 @@ mod xccov;
 
 pub use coveragepy::is_data_file;
 pub use import::{import, import_data};
+pub use java_app::{JacocoJars, is_java_application, prepare_java};
 pub use plan::{is_go_program, is_php_test, prepare};
 pub use report::write_report;
 
@@ -111,6 +116,9 @@ pub enum CoverageReportSpec {
     SimpleCov { path: IpcPath, base: IpcPath },
     /// Every JaCoCo XML report (Maven `target/site/jacoco`, Gradle `build/reports/jacoco`) under `dir`.
     Jacoco { dir: IpcPath },
+    /// Execution data `exec` of the JaCoCo agent, reported for the class folders `classes` by
+    /// JaCoCo's command line tool `cli`; `sources` are the source roots files are looked up in.
+    JacocoExec { java: String, cli: IpcPath, exec: IpcPath, classes: Vec<IpcPath>, sources: Vec<IpcPath> },
     /// The Cobertura reports `dotnet test` left in its results directory `dir`: one per test
     /// project and target framework. `hint` explains why there might be none.
     Cobertura { runner: String, dir: IpcPath, base: IpcPath, hint: String },
@@ -251,7 +259,7 @@ impl Accumulator {
     }
 }
 
-/// Reads the report described by `spec` (running coverage.py's lcov or Go's covdata export first).
+/// Reads the report described by `spec` (running the export of coverage.py, Deno or Go first).
 /// Blocking: call from a blocking thread.
 pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
     match spec {
@@ -278,7 +286,7 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
                     "the program left no coverage data. Go writes it when main returns or the program calls os.Exit, not when a panic or a signal ends it. If you pass -coverpkg, it must include the main package.",
                 ));
             }
-            export(argv, cwd, env)?;
+            export(argv, cwd, env, profile)?;
             let text = read_report(profile)?;
             Ok(goprofile::parse_modules(&text, modules)
                 .map_err(|e| IdeError::invalid(format!("{}: {}", profile.display(), e.message)))?
@@ -298,6 +306,9 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
             }
             Ok(acc.finish("JaCoCo"))
         }
+        CoverageReportSpec::JacocoExec { java, cli, exec, classes, sources } => {
+            java_app::collect(java, cli, exec, classes, sources)
+        }
         CoverageReportSpec::Cobertura { runner, dir, base, hint } => {
             let reports = dotnet::reports(dir);
             if reports.is_empty() {
@@ -312,7 +323,7 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
             Ok(acc.finish(runner))
         }
         CoverageReportSpec::Exported { runner, argv, cwd, env, lcov } => {
-            export(argv, cwd, env)?;
+            export(argv, cwd, env, lcov)?;
             let text = read_report(lcov)?;
             Ok(lcov::parse(&text, cwd).finish(runner))
         }
@@ -329,21 +340,25 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
     }
 }
 
-/// Runs the command that converts a tool's raw data into a report.
-fn export(argv: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> IdeResult<()> {
+/// Runs the command that converts a tool's raw data into `report`.
+fn export(argv: &[String], cwd: &Path, env: &BTreeMap<String, String>, report: &Path) -> IdeResult<()> {
     let (program, args) = argv.split_first().ok_or_else(|| IdeError::invalid("empty coverage export command"))?;
     let out = ide_core::process::prepare_tool(Command::new(program).current_dir(cwd).envs(env), None)
         .args(args)
         .output()
         .map_err(|e| IdeError::unavailable(format!("cannot run {program}: {e}")))?;
-    if !out.status.success() {
+    // Deno also fails after writing the report when the project's thresholds are missed;
+    // it leaves an empty file when it could not write one.
+    if !out.status.success() && !std::fs::metadata(report).is_ok_and(|m| m.len() > 0) {
         let text = ide_core::output_encoding::decode_tool_output(&out.stderr).trim().to_owned();
         let text = if text.is_empty() {
             ide_core::output_encoding::decode_tool_output(&out.stdout).trim().to_owned()
         } else {
             text
         };
-        return Err(IdeError::not_found(format!("exporting the coverage data failed: {text}")));
+        let hint =
+            if text.ends_with("No coverage files found") { format!(". {}", deno::NO_DATA) } else { String::new() };
+        return Err(IdeError::not_found(format!("exporting the coverage data failed: {text}{hint}")));
     }
     Ok(())
 }
