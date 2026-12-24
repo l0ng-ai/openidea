@@ -332,6 +332,9 @@ impl ToolRegistry for Registry {
         }
         background::serving_root(&self.0, path, within)
     }
+    fn refusal(&self, path: &Path) -> String {
+        background::refusal(&self.0, path).to_owned()
+    }
     fn tools(&self, root: &Path) -> Result<Vec<ide_mcp::Tool>, String> {
         let trusted = self.lists_as_trusted(root)?;
         Ok(tools_for(&self.0, root, trusted))
