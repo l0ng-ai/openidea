@@ -10697,6 +10697,8 @@ export type DebugCapabilities = {
 	clipboardContext?: boolean,
 	/**  The execution point can be moved ([`DebugManager::set_next_statement`]). */
 	gotoTargets?: boolean,
+	/**  The session shows a core dump: its program can't be resumed, stepped or changed. */
+	coreDump?: boolean,
 };
 
 /**  A completion the adapter offers for an expression (DAP `completions`). */
@@ -22420,7 +22422,8 @@ export type StackFrame_Deserialize = {
 	sourceUrl?: string | null,
 	/**
 	 *  Why the frame has no source to show: `symbols` (none loaded for its module) or
-	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded).
+	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded), or `file`
+	 *  (a core dump's program was built from a file that isn't on disk).
 	 */
 	missingSource?: string | null,
 	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */
@@ -22445,7 +22448,8 @@ export type StackFrame_Serialize = {
 	sourceUrl?: string | null,
 	/**
 	 *  Why the frame has no source to show: `symbols` (none loaded for its module) or
-	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded).
+	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded), or `file`
+	 *  (a core dump's program was built from a file that isn't on disk).
 	 */
 	missingSource?: string | null,
 	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */

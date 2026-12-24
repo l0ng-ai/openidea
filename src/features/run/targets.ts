@@ -785,7 +785,9 @@ export function jsNamePattern(target: RunTarget, separator = " "): string {
   const pattern = target.path
     // `test.each` placeholders (%s, $name, $user.name, ${…}) match anything.
     .map((name) => escapeRegExp(name).replace(/%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\\\$\w+(?:\\\.\w+)*/g, ".*"))
-    .join(separator);
+    .join(separator)
+    // A NUL can't be passed in an argument, nor a line break to npm's `.cmd` script on Windows.
+    .replace(/\p{Cc}/gu, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
   return target.kind === "suite" ? `^${pattern}` : `^${pattern}$`;
 }
 
@@ -893,8 +895,12 @@ export function targetConfig(
     detected: true,
   });
   // Cypress has no name filter of its own: `@cypress/grep` reads the full title (see `testing/cypress.ts`).
-  if (frameworkFor(file) === "cypress")
-    return { ...named([]), ...cypressSelection(file, cypressSpecs(file.args), { grep: [target.path.join(" ")] }) };
+  if (frameworkFor(file) === "cypress") {
+    const title = target.path.join(" ");
+    // An environment variable can't hold a NUL.
+    if (title.includes("\0")) return null;
+    return { ...named([]), ...cypressSelection(file, cypressSpecs(file.args), { grep: [title] }) };
+  }
   // Playwright selects by declaration line (`file:line`), which also covers a describe block.
   if (frameworkFor(file) === "playwright") return named(withLast(file.args, (f) => `${f}:${target.line + 1}`));
   // node:test selects by full name, through NODE_OPTIONS (see `nodeTest.ts`).
