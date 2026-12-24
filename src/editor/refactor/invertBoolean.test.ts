@@ -198,6 +198,19 @@ describe("Invert Boolean planner", () => {
     );
   });
 
+  it("does not call a bool that is not the builtin", () => {
+    expect(inverted("from torch import bool\n|empty = not items\nprint(empty is True)\n").text).toBe(
+      "from torch import bool\nempty = not not (items)\nprint(empty is not True)\n",
+    );
+  });
+
+  it("does not take a method's name for proof of a bool", () => {
+    expect(invertBooleanPlan(caretState("|cond = User.name.startswith(a)\nquery.filter(cond)\n"))).toBeNull();
+    expect(inverted("|ok = not a and b.isdigit()\nif ok:\n    pass\n").text).toBe(
+      "ok = a or not b.isdigit()\nif not ok:\n    pass\n",
+    );
+  });
+
   it("keeps the parentheses of a yield", () => {
     expect(inverted("def f():\n    |empty = not (yield)\n    print(empty is True)\n").text).toBe(
       "def f():\n    empty = bool((yield))\n    print(empty is not True)\n",
