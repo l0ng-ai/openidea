@@ -820,11 +820,12 @@ function ChangedFileRow({ node, flat = false }: { node: FileTreeNode<ChangedFile
     );
   const f = node.file;
   const kind: EffectiveKind = f.kind === "untracked" ? "added" : f.kind;
+  const repo = "repo" in f ? f.repo : null;
   return (
     <span className={styles.fileRow} title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
       <ChangedFileIcon
         name={node.name}
-        path={f.kind === "deleted" ? null : absolutePath(f.path, f.repo ?? undefined)}
+        path={f.kind === "deleted" ? null : absolutePath(f.path, repo ?? undefined)}
         link={f.link}
       />
       <span className={styles.fileName} style={{ color: KIND_COLOR[kind] }}>
