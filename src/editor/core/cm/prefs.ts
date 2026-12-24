@@ -1009,11 +1009,17 @@ const caretGlide = ViewPlugin.fromClass(
       this.win.removeEventListener("blur", this.onMouseUp);
     }
     update(u: ViewUpdate) {
+      if (u.docChanged || u.geometryChanged) {
+        this.measureId++;
+        this.set(false);
+        return;
+      }
+      if (!u.selectionSet) return;
       const from = u.startState.selection;
       const to = u.state.selection;
       const dragging =
         this.pointerDown && this.pointerDragged && u.transactions.some((tr) => tr.isUserEvent("select.pointer"));
-      if (!u.selectionSet || u.docChanged || u.geometryChanged || from.ranges.length !== to.ranges.length || dragging) {
+      if (from.ranges.length !== to.ranges.length || dragging) {
         // A drag can start before the click's measure runs; its write must not turn the
         // transition back on after the caret has moved (#5928).
         this.measureId++;
@@ -1048,7 +1054,19 @@ const caretGlide = ViewPlugin.fromClass(
       if (on === this.on) return;
       this.on = on;
       if (!on) this.cancelMoves();
-      this.view.scrollDOM.querySelector(":scope > .cm-cursorLayer")?.classList.toggle("cm-openidea-caretGlide", on);
+      const layer = this.view.scrollDOM.querySelector(":scope > .cm-cursorLayer");
+      if (!layer) return;
+      layer.classList.toggle("cm-openidea-caretGlide", on);
+      if (on) {
+        // Commit the transition rule at each caret's current position before drawSelection writes
+        // the new coordinates in the same measure pass, so engines like WebKit animate the first
+        // click or jump after typing, scrolling, or dragging.
+        for (const caret of layer.querySelectorAll(".cm-cursor")) {
+          const style = this.win.getComputedStyle(caret);
+          void style.left;
+          void style.top;
+        }
+      }
     }
   },
 );
