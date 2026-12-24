@@ -21,6 +21,8 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+#[cfg(any(target_os = "ios", test))]
+mod dns;
 mod ssh;
 mod unpair;
 
@@ -300,11 +302,13 @@ impl Phone {
         let key = self.identity_key()?;
         // Some webviews never report going offline. Bound a silent link without
         // imposing a deadline on long-running commands over a healthy connection.
-        ide_pair::endpoint_builder(key, &self.relays())
-            .transport_config(phone_transport_config())
-            .bind()
-            .await
-            .map_err(|e| failure("unavailable", e))
+        let builder = ide_pair::endpoint_builder(key, &self.relays()).transport_config(phone_transport_config());
+        #[cfg(target_os = "ios")]
+        let builder = match dns::ios_resolver() {
+            Some(resolver) => builder.dns_resolver(resolver),
+            None => builder,
+        };
+        builder.bind().await.map_err(|e| failure("unavailable", e))
     }
 
     async fn endpoint_with_state(&self) -> Reply<(iroh::Endpoint, u64, bool)> {
