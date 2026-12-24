@@ -1,10 +1,18 @@
 import type { RunTarget } from "./targets";
 
+/**
+ * What the scan must not read as code: comments, preprocessor lines (`#region Bob's tests`), and verbatim
+ * (`@"…"`, `$@"…"`, `@$"…"`), interpolated (`$"{Parse("a")}"`), raw, regular and character literals. A raw string
+ * of several lines ends at quotes that start a line.
+ */
+const OPAQUE_RE =
+  /\/\*[\s\S]*?\*\/|\/\/[^\n]*|^[ \t]*#[^\n]*|@\$?"(?:""|[^"])*"|\$"(?!"")(?:\\.|\{\{|\{[^{}\r\n]*\}|[^"\\{])*"|("{3,})(?:[^\r\n]*?\1"*|[ \t]*\r?(?=\n)[\s\S]*?\n[ \t]*\1)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gm;
+
 /** Mask comments/literals without changing UTF-16 offsets or line breaks. */
 export function csharpTargets(text: string): RunTarget[] {
   const blank = (value: string) => value.replace(/[^\r\n]/g, " ");
   const code = text
-    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, blank)
+    .replace(OPAQUE_RE, blank)
     // `new[] { 1, 2 }` in an attribute: its brackets and braces are not the attribute's or a block's.
     .replace(/\bnew\b[^;{}()[\]]*\[[^;{}[\]]*\]\s*\{[^{}]*\}/g, blank);
   const tokens =

@@ -1,5 +1,6 @@
 /** Coverage data as the views need it: which configurations can run with coverage, the directory tree, percentages. */
 import type { CoverageSuite, FileCoverage, RunConfig } from "@/platform/ipc";
+import { isJvmApplication } from "@/platform/javaLaunch";
 
 /** File name of a command without a Windows executable extension. */
 export function programName(command: string): string {
@@ -13,12 +14,18 @@ const runsJvmTests = (args: readonly string[]) =>
     return ["test", "verify", "check", "integrationTest"].includes(task) || a.startsWith("-Dtest=") || a === "--tests";
   });
 
+/** An Application or Spring Boot configuration: its coverage is planned once the classpath is resolved. */
+export function coversJavaApplication(config: Pick<RunConfig, "kind" | "isTest">): boolean {
+  return isJvmApplication(config) && !config.isTest;
+}
+
 /**
  * Whether a coverage runner is known for `config` (cheap; the backend decides for real):
- * cargo test / run / nextest, go test, Maven / Gradle tests, package.json test scripts,
- * Node.js programs, PHPUnit and Pest, Python and Ruby (scripts, rspec, test rake tasks).
+ * cargo test / run / nextest, go test / run, Go Build that runs the program, Maven / Gradle tests, package.json test scripts,
+ * Node.js programs, Deno tests, programs and tasks, PHPUnit and Pest, Python and Ruby (scripts, rspec, test rake tasks).
  */
-export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "kind" | "isTest">): boolean {
+export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "kind" | "isTest" | "params">): boolean {
+  if (coversJavaApplication(config)) return true;
   if (config.kind === "xcode-test") return true;
   const program = programName(config.command);
   const args = config.args;
@@ -32,7 +39,11 @@ export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "k
       return sub === "test" || sub === "run" || sub === "nextest";
     }
     case "go":
-      return args[0] === "test";
+      return (
+        args[0] === "test" ||
+        args[0] === "run" ||
+        (args[0] === "build" && config.params?.goKind === "build" && config.params.runAfterBuild === "true")
+      );
     case "dotnet":
       return config.kind === "dotnet-test" || args[0] === "test";
     case "mvn":
@@ -50,6 +61,8 @@ export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "k
     case "tsx":
     case "ts-node":
       return true;
+    case "deno":
+      return ["test", "run", "task"].includes(args[0] ?? "");
     case "ruby":
     case "rspec":
       return true;

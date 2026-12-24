@@ -13,6 +13,7 @@ const config: KnipConfig = {
     "!src/editor/core/cm/freemarker/parser.terms.ts",
     "!src/editor/core/cm/gohtml/parser.terms.ts",
     "!src/editor/core/cm/gsp/parser.terms.ts",
+    "!src/editor/core/cm/twig/parser.terms.ts",
     "scripts/**/*.ts",
     "perf/**/*.ts",
     "evals/**/*.ts",

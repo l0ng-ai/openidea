@@ -751,7 +751,7 @@ async function rename(
   const { view } = p;
   const name = chosen.replace(/^\$/, "");
   if (!name || name === current) return;
-  if (!isIdentifier(name) || isKeyword(name)) {
+  if (!isIdentifier(name) || isKeyword(name, p.ctx.language)) {
     showHint(view, `'${chosen}' is not a valid name; kept '${current}'`, { tone: "warning" });
     return;
   }

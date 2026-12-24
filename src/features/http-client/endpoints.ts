@@ -8,7 +8,7 @@ import { useProject } from "@/platform/project";
 import { gutterIconMarkup, showContextMenu } from "@/ui";
 import { notifications, onEndpointsChanged, searchEndpoints, type EndpointEntry } from "@/workbench/contributions";
 import { appendGeneratedRequests } from "./generatedRequests";
-import { headerCompletion, methodCompletion } from "./headers";
+import { headerCompletion, methodCompletion, requestTemplateContexts } from "./headers";
 import { scriptCompletion } from "./scriptCompletion";
 import { applyHostVariable } from "./hostVariable";
 import { sourceReader } from "./spring/editor";
@@ -16,6 +16,9 @@ import { findHost } from "./spring/request";
 import { METHODS } from "./language";
 import { INLINE_SCRIPT, scriptEnd } from "./scriptScan";
 import styles from "./HttpClient.module.css";
+
+/** Language-data key read by the live templates (see features/templates/editor.ts). */
+const TEMPLATE_CONTEXT_KEY = "openideaTemplateContexts";
 
 export const OPEN_ENDPOINT = "http.openEndpoint";
 
@@ -172,6 +175,7 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
       { openideaCompletion: methodCompletion },
       { openideaCompletion: headerCompletion },
       { openideaCompletion: scriptCompletion },
+      { [TEMPLATE_CONTEXT_KEY]: requestTemplateContexts },
     ]);
   if (ctx.virtual) return [];
   return [

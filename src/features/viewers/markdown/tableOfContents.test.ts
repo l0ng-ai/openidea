@@ -92,6 +92,53 @@ describe("table of contents", () => {
     );
   });
 
+  it("leaves out headings marked with a comment, and lists what is nested in them", () => {
+    const omit = "<!-- omit from toc -->";
+    expect(itemsOf("# A", `${omit}\n## Same`, "### Same", `## C ${omit}`, `text\n${omit}\nD\n---`, "## E")).toEqual([
+      "* [A](#a)",
+      "  * [Same](#same-1)",
+      "  * [E](#e)",
+    ]);
+    expect(itemsOf("# A", "## B <!--  Omit In TOC -->", "<!--omit in toc-->\n## C")).toEqual(["* [A](#a)"]);
+    expect(itemsOf("# A", omit, "## B", `${omit}\n\n\n## C`, `</p>\n${omit}\n\n## D`)).toEqual(["* [A](#a)"]);
+  });
+
+  it.each([
+    ["text after the comment", "<!-- omit from toc -->\n\ntext\n\n## B"],
+    ["another comment", "<!-- omit -->\n## B"],
+    ["more text in the comment", "<!-- do not omit from toc -->\n## B"],
+    ["text beside the comment", "<!-- omit from toc --> x\n## B"],
+    ["the comment as code", "## B `<!-- omit from toc -->`"],
+    ["the comment in a code block", "```\n<!-- omit from toc -->\n```\n## B"],
+  ])("lists a heading with %s", (_, heading) => {
+    expect(itemsOf("# A", heading)).toHaveLength(2);
+  });
+
+  it("empties the table when every heading is left out, unless it has a title", () => {
+    const heading = "<!-- omit from toc -->\n# A";
+    const emptied = `${toc()}\n\n${heading}`;
+    expect(generate(`${toc("* [A](#a)")}\n\n${heading}`)).toBe(emptied);
+    expect(generate(emptied)).toBe(emptied);
+    expect(generate(`${emptied}\n\n# B`)).toBe(`${toc("* [B](#b)")}\n\n${heading}\n\n# B`);
+    expect(generate(`${toc("## Contents", "", "* [A](#a)")}\n${heading}`)).toBeNull();
+    expect(generate(heading)).toBeNull();
+  });
+
+  it("does not come between the comment and its heading", () => {
+    const omitted = "<!-- omit from toc -->\n# Contents";
+    const A = toc("* [A](#a)");
+    expect(generate("<!-- omit from toc -->\n|# Contents\n\n# A")).toBe(`${omitted}\n${A}\n\n# A`);
+    expect(generate("<!-- omit| from toc -->\n# Contents\n\n# A")).toBe(`${omitted}\n${A}\n\n# A`);
+    expect(generate("|<!-- omit from toc -->\n# Contents\n\n# A")).toBe(`${A}\n${omitted}\n\n# A`);
+    expect(generate("<!-- omit from toc -->\n# Contents\n|\n# A")).toBe(`${omitted}\n${A}\n# A`);
+    expect(generate("<!-- omit from toc -->\n|\n# Contents\n\n# A")).toBe(
+      `<!-- omit from toc -->\n\n# Contents\n${A}\n\n# A`,
+    );
+    expect(generate("<br|>\n<!-- omit from toc -->\n\n# Contents\n\n# A")).toBe(
+      `<br>\n<!-- omit from toc -->\n\n# Contents\n${A}\n\n# A`,
+    );
+  });
+
   it("has nothing to do without headings", () => {
     expect(generate("text\n")).toBeNull();
     expect(generate("")).toBeNull();

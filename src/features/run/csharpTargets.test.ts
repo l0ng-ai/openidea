@@ -124,6 +124,48 @@ class After {
     ]);
   });
   it.each([
+    ["a verbatim interpolated string ending in a backslash", 'var s = @$"C:\\{Dir}\\";'],
+    ["an interpolated verbatim string ending in a backslash", 'var s = $@"C:\\{Dir}\\";'],
+    ["a verbatim string that starts and ends with quotes", 'var s = @"""a { b""";'],
+    ["a raw string ending in a backslash", 'var s = """C:\\""";'],
+    ["a raw string with a quote and a brace", 'var s = """5" {""";'],
+    ["a raw string that ends with a quote", 'var s = """"{ """a" """";'],
+    ["a raw string of several lines", 'var s = """\n      5" { it\'s\n      """;'],
+    ["a raw string with quotes in an interpolation", 'var s = $"""\n  "a" {(b ? $@" ""{c}""" : "")}\n  """;'],
+    [
+      "a raw string in an interpolation",
+      'Equal($"{{{Parse("""a""")}}}", """b"""); Equal($"{Trim("""a""")}", @"""a""", $"");',
+    ],
+    ["a region named with an apostrophe", "\n#region Bob's {\n#endregion\n"],
+    ["quotes and braces in character literals", "var s = new string('\"', 1) + '\\'' + '{';"],
+  ])("finds the test after %s", (_, body) => {
+    const text = `class Paths {
+  [Fact] public void First() { ${body} }
+  [Fact] public void Second() { Log("it's }"); }
+}
+class After {
+  [Fact] public void Third() {}
+}`;
+    const added = body.split("\n").length - 1;
+    expect(csharpTargets(text).map((t) => [t.line, t.path])).toEqual([
+      [0, ["Paths"]],
+      [1, ["Paths", "First"]],
+      [2 + added, ["Paths", "Second"]],
+      [4 + added, ["After"]],
+      [5 + added, ["After", "Third"]],
+    ]);
+  });
+  it("finds no tests in the text of a string", () => {
+    const text = `class Generator {
+  const string Raw = """
+    class A { [Fact] public void InRaw() {} }
+    """;
+  const string Verbatim = @$"C:\\"; const string Code = "class B { [Fact] public void InString() {} }";
+  [Fact] public void Real() {}
+}`;
+    expect(csharpTargets(text).map((t) => t.path)).toEqual([["Generator"], ["Generator", "Real"]]);
+  });
+  it.each([
     ["in the attribute", "[Theory, InlineData(typeof(byte[]), typeof(int[][]))]", ""],
     ["in an attribute before the test one", "[InlineData(typeof(byte[]), typeof(int)), Theory]", ""],
     ["in another attribute", "[Theory]\n  [InlineData(typeof(byte[]), typeof(int))]", ""],
