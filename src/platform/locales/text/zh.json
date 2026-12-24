@@ -2238,6 +2238,7 @@
   "Choose where tool windows open": "自选工具窗口的打开位置",
   "Choose whether a single newline inside a paragraph collapses into a space or renders as a line break.": "选择段落内的单个换行符是折叠为空格，还是渲染为换行。",
   "Choose which call on the current line to step into": "选择要步入当前行中的哪个调用",
+  "Choosing a model also chooses its agent.": "选择模型时也会选择它所属的智能体。",
   "Choose workspace location": "选择工作区位置",
   "Circular inheritance": "循环继承",
   "Circular inheritance: '{name}' inherits from itself": "循环继承：'{name}' 继承了自身",
