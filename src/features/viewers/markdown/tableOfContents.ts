@@ -111,8 +111,23 @@ export function headingToOmit(doc: Text, caret: number): number | null {
   return null;
 }
 
-/** Bullets and blank lines aside, which a formatter may change in a table that still fits. */
-const listed = (list: string) => list.replace(/^\s*\n/gm, "").replace(/^([ \t]*)[-+*][ \t]+/gm, "$1* ");
+/** The entries of a list with their depth, however a formatter indents, marks, spaces or wraps them. */
+function entriesOf(list: string): string {
+  const entries: string[] = [];
+  /** Indentation of the entries the current one is nested in. */
+  const parents: number[] = [];
+  for (const line of list.split("\n")) {
+    const text = line.trim();
+    if (!LIST_ITEM.test(line)) {
+      if (text && entries.length) entries.push(`${entries.pop()!} ${text}`);
+      continue;
+    }
+    const indent = /^\s*/.exec(line)![0].replace(/\t/g, "    ").length;
+    while (parents.length && parents.at(-1)! >= indent) parents.pop();
+    entries.push(`${parents.push(indent)} ${text.replace(/^\S+\s*/, "")}`);
+  }
+  return entries.join("\n");
+}
 
 /** The headings and tables of `doc`, and what an edit at `caretLine` has to know. */
 function survey(doc: Text, text: string, caretLine: number) {
@@ -174,7 +189,7 @@ export interface OutdatedTable extends Table {
 /** The tables of contents of `doc` whose entries differ from its headings. */
 export function outdatedTables(doc: Text): OutdatedTable[] {
   return survey(doc, doc.toString(), 0).updated.filter(
-    ({ from, to, insert }) => listed(doc.sliceString(from, to)) !== insert,
+    ({ from, to, insert }) => entriesOf(doc.sliceString(from, to)) !== entriesOf(insert),
   );
 }
 

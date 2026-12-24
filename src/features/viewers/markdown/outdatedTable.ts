@@ -17,8 +17,8 @@ import {
 } from "@/platform/inspections";
 import type { OutdatedTable } from "./tableOfContents";
 
-/** Longer files are not read again after each edit. */
-const MAX_LENGTH = 500_000;
+/** Reading a longer file after each edit would hold up typing. */
+const MAX_LENGTH = 100_000;
 const DELAY_MS = 300;
 const HAS_MARKER = /^<!-- TOC -->[ \t]*$/m;
 
@@ -71,12 +71,12 @@ export function outdatedTableInspection({ path, virtual }: EditorDocContext): Ex
     return value;
   });
 
-  /** The update of each outdated table that `from`–`to` touches, its markers included. */
-  const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
+  /** The update of each outdated table that `from`–`to` touches: its first marker, where the warning is, or all of it. */
+  const fixes = (view: EditorView, from: number, to: number, whole: boolean): ContributedIntention[] => {
     if (view.state.readOnly || inspectionProfile()[MARKDOWN_OUTDATED_TOC_INSPECTION]?.enabled === false) return [];
     const { doc } = view.state;
     return (view.plugin(plugin)?.found ?? [])
-      .filter((t) => from <= doc.line(t.end + 1).to && to >= doc.line(t.start + 1).from)
+      .filter((t) => from <= doc.line((whole ? t.end : t.start) + 1).to && to >= doc.line(t.start + 1).from)
       .map(({ start, from, to, insert }) => ({
         id: `markdown.updateTableOfContents:${start}`,
         label: tx`Update Table of Contents`,
@@ -91,10 +91,10 @@ export function outdatedTableInspection({ path, virtual }: EditorDocContext): Ex
   };
   return [
     plugin,
-    quickFixProviders.of(fixes),
+    quickFixProviders.of((view, from, to) => fixes(view, from, to, false)),
     intentionProviders.of((view) => {
       const { from, to } = view.state.selection.main;
-      return fixes(view, from, to);
+      return fixes(view, from, to, true);
     }),
   ];
 }

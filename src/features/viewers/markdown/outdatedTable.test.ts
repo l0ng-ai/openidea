@@ -18,6 +18,11 @@ describe("outdatedTables", () => {
   it.each([
     ["a table that fits", `${TABLE}\n\n# A\n\n## B`],
     ["one with other bullets and blank lines", `${toc("", "- [A](#a)", "  - [B](#b)", "")}\n\n# A\n\n## B`],
+    ["one indented by four spaces", `${toc("- [A](#a)", "    - [B](#b)")}\n\n# A\n\n## B`],
+    ["one indented by tabs", `${toc("* [A](#a)", "\t* [B](#b)")}\n\n# A\n\n## B`],
+    ["a numbered one", `${toc("1. [A](#a)", "   1. [B](#b)", "2. [C](#c)")}\n\n# A\n\n## B\n\n# C`],
+    ["one with spaces at line ends", `${toc("* [A](#a)  ")}\n\n# A`],
+    ["one with a wrapped entry", `${toc("* [A long", "  heading](#a-long-heading)")}\n\n# A long heading`],
     ["one with a title", `${toc("**Contents**", "", "* [A](#a)")}\n\n# A`],
     ["one that leaves out a heading with the comment", `${toc("* [A](#a)")}\n\n# A\n\n<!-- omit from toc -->\n## B`],
     ["a file without a table", "# A"],
@@ -89,6 +94,22 @@ describe("in the editor", () => {
     undo(view);
     expect(view.state.doc.toString()).toBe(STALE);
     await reported();
+  });
+
+  it("is the quick fix of its own warning only, not of a typo in the table", async () => {
+    const view = mount(STALE);
+    await reported();
+    const marker = STALE.indexOf("<!--");
+    const old = STALE.indexOf("Old");
+    expect(contributedQuickFixes(view, marker, marker + 12)).toHaveLength(1);
+    expect(contributedQuickFixes(view, old, old + 3)).toEqual([]);
+  });
+
+  it("does not check a long file", async () => {
+    mount(STALE + "x".repeat(100_000));
+    const short = mount(STALE);
+    await vi.waitFor(() => expect(labels(short, STALE.indexOf("Old"))).toHaveLength(1));
+    expect(labels(views[0]!, STALE.indexOf("Old"))).toEqual([]);
   });
 
   it("follows edits, and offers no fix computed for an earlier text", async () => {
