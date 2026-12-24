@@ -10,7 +10,7 @@
  * commands in `editing.ts` stay in charge.
  */
 import { StreamLanguage, language as languageFacet, syntaxTree } from "@codemirror/language";
-import { EditorSelection, type ChangeSpec, type EditorState, type TransactionSpec } from "@codemirror/state";
+import { EditorSelection, type ChangeSpec, type EditorState, type Line, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { getIndentUnit, indentString } from "@codemirror/language";
 import type { Pos, StructuralRanges, SyntaxError, SyntaxErrors, SyntaxNode } from "@/bindings";
@@ -97,6 +97,11 @@ interface Span {
   to: number;
 }
 
+interface BlockTokens {
+  open: string;
+  close: string;
+}
+
 export type MovePlan = { kind: "move"; spec: TransactionSpec } | { kind: "noop" } | { kind: "fallback" };
 
 const offsets = (state: EditorState, n: SyntaxNode): Span => ({
@@ -133,12 +138,39 @@ function ownsLines(state: EditorState, s: Span): boolean {
   return code === "" || code === ";" || code === ",";
 }
 
+/** Whether `text` is nothing but block comments; `nested` where they nest, as in Kotlin and Swift. */
+function onlyBlockComments(text: string, { open, close }: BlockTokens, nested: boolean): boolean {
+  let depth = 0;
+  for (let i = 0; i < text.length;) {
+    if (depth && text.startsWith(close, i)) {
+      depth--;
+      i += close.length;
+    } else if ((nested || !depth) && text.startsWith(open, i)) {
+      depth++;
+      i += open.length;
+    } else if (depth || /\s/.test(text[i]!)) i++;
+    else return false;
+  }
+  return !depth;
+}
+
+/** The line where the block comment ending on `last` starts; null when it shares its lines with code. */
+function blockCommentStart(state: EditorState, last: Line, block: BlockTokens): Line | null {
+  const to = last.from + last.text.trimEnd().length;
+  for (let n = last.number; n >= 1 && last.number - n < 500; n--) {
+    const line = state.doc.line(n);
+    const from = line.from + line.text.length - line.text.trimStart().length;
+    if (to - from < block.open.length + block.close.length || !line.text.startsWith(block.open, from - line.from))
+      continue;
+    const text = state.sliceDoc(from, to);
+    return onlyBlockComments(text, block, false) || onlyBlockComments(text, block, true) ? line : null;
+  }
+  return null;
+}
+
 /** Whole lines of `s`, extended upwards over the comment lines directly above it (doc comments move along). */
 function lineSpan(state: EditorState, s: Span): Span {
-  const tokens = state.languageDataAt<{ line?: string; block?: { open: string; close: string } }>(
-    "commentTokens",
-    s.from,
-  )[0];
+  const tokens = state.languageDataAt<{ line?: string; block?: BlockTokens }>("commentTokens", s.from)[0];
   let first = state.doc.lineAt(s.from);
   const isLineComment = (t: string) => !!tokens?.line && t.startsWith(tokens.line);
   for (let guard = 0; first.number > 1 && guard < 500; guard++) {
@@ -150,12 +182,8 @@ function lineSpan(state: EditorState, s: Span): Span {
     }
     const block = tokens?.block;
     if (block && t.endsWith(block.close)) {
-      // Climb to the line opening this block comment.
-      let open = prev;
-      while (!open.text.trim().startsWith(block.open) && open.number > 1 && first.number - open.number < 500) {
-        open = state.doc.line(open.number - 1);
-      }
-      if (!open.text.trim().startsWith(block.open)) break;
+      const open = blockCommentStart(state, prev, block);
+      if (!open) break;
       first = open;
       continue;
     }
