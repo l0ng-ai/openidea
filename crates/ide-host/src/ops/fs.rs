@@ -918,6 +918,19 @@ mod tests {
         assert_eq!(got[2], None);
         assert_eq!(got[3], Some(vec![None]));
     }
+
+    #[tokio::test]
+    async fn a_line_read_cancelled_before_it_begins_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "alpha\n").unwrap();
+        let request = ide_core::RequestId(7);
+        host.cancel_request(request);
+        let files = vec![FileLinesQuery { path: file, lines: vec![0] }];
+        let error = fs_read_file_lines(&host, "main", request, files).await.unwrap_err();
+        assert!(matches!(error.kind, ErrorKind::Cancelled));
+    }
 }
 
 ide_command::domain!(

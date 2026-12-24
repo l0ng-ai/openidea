@@ -1,6 +1,6 @@
 /** Reading other files' text for previews (definitions, choosers), and backend documents for them. */
 import { editorsFor } from "@/editor/api";
-import { call, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
+import { call, commands, isCancelled, isTauri, nextRequestId, type RequestId } from "@/platform/ipc";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 
 /**
@@ -70,9 +70,13 @@ type LineLocation = { path: string; range: { start: { line: number } } };
 /**
  * Start lines of `locations`, keyed like {@link readManyFileLines}: an open editor's text
  * (unsaved edits included), a virtual document in full, otherwise only the requested lines
- * from disk. Missing files map to `null`; a line past the end is absent.
+ * from disk. Missing files map to `null`; a line past the end is absent. Cancelling `request`
+ * rejects the read; an id still running another command would cancel that command.
  */
-export async function readLinesAt(locations: readonly LineLocation[]): Promise<Map<string, string[] | null>> {
+export async function readLinesAt(
+  locations: readonly LineLocation[],
+  request: RequestId = nextRequestId(),
+): Promise<Map<string, string[] | null>> {
   const wanted = new Map<string, Set<number>>();
   for (const l of locations) {
     let lines = wanted.get(l.path);
@@ -88,7 +92,7 @@ export async function readLinesAt(locations: readonly LineLocation[]): Promise<M
   }
   if (onDisk.length) {
     try {
-      const got = await call(commands.fsReadFileLines(nextRequestId(), onDisk));
+      const got = await call(commands.fsReadFileLines(request, onDisk));
       onDisk.forEach((query, i) => {
         const open = editorsFor(query.path)[0];
         if (open) {
@@ -109,14 +113,11 @@ export async function readLinesAt(locations: readonly LineLocation[]): Promise<M
       });
     } catch (e) {
       if (isCancelled(e)) throw e;
+      // An older remote server has no such command: the batched whole-file read still works.
       local.push(...onDisk.map((q) => q.path));
     }
   }
-  await Promise.all(
-    local.map(async (path) => {
-      out.set(path, await readFileLines(path));
-    }),
-  );
+  for (const [path, lines] of await readManyFileLines(local)) out.set(path, lines);
   return out;
 }
 
