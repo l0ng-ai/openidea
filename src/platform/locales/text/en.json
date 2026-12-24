@@ -6471,6 +6471,8 @@
   "Some sessions could not be imported": "Some sessions could not be imported",
   "Some worktree configuration could not be copied": "Some worktree configuration could not be copied",
   "Sort": "Sort",
+  "Sort Agent Tasks by Creation Time": "Sort Agent Tasks by Creation Time",
+  "Sort Agent Tasks by Last Updated": "Sort Agent Tasks by Last Updated",
   "Sort Alphabetically": "Sort Alphabetically",
   "Sort By": "Sort By",
   "Sort Configurations": "Sort Configurations",

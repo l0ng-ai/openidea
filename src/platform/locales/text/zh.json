@@ -11765,6 +11765,8 @@
   "Some worktree configuration could not be copied": "部分工作树配置未能复制",
   "Something went wrong": "出现问题",
   "Sort": "排序",
+  "Sort Agent Tasks by Creation Time": "按创建时间排序智能体任务",
+  "Sort Agent Tasks by Last Updated": "按最近更新时间排序智能体任务",
   "Sort Alphabetically": "按字母顺序排序",
   "Sort By": "排序依据",
   "Sort Configurations": "排序配置",
