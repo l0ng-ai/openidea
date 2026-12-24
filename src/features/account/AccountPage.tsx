@@ -9,7 +9,7 @@ import { save } from "@/platform/dialog";
 import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, onIdeEvent } from "@/platform/ipc";
 import { Button, Spinner, T } from "@/ui";
-import { AccountPicture, SignInProgress, useAccountSignIn } from "@/workbench/account";
+import { AccountPicture, PolicyLink, SignInProgress, useAccountSignIn } from "@/workbench/account";
 import { confirm } from "@/workbench/messages";
 import styles from "./AccountPage.module.css";
 
@@ -143,7 +143,8 @@ function SignIn({ run }: { run: Run }) {
         <T>
           OpenIDEA receives your public GitHub name and picture, and stores this computer's name with the sign-in. It
           gets no access to your repositories.
-        </T>
+        </T>{" "}
+        <PolicyLink page="privacy" />
       </p>
     </Section>
   );

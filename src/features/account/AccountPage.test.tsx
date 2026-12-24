@@ -4,6 +4,7 @@ import type { IdeEvent, AccountProfile } from "@/bindings";
 
 const h = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
+  openUrl: vi.fn(async (_url: string) => {}),
   commands: {
     accountProfile: vi.fn(),
     accountSignIn: vi.fn(),
@@ -15,6 +16,7 @@ const h = vi.hoisted(() => ({
     cancelRequest: vi.fn(async () => {}),
   },
 }));
+vi.mock("@/platform/openUrl", () => ({ openExternalUrl: h.openUrl }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   return {
@@ -27,6 +29,7 @@ vi.mock("@/platform/ipc", async (original) => {
   };
 });
 
+import { useI18n } from "@/platform/i18n";
 import { MessagesHost } from "@/workbench/messages";
 import { AccountPage } from "./AccountPage";
 
@@ -82,6 +85,19 @@ it("signs in and shows the account once the backend reports it", async () => {
   });
   expect(await screen.findByText("Ann")).toBeVisible();
   expect(screen.getByText("GitHub: ann")).toBeVisible();
+});
+
+it("opens the privacy policy in the user's language before signing in", async () => {
+  render(<AccountPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Privacy Policy" }));
+  expect(h.openUrl).toHaveBeenLastCalledWith("https://openidea.sh/en/policies/privacy");
+  act(() => useI18n.setState({ locale: "zh" }));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: /Privacy Policy|隐私政策/ }));
+    expect(h.openUrl).toHaveBeenLastCalledWith("https://openidea.sh/zh/policies/privacy");
+  } finally {
+    act(() => useI18n.setState({ locale: "en" }));
+  }
 });
 
 it("cancels a waiting sign-in without an error, also when the page closes", async () => {
