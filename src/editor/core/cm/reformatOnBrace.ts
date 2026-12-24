@@ -138,6 +138,26 @@ function isInsideLiteral(state: EditorState, tree: Tree, pos: number): boolean {
   return structuralStringAt(tree, pos) !== null || isHighlightedLiteralAt(tree, pos);
 }
 
+/** Whether PHP code ending at `to` has a line after the first that starts in the markup of `?> … <?php`. */
+function hasMarkupLines(state: EditorState, tree: Tree, from: number, to: number): boolean {
+  const firstEnd = state.doc.lineAt(from).to;
+  let found = false;
+  tree.iterate({
+    from,
+    to,
+    enter: (node) => {
+      if (node.name !== "TextInterpolation") return;
+      if (node.from < to && node.to > firstEnd) {
+        // The closing brace itself is in the markup: a block of a `<script>` or `<style>`.
+        if (node.to >= to) found = false;
+        else if (state.doc.lineAt(node.from).to < node.to) found = true;
+      }
+      return false;
+    },
+  });
+  return found;
+}
+
 /**
  * The multi-line `{ … }` block closed by a `}` right before `head`, or `null`
  * when `head` is not after a `}`, the brace is inside a string/comment/regex,
@@ -161,8 +181,10 @@ export function findClosingBlock(state: EditorState, head: number, language?: st
   if (match.end.from >= bracePos || state.sliceDoc(match.end.from, match.end.to) !== "{") return null;
   if (isInsideLiteral(state, tree, match.end.from)) return null;
   // `<% if (a) { %> … <% } %>`: what is between the scriptlets is markup, not a block of code.
-  const element = (pos: number) => tree.topNode.childAfter(pos)?.from;
-  if (language === "gsp" && element(match.end.from) !== element(bracePos)) return null;
+  const page = tree.topNode.getChild("Template") ?? tree.topNode;
+  const open = page.childAfter(match.end.from);
+  const crossesTags = open?.from !== page.childAfter(bracePos)?.from;
+  if (crossesTags && (language === "gsp" || (language === "jsp" && open?.name === "Scriptlet"))) return null;
 
   const openLine = state.doc.lineAt(match.end.from);
   const closeLine = state.doc.lineAt(bracePos);
@@ -347,7 +369,8 @@ export function reindentBlockRange(
   guard?: FormatGuardOptions,
 ): Array<{ from: number; to: number; insert: string }> {
   const tree = parseTreeThrough(state, to);
-  if (!tree) return [];
+  // PHP's indentation rules would line the markup up with the code around it, `<pre>` text included.
+  if (!tree || hasMarkupLines(state, tree, from, to)) return [];
   const strings = stringLiteralRanges(state, tree, from, to);
   const streamContinuations = streamStringContinuationLines(state, tree, from, to);
   if (!streamContinuations) return [];

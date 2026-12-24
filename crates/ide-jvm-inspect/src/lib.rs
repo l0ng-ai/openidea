@@ -3,10 +3,12 @@
 
 mod exceptions;
 mod names;
+mod redefine;
 mod stream;
 
 pub use exceptions::{ExceptionArmState, ExceptionClassBreakpoints, ExceptionClassSpec};
 pub use names::{is_boxed, name_to_signature, signature_to_name, string_length};
+pub use redefine::{ClassRedefiner, RedefinedClasses};
 pub use stream::{AbortState, CollectedTerminal, StreamTracer, TraceCollected, TraceId, TraceState};
 
 use futures::future::BoxFuture;

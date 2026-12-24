@@ -13,7 +13,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The PAC lookup of the system proxy settings; none outside macOS.
 #[cfg(target_os = "macos")]
-const SYSTEM_PAC: fn(&str) -> Option<ProxyRoute> = crate::system_pac_route;
+const SYSTEM_PAC: fn(&str) -> Option<ProxyRoute> = crate::system_route;
 #[cfg(not(target_os = "macos"))]
 const SYSTEM_PAC: fn(&str) -> Option<ProxyRoute> = |_| None;
 

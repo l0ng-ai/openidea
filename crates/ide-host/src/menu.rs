@@ -310,7 +310,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             vec![act("file.newProjectsSettings", "Settings for New Projects…")],
         ),
         SEP,
-        act("file.togglePowerSave", "Power Save Mode"),
+        toggle("file.togglePowerSave", "Power Save Mode"),
     ];
     if !mac {
         // macOS keeps Settings… and Quit in the application menu.

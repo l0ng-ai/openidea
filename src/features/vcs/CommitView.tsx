@@ -338,11 +338,18 @@ function ignoredFileCount(files: readonly FileStatus[]): string {
   return entries.join(" · ");
 }
 
+/**
+ * Staged Changes rows open their staged version only with the staging area on. View Options ›
+ * Group By Staging State lists them without it, and there they open the working file.
+ */
+const opensStagedVersion = (node: ChangeNode) => node.group === "staged" && stagingAreaOn();
+
 function jumpToChangeSource(node: ChangeNode) {
   if (!node.path || node.kind === "deleted") return;
   if (ignoredDirectory(node)) void executeAction("project.revealInFinder", node.path);
   else if (node.files[0]?.dir) return;
-  else if (node.group === "staged") void executeAction("vcs.showStagedVersion", node.path);
+  else if (opensStagedVersion(node)) void executeAction("vcs.showStagedVersion", node.path);
+  else if (node.files[0] && !onDisk(node.files[0])) return;
   else void editorService().openFile(node.path, { focus: true });
 }
 
@@ -363,9 +370,10 @@ export function jumpTargetsFor(nodes: readonly ChangeNode[]): JumpTarget[] {
   };
   for (const node of nodes) {
     if (node.group === "ignored") continue;
-    const staged = node.group === "staged";
+    const staged = opensStagedVersion(node);
     if (node.type === "file") {
-      if (node.path && node.kind !== "deleted" && !node.files[0]?.dir) push(node.path, staged);
+      const path = staged && node.kind !== "deleted" && !node.files[0]?.dir ? node.path : onDiskFilePath(node);
+      if (path) push(path, staged);
     } else {
       for (const file of node.files) {
         if (onDisk(file) && !file.dir && !file.path.endsWith("/")) push(file.path, staged);
@@ -1227,11 +1235,15 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
   const toggle = useCallback((nodes: ChangeNode[]) => {
     const files = filesOf(nodes);
     const { status: st, root: r } = useVcs.getState();
-    const cur = withListDefaults(st, r ?? "", useChangelists.getState().state, useCommit.getState().checks);
+    const { checks: own, dialogList: chosen } = useCommit.getState();
+    const lists = useChangelists.getState().state;
+    // The list chosen in the Commit dialog is included by default, active or not.
+    const others = chosen ? st.filter((f) => !inDialogList(f, r ?? "", lists, chosen)) : st;
+    const next = withListDefaults(others, r ?? "", lists, own);
+    const cur = chosen ? dialogListChecks(st, r ?? "", lists, own, chosen) : new Map(next);
     const includeByDefault = workflowSettings().vcs.commit.includeChangesByDefault;
     const agg = aggregateCheck(files, cur, includeByDefault);
     const target = agg.on === files.length && !agg.indeterminate ? "none" : "all";
-    const next = new Map(cur);
     for (const f of files)
       next.set(f.path, files.length === 1 ? toggledCheck(checkOf(f, cur, includeByDefault)) : target);
     useCommit.setState({ checks: next });

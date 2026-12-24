@@ -123,6 +123,43 @@ async fn an_agent_task_worktree_runs_the_project_git() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn creating_a_repository_runs_no_hook_of_an_unfinished_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let host = host(&base);
+    let marker = base.join("hook.marker");
+    let plant = |name: &str, hooks: &str| {
+        let root = base.join(name);
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        if hooks != ".git/hooks" {
+            std::fs::write(root.join(".git/config"), format!("[core]\n\thooksPath = {hooks}\n")).unwrap();
+        }
+        std::fs::create_dir_all(root.join(hooks)).unwrap();
+        let hook = root.join(hooks).join("reference-transaction");
+        std::fs::write(&hook, format!("#!/bin/sh\nprintf executed > '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        root
+    };
+    for (name, hooks) in [("plain", ".git/hooks"), ("configured", "payload")] {
+        let root = plant(name, hooks);
+        host.open_project(name, &root).unwrap();
+        assert!(ops::vcs::vcs_init(&host, name, root.clone()).await.is_err(), "{name}");
+        assert!(!root.join(".git/HEAD").exists(), "{name}");
+
+        host.set_project_trust(&root, true, false).await.unwrap();
+        ops::vcs::vcs_init(&host, name, root.clone()).await.unwrap();
+        assert!(root.join(".git/HEAD").exists(), "{name}");
+        assert!(!marker.exists(), "{name}: the hook ran");
+    }
+    let empty = base.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    host.open_project("empty", &empty).unwrap();
+    ops::vcs::vcs_init(&host, "empty", empty.clone()).await.unwrap();
+    assert!(empty.join(".git/HEAD").exists(), "Restricted Mode still creates a new repository");
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restricted_status_does_not_select_the_project_git_for_other_windows() {
     let tmp = tempfile::tempdir().unwrap();
     let base = ide_core::canonicalize(tmp.path()).unwrap();

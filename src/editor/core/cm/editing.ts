@@ -1346,6 +1346,34 @@ function continuesBelow({ state, language, line, text, comment }: CompleteContex
   return inBrackets || newElement ? "inside" : "open";
 }
 
+/** A backslash at the end of `code` joins the next line to it; an even number of them does not. */
+function endsInBackslash(code: string): boolean {
+  return /\\*$/.exec(code)![0].length % 2 === 1;
+}
+
+/** A statement that is no expression, so no arrow function's body. */
+const STATEMENT_ONLY = /^\s*(?:break|continue|return|let|var|if|for|while|do|try|case)\b/;
+
+/** The code below `line` is indented deeper and can be the body of an arrow function `line` ends with. */
+function arrowBodyBelow(state: EditorState, line: Line): boolean {
+  for (let n = line.number + 1; n <= state.doc.lines; n++) {
+    const { text } = state.doc.line(n);
+    const indent = text.search(/\S/);
+    if (indent < 0 || /^\s*(?:\/[/*]|\*)/.test(text)) continue;
+    return indent > line.text.search(/\S/) && !/^\s*[.?)\]},;:]/.test(text) && !STATEMENT_ONLY.test(text);
+  }
+  return false;
+}
+
+/** The Python line ends an expression begun above it, so its `for` or `if` is no block header. */
+function endsPythonExpression(state: EditorState, line: Line, text: string): boolean {
+  // `for a in b]`: a closer without its opener.
+  if (!bracketsBalanced(text + missingClosers(text))) return true;
+  if (line.number === 1) return false;
+  const above = state.doc.line(line.number - 1).text;
+  return endsInBackslash(above.slice(0, codeEnd(above, "#")));
+}
+
 /** Python/JS/TS completions that must run before the generic line rules (and before tree-sitter's token fixes). */
 function specialCompletion(ctx: CompleteContext): TransactionSpec | null {
   if (ctx.comment) return null;
@@ -1370,7 +1398,10 @@ function newLineCompletion(ctx: CompleteContext, insert: string): TransactionSpe
     text.endsWith("{") ||
     insert === ":" ||
     text.endsWith(":") ||
-    (KEYWORD_BLOCK_LANGS.has(language) && KEYWORD_HEAD.test(text) && !/^\s*module\b.*\bwhere$/.test(text));
+    (KEYWORD_BLOCK_LANGS.has(language) &&
+      KEYWORD_HEAD.test(text) &&
+      !(language === "python" && endsPythonExpression(state, line, text)) &&
+      !/^\s*module\b.*\bwhere$/.test(text));
   const nextIndent = baseIndent + (opensBlock ? unit : "");
   // Indent the new line as the finished statement's next line: without the `;` the line is
   // still an unfinished statement and gets a continuation indent.
@@ -1403,6 +1434,12 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
   const ctx = completionContext(state, language);
   if (!ctx) return null;
   const { line, full, text, comment, unit, baseIndent, br } = ctx;
+  // `if a and \` goes on below, and so does `(x) =>` above its body.
+  if (
+    (language === "python" && endsInBackslash(text)) ||
+    (ARROW_LANGS.has(language) && text.endsWith("=>") && arrowBodyBelow(state, line))
+  )
+    return newLineCompletion(ctx, "");
   const continues = continuesBelow(ctx);
   const special = continues === "open" ? null : specialCompletion(ctx);
   if (special) return special;
@@ -1483,7 +1520,7 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
   if (SEMICOLON_LANGS.has(language) && !comment && text.trim() && !/[;{},:]$/.test(text))
     insert = (unclosedQuote(text, language) ?? "") + ";";
   if (
-    ((language === "python" && PYTHON_HEAD.test(text)) ||
+    ((language === "python" && PYTHON_HEAD.test(text) && !endsPythonExpression(state, line, text)) ||
       (language === "gdscript" && BLOCK_HEAD.test(text.replace(/^\s*(def|elif|static\s+func)\b/, "if")))) &&
     !text.endsWith(":")
   )

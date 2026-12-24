@@ -1,4 +1,5 @@
-//! macOS PAC (Automatic Proxy Configuration) support for `ProxyMode::Auto`.
+//! macOS system proxy settings reqwest doesn't read, for `ProxyMode::Auto`: PAC (Automatic Proxy
+//! Configuration) scripts and the hosts the manual proxy is bypassed for.
 //!
 //! reqwest's built-in system proxy ignores macOS PAC scripts. When a PAC URL is
 //! enabled and no `*_PROXY` env var overrides it, we fetch the script in the
@@ -37,9 +38,9 @@ fn system_settings() -> Option<CFRetained<CFDictionary>> {
     unsafe { cf::CFNetworkCopySystemProxySettings() }
 }
 
-/// Attaches a PAC-aware custom proxy only when macOS has a PAC enabled and no
-/// `*_PROXY` env var overrides it; leaves `builder` untouched otherwise.
-pub(crate) fn with_system_pac(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+/// Attaches a custom proxy following macOS's PAC or manual proxy, with the hosts it is bypassed
+/// for; leaves `builder` untouched when there is neither or a `*_PROXY` env var overrides them.
+pub(crate) fn with_system_proxy(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     with_pac_from(builder, env_proxy_set(), system_settings, &env_no_proxy(), ScriptSlot::shared)
 }
 
@@ -50,24 +51,22 @@ fn with_pac_from(
     no_proxy: &str,
     slot_for: impl FnOnce(String) -> Arc<ScriptSlot>,
 ) -> reqwest::ClientBuilder {
-    let Some((settings, url)) = active_pac(has_env_proxy, read_settings) else {
-        return builder;
+    let Some(settings) = (!has_env_proxy).then(read_settings).flatten() else { return builder };
+    let manual = ManualProxy::new(&settings, no_proxy);
+    let Some(url) = configured_pac(&settings) else {
+        if !manual.enabled {
+            return builder;
+        }
+        return builder.proxy(reqwest::Proxy::custom(move |url| manual.resolve(url)));
     };
-    let resolver = PacResolver::new(slot_for(url), manual_matcher(&settings, no_proxy), no_proxy);
+    let resolver = PacResolver::new(slot_for(url), manual, no_proxy);
     builder.proxy(reqwest::Proxy::custom(move |url| resolver.resolve(url)))
 }
 
-fn active_pac(
-    has_env_proxy: bool,
-    read_settings: impl FnOnce() -> Option<CFRetained<CFDictionary>>,
-) -> Option<(CFRetained<CFDictionary>, String)> {
-    (!has_env_proxy).then(read_settings).flatten().and_then(|s| configured_pac(&s).map(|u| (s, u)))
-}
-
-/// The route `with_system_pac` would give `url`, for one-shot callers such as `curl`, or `None`
-/// when no PAC applies. A script still loading or failed never waits: the resolver then answers
-/// with the manual proxy, i.e. the route `Matcher::from_system` gives.
-pub fn system_pac_route(url: &str) -> Option<ProxyRoute> {
+/// The route `with_system_proxy` would give `url`, for one-shot callers such as `curl`, or `None`
+/// when `Matcher::from_system` gives it: no PAC applies and the manual proxy isn't bypassed. A
+/// script still loading or failed never waits: the resolver then answers with the manual proxy.
+pub fn system_route(url: &str) -> Option<ProxyRoute> {
     pac_route_from(url, env_proxy_set(), system_settings, &env_no_proxy(), ScriptSlot::shared)
 }
 
@@ -79,15 +78,20 @@ fn pac_route_from(
     slot_for: impl FnOnce(String) -> Arc<ScriptSlot>,
 ) -> Option<ProxyRoute> {
     let url = reqwest::Url::parse(url).ok()?;
-    let (settings, pac) = active_pac(has_env_proxy, read_settings)?;
-    let slot = slot_for(pac);
-    let resolver = PacResolver::new(slot, manual_matcher(&settings, no_proxy), no_proxy);
+    let settings = (!has_env_proxy).then(read_settings).flatten()?;
+    let manual = ManualProxy::new(&settings, no_proxy);
+    let Some(pac) = configured_pac(&settings) else {
+        return (manual.enabled && manual.bypasses(&url)).then_some(ProxyRoute::Direct);
+    };
+    let resolver = PacResolver::new(slot_for(pac), manual, no_proxy);
     Some(resolver.resolve(&url).map_or(ProxyRoute::Direct, ProxyRoute::Via))
 }
 
-/// Fingerprint of the active macOS PAC URL, or `None`.
-pub(crate) fn system_pac_fingerprint() -> Option<String> {
-    (!env_proxy_set()).then(system_settings).flatten().and_then(|s| pac_fingerprint(&s))
+/// Changes with what `Matcher::from_system` doesn't read: the active PAC URL and the bypassed hosts.
+pub(crate) fn system_fingerprint() -> Option<String> {
+    let settings = (!env_proxy_set()).then(system_settings).flatten()?;
+    let pac = pac_fingerprint(&settings).unwrap_or_default();
+    Some(format!("{pac} {:?}", Exceptions::read(&settings)))
 }
 
 enum Load {
@@ -230,21 +234,20 @@ async fn fetch_script(pac: &str) -> Option<String> {
 
 struct PacResolver {
     slot: Arc<ScriptSlot>,
-    fallback: Matcher,
+    fallback: ManualProxy,
     no_proxy: Option<Matcher>,
 }
 
 impl PacResolver {
-    fn new(slot: Arc<ScriptSlot>, fallback: Matcher, no_proxy: &str) -> Self {
+    fn new(slot: Arc<ScriptSlot>, fallback: ManualProxy, no_proxy: &str) -> Self {
         let list = no_proxy.trim();
         let no_proxy = (!list.is_empty()).then(|| Matcher::builder().all("http://proxy.invalid").no(list).build());
         Self { slot, fallback, no_proxy }
     }
 
     fn resolve(&self, url: &reqwest::Url) -> Option<String> {
-        let uri = url.as_str().parse().ok();
-        if let Some(uri) = &uri
-            && self.no_proxy.as_ref().is_some_and(|m| m.intercept(uri).is_none())
+        if is_loopback(url)
+            || url.as_str().parse().is_ok_and(|uri| self.no_proxy.as_ref().is_some_and(|m| m.intercept(&uri).is_none()))
         {
             return None;
         }
@@ -256,7 +259,7 @@ impl PacResolver {
                 return Some(via);
             }
         }
-        uri.as_ref().and_then(|u| self.fallback.intercept(u)).map(|i| i.uri().to_string())
+        self.fallback.resolve(url)
     }
 }
 
@@ -319,11 +322,106 @@ fn manual_proxy(
     })
 }
 
-/// Matches `hyper_util::Matcher::from_system` on macOS: manual HTTP/HTTPS proxy + `NO_PROXY`.
-fn manual_matcher(settings: &CFDictionary, no_proxy: &str) -> Matcher {
+/// This computer is always reached directly, as in IntelliJ IDEA.
+fn is_loopback(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| ProxySettings::default().bypasses(host))
+}
+
+/// System Settings › Proxies › "Bypass proxy settings for these hosts & domains" and "Exclude
+/// simple hostnames".
+#[derive(Debug, Default)]
+struct Exceptions {
+    simple_hostnames: bool,
+    /// Host names and addresses, with `*` for any characters.
+    hosts: String,
+    /// `NO_PROXY` syntax.
+    networks: String,
+}
+
+impl Exceptions {
+    fn read(settings: &CFDictionary) -> Self {
+        // SAFETY: CFNetworkCopySystemProxySettings returns a CFDictionary keyed by CFString; the
+        // list holds strings, and other types are skipped.
+        let (simple, list) = unsafe {
+            let dict: &CFDictionary<CFString, CFType> = settings.cast_unchecked();
+            let simple = cf_i64(dict, cf::kCFNetworkProxiesExcludeSimpleHostnames).is_some_and(|n| n != 0);
+            let list: Vec<String> = dict
+                .get(cf::kCFNetworkProxiesExceptionsList)
+                .and_then(|list| list.downcast::<CFArray>().ok())
+                .map(|list| {
+                    let list: &CFArray<CFType> = list.cast_unchecked();
+                    list.iter().filter_map(|e| e.downcast::<CFString>().ok()).map(|s| s.to_string()).collect()
+                })
+                .unwrap_or_default();
+            (simple, list)
+        };
+        Self::parse(simple, &list)
+    }
+
+    fn parse(mut simple_hostnames: bool, list: &[String]) -> Self {
+        let (mut hosts, mut networks) = (Vec::new(), Vec::new());
+        for entry in list.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
+            if entry == "<local>" {
+                simple_hostnames = true;
+            } else if let Some((address, bits)) = entry.split_once('/') {
+                // macOS lists `169.254/16` by default.
+                let missing =
+                    if address.contains(':') { 0 } else { 3usize.saturating_sub(address.matches('.').count()) };
+                networks.push(format!("{address}{}/{bits}", ".0".repeat(missing)));
+            } else if entry.starts_with('.') {
+                hosts.push(format!("*{entry}"));
+            } else {
+                hosts.push(entry.to_owned());
+            }
+        }
+        Self { simple_hostnames, hosts: hosts.join(","), networks: networks.join(",") }
+    }
+}
+
+/// The manual HTTP/HTTPS proxy of macOS as `hyper_util::Matcher::from_system` reads it, with
+/// `NO_PROXY`, and the hosts macOS bypasses it for, which that ignores.
+struct ManualProxy {
+    matcher: Matcher,
+    enabled: bool,
+    simple_hostnames: bool,
+    hosts: ProxySettings,
+    networks: Matcher,
+}
+
+impl ManualProxy {
+    fn new(settings: &CFDictionary, no_proxy: &str) -> Self {
+        let Exceptions { simple_hostnames, hosts, networks } = Exceptions::read(settings);
+        let (matcher, enabled) = manual_matcher(settings, no_proxy);
+        Self {
+            matcher,
+            enabled,
+            simple_hostnames,
+            hosts: ProxySettings { no_proxy: hosts, ..Default::default() },
+            networks: Matcher::builder().all("http://proxy.invalid").no(networks).build(),
+        }
+    }
+
+    fn bypasses(&self, url: &reqwest::Url) -> bool {
+        let Some(host) = url.host_str() else { return false };
+        self.hosts.bypasses(host)
+            || (self.simple_hostnames && !host.contains(['.', ':']))
+            || url.as_str().parse().is_ok_and(|uri| self.networks.intercept(&uri).is_none())
+    }
+
+    fn resolve(&self, url: &reqwest::Url) -> Option<String> {
+        if self.bypasses(url) {
+            return None;
+        }
+        self.matcher.intercept(&url.as_str().parse().ok()?).map(|i| i.uri().to_string())
+    }
+}
+
+/// The proxies and `NO_PROXY`, and whether there is a proxy at all.
+fn manual_matcher(settings: &CFDictionary, no_proxy: &str) -> (Matcher, bool) {
     // SAFETY: CFNetworkCopySystemProxySettings returns a CFDictionary keyed by CFString.
     let dict: &CFDictionary<CFString, CFType> = unsafe { settings.cast_unchecked() };
     let mut builder = Matcher::builder().no(no_proxy);
+    let mut enabled = false;
     unsafe {
         if let Some(h) = manual_proxy(
             dict,
@@ -332,6 +430,7 @@ fn manual_matcher(settings: &CFDictionary, no_proxy: &str) -> Matcher {
             cf::kCFNetworkProxiesHTTPPort,
         ) {
             builder = builder.http(h);
+            enabled = true;
         }
         if let Some(h) = manual_proxy(
             dict,
@@ -340,9 +439,10 @@ fn manual_matcher(settings: &CFDictionary, no_proxy: &str) -> Matcher {
             cf::kCFNetworkProxiesHTTPSPort,
         ) {
             builder = builder.https(h);
+            enabled = true;
         }
     }
-    builder.build()
+    (builder.build(), enabled)
 }
 
 fn parse_proxy_entry(entry: &CFDictionary<CFString, CFType>) -> Option<ProxyRoute> {
@@ -632,9 +732,9 @@ mod tests {
             (unsafe { cf::kCFNetworkProxiesHTTPProxy }, as_cf_type(CFString::from_str("::1"))),
             (unsafe { cf::kCFNetworkProxiesHTTPPort }, as_cf_type(CFNumber::new_i32(8080))),
         ]);
-        let matcher = manual_matcher(&ipv6_manual, "");
-        let intercepted = matcher.intercept(&"http://example.com/".parse().unwrap()).unwrap();
-        assert_eq!(intercepted.uri().to_string(), "http://[::1]:8080/");
+        let matcher = ManualProxy::new(&ipv6_manual, "");
+        let route = matcher.resolve(&reqwest::Url::parse("http://example.com/").unwrap());
+        assert_eq!(route.as_deref(), Some("http://[::1]:8080/"));
     }
 
     #[tokio::test]
@@ -705,7 +805,7 @@ mod tests {
         let direct_port = recording_server(Arc::clone(&direct_requests));
         let pac_script = format!(
             r#"function FindProxyForURL(url, host) {{
-                if (host == "localhost") return "PROXY 127.0.0.1:{proxy_port}; DIRECT";
+                if (host == "proxied.test") return "PROXY 127.0.0.1:{proxy_port}; DIRECT";
                 return "DIRECT";
             }}"#
         );
@@ -720,9 +820,9 @@ mod tests {
         .unwrap();
         wait_for_script(&slot).await;
 
-        let r1 = client.get(format!("http://localhost:{direct_port}/first")).send().await.unwrap();
+        let r1 = client.get(format!("http://proxied.test:{direct_port}/first")).send().await.unwrap();
         assert_eq!(r1.status(), reqwest::StatusCode::OK);
-        let r2 = client.get(format!("http://localhost:{direct_port}/second")).send().await.unwrap();
+        let r2 = client.get(format!("http://proxied.test:{direct_port}/second")).send().await.unwrap();
         assert_eq!(r2.status(), reqwest::StatusCode::OK);
         let r3 = client.get(format!("http://127.0.0.1:{direct_port}/direct")).send().await.unwrap();
         assert_eq!(r3.status(), reqwest::StatusCode::OK);
@@ -730,8 +830,8 @@ mod tests {
         assert_eq!(
             proxy_requests.lock().as_slice(),
             [
-                format!("GET http://localhost:{direct_port}/first HTTP/1.1"),
-                format!("GET http://localhost:{direct_port}/second HTTP/1.1"),
+                format!("GET http://proxied.test:{direct_port}/first HTTP/1.1"),
+                format!("GET http://proxied.test:{direct_port}/second HTTP/1.1"),
             ]
         );
         assert_eq!(direct_requests.lock().as_slice(), ["GET /direct HTTP/1.1"]);
@@ -767,6 +867,61 @@ mod tests {
         );
     }
 
+    fn manual_settings(proxy_port: u16, exceptions: &[&str], simple: bool) -> CFRetained<CFDictionary> {
+        settings_dict(vec![
+            (unsafe { cf::kCFNetworkProxiesHTTPEnable }, as_cf_type(CFNumber::new_i32(1))),
+            (unsafe { cf::kCFNetworkProxiesHTTPProxy }, as_cf_type(CFString::from_str("127.0.0.1"))),
+            (unsafe { cf::kCFNetworkProxiesHTTPPort }, as_cf_type(CFNumber::new_i32(i32::from(proxy_port)))),
+            (unsafe { cf::kCFNetworkProxiesExceptionsList }, cf_string_array(exceptions)),
+            (unsafe { cf::kCFNetworkProxiesExcludeSimpleHostnames }, as_cf_type(CFNumber::new_i32(i32::from(simple)))),
+        ])
+    }
+
+    #[test]
+    fn the_manual_proxy_is_bypassed_for_the_hosts_macos_lists() {
+        let listed = ["*.local", "169.254/16", "10.0.0.0/8", "192.168.*", "exact.example", ".corp.example"];
+        let route = |exceptions: &[&str], simple, url: &str| {
+            pac_route_from(url, false, || Some(manual_settings(7897, exceptions, simple)), "", ScriptSlot::shared)
+        };
+        for url in [
+            "http://printer.local/",
+            "http://169.254.3.4/",
+            "http://10.1.2.3:8123/",
+            "http://192.168.1.20/",
+            "http://EXACT.example/",
+            "http://git.corp.example/",
+            // This computer needs no entry.
+            "http://localhost:8123/",
+            "http://127.0.0.1:8123/",
+            "http://[::1]:8123/",
+        ] {
+            assert_eq!(route(&listed, false, url), Some(ProxyRoute::Direct), "{url}");
+        }
+        for url in ["http://other.example/", "http://sub.exact.example/", "http://11.0.0.1/", "http://intranet/"] {
+            assert_eq!(route(&listed, false, url), None, "{url}");
+        }
+        assert_eq!(route(&[], true, "http://intranet/"), Some(ProxyRoute::Direct));
+        assert_eq!(route(&["<local>"], false, "http://intranet/"), Some(ProxyRoute::Direct));
+        assert_eq!(route(&[], true, "http://[2001:db8::1]/"), None);
+        // The environment's proxy replaces the system's.
+        assert_eq!(pac_route_from("http://printer.local/", true, || unreachable!(), "", ScriptSlot::shared), None);
+    }
+
+    #[tokio::test]
+    async fn requests_to_bypassed_hosts_skip_the_manual_proxy() {
+        let (proxied, direct) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+        let proxy_port = recording_server(Arc::clone(&proxied));
+        let direct_port = recording_server(Arc::clone(&direct));
+        let client = crate::client::build_with_builder(|b| {
+            with_pac_from(b, false, || Some(manual_settings(proxy_port, &[], false)), "", ScriptSlot::shared)
+        })
+        .unwrap();
+        client.get(format!("http://127.0.0.1:{direct_port}/here")).send().await.unwrap();
+        assert_eq!((proxied.lock().len(), direct.lock().len()), (0, 1));
+        client.get("http://elsewhere.invalid/there").send().await.unwrap();
+        assert_eq!(*proxied.lock(), ["GET http://elsewhere.invalid/there HTTP/1.1"]);
+    }
+
     #[tokio::test]
     async fn fallback_matches_main_system_matcher() {
         let manual_http_reqs = Arc::new(Mutex::new(Vec::new()));
@@ -777,12 +932,12 @@ mod tests {
         let direct_port = recording_server(Arc::clone(&direct_reqs));
         let no_proxy = "noproxy.example, 127.0.0.1";
 
-        // Main's `hyper_util::Matcher::from_system()` on macOS reads only manual HTTP/HTTPS + NO_PROXY
-        // (NOT macOS ExceptionsList and NOT manual SOCKS).
+        // `hyper_util::Matcher::from_system()` on macOS reads only manual HTTP/HTTPS + NO_PROXY
+        // (NOT manual SOCKS); the hosts of ExceptionsList are bypassed on top.
         let main_matcher = Matcher::builder()
             .http(format!("127.0.0.1:{manual_http_port}"))
             .https("127.0.0.1:8443")
-            .no(no_proxy)
+            .no(format!("{no_proxy}, bypass.example, .local"))
             .build();
         let main_route = |u: &str| main_matcher.intercept(&u.parse().unwrap()).map(|i| i.uri().to_string());
 
@@ -806,7 +961,7 @@ mod tests {
         let sample_urls = [
             "http://other.example/",
             "https://other.example/",
-            // Listed in macOS ExceptionsList: main's matcher ignores ExceptionsList, so fallback does too.
+            // Listed in macOS ExceptionsList.
             "http://bypass.example/",
             "http://sub.local/",
             // Listed in env NO_PROXY: bypassed in both main and fallback.
@@ -819,7 +974,7 @@ mod tests {
         let pending_settings = make_settings(&closed_url);
         let pending_resolver = PacResolver::new(
             ScriptSlot::new(closed_url, SCRIPT_TTL, RETRY_BACKOFF, ROUTE_TTL),
-            manual_matcher(&pending_settings, no_proxy),
+            ManualProxy::new(&pending_settings, no_proxy),
             no_proxy,
         );
         for url in sample_urls {
@@ -832,7 +987,8 @@ mod tests {
             (unsafe { cf::kCFNetworkProxiesSOCKSProxy }, as_cf_type(CFString::from_str("127.0.0.1"))),
             (unsafe { cf::kCFNetworkProxiesSOCKSPort }, as_cf_type(CFNumber::new_i32(1080))),
         ]);
-        assert!(manual_matcher(&socks_only, "").intercept(&"https://other.example/".parse().unwrap()).is_none());
+        let url = reqwest::Url::parse("https://other.example/").unwrap();
+        assert!(ManualProxy::new(&socks_only, "").resolve(&url).is_none());
 
         // 2. Once PAC is loaded: PAC proxy wins for matched hosts (unless NO_PROXY);
         //    when PAC returns DIRECT, fallback matches main's Matcher exactly.
@@ -848,7 +1004,7 @@ mod tests {
         let pac_url = format!("http://127.0.0.1:{pac_port}/proxy.pac");
         let slot = ScriptSlot::new(pac_url.clone(), SCRIPT_TTL, RETRY_BACKOFF, ROUTE_TTL);
         let loaded_settings = make_settings(&pac_url);
-        let resolver = PacResolver::new(Arc::clone(&slot), manual_matcher(&loaded_settings, no_proxy), no_proxy);
+        let resolver = PacResolver::new(Arc::clone(&slot), ManualProxy::new(&loaded_settings, no_proxy), no_proxy);
         wait_for_script(&slot).await;
 
         for url in sample_urls {
@@ -932,13 +1088,19 @@ mod tests {
         let ttl = Duration::from_millis(60);
         let slot = ScriptSlot::new(pac_url.clone(), ttl, Duration::from_secs(30), ROUTE_TTL);
         let client = crate::client::build_with_builder(|b| {
-            with_pac_from(b, false, || Some(settings_with_pac_url(&pac_url, true)), "", |_| Arc::clone(&slot))
+            with_pac_from(
+                b.resolve("moving.test", ([127, 0, 0, 1], 0).into()),
+                false,
+                || Some(settings_with_pac_url(&pac_url, true)),
+                "",
+                |_| Arc::clone(&slot),
+            )
         })
         .unwrap();
         wait_for_script(&slot).await;
 
         // 1. Initially routes via proxy.
-        let target = format!("http://localhost:{direct_port}");
+        let target = format!("http://moving.test:{direct_port}");
         assert_eq!(client.get(format!("{target}/initial")).send().await.unwrap().status(), reqwest::StatusCode::OK);
         assert_eq!(proxy_reqs.lock().len(), 1);
         assert_eq!(direct_reqs.lock().len(), 0);
@@ -960,7 +1122,7 @@ mod tests {
 
         // Wait for background refetch to finish and switch routing to DIRECT without a restart.
         let deadline = Instant::now() + Duration::from_secs(3);
-        while hits.load(Ordering::SeqCst) < 2 || slot.evaluate("localhost", "http://localhost/").is_some() {
+        while hits.load(Ordering::SeqCst) < 2 || slot.evaluate("moving.test", "http://moving.test/").is_some() {
             assert!(Instant::now() < deadline, "refetched DIRECT script did not take effect");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -973,7 +1135,7 @@ mod tests {
         tokio::time::sleep(ttl + Duration::from_millis(20)).await;
         let _ = slot.script();
         let deadline = Instant::now() + Duration::from_secs(3);
-        while slot.evaluate("localhost", "http://localhost/").is_none() {
+        while slot.evaluate("moving.test", "http://moving.test/").is_none() {
             assert!(Instant::now() < deadline, "proxy script did not reload");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -1176,7 +1338,7 @@ mod tests {
 
         let pac_url = format!("http://127.0.0.1:{port}/proxy.pac");
         let slot = ScriptSlot::new(pac_url, SCRIPT_TTL, Duration::from_millis(40), ROUTE_TTL);
-        let resolver = PacResolver::new(Arc::clone(&slot), Matcher::builder().build(), "");
+        let resolver = PacResolver::new(Arc::clone(&slot), ManualProxy::new(&settings_dict(Vec::new()), ""), "");
         // Wait for the initial 503 fetch to complete.
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert_eq!(resolver.resolve(&reqwest::Url::parse("http://example.com/").unwrap()), None);

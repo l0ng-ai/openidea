@@ -40,9 +40,57 @@ describe("copying a Java source (#5647)", () => {
     expect(out).toContain("class Helper { Bar f; }");
   });
 
-  describe("types of the same name declared elsewhere", () => {
-    const rename = (text: string) => apply(text, renameJavaTypeEdits(text, "Foo", "Bar"));
+  const rename = (text: string) => apply(text, renameJavaTypeEdits(text, "Foo", "Bar"));
 
+  it("renames an annotation type with its uses, not an element of the same name", () => {
+    const source = `package a;
+@Foo(1) @a.Foo @other.Foo public @interface Foo {
+  int value() default Foo.ONE;
+  int ONE = 1;
+  Foo[] all() default {@Foo, @Foo(2)};
+  String Foo() default "";
+  @Foo.In @interface In {}
+}`;
+    expect(rename(source)).toBe(`package a;
+@Bar(1) @a.Bar @other.Foo public @interface Bar {
+  int value() default Bar.ONE;
+  int ONE = 1;
+  Bar[] all() default {@Bar, @Bar(2)};
+  String Foo() default "";
+  @Bar.In @interface In {}
+}`);
+  });
+
+  it("renames an annotation type that declares an enum", () => {
+    expect(rename("@interface Foo { enum Mode { A } Mode value() default Foo.Mode.A; Foo[] all(); }")).toBe(
+      "@interface Bar { enum Mode { A } Mode value() default Bar.Mode.A; Bar[] all(); }",
+    );
+  });
+
+  it("renames the compact constructor of a record", () => {
+    expect(rename("record Foo(int x) { @A public Foo { check(x); } Foo() { this(1); } }")).toBe(
+      "record Bar(int x) { @A public Bar { check(x); } Bar() { this(1); } }",
+    );
+  });
+
+  it("renames a qualifier whose dot is further on", () => {
+    const source = `class Foo {
+  Object a = Foo
+          .builder()
+          .build();
+  Object b = Foo /* the type */ // here
+    .X;
+  Object c = a.Foo
+          .X;
+  int Foo = 1;
+  int d = Foo /* . */ + 1;
+}`;
+    expect(rename(source)).toBe(
+      source.replace("class Foo", "class Bar").replace("a = Foo", "a = Bar").replace("b = Foo", "b = Bar"),
+    );
+  });
+
+  describe("types of the same name declared elsewhere", () => {
     it.each([
       ["a superclass", "class Foo extends other.Foo {}", "class Bar extends other.Foo {}"],
       ["a generic superclass", "class Foo extends other.Foo<Foo> {}", "class Bar extends other.Foo<Bar> {}"],
@@ -88,6 +136,14 @@ class Local { Foo f; void m() { class Foo {} new Foo(); } }`;
 class Helper { static class Foo { Foo() {} } Foo f = new Foo(); }
 enum E { A { Foo f; }; class Foo {} }
 class Local { Bar f; void m() { class Foo {} new Foo(); } }`);
+    });
+
+    it("keeps a nested annotation type or record of the same name with its references", () => {
+      const source = `class Foo { Foo f; }
+class Helper { @interface Foo {} @Foo int x; }
+class Point { record Foo(int x) { Foo { } } Foo f; }
+record Header(@Foo int x, Foo y) { @interface Foo {} }`;
+      expect(rename(source)).toBe(source.replace("class Foo { Foo f; }", "class Bar { Bar f; }"));
     });
 
     it("renames what a nested or local type does not hide", () => {
