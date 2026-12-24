@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FileEntry } from "@/platform/ipc";
-import { maskMatcher, reformatTargets, type ReformatSources } from "./cleanup";
+import { reformatTargets, type ReformatSources } from "./cleanup";
+import { maskMatcher } from "./mask";
 
 const entry = (path: string, kind: "file" | "dir" = "file", extra: Partial<FileEntry> = {}): FileEntry => ({
   name: path.slice(path.lastIndexOf("/") + 1),
