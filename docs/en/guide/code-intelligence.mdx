@@ -138,7 +138,7 @@ Inline hints for parameter names, inferred types and other details (such as chai
 
 These list what the language server can generate at the caret (constructors, getters and setters, missing members and so on), so the choices depend on the language. Quick fixes and intentions are covered in [Inspections](/en/guide/inspections), refactorings in [Refactoring](/en/guide/refactoring).
 
-In a Markdown file, **Generate…** offers **Table of Contents**: a list of links to the file's headings between two `<!-- TOC -->` comments, inserted at the caret. When the file already has one, **Update Table of Contents** rewrites it from the current headings. To keep a heading out of it, choose **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Omit heading from table of contents** on the heading, which adds `<!-- omit from toc -->` above it, and update the table. The comment also works at the end of the heading itself, and `<!-- omit in toc -->` means the same.
+In a Markdown file, **Generate…** offers **Table of Contents**: a list of links to the file's headings between two `<!-- TOC -->` comments, inserted at the caret. When the file already has one, **Update Table of Contents** rewrites it from the current headings. A table whose entries differ from the headings is marked with a warning (the **Outdated table of contents** inspection); `⌥↵` / `Alt+Enter` › **Update Table of Contents** on it does the same. To keep a heading out of it, choose **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Omit heading from table of contents** on the heading, which adds `<!-- omit from toc -->` above it, and update the table. The comment also works at the end of the heading itself, and `<!-- omit in toc -->` means the same.
 
 ## Semantic highlighting
 
