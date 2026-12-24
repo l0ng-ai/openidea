@@ -64,7 +64,7 @@ pub(crate) struct MavenCentralArtifacts {
 }
 impl DependencyVersionSource for MavenCentralArtifacts {
     fn id(&self) -> &'static str {
-        "maven-central-artifacts"
+        "maven-central-artifacts-v2"
     }
 
     fn cache_key(&self, prefix: &str) -> Option<String> {
@@ -77,7 +77,33 @@ impl DependencyVersionSource for MavenCentralArtifacts {
         let search_path = std::env::var_os("PATH").unwrap_or_default();
         let text =
             ide_tools::Http::new(&search_path)?.https_only().get_text_limited(&url, Some(1024 * 1024), cancel)?;
-        maven::parse_search_artifacts(&text).ok_or_else(|| IdeError::internal("invalid search response"))
+        let entries = maven::parse_search_artifacts_with_versions(&text)
+            .ok_or_else(|| IdeError::internal("invalid search response"))?;
+        Ok(entries.into_iter().map(|(a, v)| maven::encode_artifact_version(&a, v.as_deref())).collect())
+    }
+}
+
+/// Artifacts across all groups matching a typed `artifactId` prefix, from the same endpoint
+/// (for completing `<artifactId>` before `<groupId>` is filled).
+pub(crate) struct MavenCentralArtifactsByName;
+impl DependencyVersionSource for MavenCentralArtifactsByName {
+    fn id(&self) -> &'static str {
+        "maven-central-artifacts-by-name"
+    }
+
+    fn cache_key(&self, prefix: &str) -> Option<String> {
+        Some(hashed_key(self.id(), prefix))
+    }
+
+    fn fetch(&self, prefix: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
+        let url =
+            maven::artifacts_by_prefix_url(prefix).ok_or_else(|| IdeError::internal("invalid artifact prefix"))?;
+        let search_path = std::env::var_os("PATH").unwrap_or_default();
+        let text =
+            ide_tools::Http::new(&search_path)?.https_only().get_text_limited(&url, Some(1024 * 1024), cancel)?;
+        let entries = maven::parse_search_artifact_entries(&text, prefix)
+            .ok_or_else(|| IdeError::internal("invalid search response"))?;
+        Ok(entries.iter().map(maven::encode_artifact_entry).collect())
     }
 }
 
