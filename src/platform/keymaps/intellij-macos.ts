@@ -251,6 +251,7 @@ export const intellijMacos: Record<string, string[]> = {
   "refactor.inline": ["Meta+Alt+N"],
   "refactor.move": ["F6"],
   "refactor.safeDelete": ["Meta+Delete"],
+  "refactor.invertBoolean": [],
   "refactor.extractInterface": [],
   "refactor.extractTypeAlias": [],
   "refactor.pullMembersUp": [],
@@ -502,6 +503,7 @@ export const intellijMacos: Record<string, string[]> = {
   "code.pasteAsPlainText": ["Meta+Alt+Shift+V"],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "markdown.exportHtml": [],
   "file.exportToHtml": [],
   "xml.generateDtd": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
@@ -536,6 +538,8 @@ export const intellijMacos: Record<string, string[]> = {
   "notebook.runCell": ["Meta+Enter", "Ctrl+Enter"],
   "notebook.runCellSelectBelow": ["Shift+Enter"],
   "notebook.runCellInsertBelow": [],
+  "notebook.runAboveCells": [],
+  "notebook.runCellAndBelow": [],
   "python.console.executeSelection": ["Alt+Shift+E"],
   "db.nextResultTab": ["Meta+Shift+]", "Ctrl+Right"],
   "db.previousResultTab": ["Meta+Shift+[", "Ctrl+Left"],
@@ -622,11 +626,12 @@ export const intellijMacos: Record<string, string[]> = {
   "find.popup.previousResult": ["Meta+Shift+G"],
   "find.popup.openResult": jumpToSource,
   "find.popup.recentSearches": ["Alt+Down"],
-  // After Go to Declaration, Save As and Copy Path, whose keys these take in a Markdown file.
+  // After Go to Declaration, Save As, Copy Path and Toggle Case, whose keys these take in a Markdown file.
   "markdown.toggleBold": ["Meta+B"],
   "markdown.toggleItalic": ["Meta+I"],
   "markdown.toggleStrikethrough": ["Meta+Shift+S"],
   "markdown.toggleCodeSpan": ["Meta+Shift+C"],
+  "markdown.createLink": ["Meta+Shift+U"],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Meta+Shift+Enter"],

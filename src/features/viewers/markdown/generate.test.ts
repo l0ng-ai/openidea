@@ -34,7 +34,7 @@ describe("Generate in a Markdown file", () => {
   it("says so when the file has no headings", async () => {
     await open("text")[0]!.run();
     expect(view.state.doc.toString()).toBe("text");
-    expect(showHint).toHaveBeenCalledExactlyOnceWith(view, "No headings in this file");
+    expect(showHint).toHaveBeenCalledExactlyOnceWith(view, "No headings for a table of contents");
   });
 
   it("offers nothing in a read-only file", () => {

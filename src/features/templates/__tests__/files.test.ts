@@ -50,6 +50,21 @@ describe("package inference", () => {
     expect(inferGoPackage("/p/pkg/x", "/p", "xsvc")).toBe("xsvc");
   });
 
+  it("names a command's own Go packages after their folders", () => {
+    expect(inferGoPackage("/p/cmd/app/internal/config", "/p")).toBe("config");
+    expect(inferGoPackage("/p/cmd/app/internal", "/p")).toBe("internal");
+    expect(inferGoPackage("/p/cmd/internal/flags", "/p")).toBe("flags");
+    expect(inferGoPackage("/p/cmd/app/config", "/p", null, "", true)).toBe("config");
+    expect(inferGoPackage("/p/cmd/app/config", "/p", "main", "", true)).toBe("main");
+    // The next major version of the command itself.
+    expect(inferGoPackage("/p/cmd/app/v2", "/p", null, "module example.com/cmd/app/v2\n", true)).toBe("main");
+    // Without a command above it the folder may be the command.
+    expect(inferGoPackage("/p/cmd/tools/lint", "/p")).toBe("main");
+    expect(inferGoPackage("/p/internal/cmd/app", "/p")).toBe("main");
+    expect(inferGoPackage("/p/cmd/app/internal/cmd/gen", "/p")).toBe("main");
+    expect(inferGoPackage("/p/cmd/internals/app", "/p")).toBe("main");
+  });
+
   it("names the Go package of a major version folder after its module", () => {
     const infer = (dir: string, goMod?: string) => inferGoPackage(dir, "/p", null, goMod);
     expect(infer("/p/foo/v3", "module example.com/foo/v3\n\ngo 1.24\n")).toBe("foo");

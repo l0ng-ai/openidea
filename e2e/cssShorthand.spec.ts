@@ -24,7 +24,7 @@ test("Alt+Enter replaces a full set of CSS properties with their shorthand", asy
   await page.getByRole("option", { name: "Replace with shorthand 'margin'" }).click();
   await expect(lines).toHaveText(["a {", "  margin: 0 auto;", "}", ""]);
   await expect(editor).toBeFocused();
-  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("Meta+z");
   await expect(lines).toHaveCount(7);
   await expect(lines.nth(4)).toHaveText("  margin-left: auto;");
 });

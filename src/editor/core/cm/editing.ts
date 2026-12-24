@@ -40,9 +40,11 @@ import {
   selectGroupRight,
 } from "@codemirror/commands";
 import { SearchCursor } from "@codemirror/search";
+import { lineContinuation } from "./lineContinuation";
 import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
+import { stringSeam } from "./joinStrings";
 import { isYamlEntry, planYamlMove } from "./yamlMove";
 import { charAround } from "@/platform/codePoints";
 import type { WordMoveStops } from "@/platform/editorSettings";
@@ -1288,6 +1290,62 @@ function collectionCompletion(ctx: CompleteContext): TransactionSpec | null {
   };
 }
 
+/** Languages whose syntax tree tells {@link continuesBelow} where a statement ends. */
+const TREE_STATEMENT_LANGS = new Set([...JS_COLLECTION_LANGS, "python", "php"]);
+/** Nodes that hold whole statements or members: a line ending inside one may still end a statement. */
+const STATEMENT_LIST =
+  /^(?:DeclareStatement|Block|Body|ClassBody|SwitchBody|EnumBody|ObjectType|DeclarationList|ColonBlock|MatchBody)$/;
+
+/** Where the code after `pos` starts, past blank space and comments (an unfinished node may span those). */
+function nextCode(state: EditorState, tree: Tree, pos: number): number {
+  for (;;) {
+    pos += /^\s*/.exec(state.sliceDoc(pos))![0].length;
+    const node = tree.resolveInner(pos, 1);
+    if (!node.name.endsWith("Comment") || node.to <= pos) return pos;
+    pos = node.to;
+  }
+}
+
+/**
+ * The statement on the line already goes on below, so the line needs no closer or `;`:
+ * `open` when a construct begun on this line does (`foo(` with its `)` further down),
+ * `inside` when the line may be a whole element of brackets opened above it.
+ */
+function continuesBelow({ state, language, line, text, comment }: CompleteContext): "open" | "inside" | null {
+  if (comment || !TREE_STATEMENT_LANGS.has(language)) return null;
+  const end = line.from + text.length;
+  // A partly parsed tree has nodes that end wherever parsing stopped.
+  const tree = ensureSyntaxTree(state, state.doc.length, 200);
+  if (!tree) return null;
+  const next = nextCode(state, tree, line.to);
+  let node: Node | null = tree.resolveInner(end, -1);
+  while (node && (node.from >= end || node.to <= next)) {
+    // The statement ends here even if an `else` or `while` goes on with the one around it.
+    if (node.name.endsWith("Statement") && node.parent && !STATEMENT_LIST.test(node.parent.name)) return null;
+    node = node.parent;
+  }
+  if (!node || node.type.isTop) return null;
+  const list = STATEMENT_LIST.test(node.name);
+  // A block opened on this line (`run(() => { a();`) has its brackets closed below as well.
+  if (list && (node.from < line.from || !missingClosers(text))) return null;
+  // An error further out may mean the parser took this line for something else (JSX text).
+  let outer: Node = node;
+  while (outer.parent && !outer.parent.type.isTop) outer = outer.parent;
+  let broken = false;
+  outer.cursor().iterate((n) => {
+    if (n.type.isError) broken = true;
+    return !broken;
+  });
+  if (broken) return null;
+  // `foo()` above a line starting with `(` or `[` parses as one expression but is rarely meant as one.
+  if (/[\p{L}\p{N}_$)\]"'`]$/u.test(text) && !missingClosers(text) && "([`".includes(state.sliceDoc(next, next + 1)))
+    return null;
+  const inBrackets = node.from < line.from && /^[([{]/.test(state.sliceDoc(node.from, node.from + 1));
+  // `"a"` above `"b"`, or `a` above `*rest` or `-1`: more likely a new element than one expression.
+  const newElement = node.name === "ContinuedString" || /^(?:\*\*?|[-+])[^\s*]/.test(state.sliceDoc(next, next + 3));
+  return inBrackets || newElement ? "inside" : "open";
+}
+
 /** Python/JS/TS completions that must run before the generic line rules (and before tree-sitter's token fixes). */
 function specialCompletion(ctx: CompleteContext): TransactionSpec | null {
   if (ctx.comment) return null;
@@ -1305,6 +1363,37 @@ export function pythonCompleteStatementSpec(state: EditorState): TransactionSpec
   return ctx ? specialCompletion(ctx) : null;
 }
 
+/** Add `insert` after the line's code, then a new line indented for the next statement. */
+function newLineCompletion(ctx: CompleteContext, insert: string): TransactionSpec {
+  const { state, language, line, full, text, unit, baseIndent, br } = ctx;
+  const opensBlock =
+    text.endsWith("{") ||
+    insert === ":" ||
+    text.endsWith(":") ||
+    (KEYWORD_BLOCK_LANGS.has(language) && KEYWORD_HEAD.test(text) && !/^\s*module\b.*\bwhere$/.test(text));
+  const nextIndent = baseIndent + (opensBlock ? unit : "");
+  // Indent the new line as the finished statement's next line: without the `;` the line is
+  // still an unfinished statement and gets a continuation indent.
+  let finished = state;
+  let lineEnd = line.to;
+  if (insert) {
+    finished = state.update({ changes: { from: line.from + text.length, insert } }).state;
+    lineEnd += insert.length;
+    ensureSyntaxTree(finished, lineEnd, 50);
+  }
+  const indentHere = getIndentation(finished, lineEnd);
+  const newline = br + (indentHere !== null && !opensBlock ? indentString(state, indentHere) : nextIndent);
+  const changes: ChangeSpec[] = [];
+  if (insert) changes.push({ from: line.from + text.length, insert });
+  changes.push({ from: line.from + full.length, to: line.to, insert: newline });
+  return {
+    changes,
+    selection: { anchor: line.from + full.length + insert.length + newline.length },
+    scrollIntoView: true,
+    userEvent: "input.complete",
+  };
+}
+
 /**
  * The text-based Complete Current Statement (⌘⇧↵) on the caret line: a `;`
  * (before a trailing comment), a `{ }` block after a block header, `:` in
@@ -1314,8 +1403,13 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
   const ctx = completionContext(state, language);
   if (!ctx) return null;
   const { line, full, text, comment, unit, baseIndent, br } = ctx;
-  const special = specialCompletion(ctx);
+  const continues = continuesBelow(ctx);
+  const special = continues === "open" ? null : specialCompletion(ctx);
   if (special) return special;
+  // A header still gets its block, unless the `{` is on the next line.
+  const head = BARE_CONDITION.test(text) || /=>$/.test(text) || isBlockHead(text, language);
+  if (continues && (!head || missingClosers(text) || nextLineStartsWith(state, line.number, "{", undefined)))
+    return newLineCompletion(ctx, "");
   const braces = !KEYWORD_BLOCK_LANGS.has(language);
   if (braces && !comment && PAREN_CONDITION_LANGS.has(language) && BARE_CONDITION.test(text)) {
     // `for` → `for (|) {` + `}`: the condition comes first.
@@ -1394,32 +1488,7 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
     !text.endsWith(":")
   )
     insert = ":";
-  const opensBlock =
-    text.endsWith("{") ||
-    insert === ":" ||
-    text.endsWith(":") ||
-    (KEYWORD_BLOCK_LANGS.has(language) && KEYWORD_HEAD.test(text) && !/^\s*module\b.*\bwhere$/.test(text));
-  const nextIndent = baseIndent + (opensBlock ? unit : "");
-  // Indent the new line as the finished statement's next line: without the `;` the line is
-  // still an unfinished statement and gets a continuation indent.
-  let finished = state;
-  let lineEnd = line.to;
-  if (insert) {
-    finished = state.update({ changes: { from: line.from + text.length, insert } }).state;
-    lineEnd += insert.length;
-    ensureSyntaxTree(finished, lineEnd, 50);
-  }
-  const indentHere = getIndentation(finished, lineEnd);
-  const newline = br + (indentHere !== null && !opensBlock ? indentString(state, indentHere) : nextIndent);
-  const changes: ChangeSpec[] = [];
-  if (insert) changes.push({ from: line.from + text.length, insert });
-  changes.push({ from: line.from + full.length, to: line.to, insert: newline });
-  return {
-    changes,
-    selection: { anchor: line.from + full.length + insert.length + newline.length },
-    scrollIntoView: true,
-    userEvent: "input.complete",
-  };
+  return newLineCompletion(ctx, insert);
 }
 
 /** ⌘⇧↵: finish the current line (closing `;` or a `{ }` block) and move to the next line. */
@@ -1616,6 +1685,12 @@ function joinRange(
     const cur = state.doc.line(n);
     const next = state.doc.line(n + 1);
     const trail = /[ \t]*$/.exec(cur.text)![0].length;
+    const seam = comments.has(n) ? null : stringSeam(state, cur, next);
+    if (seam) {
+      changes.push(seam);
+      if (n === first.number) caret = seam.from;
+      continue;
+    }
     const lead = /^[ \t]*/.exec(next.text)![0].length;
     const nextText = next.text.slice(lead);
     let curTrim = cur.text.slice(0, cur.length - trail);
@@ -1639,18 +1714,22 @@ function joinRange(
       });
       curTrim = state.sliceDoc(cur.from, codeTo);
     }
+    const continuation = lineContinuation(state, cur, next);
+    const codeEnd = continuation?.from ?? cur.to - trail;
+    if (continuation) curTrim = state.sliceDoc(cur.from, codeEnd);
     // Drop the comment marker of a joined line comment (`// a` + `// b` → `// a b`).
-    const marker = carry.has(n + 1) ? null : /^(\/\/+|#+|--)\s?/.exec(nextText);
+    const marker = continuation || carry.has(n + 1) ? null : /^(\/\/+|#+|--)\s?/.exec(nextText);
     const skip =
       marker && continuesLineComment(state, tree, cur, next, lead, carry.has(n), curTrim, marker[1]!)
         ? marker[0].length
         : 0;
     const sep =
-      !curTrim.trim().length || !nextText.length || /[([{]$/.test(curTrim) || /^[)\]}.,;]/.test(nextText.slice(skip))
+      continuation?.separator ??
+      (!curTrim.trim().length || !nextText.length || /[([{]$/.test(curTrim) || /^[)\]}.,;]/.test(nextText.slice(skip))
         ? ""
-        : " ";
-    changes.push({ from: cur.to - trail, to: next.from + lead + skip, insert: sep });
-    if (n === first.number) caret = cur.to - trail;
+        : " ");
+    changes.push({ from: codeEnd, to: next.from + lead + skip, insert: sep });
+    if (n === first.number) caret = codeEnd;
   }
   const at = last.to - /[ \t]*$/.exec(last.text)![0].length;
   const tail = moved.map((m) => (m.gap || " ") + m.text).join("");
@@ -1687,6 +1766,7 @@ function misread(state: EditorState, joined: JoinedRange): number[] {
  * ⌃⇧J: Join Lines — the next line (or the selected lines) joined with single spaces. A line
  * comment that code would follow becomes a block comment, as in IDEA, or moves to the end of
  * the joined line where the language has no block comment the parser reads back as one there.
+ * The halves of a string split over the lines become one literal (`stringSeam`).
  */
 export const joinLines: Command = (view) => {
   const { state } = view;

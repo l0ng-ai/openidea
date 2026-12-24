@@ -567,10 +567,13 @@ export function splitArgs(line: string): string[] {
   return out;
 }
 
-/** Goals typed in "Execute Maven Goal" (a leading `mvn` / `mvnw` is ignored). */
+/** The Maven command a typed line may start with; `mvnd` is the Maven Daemon's. */
+export const MAVEN_COMMAND = /^(?:(?:\.[/\\])?mvnw?(?:\.cmd)?|mvnd(?:\.(?:cmd|exe|sh))?)(?=\s|$)/i;
+
+/** Goals typed in "Execute Maven Goal" (a leading `mvn` / `mvnw` / `mvnd` is ignored). */
 export function parseGoalLine(line: string): string[] {
   const args = splitArgs(line.trim());
-  if (args[0] && /^(\.[/\\])?mvnw?(\.cmd)?$/i.test(args[0])) args.shift();
+  if (args[0] && !args[0].replace(MAVEN_COMMAND, "")) args.shift();
   return args;
 }
 

@@ -463,16 +463,244 @@ async fn trusted_attached_projects_are_writable_and_reach_the_window_they_are_at
         assert!(!dir.join("x.txt").exists());
     }
 
-    // A `projectPath` naming the attached project reaches the window it is attached in.
-    let registry = Registry::new(h.host.clone());
-    assert!(registry.projects().contains(&attached));
-    let read = tokio::task::spawn_blocking(move || {
-        registry.call(&attached, "read_file", &json!({"file_path": "src/b.txt"}).to_string(), CancellationToken::new())
+    // A `projectPath` naming the attached project works in it, not in the project it is attached to.
+    assert!(Registry::new(h.host.clone()).projects().contains(&attached));
+    assert!(
+        h.call_at(&attached, "read_file", json!({"file_path": "new.txt"})).await.unwrap().starts_with("L1: patched")
+    );
+    let missing = h.call_at(&attached, "read_file", json!({"file_path": "src/b.txt"})).await.unwrap_err();
+    assert!(missing.contains("doesn't exist"), "{missing}");
+}
+
+/// A git repository at `dir` with `files`, none of them committed.
+fn repository_with(dir: &Path, files: &[(&str, &str)]) {
+    std::fs::create_dir_all(dir).unwrap();
+    assert!(std::process::Command::new("git").current_dir(dir).args(["init", "-q"]).status().unwrap().success());
+    for (file, text) in files {
+        std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+}
+
+/// Attaches a project outside the open one and one its `.gitignore` leaves out (where git
+/// worktrees often are), and has `check` call tools with each as `projectPath`. All three hold
+/// the same paths with different texts, so a call that lands in the wrong one shows.
+async fn with_attached_projects<F: Future<Output = ()>>(check: impl Fn(Arc<Harness>, PathBuf) -> F) {
+    for place in ["../app", ".wt/feature"] {
+        let h = Arc::new(Harness::new());
+        repository_with(&h.root, &[(".gitignore", ".wt/\n"), ("src/lib.rs", "pub fn marker_main() {}\n")]);
+        let attached = h.root.join(place);
+        repository_with(&attached, &[("src/lib.rs", "pub fn marker_attached() {}\n"), ("docs/a.txt", "marker\n")]);
+        let attached = ide_core::canonicalize(&attached).unwrap();
+        h.trust().await;
+        h.host.trust.decide(&attached, true, false).unwrap();
+        ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();
+        let project = h.host.project("main").unwrap();
+        assert!(project.index.wait_idle(std::time::Duration::from_secs(10)));
+        project.refresh_repositories();
+        check(h, attached).await;
+    }
+}
+
+fn field<'a>(items: &'a Value, name: &str) -> Vec<&'a str> {
+    items.as_array().map(|items| items.iter().map(|i| i[name].as_str().unwrap()).collect()).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_path_of_an_attached_project_reads_and_searches_it() {
+    with_attached_projects(|h, attached| async move {
+        let at = |name: &'static str, args: Value| {
+            let (h, attached) = (h.clone(), attached.clone());
+            async move { serde_json::from_str::<Value>(&h.call_at(&attached, name, args).await.unwrap()).unwrap() }
+        };
+        let roots = at("get_workspace_roots", json!({})).await;
+        assert_eq!(roots, json!({ "projectRoot": attached, "roots": [attached, h.root] }));
+        let read = h.call_at(&attached, "read_file", json!({"file_path": "src/lib.rs"})).await.unwrap();
+        assert!(read.starts_with("L1: pub fn marker_attached"), "{read}");
+        let tree = at("list_directory_tree", json!({"directoryPath": "."})).await;
+        assert!(tree["tree"].as_str().unwrap().starts_with(&attached.display().to_string()), "{tree}");
+
+        // Paths are relative to it and the project it is attached to stays out, unless `paths` names it.
+        for args in [json!({"q": "marker"}), json!({"q": "marker", "includeExcluded": true})] {
+            let text = at("search_text", args).await;
+            assert_eq!(field(&text["items"], "filePath"), ["docs/a.txt", "src/lib.rs"], "{text}");
+        }
+        let text = at("search_text", json!({"q": "marker", "paths": ["src/**"]})).await;
+        assert_eq!(field(&text["items"], "lineText"), ["pub fn marker_attached() {}"], "{text}");
+        let text = at("search_text", json!({"q": "marker", "paths": ["*.txt", "!src/**"]})).await;
+        assert_eq!(field(&text["items"], "filePath"), ["docs/a.txt"], "{text}");
+        let main = h.root.to_string_lossy().replace('\\', "/");
+        let text = at("search_text", json!({"q": "marker", "paths": [format!("{main}/src/**")]})).await;
+        assert_eq!(field(&text["items"], "filePath"), [format!("{main}/src/lib.rs")], "{text}");
+        let files = at("search_file", json!({"q": "*.rs"})).await;
+        assert_eq!(field(&files["items"], "filePath"), ["src/lib.rs"], "{files}");
+        let symbols = at("search_symbol", json!({"q": "marker"})).await;
+        assert_eq!(field(&symbols["items"], "name"), ["marker_attached"], "{symbols}");
+        assert_eq!(field(&symbols["items"], "filePath"), ["src/lib.rs"], "{symbols}");
+
+        // The project it is attached to answers as before.
+        let read = h.call("read_file", json!({"file_path": "src/lib.rs"})).await;
+        assert!(read.starts_with("L1: pub fn marker_main"), "{read}");
     })
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(read.starts_with("L1: needle"), "{read}");
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_path_of_an_attached_project_changes_only_it() {
+    with_attached_projects(|h, attached| async move {
+        let patch = "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-pub fn marker_attached() {}\n+pub fn changed() {}\n*** End Patch";
+        let output = h.call_at(&attached, "apply_patch", json!({"input": patch})).await.unwrap();
+        assert!(output.starts_with("1 out of 1"), "{output}");
+        h.call_at(&attached, "create_new_file", json!({"pathInProject": "src/new.rs", "text": "new"})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(attached.join("src/lib.rs")).unwrap(), "pub fn changed() {}\n");
+        assert_eq!(std::fs::read_to_string(attached.join("src/new.rs")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(h.root.join("src/lib.rs")).unwrap(), "pub fn marker_main() {}\n");
+        assert!(!h.root.join("src/new.rs").exists());
+
+        // An absolute path still names a file of the other project, as it does the other way round.
+        let file = h.root.join("src/named.rs");
+        h.call_at(&attached, "create_new_file", json!({"pathInProject": file, "text": "named"})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "named");
+        let outside = h.tmp.path().join("elsewhere.txt");
+        let refused = h.call_at(&attached, "create_new_file", json!({"pathInProject": outside})).await.unwrap_err();
+        assert!(refused.contains("outside"), "{refused}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_path_of_an_attached_project_selects_its_repository() {
+    with_attached_projects(|h, attached| async move {
+        let status = h.call_at(&attached, "git_status", json!({})).await.unwrap();
+        let status: Value = serde_json::from_str(&status).unwrap();
+        assert_eq!(field(&status["repositories"], "repositoryPathRelativeToProject"), [""], "{status}");
+        let entries = &status["repositories"][0]["entries"];
+        assert_eq!(field(entries, "pathRelativeToRepository"), ["docs/a.txt", "src/lib.rs"], "{status}");
+        let repositories = h.call_at(&attached, "get_repositories", json!({})).await.unwrap();
+        let repositories: Value = serde_json::from_str(&repositories).unwrap();
+        assert_eq!(field(&repositories["roots"], "pathRelativeToProject"), [""], "{repositories}");
+
+        let git = std::process::Command::new("git").current_dir(&attached).args(["add", "-N", "."]).status().unwrap();
+        assert!(git.success());
+        let diff = h.call_at(&attached, "git_diff", json!({"filePath": "src/lib.rs"})).await.unwrap();
+        assert!(diff.contains("+pub fn marker_attached"), "{diff}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_path_of_an_attached_project_runs_commands_in_it() {
+    with_attached_projects(|h, attached| async move {
+        h.set("runWithoutConfirmation", json!(true));
+        h.host.mcp_requests.set_ready("main", true);
+        for (args, expected) in [
+            (json!({"name": "here", "command": "echo"}), attached.clone()),
+            (json!({"name": "below", "command": "echo", "workingDirectory": "src"}), attached.join("src")),
+        ] {
+            let call = h.call_at(&attached, "run_command", args);
+            let window = async {
+                let (id, request) = h.request_in("main").await;
+                h.host.mcp_requests.answer("main", id, false, Some("not started".into())).unwrap();
+                request
+            };
+            let (answer, request) = tokio::join!(call, window);
+            assert!(answer.unwrap_err().contains("not started"));
+            let McpUiRequest::AgentRun { cwd, .. } = request else { panic!("{request:?}") };
+            assert_eq!(cwd, expected);
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_configurations_of_an_attached_project_are_its_own() {
+    with_attached_projects(|h, attached| async move {
+        for (dir, name) in [(&h.root, "main"), (&attached, "app")] {
+            std::fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"))
+                .unwrap();
+            std::fs::write(dir.join("src/lib.rs"), format!("#[test]\nfn {name}_works() {{}}\n")).unwrap();
+        }
+        let configs = h.call_at(&attached, "get_run_configurations", json!({})).await.unwrap();
+        let configs: Value = serde_json::from_str(&configs).unwrap();
+        let directories = field(&configs["configurations"], "workingDirectory");
+        assert!(!directories.is_empty() && directories.iter().all(|d| d.is_empty()), "{configs}");
+
+        // A run point starts in the attached project, and a name of the other project's is unknown.
+        h.host.mcp_requests.set_ready("main", true);
+        let run = h.call_at(&attached, "execute_run_configuration", json!({"filePath": "src/lib.rs", "line": 2}));
+        let window = async {
+            let (id, request) = h.request_in("main").await;
+            h.host.mcp_requests.answer("main", id, false, None).unwrap();
+            request
+        };
+        let (denied, request) = tokio::join!(run, window);
+        assert!(denied.unwrap_err().contains("denied"));
+        let McpUiRequest::Confirm { project, detail, .. } = request else { panic!("{request:?}") };
+        assert_eq!(project, ide_core::ipc_path::to_ipc(&attached));
+        let detail = detail.unwrap();
+        assert!(detail.contains("app_works") && !detail.contains("\nin "), "{detail}");
+        let all = h.json("get_run_configurations", json!({"limit": 1000})).await;
+        let runs_in_main = |c: &&Value| c["workingDirectory"].as_str().unwrap_or_default().is_empty();
+        let main = all["configurations"].as_array().unwrap().iter().find(runs_in_main).unwrap();
+        let name = json!({"configurationName": main["name"]});
+        let unknown = h.call_at(&attached, "execute_run_configuration", name).await.unwrap_err();
+        assert!(unknown.contains("not found"), "{unknown}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn build_project_of_an_attached_project_builds_it_alone() {
+    with_attached_projects(|h, attached| async move {
+        for (dir, name) in [(&h.root, "main"), (&attached, "app")] {
+            let manifest =
+                format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n");
+            std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+            std::fs::write(dir.join("src/lib.rs"), format!("pub fn f() {{ missing_in_{name}(); }}\n")).unwrap();
+        }
+        h.set("runWithoutConfirmation", json!(true));
+        h.host.mcp_requests.set_ready("main", true);
+        let built = h.call_at(&attached, "build_project", json!({"timeout": 120_000})).await.unwrap();
+        assert!(built.contains("missing_in_app") && !built.contains("missing_in_main"), "{built}");
+        let built: Value = serde_json::from_str(&built).unwrap();
+        assert_eq!(built["isSuccess"], false);
+        assert_eq!(built["problems"][0]["file"], "src/lib.rs", "{built}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untrusted_attached_project_does_not_borrow_the_trust_of_its_window() {
+    let h = Harness::new();
+    h.trust().await;
+    let attached = h.root.parent().unwrap().join("app");
+    std::fs::create_dir_all(attached.join("src")).unwrap();
+    std::fs::write(attached.join("src/b.txt"), "attached\n").unwrap();
+    let projects = vec![h.root.clone(), attached.clone()];
+    ide_workspace::workspace::Workspace::attach(&h.root, "project", projects).unwrap();
+    assert!(h.host.project("main").unwrap().is_trusted());
+
+    let tools = Registry::new(h.host.clone()).tools(&attached).unwrap();
+    assert!(tools.iter().all(|t| t.read_only), "only read tools are listed");
+    h.set("runWithoutConfirmation", json!(true));
+    h.host.mcp_requests.set_ready("main", true);
+    for (tool, args) in [
+        ("create_new_file", json!({"pathInProject": "x.txt", "text": "no"})),
+        ("create_new_file", json!({"pathInProject": h.root.join("x.txt"), "text": "no"})),
+        ("run_command", json!({"name": "check", "command": "echo"})),
+    ] {
+        let refused = h.call_at(&attached, tool, args).await.unwrap_err();
+        assert!(refused.contains("Restricted Mode"), "{tool}: {refused}");
+    }
+    assert!(!attached.join("x.txt").exists() && !h.root.join("x.txt").exists());
+
+    // It reads its own files, and those of no other project.
+    let read = h.call_at(&attached, "read_file", json!({"file_path": "src/b.txt"})).await.unwrap();
+    assert!(read.starts_with("L1: attached"), "{read}");
+    let main = h.call_at(&attached, "read_file", json!({"file_path": h.root.join("src/b.txt")})).await.unwrap_err();
+    assert!(main.contains("outside"), "{main}");
+    let check = h.call_at(&attached, "check_files", json!({"filePaths": ["src/b.txt"]})).await.unwrap();
+    assert!(check.contains("\"untrusted\""), "{check}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

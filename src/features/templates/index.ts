@@ -33,6 +33,7 @@ import { syncTemplatesFromStorage } from "./sync";
 import { EDIT_POINT_LANGUAGES, moveToEditPoint } from "./emmet/editPoints";
 import { tagAtCaret, updateTag } from "./emmet/editor";
 import { loadEmmet } from "./emmet/model";
+import { useEmmetSettings, watchEmmetSettings } from "./emmet/store";
 import { AbbreviationDialogHost, promptAbbreviation } from "./emmet/AbbreviationDialog";
 import { tx, txPart } from "@/platform/i18n";
 import type { ProjectType } from "@/ui/projectType";
@@ -48,6 +49,7 @@ const templateActionEnabled = () => !diffPaneFocus() || !!templateTarget();
 const MARKUP_PATH = /\.(html?|xhtml|shtml|vue|svelte|xml)$/i;
 
 async function updateTagWithEmmet() {
+  if (!useEmmetSettings.getState().enabled) return;
   const target = templateTarget();
   if (!target) return;
   const tag = tagAtCaret(target.view, target.ctx.language);
@@ -316,6 +318,7 @@ export function activate(): () => void {
         title: "Update Tag with Emmet",
         category: "Code",
         when: `${EDITOR_WHEN} && (editorLangId == html || editorLangId == vue || editorLangId == svelte || editorLangId == xml)`,
+        enabled: () => useEmmetSettings.getState().enabled,
         keywords: ["emmet", "tag", "rename", "class", "attribute"],
         run: updateTagWithEmmet,
       },
@@ -358,6 +361,7 @@ export function activate(): () => void {
     registerFileTemplateActions(),
     registerNewMenuGroups(),
     syncTemplatesFromStorage(),
+    watchEmmetSettings(loadEmmet),
     watchTemplateProject(),
   ];
   return () => disposers.reverse().forEach((d) => d());

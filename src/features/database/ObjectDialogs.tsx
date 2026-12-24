@@ -53,6 +53,7 @@ import {
   grantMatrix,
   grantsSupported,
   hasTableProperties,
+  mysqlRowFormats,
   indexDraftOf,
   keyName,
   keySupport,
@@ -1724,7 +1725,8 @@ const PERSISTENCE: Record<DbPersistence, string> = {
 
 /**
  * The Modify Table dialog's Properties tab: the owner, tablespace, storage options and
- * persistence the engine reports (editable per `propertySupport`), its access method and partition key read-only.
+ * persistence the engine reports, and its access method or MySQL engine (editable per
+ * `propertySupport`); its partition key read-only.
  */
 function PropertiesPanel({
   driver,
@@ -1742,8 +1744,31 @@ function PropertiesPanel({
   const original = details?.persistence;
   // A temporary table can't be made permanent, nor a permanent one temporary.
   const persistence: DbPersistence[] = original === "temporary" ? ["temporary"] : ["permanent", "unlogged"];
+  const engine = details?.accessMethod ?? "";
+  const engines = [
+    ...(details?.engines ?? []).filter((e) => e.toLowerCase() !== engine.toLowerCase()),
+    ...(engine ? [engine] : []),
+  ].sort((a, b) => a.localeCompare(b));
+  const accessMethod = reported(details?.accessMethod) && (
+    <>
+      <label className={styles.formLabel} htmlFor="db-table-access-method">
+        {driver === "mysql" ? <T>Engine</T> : <T>Access method</T>}
+      </label>
+      {support.accessMethod ? (
+        <Select
+          id="db-table-access-method"
+          value={value.accessMethod}
+          options={engines.map((e) => ({ value: e, label: e }))}
+          onChange={(engine) => onChange({ accessMethod: engine })}
+        />
+      ) : (
+        <Input id="db-table-access-method" mono value={value.accessMethod} readOnly disabled />
+      )}
+    </>
+  );
   return (
     <div className={styles.propertiesPanel}>
+      {support.accessMethod && accessMethod}
       {reported(details?.owner) && (
         <>
           <label className={styles.formLabel} htmlFor="db-table-owner">
@@ -1784,6 +1809,19 @@ function PropertiesPanel({
           />
         </>
       )}
+      {!!tablePropertiesOf(details).rowFormat && (
+        <>
+          <label className={styles.formLabel} htmlFor="db-table-row-format">
+            <T>Row format</T>
+          </label>
+          <Select
+            id="db-table-row-format"
+            value={value.rowFormat}
+            options={mysqlRowFormats(value.accessMethod, value.rowFormat).map((f) => ({ value: f, label: f }))}
+            onChange={(rowFormat) => onChange({ rowFormat })}
+          />
+        </>
+      )}
       {reported(details?.storageOptions) && (
         <>
           <label className={styles.formLabel} htmlFor="db-table-options">
@@ -1792,21 +1830,16 @@ function PropertiesPanel({
           <Input
             id="db-table-options"
             mono
-            placeholder="fillfactor=70, autovacuum_enabled=false"
+            placeholder={
+              driver === "mysql" ? "key_block_size=8, stats_persistent=1" : "fillfactor=70, autovacuum_enabled=false"
+            }
             value={value.storageOptions}
             disabled={!support.storageOptions}
             onChange={(e) => onChange({ storageOptions: e.target.value })}
           />
         </>
       )}
-      {reported(details?.accessMethod) && (
-        <>
-          <label className={styles.formLabel} htmlFor="db-table-access-method">
-            <T>Access method</T>
-          </label>
-          <Input id="db-table-access-method" mono value={details?.accessMethod ?? ""} readOnly disabled />
-        </>
-      )}
+      {!support.accessMethod && accessMethod}
       {reported(details?.partitioning) && (
         <>
           <label className={styles.formLabel} htmlFor="db-table-partitioning">

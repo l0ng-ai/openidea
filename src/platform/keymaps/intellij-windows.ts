@@ -252,6 +252,7 @@ export const intellijWindows: Record<string, string[]> = {
   "refactor.inline": ["Ctrl+Alt+N"],
   "refactor.move": ["F6"],
   "refactor.safeDelete": ["Alt+Delete"],
+  "refactor.invertBoolean": [],
   "refactor.extractInterface": [],
   "refactor.extractTypeAlias": [],
   "refactor.pullMembersUp": [],
@@ -500,6 +501,7 @@ export const intellijWindows: Record<string, string[]> = {
   "code.pasteAsPlainText": ["Ctrl+Alt+Shift+V"],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "markdown.exportHtml": [],
   "file.exportToHtml": [],
   "xml.generateDtd": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
@@ -534,6 +536,8 @@ export const intellijWindows: Record<string, string[]> = {
   "notebook.runCell": ["Ctrl+Enter"],
   "notebook.runCellSelectBelow": ["Shift+Enter"],
   "notebook.runCellInsertBelow": [],
+  "notebook.runAboveCells": [],
+  "notebook.runCellAndBelow": [],
   "python.console.executeSelection": ["Alt+Shift+E"],
   "db.nextResultTab": ["Alt+Right"],
   "db.previousResultTab": ["Alt+Left"],
@@ -620,11 +624,12 @@ export const intellijWindows: Record<string, string[]> = {
   "find.popup.previousResult": ["Shift+F3", "Ctrl+Shift+L"],
   "find.popup.openResult": jumpToSource,
   "find.popup.recentSearches": ["Alt+Down"],
-  // After Go to Declaration, Save As and Copy Path, whose keys these take in a Markdown file.
+  // After Go to Declaration, Save As, Copy Path and Toggle Case, whose keys these take in a Markdown file.
   "markdown.toggleBold": ["Ctrl+B"],
   "markdown.toggleItalic": ["Ctrl+I"],
   "markdown.toggleStrikethrough": ["Ctrl+Shift+S"],
   "markdown.toggleCodeSpan": ["Ctrl+Shift+C"],
+  "markdown.createLink": ["Ctrl+Shift+U"],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Ctrl+Shift+Enter"],

@@ -669,3 +669,49 @@ test("test report export separates the format and destination in a narrow window
   const [write] = await ipcCalls(page, "fs_create_file_bytes");
   expect(write).toMatchObject({ path: "/dev/acme-api/reports/receipts.xml" });
 });
+
+test("Import Tests from File opens a JUnit XML report beside the run, which goes on", async ({ workbench: page }) => {
+  await stubRun(page, [{ kind: "stdout", text: '{"Action":"pass","Test":"TestReceipt","Elapsed":0.1}\n' }], null, {
+    id: "go:report-tests",
+    name: "Checkout tests",
+    kind: "go",
+    command: "go",
+    args: ["test", "-json"],
+    isTest: true,
+  });
+  await page.evaluate(() => {
+    const h = window.__ipc.handlers;
+    const read = h.fs_read_text;
+    h["plugin:dialog|open"] = () => "/ci/TEST-cart.xml";
+    h.fs_read_text = (args) =>
+      args.path === "/ci/TEST-cart.xml"
+        ? `<testsuite name="cart"><testcase name="sums" time="0.02"><system-out>adding</system-out></testcase>
+            <testcase name="pays" time="0.125"><failure message="expected: &lt;1&gt; but was: &lt;2&gt;"/></testcase></testsuite>`
+        : read?.(args);
+  });
+  await page.keyboard.press("Control+r");
+  const run = page.getByRole("region", { name: "Run", exact: true });
+  await run.getByRole("toolbar", { name: "Test results" }).getByRole("button", { name: "More Actions" }).click();
+  await page.getByRole("menuitem", { name: "Import Tests from File…" }).click();
+
+  await expect(run.getByRole("tab", { name: "TEST-cart.xml" })).toHaveAttribute("aria-selected", "true");
+  await expect(run.getByRole("status").filter({ hasText: "1 failing" })).toContainText("1 passed");
+  const failed = run.getByRole("treeitem", { name: /pays/ });
+  await expect(failed).toContainText("125 ms");
+  const output = run.getByRole("log");
+  await expect(output).toContainText("adding");
+  const [tree, log] = await Promise.all([run.getByRole("tree").boundingBox(), output.boundingBox()]);
+  expect(log!.x).toBeGreaterThan(tree!.x + tree!.width - 1);
+  await failed.click();
+  await expect(output).not.toContainText("adding");
+  await failed.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Show Diff" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Run 'pays'" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await run.getByRole("tab", { name: "Checkout tests" }).click();
+  await expect(run.getByRole("button", { name: "Stop" })).toBeEnabled();
+  await run.getByRole("tab", { name: "TEST-cart.xml" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close Tab" }).click();
+  await expect(run.getByRole("tab")).toHaveCount(1);
+});
