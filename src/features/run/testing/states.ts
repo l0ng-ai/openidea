@@ -153,9 +153,9 @@ export interface StateQuery {
    * Ruby: matches the `Class#method` results of a Minitest `describe` group or `it` example, or of a Rails
    * `test "…"`, in place of `path`. Other files have groups of the same name, so a result located outside
    * `file` is not theirs. Without `file` it is one test, whose number changes with the tests above it: only
-   * its newest result counts.
+   * its newest result counts, unless it is `several` tests, of one interpolated title.
    */
-  spec?: { names: RegExp; file?: string };
+  spec?: { names: RegExp; file?: string; several?: boolean };
   /** C++: matches the full names of the tests a parameterized, typed or template test registers, in place of `path`. */
   instances?: RegExp;
 }
@@ -192,7 +192,7 @@ export function testState(query: StateQuery): TestState | null {
     for (const e of entries.values()) {
       if (!matchesTarget(e.path, query, exact)) continue;
       if (spec?.file && e.file && !sameFile(e.file, spec.file)) continue;
-      if (spec && !spec.file) {
+      if (spec && !spec.file && !spec.several) {
         if (!newest || e.run > newest.run || (e.run === newest.run && e.state === "failed")) newest = e;
         continue;
       }
