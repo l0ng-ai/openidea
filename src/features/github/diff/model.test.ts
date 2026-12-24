@@ -116,6 +116,19 @@ describe("patches", () => {
     expect(diffPosition(PATCH, "right", 21)).toBe(10);
     expect(diffPosition(PATCH, "right", 10)).toBeNull();
   });
+
+  it("does not address a patch terminator or trailer as a commit comment", () => {
+    const patch = "@@ -1 +1 @@\n-old\n+new\n";
+    expect(diffPosition(patch, "right", 1)).toBeNull();
+    expect(diffPosition(patch + "-- \n2.47.0", "left", 1)).toBeNull();
+    expect(diffPosition("@@ -0,0 +1 @@\r\n+new\r\n", "left", 0)).toBeNull();
+  });
+
+  it("counts newline markers as positions without assigning them file lines", () => {
+    const patch = "@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n";
+    expect(diffPosition(patch, "right", 0)).toBe(3);
+    expect(diffPosition(patch, "left", 1)).toBeNull();
+  });
 });
 
 describe("threads in a diff", () => {
