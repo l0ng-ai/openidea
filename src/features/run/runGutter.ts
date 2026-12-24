@@ -93,6 +93,7 @@ export function targetTitle(t: RunTarget): string {
   if (t.kind === "generate") return tx`Run Go Generate`;
   if (t.kind === "main") return "Run";
   if (t.doctest) return "Run doctests";
+  if (t.bench) return t.kind === "suite" ? tx`Run benchmarks` : tx`Run benchmark`;
   if (t.kind === "suite") return "Run tests";
   return "Run test";
 }
@@ -161,11 +162,21 @@ function showTargetMenu(view: EditorView, target: RunTarget, path: string, at: {
 /** Results of frameworks that root their test tree at the file (jest/vitest, pytest, Zig's module) also match by file. */
 const fileRootedResults = (path: string) => /\.(py|[cm]?[jt]sx?|zig)$/.test(path);
 
+/** Languages whose tests are named by text: Jest and the like, Zig, Minitest's `test "…"`, Catch2 and doctest. */
+const titledTests = (path: string) => /\.([cm]?[jt]sx?|zig|rb|c|cc|cpp|cxx)$/.test(path);
+
 /** Last test result of a gutter target (IDEA: green / red run icons after a test run). */
 const stateQuery = (target: RunTarget, path: string): StateQuery => ({
   path: target.path,
   file: fileRootedResults(path) ? path : undefined,
   jvm: targetLanguage(path) === "jvm",
+  titles: target.pest || titledTests(path),
+  spec: target.rubySpec
+    ? { names: new RegExp(target.rubySpec, "u"), file: path }
+    : target.rubyTest
+      ? { names: new RegExp(target.rubyTest, "u"), several: target.name.includes("#{") }
+      : undefined,
+  instances: target.cppInstances ? new RegExp(target.cppInstances) : undefined,
 });
 
 export function gutterTestState(target: RunTarget, path: string): TestState | null {
@@ -192,6 +203,7 @@ class RunMarker extends GutterMarker {
       other instanceof RunMarker &&
       other.target.kind === this.target.kind &&
       other.target.name === this.target.name &&
+      other.target.bench === this.target.bench &&
       other.path === this.path &&
       other.state === this.state
     );
@@ -294,7 +306,15 @@ export function runGutter(ctx: EditorDocContext): Extension {
           const cur = view.state.field(targetsField);
           const same =
             cur.length === found.length &&
-            cur.every((t, i) => t.pos === found[i]!.pos && t.name === found[i]!.name && t.kind === found[i]!.kind);
+            cur.every(
+              (t, i) =>
+                t.pos === found[i]!.pos &&
+                t.name === found[i]!.name &&
+                t.kind === found[i]!.kind &&
+                t.bench === found[i]!.bench &&
+                t.cppInstances === found[i]!.cppInstances &&
+                t.rubyTest === found[i]!.rubyTest,
+            );
           if (!same) view.dispatch({ effects: setTargets.of(found) });
           this.resolveInherited(view.state.doc.toString());
         }, delay);

@@ -18,7 +18,15 @@ import { pythonCreateFixes } from "./createFromUsage";
 import { pythonTypeHintIntentions } from "./typeHints";
 import { pythonStringIntentions } from "./stringFormat";
 import { pythonQuoteIntentions } from "./quotes";
+import { pythonCollectionIntentions } from "./collections";
+import { pythonDictFormIntentions } from "./dictForm";
 import { pythonDocstringIntentions } from "./docstring";
+import { pythonInvertIfIntentions } from "./invertIf";
+import { pythonDeMorganIntentions } from "./deMorgan";
+import { pythonFlipComparisonIntentions } from "./flipComparison";
+import { pythonConditionalIntentions } from "./conditional";
+import { pythonSplitIfIntentions } from "./splitIf";
+import { pythonLambdaIntentions } from "./lambdaToFunction";
 import { pythonLibraryImports } from "./libraryImports";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
@@ -66,7 +74,15 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonMemberIntentions(view),
       ...pythonStringIntentions(view),
       ...pythonQuoteIntentions(view),
+      ...pythonCollectionIntentions(view),
+      ...pythonDictFormIntentions(view),
       ...pythonDocstringIntentions(view),
+      ...pythonInvertIfIntentions(view),
+      ...pythonDeMorganIntentions(view),
+      ...pythonFlipComparisonIntentions(view),
+      ...pythonConditionalIntentions(view),
+      ...pythonSplitIfIntentions(view),
+      ...pythonLambdaIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,

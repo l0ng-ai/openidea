@@ -73,12 +73,7 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
         let module = root.join("assembly");
         assert_eq!(host.project("main").unwrap().lsp.java_served_by_jdtls(&module), jdtls);
 
-        for (policy, debug) in [
-            (BuildPolicy::Make, false),
-            (BuildPolicy::NoBuild, false),
-            (BuildPolicy::NoBuild, true),
-            (BuildPolicy::Rebuild, true),
-        ] {
+        for policy in [BuildPolicy::Make, BuildPolicy::NoBuild, BuildPolicy::Rebuild] {
             if policy == BuildPolicy::NoBuild {
                 write(&root, "app/src/main/java/a/A.java", "this must not be compiled");
             } else {
@@ -91,7 +86,6 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
                 "main",
                 module.clone(),
                 false,
-                debug,
                 policy,
                 RequestId::next(),
                 false,
@@ -163,7 +157,6 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
         "main",
         root.join("app"),
         false,
-        false,
         BuildPolicy::Make,
         RequestId::next(),
         false,
@@ -212,7 +205,8 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
 }
 
 /// A module the IDE's Java build leaves to Maven for a `process-classes` goal (#11389): Maven runs
-/// that phase, and a launch with nothing changed reuses the build instead of running Maven again.
+/// that phase, and a launch with nothing changed reuses the build instead of running Maven again,
+/// also when the build itself writes a resource again.
 /// Needs `mvn` and a JDK (`JAVA_HOME`), else it is skipped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
@@ -236,10 +230,14 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
     <groupId>org.apache.maven.plugins</groupId><artifactId>maven-antrun-plugin</artifactId><version>3.1.0</version>
     <executions><execution><id>mark</id><phase>process-classes</phase><goals><goal>run</goal></goals>
       <configuration><target><touch file="${project.build.outputDirectory}/marked.txt"/></target></configuration>
+    </execution><execution><id>css</id><phase>generate-resources</phase><goals><goal>run</goal></goals>
+      <configuration><target><echo file="${project.basedir}/src/main/resources/site.css" message="a {}"/></target></configuration>
     </execution></executions>
   </plugin></plugins></build>
 </project>"#,
     );
+    // The build writes it again with the same bytes, as a Sass plugin does (#12400).
+    write(&root, "lib/src/main/resources/site.css", "a {}");
     write(&root, "app/pom.xml", include_str!("../../../ide-build/tests/fixtures/jbuild-maven/app/pom.xml"));
     write(
         &root,
@@ -268,7 +266,6 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
             &host,
             "main",
             root.join("app"),
-            false,
             false,
             BuildPolicy::Make,
             RequestId::next(),
@@ -354,7 +351,6 @@ async fn gradle_launch_compiles_with_the_ides_java_build() {
         &host,
         "main",
         root.join("app"),
-        false,
         false,
         BuildPolicy::Make,
         RequestId::next(),

@@ -66,6 +66,7 @@ fn inv() -> Invocation {
         selected_paths: Vec::new(),
         global_settings: false,
         git_action: None,
+        confirmed_tool_call: false,
     }
 }
 
@@ -299,6 +300,10 @@ fn signed(
         notes: None,
         notes_locales: Default::default(),
         downloads: None,
+        rating: None,
+        screenshots: None,
+        published_at: None,
+        updated_at: None,
         featured: false,
         suggest: vec![],
     };
@@ -492,11 +497,13 @@ fn the_marketplace_offers_the_newest_version_this_ide_can_load() {
     let (_, old) = signed_hello(&market, "1.0.0", &key, &f.host);
     let (_, new) = signed_hello(&market, "2.0.0", &key, &f.host);
     let next_major = ide_extension::ENGINE_VERSION.split('.').next().unwrap().parse::<u64>().unwrap() + 1;
-    let new = IndexEntry { engine: format!("^{next_major}.0"), ..new };
+    let old = IndexEntry { published_at: Some(100), updated_at: Some(200), ..old };
+    let new = IndexEntry { engine: format!("^{next_major}.0"), published_at: Some(100), updated_at: Some(300), ..new };
     f.host.set_market_url(Some(write_index(&market, &key, vec![old.clone(), new.clone()], vec![], false)));
 
     let listed = f.host.refresh_market().unwrap();
     assert_eq!((listed.len(), listed[0].entry.version.as_str(), listed[0].compatible), (1, "1.0.0", true));
+    assert_eq!((listed[0].entry.published_at, listed[0].entry.updated_at), (Some(100), Some(200)));
     let dir = f.host.download_market_plugin("acme.hello").unwrap();
     assert_eq!(f.host.preview_install(&dir).unwrap().version, "1.0.0");
 
@@ -740,6 +747,37 @@ fn serve_bytes(bytes: Vec<u8>, paths: Arc<Mutex<Vec<String>>>) -> String {
         }
     });
     base
+}
+
+/// A listing's screenshots come from the file the index names, only when its hash matches;
+/// a plugin without any has none to read.
+#[test]
+fn market_screenshots_are_read_from_the_bundle_the_index_lists() {
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (_, plain) = signed_hello(&market, "1.0.0", &key, &f.host);
+    let src = variant(&repo().join("crates/ide-plugin/tests/fixtures/hello"), &f.work, "shots", |t| {
+        format!(
+            "{}\n[[screenshots]]\npath = \"a.png\"\nalt = \"Hello\"\n",
+            t.replace("engines.openidea = \"^1.0\"", "engines.openidea = \"^1.26\"")
+        )
+    });
+    std::fs::copy(repo().join("src-tauri/icons/32x32.png"), src.join("a.png")).unwrap();
+    assert!(f.host.package_files_of(&src).unwrap().contains(&PathBuf::from("a.png")), "packed with the plugin");
+    let pkg = ide_extension::Package::new(ide_extension::Manifest::load(&src).unwrap(), src.clone());
+    let bundle = ide_host::plugins::write_screenshot_bundle(&pkg, &market).unwrap();
+    for (listed, expected) in [
+        (None, Ok(0)),
+        (bundle.clone(), Ok(1)),
+        (bundle.map(|b| package::ScreenshotBundle { sha256: "0".repeat(64), ..b }), Err(())),
+    ] {
+        let entry = IndexEntry { screenshots: listed, ..plain.clone() };
+        f.host.set_market_url(Some(write_index(&market, &key, vec![entry], vec![], false)));
+        f.host.refresh_market().unwrap();
+        assert_eq!(f.host.market_screenshots("acme.hello").map(|s| s.len()).map_err(|_| ()), expected);
+    }
 }
 
 /// A configured mirror is tried before the official host, and its bytes must still pass the
@@ -1199,4 +1237,78 @@ fn marketplace_icons_are_sanitised_or_dropped() {
     assert!(by_id("acme.hello").entry.icon.as_ref().unwrap().light.contains("<rect"));
     assert!(by_id("acme.hostile").entry.icon.is_none(), "an unsafe icon is dropped, the entry stays");
     assert!(by_id("acme.padded").entry.icon.is_none(), "an icon over 16 KiB is dropped before it is sanitised");
+}
+
+#[test]
+fn url_handler_hosts_require_install_consent_and_reprompt_when_update_adds_hosts() {
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([7; 32]);
+    let keys = vec![KeyEntry::new(key.public_base64())];
+    let with_hosts = |hosts: &[&str]| {
+        let list = hosts.iter().map(|h| format!("{h:?}")).collect::<Vec<_>>().join(", ");
+        move |t: &str| {
+            format!(
+                "{}\n[[contributes.urlHandlers]]\nhosts = [{list}]\ncommand = \"insert-date\"\n",
+                t.replace("engines.openidea = \"^1.0\"", "engines.openidea = \"^1.26\"")
+            )
+        }
+    };
+
+    // First install: preview lists each declared host as a medium-risk `url.handle:<host>` permission.
+    let (_, v1) = signed(&market, "acme", "1.0.0", &key, &f.host, with_hosts(&["*.slack.com"]));
+    f.host.set_market_url(Some(index_of(&market, vec![publisher("acme", keys.clone())], vec![v1])));
+    f.host.refresh_market().unwrap();
+    let dir = f.host.download_market_plugin("acme.hello").unwrap();
+    let preview = f.host.preview_install(&dir).unwrap();
+    assert!(preview.needs_consent);
+    let slack_cap = preview.capabilities.iter().find(|c| c.id == "url.handle:*.slack.com").unwrap();
+    assert!(slack_cap.optional && !slack_cap.granted);
+    f.host
+        .install_from_dir(&dir, &Consent { optional: vec!["url.handle:*.slack.com".into()], signer_change: false })
+        .unwrap();
+    assert!(
+        f.host
+            .info_of("acme.hello")
+            .unwrap()
+            .capabilities
+            .iter()
+            .any(|c| c.id == "url.handle:*.slack.com" && c.granted)
+    );
+
+    // Update keeping the same host (plus a subdomain covered by `*.slack.com`): no re-consent needed.
+    let (_, v11) = signed(&market, "acme", "1.1.0", &key, &f.host, with_hosts(&["*.slack.com", "app.slack.com"]));
+    index_of(&market, vec![publisher("acme", keys.clone())], vec![v11]);
+    f.host.refresh_market().unwrap();
+    let dir = f.host.download_market_plugin("acme.hello").unwrap();
+    let preview = f.host.preview_install(&dir).unwrap();
+    assert!(!preview.needs_consent, "covered host should not re-prompt");
+    assert!(preview.capabilities.iter().filter(|c| c.id.starts_with("url.handle:")).all(|c| c.granted));
+    f.host.install_from_dir(&dir, &as_granted(&preview)).unwrap();
+
+    // Update adding an uncovered host (`slack.com` apex): must ask the user again.
+    let (_, v12) =
+        signed(&market, "acme", "1.2.0", &key, &f.host, with_hosts(&["*.slack.com", "app.slack.com", "slack.com"]));
+    index_of(&market, vec![publisher("acme", keys)], vec![v12]);
+    f.host.refresh_market().unwrap();
+    let dir = f.host.download_market_plugin("acme.hello").unwrap();
+    let preview = f.host.preview_install(&dir).unwrap();
+    assert!(preview.needs_consent, "adding an uncovered host must ask for consent again");
+    let apex = preview.capabilities.iter().find(|c| c.id == "url.handle:slack.com").unwrap();
+    assert!(!apex.granted);
+    f.host
+        .install_from_dir(
+            &dir,
+            &Consent {
+                optional: vec!["url.handle:*.slack.com".into(), "url.handle:slack.com".into()],
+                signer_change: false,
+            },
+        )
+        .unwrap();
+
+    // Revoking one host in Settings clears its grant immediately without blocking the plugin.
+    let updated = f.host.set_capability("acme.hello", "url.handle:slack.com", false).unwrap();
+    assert!(updated.capabilities.iter().any(|c| c.id == "url.handle:slack.com" && !c.granted));
+    assert!(updated.capabilities.iter().any(|c| c.id == "url.handle:*.slack.com" && c.granted));
 }

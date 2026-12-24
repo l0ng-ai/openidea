@@ -42,6 +42,7 @@ async fn sync_member(
         dir,
         ops::Channel::new(|_| {}),
         !want_model,
+        false,
     )
     .await
 }
@@ -432,4 +433,56 @@ async fn a_lost_client_while_the_second_member_runs_keeps_the_first_ones_refresh
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn closing_the_project_while_the_second_member_runs_keeps_the_first_ones_refresh() {
     stopped_while_the_second_member_runs(Stop::ProjectClosed).await;
+}
+
+/// An automatic reload sends the members it found stale; Maven runs on those of them it has to:
+/// the changed one and the one with a dependency that can have a newer SNAPSHOT.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_automatic_reload_skips_a_member_whose_inputs_are_the_same() {
+    let wrapper = r#"touch ran
+for arg; do case "$arg" in -Doutput=*) cp pom.xml "${arg#-Doutput=}" ;; esac; done
+name=$(sed 's/.*<artifactId>\(app[0-9]\).*/\1/' pom.xml)
+printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ app ---' "[INFO] g:$name:jar:1" "[INFO] \- $(cat dep)""#;
+    let f = fixture(&[wrapper; 3], |base| {
+        // Members with a parent from the repository are listed for every automatic reload.
+        let parent = base.join("repository/x/parent/1");
+        fs::create_dir_all(&parent).unwrap();
+        let pom = "<project><groupId>x</groupId><artifactId>parent</artifactId><version>1</version></project>";
+        fs::write(parent.join("parent-1.pom"), pom).unwrap();
+        fs::create_dir_all(base.join("repository/x/lib/1")).unwrap();
+        fs::write(base.join("repository/x/lib/1/lib-1.jar"), "").unwrap();
+        ide_workspace::SettingsStore::load(&base.join("config"), None)
+            .set(
+                ide_workspace::SettingsScope::Global,
+                "languages.java.maven.localRepository",
+                serde_json::json!(base.join("repository").to_string_lossy()),
+            )
+            .unwrap();
+        for (i, version) in ["1", "1", "1-SNAPSHOT"].into_iter().enumerate() {
+            fs::write(base.join(format!("m{i}/dep")), format!("x:lib:jar:{version}:compile")).unwrap();
+            let pom = base.join(format!("m{i}/pom.xml"));
+            let parent = "<project><parent><groupId>x</groupId><artifactId>parent</artifactId><version>1</version><relativePath/></parent>";
+            fs::write(&pom, fs::read_to_string(&pom).unwrap().replace("<project>", parent)).unwrap();
+        }
+    });
+    f.reload_all(RequestId::next(), false).await.unwrap();
+    let pom = f.members[1].join("pom.xml");
+    fs::write(&pom, fs::read_to_string(&pom).unwrap().replace("</project>", "<name>n</name></project>")).unwrap();
+    for member in &f.members {
+        fs::remove_file(member.join("ran")).unwrap();
+    }
+    let stale = ops::build::build_model(&f.host, WINDOW).await.unwrap().maven.unwrap().stale_roots.unwrap();
+    assert_eq!(stale.len(), 3);
+    let mut model = None;
+    let request = RequestId::next();
+    for (i, dir) in stale.into_iter().enumerate() {
+        let (tool, channel) = (BuildTool::Maven, ops::Channel::new(|_| {}));
+        let reply =
+            ops::build::build_sync(&f.host, WINDOW, tool, request, false, vec![], Some(dir), channel, i < 2, true)
+                .await;
+        model = reply.unwrap();
+    }
+    assert!(!f.ran(0) && f.ran(1) && f.ran(2));
+    let maven = model.unwrap().maven.unwrap();
+    assert!(!maven.stale && maven.sync_error.is_none());
 }

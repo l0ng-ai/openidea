@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.ru.md">Русский</a> · 日本語 · <a href="README.ar.md">العربية</a>
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · 日本語 · <a href="README.ar.md">العربية</a>
 </p>
 
 <p align="center">
@@ -40,15 +40,6 @@ macOS では Homebrew を使ってインストールすることもできます�
 ```bash
 brew install --cask l0ng-ai/tap/openidea
 ```
-
-## スポンサー
-
-<table>
-  <tr>
-    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="150"></a></td>
-    <td><strong>HuaLongAI</strong> による本プロジェクトへのスポンサーシップに感謝します！<br>HuaLongAI は Codex、DeepSeek、Claude モデル向けの安定した高効率 API リレーサービスで、公式ソースへの 100% 直接アクセス、劣化のないモデル、99.2% 以上の平均 SLA を提供しています。1 行単位で確認可能な透明性の高いトークン従量課金に加え、法人契約や請求書発行にも対応しています。<a href="https://openidea.hualong-ai.com/">OpenIDEA 経由で登録すると $2 分の無料クレジットを獲得できます。</a></td>
-  </tr>
-</table>
 
 ## ベンチマーク
 
@@ -88,7 +79,7 @@ IDEA は Python をより深く解析するため、双方の「準備完了」�
 
 - WeChat グループ — スキャンして参加：
 
-  <img src=".github/assets/wechat-group-8.png" alt="WeChat グループ QR コード" width="200">
+  <img src=".github/assets/wechat-group-9.png" alt="WeChat グループ QR コード" width="200">
 
 - コントリビュート：[CONTRIBUTING.md](CONTRIBUTING.md) と[コントリビューター向けドキュメント](https://openidea.sh/en/contribute/setup)を参照してください。
 

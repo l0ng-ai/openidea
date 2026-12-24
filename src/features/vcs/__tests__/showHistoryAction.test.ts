@@ -43,7 +43,7 @@ afterEach(() => {
   for (const key of ["vcsAvailable", "projectViewFocus", "editorFocus"]) clearContext(key);
 });
 
-describe("Show History for File", () => {
+describe("Show History", () => {
   it("uses the selected project root when the tree has the lead without keyboard focus", async () => {
     selectRoot();
     await executeAction("vcs.showHistory");

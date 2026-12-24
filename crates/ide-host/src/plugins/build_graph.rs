@@ -1,6 +1,7 @@
 //! `build.dependencies`: the Dependency Analyzer's Maven / Gradle trees as the flat
 //! list the plugin API passes (records can't nest), each module a root.
 
+use ide_build::maven::artifact_file;
 use ide_build::{BuildModel, GradleDependency, GradleReport, MavenDependency, MavenModel, MavenProject, Omission};
 use ide_core::ipc_path::to_ipc;
 use ide_core::settings::{ArtifactKind as SettingsArtifactKind, Settings};
@@ -427,7 +428,9 @@ fn push_maven_deps(
                 d.classifier.clone(),
             );
             *size_cache.entry(key).or_insert_with(|| {
-                artifact_file_size(r, &d.group_id, &d.artifact_id, coord_version, &d.kind, d.classifier.as_deref())
+                let classifier = d.classifier.as_deref();
+                let file = artifact_file(r, &d.group_id, &d.artifact_id, coord_version, &d.kind, classifier)?;
+                std::fs::metadata(file).ok().filter(|m| m.is_file()).map(|m| m.len())
             })
         });
         let idx = out.len() as u32;
@@ -447,42 +450,6 @@ fn push_maven_deps(
         push_maven_deps(out, &d.children, idx, repo, size_cache)?;
     }
     Ok(())
-}
-
-fn artifact_file_size(
-    repo: &Path,
-    group: &str,
-    artifact: &str,
-    version: &str,
-    kind: &str,
-    classifier: Option<&str>,
-) -> Option<u64> {
-    if group.is_empty() || artifact.is_empty() || version.is_empty() {
-        return None;
-    }
-    let (ext, effective_classifier) = match kind {
-        "" | "jar" | "bundle" | "maven-plugin" | "ejb" | "eclipse-plugin" => ("jar", classifier),
-        "test-jar" => ("jar", classifier.or(Some("tests"))),
-        other => (other, classifier),
-    };
-    let mut path = repo.to_path_buf();
-    for seg in group.split('.') {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(['/', '\\', '\0']) {
-            return None;
-        }
-        path.push(seg);
-    }
-    if artifact == "." || artifact == ".." || version == "." || version == ".." {
-        return None;
-    }
-    path.push(artifact);
-    path.push(version);
-    let file_name = match effective_classifier.filter(|c| !c.is_empty()) {
-        Some(c) => format!("{artifact}-{version}-{c}.{ext}"),
-        None => format!("{artifact}-{version}.{ext}"),
-    };
-    path.push(file_name);
-    std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len())
 }
 
 #[cfg(test)]

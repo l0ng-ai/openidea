@@ -45,6 +45,52 @@ it("marks only rendered Markdown fences for copying", () => {
   ]);
 });
 
+describe("alerts", () => {
+  const html = (source: string, breaks = false) => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(source, { breaks });
+    return root;
+  };
+  const alert = (root: HTMLElement) => {
+    const aside = root.querySelector("aside");
+    return aside && [aside.dataset.mdxCallout, ...[...aside.children].map((child) => child.textContent?.trim())];
+  };
+
+  it.each([
+    ["NOTE", "note", "Note"],
+    ["TIP", "tip", "Tip"],
+    ["IMPORTANT", "important", "Important"],
+    ["WARNING", "warning", "Warning"],
+    ["CAUTION", "danger", "Caution"],
+    ["note", "note", "Note"],
+  ])("shows a quote that starts with [!%s] as an alert", (marker, kind, title) => {
+    expect(alert(html(`> [!${marker}]\n> Read **this** first.\n>\n> - one`))).toEqual([
+      kind,
+      title,
+      "Read this first.",
+      "one",
+    ]);
+  });
+
+  it("drops the marker line with hard breaks, trailing blanks and a separate paragraph", () => {
+    expect(alert(html("> [!TIP]\n> Text", true))).toEqual(["tip", "Tip", "Text"]);
+    expect(alert(html("> [!TIP]  \n> Text"))).toEqual(["tip", "Tip", "Text"]);
+    expect(alert(html("> [!TIP]\n>\n> Text"))).toEqual(["tip", "Tip", "Text"]);
+    expect(html("> [!TIP]\n> `code` & more").querySelector("aside")!.innerHTML).toContain(
+      "<p><code>code</code> &amp; more</p>",
+    );
+  });
+
+  it.each(["> [!NOTE] Same line", "> [!OTHER]\n> Text", "> Text\n> [!NOTE]", "> [!NOTE]", "[!NOTE]\nText"])(
+    "keeps %j as written",
+    (source) => {
+      const root = html(source);
+      expect(root.querySelector("aside")).toBeNull();
+      expect(root.textContent).toContain(source.includes("OTHER") ? "[!OTHER]" : "[!NOTE]");
+    },
+  );
+});
+
 describe("front matter", () => {
   const skill =
     "---\nname: review\ndescription: Reviews a diff: bugs first\ntools:\n  - Read\n  - Grep\nmeta:\n  owner: team\n---\n\n# Review\n\nBody\n";
@@ -411,6 +457,14 @@ describe("markdown preview rendering", () => {
     root.innerHTML = renderMarkdown("## Same\n\n## Same\n");
     expect([...root.querySelectorAll("h2")].map((h) => h.id)).toEqual(["user-content-same", "user-content-same-1"]);
     expect(slugify("Hello, World! v2")).toBe("hello-world-v2");
+  });
+
+  it("makes heading anchors from the visible text, as GitHub does", () => {
+    const text = "## [1.2.0](https://example.com/v1.2.0) `<T>` _x_\n\n## हिन्दी\n";
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(text);
+    expect([...root.querySelectorAll("h2")].map((h) => h.id)).toEqual(["user-content-120-t-x", "user-content-हिन्दी"]);
+    expect(headingLine(text, "120-t-x")).toBe(0);
   });
 
   it("reserves literal and generated heading anchors in document order", () => {

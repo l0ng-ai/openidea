@@ -1,18 +1,26 @@
 import { describe, expect, it } from "vitest";
-import type { DbColumnInfo, DbDriver, DbIndexInfo, DbTableDetails } from "@/platform/ipc";
+import type { DbColumnInfo, DbDriver, DbForeignKey, DbIndexInfo, DbTableDetails } from "@/platform/ipc";
 import {
+  canAlterForeignKey,
   canAlterIndex,
   canChangePrimaryKey,
+  checkDraftOf,
   createIndexSql,
   createTableKeySql,
   dropIndexSql,
+  foreignKeyDraftOf,
   indexDraftOf,
   keyName,
   keySupport,
+  referenceableColumns,
+  referentialActions,
+  type CheckDraft,
+  type ForeignKeyDraft,
   type IndexDraft,
   grantMatrix,
   grantsSupported,
   hasTableProperties,
+  mysqlRowFormats,
   propertySupport,
   tablePropertiesOf,
   type TableProperties,
@@ -30,6 +38,7 @@ import {
   dropSql,
   ident,
   reference,
+  columnReference,
   canRename,
   renameSql,
   renameDatabaseSql,
@@ -112,6 +121,16 @@ describe("database object SQL", () => {
     expect(reference("postgres", { kind: "column", schema: "public", name: "users", column: "email" })).toBe(
       "public.users.email",
     );
+  });
+
+  it("copies column references per dialect, omitting missing levels and qualifying attached catalogs", () => {
+    expect(columnReference("postgres", "public", "users", "email")).toBe("public.users.email");
+    expect(columnReference("postgres", "", "users", "email")).toBe("users.email");
+    expect(columnReference("sqlite", "main", "users", "email")).toBe("users.email");
+    expect(columnReference("mysql", "my db", "order", "user id")).toBe("`my db`.`order`.`user id`");
+    expect(columnReference("postgres", "public", "Users", "Email Address")).toBe('public."Users"."Email Address"');
+    expect(columnReference("jdbc", "main", "users", "email", "other")).toBe('"other"."main"."users"."email"');
+    expect(columnReference("jdbc", "", "users", "email", "other")).toBe('"other"."users"."email"');
   });
 
   it("drops an Oracle package with neither IF EXISTS nor CASCADE", () => {
@@ -223,6 +242,44 @@ describe("database object SQL", () => {
       "alter table app.users change column name name varchar(40) default '' not null;",
     ]);
   });
+
+  it("alters and renames SQL Server tables in T-SQL", () => {
+    const orders = [col("id", "int", { primaryKey: true, nullable: false }), col("state", "varchar(10)")];
+    expect(renameSql("sqlServer", { kind: "table", schema: "shop", name: "orders" }, "sales")).toBe(
+      "exec sp_rename N'shop.orders', N'sales';",
+    );
+    expect(renameSql("sqlServer", { kind: "column", schema: "shop", name: "orders", column: "state" }, "status")).toBe(
+      "exec sp_rename N'shop.orders.state', N'status', N'COLUMN';",
+    );
+    expect(renameSql("sqlServer", { kind: "view", schema: "my shop", name: "open" }, "open orders")).toBe(
+      "exec sp_rename N'[my shop].open', N'open orders';",
+    );
+    const d = orders.map(draftOf);
+    d[1] = { ...d[1]!, name: "status", dataType: "varchar(40)", notNull: true };
+    d.push({
+      key: 9,
+      original: null,
+      name: "note",
+      dataType: "varchar(20)",
+      notNull: false,
+      default: "",
+      primaryKey: false,
+      comment: "",
+      dropped: false,
+    });
+    expect(alterTableSql("sqlServer", "shop", "orders", "sales", d)).toEqual([
+      "exec sp_rename N'shop.orders.state', N'status', N'COLUMN';",
+      "alter table shop.orders alter column status varchar(40) not null;",
+      "alter table shop.orders add note varchar(20);",
+      "exec sp_rename N'shop.orders', N'sales';",
+    ]);
+    // A nullable column keeps its NULL: T-SQL's ALTER COLUMN drops NOT NULL when it is left out.
+    const t = orders.map(draftOf);
+    t[1] = { ...t[1]!, dataType: "varchar(40)" };
+    expect(alterTableSql("sqlServer", "shop", "orders", "orders", t)).toEqual([
+      "alter table shop.orders alter column state varchar(40) null;",
+    ]);
+  });
 });
 
 describe("keys and indexes in Modify Table (DataGrip)", () => {
@@ -264,14 +321,14 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
   it("offers per engine only what its ALTER TABLE can do", () => {
     const offered = Object.fromEntries(drivers.map((d) => [d, keySupport(d)]));
     expect(offered).toEqual({
-      sqlite: { primaryKey: false, uniqueKey: false, index: true },
-      postgres: { primaryKey: true, uniqueKey: true, index: true },
-      mysql: { primaryKey: true, uniqueKey: true, index: true },
-      sqlServer: { primaryKey: true, uniqueKey: true, index: true },
-      clickhouse: { primaryKey: false, uniqueKey: false, index: false },
-      oracle: { primaryKey: true, uniqueKey: true, index: true },
-      snowflake: { primaryKey: true, uniqueKey: false, index: false },
-      jdbc: { primaryKey: false, uniqueKey: false, index: false },
+      sqlite: { primaryKey: false, uniqueKey: false, index: true, foreignKey: false, check: false },
+      postgres: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
+      mysql: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
+      sqlServer: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
+      clickhouse: { primaryKey: false, uniqueKey: false, index: false, foreignKey: false, check: false },
+      oracle: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
+      snowflake: { primaryKey: true, uniqueKey: false, index: false, foreignKey: false, check: false },
+      jdbc: { primaryKey: false, uniqueKey: false, index: false, foreignKey: false, check: false },
     });
   });
 
@@ -458,6 +515,254 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
   });
 });
 
+describe("check constraints in Modify Table (DataGrip)", () => {
+  const drivers: DbDriver[] = ["sqlite", "postgres", "mysql", "sqlServer", "clickhouse", "oracle", "snowflake", "jdbc"];
+  const lines = () => [col("id", "int", { nullable: false, primaryKey: true }), col("qty", "int")].map(draftOf);
+  const fresh = (extra: Partial<CheckDraft> = {}): CheckDraft => ({
+    key: 100,
+    original: null,
+    name: "lines_check",
+    expression: "qty > 0",
+    dropped: false,
+    ...extra,
+  });
+  const existing = checkDraftOf({ name: "lines_qty_check", expression: "(qty > 0)" }, 1);
+  const alter = (driver: DbDriver, checks: CheckDraft[], columns = lines()) =>
+    alterTableSql(driver, "app", "lines", "lines", columns, undefined, { indexes: [], checks });
+
+  it("adds and drops a check where the engine can, the drop first", () => {
+    const sql = Object.fromEntries(drivers.map((d) => [d, alter(d, [fresh(), { ...existing, dropped: true }])]));
+    const statements = [
+      "alter table app.lines drop constraint lines_qty_check;",
+      "alter table app.lines add constraint lines_check check (qty > 0);",
+    ];
+    expect(sql).toEqual({
+      sqlite: [],
+      postgres: statements,
+      mysql: statements,
+      sqlServer: statements,
+      clickhouse: [],
+      oracle: [
+        'alter table "app"."lines" drop constraint "lines_qty_check";',
+        'alter table "app"."lines" add constraint "lines_check" check (qty > 0);',
+      ],
+      snowflake: [],
+      jdbc: [],
+    });
+  });
+
+  it("keeps an existing check, and leaves out one without a name or an expression", () => {
+    expect(alter("postgres", [existing, fresh({ name: " " }), fresh({ expression: " " })])).toEqual([]);
+  });
+
+  it("drops a check before the column it tests, and adds one after the column it tests", () => {
+    const [id, qty] = lines();
+    const amount = { ...draftOf(col("amount", "int"), 9), original: null };
+    const sql = alter(
+      "postgres",
+      [{ ...existing, dropped: true }, fresh({ expression: "amount > 0" })],
+      [id!, { ...qty!, dropped: true }, amount],
+    );
+    expect(sql).toEqual([
+      "alter table app.lines drop constraint lines_qty_check;",
+      "alter table app.lines drop column qty;",
+      "alter table app.lines add column amount int;",
+      "alter table app.lines add constraint lines_check check (amount > 0);",
+    ]);
+  });
+
+  it("adds the checks of a new table after its create table", () => {
+    expect(createTableKeySql("postgres", "app", "lines", [], [], [fresh()])).toEqual([
+      "alter table app.lines add constraint lines_check check (qty > 0);",
+    ]);
+  });
+});
+
+describe("foreign keys in Modify Table (DataGrip)", () => {
+  const drivers: DbDriver[] = ["sqlite", "postgres", "mysql", "sqlServer", "clickhouse", "oracle", "snowflake", "jdbc"];
+  const schemaOf: Record<DbDriver, string> = {
+    sqlite: "main",
+    postgres: "public",
+    mysql: "app",
+    sqlServer: "dbo",
+    clickhouse: "default",
+    oracle: "APP",
+    snowflake: "APP",
+    jdbc: "app",
+  };
+  const orders = () =>
+    [col("id", "int", { nullable: false, primaryKey: true }), col("customer_id", "int"), col("region", "int")].map(
+      draftOf,
+    );
+  const fresh = (extra: Partial<ForeignKeyDraft> = {}): ForeignKeyDraft => ({
+    key: 100,
+    original: null,
+    name: "orders_customers_fk",
+    columns: ["customer_id"],
+    refSchema: "",
+    refTable: "customers",
+    refColumns: ["id"],
+    onDelete: "noAction",
+    onUpdate: "noAction",
+    dropped: false,
+    ...extra,
+  });
+  const existing = (schema: string, extra: Partial<DbForeignKey> = {}): DbForeignKey => ({
+    schema,
+    table: "orders",
+    columns: ["customer_id"],
+    refSchema: schema,
+    refTable: "customers",
+    refColumns: ["id"],
+    name: "orders_customer_fk",
+    onDelete: "cascade",
+    onUpdate: "noAction",
+    ...extra,
+  });
+
+  it("adds a foreign key with its actions where the engine can", () => {
+    const add = (driver: DbDriver) =>
+      alterTableSql(driver, schemaOf[driver], "orders", "orders", orders(), undefined, {
+        indexes: [],
+        foreignKeys: [fresh({ onDelete: "cascade" })],
+      });
+    expect(Object.fromEntries(drivers.map((d) => [d, add(d)]))).toEqual({
+      sqlite: [],
+      postgres: [
+        "alter table public.orders add constraint orders_customers_fk foreign key (customer_id) references public.customers (id) on delete cascade;",
+      ],
+      mysql: [
+        "alter table app.orders add constraint orders_customers_fk foreign key (customer_id) references app.customers (id) on delete cascade;",
+      ],
+      sqlServer: [
+        "alter table dbo.orders add constraint orders_customers_fk foreign key (customer_id) references dbo.customers (id) on delete cascade;",
+      ],
+      clickhouse: [],
+      oracle: [
+        'alter table APP."orders" add constraint "orders_customers_fk" foreign key ("customer_id") references APP."customers" ("id") on delete cascade;',
+      ],
+      snowflake: [],
+      jdbc: [],
+    });
+  });
+
+  it("writes only the actions that differ from the default, and references another schema by name", () => {
+    const add = (k: Partial<ForeignKeyDraft>) =>
+      alterTableSql("postgres", "public", "orders", "orders", orders(), undefined, {
+        indexes: [],
+        foreignKeys: [fresh(k)],
+      });
+    expect(add({ onDelete: "setNull", onUpdate: "restrict" })).toEqual([
+      "alter table public.orders add constraint orders_customers_fk foreign key (customer_id) references public.customers (id) on delete set null on update restrict;",
+    ]);
+    expect(add({ refSchema: "sales", columns: ["region", "customer_id"], refColumns: ["region", "id"] })).toEqual([
+      "alter table public.orders add constraint orders_customers_fk foreign key (region, customer_id) references sales.customers (region, id);",
+    ]);
+  });
+
+  it("references the columns of primary and unique keys, and of unique indexes except on Oracle", () => {
+    const columns = ["id", "code", "email", "note"].map((n) => col(n, "int", { primaryKey: n === "id" }));
+    const indexes: DbIndexInfo[] = [
+      { name: "customers_code_key", unique: true, columns: ["code"], key: "unique" },
+      { name: "customers_email", unique: true, columns: ["email"] },
+      { name: "customers_note", unique: false, columns: ["note"] },
+    ];
+    expect([...referenceableColumns("postgres", columns, indexes)]).toEqual(["id", "code", "email"]);
+    expect([...referenceableColumns("oracle", columns, indexes)]).toEqual(["id", "code"]);
+    expect([...referenceableColumns("postgres", [col("note", "int")], [])]).toEqual([]);
+  });
+
+  it("leaves out a foreign key that is not complete yet", () => {
+    for (const k of [
+      { name: " " },
+      { refTable: "" },
+      { columns: [], refColumns: [] },
+      { refColumns: [""] },
+      { columns: ["region", "customer_id"], refColumns: ["id"] },
+    ])
+      expect(
+        alterTableSql("postgres", "public", "orders", "orders", orders(), undefined, {
+          indexes: [],
+          foreignKeys: [fresh(k)],
+        }),
+      ).toEqual([]);
+  });
+
+  it("drops an existing foreign key by its name, and keeps it unless dropped", () => {
+    const drop = (driver: DbDriver) =>
+      alterTableSql(driver, schemaOf[driver], "orders", "orders", orders(), undefined, {
+        indexes: [],
+        foreignKeys: [{ ...foreignKeyDraftOf(existing(schemaOf[driver]), 1), dropped: true }],
+      });
+    expect(Object.fromEntries(drivers.map((d) => [d, drop(d)]))).toEqual({
+      sqlite: [],
+      postgres: ["alter table public.orders drop constraint orders_customer_fk;"],
+      mysql: ["alter table app.orders drop foreign key orders_customer_fk;"],
+      sqlServer: ["alter table dbo.orders drop constraint orders_customer_fk;"],
+      clickhouse: [],
+      oracle: ['alter table APP."orders" drop constraint "orders_customer_fk";'],
+      snowflake: [],
+      jdbc: [],
+    });
+    const kept = foreignKeyDraftOf(existing("public"), 1);
+    expect(kept).toMatchObject({ name: "orders_customer_fk", onDelete: "cascade", onUpdate: "noAction" });
+    expect(
+      alterTableSql("postgres", "public", "orders", "orders", orders(), undefined, {
+        indexes: [],
+        foreignKeys: [{ ...kept, onDelete: "restrict" }],
+      }),
+    ).toEqual([]);
+    // Without a name there is nothing to drop it by.
+    expect(canAlterForeignKey("postgres", foreignKeyDraftOf(existing("public", { name: null }), 1))).toBe(false);
+    expect(canAlterForeignKey("postgres", kept)).toBe(true);
+    expect(canAlterForeignKey("sqlite", kept)).toBe(false);
+  });
+
+  it("drops foreign keys first and adds them last, after the primary key they may reference", () => {
+    const d = orders();
+    d[0] = { ...d[0]!, primaryKey: false };
+    d[1] = { ...d[1]!, primaryKey: true, notNull: true };
+    d[2] = { ...d[2]!, dropped: true };
+    expect(
+      alterTableSql("postgres", "public", "orders", "orders", d, undefined, {
+        primaryKeyName: "orders_pkey",
+        indexes: [],
+        foreignKeys: [
+          { ...foreignKeyDraftOf(existing("public", { columns: ["region"] }), 1), dropped: true },
+          fresh({ name: "orders_parent_fk", columns: ["id"], refTable: "orders", refColumns: ["customer_id"] }),
+        ],
+      }),
+    ).toEqual([
+      "alter table public.orders drop constraint orders_customer_fk;",
+      "alter table public.orders drop constraint orders_pkey;",
+      "alter table public.orders alter column customer_id set not null;",
+      "alter table public.orders drop column region;",
+      "alter table public.orders add constraint orders_pk primary key (customer_id);",
+      "alter table public.orders add constraint orders_parent_fk foreign key (id) references public.orders (customer_id);",
+    ]);
+  });
+
+  it("adds a new table's foreign keys after its create table", () => {
+    expect(createTableKeySql("mysql", "app", "orders", [], [fresh()])).toEqual([
+      "alter table app.orders add constraint orders_customers_fk foreign key (customer_id) references app.customers (id);",
+    ]);
+  });
+
+  it("offers the actions each engine has", () => {
+    expect(referentialActions("postgres").onDelete).toEqual([
+      "noAction",
+      "restrict",
+      "cascade",
+      "setNull",
+      "setDefault",
+    ]);
+    expect(referentialActions("mysql").onUpdate).toEqual(["noAction", "restrict", "cascade", "setNull"]);
+    expect(referentialActions("sqlServer").onDelete).toEqual(["noAction", "cascade", "setNull", "setDefault"]);
+    expect(referentialActions("oracle")).toEqual({ onDelete: ["noAction", "cascade", "setNull"], onUpdate: [] });
+    expect(referentialActions("clickhouse")).toEqual({ onDelete: [], onUpdate: [] });
+  });
+});
+
 describe("table and column comments", () => {
   const commented = [col("id", "INTEGER", { primaryKey: true }), col("note", "TEXT", { comment: "Free text" })];
 
@@ -520,6 +825,62 @@ describe("table and column comments", () => {
       "comment on column public.t.note is 'Free text';",
     ]);
     expect(commentsSupported("sqlite")).toBe(false);
+  });
+});
+
+describe("SQL Server columns in Modify Table", () => {
+  const orders = [
+    col("id", "int", { primaryKey: true, nullable: false }),
+    col("state", "varchar(10)", { default: "('new')", defaultConstraint: "DF__orders__state" }),
+    col("note", "nvarchar(max)"),
+  ];
+  const change = (i: number, edit: Partial<ColumnDraft>) =>
+    alterTableSql(
+      "sqlServer",
+      "dbo",
+      "orders",
+      "orders",
+      orders.map(draftOf).map((c, n) => (n === i ? { ...c, ...edit } : c)),
+    );
+
+  it("adds, renames and drops a column", () => {
+    const added = { ...draftOf(col("qty", "int", { nullable: false, default: "0" }), 9), original: null };
+    expect(alterTableSql("sqlServer", "dbo", "orders", "orders", [...orders.map(draftOf), added])).toEqual([
+      "alter table dbo.orders add qty int default 0 not null;",
+    ]);
+    expect(change(2, { name: "remark" })).toEqual(["exec sp_rename N'dbo.orders.note', N'remark', N'COLUMN';"]);
+    expect(change(2, { dropped: true })).toEqual(["alter table dbo.orders drop column note;"]);
+    // A default is a constraint the column can't be dropped with.
+    expect(change(1, { dropped: true })).toEqual([
+      "alter table dbo.orders drop constraint DF__orders__state;",
+      "alter table dbo.orders drop column state;",
+    ]);
+  });
+
+  it("changes a column's type and nullability in one statement, without its default", () => {
+    expect(change(2, { notNull: true })).toEqual(["alter table dbo.orders alter column note nvarchar(max) not null;"]);
+    expect(change(1, { notNull: true })).toEqual(["alter table dbo.orders alter column state varchar(10) not null;"]);
+    expect(change(1, { name: "the state", dataType: "varchar(40)" })).toEqual([
+      "exec sp_rename N'dbo.orders.state', N'the state', N'COLUMN';",
+      "alter table dbo.orders drop constraint DF__orders__state;",
+      "alter table dbo.orders alter column [the state] varchar(40) null;",
+      "alter table dbo.orders add constraint DF__orders__state default ('new') for [the state];",
+    ]);
+  });
+
+  it("sets, changes and drops a default", () => {
+    expect(change(2, { default: "'-'" })).toEqual(["alter table dbo.orders add default '-' for note;"]);
+    expect(change(1, { default: "'open'" })).toEqual([
+      "alter table dbo.orders drop constraint DF__orders__state;",
+      "alter table dbo.orders add constraint DF__orders__state default 'open' for state;",
+    ]);
+    expect(change(1, { default: "" })).toEqual(["alter table dbo.orders drop constraint DF__orders__state;"]);
+  });
+
+  it("escapes odd names in sp_rename", () => {
+    expect(renameSql("sqlServer", { kind: "view", schema: "dbo", name: "o'd]d" }, "it's]")).toBe(
+      "exec sp_rename N'dbo.[o''d]]d]', N'it''s]';",
+    );
   });
 });
 
@@ -750,8 +1111,10 @@ describe("table properties in Modify Table", () => {
 
   it("shows the properties the catalog reports", () => {
     expect(original).toEqual({
+      accessMethod: "heap",
       owner: "loader",
       tablespace: "pg_default",
+      rowFormat: "",
       storageOptions: "fillfactor=70, toast.autovacuum_enabled=false",
       persistence: "unlogged",
     });
@@ -808,12 +1171,98 @@ describe("table properties in Modify Table", () => {
     ).toEqual([]);
   });
 
-  it.each<DbDriver>(["mysql", "sqlite", "oracle", "sqlServer", "snowflake", "clickhouse"])(
+  describe("on MySQL", () => {
+    const packed = tablePropertiesOf(
+      details({
+        accessMethod: "InnoDB",
+        tablespace: "",
+        storageOptions: [
+          ["row_format", "compressed"],
+          ["key_block_size", "8"],
+          ["stats_persistent", "1"],
+        ],
+      }),
+    );
+    const change = (value: Partial<TableProperties>, keys?: Parameters<typeof alterTableSql>[6]) =>
+      alterTableSql("mysql", "shop", "orders", "orders", users.map(draftOf), undefined, keys, {
+        original: packed,
+        value: { ...packed, ...value },
+      });
+
+    it.each<[string, Partial<TableProperties>, string[]]>([
+      ["nothing changed", {}, []],
+      ["the engine", { accessMethod: "MyISAM" }, ["alter table shop.orders engine = MyISAM;"]],
+      ["the tablespace", { tablespace: "fast" }, ["alter table shop.orders tablespace fast;"]],
+      ["the row format", { rowFormat: "default" }, ["alter table shop.orders row_format = default;"]],
+      [
+        "an option, whatever its case",
+        { storageOptions: "Key_Block_Size=4, STATS_PERSISTENT=1" },
+        ["alter table shop.orders key_block_size = 4;"],
+      ],
+      // MySQL has no `reset`, and `key_block_size = default` is a syntax error.
+      [
+        "removed options",
+        { storageOptions: "" },
+        ["alter table shop.orders key_block_size = 0, stats_persistent = default;"],
+      ],
+      [
+        "string options",
+        {
+          storageOptions: "key_block_size=8, stats_persistent=1, compression=zlib, encryption=Y",
+        },
+        ["alter table shop.orders compression = 'zlib', encryption = 'Y';"],
+      ],
+      [
+        "everything in one statement",
+        { accessMethod: "InnoDB2", tablespace: "fast", rowFormat: "dynamic", storageOptions: "stats_persistent=1" },
+        ["alter table shop.orders engine = InnoDB2, row_format = dynamic, key_block_size = 0, tablespace fast;"],
+      ],
+      ["cleared engine and tablespace", { accessMethod: " ", tablespace: "" }, []],
+    ])("changes %s", (_, value, sql) => {
+      expect(change(value)).toEqual(sql);
+    });
+
+    it("offers the row formats the engine takes, and always the current one", () => {
+      expect(packed.rowFormat).toBe("compressed");
+      expect(packed.storageOptions).toBe("key_block_size=8, stats_persistent=1");
+      expect(mysqlRowFormats("MyISAM", "fixed")).toEqual(["fixed", "default", "dynamic", "compressed"]);
+      expect(mysqlRowFormats("InnoDB", "page")).toContain("page");
+      expect(mysqlRowFormats("CSV", "")).toEqual(["default"]);
+    });
+
+    it("changes the engine between the dropped and the added keys", () => {
+      const old = indexDraftOf({ name: "old", unique: false, columns: ["id"] }, 1)!;
+      const sql = change(
+        { accessMethod: "MyISAM" },
+        {
+          indexes: [
+            { ...old, dropped: true },
+            { ...old, key: 2, name: "new", original: null },
+          ],
+          foreignKeys: [],
+        },
+      );
+      expect(sql.map((s) => /engine|old|new/.exec(s)?.[0])).toEqual(["old", "engine", "new"]);
+    });
+  });
+
+  it.each<DbDriver>(["sqlite", "oracle", "sqlServer", "snowflake", "clickhouse"])(
     "changes no property on %s",
     (driver) => {
       expect(Object.values(propertySupport(driver)).some(Boolean)).toBe(false);
       expect(
-        alter({ owner: "x", tablespace: "y", storageOptions: "", persistence: "permanent" }, "bulk", driver),
+        alter(
+          {
+            accessMethod: "z",
+            owner: "x",
+            tablespace: "y",
+            rowFormat: "w",
+            storageOptions: "",
+            persistence: "permanent",
+          },
+          "bulk",
+          driver,
+        ),
       ).toEqual([]);
     },
   );

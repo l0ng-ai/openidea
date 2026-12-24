@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · العربية
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · العربية
 </p>
 
 <p align="center" dir="rtl">
@@ -46,15 +46,6 @@ brew install --cask l0ng-ai/tap/openidea
 ```
 
 <div dir="rtl">
-
-## الرعاة
-
-<table>
-  <tr>
-    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="150"></a></td>
-    <td>شكرًا لـ <strong>HuaLongAI</strong> على رعاية هذا المشروع!<br>HuaLongAI خدمة وسيطة (relay) مستقرة وفعّالة لواجهات API الخاصة بنماذج Codex وDeepSeek وClaude، توفّر وصولًا مباشرًا بنسبة 100% إلى المصادر الرسمية، ونماذج غير منقوصة، ومستوى خدمة (SLA) يتجاوز متوسطه 99.2%. وتقدّم فوترة شفافة على مستوى الرمز (token) يمكنك التحقق منها سطرًا بسطر، إضافة إلى عقود للمؤسسات وفواتير. <a href="https://openidea.hualong-ai.com/">سجّل عبر OpenIDEA لتحصل على رصيد مجاني بقيمة دولارين ($2).</a></td>
-  </tr>
-</table>
 
 ## قياس الأداء
 
@@ -95,7 +86,7 @@ Windows 11، بمعالج AMD من 32 نواة، وذاكرة RAM بسعة 62 GB
 
 - مجموعة WeChat: امسح الرمز للانضمام:
 
-  <img src=".github/assets/wechat-group-8.png" alt="رمز QR لمجموعة WeChat" width="200">
+  <img src=".github/assets/wechat-group-9.png" alt="رمز QR لمجموعة WeChat" width="200">
 
 - المساهمة: راجع [CONTRIBUTING.md](CONTRIBUTING.md) و[توثيق المساهمين](https://openidea.sh/en/contribute/setup).
 

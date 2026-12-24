@@ -10,7 +10,7 @@
 use super::*;
 use crate::conversation::Conversation;
 use crate::model::AgentSubagentStatus;
-use crate::{AgentEntry, AgentToolStatus, timeline::Timeline};
+use crate::{AgentEntry, AgentTokens, AgentToolStatus, timeline::Timeline};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
@@ -448,7 +448,13 @@ impl Cli for Replay {
             token.cancelled().await;
             drop(cli_out);
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -463,6 +469,12 @@ struct Replayed {
 impl Replayed {
     fn result(&self, label: &str) -> &Result<Value, String> {
         &self.outcome.iter().find(|(l, _)| l == label).unwrap().1
+    }
+
+    /// The tokens reported so far: `(input, cached, output)` of every update.
+    fn tokens(&self) -> Vec<(u32, u32, u32)> {
+        let updates = self.h.updates(&self.session, crate::TOKENS_UPDATE);
+        updates.iter().map(tokens_of_update).collect()
     }
 
     fn stop(&self, label: &str) -> String {
@@ -481,6 +493,11 @@ impl Replayed {
     fn steers(&self) -> Vec<(String, String)> {
         self.h.seen.lock().steers.iter().map(|(method, id, _)| (method.clone(), id.clone())).collect()
     }
+}
+
+fn tokens_of_update(update: &Value) -> (u32, u32, u32) {
+    let t: AgentTokens = serde_json::from_value(update["tokens"].clone()).unwrap();
+    (t.input, t.cached, t.output)
 }
 
 fn replay_cli(processes: Vec<Vec<Frame>>) -> Arc<Replay> {
@@ -702,6 +719,8 @@ async fn replay_multi_turn() {
     let r = replay("multi_turn").await;
     assert_eq!((r.stop("first"), r.stop("second")), ("end_turn".into(), "end_turn".into()));
     assert!(r.h.text(&r.session, "agent_message_chunk").contains("PEACH"));
+    // `modelUsage` counts the whole process: the second turn is what it grew by.
+    assert_eq!(r.tokens(), [(31107, 14824, 103), (32811, 29923, 68)]);
 }
 
 /// A session's ultracode switch, as the recorded CLI reports it: listed because the CLI offers
@@ -935,6 +954,8 @@ async fn replay_interrupt() {
     assert_eq!(r.stop("cancelled"), "cancelled");
     assert_eq!(r.stop("again"), "end_turn");
     assert!(r.sent(0).iter().any(|m| m["request"]["subtype"] == "interrupt"));
+    // The first turn was stopped before it used anything.
+    assert_eq!(r.tokens(), [(0, 0, 0), (31169, 14824, 23)]);
 }
 
 const TAKEN: &str = "_openidea/steer_taken";
@@ -949,6 +970,8 @@ async fn replay_steer() {
     let steer = r.sent(0).into_iter().filter(|m| m["type"] == "user").nth(1).unwrap();
     assert_eq!(steer["priority"], "next");
     assert!(steer["uuid"].as_str().unwrap().ends_with(history::STEER_MARK));
+    // Reported although the turn ended with the steer, just before its result.
+    assert_eq!(r.tokens(), [(99077, 68953, 233)]);
     // Taken when the tool finished, before the answer that heeds it.
     let seen = r.h.seen.lock();
     let [(method, id, at)] = seen.steers.as_slice() else { panic!("{:?}", seen.steers) };
@@ -984,6 +1007,13 @@ async fn replay_steer_send_now() {
     assert_eq!(interrupt["request"]["send_now"], true);
     assert_eq!(interrupt["request"]["message_uuid"], steer["uuid"]);
     assert_eq!(r.steers(), [(TAKEN.to_owned(), "s1".to_owned())]);
+    // The interrupted request, the one that took the steer, and what Claude did on its own
+    // when a background task ended.
+    assert_eq!(r.tokens(), [(29792, 13631, 90), (68526, 63253, 393), (68874, 68134, 237)]);
+    // The last ones come before that run's end, after which a queued prompt may start.
+    let seen = r.h.seen.lock();
+    let last = |kind: &str| seen.updates.iter().rposition(|(_, u)| u["sessionUpdate"] == kind);
+    assert!(last(crate::TOKENS_UPDATE) < last(SESSION_STATE_UPDATE));
 }
 
 /// A turn that ends while Claude Code still holds a steer withdraws it, so it can't run on
@@ -1037,6 +1067,8 @@ async fn replay_subagent() {
     assert!(messages.iter().any(|m| m["recipientSessionId"] == child));
     let answer = messages.iter().find(|m| m["senderSessionId"] == child).expect("the answer");
     assert_eq!(answer["content"][0]["text"], "sub");
+    // The subagent's tokens are only in `modelUsage`: `usage` has 44,805 cached.
+    assert_eq!(r.tokens(), [(115_041, 68501, 450)]);
     // Its own work is in its own session.
     assert!(!r.h.updates(&child, "tool_call").is_empty() || !r.h.updates(&child, "agent_message_chunk").is_empty());
 }
@@ -1053,7 +1085,8 @@ async fn a_reloaded_session_knows_its_subagents() {
                 "task_id": "a1", "run_id": "second", "tool_use_id": "send", "is_backgrounded": true})),
                 Frame::Cli(json!({"type": "control_request", "request_id": "ask", "request": {
                 "subtype": "can_use_tool", "agent_id": "a1", "tool_use_id": "bash", "tool_name": "Bash",
-                "input": {"command": "sleep 1"}}})),
+                "input": {"command": "sleep 1"},
+                "decision_reason": "confirm", "decision_reason_type": "hook"}})),
                 Frame::Shim(json!({"type": "control_response"})),
             ],
         );
@@ -1077,6 +1110,7 @@ async fn a_reloaded_session_knows_its_subagents() {
         let seen = h.seen.lock();
         assert_eq!(seen.asked.len(), 1);
         assert_eq!(seen.asked[0]["sessionId"], "child", "{status}");
+        assert_eq!(security::explicit_ask(&seen.asked[0]), Some(&json!({"reason": "confirm"})));
     }
 }
 
@@ -1091,6 +1125,28 @@ async fn replay_resume() {
     assert!(r.h.text(&r.session, "agent_message_chunk").contains("MANGO"));
     let args = r.cli.launched.lock()[1].clone();
     assert!(args.windows(2).any(|w| w == ["--resume", r.session.as_str()]), "{args:?}");
+    // The resumed process counts from zero.
+    assert_eq!(r.tokens().last(), Some(&(30252, 15445, 6)));
+}
+
+#[test]
+fn a_new_process_counts_its_tokens_from_zero() {
+    let mut t = Translator::new("s", PathBuf::from("/w"), true);
+    let mut used = |process: bool, input: u32| {
+        if process {
+            t.new_process();
+        }
+        let out = t.on_result(&json!({"modelUsage": {"x": {"inputTokens": input, "outputTokens": 1}}}));
+        tokens_of_update(&out.last().unwrap().update).0
+    };
+    assert_eq!((used(true, 100), used(false, 150)), (100, 50));
+    // Even when its first result is above the old process's last one.
+    assert_eq!(used(true, 500), 500);
+    // A process that starts over by itself.
+    assert_eq!(used(false, 20), 20);
+    assert!(
+        t.on_result(&json!({"total_cost_usd": 0.5})).iter().all(|u| u.update["sessionUpdate"] != crate::TOKENS_UPDATE)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1276,7 +1332,13 @@ impl Cli for Recorder {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill: real.kill, pid: real.pid })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill: real.kill,
+            stop_with_commands: None,
+            pid: real.pid,
+        })
     }
 }
 
@@ -1455,6 +1517,33 @@ async fn a_background_wake_without_session_state_can_be_stopped() {
     assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
 }
 
+/// Claude Code sends its suggestion after the turn; one that comes once the next prompt runs is
+/// about the conversation before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn suggests_the_next_prompt_between_turns() {
+    let suggestion = |text: &str| Frame::Cli(json!({ "type": "prompt_suggestion", "suggestion": text }));
+    let mut process = load_fixture("simple").remove(0);
+    process.extend([
+        suggestion("add unit tests for it"),
+        Frame::Shim(json!({"type": "user", "uuid": "next-prompt"})),
+        suggestion("too late"),
+        Frame::Cli(json!({"type": "result", "origin": {"kind": "human"}, "user_message_uuid": "next-prompt"})),
+    ]);
+    let cli = replay_cli(vec![process]);
+    let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let h = Harness::connect(cli.clone(), dir.path().into(), dir.path().join("p"), cwd.path().into(), Vec::new()).await;
+    let s = h.new_session().await;
+    h.prompt(&s, "start").await.unwrap();
+    h.settle().await;
+    h.prompt(&s, "next").await.unwrap();
+    h.settle().await;
+    let suggested = h.updates(&s, "prompt_suggestions_update");
+    assert_eq!(suggested.len(), 1, "{suggested:?}");
+    assert_eq!(suggested[0]["suggestions"][0]["prompt"][0]["text"], "add unit tests for it");
+    assert_eq!(cli.sent.lock()[0][0]["request"]["promptSuggestions"], true);
+    assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+}
+
 /// A stop that reaches the shim before its prompt (they race) still stops the turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_ahead_of_its_prompt_cancels_it() {
@@ -1521,6 +1610,81 @@ async fn a_failed_turn_reports_its_failure() {
         };
         assert_eq!(message, format!("Claude Code authentication failed: {text}"));
     }
+}
+
+struct RollbackCli {
+    replay: Arc<Replay>,
+    events: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Cli for RollbackCli {
+    fn launch(&self, launch: &Launch, stderr: OnStderr) -> std::io::Result<cli::CliIo> {
+        let mut io = self.replay.launch(launch, stderr)?;
+        self.events.lock().push("launch");
+        let (stop, mut requests) = tokio::sync::mpsc::channel::<oneshot::Sender<()>>(1);
+        let events = self.events.clone();
+        let kill = io.kill.clone();
+        tokio::spawn(async move {
+            if let Some(done) = requests.recv().await {
+                events.lock().push("stop with commands");
+                kill.cancel();
+                let _ = done.send(());
+            }
+        });
+        io.stop_with_commands = Some(stop);
+        Ok(io)
+    }
+}
+
+async fn check_command_stop_on_rollback(reject: bool) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let handshake: Vec<_> = ["initialize", "get_settings"].into_iter().flat_map(|request| [
+        Frame::Shim(json!({"type": "control_request", "request_id": format!("id-{request}"), "request": {"subtype": request}})),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": format!("id-{request}"), "response": {}
+        }})),
+    ]).collect();
+    let cli = Arc::new(RollbackCli { replay: replay_cli(vec![handshake.clone(), handshake]), events: events.clone() });
+    let config = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli,
+        config.path().into(),
+        config.path().join("pending"),
+        cwd.path().canonicalize().unwrap(),
+        vec![],
+    )
+    .await;
+    let id = h.new_session().await;
+    let path = history::transcript(config.path(), &h.cwd, &id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let entries = [
+        json!({"type":"user","uuid":"u1","message":{"content":"first"}}),
+        json!({"type":"user","uuid":"u2","parentUuid":"u1","message":{"content":"second"}}),
+    ];
+    std::fs::write(path, entries.map(|e| e.to_string()).join("\n")).unwrap();
+    assert_eq!(*events.lock(), ["launch"]);
+    events.lock().clear();
+    let turns = if reject { 3 } else { 1 };
+    let answer = h.request("_openidea/rollback", json!({"sessionId":id,"turns":turns})).await;
+    events.lock().push("answer");
+    if reject {
+        assert!(answer.unwrap_err().to_string().contains("the session has only 2 turns"));
+        assert_eq!(*events.lock(), ["answer"]);
+    } else {
+        answer.unwrap();
+        assert_eq!(*events.lock(), ["stop with commands", "launch", "answer"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_stops_the_commands_before_it_answers() {
+    check_command_stop_on_rollback(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_rollback_leaves_commands_running() {
+    check_command_stop_on_rollback(true).await;
 }
 
 /// Fork and undo against the real CLI, across connections, in a symlinked directory
@@ -1862,23 +2026,70 @@ fn failures_reported_as_assistant_messages() {
     assert_eq!(failure_of(&real, None), None);
 }
 
+/// What the CLI sends in `bypassPermissions` for a hook's `ask` and for an `ask` rule.
+#[test]
+fn a_hook_or_rule_that_asks_is_told_from_an_ordinary_request() {
+    let hook = json!({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch probe-file"},
+        "decision_reason": "confirm this command", "decision_reason_type": "hook",
+        "decision_reason_hook_event": "PreToolUse", "decision_reason_hook_source": "settings"});
+    assert_eq!(explicit_ask(&hook), Some(json!({"reason": "confirm this command"})));
+    let rule = json!({"decision_reason_type": "rule", "decision_reason_rule_source": "userSettings"});
+    assert_eq!(explicit_ask(&rule), Some(json!({"reason": null})));
+    assert_eq!(explicit_ask(&json!({"tool_name": "Bash"})), None);
+    let updates = [json!({"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "ls"}]})];
+    let ids = |explicit| -> Vec<Value> {
+        permission_options("Bash", explicit, Some(&updates))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["optionId"].clone())
+            .collect()
+    };
+    assert_eq!(ids(false), ["allow", "allow-always", "reject"]);
+    assert_eq!(ids(true), ["allow", "reject"]);
+}
+
 #[test]
 fn permission_answers() {
     let input = json!({"command": "ls"});
     let suggestions = json!([{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "ls"}], "behavior": "allow", "destination": "localSettings"}]);
-    let always = permission_result("Bash", &input, "t", Some(&suggestions), Some("allow-always"));
+    let updates = session_updates("Bash", Some(&suggestions));
+    let always = permission_result(&input, "t", updates, Some("allow-always"));
     assert_eq!(always["behavior"], "allow");
     assert_eq!(always["updatedPermissions"][0]["destination"], "session");
     assert_eq!(always["updatedInput"], input);
-    let fallback = permission_result("Bash", &input, "t", None, Some("allow-always"));
-    assert_eq!(fallback["updatedPermissions"][0]["rules"][0]["toolName"], "Bash");
-    assert_eq!(permission_result("Bash", &input, "t", None, Some("reject"))["behavior"], "deny");
-    assert_eq!(permission_result("Bash", &input, "t", None, None)["behavior"], "deny");
-    let plan = permission_result("ExitPlanMode", &json!({"plan": "p"}), "t", None, Some("plan-accept-edits"));
+    assert_eq!(permission_result(&input, "t", None, Some("reject"))["behavior"], "deny");
+    assert_eq!(permission_result(&input, "t", None, None)["behavior"], "deny");
+    let plan = permission_result(&json!({"plan": "p"}), "t", None, Some("plan-accept-edits"));
     assert_eq!(
         plan["updatedPermissions"][0],
         json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"})
     );
+}
+
+#[test]
+fn allowing_for_the_session_names_what_it_allows() {
+    let always = |name: &str, suggestions: Option<&Value>| -> Option<String> {
+        let updates = session_updates(name, suggestions);
+        let options = permission_options(name, false, updates.as_deref());
+        let option = options.as_array().unwrap().iter().find(|o| o["optionId"] == "allow-always")?.clone();
+        option["name"].as_str().map(str::to_owned)
+    };
+    // Nothing to remember: a rule for the whole tool would allow every later command.
+    assert_eq!(always("Bash", None), None);
+    assert_eq!(always("Bash", Some(&json!([]))), None);
+    assert_eq!(always("mcp__db__query", None).as_deref(), Some("Allow for this session: mcp__db__query"));
+    let suggestions = json!([
+        {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "touch a.txt"}], "behavior": "allow"},
+        {"type": "addDirectories", "directories": ["/srv"], "destination": "userSettings"},
+        {"type": "setMode", "mode": "acceptEdits", "destination": "localSettings"},
+    ]);
+    assert_eq!(
+        always("Bash", Some(&suggestions)).as_deref(),
+        Some("Allow for this session: Bash(touch a.txt), access to /srv, acceptEdits mode")
+    );
+    let updates = session_updates("Bash", Some(&suggestions)).unwrap();
+    assert!(updates.iter().all(|u| u["destination"] == "session"));
 }
 
 #[test]
@@ -2321,6 +2532,32 @@ fn a_resumed_subagent_waits_for_permission() {
 }
 
 #[test]
+fn an_agent_result_reports_only_new_links() {
+    for status in ["completed", "async_launched"] {
+        for seeded in [false, true] {
+            let mut t = Translator::new("root", PathBuf::from("/w"), true);
+            if seeded {
+                t.seed_subagents(&json!({"_meta": {"openidea": {"subagents": [
+                    {"sessionId": "saved", "agentId": "a1", "parent": null}
+                ]}}}));
+            }
+            t.on_message(&agent_launch());
+            let updates = t.on_message(&json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "child", "content": "OK"}
+            ]}, "tool_use_result": {"agentId": "a1", "status": status}}));
+            assert_eq!(t.session_of_agent(Some("a1")), if seeded { "saved" } else { "child" });
+            assert_eq!(
+                updates.iter().any(|u| u.session == "root"
+                    && u.update["sessionUpdate"] == "subagent_update"
+                    && u.update["sessionId"] == "child"
+                    && u.update["_meta"]["openidea"]["agentId"] == "a1"),
+                !seeded
+            );
+        }
+    }
+}
+
+#[test]
 fn replay_without_task_starts_leaves_finished_subagents_closed() {
     let mut t = Translator::new("s", PathBuf::from("/w"), true);
     let mut c = Conversation::default();
@@ -2598,7 +2835,13 @@ impl Cli for AsRoot {
                 }
             });
         }
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -2633,7 +2876,13 @@ impl Cli for InitHandshakeFails {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -2675,7 +2924,13 @@ impl Cli for NonUtf8Stdout {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
+        Ok(cli::CliIo {
+            stdin: Box::pin(shim_in),
+            stdout: Box::pin(shim_out),
+            kill,
+            stop_with_commands: None,
+            pid: None,
+        })
     }
 }
 
@@ -2897,4 +3152,145 @@ for line in sys.stdin:
     let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
     assert_eq!(found.commands.len(), 1, "{:?}", found.commands);
     assert!(found.options.to_string().contains("Default (opus)"), "{}", found.options);
+}
+
+fn agent_launch() -> Value {
+    json!({"type": "assistant", "uuid": "launch", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "child", "name": "Agent", "input": {"prompt": "Explore"}}]}})
+}
+
+fn task_start(agent: &str, tool: &str, run: &str) -> Frame {
+    Frame::Cli(json!({"type": "system", "subtype": "task_started", "task_type": "local_agent",
+        "task_id": agent, "run_id": run, "tool_use_id": tool, "is_backgrounded": true}))
+}
+
+fn resumed_process(frames: Vec<Frame>) -> Vec<Frame> {
+    let mut process = load_fixture("resume").pop().unwrap();
+    let at = process.iter().position(|f| matches!(f, Frame::Cli(m) if m["type"] == "result")).unwrap();
+    process.splice(at..at, frames);
+    process
+}
+
+async fn load_with_links(
+    config: &Path,
+    cwd: &Path,
+    transcript: &[Value],
+    links: Value,
+    processes: Vec<Vec<Frame>>,
+) -> Harness {
+    let cwd = std::fs::canonicalize(cwd).unwrap();
+    let dir = config.join("projects").join(history::escape(&cwd));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("root.jsonl"), transcript.iter().map(Value::to_string).collect::<Vec<_>>().join("\n"))
+        .unwrap();
+    let h = Harness::connect(replay_cli(processes), config.into(), config.join("p"), cwd, Vec::new()).await;
+    h.request(
+        "session/load",
+        json!({"sessionId": "root", "cwd": h.cwd, "mcpServers": [],
+        "_meta": {"openidea": {"subagents": links}}}),
+    )
+    .await
+    .unwrap();
+    h
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_launched_before_a_compaction_is_known_to_a_new_process() {
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let transcript = [
+        agent_launch(),
+        json!({"type": "user", "uuid": "done", "parentUuid": "launch", "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "child", "content": "OK"}]},
+            "toolUseResult": {"agentId": "a1", "status": "completed"}}),
+        json!({"type": "system", "subtype": "compact_boundary", "uuid": "boundary", "parentUuid": null}),
+    ];
+    let process = resumed_process(vec![
+        task_start("a1", "send", "again"),
+        Frame::Cli(json!({"type": "control_request", "request_id": "ask", "request": {"subtype": "can_use_tool",
+            "agent_id": "a1", "tool_use_id": "bash", "tool_name": "Bash", "input": {"command": "sleep 1"}}})),
+        Frame::Shim(json!({"type": "control_response"})),
+    ]);
+    let links = json!([{"sessionId": "child", "agentId": "a1", "parent": null}]);
+    let h = load_with_links(config.path(), cwd.path(), &transcript, links, vec![process]).await;
+    h.settle().await;
+    assert!(h.updates("root", "subagent_update").is_empty());
+    h.prompt("root", "Continue").await.unwrap();
+    h.settle().await;
+    let seen = h.seen.lock();
+    assert_eq!(seen.asked.len(), 1);
+    assert_eq!(seen.asked[0]["sessionId"], "child");
+    drop(seen);
+    assert!(
+        h.updates("root", "subagent_update")
+            .iter()
+            .any(|u| u["sessionId"] == "child" && u["state"]["state"] == "running")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_keeps_the_subagents_it_is_given() {
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let transcript = [
+        json!({"type": "user", "uuid": "first", "message": {"role": "user", "content": "First"}}),
+        json!({"type": "user", "uuid": "second", "parentUuid": "first", "message": {"role": "user", "content": "Second"}}),
+    ];
+    let kept = json!({"sessionId": "kept", "agentId": "a1", "parent": null});
+    let links = json!([kept, {"sessionId": "dropped", "agentId": "a2", "parent": null}]);
+    let process = resumed_process(vec![task_start("a1", "send-one", "one"), task_start("a2", "send-two", "two")]);
+    let h =
+        load_with_links(config.path(), cwd.path(), &transcript, links, vec![resumed_process(vec![]), process]).await;
+    h.request(
+        "_openidea/rollback",
+        json!({"sessionId": "root", "turns": 1, "_meta": {"openidea": {"subagents": [kept]}}}),
+    )
+    .await
+    .unwrap();
+    h.prompt("root", "Continue").await.unwrap();
+    h.settle().await;
+    let updates = h.updates("root", "subagent_update");
+    assert!(updates.iter().any(|u| u["sessionId"] == "kept" && u["state"]["state"] == "running"));
+    assert!(updates.iter().all(|u| u["sessionId"] == "kept"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_subagent_is_known_to_a_new_process() {
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let transcript = [json!({"type": "user", "uuid": "first", "message": {"role": "user", "content": "Explore"}})];
+    let links = json!([{"sessionId": "child", "agentId": "a1", "parent": null},
+        {"sessionId": "nested", "agentId": "a2", "parent": "child"}]);
+    let h = load_with_links(
+        config.path(),
+        cwd.path(),
+        &transcript,
+        links,
+        vec![resumed_process(vec![task_start("a2", "send", "again")])],
+    )
+    .await;
+    h.prompt("root", "Continue").await.unwrap();
+    h.settle().await;
+    assert!(
+        h.updates("child", "subagent_update")
+            .iter()
+            .any(|u| u["sessionId"] == "nested" && u["state"]["state"] == "running")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn task_started_reports_the_agent_id() {
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let process = resumed_process(vec![
+        Frame::Cli(agent_launch()),
+        task_start("a1", "child", "first"),
+        Frame::Cli(json!({"type": "system", "subtype": "task_notification", "task_id": "a1",
+            "tool_use_id": "child", "run_id": "first", "status": "completed", "summary": "Done"})),
+        task_start("a1", "send", "second"),
+    ]);
+    let h = load_with_links(config.path(), cwd.path(), &[], json!([]), vec![process]).await;
+    h.prompt("root", "Explore").await.unwrap();
+    h.settle().await;
+    let updates = h.updates("root", "subagent_update");
+    let done = updates.iter().position(|u| u["sessionId"] == "child" && u["state"]["state"] == "idle").unwrap();
+    for run in [&updates[..done], &updates[done + 1..]] {
+        assert!(run.iter().any(|u| u["sessionId"] == "child" && u["_meta"]["openidea"]["agentId"] == "a1"));
+    }
 }

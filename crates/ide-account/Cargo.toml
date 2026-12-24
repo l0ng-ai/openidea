@@ -1,0 +1,26 @@
+[package]
+name = "ide-account"
+description = "The optional OpenIDEA account: sign-in in the browser, the session and the service's API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ide-core.workspace = true
+ide-http.workspace = true
+ide-ssh.workspace = true
+base64.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.1"
+specta.workspace = true
+specta-typescript.workspace = true
+tokio = { workspace = true, features = ["net", "sync"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ide-ssh = { workspace = true, features = ["testing"] }
+tempfile.workspace = true

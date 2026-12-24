@@ -25,8 +25,8 @@ pub use archive::{
     read_archive_dir, read_archive_entry, split_archive_path,
 };
 pub use bytes::{
-    ByteRange, FileProbe, MAX_IMAGE_SIZE, MAX_RANGE_LEN, base64, content_path_allowed, image_mime, on_local_drive,
-    probe, read_data_url, read_image_head, read_range, same_share,
+    ByteRange, FileProbe, MAX_IMAGE_SIZE, MAX_RANGE_LEN, base64, content_path_allowed, first_line, image_mime,
+    on_local_drive, probe, read_data_url, read_image_head, read_range, same_share,
 };
 pub use compare::{
     DirectoryCompareEntry, DirectoryCompareMode, DirectoryCompareProgress, DirectoryCompareStatus, DirectorySyncAction,
@@ -86,35 +86,33 @@ pub fn mtime_ms(meta: &fs::Metadata) -> f64 {
 
 /// Case-insensitive natural ordering: `file2 < file10`, `a < B`.
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    // The unread tails: every step borrows from the names, so sorting a folder does not allocate here.
+    let (mut x, mut y) = (a, b);
     loop {
-        match (x.peek().copied(), y.peek().copied()) {
+        match (x.chars().next(), y.chars().next()) {
             (None, None) => break,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
             (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let take = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
-                    let mut s = String::new();
-                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
-                        s.push(c);
-                        it.next();
-                    }
-                    s
-                };
-                let (n, m) = (take(&mut x), take(&mut y));
+                let split = |s: &str| s.bytes().position(|b| !b.is_ascii_digit()).unwrap_or(s.len());
+                let ((n, rest_x), (m, rest_y)) = (x.split_at(split(x)), y.split_at(split(y)));
                 let (nt, mt) = (n.trim_start_matches('0'), m.trim_start_matches('0'));
                 let ord = nt.len().cmp(&mt.len()).then_with(|| nt.cmp(mt)).then_with(|| n.len().cmp(&m.len()));
                 if ord != Ordering::Equal {
                     return ord;
                 }
+                (x, y) = (rest_x, rest_y);
             }
             (Some(c), Some(d)) => {
-                let ord = c.to_lowercase().cmp(d.to_lowercase());
+                let ord = if c.is_ascii() && d.is_ascii() {
+                    c.to_ascii_lowercase().cmp(&d.to_ascii_lowercase())
+                } else {
+                    c.to_lowercase().cmp(d.to_lowercase())
+                };
                 if ord != Ordering::Equal {
                     return ord;
                 }
-                x.next();
-                y.next();
+                (x, y) = (&x[c.len_utf8()..], &y[d.len_utf8()..]);
             }
         }
     }
@@ -372,10 +370,18 @@ pub fn copy(from: &Path, to: &Path) -> IdeResult<()> {
 /// boundary for the outer repository's rules. Symlinks to files are visited, symlinked
 /// directories are not followed.
 pub fn walk_files(root: &Path, excludes: &[String], visit: impl Fn(&Path) + Send + Sync) {
+    walk_files_below(root, root, excludes, visit);
+}
+
+/// [`walk_files`] for the folder `dir` of the project `root`; nothing when `dir` is excluded.
+pub fn walk_files_below(root: &Path, dir: &Path, excludes: &[String], visit: impl Fn(&Path) + Send + Sync) {
     let excludes = Arc::new(ExcludeMatcher::new(excludes));
+    if dir.strip_prefix(root).is_ok_and(|rel| !rel.as_os_str().is_empty() && excludes.is_excluded(rel)) {
+        return;
+    }
     let base = root.to_path_buf();
-    let mut builder = ignore::WalkBuilder::new(root);
-    builder.hidden(false).require_git(ide_core::ignored::inside_git_repo(root)).follow_links(false);
+    let mut builder = ignore::WalkBuilder::new(dir);
+    builder.hidden(false).require_git(ide_core::ignored::inside_git_repo(dir)).follow_links(false);
     builder.filter_entry(move |entry| {
         if entry.depth() > 0 && entry.file_name() == ".git" {
             return false;
@@ -515,6 +521,165 @@ mod tests {
         let mut names = vec!["file10", "File2", "file1", "b", "A", "file02", "a", "x9y", "x10y", "readme"];
         names.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(names, vec!["A", "a", "b", "file1", "File2", "file02", "file10", "readme", "x9y", "x10y"]);
+    }
+
+    #[test]
+    fn natural_ordering_edge_cases() {
+        use Ordering::{Equal, Greater, Less};
+        let nines = format!("v{}", "9".repeat(39));
+        let big = format!("v1{}", "0".repeat(39));
+        let next = format!("v1{}1", "0".repeat(38));
+        let (big_b, next_a) = (format!("{big}b"), format!("{next}a"));
+        let cases: &[(&str, &str, Ordering)] = &[
+            // Equal values: more leading zeros sorts later, before the rest of the name is read.
+            ("a01", "a1", Greater),
+            ("a001", "a01", Greater),
+            ("a01b", "a1c", Greater),
+            ("0", "00", Less),
+            ("00", "1", Less),
+            // Digit runs compare by value, past what a u64 holds.
+            ("a9", "a10", Less),
+            ("a10", "a9z", Greater),
+            (&big, &nines, Greater),
+            (&big, &next, Less),
+            (&big_b, &next_a, Less),
+            // Digits at the start and end, and against other characters.
+            ("2a", "10a", Less),
+            ("file", "file1", Less),
+            ("10", "a", Less),
+            ("1", "_", Less),
+            ("a1", "a_", Less),
+            // Case is ignored until the strings are otherwise the same.
+            ("A", "a", Less),
+            ("a", "B", Less),
+            ("File1", "file1", Less),
+            ("fileA2", "filea10", Less),
+            ("AB", "a", Greater),
+            // Each character is compared by its own lowercase form, which may be several characters.
+            ("İ", "i", Greater),
+            ("İa", "iz", Greater),
+            ("İ", "i\u{307}", Greater),
+            ("İ", "j", Less),
+            ("ß", "ss", Greater),
+            ("ß", "z", Greater),
+            ("ẞ", "ß", Greater),
+            ("Σ", "σ", Less),
+            ("Σ", "ς", Greater),
+            ("É", "é", Less),
+            ("É", "f", Greater),
+            // Only ASCII digits form numbers.
+            ("٢", "١٠", Greater),
+            ("１０", "２", Less),
+            ("9", "١", Less),
+            ("1١", "10", Less),
+            // Empty names and prefixes.
+            ("", "", Equal),
+            ("", "a", Less),
+            ("", "0", Less),
+            ("ab", "abc", Less),
+            ("a1", "a1a", Less),
+            ("A", "aa", Less),
+        ];
+        for &(a, b, expected) in cases {
+            assert_eq!(natural_cmp(a, b), expected, "{a:?} vs {b:?}");
+            assert_eq!(natural_cmp(b, a), expected.reverse(), "{b:?} vs {a:?}");
+        }
+    }
+
+    /// The comparator as first written, kept as the oracle for the order it defined.
+    fn natural_cmp_reference(a: &str, b: &str) -> Ordering {
+        let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+        loop {
+            match (x.peek().copied(), y.peek().copied()) {
+                (None, None) => break,
+                (None, Some(_)) => return Ordering::Less,
+                (Some(_), None) => return Ordering::Greater,
+                (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                    let take = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+                        let mut s = String::new();
+                        while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                            s.push(c);
+                            it.next();
+                        }
+                        s
+                    };
+                    let (n, m) = (take(&mut x), take(&mut y));
+                    let (nt, mt) = (n.trim_start_matches('0'), m.trim_start_matches('0'));
+                    let ord = nt.len().cmp(&mt.len()).then_with(|| nt.cmp(mt)).then_with(|| n.len().cmp(&m.len()));
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                }
+                (Some(c), Some(d)) => {
+                    let ord = c.to_lowercase().cmp(d.to_lowercase());
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                    x.next();
+                    y.next();
+                }
+            }
+        }
+        a.cmp(b)
+    }
+
+    #[test]
+    fn natural_ordering_matches_reference() {
+        const PARTS: &[&str] = &[
+            "0",
+            "00",
+            "1",
+            "9",
+            "10",
+            "1234567890123456789012345678901234567890",
+            "a",
+            "A",
+            "b",
+            "z",
+            "i",
+            "İ",
+            "\u{307}",
+            "s",
+            "ß",
+            "ẞ",
+            "σ",
+            "Σ",
+            "ς",
+            "é",
+            "É",
+            "中",
+            "١",
+            "１",
+            "😀",
+            "_",
+            ".",
+            "-",
+            " ",
+        ];
+        let mut state = 0x5EED_u64;
+        let mut next = move |n: usize| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % n
+        };
+        let mut names = Vec::new();
+        for _ in 0..2_000 {
+            let parts: Vec<&str> = (0..next(8)).map(|_| PARTS[next(PARTS.len())]).collect();
+            // A sibling that shares a prefix, so comparisons reach past the first few characters.
+            let mut sibling = parts.clone();
+            sibling.truncate(next(parts.len() + 1));
+            sibling.extend((0..next(3)).map(|_| PARTS[next(PARTS.len())]));
+            names.push(parts.concat());
+            names.push(sibling.concat());
+        }
+        for (i, a) in names.iter().enumerate() {
+            for b in [&names[i ^ 1], &names[next(names.len())], a] {
+                assert_eq!(natural_cmp(a, b), natural_cmp_reference(a, b), "{a:?} vs {b:?}");
+            }
+        }
+        let mut expected = names.clone();
+        expected.sort_by(|a, b| natural_cmp_reference(a, b));
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(names, expected);
     }
 
     #[test]

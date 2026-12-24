@@ -77,6 +77,7 @@ describe("HTML files follow File Types", () => {
     ["override to HTML", { fileTypeOverrides: { "docs/a.txt": "html" } }, "/p/docs/a.txt", true],
     ["override outside the project", { fileTypeOverrides: { "/x/a.txt": "html" } }, "/x/a.txt", true],
     ["override to Django Template", { fileTypeOverrides: { "a.html": "django-html" } }, "/p/a.html", true],
+    ["override to Go HTML Template", { fileTypeOverrides: { "a.html": "gohtml" } }, "/p/a.html", true],
     ["override away from HTML", { fileTypeOverrides: { "a.html": "plaintext" } }, "/p/a.html", false],
     ["override beats a pattern", { ...toFoo, fileTypeOverrides: { "a.foo": "plaintext" } }, "/p/a.foo", false],
   ])("%s", (_name, files, path, expected) => {

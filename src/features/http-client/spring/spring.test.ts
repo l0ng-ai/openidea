@@ -338,6 +338,18 @@ describe("server address", () => {
     expect(hostFromConfig([parseYaml("spring:\n  webflux:\n    base-path: /rx\n")])).toBe("http://localhost:8080/rx");
   });
 
+  it("takes the default of nested placeholders", () => {
+    const host = (port: string, path = "") =>
+      hostFromConfig([parseProperties(`server.port=${port}\nserver.servlet.context-path=${path}\n`)]);
+    expect(host("${PORT:${SERVER_PORT:8181}}")).toBe("http://localhost:8181");
+    expect(host("${A:${B:${C:8181}}}", "${BASE:/${NAME:shop}/v1}")).toBe("http://localhost:8181/shop/v1");
+    expect(host("${PORT_${ENV:dev}:8181}")).toBe("http://localhost:8181");
+    expect(host("8181", "${BASE:/{tenant}}/${VERSION:v1}")).toBe("http://localhost:8181/{tenant}/v1");
+    expect(host("8181", "${BASE:/{id:[0-9]{3}}}")).toBe("http://localhost:8181/{id:[0-9]{3}}");
+    // The innermost placeholder has no default.
+    expect(host("${PORT:${SERVER_PORT}}", "${BASE:/${NAME}}")).toBe("http://localhost:8080");
+  });
+
   it("uses https for a key store unless server.ssl.enabled is false", () => {
     const keyStore = "server.port=8443\nserver.ssl.key-store=classpath:keystore.p12\n";
     expect(hostFromConfig([parseProperties(keyStore)])).toBe("https://localhost:8443");

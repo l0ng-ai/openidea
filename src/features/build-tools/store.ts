@@ -315,7 +315,7 @@ async function readModel(recheck: boolean): Promise<void> {
       followUp = false;
       // The automatic reload's own conditions; a reload started by hand arms its follow-up only when they hold too.
       const reloads = !!maven?.stale && maven.syncedAt !== null && roots?.length !== 0;
-      if (reloads && !running) void syncTool("maven", null, roots);
+      if (reloads && !running) void syncTool("maven", null, roots, true);
       // The running reload skips members outside its list: pick them up once it ends.
       // A follow-up that finds another reload running hands itself to that one.
       else if (
@@ -453,9 +453,13 @@ function comparablePath(p: string) {
   return slashes.replace(/^\/\/\?\//, "");
 }
 
-function isPomFileName(path: string): boolean {
+function pomFileName(path: string): string {
   const name = path.split("/").pop() ?? "";
-  return hostOs() === "windows" ? name.toLowerCase() === "pom.xml" : name === "pom.xml";
+  return hostOs() === "windows" ? name.toLowerCase() : name;
+}
+
+function isPomFileName(path: string): boolean {
+  return pomFileName(path) === "pom.xml";
 }
 
 /** Lexical `.` / `..` collapse. A drive letter stays the first component. */
@@ -489,7 +493,7 @@ function isInsideRoot(root: string, path: string): boolean {
  * project-relative; outside it the link is the absolute `pom.xml`. `.` and `..`
  * collapse first, so `root/a/../b/pom.xml` is `b/pom.xml` and `root/../B/pom.xml`
  * is that sibling. The backend canonicalizes spellings of the same file. A pick
- * that is not a `pom.xml` is rejected. Drive-letter case and `\\?\` prefixes must
+ * outside the recognized POM file names is rejected. Drive-letter case and `\\?\` prefixes must
  * not matter on Windows (#2626).
  */
 export function classifyPickedPoms(root: string, picked: readonly string[]): { link: string[]; rejected: string[] } {
@@ -499,8 +503,10 @@ export function classifyPickedPoms(root: string, picked: readonly string[]): { l
   const seen = new Set<string>();
   for (const raw of picked) {
     const path = lexicalPath(comparablePath(raw));
+    const file = pomFileName(path);
+    const isPom = file === "pom.xml" || /^pom-.+\.xml$/.test(file);
     const absolute = path.startsWith("/") || path.startsWith("//") || /^[A-Za-z]:\//.test(path);
-    if (!isPomFileName(path) || (!isInsideRoot(base, path) && !absolute)) {
+    if (!isPom || (!isInsideRoot(base, path) && !absolute)) {
       rejected.push(raw);
       continue;
     }
@@ -513,7 +519,7 @@ export function classifyPickedPoms(root: string, picked: readonly string[]): { l
   return { link, rejected };
 }
 
-/** Choose `pom.xml` files and link them. `dialogTitle` is already translated. */
+/** Choose Maven POM files and link them. `dialogTitle` is already translated. */
 export async function addProjects(dialogTitle?: string) {
   const root = useProject.getState().project?.root;
   if (!root || useProject.getState().project?.workspace || !isTauri()) return;
@@ -521,7 +527,7 @@ export async function addProjects(dialogTitle?: string) {
     title: dialogTitle ?? tx`Add Maven Projects`,
     directory: false,
     defaultPath: root,
-    filters: [{ name: "pom.xml", extensions: ["xml"] }],
+    filters: [{ name: "pom.xml, pom-*.xml", extensions: ["xml"] }],
   });
   if (!paths.length) return;
   const { link, rejected } = classifyPickedPoms(root, paths);
@@ -532,7 +538,7 @@ export async function addProjects(dialogTitle?: string) {
       group: "tools",
       level: "warning",
       title: tx`Some Maven projects were not added`,
-      body: tx`These files are not named pom.xml, so they were not added: ${rejected.slice(0, 3).join(", ")}${rejected.length > 3 ? ` (+${rejected.length - 3} more)` : ""}`,
+      body: tx`Choose pom.xml or pom-*.xml files. These files were not added: ${rejected.slice(0, 3).join(", ")}${rejected.length > 3 ? ` (+${rejected.length - 3} more)` : ""}`,
       key: "maven-add-outside-root",
     });
 }
@@ -676,7 +682,7 @@ export async function importModuleFromExistingSources() {
       group: "tools",
       level: "warning",
       title: tx`Some Maven projects were not added`,
-      body: tx`These files are not named pom.xml, so they were not added: ${rejected.slice(0, 3).join(", ")}${rejected.length > 3 ? ` (+${rejected.length - 3} more)` : ""}`,
+      body: tx`Choose pom.xml or pom-*.xml files. These files were not added: ${rejected.slice(0, 3).join(", ")}${rejected.length > 3 ? ` (+${rejected.length - 3} more)` : ""}`,
       key: "maven-add-outside-root",
     });
 }
@@ -846,11 +852,15 @@ export function requestSync(tool: BuildTool, buildDir: string | null = null) {
   } else void syncTool(tool, buildDir);
 }
 
-/** Reloads one Maven workspace member / linked Gradle build, or all builds when `buildDir` is null. */
+/**
+ * Reloads one Maven workspace member / linked Gradle build, or all builds when `buildDir` is null.
+ * `changedOnly` lets Maven skip the top-level projects nothing changed for.
+ */
 export async function syncTool(
   tool: BuildTool,
   buildDir: string | null = null,
   staleRoots?: readonly string[] | null,
+  changedOnly = false,
 ): Promise<void> {
   const state = useBuild.getState();
   const gen = generation;
@@ -919,7 +929,9 @@ export async function syncTool(
       // Only the last model is kept: the members before it skip building theirs.
       const skipModel = replies >= 0 && i < replies;
       // oxlint-disable-next-line no-await-in-loop -- roots sync in order; cancellation is checked between them and the last model wins
-      const reply = await call(commands.buildSync(tool, request, offline, profiles, dir, channel, skipModel));
+      const reply = await call(
+        commands.buildSync(tool, request, offline, profiles, dir, channel, skipModel, changedOnly),
+      );
       if (!skipModel) next = reply;
     }
     if (!next) return;

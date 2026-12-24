@@ -227,6 +227,21 @@ pub async fn doc_folding(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
     .await
 }
 
+/// `[from, to]` UTF-16 offset pairs, flattened, of the parts of a document written in a script
+/// language inside another (CFScript in a CFML page); empty for every other document.
+#[command(trust = always)]
+pub async fn doc_script_ranges(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<u32>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let snap = project.documents.text_snapshot(doc)?;
+        if snap.large {
+            return Ok(Vec::new());
+        }
+        Ok(project.syntax.script_ranges(doc, &snap.language, snap.version, &snap.text))
+    })
+    .await
+}
+
 /// Tree-sitter/built-in highlighting for languages the UI has no CodeMirror
 /// mode for (or supplements); empty without a query/parser or on large documents.
 #[command(trust = always)]
@@ -343,6 +358,7 @@ ide_command::domain!(
     doc_python_facts,
     doc_rearrange,
     doc_remember_encoding,
+    doc_script_ranges,
     doc_selection_ranges,
     doc_set_bom,
     doc_set_encoding,

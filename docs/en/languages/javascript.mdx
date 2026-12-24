@@ -96,6 +96,40 @@ The **Imports** tab sets how the TypeScript server writes the imports it adds (a
 
 **Rearrange Code** (Find Action, or the Code menu) orders the methods of every class in a JavaScript, TypeScript, JSX or TSX file: the constructor, static methods, then instance methods, each public, protected, then private (`private` or a `#name`), each group in its original order. Fields and static blocks before the first method stay put, since their initializers run in order. A method moves with its decorators and the comments directly above it, and overload signatures and a getter/setter pair move together. A class is left as it is when moving could change it: a field, static block or index signature among its methods, a computed method name, a decorator that names another of its methods, or a `// #region` marker. Files with syntax errors are not rearranged. Running it again changes nothing, and **Undo** reverts it in one step.
 
+### Check RegExp
+
+`⌥⏎` / `Alt+Enter` on a regular expression literal in a JavaScript, TypeScript, JSX or TSX file offers **Check RegExp**. It shows the expression and a sample text, and says as you type whether the sample matches, with the literal's flags. An expression edited there is written back to the file when the popup closes, as one undo step, unless it's incomplete (an open `[` or a trailing `\`). The check runs in the IDE's web view (WebKit on macOS and Linux, Chromium on Windows), so for syntax that is newer than the web view it says that it can't check it. A match that takes longer than 2 seconds is stopped.
+
+### Flip 'if-else'
+
+With the caret on the `if` keyword or the condition of an `if` statement that has an `else`, `⌥⏎` / `Alt+Enter` offers **Flip 'if-else'**: it swaps the branches and negates the condition (`a === 1 && !b` becomes `a !== 1 || b`). Comparisons such as `a < b` become `!(a < b)`, because `a >= b` is not the opposite when a value is `NaN` or `undefined`. An `else if` moves into braces. The action is not offered when a comment sits next to a branch rather than inside it.
+
+### Flip comparison
+
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '<' to '>'** turns `a < b` into `b > a`, and **Flip '==='** turns `null === x` into `x === null`. It works for `==`, `!=`, `===`, `!==`, `<`, `>`, `<=` and `>=`, but not when one side uses a variable the other changes, as in `(n = read()) > n / 2`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
+
+### De Morgan's laws
+
+With the caret on `&&` or `||`, `⌥⏎` / `Alt+Enter` offers **Replace '&&' with '||'** (or the reverse): `a && b` becomes `!(!a || !b)`, and `!(a && b)` becomes `!a || !b`. On `!(a && b)` it also works with the caret on the `!`. Where the value itself is used, as in `const x = a && b`, the action is offered only if the result is the same, that is, if both sides are comparisons or other booleans.
+
+### Split and join if statements
+
+With the caret on an `&&` or `||` in the condition of an `if` statement, `⌥⏎` / `Alt+Enter` offers **Split into 2 'if' statements**. `if (a && b) { … }` becomes `if (a) { if (b) { … } }`, and `if (a || b) { … }` becomes `if (a) { … } else if (b) { … }`, each with a copy of the body. An `&&` is not split when an `else` follows, or when it is an operand of an `||`.
+
+When an `if` holds nothing but another `if`, and neither has an `else`, **Join two 'if' statements** on the keyword or condition of either one turns them into one `&&` condition. Neither action is offered when a comment would get lost.
+
+### Conditional expressions and if-else
+
+With the caret on the `if` keyword or the condition of an `if` statement whose two branches each only return a value or assign to the same variable or property, `⌥⏎` / `Alt+Enter` offers **Replace 'if else' with '?:'**: `if (a) { return b; } else { return c; }` becomes `return a ? b : c;`.
+
+With the caret on the `?` or `:` of a conditional expression, it offers **Replace '?:' with 'if else'**. The expression must be returned, assigned, the value of a single declared variable (`const x = a ? b : c` becomes `let x;` and an `if`), or a statement of its own. Neither is offered when a comment would get lost, for `??=`, `||=` and `&&=`, or when the condition may change what is assigned to, as in `if (next()) list[i] = 1; else list[i] = 2;`.
+
+### Switch and if
+
+With the caret on the `switch` keyword or the value in parentheses after it, `⌥⏎` / `Alt+Enter` offers **Replace 'switch' with 'if'**: each `case` becomes a `===` test and `default` the `else`. In a `switch (true)`, a `case a > b` becomes `if (a > b)`. It is not offered when a case falls through to the next or has a `break` in the middle, when one case uses a variable that another declares, or when several cases compare a value that a call computes, as in `switch (next())`.
+
+With the caret on the `if` keyword or its condition, it offers **Replace 'if' with 'switch'** when the conditions, joined by `||` or `else if`, compare the same expression with two or more values by `===`. It is not offered when a `break` in a branch ends a loop around the `if`. Neither is offered when a comment would get lost.
+
 ### Biome lint
 
 In a Biome project, Biome's diagnostics show in the editor and the Problems tool window, and `⌥⏎` / `Alt+Enter` offers its quick fixes and suppressions. Biome's safe fixes (`source.fixAll.biome`) run with **Code › Code Cleanup** and, when **Settings › Tools › Actions on Save › Run code cleanup** is on, on save. When Biome's formatter is enabled, its fix-all formats the file too.
@@ -140,10 +174,10 @@ With **Do not step into library scripts** (**Settings › Build, Execution, Depl
 - **Svelte**: Svelte Language Server; components have their own highlighting mode: blocks (`{#if}`, `{#each}`) and expressions in markup are coloured as TypeScript, and styles as CSS, SCSS or Less; blocks also fold and indent their content. Emmet works in markup.
 - **Astro**: Astro Language Server with its own highlighting mode. It needs Node.js; if it can't find one, select it in **Settings › Languages & Frameworks › JavaScript Runtime**.
 - **Angular**: in projects with `angular.json` or `@angular/core` installed, templates in HTML files and inline `template:` strings get Angular highlighting, and the Angular Language Server adds template completion, navigation and rename. The server is configured for the project's Angular version.
+- **SCSS**: in `.scss` files and `<style lang="scss">` blocks, functions, mixins and variables of other files complete and open with Go to Declaration. They are followed through `@use`, `@forward` and `@import`, and through a string `additionalData` in `vite.config`, `nuxt.config` or `vue.config`; the string may use constants of that file or of a file it imports, `path.resolve` / `path.join` and `import.meta.url`. `@/` stands for the `src` folder of the package.
 - **Node.js HTTP endpoints**: routes declared with Express, Fastify, NestJS, Koa (`@koa/router` / `koa-router`) and Hono are indexed for the **Endpoints** tool window, Search Everywhere's **Endpoints** tab, `.http` URL completion and navigation, and the **Open in HTTP Client** editor gutter icon. See [HTTP Client](/en/guide/http-client#node-js-express-fastify-nestjs-koa-and-hono).
 
 ## Limitations
 
 - Debugging Bun needs `bun-dap`, which has no release yet: build it from `morf-bls/bun-dap` and put it on `PATH` (the IDE shows the steps when it is missing). vscode-js-debug can't attach to Bun's WebKit-protocol inspector.
 - Deno has run and debug support but no Deno language server; Deno files use the TypeScript servers.
-- Coverage of Deno tasks is not supported.

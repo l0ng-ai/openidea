@@ -23,7 +23,7 @@ pub use mask::FileMask;
 pub use pattern::ScopePattern;
 pub use replace::{
     ReplaceEvent, ReplaceHost, ReplacePreview, ReplaceSummary, ReplaceTarget, apply_edits, preserve_case, preview,
-    replace_files, replace_files_in_context, replacement_edits,
+    replace_files, replace_files_in_context, replacement_edits, still_found,
 };
 pub use words::{WordFiles, WordQuery, files_with_word};
 
@@ -184,7 +184,7 @@ pub enum ProjectFileSet {
 /// Keeps a file (by `/`-separated project-relative path) in the search.
 pub type PathFilter<'a> = &'a (dyn Fn(&str) -> bool + Sync);
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LineMatch {
     /// 0-based line.
@@ -196,6 +196,10 @@ pub struct LineMatch {
     pub ranges: Vec<(u32, u32)>,
     /// Column offset of `text` in the real line (non-zero when truncated).
     pub text_offset: u32,
+    /// When the last match goes on after `text`: a checksum of what it has there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub rest: Option<u32>,
 }
 
 /// All matches in one file; streamed to the UI as they are found.
@@ -337,7 +341,8 @@ pub fn match_ranges(text: &str, query: &SearchQuery) -> IdeResult<Vec<(usize, us
 ///
 /// Matching is identical to [`search`] (same case, whole-word and multi-line
 /// rules). For regex queries the replacement supports `$1`, `${1}`, `$name`,
-/// `${name}` and `$$`, plus IDEA's escapes `\n`, `\t`, `\r`, `\$` and `\\`.
+/// `${name}` and `$$`, plus IDEA's escapes `\n`, `\t`, `\r`, `\$` and `\\`
+/// and its case changes `\u`, `\l`, `\U`, `\L` and `\E`.
 /// `$1` takes further digits only while the pattern has that group, `$name` every
 /// letter, digit and `_`; a group the pattern lacks is an invalid replacement.
 /// Literal queries insert `replacement` verbatim.

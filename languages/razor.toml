@@ -27,6 +27,12 @@ install-hint = "Install Roslyn (C#) in Settings › Languages & Frameworks › L
 [language-servers.settings."csharp|completion"]
 dotnet_show_completion_items_from_unimported_namespaces = true
 
+# Code Vision counts usages itself, and serverCodeLens drops reference-count lenses anyway:
+# leaving Roslyn's reference lenses on makes codeLens/resolve search the whole solution for
+# every declaration in an open file.
+[language-servers.settings."csharp|code_lens"]
+dotnet_enable_references_code_lens = false
+
 # Roslyn's inlay hints are off unless asked for (#7678). Parameter names where the argument
 # doesn't say what it is (literals, `new X()`, indexers), not at variables and other expressions;
 # the types of `var` and lambda parameters. Editor › Inlay Hints turns each kind off.

@@ -271,6 +271,27 @@
 .rightActive {
   color: var(--fg-muted);
 }
+/* A symbol's folder only takes the room its name, container and file name leave. */
+.symbolMain {
+  flex: 0 1 auto;
+}
+.symbolPath {
+  flex: 1 1 0;
+  display: inline-flex;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+  overflow: visible;
+}
+.symbolDir {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+.symbolDir .pathPart:last-child::after {
+  content: "/";
+}
 .textLocation {
   display: inline-flex;
   align-items: baseline;

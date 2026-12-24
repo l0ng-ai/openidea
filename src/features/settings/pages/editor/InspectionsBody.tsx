@@ -14,6 +14,7 @@ import {
   inspectionOption,
   listProfiles,
   overridesOf,
+  profileDescription,
   profileLabel,
   profileLocation,
   seenDiagnosticCodes,
@@ -26,7 +27,9 @@ import {
   type ProfileLevel,
   type ProfileOverrides,
 } from "@/platform/inspections";
-import { confirm } from "@/workbench/messages";
+import { readDesktopText, writeDesktopText } from "@/platform/desktopFiles";
+import { notifications } from "@/workbench/contributions";
+import { ask, confirm, showError } from "@/workbench/messages";
 import {
   Checkbox,
   Dialog,
@@ -49,41 +52,58 @@ import { useProject } from "@/platform/project";
 import {
   AS_REPORTED,
   LEVEL_OPTIONS,
+  SEVERITY_FILTER_OPTIONS,
   buildInspectionTree,
+  cachedInspectionLanguages,
+  canResetToEmpty,
   checkState,
   copyProfile,
   deleteProfile,
+  emptyProfileOverrides,
+  exportInspectionProfile,
   filterInspectionTree,
+  importProfile,
   isEnabled,
+  loadInspectionLanguages,
+  parseInspectionProfile,
   pathToInspection,
-  setEnabled,
-  setOption,
+  reconcileGroupFilter,
   renameProfile,
+  setEnabled,
   setLevel,
+  setOption,
+  setProfileDescription,
   withProfileOverrides,
   type InspectionNode,
-  cachedInspectionLanguages,
-  loadInspectionLanguages,
   type LanguageServers,
+  type ParsedInspectionProfile,
+  type SeverityFilter,
 } from "./inspectionsModel";
 import styles from "./Inspections.module.css";
 import { tx, txPart } from "@/platform/i18n";
 import { useLanguageListVersion } from "@/platform/languageList";
 
-function useLanguages(): LanguageServers[] {
-  const [langs, setLangs] = useState<LanguageServers[]>(() => cachedInspectionLanguages());
+function useLanguages(): { languages: LanguageServers[]; loaded: boolean } {
+  const [languages, setLanguages] = useState<LanguageServers[]>(() => cachedInspectionLanguages());
+  const [loadedVersion, setLoadedVersion] = useState<number | null>(null);
   const version = useLanguageListVersion((s) => s.version);
   useEffect(() => {
     let alive = true;
     void loadInspectionLanguages().then(
-      (l) => alive && setLangs(l),
-      () => {},
+      (l) => {
+        if (!alive) return;
+        setLanguages(l);
+        setLoadedVersion(version);
+      },
+      () => {
+        if (alive) setLoadedVersion(version);
+      },
     );
     return () => {
       alive = false;
     };
   }, [version]);
-  return langs;
+  return { languages, loaded: loadedVersion === version };
 }
 
 function expandableKeys(nodes: readonly InspectionNode[], out = new Set<string>()): Set<string> {
@@ -116,10 +136,14 @@ export function InspectionsPage() {
   const [projectOverrides, setProject] = useSetting<ProfileOverrides>("inspections.project", "project");
   const [ideProfiles, setIdeProfiles] = useSetting<CustomProfiles>("inspections.ideProfiles", "global");
   const [projectProfiles, setProjectProfiles] = useSetting<CustomProfiles>("inspections.projectProfiles", "project");
+  const [defaultDescription, setDefaultDescription] = useSetting<string>("inspections.defaultDescription", "global");
+  const [projectDescription, setProjectDescription] = useSetting<string>("inspections.projectDescription", "project");
   const settings: InspectionSettingsValid = {
     profile: chosen,
     default: ideOverrides,
     project: projectOverrides,
+    defaultDescription,
+    projectDescription,
     ideProfiles,
     projectProfiles,
   };
@@ -127,6 +151,7 @@ export function InspectionsPage() {
   const location = profileLocation(profileId);
   const overrides = overridesOf(settings, profileId);
   const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
+  const descriptionId = useId();
 
   /** Stages the parts of `next` that changed. */
   const apply = (next: InspectionSettingsValid) => {
@@ -134,11 +159,25 @@ export function InspectionsPage() {
     if (next.project !== settings.project) setProject(next.project);
     if (next.ideProfiles !== settings.ideProfiles) setIdeProfiles(next.ideProfiles);
     if (next.projectProfiles !== settings.projectProfiles) setProjectProfiles(next.projectProfiles);
+    if (next.defaultDescription !== settings.defaultDescription) setDefaultDescription(next.defaultDescription);
+    if (next.projectDescription !== settings.projectDescription) setProjectDescription(next.projectDescription);
     if (next.profile !== settings.profile) setChosen(next.profile);
   };
   const setOverrides = (o: ProfileOverrides) => apply(withProfileOverrides(settings, profileId, o));
 
-  const languages = useLanguages();
+  // Derived before the tree memos: the compiler sees `settings`-taking calls as possible
+  // mutations of `overrides`, which would invalidate the manual memoization below.
+  const profiles = listProfiles(settings, projectAvailable);
+  const profileOptions = profiles.map((p) => ({
+    value: p.id,
+    label: p.label,
+    detail: p.level === "project" ? "Project" : "IDE",
+  }));
+  const label = profileLabel(settings, profileId);
+  const otherLevel: ProfileLevel = location.level === "project" ? "ide" : "project";
+  const isCopy = location.key !== null;
+
+  const { languages, loaded: languagesLoaded } = useLanguages();
   const seen = useMemo(() => seenDiagnosticCodes(), []);
   const producerNames = useProducerNames((s) => s.names);
   const tree = useMemo(
@@ -146,9 +185,19 @@ export function InspectionsPage() {
     [languages, seen, ideOverrides, projectOverrides, producerNames],
   );
   const [query, setQuery] = useState("");
-  const roots = useMemo(() => filterInspectionTree(tree, query), [tree, query]);
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
+  const [groupFilter, setGroupFilter] = useState("");
+  const activeGroupFilter = reconcileGroupFilter(tree, groupFilter);
+  const roots = useMemo(
+    () => filterInspectionTree(tree, query, { overrides, severity: severityFilter, group: activeGroupFilter }),
+    [tree, query, overrides, severityFilter, activeGroupFilter],
+  );
+  const groupOptions = useMemo(
+    () => [{ value: "", label: "All groups" }, ...tree.map((g) => ({ value: g.name, label: g.name }))],
+    [tree],
+  );
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
-  const filtering = !!query.trim();
+  const filtering = !!query.trim() || severityFilter !== "all" || !!activeGroupFilter;
   const expanded = useMemo(() => (filtering ? expandableKeys(roots) : expandedKeys), [filtering, roots, expandedKeys]);
   const [selected, setSelected] = useState<InspectionNode | null>(null);
 
@@ -163,6 +212,8 @@ export function InspectionsPage() {
     const frame = requestAnimationFrame(() => {
       reveal.current = path[path.length - 1]!;
       setQuery("");
+      setSeverityFilter("all");
+      setGroupFilter("");
       setExpandedKeys((prev) => new Set([...prev, ...path.slice(0, -1)]));
       useSettingsDialog.setState({ focus: null });
     });
@@ -174,20 +225,73 @@ export function InspectionsPage() {
     reveal.current = null;
   }, [expanded]);
 
-  const profiles = listProfiles(settings, projectAvailable);
-  const profileOptions = profiles.map((p) => ({
-    value: p.id,
-    label: p.label,
-    detail: p.level === "project" ? "Project" : "IDE",
-  }));
-  const label = profileLabel(settings, profileId);
-  const otherLevel: ProfileLevel = location.level === "project" ? "ide" : "project";
-  const isCopy = location.key !== null;
+  const resetToEmptyDisabled = useMemo(
+    () => !canResetToEmpty(languagesLoaded, overrides, tree, languages),
+    [languagesLoaded, overrides, tree, languages],
+  );
 
   const confirmDelete = async () => {
     if (!(await confirm({ title: "Delete Profile", message: tx`Delete inspection profile '${label}'?`, ok: "Delete" })))
       return;
     apply(deleteProfile(settings, profileId));
+  };
+
+  const importProfileFile = async () => {
+    const { open } = await import("@/platform/dialog");
+    const path = await open({
+      multiple: false,
+      filters: [{ name: tx("OpenIDEA Inspection Profile"), extensions: ["json"] }],
+    });
+    if (!path) return;
+    let parsed: ParsedInspectionProfile;
+    try {
+      parsed = parseInspectionProfile(await readDesktopText(path));
+    } catch (e) {
+      await showError(tx("Import Inspection Profile"), e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const level: ProfileLevel = "ide";
+    let replace = false;
+    if (validateProfileName(parsed.name, level, settings)) {
+      const exists = Object.values(settings.ideProfiles).some((p) => p.name === parsed.name);
+      const { button } = await ask({
+        title: tx("Import Inspection Profile"),
+        body: tx`A profile named '${parsed.name}' already exists.`,
+        buttons: [
+          ...(exists ? [{ id: "overwrite", label: tx("Overwrite") }] : []),
+          { id: "both", label: tx("Keep Both"), primary: true },
+        ],
+      });
+      if (button !== "overwrite" && button !== "both") return;
+      replace = button === "overwrite";
+    }
+    apply(importProfile(settings, parsed, level, replace));
+  };
+
+  const exportProfileFile = async () => {
+    const { save } = await import("@/platform/dialog");
+    const path = await save({
+      title: tx("Export Inspection Profile"),
+      defaultPath: `${label.replace(/[/\\:*?"<>|]/g, "_")}.json`,
+      filters: [{ name: tx("OpenIDEA Inspection Profile"), extensions: ["json"] }],
+    });
+    if (!path) return;
+    try {
+      await writeDesktopText(path, exportInspectionProfile(settings, profileId));
+      notifications().notify({
+        level: "info",
+        title: tx("Inspection profile exported"),
+        body: path,
+        key: "inspectionProfile.export",
+      });
+    } catch (e) {
+      notifications().notify({
+        level: "error",
+        title: tx("Cannot export inspection profile"),
+        body: e instanceof Error ? e.message : String(e),
+        key: "inspectionProfile.export",
+      });
+    }
   };
 
   const gearMenu = (e: MouseEvent<HTMLButtonElement>) => {
@@ -221,11 +325,21 @@ export function InspectionsPage() {
         disabled: !isCopy,
         run: () => setNameDialog({ mode: "rename", level: location.level, initial: label }),
       },
+      { kind: "separator" },
+      { label: "Import Profile…", run: () => void importProfileFile() },
+      { label: "Export Profile…", run: () => void exportProfileFile() },
+      { kind: "separator" },
       {
         label: "Restore Defaults",
         icon: "undo",
         disabled: !Object.keys(overrides).length,
         run: () => setOverrides({}),
+      },
+      {
+        label: "Reset to Empty",
+        icon: "minus",
+        disabled: resetToEmptyDisabled,
+        run: () => setOverrides(emptyProfileOverrides(tree, overrides, languages)),
       },
       // Default and Project Default cannot be deleted.
       ...(isCopy
@@ -260,6 +374,19 @@ export function InspectionsPage() {
         </span>
       </div>
 
+      <div className={styles.descriptionRow}>
+        <label htmlFor={descriptionId}>
+          <T>Description:</T>
+        </label>
+        <Input
+          id={descriptionId}
+          className={styles.descriptionInput}
+          value={profileDescription(settings, profileId)}
+          placeholder="Profile description"
+          onChange={(e) => apply(setProfileDescription(settings, profileId, e.target.value))}
+        />
+      </div>
+
       <div className={styles.toolbar}>
         <SearchField
           className={styles.search}
@@ -267,6 +394,20 @@ export function InspectionsPage() {
           onChange={setQuery}
           placeholder="Search inspections"
           aria-label="Search inspections"
+        />
+        <Select
+          className={styles.filterSelect}
+          aria-label="Severity filter"
+          value={severityFilter}
+          options={SEVERITY_FILTER_OPTIONS}
+          onChange={setSeverityFilter}
+        />
+        <Select
+          className={styles.filterSelect}
+          aria-label="Group filter"
+          value={activeGroupFilter}
+          options={groupOptions}
+          onChange={setGroupFilter}
         />
         <IconButton icon="expand-all" title="Expand All" onClick={() => setExpandedKeys(expandableKeys(tree))} />
         <IconButton icon="collapse-all" title="Collapse All" onClick={() => setExpandedKeys(new Set())} />

@@ -94,6 +94,15 @@ pub struct TriggerInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[serde(rename = "DbCheckInfo")]
+pub struct CheckInfo {
+    pub name: String,
+    /// The condition as the catalog prints it (`(qty > 0)`), with or without its parentheses.
+    pub expression: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 #[serde(rename = "DbRoutineInfo")]
 pub struct RoutineInfo {
     pub name: String,
@@ -208,6 +217,10 @@ pub struct ColumnInfo {
     #[serde(default)]
     #[specta(optional)]
     pub comment: Option<String>,
+    /// The constraint that holds the default, which SQL Server drops by name. `None` on the other engines.
+    #[serde(default)]
+    #[specta(optional)]
+    pub default_constraint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -255,21 +268,31 @@ pub struct TableDetails {
     pub indexes: Vec<IndexInfo>,
     pub foreign_keys: Vec<ForeignKey>,
     pub triggers: Vec<TriggerInfo>,
+    /// The check constraints; empty on the engines [`sql::checks`] doesn't cover.
+    #[serde(default)]
+    #[specta(optional)]
+    pub checks: Vec<CheckInfo>,
     /// The role owning the table (PostgreSQL); `None` where the schema owns its tables.
     #[serde(default)]
     #[specta(optional)]
     pub owner: Option<String>,
-    /// The table's tablespace, the database's default one when it names none (PostgreSQL).
+    /// The table's tablespace. When it names none: the database's default one (PostgreSQL), or
+    /// empty (MySQL).
     #[serde(default)]
     #[specta(optional)]
     pub tablespace: Option<String>,
-    /// The table access method (PostgreSQL's `heap`, …); `None` for a partitioned table, and on
-    /// the engines without one.
+    /// The table access method (PostgreSQL's `heap`, …) or storage engine (MySQL's `InnoDB`, …);
+    /// `None` for PostgreSQL's partitioned tables, and on the engines without one.
     #[serde(default)]
     #[specta(optional)]
     pub access_method: Option<String>,
+    /// The storage engines the server offers for a table (MySQL).
+    #[serde(default)]
+    #[specta(optional)]
+    pub engines: Option<Vec<String>>,
     /// The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
-    /// its TOAST table's prefixed `toast.`. `None` on the engines without any.
+    /// its TOAST table's prefixed `toast.`; MySQL's row format and create options. `None` on the
+    /// engines without any.
     #[serde(default)]
     #[specta(optional)]
     pub storage_options: Option<Vec<(String, String)>>,
@@ -353,6 +376,43 @@ pub struct ForeignKey {
     pub ref_schema: String,
     pub ref_table: String,
     pub ref_columns: Vec<String>,
+    /// The constraint's name. Only table details read it, and SQLite's keys have none.
+    #[serde(default)]
+    #[specta(optional)]
+    pub name: Option<String>,
+    /// Only table details read the actions; `None` there means the engine doesn't report one.
+    #[serde(default)]
+    #[specta(optional)]
+    pub on_delete: Option<DbReferentialAction>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub on_update: Option<DbReferentialAction>,
+}
+
+/// What a foreign key does to the referencing rows when the referenced row is deleted or updated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbReferentialAction {
+    NoAction,
+    Restrict,
+    Cascade,
+    SetNull,
+    SetDefault,
+}
+
+impl DbReferentialAction {
+    /// PostgreSQL's `pg_constraint` letters, and the rule names of the other catalogs
+    /// (`SET NULL`, SQL Server's `SET_NULL`).
+    fn from_catalog(v: Option<&str>) -> Option<Self> {
+        match v?.trim().to_ascii_uppercase().replace('_', " ").as_str() {
+            "A" | "NO ACTION" => Some(Self::NoAction),
+            "R" | "RESTRICT" => Some(Self::Restrict),
+            "C" | "CASCADE" => Some(Self::Cascade),
+            "N" | "SET NULL" => Some(Self::SetNull),
+            "D" | "SET DEFAULT" => Some(Self::SetDefault),
+            _ => None,
+        }
+    }
 }
 
 /// The schema model SQL completion and resolution work from.
@@ -481,7 +541,29 @@ async fn catalog_rows(pool: &Pool, q: &str) -> IdeResult<Vec<Vec<Option<String>>
     }
 }
 
-/// One [`sql::table_properties`] row into `details`.
+/// MySQL's [`sql::table_properties`] row and `SHOW CREATE TABLE` into `details`.
+fn read_mysql_properties(details: &mut TableDetails, row: Vec<Option<String>>, ddl: Option<&str>) {
+    let mut it = row.into_iter().map(|v| v.filter(|v| !v.is_empty()));
+    let mut next = || it.next().flatten();
+    details.access_method = next();
+    details.engines = next().map(|engines| engines.split(',').map(str::to_owned).collect());
+    // The format in use, which `create_options` has only when the table names one.
+    let mut options: Vec<_> =
+        next().map(|format| ("row_format".to_owned(), format.to_ascii_lowercase())).into_iter().collect();
+    options.extend(
+        sql::mysql_create_options(&next().unwrap_or_default()).into_iter().filter(|(name, _)| name != "row_format"),
+    );
+    details.storage_options = Some(options);
+    let names_tablespace = next().is_some();
+    details.comment = next();
+    if let Some(ddl) = ddl {
+        let (tablespace, partitioning) = sql::mysql_ddl_properties(ddl);
+        details.tablespace = names_tablespace.then(|| tablespace.unwrap_or_default());
+        details.partitioning = partitioning;
+    }
+}
+
+/// PostgreSQL's [`sql::table_properties`] row into `details`.
 fn read_table_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
     let mut it = row.into_iter().map(|v| v.filter(|v| !v.is_empty()));
     let mut next = || it.next().flatten();
@@ -515,7 +597,8 @@ fn flag(v: &Option<String>) -> bool {
 
 /// Groups [`sql::foreign_keys`] rows into keys; a missing ref column (SQLite's
 /// implicit primary key reference) takes the referenced table's primary key.
-fn group_foreign_keys(rows: Vec<Vec<Option<String>>>, tables: &[CompletionTable]) -> Vec<ForeignKey> {
+/// [`sql::table_foreign_keys`] rows add the actions, and `named` keeps the constraint name.
+fn group_foreign_keys(rows: Vec<Vec<Option<String>>>, tables: &[CompletionTable], named: bool) -> Vec<ForeignKey> {
     let mut out: Vec<(String, ForeignKey)> = Vec::new();
     for r in rows {
         let mut it = r.into_iter();
@@ -525,12 +608,23 @@ fn group_foreign_keys(rows: Vec<Vec<Option<String>>>, tables: &[CompletionTable]
         else {
             continue;
         };
+        let (on_delete, on_update) = (next(), next());
         let ref_schema = ref_schema.unwrap_or_else(|| schema.clone());
         let same = |(c, k): &(String, ForeignKey)| *c == constraint && k.schema == schema && k.table == table;
         if !out.last().is_some_and(same) {
             out.push((
                 constraint.clone(),
-                ForeignKey { schema, table, columns: Vec::new(), ref_schema, ref_table, ref_columns: Vec::new() },
+                ForeignKey {
+                    schema,
+                    table,
+                    columns: Vec::new(),
+                    ref_schema,
+                    ref_table,
+                    ref_columns: Vec::new(),
+                    name: named.then_some(constraint),
+                    on_delete: DbReferentialAction::from_catalog(on_delete.as_deref()),
+                    on_update: DbReferentialAction::from_catalog(on_update.as_deref()),
+                },
             ));
         }
         let key = &mut out.last_mut().expect("pushed above").1;
@@ -1544,7 +1638,8 @@ impl DbManager {
                 let default = it.next().flatten();
                 let primary_key = flag(&it.next().flatten());
                 let comment = it.next().flatten().filter(|c| !c.is_empty());
-                Some(ColumnInfo { name, data_type, nullable, default, primary_key, comment })
+                let default_constraint = it.next().flatten();
+                Some(ColumnInfo { name, data_type, nullable, default, primary_key, comment, default_constraint })
             })
             .collect();
         if driver == DbDriver::Jdbc {
@@ -1562,7 +1657,9 @@ impl DbManager {
             sql::table_foreign_keys(driver, schema, table),
             sql::triggers(driver, schema, table),
         );
-        let (index_rows, fk_rows, trigger_rows, comment_rows, property_rows) = futures::join!(
+        let ddl_q =
+            (driver == DbDriver::Mysql).then(|| format!("SHOW CREATE TABLE {}", sql::qualified(driver, schema, table)));
+        let (index_rows, fk_rows, trigger_rows, check_rows, comment_rows, property_rows, ddl_rows) = futures::join!(
             pool.rows(&index_q, MAX_META_ROWS),
             async {
                 if !keys {
@@ -1589,8 +1686,13 @@ impl DbManager {
                 }
             },
             async {
-                // PostgreSQL reads it with the properties above; the engines without a
-                // `table_properties` query ask for it here.
+                match sql::checks(driver, schema, table) {
+                    Some(q) => pool.rows(&q, MAX_META_ROWS).await,
+                    None => Ok::<Rows, IdeError>(Vec::new()),
+                }
+            },
+            async {
+                // The engines with a `table_properties` query read it there.
                 match sql::table_comment(driver, schema, table) {
                     Some(q) if sql::table_properties(driver, schema, table).is_none() => pool.rows(&q, 1).await,
                     _ => Ok::<Rows, IdeError>(Vec::new()),
@@ -1599,6 +1701,12 @@ impl DbManager {
             async {
                 match sql::table_properties(driver, schema, table) {
                     Some(q) => catalog_rows(pool, &q).await,
+                    None => Ok::<Rows, IdeError>(Vec::new()),
+                }
+            },
+            async {
+                match &ddl_q {
+                    Some(q) => pool.rows(q, 1).await,
                     None => Ok::<Rows, IdeError>(Vec::new()),
                 }
             },
@@ -1621,7 +1729,7 @@ impl DbManager {
             }
         }
         let fk_rows = fk_rows?;
-        let mut foreign_keys = group_foreign_keys(fk_rows, &[]);
+        let mut foreign_keys = group_foreign_keys(fk_rows, &[], driver != DbDriver::Sqlite);
         // SQLite keys that reference the primary key implicitly: look it up.
         for k in foreign_keys.iter_mut().filter(|k| k.ref_columns.is_empty()) {
             k.ref_columns = pool
@@ -1646,6 +1754,19 @@ impl DbManager {
                 Some(TriggerInfo { name, timing, events })
             })
             .collect();
+        // MySQL has no `check_constraints` before 8.0.16.
+        let checks = check_rows
+            .unwrap_or_else(|e| {
+                tracing::warn!("check constraints: {}", e.message);
+                Vec::new()
+            })
+            .into_iter()
+            .filter_map(|r| {
+                let mut it = r.into_iter();
+                let name = it.next().flatten()?;
+                Some(CheckInfo { name, expression: sql::check_expression(driver, &it.next().flatten()?)? })
+            })
+            .collect();
         let comment = comment_rows.map_or_else(
             |e| {
                 tracing::warn!("table comment: {}", e.message);
@@ -1653,11 +1774,21 @@ impl DbManager {
             },
             |rows| rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).filter(|c| !c.is_empty()),
         );
-        let mut details = TableDetails { comment, columns, indexes, foreign_keys, triggers, ..Default::default() };
+        let mut details =
+            TableDetails { comment, columns, indexes, foreign_keys, triggers, checks, ..Default::default() };
         match property_rows {
             Ok(rows) => {
                 if let Some(row) = rows.into_iter().next() {
-                    read_table_properties(&mut details, row);
+                    if driver == DbDriver::Mysql {
+                        let ddl = ddl_rows.unwrap_or_else(|e| {
+                            tracing::warn!("table definition: {}", e.message);
+                            Vec::new()
+                        });
+                        let ddl = ddl.first().and_then(|r| r.get(1)).and_then(|d| d.as_deref());
+                        read_mysql_properties(&mut details, row, ddl);
+                    } else {
+                        read_table_properties(&mut details, row);
+                    }
                 }
             }
             Err(e) => tracing::warn!("table properties: {}", e.message),
@@ -2056,7 +2187,7 @@ impl DbManager {
                 Vec::new()
             })
         };
-        let foreign_keys = group_foreign_keys(fk_rows, &tables);
+        let foreign_keys = group_foreign_keys(fk_rows, &tables, false);
         Ok(CompletionModel { default_schema, tables, foreign_keys })
     }
 

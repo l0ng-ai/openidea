@@ -163,6 +163,7 @@
   "menu.editor.toggleColumnSelection": "Modo de selección por columnas",
   "menu.editor.splitDown": "Dividir hacia abajo",
   "menu.editor.splitRight": "Dividir a la derecha",
+  "menu.view.togglePresentationMode": "{presentationMode, select, on {Salir del modo presentación} other {Entrar al modo presentación}}",
   "menu.editor.toggleZen": "{distractionFree, select, on {Salir del modo sin distracciones} other {Entrar al modo sin distracciones}}",
   "menu.view.toggleZenMode": "{zenMode, select, on {Salir del modo Zen} other {Entrar al modo Zen}}",
   "menu.editor.unsplit": "Quitar división",

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { FileMatches, SearchQuery, SearchSummary } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import type { ProjectInfo } from "@/bindings";
@@ -70,7 +70,7 @@ vi.mock("@/platform/ipc", async (orig) => ({
   isTauri: () => true,
 }));
 
-const { emitLocalIdeEvent } = await import("@/platform/ipc");
+const { commands, emitLocalIdeEvent } = await import("@/platform/ipc");
 const { FindInFilesOverlay } = await import("../find/FindInFiles");
 const {
   findHistory,
@@ -158,6 +158,10 @@ describe("Find in Files popup", () => {
           { line: 1, col: 4 },
           { line: 4, col: 0 },
         ],
+        found: [
+          { line: 1, text: "val order = 1", ranges: [[4, 9]], textOffset: 0 },
+          { line: 4, text: "order()", ranges: [[0, 5]], textOffset: 0 },
+        ],
       },
     ]);
     // The next row still to replace is selected.
@@ -209,7 +213,8 @@ describe("Find in Files popup", () => {
     // Replace Selected (↵) takes the first row only; Replace All leaves it alone afterwards.
     fireEvent.keyDown(field(), { key: "Enter" });
     await settle();
-    expect(replaced[0]!.targets).toEqual([{ path: "/p/repeated.txt", only: [{ line: 0, col: 0 }] }]);
+    const found = [{ line: 0, text: "CAP_PROBE", ranges: [[0, 9]], textOffset: 0 }];
+    expect(replaced[0]!.targets).toEqual([{ path: "/p/repeated.txt", only: [{ line: 0, col: 0 }], found }]);
     fireEvent.click(screen.getByRole("button", { name: "Replace All" }));
     await settle();
     expect(confirms).toHaveLength(asks ? 1 : 0);
@@ -221,7 +226,7 @@ describe("Find in Files popup", () => {
     expect(replaced[1]!.targets[0]).toEqual(
       allInScope
         ? { path: "/p/repeated.txt", skip: [{ line: 0, col: 0 }] }
-        : { path: "/p/repeated.txt", only: [{ line: 1, col: 0 }] },
+        : { path: "/p/repeated.txt", only: [{ line: 1, col: 0 }], found: [{ ...found[0], line: 1 }] },
     );
   });
 
@@ -841,6 +846,84 @@ describe("Find in Files module picker", () => {
     ).toEqual(["nb-core/ws/nb-core"]);
     fireEvent.keyDown(list, { key: "Escape" });
     useProject.setState({ project: null });
+  });
+
+  describe("function a result is in", () => {
+    const extent = (name: string, from: number, to: number) => ({
+      name,
+      range: { start: { line: from, col: 0 }, end: { line: to, col: 1 } },
+    });
+    const functionsIn = (byPath: Record<string, ReturnType<typeof extent>[]>) =>
+      vi
+        .spyOn(commands, "syntaxFunctions")
+        .mockImplementation(async (path) =>
+          byPath[path]
+            ? { status: "ok", data: byPath[path] }
+            : { status: "error", error: { kind: "notFound", message: path } as never },
+        );
+    const rowTexts = () =>
+      within(screen.getByRole("listbox", { name: "Matches" }))
+        .getAllByRole("option")
+        .map((o) => o.textContent);
+    afterEach(() => vi.restoreAllMocks());
+
+    it("names it beside the file and leaves other results as they are", async () => {
+      const asked = functionsIn({ "/p/a.kt": [extent("place", 3, 6)] });
+      render(<FindInFilesOverlay />);
+      act(() => showFindPopup(false, { query: "order" }));
+      await waitFor(() => expect(rowTexts()).toEqual(["val order = 1a.kt 2", "order()placea.kt 5", "// orderb.kt 1"]));
+      // Once per file, however many of its results are shown.
+      expect(asked.mock.calls.map(([path]) => path).sort()).toEqual(["/p/a.kt", "/p/b.kt"]);
+    });
+
+    it("asks again in a new search, keeping the last names until the answer", async () => {
+      const asked = functionsIn({ "/p/a.kt": [extent("place", 3, 6)] });
+      render(<FindInFilesOverlay />);
+      act(() => showFindPopup(false, { query: "order" }));
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+      expect(rowTexts()[1]).toBe("order()placea.kt 5");
+      asked.mockClear();
+      let answer!: (functions: ReturnType<typeof extent>[]) => void;
+      asked.mockImplementation(() => new Promise((resolve) => (answer = (data) => resolve({ status: "ok", data }))));
+      search = async (onFile) => {
+        onFile({
+          path: "/p/a.kt",
+          relPath: "a.kt",
+          matches: [{ line: 4, text: "order()", ranges: [[0, 5]], textOffset: 0 }],
+        });
+        return null;
+      };
+      fireEvent.change(field(), { target: { value: "orde" } });
+      await waitFor(() => expect(asked).toHaveBeenCalled());
+      expect(rowTexts()).toEqual(["order()placea.kt 5"]);
+      await act(async () => answer([extent("submit", 3, 6)]));
+      expect(rowTexts()).toEqual(["order()submita.kt 5"]);
+    });
+
+    it("keeps the last names when a file can't be read", async () => {
+      const asked = functionsIn({ "/p/a.kt": [extent("place", 3, 6)] });
+      render(<FindInFilesOverlay />);
+      act(() => showFindPopup(false, { query: "order" }));
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+      expect(rowTexts()[1]).toBe("order()placea.kt 5");
+      asked.mockClear();
+      asked.mockResolvedValue({ status: "error", error: { kind: "io", message: "gone" } as never });
+      fireEvent.change(field(), { target: { value: "orde" } });
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+      await settle();
+      expect(rowTexts()[1]).toBe("order()placea.kt 5");
+    });
+
+    it("is left out on a phone", async () => {
+      useFormFactor.setState({ formFactor: "phone", touch: true });
+      const asked = functionsIn({ "/p/a.kt": [extent("place", 3, 6)] });
+      render(<FindInFilesOverlay />);
+      act(() => showFindPopup(false, { query: "order" }));
+      await settle();
+      await settle();
+      expect(rowTexts()[1]).toBe("order()a.kt 5");
+      expect(asked).not.toHaveBeenCalled();
+    });
   });
 
   it("shows module names as written in Chinese and translates only the unnamed project", async () => {

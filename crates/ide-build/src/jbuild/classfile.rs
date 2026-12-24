@@ -1,7 +1,7 @@
 //! What the incremental build needs from a class file (JVMS §4): its name, supertypes, the
 //! classes its constant pool refers to, and fingerprints of its API and of its compile-time
 //! constants. Bounds-checked: a malformed file is `None`, never a panic.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A class file, as the dependency graph and the API diff see it.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,7 +17,8 @@ pub struct ClassFile {
     pub api: u64,
     /// The compile-time constants (`static final` fields with a `ConstantValue`), which javac
     /// copies into the classes that use them: a change can't be traced through references.
-    pub constants: u64,
+    /// Field name → fingerprint of its type, access and value.
+    pub constants: BTreeMap<String, u64>,
 }
 
 const ACC_PRIVATE: u16 = 0x0002;
@@ -468,7 +469,7 @@ pub fn parse(data: &[u8]) -> Option<ClassFile> {
         api.str(attr);
         api.bytes(&h.to_be_bytes());
     }
-    let mut constants = Fnv::new();
+    let mut constants = BTreeMap::new();
     let mut api_members: Vec<(u8, &str, &str, u16, u64)> = Vec::new();
     for (kind, list) in [(0u8, &fields), (1u8, &methods)] {
         for m in list.iter() {
@@ -477,9 +478,11 @@ pub fn parse(data: &[u8]) -> Option<ClassFile> {
             {
                 // Private constants are inlined too, but only in their own class.
                 if m.access & ACC_PRIVATE == 0 {
-                    constants.str(&m.name);
-                    constants.str(&m.descriptor);
-                    constants.bytes(value);
+                    let mut constant = Fnv::new();
+                    constant.str(&m.descriptor);
+                    constant.u16(m.access);
+                    constant.bytes(value);
+                    constants.insert(m.name.clone(), constant.0);
                 }
             }
             if m.access & (ACC_PRIVATE | ACC_SYNTHETIC) != 0 || m.name == "<clinit>" {
@@ -498,7 +501,7 @@ pub fn parse(data: &[u8]) -> Option<ClassFile> {
     }
     refs.remove(&name);
     refs.retain(|r| !r.starts_with("java/"));
-    Some(ClassFile { name, super_name, interfaces, refs, api: api.0, constants: constants.0 })
+    Some(ClassFile { name, super_name, interfaces, refs, api: api.0, constants })
 }
 
 /// Adds the types of the annotations in a `Runtime*Annotations` attribute.
@@ -552,10 +555,4 @@ fn element_value(b: &mut Bytes, pool: &Pool, refs: &mut BTreeSet<String>, h: &mu
         _ => return None,
     }
     Some(())
-}
-
-/// The simple name of a class (`com/acme/Order$Line` → `Line`), which a new class can shadow.
-pub fn simple_name(name: &str) -> &str {
-    let tail = name.rsplit('/').next().unwrap_or(name);
-    tail.rsplit('$').next().unwrap_or(tail)
 }

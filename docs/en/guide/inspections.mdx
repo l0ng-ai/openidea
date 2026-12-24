@@ -27,9 +27,15 @@ The **Problems** tool window has two tabs: **File** (the current editor) and **P
 
 A light bulb appears on the caret line when something can be done there. **Show Context Actions** lists the quick fixes for problems at the caret first (the preferred one in bold), then intentions and refactorings the language server offers, and those contributed by plugins. Most entries show a preview of the change.
 
+`⌥⏎` / `Alt+Enter` on a color in CSS, Sass or Less code, including the styles of HTML, Vue and Svelte files, offers **Convert color to hex**, **Convert color to rgb()** and **Convert color to hsl()** (those it isn't already written in). The alpha is kept, and an `rgb()` or `hsl()` keeps its commas or spaces.
+
 **Apply Quick Fix** applies the preferred (or first) fix of the most severe problem at the caret or on the caret line, without opening the list.
 
 From the submenu of a problem's entry (`→`) you can also open the inspection's settings, disable the inspection, or change its severity. These changes are written to the inspection profile in effect.
+
+In CSS, Sass and Less code, including `<style>` blocks and `style` attributes, **Replace with shorthand** on one of `padding-top`, `padding-right`, `padding-bottom` and `padding-left` combines the four into `padding`. It works the same for the other properties whose shorthand takes one value for each, when the full set is written together.
+
+**Introduce ruleset** in a rule of the same code moves the selected declarations, or the one at the caret, to a new rule with the same selector, together with the comments and nested rules in the selection. The new rule goes after the current one, or before it when a declaration that stays has to win. Nothing is offered when either place could change the result, or when the parts share something that works only within one rule, such as a Sass or Less variable.
 
 The submenu's **Suppressed rules** lists the codes the profile in effect turns off for the inspection: uncheck an entry to remove that rule, and **Add rule…** suppresses a code before it has ever reported (for example Ruff's `UP045`). Rules are written to the inspection profile in effect too; the editor, the Problems tool window and Inspect Code no longer show problems of those codes.
 
@@ -40,6 +46,27 @@ The submenu's **Suppressed rules** lists the codes the profile in effect turns o
 - **Default** is stored with the IDE settings and applies to every project.
 - **Project Default** is stored in the project.
 - From the gear menu you can duplicate a profile, copy it to the IDE or project level, rename it or delete it.
+- The **Description** field below the profile selector is free text stored with the profile; it is shown only in Settings and carried along when the profile is copied or exported.
+- **Restore Defaults** clears the profile's overrides, putting every inspection back at its default state. **Reset to Empty** turns every inspection off, including ones that are on by default, language-server inspections once their list has loaded, and stored overrides for inspections not currently listed, and clears severity and option overrides; an inspection that is off by default stays unset. It is unavailable until the language-server list has loaded.
+
+The search field filters inspections by name, code or description. The severity menu keeps inspections at the chosen effective severity (inheriting the language server's or built-in producer's level when a code has no override), and the group menu limits the tree to one group; if the chosen group is no longer listed, the filter returns to **All groups**. Filtered groups expand automatically.
+
+The gear menu also has **Import Profile…** and **Export Profile…**. Export writes the staged contents of the selected profile as JSON; import adds the file as an IDE-level profile and selects it. If the name is already used by an IDE-level profile, import asks whether to overwrite it or keep both (the imported copy is then numbered); the built-in **Default** and **Project Default** profiles are never overwritten. The JSON format is:
+
+```json
+{
+  "format": "openidea.inspection-profile",
+  "version": 1,
+  "name": "Strict",
+  "description": "Optional notes",
+  "overrides": {
+    "lsp:ruff": { "severity": "error" },
+    "builtin:spelling": { "enabled": false, "options": { "processCode": false } }
+  }
+}
+```
+
+Import and export work on the settings dialog's staged state like the other controls: nothing is saved until you click **Apply**, and **Cancel** discards imported profiles and description edits.
 
 The selected profile filters what the editor, the Problems tool window and Inspect Code show.
 
@@ -53,6 +80,7 @@ These commands are in the **Code** menu:
 
 - **Code › Inspect Code…** runs the language servers' diagnostics over a scope and lists the results in the **Inspection Results** tool window, grouped by severity, inspection and file; the toolbar has **Expand All** / **Collapse All**. The scope can be the whole project, a module or directory, the current file, the uncommitted files or a custom scope. Files whose language has no server are skipped.
 - **Code › Analyze Code › Inspect Current File** does the same for the open file.
+- **Code › Analyze Code › Run Inspection by Name…** does what Inspect Code does, but shows the problems of one language server or of one of its codes only. An inspection that the profile turns off runs too; the profile sets its severity. The list has what the language servers have reported so far.
 - **Code › Code Cleanup…** applies the language servers' automatic fixes, optimizes imports and reformats over a scope, file by file, and saves the files. Above 100 files it asks first. It can be cancelled from the background tasks popup.
 - **Reformat Code** (`⌥⌘L` / `Ctrl+Alt+L`, or the context menu) on a directory or on several files in the Project view opens the **Reformat Code** dialog: include subdirectories, optimize imports, a file mask (`*.sh, *.py`) and **Only VCS changed text**. The files are reformatted and saved the same way; files without a formatter are skipped and listed in the result. A single file is reformatted at once.
 - **Code › Analyze Code › Locate Duplicates…** finds repeated code with a token-based clone detector. Set the minimum size in tokens and whether identifiers and literals are anonymized (so that code differing only in names still matches). Results open in the **Duplicates** tool window. **Show Diff** on its toolbar, in a row's context menu or with ⌘D / Ctrl+D (IntelliJ keymaps) compares the selected occurrence with the group's first one; with a group or its first occurrence selected, it compares the first two.
@@ -90,4 +118,5 @@ The commit dialog can run **Analyze code** and **Check TODO** on the changed fil
 ## Limits
 
 - Inspections come from language servers and a few built-in checks. There is no large set of IDE-side inspections like IntelliJ IDEA's; what you see depends on the servers configured for the language.
+- Exported inspection profiles use OpenIDEA's JSON format rather than JetBrains XML, so profiles exported from IntelliJ IDEA or PyCharm cannot be imported directly.
 - Inspect Code and Code Cleanup skip files with no language server.

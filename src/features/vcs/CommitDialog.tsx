@@ -24,7 +24,6 @@ import {
 } from "./CommitView";
 import { commitLegend } from "./commitLegend";
 import { openDialog } from "./dialogs";
-import { useVcs } from "./store";
 import { useCommitTargetsGit } from "./commitSelection";
 import viewStyles from "./CommitView.module.css";
 import styles from "./CommitDialog.module.css";
@@ -61,9 +60,13 @@ export function showCommitDialog(preferredList: string | null = null) {
   // or else at the active list.
   useCommit.setState({ tab: "changes", dialogList: preferredList ?? activeList(useChangelists.getState().state).id });
   open = true;
+  let closed = false;
   openDialog((close) => (
     <CommitDialog
       onClose={() => {
+        // A commit still running at Cancel closes again when it ends, maybe under a newer dialog.
+        if (closed) return;
+        closed = true;
         open = false;
         useCommit.setState({ dialogList: null });
         close();
@@ -103,7 +106,6 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
   const legend = commitLegend(includedFiles);
   const amend = useCommit((s) => s.amend);
   const blocked = useCommit((s) => !!s.checkResult?.blocked && !s.checkResult.stale);
-  const remoteBusy = useVcs((s) => s.remoteBusy);
   const git = useCommitTargetsGit();
   const runner = useCommitRunner(included, onClose);
   const diff = useCommit((s) => s.dialogDiffPreview);
@@ -134,7 +136,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
               {
                 label: commitAndPushLabel(amend),
                 role: "extra" as const,
-                disabled: !runner.canCommit || !!remoteBusy,
+                disabled: !runner.canPush,
                 title: formatBinding(hostBinding("Alt+Meta+Enter")),
                 onClick: () => void runner.run(true),
               },

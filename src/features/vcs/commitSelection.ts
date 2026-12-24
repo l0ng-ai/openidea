@@ -78,7 +78,7 @@ export function installDraftRevision(): () => void {
   const offCommit = useCommit.subscribe((s, p) => {
     // Amend is Git's: once only another system's files are checked, it goes, with the message
     // it loaded (the checkbox is hidden then; the commit would be a plain Subversion one).
-    if (s.amend && s.checks !== p.checks && !commitTargetsGit()) void setAmend(false);
+    if (!s.committingHunk && s.amend && s.checks !== p.checks && !commitTargetsGit()) void setAmend(false);
     if (!sameCommitDraft(s, p)) {
       revision++;
       invalidateReview();
@@ -161,15 +161,23 @@ export function mergeInProgress(repo: string | null): boolean {
  */
 export function useCommitTargetsGit(): boolean {
   const checks = useCommit((s) => s.checks);
+  const dialogList = useCommit((s) => s.dialogList);
+  const groupByRepo = useCommit((s) => s.groupByRepo);
+  const excludedStagedRepos = useCommit((s) => s.excludedStagedRepos);
+  const lists = useChangelists((s) => s.state);
   const status = useVcs((s) => s.status);
   const kinds = useVcs((s) => s.kinds);
+  const root = useVcs((s) => s.root);
   const roots = useVcs((s) => s.roots);
   const repo = useVcs((s) => s.repo);
   // The staging area and what is included by default decide the commit's files too.
   const settings = useWorkflowSettings((s) => s.vcs);
-  // Read when what is checked changes, not on every render (typing the message).
-  // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitTargetsGit reads these from the stores
-  return useMemo(() => commitTargetsGit(), [checks, status, kinds, roots, repo, settings]);
+  // Read when something the plan's repositories depend on changes, not on every render (typing the message).
+  return useMemo(
+    () => commitTargetsGit(),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitTargetsGit reads these from the stores
+    [checks, dialogList, groupByRepo, excludedStagedRepos, lists, status, kinds, root, roots, repo, settings],
+  );
 }
 
 /** [`useCommitTargetsGit`] now. Only a project with Git and other roots needs the plan. */

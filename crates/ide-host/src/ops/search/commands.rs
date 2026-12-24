@@ -2,7 +2,7 @@ use crate::Host;
 use crate::ops::Channel;
 use ide_command::command;
 use ide_core::{IdeResult, Pos, RequestId, TextEdit};
-use ide_search::{ReplaceEvent, ReplaceHost, ReplacePreview, ReplaceTarget, SearchQuery};
+use ide_search::{LineMatch, ReplaceEvent, ReplaceHost, ReplacePreview, ReplaceTarget, SearchQuery};
 use ide_workspace::Documents;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +13,8 @@ impl ReplaceHost for DocumentsHost<'_> {
         &self,
         path: &Path,
         compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
-    ) -> IdeResult<(u32, bool)> {
+        applied: &mut Vec<TextEdit>,
+    ) -> IdeResult<bool> {
         let docs = self.0;
         let (doc, transient) = match docs.by_path(path) {
             Some(doc) => (doc, false),
@@ -28,27 +29,29 @@ impl ReplaceHost for DocumentsHost<'_> {
                 let snap = docs.text_snapshot(doc)?;
                 let edits = compute(&snap.text)?;
                 if edits.is_empty() {
-                    return Ok((0, false));
+                    return Ok(false);
                 }
-                if docs.text_snapshot(doc)?.version != snap.version {
+                if docs.apply_edits_at(doc, snap.version, &edits)?.is_none() {
                     continue;
                 }
-                docs.apply_edits(doc, &edits)?;
+                *applied = edits;
                 // An open tab's file may have changed on disk before the watcher reported it:
                 // autosave keeps that change and leaves the replacement unsaved. A file opened
                 // just for this was read now.
-                let disk_conflict = if transient {
+                return if transient {
                     docs.save(doc)?;
-                    false
+                    Ok(false)
                 } else {
-                    save && !docs.autosave(doc)?
+                    Ok(save && !docs.autosave(doc)?)
                 };
-                return Ok((edits.len() as u32, disk_conflict));
             }
             Err(ide_core::IdeError::unavailable("the file kept changing during Replace"))
         })();
         if transient {
             docs.close(doc);
+        }
+        if result.is_err() && !applied.is_empty() && docs.by_path(path) != Some(doc) {
+            applied.clear();
         }
         result
     }
@@ -67,6 +70,8 @@ impl ReplaceHost for DocumentsHost<'_> {
 /// With `all_in_scope` (Replace All after the search hit its match limit) the
 /// scope is searched again without the limit and every match in it is replaced,
 /// as IDEA does: `targets` then only carry the `skip` positions of their files.
+/// A target's `found` results are compared with the text about to be edited: a match that is no
+/// longer where the search found it is skipped, not whatever is there now replaced.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn replace_in_files(
@@ -95,6 +100,7 @@ pub async fn replace_in_files(
             preserve_case,
             &targets,
             Some(&literals),
+            &|path| closed_matches(&project, &syntax, &query, path, &cancel),
             &cancel,
             &|e| {
                 let _ = events.send(e);
@@ -107,6 +113,39 @@ pub async fn replace_in_files(
     let summary = summary??;
     let _ = on_event.send(ReplaceEvent::Done { summary });
     Ok(())
+}
+
+/// What the search reports in `path` as a closed file: it reads the bytes on disk, the text of a
+/// document only once that is open (the preview of the results opens it). Nothing with unsaved
+/// changes, which the bytes don't have.
+fn closed_matches(
+    project: &crate::project::Project,
+    syntax: &ide_language::Syntax,
+    query: &SearchQuery,
+    path: &Path,
+    cancel: &ide_core::CancellationToken,
+) -> Vec<LineMatch> {
+    let docs = &project.documents;
+    if docs.by_path(path).is_some_and(|doc| docs.is_dirty(doc).unwrap_or(true)) {
+        return Vec::new();
+    }
+    let query = SearchQuery {
+        scope: ide_search::SearchScope::Files { paths: vec![path.into()] },
+        include: Vec::new(),
+        exclude: Vec::new(),
+        include_excluded: true,
+        max_matches: u32::MAX,
+        ..query.clone()
+    };
+    let literals = |path: &Path, text: &str| super::literals_of(project, syntax, path, text);
+    let fallback = |path: &Path| docs.configured_encoding_for(path);
+    let text = ide_search::TextSource { overlay: &|_| None, fallback: &fallback };
+    let found = std::sync::Mutex::new(Vec::new());
+    let on_file = |file: ide_search::FileMatches| *found.lock().unwrap() = file.matches;
+    match ide_search::search_in_context(&project.root, &query, None, Some(&literals), text, cancel, &on_file) {
+        Ok(_) => found.into_inner().unwrap(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// Every file of `query`'s scope with a match (no match limit), sorted, each
@@ -126,10 +165,15 @@ fn scope_targets(
     let mut skip: std::collections::HashMap<_, _> = listed.into_iter().map(|t| (t.path, t.skip)).collect();
     let mut paths = found.into_inner().unwrap();
     paths.sort();
-    Ok(paths.into_iter().map(|path| ReplaceTarget { skip: skip.remove(&path).flatten(), path, only: None }).collect())
+    Ok(paths
+        .into_iter()
+        .map(|path| ReplaceTarget { skip: skip.remove(&path).flatten(), path, only: None, found: None })
+        .collect())
 }
 
-/// Before / after text of `path` for Replace › Preview (unsaved buffer included).
+/// Before / after text of `path` for Replace › Preview (unsaved buffer included). `only` and
+/// `found` as in [`ReplaceTarget`], so it shows what Replace would do.
+#[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn replace_preview(
     host: &Host,
@@ -139,10 +183,21 @@ pub async fn replace_preview(
     preserve_case: bool,
     path: PathBuf,
     only: Option<Vec<Pos>>,
+    found: Option<Vec<LineMatch>>,
 ) -> IdeResult<ReplacePreview> {
     let project = host.project(window)?;
+    let syntax = host.syntax();
     tokio::task::spawn_blocking(move || {
         let text = project.text_of(&path)?;
+        let only = match (only, found) {
+            (Some(only), Some(found)) => {
+                let literals = (query.context != ide_search::SearchContext::Any)
+                    .then(|| super::literals_of(&project, &syntax, &path, &text).unwrap_or_default());
+                let closed = || closed_matches(&project, &syntax, &query, &path, &Default::default());
+                Some(ide_search::still_found(&text, &query, literals.as_deref(), &only, &found, &closed)?.0)
+            }
+            (only, _) => only,
+        };
         ide_search::preview(&text, &query, &replacement, preserve_case, only.as_deref())
     })
     .await

@@ -6,11 +6,13 @@
  */
 import { Channel } from "@tauri-apps/api/core";
 import { editorsFor, whenAllSynced, whenSynced } from "@/editor/api";
-import { tx } from "@/platform/i18n";
+import { comparePos } from "@/editor/lsp/positions";
+import { tx, txTemplate } from "@/platform/i18n";
 import {
   call,
   commands,
   nextRequestId,
+  type FileMatches,
   type Pos,
   type ReplaceEvent,
   type ReplacePreview,
@@ -45,6 +47,13 @@ export interface ReplaceMarks {
 
 export const NO_MARKS: ReplaceMarks = { excluded: new Set(), done: new Set() };
 
+function usageFromKey(key: string): Usage {
+  // The path can contain colons, for example a Windows drive letter.
+  const col = key.lastIndexOf(":");
+  const line = key.lastIndexOf(":", col - 1);
+  return { path: key.slice(0, line), line: Number(key.slice(line + 1, col)), col: Number(key.slice(col + 1)) };
+}
+
 function usagesOf(groups: readonly UsageGroup[]): Usage[] {
   return groups.flatMap((g) => g.starts.map((s) => ({ path: g.path, line: s.line, col: s.col })));
 }
@@ -67,19 +76,104 @@ function positionsByFile(usages: readonly Usage[]): Map<string, Pos[]> {
   return byPath;
 }
 
-/** Backend targets for `usages`, one per file in first-seen order, with explicit positions. */
-export function replaceTargets(usages: readonly Usage[]): ReplaceTarget[] {
-  return [...positionsByFile(usages)].map(([path, only]) => ({ path, only }));
+/** The search results of a file, by path. */
+export type ResultsOf = (path: string) => FileMatches | undefined;
+
+/**
+ * Backend targets for `usages`, one per file in first-seen order, with explicit positions and the
+ * results they are in: the backend skips a match whose result is no longer there.
+ */
+export function replaceTargets(usages: readonly Usage[], resultsOf: ResultsOf): ReplaceTarget[] {
+  return [...positionsByFile(usages)].map(([path, only]) => {
+    const wanted = new Set(only.map((p) => `${p.line}:${p.col}`));
+    const found = resultsOf(path)?.matches.filter((m) =>
+      m.ranges.some(([start]) => wanted.has(`${m.line}:${start + m.textOffset}`)),
+    );
+    return { path, only, found };
+  });
 }
 
 /**
  * Targets for Replace All once the search hit its limit: the backend replaces every match in
- * the scope (`allInScope`), skipping the usages among `groups` that are excluded or already replaced.
+ * the scope (`allInScope`). An exclusion can be outside the refreshed list of results.
  */
-export function skipTargets(groups: readonly UsageGroup[], marks: ReplaceMarks): ReplaceTarget[] {
-  const kept = usagesOf(groups).filter((u) => marks.excluded.has(usageKey(u)) || marks.done.has(usageKey(u)));
+export function skipTargets(marks: ReplaceMarks): ReplaceTarget[] {
+  const kept = [...new Set([...marks.excluded, ...marks.done])].map(usageFromKey);
   return [...positionsByFile(kept)].map(([path, skip]) => ({ path, skip }));
 }
+
+export interface AppliedReplace {
+  path: string;
+  edits: readonly TextEdit[];
+}
+
+function shiftPosition(pos: Pos, before: Pos, after: Pos): Pos {
+  return {
+    line: pos.line + after.line - before.line,
+    col: pos.line === before.line ? pos.col + after.col - before.col : pos.col,
+  };
+}
+
+/** The search engine returns disjoint edits in document order, all in the original coordinates. */
+function remapPositions(positions: Pos[], edits: readonly TextEdit[]): Pos[] {
+  const mapped: Pos[] = [];
+  let before: Pos = { line: 0, col: 0 };
+  let after = before;
+  let index = 0;
+  for (const pos of positions.sort(comparePos)) {
+    while (index < edits.length) {
+      const { range, new_text } = edits[index]!;
+      if (comparePos(range.end, pos) > 0) break;
+      const start = shiftPosition(range.start, before, after);
+      const lines = new_text.split(/\r\n?|\n/);
+      before = range.end;
+      after = {
+        line: start.line + lines.length - 1,
+        col: (lines.length === 1 ? start.col : 0) + lines.at(-1)!.length,
+      };
+      index++;
+    }
+    const next = edits[index];
+    // A mark inside replaced text no longer has an original match to follow.
+    if (next && comparePos(next.range.start, pos) <= 0) continue;
+    mapped.push(shiftPosition(pos, before, after));
+  }
+  return mapped;
+}
+
+export function remapExcluded(marks: ReplaceMarks, applied: readonly AppliedReplace[]): ReplaceMarks {
+  if (!applied.length || !marks.excluded.size) return marks;
+  const byPath = positionsByFile([...marks.excluded].map(usageFromKey));
+  for (const { path, edits } of applied) {
+    const positions = byPath.get(path);
+    if (positions?.length) byPath.set(path, remapPositions(positions, edits));
+  }
+  const excluded = new Set<string>();
+  for (const [path, positions] of byPath) {
+    for (const pos of positions) excluded.add(usageKey({ path, ...pos }));
+  }
+  return { ...marks, excluded };
+}
+
+/** The first file of results that a replace skipped matches of: it is the same while results stream in. */
+const outdated = new WeakSet<FileMatches>();
+
+export function markOutdated(files: readonly FileMatches[]) {
+  if (files[0]) outdated.add(files[0]);
+}
+
+/**
+ * Whether results no longer say what the files hold. A replace then only searches again: at a
+ * position found before, there can be another match that reads the same.
+ */
+export const isOutdated = (files: readonly FileMatches[]): boolean => !!files[0] && outdated.has(files[0]);
+
+export const SEARCH_AGAIN_NOTICE = {
+  group: "search",
+  level: "warning",
+  title: "Files changed since the search, so it runs again. Review the results, then replace again.",
+  key: "search.replace",
+} as const;
 
 export interface ReplaceCounts {
   usages: number;
@@ -168,10 +262,28 @@ export function ipcReplaceDeps(): ReplaceDeps {
     },
     start: async (request, r, onEvent) => {
       const channel = new Channel<ReplaceEvent>();
-      channel.onmessage = onEvent;
-      await call(
-        commands.replaceInFiles(request, r.query, r.replacement, r.preserveCase, r.targets, !!r.allInScope, channel),
-      );
+      let finish!: () => void;
+      const done = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      channel.onmessage = (event) => {
+        onEvent(event);
+        if (event.type === "done") finish();
+      };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await call(
+          commands.replaceInFiles(request, r.query, r.replacement, r.preserveCase, r.targets, !!r.allInScope, channel),
+        );
+        // Wait for the channel to drain before the Find tab starts searching again.
+        const fallback = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 2000);
+        });
+        await Promise.race([done, fallback]);
+      } finally {
+        clearTimeout(timer);
+        channel.onmessage = () => {};
+      }
     },
     cancel: (request) => void commands.cancelRequest(request).catch(() => {}),
     nextRequestId,
@@ -185,9 +297,14 @@ export interface ReplaceRun {
   cancel(): void;
 }
 
+interface ReplaceObservers {
+  onProgress?: (progress: ReplaceProgress) => void;
+  onApplied?: (applied: AppliedReplace) => void;
+}
+
 export function startReplace(
   r: ReplaceRequest,
-  onProgress: (p: ReplaceProgress) => void = () => {},
+  { onProgress, onApplied }: ReplaceObservers = {},
   deps: ReplaceDeps = ipcReplaceDeps(),
 ): ReplaceRun {
   const request = deps.nextRequestId();
@@ -206,7 +323,8 @@ export function startReplace(
       progress.total = e.total;
       if (e.type === "file") progress.replacements += e.replacements;
       else progress.failures = [...progress.failures, { path: e.path, message: e.message }];
-      onProgress({ ...progress });
+      if (e.edits?.length) onApplied?.({ path: e.path, edits: e.edits });
+      onProgress?.({ ...progress });
     });
     return (
       summary ?? {
@@ -235,10 +353,13 @@ export function loadReplacePreview(
   replacement: string,
   preserveCase: boolean,
   path: string,
-  usages: readonly Usage[] | null,
+  usages: readonly Usage[],
+  resultsOf: ResultsOf,
 ): Promise<ReplacePreview> {
-  const only = usages ? usages.map((u) => ({ line: u.line, col: u.col })) : null;
-  return call(commands.replacePreview(query, replacement, preserveCase, path, only));
+  const target = replaceTargets(usages, resultsOf)[0];
+  return call(
+    commands.replacePreview(query, replacement, preserveCase, path, target?.only ?? [], target?.found ?? null),
+  );
 }
 
 /** Rejects when `replacement` can't be used with the query: a regex template naming a group it lacks. */
@@ -251,6 +372,34 @@ export function summaryText(s: ReplaceSummary): string {
   const files = `${s.files} file${s.files === 1 ? "" : "s"}`;
   if (s.unsaved) return unsavedSummaryText(s);
   return `${s.cancelled ? "Stopped after replacing" : "Replaced"} ${occ} in ${files}${s.failed ? ` (${s.failed} failed)` : ""}`;
+}
+
+/** The notification's title: {@link summaryText}, and how many matches were left alone. */
+export function replacedText(s: ReplaceSummary): string {
+  if (!s.skipped) return summaryText(s);
+  return tx`${txTemplate(s.unsaved ? summaryText(s) : replacedSentence(s))}, ${s.skipped} skipped because the file changed`;
+}
+
+/** Whole sentences, like {@link unsavedSummaryText}. */
+function replacedSentence({ replacements: n, files, failed, cancelled }: ReplaceSummary): string {
+  if (cancelled) {
+    if (failed) {
+      if (n === 1) return `Stopped after replacing 1 occurrence in 1 file (${failed} failed)`;
+      if (files === 1) return `Stopped after replacing ${n} occurrences in 1 file (${failed} failed)`;
+      return `Stopped after replacing ${n} occurrences in ${files} files (${failed} failed)`;
+    }
+    if (n === 1) return "Stopped after replacing 1 occurrence in 1 file";
+    if (files === 1) return `Stopped after replacing ${n} occurrences in 1 file`;
+    return `Stopped after replacing ${n} occurrences in ${files} files`;
+  }
+  if (failed) {
+    if (n === 1) return `Replaced 1 occurrence in 1 file (${failed} failed)`;
+    if (files === 1) return `Replaced ${n} occurrences in 1 file (${failed} failed)`;
+    return `Replaced ${n} occurrences in ${files} files (${failed} failed)`;
+  }
+  if (n === 1) return "Replaced 1 occurrence in 1 file";
+  if (files === 1) return `Replaced ${n} occurrences in 1 file`;
+  return `Replaced ${n} occurrences in ${files} files`;
 }
 
 /**

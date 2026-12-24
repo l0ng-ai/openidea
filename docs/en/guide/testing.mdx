@@ -29,16 +29,18 @@ Running a single test creates a temporary run configuration based on the project
 
 ## Supported test frameworks
 
-| Language                    | Gutter icons on                                                                               | Runs with                                                      |
-| --------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| Rust                        | `#[test]` functions, `mod tests`                                                              | `cargo test`, `cargo nextest`                                  |
-| JavaScript / TypeScript     | `test`, `it`, `describe`, `suite`, `context` (also `.each`, `.only`, `.skip`)                 | Jest or Vitest via test script; Playwright; Cypress; Deno, Bun |
-| Python                      | pytest `def test_*` and `class Test*`, unittest `TestCase` subclasses                         | pytest, Django `manage.py test`                                |
-| Go                          | `func TestX(t *testing.T)`, benchmarks                                                        | `go test`                                                      |
-| Java, Kotlin, Scala, Groovy | JUnit `@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory`, `@TestTemplate`; TestNG | Maven Surefire (`-Dtest=`) or Gradle (`--tests`)               |
-| PHP                         | PHPUnit test classes and methods, Pest `test` / `it` / `describe`                             | PHPUnit, Pest                                                  |
-| Ruby                        | Minitest and Test::Unit classes, modules that hold them, `def test_*`                         | Minitest through `ruby` or `rake test`                         |
-| C#                          | xUnit `[Fact]` / `[Theory]`, NUnit `[Test]` / `[TestCase]`, MSTest `[TestMethod]`             | `dotnet test` (VSTest or Microsoft.Testing.Platform)           |
+| Language                    | Gutter icons on                                                                                                         | Runs with                                                      |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Rust                        | `#[test]` functions, `mod tests`                                                                                        | `cargo test`, `cargo nextest`                                  |
+| JavaScript / TypeScript     | `test`, `it`, `describe`, `suite`, `context` (also `.each`, `.for`, `.only`, `.skip`)                                   | Jest or Vitest via test script; Playwright; Cypress; Deno, Bun |
+| Python                      | pytest `def test_*` and `class Test*`, unittest `TestCase` subclasses                                                   | pytest, Django `manage.py test`                                |
+| Go                          | `func TestX(t *testing.T)`, benchmarks, methods of testify suites                                                       | `go test`                                                      |
+| Java, Kotlin, Scala, Groovy | JUnit `@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory`, `@TestTemplate`; TestNG; Spock features in Groovy | Maven Surefire (`-Dtest=`) or Gradle (`--tests`)               |
+| PHP                         | PHPUnit test classes and methods, Pest `test` / `it` / `describe`                                                       | PHPUnit, Pest                                                  |
+| Ruby                        | Minitest and Test::Unit classes, modules that hold them, `def test_*`; `describe` / `it`                                | Minitest through `ruby` or `rake test`                         |
+| C#                          | xUnit `[Fact]` / `[Theory]`, NUnit `[Test]` / `[TestCase]`, MSTest `[TestMethod]`                                       | `dotnet test` (VSTest or Microsoft.Testing.Platform)           |
+
+In sbt projects, Scala files also get icons on ScalaTest and MUnit suites and tests, which run with `testOnly`. For ScalaTest these are `test("…")` and the FlatSpec, WordSpec, FunSpec and FreeSpec styles, scopes such as `"A Stack" when {` or `describe("…")` included. The file has to import from `org.scalatest`, and a test whose name is computed has no icon.
 
 RSpec has its own configuration type (**RSpec**) and a detected `rspec` configuration, but no gutter icons. Plugins can add test frameworks and report their results to the same test tree.
 
@@ -58,10 +60,14 @@ A test run opens a tab in the **Run** tool window with the test tree next to the
 - **⋯ › Test Runner Options › Track Running Test** selects each test, with its output, as it starts while the run is in progress. It is on by default.
 - **⋯ › Test Runner Options › Navigate with Single Click** opens the source of the test you select with a click or the arrow keys, and leaves the focus in the tree. It is off by default.
 - Right-click a test or a selection for **Run '…'**, **Debug '…'** and **Jump to Source**.
-- For an assertion failure with expected and actual values, **Show Diff** opens them side by side.
+- For an assertion failure with expected and actual values, **Show Diff** opens them side by side. It reads them from the output of JUnit, TestNG, Jest, Vitest, Playwright, pytest, PHPUnit, Rust, xUnit, NUnit, MSTest, Minitest and others.
 - For a Jest or Vitest snapshot mismatch, **Update Snapshot** (on the test or its file or suite, above the failure output, and in the gutter run menu) reruns just those tests with `-u`, so only their snapshots are rewritten.
 
 Detected test configurations show results in the tree automatically. For your own configuration, turn on **Modify options › Show results in the test runner**.
+
+### Save and open results
+
+**⋯ › Export Test Results…** in the test tree toolbar saves the results of a finished run as an HTML report or as XML. **⋯ › Import Tests from File…** (also in **Find Action…**) opens such an XML file, or a JUnit XML report from a CI job, in a tab of its own with the same tree, output and **Show Diff**. **Jump to Source** works for tests whose file the report names, and for failed JVM tests. It also reads the XML that IntelliJ IDEA exports. Imported tests can't be rerun from that tab, and they don't change the icons in the gutter.
 
 ## Rerun tests
 
@@ -84,7 +90,7 @@ For every other test runner, turn on **Rerun Automatically** in the test tree to
 
 ## Navigate between code and tests
 
-**Navigate › Test** (`⌘⇧T` / `Ctrl+Shift+T`) jumps from a class to its tests and back, using common naming conventions (`FooTest`, `test_foo.py`, `foo.test.ts`…) and the project's source and test roots. With several matches it shows a chooser. With none, **Create New Test…** creates one from the file templates.
+**Navigate › Test** (`⌘⇧T` / `Ctrl+Shift+T`) jumps from a class to its tests and back, using common naming conventions (`FooTest`, `test_foo.py`, `foo.test.ts`…) and the project's source and test roots. In Python, with the caret on a function or method it jumps to the matching test method (`foo` → `test_foo`, `test_foo` → `foo`) and opens the test file when that method has no test yet. With several matches it shows a chooser. With none, **Create New Test…** creates one from the file templates. In Python, **Create Test…** opens a dialog that chooses the absolute target directory, test file name, test class name, test framework (`pytest` or `unittest`) and the functions and methods to test, then writes the matching pytest functions or a `unittest.TestCase` class with test stubs. An existing `unittest.TestCase` class of the chosen name gets the new methods; a class with that name that is not a `unittest.TestCase` is reported without being changed.
 
 ## Coverage
 

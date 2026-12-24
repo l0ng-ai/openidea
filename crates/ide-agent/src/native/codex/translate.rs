@@ -1,5 +1,6 @@
 //! Pure translations between `codex app-server` (v2) messages and ACP.
 
+use super::powershell;
 use serde_json::{Map, Value, json};
 
 /// Tool output sent per update; longer output keeps its tail (the timeline keeps no more).
@@ -811,8 +812,15 @@ fn command_title(item: &Value, cwd: Option<&str>) -> (String, &'static str, Vec<
         [one] => one.get("command").and_then(Value::as_str),
         _ => None,
     };
-    let command = command.or_else(|| item.get("command").and_then(Value::as_str)).unwrap_or_default();
-    (command.to_owned(), "execute", Vec::new())
+    let line = item.get("command").and_then(Value::as_str).unwrap_or_default();
+    // Codex classifies few of the commands it runs in PowerShell.
+    if actions.iter().all(|a| ty(a) == "unknown")
+        && let Some(script) = crate::powershell_script(line)
+        && let Some(title) = powershell::title(&script, cwd)
+    {
+        return title;
+    }
+    (command.unwrap_or(line).to_owned(), "execute", Vec::new())
 }
 
 fn file_change_title(changes: &[Value], cwd: Option<&str>) -> (String, &'static str) {
@@ -943,6 +951,15 @@ pub(super) fn usage(params: &Value) -> Option<Value> {
     let used = usage.pointer("/last/totalTokens")?.as_u64()?;
     let size = usage.get("modelContextWindow")?.as_u64().filter(|s| *s > 0)?;
     Some(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }))
+}
+
+/// The `total` or `last` input, cached and output tokens of a `thread/tokenUsage/updated`.
+pub(super) fn token_counts(params: &Value, which: &str) -> Option<[u64; 3]> {
+    let counts = params.get("tokenUsage")?.get(which)?;
+    Some(
+        ["inputTokens", "cachedInputTokens", "outputTokens"]
+            .map(|k| counts.get(k).and_then(Value::as_u64).unwrap_or(0)),
+    )
 }
 
 /// A thread name from the model's reply to the naming prompt: its first line, without

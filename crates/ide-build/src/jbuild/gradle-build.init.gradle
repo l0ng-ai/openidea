@@ -29,7 +29,9 @@ gradle.projectsEvaluated {
     root.allprojects.each { p ->
         javaSets(p).each { ss ->
             def out = outputOf(p, ss.name)
-            ss.java.destinationDirectory.set(out)
+            // Gradle before 6.1.
+            if (ss.java.hasProperty('destinationDirectory')) ss.java.destinationDirectory.set(out)
+            else ss.java.outputDir = out
             ss.output.resourcesDir = out
             p.tasks.named(ss.processResourcesTaskName).configure { destinationDir = out }
         }
@@ -85,6 +87,10 @@ gradle.projectsEvaluated {
                     def processorPath = files(o.annotationProcessorPath)
                     def processorProblems = processorPath.findAll { it.startsWith('!') }
                     def projectProcessors = processorPath.findAll { path -> artifacts.values().any { it.canonicalPath == path } }
+                    // Gradle before 6.3.
+                    def generated = o.hasProperty('generatedSourceOutputDirectory')
+                        ? o.generatedSourceOutputDirectory.asFile.orNull
+                        : o.annotationProcessorGeneratedSourcesDirectory
                     def home = null
                     try { home = compile.javaCompiler.orNull?.metadata?.installationPath?.asFile?.canonicalPath } catch (ignored) {}
                     [
@@ -97,7 +103,7 @@ gradle.projectsEvaluated {
                             compilerId: 'javac',
                             source: compile.sourceCompatibility,
                             target: compile.targetCompatibility,
-                            release: o.release.orNull?.toString(),
+                            release: o.hasProperty('release') ? o.release.orNull?.toString() : null,
                             encoding: o.encoding,
                             debug: o.debug,
                             debuglevel: o.debugOptions.debugLevel,
@@ -105,7 +111,7 @@ gradle.projectsEvaluated {
                             showDeprecation: o.deprecation,
                             fork: home != null,
                             executable: home == null ? null : new File(home, 'bin/javac').path,
-                            generatedSourcesDirectory: o.generatedSourceOutputDirectory.asFile.orNull?.canonicalPath,
+                            generatedSourcesDirectory: generated?.canonicalPath,
                             includes: ss.java.includes as List,
                             excludes: ss.java.excludes as List,
                             compilerArgs: o.allCompilerArgs.collect { it.toString() },

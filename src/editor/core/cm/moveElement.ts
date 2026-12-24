@@ -6,10 +6,13 @@
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import type { Command } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
+import type { SyntaxNode } from "@lezer/common";
 
 const OPEN = "([{";
 const CLOSE = ")]}";
 const NOT_CODE = /String|Comment|Regexp|Char|Template/;
+/** Text whose quotes, commas and brackets are not the list's: comments, a Rust lifetime (`'a`). */
+const NOT_LIST = /lifetime|comment/i;
 /** Lists longer than this are not scanned. */
 const MAX_SCAN = 20_000;
 
@@ -58,9 +61,49 @@ function matchingClose(state: EditorState, open: number, ch: string): number | n
   return null;
 }
 
+/**
+ * The end of the type arguments (`<String, Integer>`) or JSX element that `<` at `pos` opens, or -1
+ * for a comparison. The text decides, as stream parsers (Kotlin, C#) have no node for type arguments
+ * and others read `a < b, c > (d)` as some: type arguments have no space inside their brackets, start
+ * with no number, hold no spaced operator, and no operand follows them directly.
+ */
+function angleEnd(state: EditorState, pos: number, to: number): number {
+  let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1);
+  const parsed = !!node.parent && !node.parent.type.isTop;
+  let jsx = -1;
+  let typed = false;
+  for (; node?.from === pos && !node.type.isTop; node = node.parent) {
+    if (/^JSX/.test(node.name)) jsx = node.to;
+    typed ||= node.to > pos + 1 && state.sliceDoc(node.to - 1, node.to) === ">";
+  }
+  if (jsx > pos + 1 && jsx <= to) return jsx;
+  const text = state.sliceDoc(pos, to);
+  if (parsed ? !typed : !/[\w>]/.test(state.sliceDoc(pos - 1, pos))) return -1;
+  if (/^<[ \t<=\d]/.test(text)) return -1;
+  const open: string[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === "<" || c === "(" || c === "[") open.push(c);
+    else if (c === ")" || c === "]") {
+      if (open.pop() !== OPEN[CLOSE.indexOf(c)]) return -1;
+      // `->` and `=>` belong to a function type.
+    } else if (c === ">" && !/[-=]/.test(text[i - 1]!)) {
+      if (open.pop() !== "<") return -1;
+      if (!open.length) {
+        const operator = /\s(?:&&|\|\||[-+*/%])\s|[ \t]$/.test(text.slice(0, i));
+        return operator || !/^[\s),.?:[(&*\]]?$/.test(text[i + 1] ?? "") ? -1 : pos + i + 1;
+      }
+    } else if (!parsed && /[;{}"]/.test(c)) return -1;
+  }
+  return -1;
+}
+
 /** The trimmed top-level elements between `from` and `to`. */
 export function listElements(state: EditorState, from: number, to: number): { from: number; to: number }[] {
   const text = state.sliceDoc(from, to);
+  const notList = (pos: number) => NOT_LIST.test(syntaxTree(state).resolveInner(pos, 1).name);
+  // Stream parsers' comments are searched for lists too: there everything is comment.
+  const inComment = from > 0 && notList(from - 1);
   const out: { from: number; to: number }[] = [];
   let depth = 0;
   let quote: string | null = null;
@@ -78,8 +121,12 @@ export function listElements(state: EditorState, from: number, to: number): { fr
       else if (c === quote) quote = null;
       continue;
     }
+    if (/["'`,<()[\]{}]/.test(c) && !inComment && notList(from + i)) continue;
     if (c === '"' || c === "'" || c === "`") quote = c;
-    else if ("([{".includes(c)) depth++;
+    else if (c === "<") {
+      const end = angleEnd(state, from + i, to);
+      if (end > 0) i = end - from - 1;
+    } else if ("([{".includes(c)) depth++;
     else if (")]}".includes(c)) depth--;
     else if (c === "," && depth === 0) {
       push(i);

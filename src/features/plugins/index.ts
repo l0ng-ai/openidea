@@ -32,10 +32,12 @@ import { startWorkspaceContains } from "./workspaceContains";
 import { startPluginDecorations } from "./decorations";
 import { startPluginSyntaxDecorations } from "./syntaxDecorations";
 import { startPluginConsoleRules } from "./consoleRules";
+import { startPluginTabTitles } from "./tabTitles";
 import { startPluginRenderedDocs } from "./renderedDocs";
 import { startOneDarkNotice } from "./oneDarkNotice";
 import { startIndexedMarkers } from "./indexedMarkers";
 import { startPluginNavigation } from "./navigation";
+import { startReviewNews } from "./reviewNews";
 import { IntellijThemesDialogHost, registerPluginsPage } from "./settingsPages";
 import {
   installFromDisk,
@@ -138,6 +140,7 @@ export function activate(): () => void {
       },
     ]),
     startPluginBridge(),
+    startReviewNews(),
     startPluginNavigation(),
     startOneDarkNotice(),
     startIndexedMarkers(),
@@ -145,6 +148,7 @@ export function activate(): () => void {
     startPluginSyntaxDecorations(),
     startPluginConsoleRules(),
     startPluginRenderedDocs(),
+    startPluginTabTitles(),
     // Plugin custom editors (tab kind) and context menu entries.
     startViewUi((input) => void editorService().openInput(input)),
     // "Run/Debug with <title>" of plugins whose Java agent is bound to an executor.

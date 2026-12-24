@@ -5,7 +5,7 @@ import { useRowHeight } from "@/ui/density";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import clsx from "clsx";
 import { actionToggled, executeAction, executeActionFrom, getAction } from "@/platform/actions";
-import { onIdeEvent, type ProjectFileSet } from "@/platform/ipc";
+import { onIdeEvent, type LanguageInfo, type ProjectFileSet } from "@/platform/ipc";
 import { tx as translate, useTx } from "@/platform/i18n";
 import {
   formatBinding,
@@ -50,7 +50,7 @@ import { setTextSearchOption, useFindPopup } from "../find/store";
 import { CodePreview, type PreviewHighlight } from "../find/parts";
 import { SeController, type SeSnapshot } from "./controller";
 import { ipcDeps, loadLanguages } from "./deps";
-import { extensionIndex, filterActive, isFilterTab, languageOf, resolveFilter } from "./filters";
+import { fileTypeDetector, filterActive, isFilterTab, resolveFilter } from "./filters";
 import { FilterPopup } from "./FilterPopup";
 import {
   MORE_STEP_ALL,
@@ -87,6 +87,7 @@ import {
 import styles from "./SearchEverywhere.module.css";
 import { isImeKey } from "@/platform/ime";
 import { nativePath } from "@/platform/paths";
+import { useProject } from "@/platform/project";
 import {
   materializedLibraryContainer,
   sourceOriginArchiveName,
@@ -191,24 +192,31 @@ function SearchEverywhereDialog() {
   /** Position in the tab's history while ⌥↑/⌥↓ browse it (-1 = the typed draft). */
   const history = useRef({ pos: -1, draft: "" });
   const [filterAnchor, setFilterAnchor] = useState<HTMLElement | null>(null);
-  const [byExt, setByExt] = useState<ReadonlyMap<string, string> | null>(null);
+  const [languages, setLanguages] = useState<LanguageInfo[] | null>(null);
+  const fileSettings = useProject((s) => s.settings?.files);
   const needsLanguages = (tab === "files" || tab === "classes" || tab === "symbols") && filterActive(filters, tab);
   useEffect(() => {
-    if (!needsLanguages || byExt) return;
+    if (!needsLanguages || languages) return;
     let alive = true;
-    void loadLanguages().then((l) => alive && setByExt(extensionIndex(l)));
+    void loadLanguages().then((l) => alive && setLanguages(l));
     return () => {
       alive = false;
     };
-  }, [needsLanguages, byExt]);
+  }, [needsLanguages, languages]);
+  const languageOf = useMemo(
+    () => (languages ? fileTypeDetector(languages, fileSettings, projectRoot()) : undefined),
+    [languages, fileSettings],
+  );
+  // Declared before the search effect: that one skips a section whose request looks the same.
+  useEffect(() => controller.invalidateFiles(), [controller, languageOf]);
   const filter = useMemo(
     () =>
-      resolveFilter(filters, tab, byExt ? (path) => languageOf(path, byExt) : undefined, {
+      resolveFilter(filters, tab, languageOf, {
         caseSensitive,
         wholeWord,
         isRegex,
       }),
-    [filters, tab, byExt, caseSensitive, wholeWord, isRegex],
+    [filters, tab, languageOf, caseSensitive, wholeWord, isRegex],
   );
   const [toggleTick, setToggleTick] = useState(0);
   const bumpToggles = () => setToggleTick((t) => t + 1);
@@ -1165,14 +1173,17 @@ function SymbolRow({ row, tone }: { row: Extract<SeRow, { kind: "symbol" }>; ton
   return (
     <>
       <SymbolBadge kind={badgeKind(row.symbolKind, row.path, row.symbolFlavor)} className={styles.icon} />
-      <span className={styles.main}>
+      <span className={clsx(styles.main, row.section !== "classes" && styles.symbolMain)}>
         <HighlightedText className={styles.name} text={row.display} indices={row.indices} tone={tone} />
         {row.container && <span className={styles.location}>{row.container}</span>}
       </span>
       {row.section === "classes" ? (
         <ResultPath path={relDir(rel) || basename(rel)} className={styles.right} />
       ) : (
-        <span className={styles.right}>{basename(rel)}</span>
+        <span className={clsx(styles.right, styles.symbolPath)} title={rel}>
+          {relDir(rel) && <ResultPath path={relDir(rel)} className={styles.symbolDir} />}
+          <span className={styles.pathPart}>{basename(rel)}</span>
+        </span>
       )}
     </>
   );

@@ -1,10 +1,13 @@
 import type { Tree } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
+import { numberLiteralIntentions } from "../numberLiterals";
+import { javaBreakStringIntentions } from "./breakString";
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import { javaEscapeRanges } from "./escapes";
 import { reassignedAt } from "./reassigned";
+import { javaTextBlockIntentions } from "./textBlock";
 import { javaUnterminatedLiteralRanges } from "./unterminated";
 
 const TYPE_TOKENS = new Set(["class", "interface", "enum", "record", "annotation", "type", "typeParameter"]);
@@ -116,7 +119,12 @@ const javaSemantics: LanguageSemantics = {
     const reassigned = tree && reassignedAt(tree, doc, from);
     if (reassigned) classes.push(`cm-sem-java-reassigned-${reassigned}`);
   },
-  intentions: javaCopyStringIntentions,
+  intentions: (view) => [
+    ...javaBreakStringIntentions(view),
+    ...javaTextBlockIntentions(view),
+    ...javaCopyStringIntentions(view),
+    ...numberLiteralIntentions(view, "java"),
+  ],
 };
 
 registerLanguageSemantics("java", javaSemantics);

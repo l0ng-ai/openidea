@@ -4,6 +4,7 @@
 //! walks the whole reactor; compiling one file only needs that file's module
 //! outputs plus its dependency classpath, which is much faster to assemble.
 use super::*;
+use crate::jbuild::{CompilerConfig, SourceSet};
 use serde::{Deserialize, Serialize};
 use std::fs;
 
@@ -323,8 +324,12 @@ pub fn module_classpaths(
             && let Ok(bytes) = fs::read(path)
             && let Ok(cached) = serde_json::from_slice::<CachedClasspath>(&bytes)
             && cached.version == CLASSPATH_CACHE_VERSION
-            && cached.fingerprint.as_ref() == Some(fingerprint)
             && classpath_entries_exist(root, &cached.classpath)
+            // The class path starts with the output folders of the reactor's modules.
+            && cached.fingerprint.as_ref().is_some_and(|recorded| {
+                let dirs: Vec<PathBuf> = std::env::split_paths(&cached.classpath).filter(|p| p.is_dir()).collect();
+                recorded.same_inputs(fingerprint, root, &dirs)
+            })
         {
             if i == 0 {
                 return Ok(with_system_classpath(root, model, &target.module, cached.classpath));
@@ -501,6 +506,7 @@ fn run_probe(
     // Each module writes its own result. Concurrent probes for different scopes need distinct files.
     let probe = format!("target/ide-{scope}-cp.txt");
     let mut args = vec!["-B", "-Dstyle.color=never", maven::LOCAL_REPO_TRACKING_ARG];
+    args.extend(top.pom_args().into_iter().flatten());
     args.extend(top.options.iter().map(String::as_str));
     // The reactor root among them builds every module.
     let selection = if targets.iter().any(|t| t.pl.is_empty()) {
@@ -704,22 +710,17 @@ struct GradleCompileCp {
     release: Option<u32>,
 }
 
-/// Resolves the compile classpath from Gradle and plans a single-file `javac` step.
-pub fn gradle_compile_file_plan(
+/// The dependencies Gradle compiles the Java sources (or tests) of `project` with, and what else a
+/// single-file compile needs to know.
+fn gradle_compile_cp(
     root: &Path,
-    model: &BuildModel,
-    file: &Path,
-    encoding: &str,
+    gradle: &crate::gradle::GradleModel,
+    project: &crate::gradle::GradleProject,
+    test: bool,
     cache: &Path,
     cancel: &CancellationToken,
-) -> IdeResult<BuildPlan> {
-    let name = is_java_file(file)?;
-    let (gradle, project, module_dir) = gradle_for_file(root, model, file)
-        .ok_or_else(|| IdeError::not_found("no linked Gradle project found for file"))?;
-    let rel = rel_str(&module_dir, file);
-    let test = is_test_source(&rel);
+) -> IdeResult<GradleCompileCp> {
     let scope = if test { "test" } else { "main" };
-
     fs::create_dir_all(cache)?;
     let gradle_dir = subdir(root, &gradle.dir);
     // `per_project`: the build enables Isolated Projects and keeps it, with the configuration cache.
@@ -733,7 +734,7 @@ pub fn gradle_compile_file_plan(
         if per_project {
             args.push(crate::gradle::ISOLATED_PROJECTS_ARG.into());
         } else {
-            args.push("-Dorg.gradle.configuration-cache=false".into());
+            args.extend(crate::gradle::NO_CONFIGURATION_CACHE.map(String::from));
             args.extend(crate::gradle::no_isolated_projects(&gradle_dir, &gradle.env));
         }
         args.extend([
@@ -779,8 +780,46 @@ pub fn gradle_compile_file_plan(
             project.path
         ))
     })?;
-    let cp: GradleCompileCp = serde_json::from_str(&json)
-        .map_err(|e| IdeError::internal(format!("cannot parse Gradle compile classpath: {e}")))?;
+    serde_json::from_str(&json).map_err(|e| IdeError::internal(format!("cannot parse Gradle compile classpath: {e}")))
+}
+
+/// The main (or test) source set of the Gradle module at `module` as Gradle configures it: its source
+/// folders, encoding and compile classpath, `compileOnly` dependencies included.
+pub fn gradle_source_set(
+    root: &Path,
+    model: &BuildModel,
+    module: &Path,
+    test: bool,
+    cache: &Path,
+    cancel: &CancellationToken,
+) -> IdeResult<SourceSet> {
+    let (gradle, project, _) = gradle_for_file(root, model, module)
+        .ok_or_else(|| IdeError::not_found("no linked Gradle project found for module"))?;
+    let cp = gradle_compile_cp(root, gradle, project, test, cache, cancel)?;
+    Ok(SourceSet {
+        source_roots: cp.src_dirs.into_iter().map(PathBuf::from).collect(),
+        classpath: cp.classpath.into_iter().map(PathBuf::from).collect(),
+        compiler: Some(CompilerConfig { encoding: cp.encoding, ..Default::default() }),
+        ..Default::default()
+    })
+}
+
+/// Resolves the compile classpath from Gradle and plans a single-file `javac` step.
+pub fn gradle_compile_file_plan(
+    root: &Path,
+    model: &BuildModel,
+    file: &Path,
+    encoding: &str,
+    cache: &Path,
+    cancel: &CancellationToken,
+) -> IdeResult<BuildPlan> {
+    let name = is_java_file(file)?;
+    let (gradle, project, module_dir) = gradle_for_file(root, model, file)
+        .ok_or_else(|| IdeError::not_found("no linked Gradle project found for file"))?;
+    let rel = rel_str(&module_dir, file);
+    let test = is_test_source(&rel);
+    let scope = if test { "test" } else { "main" };
+    let cp = gradle_compile_cp(root, gradle, project, test, cache, cancel)?;
 
     let out_dir = cp
         .out_dir
@@ -1536,6 +1575,7 @@ done
             "--console=plain",
             "-q",
             "-Dorg.gradle.configuration-cache=false",
+            "-Dorg.gradle.unsafe.configuration-cache=off",
             "--init-script",
             script.as_str(),
             "-Popenidea.target=:app",
@@ -1551,6 +1591,11 @@ done
         assert!(paths.contains(&root.join("deps/guava.jar")), "{cp}");
         assert!(step.args.windows(2).any(|w| w == ["--release", "17"]), "{:?}", step.args);
         assert!(step.args.iter().any(|a| a == "-implicit:none"), "{:?}", step.args);
+
+        // The dependencies alone, for a tool that adds the module's classes itself.
+        let set = gradle_source_set(root, &model, &root.join("app"), false, &cache, &cancel).unwrap();
+        assert_eq!(set.classpath, [root.join("deps/guava.jar")]);
+        assert_eq!(set.source_roots, [root.join("app/src/main/java")]);
 
         let test_file = root.join("app/src/test/java/demo/AppTest.java");
         let probe = fs::read_to_string(&wrapper).unwrap();

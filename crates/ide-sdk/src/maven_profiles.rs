@@ -34,15 +34,23 @@ pub fn configure_jdtls(cfg: &mut LanguageServerConfig, root: &Path, s: &Settings
 
 /// Passes the same profiles to java-analyzer, `!id` entries included. Through `settings`, so a
 /// running server re-imports instead of restarting. Servers without the option ignore it.
-pub fn configure_java_analyzer(cfg: &mut LanguageServerConfig, s: &Settings, profiles: &[String]) {
+pub fn configure_java_analyzer(cfg: &mut LanguageServerConfig, root: &Path, s: &Settings, profiles: &[String]) {
     if cfg.name != "java-analyzer" {
         return;
     }
     let profiles = s.languages.java.maven.profiles(profiles);
-    if profiles.is_empty() {
+    let settings = crate::apply::maven_user_settings_for_java_analyzer(root, s);
+    if profiles.is_empty() && settings.is_none() {
         return;
     }
-    let layer = json!({ "maven": { "profiles": profiles } });
+    let mut maven = serde_json::Map::new();
+    if !profiles.is_empty() {
+        maven.insert("profiles".into(), json!(profiles));
+    }
+    if let Some(settings) = settings {
+        maven.insert("settings".into(), json!(settings.to_string_lossy()));
+    }
+    let layer = json!({ "maven": Value::Object(maven) });
     match &mut cfg.settings {
         Some(settings) => merge(settings, layer),
         None => cfg.settings = Some(layer),
@@ -253,14 +261,44 @@ mod tests {
         let mut cfg: LanguageServerConfig =
             serde_json::from_value(json!({ "name": "java-analyzer", "command": "java-analyzer" })).unwrap();
         cfg.settings = Some(json!({ "maven": { "useCli": false } }));
-        configure_java_analyzer(&mut cfg, &s, &["test".into(), "!dev".into()]);
+        configure_java_analyzer(&mut cfg, Path::new("/project"), &s, &["test".into(), "!dev".into()]);
         assert_eq!(cfg.settings.unwrap(), json!({ "maven": { "useCli": false, "profiles": ["a", "test", "!dev"] } }));
 
         // Nothing selected leaves the option out: the server goes back to its default.
         let mut cfg = LanguageServerConfig { settings: None, ..jdtls() };
         cfg.name = "java-analyzer".into();
-        configure_java_analyzer(&mut cfg, &Settings::default(), &[]);
+        configure_java_analyzer(&mut cfg, Path::new("/project"), &Settings::default(), &[]);
         assert_eq!(cfg.settings, None);
+    }
+
+    #[test]
+    fn java_analyzer_uses_the_maven_settings_for_dependency_resolution() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("custom-settings.xml");
+        std::fs::write(&user, "<settings><mirrors><mirror><id>company</id></mirror></mirrors></settings>").unwrap();
+        let mut s = Settings::default();
+        s.languages.java.maven.user_settings = user.to_string_lossy().into_owned();
+
+        let mut cfg: LanguageServerConfig =
+            serde_json::from_value(json!({ "name": "java-analyzer", "command": "java-analyzer" })).unwrap();
+        configure_java_analyzer(&mut cfg, tmp.path(), &s, &[]);
+        assert_eq!(
+            cfg.settings.as_ref().unwrap().pointer("/maven/settings").and_then(Value::as_str),
+            Some(user.to_string_lossy().as_ref()),
+        );
+
+        // A Settings › Maven local-repository override must not discard mirrors or credentials.
+        let repo = tmp.path().join("custom-repository");
+        s.languages.java.maven.local_repository = repo.to_string_lossy().into_owned();
+        let mut cfg: LanguageServerConfig =
+            serde_json::from_value(json!({ "name": "java-analyzer", "command": "java-analyzer" })).unwrap();
+        configure_java_analyzer(&mut cfg, tmp.path(), &s, &[]);
+        let derived =
+            PathBuf::from(cfg.settings.as_ref().unwrap().pointer("/maven/settings").and_then(Value::as_str).unwrap());
+        assert_ne!(derived, user);
+        let text = std::fs::read_to_string(derived).unwrap();
+        assert!(text.contains("<mirror><id>company</id></mirror>"), "{text}");
+        assert!(text.contains(&format!("<localRepository>{}</localRepository>", repo.to_string_lossy())), "{text}");
     }
 
     #[test]

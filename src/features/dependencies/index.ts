@@ -17,6 +17,8 @@ import { gatedGradleCatalogExtension } from "@/editor/gradleCatalogGate";
 import { isGradleVersionCatalog } from "@/platform/buildFiles";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
+import { registerCargoFeatures } from "./cargoFeatures";
+import { cargoSpecificationIntentions } from "./cargoSpecification";
 import { checkEnabled, manifestCheck, type ManifestCheck } from "./manifestCheck";
 import { isPythonManifest, pythonRequirements, registerPythonRequirements } from "./python";
 
@@ -146,11 +148,13 @@ function versionCompletion(doc: EditorDocContext): Extension {
 
 export function activate(): () => void {
   const offPython = registerPythonRequirements();
+  const offCargoFeatures = registerCargoFeatures();
   const offEditor = registerEditorContribution({
     id: "dependency-versions",
     extensions: (doc) => {
       if (doc.virtual || doc.readOnly) return [];
-      if (/(?:^|\/)Cargo\.toml$/.test(doc.path)) return extension(doc);
+      if (/(?:^|\/)Cargo\.toml$/.test(doc.path))
+        return [extension(doc), intentionProviders.of(cargoSpecificationIntentions)];
       if (/(?:^|\/)(?:go\.mod|package\.json)$/.test(doc.path)) return versionCompletion(doc);
       if (isPythonManifest(doc.path)) return pythonRequirements(doc);
       return gradleCatalogExtension(doc);
@@ -160,5 +164,6 @@ export function activate(): () => void {
   return () => {
     offEditor();
     offPython();
+    offCargoFeatures();
   };
 }

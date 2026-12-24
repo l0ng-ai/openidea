@@ -26,19 +26,23 @@ export function shortTime(time: string): string {
   return time.length > 6 ? time.slice(6) : time;
 }
 
-/** Lines at or above `min`, then only those the query accepts (see `query.ts`); `mine` is `package:mine`. */
+/**
+ * Lines at or above `min`, then only those the query accepts (see `query.ts`); `mine` is `package:mine`,
+ * and `age:` counts back from `at`.
+ */
 export function filterLines<T extends LogcatLine>(
   lines: LineSequence<T>,
   min: LogcatLevel,
   query: string,
   mine: readonly string[] = [],
+  at = Date.now(),
 ): LineSequence<T> {
   const floor = LEVELS.indexOf(min);
   const filter = compileQuery(query, mine);
   if (floor === 0 && !query.trim()) return lines;
   const kept: T[] = [];
   for (const line of lines) {
-    if (LEVELS.indexOf(line.level) >= floor && filter.test(line)) kept.push(line);
+    if (LEVELS.indexOf(line.level) >= floor && filter.test(line, at)) kept.push(line);
   }
   return kept;
 }

@@ -1,11 +1,10 @@
 /**
- * HotSwap (IDEA: Run › Debugging Actions › Reload Changed Classes): compile, then
- * `redefineClasses` in every Java debug session. java-debug follows jdtls' build deltas; when
- * jdtls finishes a build on its own (after a save) it reports `BUILD_COMPLETE` and, like IDEA's
- * default "Reload classes after compilation: Ask", we offer the reload. java-analyzer has no
- * build of its own, so saving a Java source offers that reload too and its module is built with
- * the IDE's Java build only when the user accepts; the class files that build reported are then
- * reloaded.
+ * HotSwap (IDEA: Run › Debugging Actions › Reload Changed Classes): compile, then reload the
+ * changed classes in every Java debug session. The compiler is the one whose classes the JVM
+ * runs: a session launched from the outputs of the IDE's build (or the build tool's) builds its
+ * module that way again. Saving a Java source offers that reload, like IDEA's default "Reload
+ * classes after compilation: Ask", and builds only when the user accepts. Other java-debug
+ * sessions follow jdtls' build deltas, and jdtls reports `BUILD_COMPLETE` after a save.
  */
 import {
   call,
@@ -165,12 +164,11 @@ function obsoleteFrameActions(sessions: DebugSession[]) {
   });
 }
 
-/** The module a java-analyzer session debugs, its classpath scope, and the compiled outputs
- * its launch recorded. java-analyzer has no build of its own: HotSwap compiles the module with
- * the IDE's Java build and passes the output directories to `redefineClasses`, which reloads
- * the class files that changed in them. `null` for adapters that follow build deltas. */
-function analyzerTarget(s: DebugSession): { module: string; test: boolean; outputDirs: string[] } | null {
-  if (s.adapter !== JAVA_ANALYZER) return null;
+/** The module the session debugs, its classpath scope, and the compiled outputs its launch
+ * recorded: HotSwap compiles the module as the launch did and reloads the class files that
+ * changed in those directories. `null` for a java-debug session that runs what jdtls compiled
+ * (or whose outputs aren't known), which follows jdtls' build deltas. */
+function buildTarget(s: DebugSession): { module: string; test: boolean; outputDirs: string[] } | null {
   let extra: { projectRoot?: unknown; outputDirs?: unknown } | null;
   try {
     extra = s.launch?.extraJson ? (JSON.parse(s.launch.extraJson) as typeof extra) : null;
@@ -182,6 +180,7 @@ function analyzerTarget(s: DebugSession): { module: string; test: boolean; outpu
   const outputDirs = Array.isArray(extra?.outputDirs)
     ? extra.outputDirs.filter((dir): dir is string => typeof dir === "string")
     : [];
+  if (s.adapter !== JAVA_ANALYZER && !outputDirs.length) return null;
   return {
     module: projectRoot,
     test: !!s.runConfig && parseJavaArgs(s.runConfig.args).classpath === "test",
@@ -230,10 +229,10 @@ export async function reloadChangedClasses(
   reloading = true;
   quietUntil = Date.now() + 60_000;
   let buildFailed = false;
-  /** The compiled outputs each java-analyzer session reloads its changed class files from. */
-  const analyzerDirs = new Map<DebugSessionId, string[]>();
+  /** The compiled outputs each session reloads its changed class files from. */
+  const sessionDirs = new Map<DebugSessionId, string[]>();
   /** The class files the build wrote: reloaded as they are, instead of scanning the outputs. */
-  const analyzerFiles = new Map<DebugSessionId, string[]>();
+  const sessionFiles = new Map<DebugSessionId, string[]>();
   try {
     if (build) {
       // A reload of every session saves and compiles pending saves itself; a scoped reload
@@ -249,38 +248,33 @@ export async function reloadChangedClasses(
           savingForHotSwap = false;
         }
       }
-      // One build per target: jdtls builds the workspace java-debug follows; java-analyzer
-      // sessions build their own module with the IDE's Java build.
-      const targets = new Map<string, { module: string; test: boolean; analyzer: boolean; outputDirs: string[] }>();
+      // One build per target: a session's own module, or the jdtls workspace java-debug follows.
+      const targets = new Map<string, { module: string; test: boolean; own: boolean; outputDirs: string[] }>();
       for (const s of sessions) {
         // Attached Tomcat sessions have no rerunnable launch. The update already built each
         // deployment and knows exactly which outputs belong to this configuration.
-        if (s.adapter === JAVA_ANALYZER && built && configId && outputDirs) {
-          analyzerDirs.set(s.id, outputDirs);
-          if (classFiles?.length) analyzerFiles.set(s.id, classFiles);
+        if (built && configId && outputDirs && (s.adapter === JAVA_ANALYZER || outputDirs.length)) {
+          sessionDirs.set(s.id, outputDirs);
+          if (classFiles?.length) sessionFiles.set(s.id, classFiles);
           continue;
         }
-        const analyzer = analyzerTarget(s);
-        const key = analyzer
-          ? `analyzer:${analyzer.module}:${analyzer.test ? "test" : "runtime"}`
-          : `jdtls:${s.launch?.cwd ?? ""}`;
+        const own = buildTarget(s);
+        const key = own ? `build:${own.module}:${own.test ? "test" : "runtime"}` : `jdtls:${s.launch?.cwd ?? ""}`;
         if (!targets.has(key))
           targets.set(
             key,
-            analyzer
-              ? { ...analyzer, analyzer: true }
-              : { module: s.launch?.cwd ?? "", test: false, analyzer: false, outputDirs: [] },
+            own ? { ...own, own: true } : { module: s.launch?.cwd ?? "", test: false, own: false, outputDirs: [] },
           );
       }
       for (const target of targets.values()) {
         // A build the caller just ran (Update Application, Build Project) already wrote the
-        // module's outputs: java-analyzer reloads those without compiling again.
-        if (target.analyzer && built && (target.outputDirs.length || classFiles?.length)) {
+        // module's outputs: reload those without compiling again.
+        if (target.own && built && (target.outputDirs.length || classFiles?.length)) {
           for (const s of sessions) {
-            const own = analyzerTarget(s);
+            const own = buildTarget(s);
             if (own?.module === target.module && own.test === target.test) {
-              analyzerDirs.set(s.id, target.outputDirs);
-              if (classFiles?.length) analyzerFiles.set(s.id, classFiles);
+              sessionDirs.set(s.id, target.outputDirs);
+              if (classFiles?.length) sessionFiles.set(s.id, classFiles);
             }
           }
           continue;
@@ -300,7 +294,7 @@ export async function reloadChangedClasses(
         let status: "cancelled" | "failed" | "succeeded" | "withErrors" | null = null;
         let error: string | null = null;
         try {
-          if (target.analyzer) {
+          if (target.own) {
             const follower = followLaunchBuild(
               request,
               tx`Build before launch: ${basename(target.module) || target.module}`,
@@ -309,10 +303,10 @@ export async function reloadChangedClasses(
             const info = await resolveJavaLaunch(target.module, target.test, "make", request, follower);
             status = info.build;
             for (const s of sessions) {
-              const own = analyzerTarget(s);
+              const own = buildTarget(s);
               if (own?.module === target.module && own.test === target.test) {
-                analyzerDirs.set(s.id, info.outputDirs);
-                if (info.writtenClasses.length) analyzerFiles.set(s.id, info.writtenClasses);
+                sessionDirs.set(s.id, info.outputDirs);
+                if (info.writtenClasses.length) sessionFiles.set(s.id, info.writtenClasses);
               }
             }
           } else {
@@ -337,7 +331,7 @@ export async function reloadChangedClasses(
             sessions: Object.fromEntries(
               Object.entries(state.sessions).map(([id, s]) => [
                 id,
-                isLive(s) && s.adapter === "java-debug" && s.caps?.hotCodeReplace
+                isLive(s) && s.adapter === "java-debug" && s.caps?.hotCodeReplace && !buildTarget(s)
                   ? { ...s, hotSwapNeedsRestart: true }
                   : s,
               ]),
@@ -346,7 +340,7 @@ export async function reloadChangedClasses(
           notifications().notify({ group: "run", level: "info", key: KEY, title: "Hot Swap cancelled" });
           return;
         }
-        const failed = target.analyzer
+        const failed = target.own
           ? status === "failed" || status === "withErrors"
           : status === "failed" || status === "withErrors" || status === null;
         if (failed) {
@@ -369,8 +363,8 @@ export async function reloadChangedClasses(
     // A reload without a build (or one whose module was already built) uses the outputs its
     // launch recorded.
     for (const s of sessions) {
-      const analyzer = analyzerTarget(s);
-      if (analyzer?.outputDirs.length && !analyzerDirs.has(s.id)) analyzerDirs.set(s.id, analyzer.outputDirs);
+      const own = buildTarget(s);
+      if (own?.outputDirs.length && !sessionDirs.has(s.id)) sessionDirs.set(s.id, own.outputDirs);
     }
     if (sessions.some((s) => useDebug.getState().sessions[s.id]?.hotSwapNeedsRestart)) {
       notifications().notify({
@@ -398,7 +392,7 @@ export async function reloadChangedClasses(
       try {
         // oxlint-disable-next-line no-await-in-loop -- redefines run in session order; errors and obsolete-session results are aggregated in that order for the notification
         const r = await call(
-          commands.debugRedefineClasses(s.id, analyzerDirs.get(s.id) ?? null, analyzerFiles.get(s.id) ?? null),
+          commands.debugRedefineClasses(s.id, sessionDirs.get(s.id) ?? null, sessionFiles.get(s.id) ?? null),
         );
         classes = r.changedClasses;
         r.changedClasses.forEach((c) => changed.add(c));
@@ -474,11 +468,11 @@ export async function reloadChangedClasses(
   }
 }
 
-/** java-analyzer has no build of its own: a saved Java source is the moment to offer HotSwap,
- * like jdtls' `BUILD_COMPLETE` after its own build. The module is compiled when the user accepts
- * (`ask`) or right away (`always`). */
-function analyzerHotSwapSessions(): DebugSession[] {
-  return hotSwapSessions().filter((s) => s.adapter === JAVA_ANALYZER && !!analyzerTarget(s) && !s.hotSwapNeedsRestart);
+/** Sessions whose module only a launch or a reload builds: a saved Java source is the moment to
+ * offer HotSwap, like jdtls' `BUILD_COMPLETE` after its own build. The module is compiled when
+ * the user accepts (`ask`) or right away (`always`). */
+function saveHotSwapSessions(): DebugSession[] {
+  return hotSwapSessions().filter((s) => !!buildTarget(s) && !s.hotSwapNeedsRestart);
 }
 
 /** Whether `path` is under `root`; Windows paths compare case-insensitively. */
@@ -514,7 +508,7 @@ function flushSavedClasses(): void {
   }
   const files = [...savedJavaFiles];
   savedJavaFiles.clear();
-  if (!analyzerHotSwapSessions().length) return;
+  if (!saveHotSwapSessions().length) return;
   const policy = workflowSettings().debugger.hotSwapAfterCompile;
   if (policy === "never") return;
   const root = useProject.getState().project?.root;
@@ -537,11 +531,11 @@ function flushSavedClasses(): void {
   });
 }
 
-/** Collects a saved Java source for the reload prompt; java-analyzer compiles only on acceptance. */
+/** Collects a saved Java source for the reload prompt, which compiles only on acceptance. */
 function onJavaSourceSaved(path: string): void {
   if (!/\.java$/i.test(path) || savingForHotSwap || getContext()["run.savingForUpdate"]) return;
   const policy = workflowSettings().debugger.hotSwapAfterCompile;
-  if (policy === "never" || !analyzerHotSwapSessions().length) return;
+  if (policy === "never" || !saveHotSwapSessions().length) return;
   const root = useProject.getState().project?.root;
   if (root && !underRoot(path, root)) return;
   savedJavaFiles.add(path);
@@ -552,8 +546,8 @@ function onJavaSourceSaved(path: string): void {
   else scheduleSavePrompt();
 }
 
-/** Offers HotSwap on saves for java-analyzer sessions; java-debug follows jdtls' own builds. */
-export function installAnalyzerSaveHotSwap(): () => void {
+/** Offers HotSwap on saves for the sessions jdtls' own builds don't concern. */
+export function installSaveHotSwap(): () => void {
   const off = onEditorEvent((e) => {
     if (e.type === "docSaved") onJavaSourceSaved(e.path);
   });
@@ -582,7 +576,7 @@ export function onJavaBuildCompleted(event: BuildCompletedEvent): void {
   quietUntil = Math.max(quietUntil, Date.now() + 2_000);
   const allowBuildErrors = event.kind === "compileFile";
   if (policy === "always") {
-    // The build just finished: java-analyzer reloads those outputs instead of building again.
+    // The build just finished: reload its outputs instead of building again.
     void reloadChangedClasses(true, { allowBuildErrors, built: true });
     return;
   }
@@ -605,10 +599,12 @@ export function installBuildHotSwap(): () => void {
 
 /** java-debug's `hotcodereplace` events of a session this window owns. */
 export function onHotCodeReplace(session: DebugSessionId, event: Extract<DebugEvent, { kind: "hotCodeReplace" }>) {
-  if (!useDebug.getState().sessions[session]) return;
+  const debugged = useDebug.getState().sessions[session];
+  if (!debugged) return;
   switch (event.changeType) {
     case "BUILD_COMPLETE": {
-      if (reloading || Date.now() < quietUntil) return;
+      // jdtls compiled for its diagnostics; the program runs classes of another build.
+      if (reloading || Date.now() < quietUntil || buildTarget(debugged)) return;
       const policy = workflowSettings().debugger.hotSwapAfterCompile;
       if (policy === "never") return;
       if (policy === "always") {

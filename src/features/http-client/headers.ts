@@ -1,6 +1,8 @@
-/** Header name and value completion in `.http` request blocks (the lines after the request line). */
+/** Completion of the method that starts a `.http` request, and of header names and values below it. */
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
+import type { EditorState } from "@codemirror/state";
 import { METHODS } from "./language";
+import { isDirectivePosition } from "./scriptScan";
 
 const REQUEST_LINE = new RegExp(`^\\s*(?:(?:${METHODS.join("|")})\\s+\\S|https?://|\\{\\{)`);
 const COMMENT = /^\s*(?:#|\/\/)/;
@@ -128,4 +130,36 @@ export function headerCompletion(context: CompletionContext): CompletionResult |
   const values = VALUES[target.name.toLowerCase()];
   if (!values) return null;
   return { from: target.from, options: values.map((v) => ({ label: v, type: "constant" })) };
+}
+
+/** Where the method typed at `pos` starts, or null when no request can start on this line. */
+export function methodStart(text: string, pos: number): number | null {
+  const before = text.slice(0, pos);
+  const word = /(?:^|\n)[ \t]*([A-Za-z]*)$/.exec(before);
+  if (!word || !/^[ \t]*(?:\r?\n|$)/.test(text.slice(pos))) return null;
+  return isDirectivePosition(text.split("\n"), before.split("\n").length) ? pos - word[1]!.length : null;
+}
+
+export function methodCompletion(context: CompletionContext): CompletionResult | null {
+  const from = methodStart(context.state.doc.toString(), context.pos);
+  if (from === null || (from === context.pos && !context.explicit)) return null;
+  // `g` matches `get`, so that the methods aren't ranked below the lowercase live templates (`gtr`).
+  const lowercase = /^[a-z]/.test(context.state.sliceDoc(from, context.pos));
+  return {
+    from,
+    options: METHODS.map((name) => ({
+      ...(lowercase ? { label: name.toLowerCase(), displayLabel: name } : { label: name }),
+      type: "keyword",
+      apply: `${name} `,
+    })),
+    validFor: /^[A-Za-z]*$/,
+  };
+}
+
+/**
+ * The live template context at `pos`: `http-request` where a request may start. Not on an indented
+ * line: the template's lines would take the indent, which a multipart boundary can't have.
+ */
+export function requestTemplateContexts(state: EditorState, pos: number): readonly string[] {
+  return methodStart(state.doc.toString(), pos) === state.doc.lineAt(pos).from ? ["http-request"] : [];
 }

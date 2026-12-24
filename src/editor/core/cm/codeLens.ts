@@ -181,10 +181,8 @@ class LensWidget extends WidgetType {
       if (lens.icon && ICONS[lens.icon]) {
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svg.setAttribute("viewBox", "0 0 16 16");
-        svg.setAttribute("width", "10");
-        svg.setAttribute("height", "10");
         svg.setAttribute("aria-hidden", "true");
-        svg.classList.add(`cm-openidea-lensIcon-${lens.icon}`);
+        svg.classList.add("cm-openidea-lensIcon", `cm-openidea-lensIcon-${lens.icon}`);
         const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
         path.setAttribute("d", ICONS[lens.icon]!);
         path.setAttribute("fill", "currentColor");
@@ -278,6 +276,12 @@ const lensTheme = EditorView.theme({
     color: "var(--fg-inlay, var(--fg-muted))",
     WebkitUserSelect: "none",
     userSelect: "none",
+  },
+  ".cm-openidea-lensIcon": {
+    width: "1em",
+    height: "1em",
+    flexShrink: "0",
+    display: "block",
   },
   ".cm-openidea-lensInlineInner": {
     position: "absolute",

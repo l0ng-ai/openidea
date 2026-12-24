@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { intellijMacos } from "./intellij-macos";
 import { intellijWindows } from "./intellij-windows";
+import { PRESETS } from "../keymap";
 
 /** Bindings checked against IDEA's `$default.xml` (Windows) and `Mac OS X 10.5+.xml`. */
 describe("IDEA keymap parity", () => {
@@ -23,6 +24,7 @@ describe("IDEA keymap parity", () => {
     ["vcs.changelist.move", ["Meta+Shift+M"], ["Alt+Shift+M"]],
     ["vcs.changelist.edit", ["F2", "Shift+F6"], ["F2", "Shift+F6"]],
     ["code.quickDocumentation", ["F1", "Ctrl+J"], ["Ctrl+Q"]],
+    ["code.externalDocumentation", ["Shift+F1"], ["Shift+F1"]],
     // Git.Branches: the macOS keymaps remove ⇧⌘` (it cycles windows there).
     ["vcs.branches", [], ["Ctrl+Shift+`"]],
     // Git.CreateNewBranch shares Inline's shortcut.
@@ -62,6 +64,7 @@ describe("IDEA keymap parity", () => {
     ["navigate.implementation", ["Meta+Alt+B", "Meta+Alt+Button1"], ["Ctrl+Alt+B", "Ctrl+Alt+Button1"]],
     ["find.next", ["Meta+G"], ["F3", "Ctrl+L"]],
     ["find.previous", ["Meta+Shift+G"], ["Shift+F3", "Ctrl+Shift+L"]],
+    ["find.usagesInFile", ["Meta+F7"], ["Ctrl+F7"]],
     // FindWordAtCaret / FindPrevWordAtCaret: the macOS keymaps remove ⌘F3 / ⇧⌘F3.
     ["find.wordAtCaret", [], ["Ctrl+F3"]],
     ["find.previousWordAtCaret", [], ["Ctrl+Shift+F3"]],
@@ -123,8 +126,16 @@ describe("IDEA keymap parity", () => {
     // CopyAsPlainText / CopyAsRichText have no shortcut.
     ["code.copyAsPlainText", [], []],
     ["code.copyAsRichText", [], []],
+    // Markdown.Export has no shortcut.
+    ["markdown.exportHtml", [], []],
+    // ExportToHTML has no shortcut.
+    ["file.exportToHtml", [], []],
+    // GenerateDTD has no shortcut.
+    ["xml.generateDtd", [], []],
     // ToggleZenMode has no shortcut.
     ["view.toggleZenMode", [], []],
+    // TogglePresentationMode has no shortcut.
+    ["view.togglePresentationMode", [], []],
     ["navigate.nextOccurrence", ["Meta+Alt+Down"], ["Ctrl+Alt+Down"]],
     ["navigate.prevOccurrence", ["Meta+Alt+Up"], ["Ctrl+Alt+Up"]],
     // Rerun in the Find / Find Usages tool windows uses the Rerun shortcut.
@@ -180,6 +191,14 @@ describe("IDEA keymap parity", () => {
     ["code.saveAsLiveTemplate", [], []],
     ["navigate.customRegion", ["Meta+Alt+."], ["Ctrl+Alt+."]],
     ["navigate.showFilePath", ["Meta+Alt+F12"], ["Ctrl+Alt+F12"]],
+    // The Markdown plugin binds these in `$default`.
+    ["markdown.toggleBold", ["Meta+B"], ["Ctrl+B"]],
+    ["markdown.toggleItalic", ["Meta+I"], ["Ctrl+I"]],
+    ["markdown.toggleStrikethrough", ["Meta+Shift+S"], ["Ctrl+Shift+S"]],
+    ["markdown.toggleCodeSpan", ["Meta+Shift+C"], ["Ctrl+Shift+C"]],
+    ["markdown.createLink", ["Meta+Shift+U"], ["Ctrl+Shift+U"]],
+    ["emmet.nextEditPoint", ["Ctrl+Alt+Right"], ["Alt+Shift+]"]],
+    ["emmet.previousEditPoint", ["Ctrl+Alt+Left"], ["Alt+Shift+["]],
     ["navigate.nextHighlightedUsage", ["Ctrl+Alt+Down"], ["Ctrl+Alt+Down"]],
     ["analyze.inspectFile", ["Alt+Shift+I"], ["Alt+Shift+I"]],
     ["project.copyElement", ["F5"], ["F5"]],
@@ -231,4 +250,16 @@ describe("IDEA keymap parity", () => {
     order(km, "vcs.addToVcs", "diff.applyRightSide");
     order(km, "code.reformat", "vcs.reformatCommitMessage");
   });
+});
+
+it("keeps a preset's own shortcuts in Markdown files", () => {
+  const ids = Object.keys(intellijMacos).filter((id) => /^markdown\.(toggle|createLink)/.test(id));
+  expect(ids).toHaveLength(5);
+  for (const [preset, keymap] of Object.entries(PRESETS)) {
+    const base = preset.endsWith("macos") ? intellijMacos : intellijWindows;
+    for (const key of ids.flatMap((id) => keymap[id] ?? [])) {
+      const own = Object.keys(keymap).filter((id) => keymap[id]!.includes(key) && !base[id]?.includes(key));
+      expect(own, `${preset} ${key}`).toEqual([]);
+    }
+  }
 });

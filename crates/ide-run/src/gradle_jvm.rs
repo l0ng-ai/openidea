@@ -85,7 +85,7 @@ pub fn write_script(dir: &Path, prefix: &str, text: &str) -> std::io::Result<Pat
     std::fs::create_dir_all(dir)?;
     let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &file).inspect_err(|_| {
+    ide_core::replace::rename_over(&tmp, &file).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })?;
     Ok(file)

@@ -35,6 +35,7 @@ import {
   scrollTopForRow,
 } from "./hex";
 import { useForwardFocus } from "./forwardFocus";
+import { loadError } from "./loadError";
 import styles from "./Viewers.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -106,6 +107,7 @@ const HexRow = memo(function HexRow({
 
 export function HexViewer({ input }: { input: EditorInput }) {
   const path = input.path!;
+  const tabKey = input.key;
   const data = input.data as BinaryInputData | undefined;
   const [total, setTotal] = useState(data?.size ?? 0);
   const [error, setError] = useState<string | null>(null);
@@ -160,10 +162,10 @@ export function HexViewer({ input }: { input: EditorInput }) {
         })
         .catch((e: unknown) => {
           requested.current.delete(page);
-          setError(e instanceof Error ? e.message : String(e));
+          setError(loadError(tabKey, e));
         });
     },
-    [path],
+    [tabKey, path],
   );
 
   useEffect(() => {

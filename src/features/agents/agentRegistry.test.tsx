@@ -430,6 +430,7 @@ class FakeCommands implements CommandsBackend {
   saved: [string, string | null][] = [];
   providers = vi.fn(async () => this.list);
   copilotAuthStatus?: () => Promise<CopilotAuthStatus>;
+  claudeAuthStatus?: CommandsBackend["claudeAuthStatus"];
   loginSpawn?: CommandsBackend["loginSpawn"];
   ghLoginSpawn?: CommandsBackend["ghLoginSpawn"];
   refreshModels?: CommandsBackend["refreshModels"];
@@ -482,7 +483,7 @@ const claudeProvider = (command: string): AgentProvider => ({
   args: [],
   defaultProgram: "claude",
   defaultArgs: [],
-  loginHint: "Run `claude` in a terminal and sign in.",
+  loginHint: "Run `claude auth login` in a terminal.",
   commandOverridden: command !== "claude",
   commandEditable: true,
   commandReadOnlyReason: null,
@@ -753,7 +754,7 @@ describe("Built-in executable overrides", () => {
       },
     ];
     const section = await openCommands(commands);
-    expect(within(section).getByText("claude", { selector: "p code" })).toBeInTheDocument();
+    expect(within(section).getByText("claude auth login", { selector: "p code" })).toBeInTheDocument();
     expect(screen.getByText("Found on PATH")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "Claude Code" })).toBeInTheDocument();
     try {
@@ -940,6 +941,17 @@ describe("Built-in executable overrides", () => {
     fireEvent.change(env(), { target: { value: "" } });
     await act(async () => fireEvent.click(apply()));
     expect(commands.savedEnv.at(-1)).toEqual(["claude", {}]);
+  });
+
+  it("keeps the other variables whole when one is edited", async () => {
+    const commands = new FakeCommands();
+    const env = { NODE_PATH: "C:\\a;B=c", CERT: "-----BEGIN-----\nabc\n-----END-----\n" };
+    commands.list = [{ ...claudeProvider("claude"), env: { ...env, LEVEL: "1" } }];
+    await openCommands(commands);
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Environment variables" });
+    fireEvent.change(field, { target: { value: field.value.replace("LEVEL=1", "LEVEL=2") } });
+    await act(async () => fireEvent.click(apply()));
+    expect(commands.savedEnv).toEqual([["claude", { ...env, LEVEL: "2" }]]);
   });
 
   it("writes a Copilot GitHub account from the dropdown without storing a token or exposing the control variable", async () => {
@@ -1562,6 +1574,91 @@ describe("Built-in executable overrides", () => {
       ),
     ).toBeInTheDocument();
     expect(commands.saved).toEqual([]);
+  });
+
+  describe("Claude Code account", () => {
+    const signedIn = (email: string | null, organization: string | null = null) => ({
+      signedIn: true,
+      email,
+      organization,
+    });
+    const claude = { ...claudeProvider("claude"), canSignIn: true };
+
+    it.each([
+      [signedIn("alice@example.com", "Example"), "Signed in as alice@example.com (Example)"],
+      [signedIn("alice@example.com"), "Signed in as alice@example.com"],
+      [signedIn(null), "Signed in"],
+    ])("shows the account and offers to switch it: %o", async (status, text) => {
+      const commands = new FakeCommands();
+      commands.list = [claude];
+      commands.claudeAuthStatus = vi.fn(async () => status);
+      const panel = within(await openCommands(commands));
+      expect(await panel.findByText(text)).toBeInTheDocument();
+      expect(panel.getByRole("button", { name: "Switch account…" })).toBeEnabled();
+      expect(panel.queryByRole("button", { name: "Sign In…" })).toBeNull();
+    });
+
+    it.each<[string, () => Promise<{ signedIn: boolean; email: null; organization: null } | null>]>([
+      ["pending", () => new Promise(() => {})],
+      ["unknown", async () => null],
+      ["failed", async () => Promise.reject(new Error("no such command"))],
+      ["signed out", async () => ({ signedIn: false, email: null, organization: null })],
+    ])("keeps Sign In while the account is %s", async (_state, status) => {
+      const commands = new FakeCommands();
+      commands.list = [claude];
+      commands.claudeAuthStatus = vi.fn(status);
+      const panel = within(await openCommands(commands));
+      await waitFor(() => expect(commands.claudeAuthStatus).toHaveBeenCalledWith("claude"));
+      await act(async () => {});
+      expect(panel.getByRole("button", { name: "Sign In…" })).toBeEnabled();
+      expect(panel.queryByText(/Signed in|no such command/)).toBeNull();
+    });
+
+    it("asks a copy for its own account and leaves other agents alone", async () => {
+      const commands = new FakeCommands();
+      commands.list = [
+        { ...claude, id: "claude-work", name: "Claude Work", base: "claude" },
+        { ...claude, id: "codex", name: "Codex" },
+      ];
+      commands.claudeAuthStatus = vi.fn(async (id: string) => signedIn(`${id}@example.com`));
+      await openCommands(commands, vi.fn(), "Claude Work");
+      expect(await screen.findByText("Signed in as claude-work@example.com")).toBeInTheDocument();
+      fireEvent.mouseDown(screen.getByRole("option", { name: (label) => label.startsWith("Codex") }));
+      const codex = within(await screen.findByRole("region", { name: "Codex" }));
+      expect(await codex.findByRole("button", { name: "Sign In…" })).toBeInTheDocument();
+      expect(commands.claudeAuthStatus).not.toHaveBeenCalledWith("codex");
+    });
+
+    it("updates the account when sign-in completes", async () => {
+      provideEmbeddedTerminal(async () => ({
+        write: vi.fn(),
+        clear: vi.fn(),
+        focus: vi.fn(),
+        fit: vi.fn(),
+        dispose: vi.fn(),
+      }));
+      let onLoginEvent: ((e: AgentLoginEvent) => void) | null = null;
+      try {
+        const commands = new FakeCommands();
+        commands.list = [claude];
+        commands.loginSpawn = vi.fn(async (_id, _cols, _rows, cb) => {
+          onLoginEvent = cb;
+          return 101;
+        });
+        commands.claudeAuthStatus = vi
+          .fn<NonNullable<CommandsBackend["claudeAuthStatus"]>>()
+          .mockResolvedValueOnce(signedIn("alice@example.com"))
+          .mockResolvedValue(signedIn("bob@example.com"));
+        await openCommands(commands);
+        fireEvent.click(await screen.findByRole("button", { name: "Switch account…" }));
+        await waitFor(() => expect(commands.loginSpawn).toHaveBeenCalled());
+        act(() => onLoginEvent?.({ type: "exited", code: 0 }));
+        expect(await screen.findByText("Signed in as bob@example.com")).toBeInTheDocument();
+        expect(commands.claudeAuthStatus).toHaveBeenCalledTimes(2);
+      } finally {
+        provideEmbeddedTerminal(undefined);
+      }
+    });
   });
 
   it("offers the installs found and names the one auto-detection uses", async () => {

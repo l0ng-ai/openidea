@@ -90,7 +90,8 @@ async fn reactor_module_beside_a_trusted_project_is_a_content_root_until_removed
     std::fs::write(root.join("pom.xml"), reactor("<module>core</module><module>../service-a</module>")).unwrap();
     std::fs::write(root.join("core/pom.xml"), "<project><artifactId>core</artifactId></project>").unwrap();
     std::fs::write(service.join("pom.xml"), "<project><artifactId>service-a</artifactId></project>").unwrap();
-    let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..common::host_config(&base) });
+    let host =
+        std::sync::Arc::new(Host::new(HostConfig { local_data_dir: base.join("local"), ..common::host_config(&base) }));
     host.open_project("main", &root).unwrap();
     let project = || host.project("main").unwrap();
     assert!(project().content_roots().is_empty(), "Restricted Mode does not widen the index");
@@ -98,11 +99,25 @@ async fn reactor_module_beside_a_trusted_project_is_a_content_root_until_removed
 
     host.set_project_trust(&root, true, false).await.unwrap();
     assert_eq!(project().content_roots(), vec![service.clone()]);
+    let sent = || ops::project::project_roots(&host, "main").unwrap().linked_modules;
+    assert_eq!(sent(), vec![ide_core::IpcPath::from(&service)]);
+    // Other content roots are no linked modules: nothing detects the excluded folders in them.
+    let shared = base.join("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    let value = serde_json::to_string(&[&shared]).unwrap();
+    let scope = SettingsScope::Project;
+    ops::project::settings_set(&host, "main", scope, "projectStructure.contentRoots".into(), value).await.unwrap();
+    assert!(project().content_roots().contains(&shared));
+    assert_eq!(sent(), vec![ide_core::IpcPath::from(&service)]);
+    ops::project::settings_set(&host, "main", scope, "projectStructure.contentRoots".into(), "[]".into())
+        .await
+        .unwrap();
     assert_eq!(project().lsp.jdtls_import_roots(), vec![service.clone()]);
 
     std::fs::write(root.join("pom.xml"), reactor("<module>core</module>")).unwrap();
     project().refresh_index_scope();
     assert!(project().content_roots().is_empty());
+    assert!(sent().is_empty());
     assert!(project().lsp.jdtls_import_roots().is_empty());
     assert!(service.join("pom.xml").is_file());
     host.shutdown().await;
@@ -123,6 +138,7 @@ async fn linked_maven_project_outside_the_root_gets_its_source_roots_detected() 
     std::fs::write(sdk.join("pom.xml"), "<project><artifactId>common-sdk</artifactId></project>").unwrap();
     let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..common::host_config(&base) });
     host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
     let project = || host.project("main").unwrap();
     let kind = |rel: &str| {
         let path = normalize(&sdk.join(rel).to_string_lossy());

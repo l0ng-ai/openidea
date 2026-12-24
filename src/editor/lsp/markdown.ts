@@ -34,7 +34,19 @@ export function loadMarkdown(): Promise<Parser> {
 
 /** Loads the parser once the app is idle, so the first hover does not wait for it. */
 export function prefetchMarkdown() {
-  const load = () => void loadMarkdown().catch(() => {});
+  const load = () => {
+    if (document.hidden) {
+      document.addEventListener(
+        "visibilitychange",
+        () => {
+          if (!document.hidden) prefetchMarkdown();
+        },
+        { once: true },
+      );
+      return;
+    }
+    void loadMarkdown().catch(() => {});
+  };
   if (typeof requestIdleCallback === "function") requestIdleCallback(load, { timeout: 5000 });
   else setTimeout(load, 2000);
 }
@@ -64,8 +76,8 @@ function escapeHtml(s: string): string {
 }
 
 /** Sanitized HTML; plain text while the Markdown parser is still loading. */
-export function markupToHtml(m: Markup, passive = true): string {
-  if (m.kind === "markdown" && parser) return parser.markdownToSafeHtml(m.value, passive);
+export function markupToHtml(m: Markup, passive = true, language: string | null = null): string {
+  if (m.kind === "markdown" && parser) return parser.markdownToSafeHtml(m.value, passive, language);
   if (m.kind === "markdown") void loadMarkdown().catch(() => {});
   return plainHtml(m.value);
 }
@@ -299,7 +311,7 @@ export function openDocLink(href: string) {
   if (target) {
     void openCodeLocation(target.path, { line: target.line, col: target.col });
   } else if (/^https?:\/\//i.test(href)) {
-    void openExternalUrl(href).catch(() => {});
+    void openExternalUrl(href, { allowHandlers: true }).catch(() => {});
   }
 }
 
@@ -327,12 +339,12 @@ export function renderMarkup(
 ): HTMLElement {
   const dom = document.createElement("div");
   dom.className = `cm-lsp-markdown ${selectableText}`;
-  dom.innerHTML = markupToHtml(m, passive);
+  dom.innerHTML = markupToHtml(m, passive, fallbackLanguage);
   highlightBlocks(dom, fallbackLanguage, prepareSignature);
   if (m.kind === "markdown" && !parser) {
     void loadMarkdown()
       .then(() => {
-        dom.innerHTML = markupToHtml(m, passive);
+        dom.innerHTML = markupToHtml(m, passive, fallbackLanguage);
         highlightBlocks(dom, fallbackLanguage, prepareSignature);
       })
       .catch(() => {});
