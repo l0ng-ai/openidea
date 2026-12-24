@@ -70,6 +70,7 @@ import {
 } from "./automationsModel";
 import { openWorkspaceObservability, openSessionUsage, type TurnUsageTarget } from "./observabilityModel";
 import { trackEditorCopies } from "./references";
+import { registerSelectionButton } from "./selectionButton";
 import { sendToAgent } from "./terminalAgent";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
@@ -486,10 +487,12 @@ export function activate(): () => void {
       component: NewTaskTitleItem,
     }),
     registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
+    registerSelectionButton(),
     registerMenuGroup({
       id: "agents.send",
       menus: ["editor", "editorTab", "projectView"],
       order: 80,
+      top: true,
       items: (menu, { paths, dirs }) =>
         paths.length && !paths.some(isVirtualUri) && agentsHere()
           ? [

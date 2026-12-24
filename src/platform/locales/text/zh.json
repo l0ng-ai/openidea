@@ -11563,6 +11563,7 @@
   "Show the Generate Commit Message with Agent button": "显示“使用智能体生成提交消息”按钮",
   "Show the HTML file rendered beside the editor": "在编辑器旁显示 HTML 文件的渲染结果",
   "Show the Optimize Prompt button": "显示优化提示词按钮",
+  "Show the Send to Agent button next to selected code": "在选中的代码旁显示“发送给 Agent”按钮",
   "Show the Unity project's editor version, installed packages and assembly definition graph": "显示 Unity 项目的编辑器版本、已安装的包和程序集定义关系图",
   "Show the current branch beside repository roots in the Project view": "在项目视图的仓库根目录旁显示当前分支",
   "Show the dictation button in the prompt": "在输入框中显示听写按钮",

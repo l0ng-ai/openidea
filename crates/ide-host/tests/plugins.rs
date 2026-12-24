@@ -7428,10 +7428,10 @@ fn api14_denies_new_privileges_and_requires_an_invoking_window() {
     assert!(own.contains("recursive") && !own.contains("not granted"), "{own}");
     f.host.set_capability("api14", "secrets", true).unwrap();
     f.run("api14", "secret", Some(" raw value ")).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token"), Some(" raw value ".into()));
+    assert_eq!(f.host.declared_secret(None, "api14", "token"), Some(" raw value ".into()));
     assert!(f.run("api14", "undeclared-secret", Some("value")).unwrap_err().contains("undeclared"));
     f.run("api14", "delete-secret", None).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token"), None);
+    assert_eq!(f.host.declared_secret(None, "api14", "token"), None);
 }
 
 #[test]
@@ -7442,28 +7442,38 @@ fn remote_secret_requests_need_an_enabled_plugin_with_the_secrets_grant() {
     f.host.set_capability("api14", "secrets", true).unwrap();
     f.run("api14", "secret", Some("stored")).unwrap();
     let write = |value: &str| {
-        f.host.remote_secret_write(SecretWrite {
-            plugin: "api14".into(),
-            name: "token".into(),
-            value: Some(value.into()),
-        })
+        f.host.remote_secret_write(
+            None,
+            SecretWrite { plugin: "api14".into(), name: "token".into(), value: Some(value.into()) },
+        )
     };
-    assert_eq!(f.host.declared_secret("api14", "token").as_deref(), Some("stored"));
+    assert_eq!(f.host.declared_secret(None, "api14", "token").as_deref(), Some("stored"));
 
     f.host.set_capability("api14", "secrets", false).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token"), None);
+    assert_eq!(f.host.declared_secret(None, "api14", "token"), None);
     assert!(write("other").is_err());
 
     f.host.set_capability("api14", "secrets", true).unwrap();
     f.host.set_enabled("api14", false).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token"), None);
+    assert_eq!(f.host.declared_secret(None, "api14", "token"), None);
     assert!(write("other").is_err());
     let begin = AuthRequest { plugin: "api14".into(), operation: AuthOperation::Begin { path: "/cb".into(), port: 0 } };
-    assert!(f.host.remote_auth("main", begin).is_err());
+    assert!(f.host.remote_auth(None, "main", begin).is_err());
 
     f.host.set_enabled("api14", true).unwrap();
-    assert_eq!(f.host.declared_secret("api14", "token").as_deref(), Some("stored"));
-    assert_eq!(f.host.declared_secret("missing", "token"), None);
+    assert_eq!(f.host.declared_secret(None, "api14", "token").as_deref(), Some("stored"));
+    assert_eq!(f.host.declared_secret(None, "missing", "token"), None);
+
+    // Off for one remote project only: its server gets nothing, another project's still does.
+    let (off, on) = (Some("[\"off\",\"/app\"]"), Some("[\"on\",\"/app\"]"));
+    f.host.set_enabled_for_project("api14", off.unwrap(), Some(false), false).unwrap();
+    assert_eq!(f.host.declared_secret(off, "api14", "token"), None);
+    assert_eq!(f.host.declared_secret(on, "api14", "token").as_deref(), Some("stored"));
+    let request = || SecretWrite { plugin: "api14".into(), name: "token".into(), value: Some("other".into()) };
+    assert!(f.host.remote_secret_write(off, request()).is_err());
+    let begin = AuthRequest { plugin: "api14".into(), operation: AuthOperation::Begin { path: "/cb".into(), port: 0 } };
+    assert!(f.host.remote_auth(off, "main", begin).is_err());
+    assert!(f.host.remote_secret_write(on, request()).is_ok());
 }
 
 /// `net.fetch-stream`: the body is read as it arrives, so a plugin gets the

@@ -60,6 +60,11 @@ import {
   updatePostfixSettings,
 } from "../postfix/store";
 
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: (await import("@/test/channel")).TestChannel,
+}));
+
 const MODES: Record<string, string> = {
   typescript: "TypeScript",
   rust: "Rust",

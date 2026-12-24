@@ -731,6 +731,14 @@ impl ClientHandler {
             .and_then(std::sync::Weak::upgrade)
             .is_some_and(|c| c.trusted_here(&self.app.state::<AppState>().host.trust) == Some(true))
     }
+
+    /// The key of the connection's project, whose plugins the server may act for.
+    fn project_key(&self) -> Result<String, (i64, String)> {
+        let connection = self.connection.get().and_then(std::sync::Weak::upgrade);
+        connection
+            .map(|c| c.project_key())
+            .ok_or_else(|| (ide_jsonrpc::codes::INVALID_REQUEST, "The connection is closed".into()))
+    }
 }
 
 impl Handler for ClientHandler {
@@ -808,19 +816,26 @@ impl Handler for ClientHandler {
                 let r: SecretRequest =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
                 let state = self.app.state::<AppState>();
-                Ok(serde_json::to_value(state.plugins.declared_secret(&r.plugin, &r.name)).unwrap_or(Value::Null))
+                Ok(serde_json::to_value(state.plugins.declared_secret(Some(&self.project_key()?), &r.plugin, &r.name))
+                    .unwrap_or(Value::Null))
             }
             SECRET_WRITE => {
                 let request: SecretWrite =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
-                Ok(serde_json::to_value(self.app.state::<AppState>().plugins.remote_secret_write(request))
-                    .unwrap_or(Value::Null))
+                Ok(serde_json::to_value(
+                    self.app.state::<AppState>().plugins.remote_secret_write(Some(&self.project_key()?), request),
+                )
+                .unwrap_or(Value::Null))
             }
             AUTH_REQUEST => {
                 let request: AuthRequest =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
-                Ok(serde_json::to_value(self.app.state::<AppState>().plugins.remote_auth(&self.window, request))
-                    .unwrap_or(Value::Null))
+                Ok(serde_json::to_value(self.app.state::<AppState>().plugins.remote_auth(
+                    Some(&self.project_key()?),
+                    &self.window,
+                    request,
+                ))
+                .unwrap_or(Value::Null))
             }
             _ => Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, format!("unhandled method {method}"))),
         }
