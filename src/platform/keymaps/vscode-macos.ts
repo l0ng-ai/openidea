@@ -211,6 +211,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "markdown.toggleItalic": [],
   "markdown.toggleStrikethrough": [],
   "markdown.toggleCodeSpan": [],
+  "markdown.createLink": [],
   "code.convertIndentsToSpaces": [],
   "code.convertIndentsToTabs": [],
   "code.escapeEntities": [],

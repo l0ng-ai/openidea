@@ -141,7 +141,22 @@ function mapsSubproject({ code, literals }: Settings, root: string, script: stri
   return false;
 }
 
-export async function enclosingBuild(script: string, root: string): Promise<{ dir: string; settings: Settings }> {
+export interface GradleBuild {
+  dir: string;
+  settings: Settings;
+}
+
+/** Whether the build in `dir` is part of `outer`: its `buildSrc`, or one its settings include by a literal path. */
+export function includesBuild(outer: GradleBuild, dir: string): boolean {
+  if (join(outer.dir, "buildSrc") === dir) return true;
+  const { code, literals } = outer.settings;
+  return [...code.matchAll(/\bincludeBuild\b((?:(?!\bincludeBuild\b)[^"{};])*)"(\d+)"(?!\s*\+)/g)].some((m) => {
+    const path = literalPath(m[1]!, literals[Number(m[2])]!);
+    return path !== null && join(outer.dir, path) === dir;
+  });
+}
+
+export async function enclosingBuild(script: string, root: string): Promise<GradleBuild> {
   let dir = dirname(script);
   for (;;) {
     // oxlint-disable-next-line no-await-in-loop -- search nearest settings first

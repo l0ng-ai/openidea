@@ -726,7 +726,8 @@ export function enterInStringLiteral(language: string): Command {
     if (!sel.empty || state.selection.ranges.length > 1) return false;
     const pos = sel.head;
     const lit = stringLiteralAt(state, pos);
-    if (!lit) return false;
+    // A substitution cuts a raw string into pieces, which need not start with its `"""`.
+    if (!lit || syntaxTree(state).resolveInner(pos, -1).name === "stringRaw") return false;
     const text = state.sliceDoc(lit.from, lit.to);
     const quote = text[0];
     const singleQuoted = quote === "'" && language !== "java" && language !== "csharp" && language !== "kotlin";
@@ -740,7 +741,10 @@ export function enterInStringLiteral(language: string): Command {
     const unit = indentString(state, getIndentUnit(state));
     const base = /^\s*/.exec(state.doc.lineAt(pos).text)![0];
     const indent = base + (language.startsWith("javascript") || language.startsWith("typescript") ? unit : unit + unit);
-    const insert = `${quote} +${state.lineBreak}${indent}${quote}`;
+    // Kotlin's `$$"…"`: without its `$$` the second half would read `$name` as a substitution.
+    const line = state.doc.lineAt(lit.from);
+    const prefix = language === "kotlin" ? /\$*$/.exec(line.text.slice(0, lit.from - line.from))![0] : "";
+    const insert = `${quote} +${state.lineBreak}${indent}${prefix}${quote}`;
     view.dispatch({
       changes: { from: pos, insert },
       selection: { anchor: pos + insert.length },
@@ -755,10 +759,10 @@ export function enterInStringLiteral(language: string): Command {
  * Literals that span lines by design, whose indentation is stripped or is layout: text blocks and
  * triple-quoted strings. Template literals (`` ` ``, except Go's raw strings) are left alone too.
  */
-const LAYOUT_LITERAL = /^[A-Za-z_]*("""|''')/;
+const LAYOUT_LITERAL = /^([A-Za-z_]*|\$+)("""|''')/;
 
 /**
- * Enter strictly inside a `"…"` / `'…'` string or a raw string (`r#"…"#`, C# `@"…"`, Go `` `…` ``)
+ * Enter strictly inside a `"…"` / `'…'` string or a raw string (`r#"…"#`, C# and F# `@"…"`, Go `` `…` ``)
  * inserts the line break alone: the line's indentation would become part of the value. After a
  * `\` (a line continuation in a quoted string) the usual indentation applies.
  */
@@ -771,8 +775,8 @@ function bareNewlineInString(view: EditorView, language: string): boolean {
     const open = state.sliceDoc(lit.from, Math.min(lit.to, lit.from + 8));
     const backtick = open.startsWith("`");
     if (LAYOUT_LITERAL.test(open) || (backtick && language !== "go")) return false;
-    const quoted = /^[A-Za-z_]*#*["']/.exec(open)?.[0] ?? null;
-    const verbatim = open.startsWith('@"');
+    const quoted = /^([A-Za-z_]*#*|\$)["']/.exec(open)?.[0] ?? null;
+    const verbatim = /^(@\$?|\$@)"/.test(open);
     if (quoted === null && !backtick && !verbatim) return false;
     const raw = backtick || verbatim || (quoted !== null && /r/i.test(quoted) && language !== "python");
     if (!raw && /(^|[^\\])(\\\\)*\\$/.test(state.sliceDoc(lit.from, r.head))) return false;

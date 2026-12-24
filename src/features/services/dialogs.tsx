@@ -3,10 +3,13 @@ import { Fragment, useState, type ReactNode } from "react";
 import { create } from "zustand";
 import { SshConfigSelect } from "@/features/settings/components/SshConfigSelect";
 import { executeAction } from "@/platform/actions";
+import { parseArgs } from "@/platform/commandLine";
+import { useTx } from "@/platform/i18n";
 import type { DockerConnection, DockerEndpoint, DockerRegistry } from "@/platform/ipc";
 import type { SshConfigValid } from "@/platform/remoteSettings";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
-import { Button, Dialog, Input, Select, T } from "@/ui";
+import { Button, Dialog, EditableCombo, Input, Select, T } from "@/ui";
+import { execHistory } from "./execHistory";
 import { errorMessage, newId, saveConnection, saveRegistry, testRegistryLogin } from "./store";
 import styles from "./Services.module.css";
 
@@ -91,6 +94,59 @@ function PromptDialog(props: {
           onChange={(e) => setValue(e.target.value)}
         />
       </form>
+    </Dialog>
+  );
+}
+
+/** Exec…: the command to run in `container`, typed or taken from the ones run before. */
+export function promptExec(container: string): Promise<string | null> {
+  return new Promise((resolve) =>
+    open((close) => (
+      <ExecDialog
+        container={container}
+        onDone={(v) => {
+          close();
+          resolve(v);
+        }}
+      />
+    )),
+  );
+}
+
+function ExecDialog({ container, onDone }: { container: string; onDone: (v: string | null) => void }) {
+  const tx = useTx();
+  const [value, setValue] = useState("");
+  const [recent] = useState(() => execHistory().map((c) => ({ value: c, label: c, verbatim: true })));
+  const ok = !!parseArgs(value)[0];
+  const submit = () => {
+    if (ok) onDone(value);
+  };
+  return (
+    <Dialog
+      open
+      title="Run Command in Container"
+      onClose={() => onDone(null)}
+      width={420}
+      buttons={[
+        { label: "Run", role: "default", disabled: !ok, onClick: submit },
+        { label: "Cancel", role: "cancel" },
+      ]}
+    >
+      <div className={styles.form}>
+        <label className={styles.fieldLabel} htmlFor="docker-exec-command">
+          {tx`Command to run in '${container}':`}
+        </label>
+        <EditableCombo
+          id="docker-exec-command"
+          autoFocus
+          liveEdit
+          value={value}
+          options={recent}
+          placeholder="e.g. ls -la /tmp"
+          onChange={setValue}
+          onEnter={submit}
+        />
+      </div>
     </Dialog>
   );
 }

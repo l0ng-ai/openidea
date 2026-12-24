@@ -88,7 +88,7 @@ import { tagAttributes } from "./tagAttributes";
 import { backspaceYamlMarker, enterInYamlSequence } from "./yamlSequence";
 import { textDrag } from "./textDrag";
 import { indentedPaste, stringClipboard } from "./stringClipboard";
-import { yamlKeySequencePaste } from "./yamlPaste";
+import { yamlKeySequencePaste, yamlListPaste } from "./yamlPaste";
 import { filterCopiedText } from "./clipboard";
 import { clipboardHistoryExtension } from "../clipboardHistory";
 import { hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
@@ -383,6 +383,9 @@ function yamlBlockColumn(first: string, rest: string[], tabSize: number, unitCol
     const sibling = !/^\s*(?:-\s|#)/.test(next) && columns[0]! - base <= markers.length;
     return sibling ? Math.max(0, base - markers.length) : base;
   }
+  // The next item, below what the first key of this one holds.
+  if (markers && opens !== undefined && columns[0]! > base && !/^\s*#/.test(rest[0]!))
+    if (/^\s*-(?:\s|$)/.test(rest[columns.indexOf(base)]!)) return base;
   if (!markers || columns[0] !== base || /^\s*(?:-(?:\s|$)|#)/.test(rest[0]!) || /[[{][^\]}]*$/.test(first))
     return null;
   // Under `- key:` a 4-space file counts its step from the dash.
@@ -1113,6 +1116,7 @@ const PYTHON_PREFIXES = ["f", "r", "u", "b", "fr", "rf", "br", "rb"].flatMap((p)
 /** The quotes that pair in `language`, and the string prefixes that may come before them. */
 function languageQuotes(language: string | undefined): { quotes: string[]; prefixes?: string[] } {
   if (language === "python") return { quotes: ["'", '"', "'''", '"""'], prefixes: PYTHON_PREFIXES };
+  if (language === "r") return { quotes: ["'", '"'], prefixes: ["r", "R"] };
   const quotes = BACKTICK_LANGS.has(language ?? "") ? ["'", '"', "`"] : ["'", '"'];
   // A definition's `[editing]` pairs (plugin languages): triple quotes and string prefixes.
   const editing = language ? languageInfo(language)?.editing : undefined;
@@ -1169,6 +1173,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
     );
   if (k.escapeOnPaste) out.push(stringClipboard(o.language));
   if (!o.readOnly && k.yamlExpandKeysOnPaste && o.language === "yaml") out.push(yamlKeySequencePaste);
+  if (!o.readOnly && o.language === "yaml") out.push(yamlListPaste(indentPastedText));
   if (!o.readOnly && (k.reformatOnPaste === "indentBlock" || k.reformatOnPaste === "indentEachLine"))
     out.push(pasteReindentFilter(k.reformatOnPaste));
 
