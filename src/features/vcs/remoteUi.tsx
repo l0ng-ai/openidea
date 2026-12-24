@@ -243,7 +243,7 @@ function UpdateDialog({ repos, onClose }: UpdateDialogProps) {
 }
 
 const logOf = (branch: string, limit: number, range: string | null = null, repo = currentRepo()) =>
-  call(commands.vcsLog(repo, { branch, path: null, author: null, text: null, range, skip: 0, limit }));
+  call(commands.vcsLog(repo, { branch, path: null, author: null, text: null, range, skip: 0, limit, listOnly: true }));
 
 type PushSource = Pick<BranchInfo, "head" | "headCommit" | "upstream" | "outgoing">;
 
