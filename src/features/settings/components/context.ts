@@ -66,10 +66,12 @@ export function useSettingsFormFor(pageId: string, scope: Scope): SettingsForm {
   );
 }
 
-function useExternalValue<T>(page: string, key: string, base: T, apply: (value: T) => Promise<T>) {
+function useExternalValue<T>(page: string, key: string, base: T, apply: (value: T) => Promise<T>, preferBase = false) {
   const id = externalKey(page, key);
   const staged = useSettingsDialog((s) => s.stagedExternal[id]);
-  const current = useSettingsDialog((s) => (id in s.externalApplied ? (s.externalApplied[id] as T) : base));
+  const current = useSettingsDialog((s) =>
+    preferBase || !(id in s.externalApplied) ? base : (s.externalApplied[id] as T),
+  );
   const saving = useSettingsDialog((s) => s.saving);
   return {
     value: staged ? (staged.value as T) : current,
@@ -77,6 +79,14 @@ function useExternalValue<T>(page: string, key: string, base: T, apply: (value: 
     set: (value: T) => stageExternal(page, key, value, current, apply),
     saving,
   };
+}
+
+/**
+ * An external setting whose base store is live (Apply writes it at once and other windows
+ * sync it): the live base wins over the last applied value, so it never goes stale.
+ */
+export function useLiveExternal<T>(page: string, key: string, base: T, apply: (value: T) => Promise<T>) {
+  return useExternalValue(page, key, base, apply, true);
 }
 
 export function useSearchQuery(): string {

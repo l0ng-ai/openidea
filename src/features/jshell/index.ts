@@ -2,53 +2,21 @@
 import { activeEditor } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { call, commands, isCancelled, nextRequestId, type BuildModel, type RunConfig } from "@/platform/ipc";
+import { call, commands, isCancelled, nextRequestId, type RunConfig } from "@/platform/ipc";
 import { JavaBuildFailedError, jvmModuleDir, prepareJavaLaunch } from "@/platform/javaLaunch";
 import { downloadJdkActions, requiredJdk } from "@/platform/jdk";
+import { jvmModules, moduleOf, type JvmModule } from "@/platform/jvmModules";
 import { basename, relativePath, useProject } from "@/platform/project";
-import { buildPresentation } from "@/platform/projectPresentation";
 import { followLaunchBuild, maybeEditorService, notifications } from "@/workbench/contributions";
 import { pickItems } from "@/workbench/inputDialogs";
 
 const ACTION = "java.jshellConsole";
 
-export interface ConsoleModule {
-  /** Project-relative directory (`""`: the project root), absolute outside the project. */
-  dir: string;
-  name: string;
-}
-
-/** The modules a console can start in; `pom` packaging only groups modules, so it is left out when others exist. */
-export function consoleModules(model: BuildModel, projectName: string): ConsoleModule[] {
-  const { modules, moduleNames } = buildPresentation(model);
-  const poms = new Set((model.maven?.projects ?? []).filter((p) => p.packaging === "pom").map((p) => p.dir));
-  const all = [...modules.keys()].map((dir) => ({
-    dir,
-    name: moduleNames?.get(dir) ?? (dir ? basename(dir) : projectName),
-  }));
-  const withClasses = all.filter((m) => !poms.has(m.dir) || modules.get(m.dir) === "gradle");
-  return withClasses.length ? withClasses : all;
-}
-
-/**
- * The module of `file` (project-relative), or null when the user has to choose: no file is open, or it
- * belongs to the root of a multi-module build without being one of its sources.
- */
-export function moduleOf(file: string | null, modules: readonly ConsoleModule[]): ConsoleModule | null {
-  if (modules.length === 1) return modules[0]!;
-  if (file === null) return null;
-  const owner = modules
-    .filter((m) => m.dir && file.startsWith(m.dir + "/"))
-    .sort((a, b) => b.dir.length - a.dir.length)[0];
-  if (owner) return owner;
-  return file.startsWith("src/") ? (modules.find((m) => !m.dir) ?? null) : null;
-}
-
 const notify = (n: Parameters<ReturnType<typeof notifications>["notify"]>[0]) =>
   notifications().notify({ group: "run", key: "jshell-console", userInitiated: true, ...n });
 
-async function chooseModule(root: string, projectName: string): Promise<ConsoleModule | null> {
-  const modules = consoleModules(await call(commands.buildModel()), projectName);
+async function chooseModule(root: string, projectName: string): Promise<JvmModule | null> {
+  const modules = jvmModules(await call(commands.buildModel()), projectName);
   const path = activeEditor()?.ctx.path;
   const file = path ? relativePath(root, path) : null;
   if (!modules.length) {

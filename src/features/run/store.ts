@@ -584,6 +584,8 @@ export function trackRecentConfigurations(): () => void {
   const offRun = useRun.subscribe((s, prev) => {
     if (s.sessions === prev.sessions) return;
     for (const x of s.sessions) {
+      // A one-off run (Services › Create Container…) has no configuration to list.
+      if (!s.configs.some((c) => c.id === x.config.id)) continue;
       if (!prev.sessions.some((p) => p.id === x.id && p.startedAt === x.startedAt)) markRecent(x.config.id);
     }
   });
