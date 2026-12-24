@@ -157,6 +157,45 @@ describe("Modify Table's list (DataGrip)", () => {
     expect(screen.getByLabelText("Preview SQL").textContent).toContain("owner to loader;");
   });
 
+  it("shows a MySQL table's engine and options and changes them in one statement", () => {
+    useDatabase.setState({
+      sources: [{ id: "my", name: "my", driver: "mysql" }],
+      details: {
+        [detailsKey("my", "shop", "orders")]: {
+          status: "ok",
+          value: {
+            columns: [column("id", "int")],
+            indexes: [],
+            foreignKeys: [],
+            triggers: [],
+            accessMethod: "InnoDB",
+            engines: ["Aria", "InnoDB", "MyISAM"],
+            tablespace: "",
+            storageOptions: [["row_format", "dynamic"]],
+          },
+        },
+      },
+    } as never);
+    openDialog({ kind: "modifyTable", id: "my", schema: "shop", table: "orders" });
+    render(<ObjectDialogs />);
+    fireEvent.click(screen.getByRole("tab", { name: "Properties" }));
+    expect(screen.queryByLabelText("Owner")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Persistence" })).toBeNull();
+    expect(screen.queryByLabelText("Access method")).toBeNull();
+    expect(screen.getByLabelText("Tablespace")).toHaveProperty("value", "");
+
+    const choose = (field: string, option: string) => {
+      fireEvent.click(screen.getByRole("button", { name: field }));
+      fireEvent.click(within(screen.getByRole("listbox")).getByText(option));
+    };
+    choose("Engine", "MyISAM");
+    choose("Row format", "fixed");
+    fireEvent.change(screen.getByLabelText("Storage options"), { target: { value: "max_rows=10" } });
+    expect(screen.getByLabelText("Preview SQL").textContent).toBe(
+      "alter table shop.orders engine = MyISAM, row_format = fixed, max_rows = 10;",
+    );
+  });
+
   it("has no Properties tab where the engine reports none", () => {
     open();
     expect(screen.queryByRole("tab", { name: "Properties" })).toBeNull();

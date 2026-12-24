@@ -308,6 +308,14 @@ pub fn pathing_jar(class_paths: &[String], cwd: &Path, windows: bool, temp_dir: 
     Ok(file)
 }
 
+/// A temporary `@argfile` holding `text` (see [`argfile_text`]).
+pub fn write_argfile(text: &str, temp_dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(temp_dir)?;
+    let file = temp_file(temp_dir, "argfile");
+    std::fs::write(&file, text)?;
+    Ok(file)
+}
+
 /// Where launches put their pathing jars / argfiles.
 pub fn default_temp_dir() -> std::io::Result<PathBuf> {
     ide_core::private_temp::dir("classpath")

@@ -195,7 +195,8 @@ export interface EditorOutlineNode {
 
 export interface EditorOutline {
   nodes: EditorOutlineNode[];
-  navigate: (id: string) => void;
+  /** Shows `id`; `focus` is false while selecting to autoscroll, true (the default) on explicit activation. */
+  navigate: (id: string, focus?: boolean) => void;
 }
 
 export const useEditorOutlines = create<{ byTab: ReadonlyMap<string, EditorOutline> }>(() => ({ byTab: new Map() }));

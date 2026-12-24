@@ -6,6 +6,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { LiveTemplatesPage, groupTemplates } from "../settings/LiveTemplatesPage";
 import { PostfixPage } from "../settings/PostfixPage";
+import { EmmetPage } from "../settings/EmmetPage";
 import { postfixTemplatesFor } from "../postfix/model";
 import { FileTemplatesPage } from "../settings/FileTemplatesPage";
 import { NewFileDialogHost, openNewFileDialog } from "../files/NewFileDialog";
@@ -14,6 +15,7 @@ import { showChooser } from "../popup/store";
 import { BUILTIN_TEMPLATES } from "../live/builtins";
 import { removeTemplate, saveTemplate, useLiveTemplates } from "../live/store";
 import { updatePostfixSettings, usePostfixSettings } from "../postfix/store";
+import { EMMET_KEY, updateEmmetSettings, useEmmetSettings } from "../emmet/store";
 import { reloadFileTemplates, resetInclude, saveInclude, setTemplateScheme, useFileTemplates } from "../files/store";
 import { useProject } from "@/platform/project";
 import type { ProjectInfo } from "@/platform/ipc";
@@ -270,6 +272,35 @@ describe("settings pages", () => {
     expect(usePostfixSettings.getState().disabled).toContain("ts.if");
     fireEvent.click(screen.getByLabelText("Enable .if"));
     expect(usePostfixSettings.getState().disabled).not.toContain("ts.if");
+  });
+
+  it("configures Emmet expansion and previews its output", () => {
+    const previous = { ...useEmmetSettings.getState() };
+    const view = render(<EmmetPage />);
+    try {
+      expect(screen.getByLabelText("Enable Emmet")).toBeChecked();
+      expect(screen.getByRole("radio", { name: "Tab" })).toBeChecked();
+      const preview = screen.getByRole("region", { name: "Emmet preview" });
+      expect(preview).toHaveTextContent('<li class="item"></li>');
+      expect(preview).toHaveTextContent("margin: 10px;");
+      fireEvent.click(screen.getByRole("radio", { name: "Enter" }));
+      expect(useEmmetSettings.getState().expandKey).toBe("Enter");
+      expect(JSON.parse(localStorage.getItem(EMMET_KEY)!)).toMatchObject({ enabled: true, expandKey: "Enter" });
+      fireEvent.click(screen.getByLabelText("Enable Emmet for unknown CSS properties"));
+      expect(useEmmetSettings.getState().expandUnknown).toBe(false);
+      expect(JSON.parse(localStorage.getItem(EMMET_KEY)!).expandUnknown).toBe(false);
+      fireEvent.click(screen.getByLabelText("Enable Emmet"));
+      expect(useEmmetSettings.getState().enabled).toBe(false);
+      expect(screen.getByRole("radio", { name: "Enter" })).toBeDisabled();
+      expect(screen.getByLabelText("Enable Emmet for unknown CSS properties")).toBeDisabled();
+    } finally {
+      updateEmmetSettings({
+        enabled: previous.enabled,
+        expandKey: previous.expandKey,
+        expandUnknown: previous.expandUnknown,
+      });
+      view.unmount();
+    }
   });
 
   it("previews a template that depends on the enclosing function", () => {

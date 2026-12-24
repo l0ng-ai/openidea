@@ -33,6 +33,7 @@ import {
   runAtCaret as runHttpAtCaret,
 } from "./editor";
 import { HttpClientHeaderActions, HttpClientView } from "./HttpClientView";
+import { copyResponseBodyAction } from "./copyResponse";
 import { httpLanguageDescription } from "./language";
 import { MOVE_REQUESTS, moveRequestsExtension, startMoveRequests } from "./moveRequests";
 import { MoveRequestsDialog } from "./MoveRequestsDialog";
@@ -405,6 +406,7 @@ export function activate(): () => void {
         when: "projectOpen",
         run: () => showServiceView(SERVICE_VIEW, true),
       },
+      copyResponseBodyAction,
     ]),
   ];
   provideHttpClientEnvironmentService({

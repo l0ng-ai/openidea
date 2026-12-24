@@ -89,11 +89,13 @@ export function catalogDeclarations({ code, literals }: Settings) {
       add(literals[Number(outer[1])], catalogs);
       continue;
     }
-    const child = /(?:\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*"(\d+)"\s*\)|\b(\w+))\s*\{/g;
+    // `create("tools") {`, Kotlin's `val tools by creating {`, Groovy's `tools {`.
+    const child =
+      /(?:\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*"(\d+)"\s*\)|\bval\s+(\w+)\s*(?::\s*[\w.]+(?:<[\w.]+>)?\s*)?\bby\s+(?:creating|registering|getting|existing)|\b(\w+))\s*\{/g;
     for (let m = child.exec(catalogs); m; m = child.exec(catalogs)) {
       const body = block(catalogs, child.lastIndex - 1);
       child.lastIndex += body.length;
-      add(m[2] ?? literals[Number(m[1])], body);
+      add(m[2] ?? m[3] ?? literals[Number(m[1])], body);
     }
   }
   const rename = /\bdefaultLibrariesExtensionName\s*(?:=|\.set\s*\()\s*"(\d+)"/.exec(code);

@@ -588,7 +588,15 @@ function scriptConfigFor(
         cwd: module.cwd || null,
         debugAdapter: "debugpy",
       };
-    return { ...base, kind: "python", command: py.command, args: [...py.prefix, relPath], debugAdapter: "debugpy" };
+    const dir = dirOf(relPath);
+    return {
+      ...base,
+      kind: "python",
+      command: fromSubfolder(py.command, dir),
+      args: [...py.prefix, base.name],
+      cwd: dir || null,
+      debugAdapter: "debugpy",
+    };
   }
   if (/\.[cm]?js$/.test(relPath)) return { ...base, command: "node", args: [relPath], debugAdapter: "js-debug" };
   if (/\.ts$/.test(relPath)) return { ...base, command: "npx", args: ["tsx", relPath], debugAdapter: "js-debug" };

@@ -162,6 +162,22 @@ function paramNames(list: string): string[] {
   return splitTopLevel(list.slice(1, -1), true).flatMap((p) => /(\w+)\s*(\[\s*\])*\s*$/.exec(p.trim())?.[1] ?? []);
 }
 
+/** Whether `(…)` declares parameters (`Type name`), not the arguments of an enum constant or a call. */
+function declaresParams(list: string): boolean {
+  const params = splitTopLevel(list.slice(1, -1), true);
+  return (
+    !params.length ||
+    params.some((param) => {
+      const bare = javaDeclaration(param.replace(/\/\*\*\//g, " "))
+        .replace(/@[\w.]+(?:\s*\([^()]*\))?/g, " ") // on a part of the type: `Map.@Nullable Entry`, `String @Nullable []`
+        .replace(/<.*>/s, " ")
+        .replace(/\[\s*\]|\.{3}/g, " ")
+        .replace(/\s*\.\s*/g, ".");
+      return /^[\p{L}_$][\p{L}\p{N}_$.]*\s+[\p{L}_$][\p{L}\p{N}_$.]*$/u.test(bare.trim());
+    })
+  );
+}
+
 /** `@param` / `@return` / `@throws` lines for the Java declaration in `text` (the code below the `/**`). */
 export function javaDocTags(text: string): string[] {
   const s = javaDeclaration(text);
@@ -200,7 +216,9 @@ export function javaDocTags(text: string): string[] {
   const end = closing(rest, open);
   if (end < 0) return [];
   const returnType = m[1];
-  const tags = paramNames(rest.slice(open, end)).map((n) => `@param ${n}`);
+  const params = rest.slice(open, end);
+  if (!returnType && !declaresParams(params)) return [];
+  const tags = paramNames(params).map((n) => `@param ${n}`);
   tags.push(...generics.map((g) => `@param <${g}>`));
   if (returnType && returnType !== "void") tags.push("@return");
   const throws = /^\s*throws\s+([\w$.,\s<>]+?)\s*(?:\{|;|$)/.exec(rest.slice(end));

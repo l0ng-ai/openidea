@@ -1,5 +1,6 @@
 /** The project's Cucumber steps and step definitions, scanned once and kept until a source changes. */
 import { call, commands, type Location } from "@/platform/ipc";
+import type { GherkinDialect } from "@/platform/gherkinDialects";
 import { ipcPath } from "@/platform/paths";
 import {
   ENGLISH,
@@ -8,7 +9,6 @@ import {
   matchesStep,
   stepDefinitions,
   type FeatureStep,
-  type GherkinDialect,
   type StepDefinition,
 } from "./steps";
 
@@ -29,7 +29,7 @@ let cached: Promise<StepIndex> | null = null;
 export async function dialectOf(text: string): Promise<GherkinDialect> {
   const code = gherkinLanguage(text);
   if (!code || code === "en") return ENGLISH;
-  const { GHERKIN_DIALECTS } = await import("./gherkinDialects");
+  const { GHERKIN_DIALECTS } = await import("@/platform/gherkinDialects");
   return GHERKIN_DIALECTS[code] ?? ENGLISH;
 }
 

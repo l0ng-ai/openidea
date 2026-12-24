@@ -245,7 +245,7 @@ export function CellEditor({
       const at = line.from + Math.min(reveal.selection.col, line.length);
       editor.dispatch({ selection: EditorSelection.cursor(at), scrollIntoView: true });
     }
-    editor.focus();
+    if (reveal.focus !== false) editor.focus();
   }, [reveal, id, session]);
   useLayoutEffect(() => {
     view.current?.dispatch({

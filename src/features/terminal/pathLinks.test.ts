@@ -103,6 +103,26 @@ describe("findPathCandidates", () => {
     expect(located("Makefile:12:src/a.ts:3")).toEqual([["Makefile:12", "Makefile", 12, undefined]]);
   });
 
+  it("reads the line in the errors of bash, ksh and dash scripts", () => {
+    expect(located("./build.sh: line 12: nosuch: command not found")).toEqual([
+      ["./build.sh: line 12", "./build.sh", 12, undefined],
+    ]);
+    expect(located("deploy: line 3: [: a: integer expression expected")).toEqual([
+      ["deploy: line 3", "deploy", 3, undefined],
+    ]);
+    expect(located("app-1  | /srv/run.sh: 7: nosuch: not found")).toEqual([
+      ["/srv/run.sh: 7", "/srv/run.sh", 7, undefined],
+    ]);
+    // The path alone stays a candidate for the cells it covers.
+    expect(findPathCandidates("a.sh: line 3: x").map((c) => c.path)).toContain("a.sh");
+  });
+
+  it("reads no script line in prose, counts and times", () => {
+    expect(located("a.sh: line 3")).toEqual([]);
+    expect(located("a.sh: 3 errors, b.sh: 12:30:05, c.sh: line 4th: x, d.sh line 5: x")).toEqual([]);
+    expect(located("-bash: line 1: x, https://a.dev/run.sh: line 2: x")).toEqual([]);
+  });
+
   it("tries a file whose own name ends in a number after a colon first", () => {
     expect(findPathCandidates("log:12").map((c) => [c.path, c.line])).toEqual([
       ["log:12", undefined],
@@ -530,6 +550,22 @@ describe("installModifierPathLinks — hover & click interactions", () => {
     at("mouseup");
     await vi.waitFor(() =>
       expect(mocks.openFile).toHaveBeenCalledWith("/repo/Makefile", { selection: { line: 11, col: 0 }, focus: true }),
+    );
+    controller.dispose();
+  });
+
+  it("opens a script at the line its error names", async () => {
+    mocks.entryKinds.set("/repo/build.sh", "file");
+    const { term, host, controller } = setupTerm();
+    await write(term, "./build.sh: line 12: nosuch: command not found");
+    const at = (type: string) =>
+      host.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 25, clientY: 10, metaKey: true }));
+    at("mousemove");
+    await vi.waitFor(() => expect(liveDecorations()).toEqual([{ x: 0, width: 19, fg: "#3574f0" }]));
+    at("mousedown");
+    at("mouseup");
+    await vi.waitFor(() =>
+      expect(mocks.openFile).toHaveBeenCalledWith("/repo/build.sh", { selection: { line: 11, col: 0 }, focus: true }),
     );
     controller.dispose();
   });

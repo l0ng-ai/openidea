@@ -51,6 +51,17 @@ it("ignores assignments, continued values, recipes, directives and macro bodies"
   expect(makeEntries(lines.join("\n"))).toEqual([{ name: "all", line: lines.length - 1 }]);
 });
 
+it("places no icon on recipe lines that start with .RECIPEPREFIX", () => {
+  const text = ".RECIPEPREFIX = >\nbuild:\n> echo done: ok\nother: dep\n.RECIPEPREFIX =\nlast:\n\techo done: ok\n";
+  expect(makeEntries(text)).toEqual([
+    { name: "build", line: 1 },
+    { name: "other", line: 3 },
+    { name: "last", line: 5 },
+  ]);
+  const branches = "ifdef GT\n.RECIPEPREFIX = >\nelse\nb:\n\techo tab: x\nendif\n";
+  expect(makeEntries(branches)).toEqual([{ name: "b", line: 3 }]);
+});
+
 it("reuses the configuration in this directory, keeping overrides and isolating .mk files", () => {
   const root = makeConfig([], "/p", "/p/Makefile", "test").config;
   expect(root).toMatchObject({ command: "make", args: ["test"], cwd: null, isTest: true });

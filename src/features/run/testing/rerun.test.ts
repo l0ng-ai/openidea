@@ -450,7 +450,7 @@ describe("withTestReporting", () => {
 });
 
 describe("Go rerun argument boundaries", () => {
-  it.each(["-test.v", "-test.short", "-test.benchmem", "-test.failfast", "-test.fullpath"])(
+  it.each(["-artifacts", "-test.v", "-test.short", "-test.benchmem", "-test.failfast", "-test.fullpath"])(
     "does not retain package targets after the boolean flag %s",
     async (flag) => {
       const config = cfg("go", "go", ["test", flag, "./..."]);

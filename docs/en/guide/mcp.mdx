@@ -104,7 +104,7 @@ While the server runs, OpenIDEA writes its port and token to `mcp/server.json` i
 
 Notes on what they do:
 
-- `get_workspace_roots` lists the project and the trusted projects attached to it, so an agent working in one of them knows the rest of the workspace.
+- `get_workspace_roots` lists the project and the trusted projects attached to it, so an agent working in one of them knows the rest of the workspace. A call with an attached project's folder as `projectPath` works in that project: relative paths, searches, Git and commands go by its folder, while its runs and editors stay in the window it is attached in. Its database connections need it open in its own window; only global ones are available otherwise.
 - `read_file` also reads sources of dependencies and files inside jar and zip archives.
 - The tools that list things return one page: `limit` items (100 by default; 50 for `search_symbol`, 10 for `list_runs`), from `offset`. `total` (where counting is cheap), `more` and `nextOffset` say what follows. `list_runs` filters by `state` (`running`, `idle`, `error` or one state), `get_run_configurations` by `query`, and `get_project_problems` lists errors only unless `errorsOnly` is false.
 - The query tools (the searches, `find_references`, `find_implementations`, `get_call_hierarchy`, `get_type_hierarchy`, `get_project_problems`, `git_status`, `get_all_open_file_paths`, `get_run_configurations`, `list_runs`) take `paths`: globs relative to the project root (`src/**`, `!**/test/**`, `*.rs`), or absolute for a project attached outside it, that limit their results. The searches walk only the folders the globs name.
