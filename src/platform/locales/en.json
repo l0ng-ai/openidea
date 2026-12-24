@@ -355,6 +355,7 @@
   "menu.refactor.extractParameter": "Introduce Parameter…",
   "menu.refactor.extractVariable": "Introduce Variable…",
   "menu.refactor.inline": "Inline…",
+  "menu.refactor.invertBoolean": "Invert Boolean…",
   "menu.refactor.move": "Move…",
   "menu.refactor.pullMembersUp": "Pull Members Up…",
   "menu.refactor.pushMembersDown": "Push Members Down…",

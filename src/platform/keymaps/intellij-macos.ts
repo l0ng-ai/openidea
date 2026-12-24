@@ -251,6 +251,7 @@ export const intellijMacos: Record<string, string[]> = {
   "refactor.inline": ["Meta+Alt+N"],
   "refactor.move": ["F6"],
   "refactor.safeDelete": ["Meta+Delete"],
+  "refactor.invertBoolean": [],
   "refactor.extractInterface": [],
   "refactor.extractTypeAlias": [],
   "refactor.pullMembersUp": [],
