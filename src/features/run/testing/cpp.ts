@@ -2,6 +2,7 @@
  * C / C++ test runners, as CLion's Google Test, Catch and Doctest configurations, and CTest:
  * their console output (Catch2 v3: its TeamCity reporter) turned into test tree events.
  */
+import { catch2Comparison } from "./cppComparison";
 import { phpunitParser } from "./phpunit";
 import { serviceMessage } from "./teamcity";
 import type { TestEvent, TestLocation, TestOutputParser } from "./types";
@@ -173,12 +174,19 @@ export function gtestParser(): TestOutputParser {
 /** Catch2 v3's `--reporter teamcity`: the failure message carries the assertion's `file:line`. */
 export function catch2Parser(): TestOutputParser {
   const inner = phpunitParser();
+  // A test goes on after a failed `CHECK`: the first values are kept, as for the other frameworks.
+  const compared = new Set<string>();
   return {
     feed(line) {
       const events = inner.feed(line);
       const message = serviceMessage(line);
       if (message?.kind !== "testFailed" && message?.kind !== "testIgnored") return events;
       const result = events.find((e) => e.type === "result");
+      const comparison = message.kind === "testFailed" ? catch2Comparison(message.attrs.message ?? "") : null;
+      if (result && comparison && !compared.has(message.attrs.name ?? "")) {
+        compared.add(message.attrs.name ?? "");
+        result.comparison = comparison;
+      }
       if (!result || events.some((e) => e.type === "location")) return events;
       // The test case's own line comes first, the failed assertion's last.
       const places = (message.attrs.message ?? "")
@@ -208,6 +216,8 @@ export function doctestParser(): TestOutputParser {
   const failed = new Set<string>();
   const finished = new Set<string>();
   let block: { at: { path: string; line: number } | null; suite: string | null; name: string | null } | null = null;
+  // Inside `values: CHECK( … )`, where an empty line belongs to a value.
+  let inValues = false;
 
   const result = (name: string, durationMs?: number): TestEvent[] => {
     const path = paths.get(name);
@@ -221,6 +231,7 @@ export function doctestParser(): TestOutputParser {
     feed(line) {
       if (DOCTEST_RULE.test(line)) {
         block = { at: null, suite: null, name: null };
+        inValues = false;
         return [];
       }
       if (line.startsWith("[doctest]")) {
@@ -249,7 +260,9 @@ export function doctestParser(): TestOutputParser {
         return [];
       }
       const path = paths.get(block.name)!;
-      if (!line.trim()) return [];
+      if (line.startsWith("  values: ")) inValues = true;
+      if (line.endsWith(" )")) inValues = false;
+      if (!line.trim() && !inValues) return [];
       const events: TestEvent[] = [{ type: "output", path, line }];
       const at = sourceAt(line);
       if (at && /^:\s*(FATAL )?ERROR:/.test(at.rest)) {
