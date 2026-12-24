@@ -166,6 +166,10 @@ With the caret in a `lambda`, `⌥⏎` / `Alt+Enter` offers **Convert lambda to 
 
 With the caret in a simple `for` loop, `⌥⏎` / `Alt+Enter` offers **Transform explicit iterations with 'yield' into 'yield from' expressions**: a loop over `items` whose body is just `yield x` becomes `yield from items`. The action is offered only when the loop has a single target, no `else` part, and a body that is exactly one plain `yield x` of the same name. It is not offered when the loop contains comments, has a tuple target, or yields an attribute, call or parenthesized value.
 
+### Copy string literal
+
+With the caret inside a string literal, `⌥⏎` / `Alt+Enter` offers **Copy string literal content to clipboard**. It copies the string's value: escape sequences such as `\n`, `\t`, `\xHH`, `\uXXXX` and octal escapes are decoded, while raw strings keep their backslashes. Triple-quoted, bytes and implicitly concatenated literals are supported, and concatenated parts are copied as one joined string. In an f-string, each `{...}` replacement field becomes `?` and doubled braces become single braces. The action works in read-only files and does not change the document.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

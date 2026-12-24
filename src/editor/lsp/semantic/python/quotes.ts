@@ -19,7 +19,7 @@ const flip = (quote: string) => (quote === "'" ? '"' : "'");
  * The `t`, `rt` or `tr` in front of a template string (Python 3.14), or "". The parser doesn't know the
  * prefix: it reads a name followed by a plain string, without replacement fields.
  */
-function templatePrefix(state: EditorState, node: SyntaxNode): string {
+export function templatePrefix(state: EditorState, node: SyntaxNode): string {
   if (node.name !== "String") return "";
   return /(?:^|\W)(t|rt|tr)$/i.exec(state.sliceDoc(Math.max(0, node.from - 3), node.from))?.[1] ?? "";
 }
