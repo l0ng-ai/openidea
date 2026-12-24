@@ -44,10 +44,6 @@ description: "使用覆盖率运行配置，在编辑器、项目视图和覆盖
 暂不支持：
 
 - JAR 应用配置和其他 `java` 命令行：请使用 Application 或 Spring Boot 配置，或者 Maven、Gradle 测试配置。
-- Deno 任务。
-
-- 直接用 `java` 运行的应用：请改用 Maven 或 Gradle 测试配置收集覆盖率。
-- `go run`：Go 的覆盖率由 `go test` 收集。
 - 自带 `--coverage` 的 Deno 配置和 task：数据会写到它们自己的目录。去掉该选项即可收集覆盖率。
 
 Go 程序会报告主模块中的包；有 `go.work` 时报告其中所有模块的包。Go 在 `main` 返回或程序调用 `os.Exit` 时保存数据：因 panic 或信号结束的程序，以及用 **停止** 结束的程序，不会有覆盖率。

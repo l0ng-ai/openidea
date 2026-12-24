@@ -39,6 +39,7 @@ If the coverage tool is missing, a notification names it and offers **Install**,
 | Java / Kotlin (application) | Application and Spring Boot configurations                                 | the JaCoCo agent (see [Java applications](#java-applications))                                            |
 | JavaScript / TypeScript     | `package.json` test scripts that run vitest or jest (npm, pnpm, yarn, bun) | The runner's own `--coverage` (vitest needs `@vitest/coverage-v8` or `@vitest/coverage-istanbul`)         |
 | Node.js                     | `node`, `npx`, `tsx`, `ts-node` programs                                   | `c8`                                                                                                      |
+| Deno                        | `deno test`, `deno run` and tasks that run them                            | `deno coverage`; needs Deno 2.3, and 2.4 for `deno run`                                                   |
 | PHP                         | Local PHPUnit and Pest configurations                                      | Xdebug or PCOV (see [PHP](/en/languages/php#run-and-test))                                                |
 | Python                      | scripts, modules, pytest                                                   | coverage.py (`coverage run --branch`) in the project's interpreter                                        |
 | Ruby                        | rspec, minitest, rake, rails and plain scripts                             | SimpleCov (in the Gemfile for Bundler projects)                                                           |
@@ -47,27 +48,6 @@ If the coverage tool is missing, a notification names it and offers **Install**,
 Not supported:
 
 - JAR Application configurations and other `java` command lines: run an Application or Spring Boot configuration, or a Maven or Gradle test configuration.
-- Deno tasks.
-
-| Runtime                 | Configurations                                                             | Coverage tool                                                                                             |
-| ----------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Rust                    | `cargo test`, `cargo run`, `cargo nextest`                                 | `cargo llvm-cov` (install `cargo-llvm-cov` and the `llvm-tools-preview` rustup component)                 |
-| Go                      | `go test`                                                                  | `go test -coverprofile`                                                                                   |
-| .NET                    | `dotnet test` configurations                                               | coverlet.collector or Microsoft.Testing.Extensions.CodeCoverage (see [C# and .NET](/en/languages/csharp)) |
-| Java / Kotlin (Maven)   | Maven configurations that run tests (`test`, `verify`)                     | JaCoCo Maven plugin goals                                                                                 |
-| Java / Kotlin (Gradle)  | Gradle configurations that run tests (`test`, `check`)                     | JaCoCo, applied through an init script                                                                    |
-| JavaScript / TypeScript | `package.json` test scripts that run vitest or jest (npm, pnpm, yarn, bun) | The runner's own `--coverage` (vitest needs `@vitest/coverage-v8` or `@vitest/coverage-istanbul`)         |
-| Node.js                 | `node`, `npx`, `tsx`, `ts-node` programs                                   | `c8`                                                                                                      |
-| Deno                    | `deno test`, `deno run` and tasks that run them                            | `deno coverage`; needs Deno 2.3, and 2.4 for `deno run`                                                   |
-| PHP                     | Local PHPUnit and Pest configurations                                      | Xdebug or PCOV (see [PHP](/en/languages/php#run-and-test))                                                |
-| Python                  | scripts, modules, pytest                                                   | coverage.py (`coverage run --branch`) in the project's interpreter                                        |
-| Ruby                    | rspec, minitest, rake, rails and plain scripts                             | SimpleCov (in the Gemfile for Bundler projects)                                                           |
-| Swift (Xcode)           | Xcode test configurations (`xcodebuild test`)                              | `-enableCodeCoverage YES`, read from the result bundle with `xcrun xccov`                                 |
-
-Not supported:
-
-- Plain `java` applications: run a Maven or Gradle test configuration with coverage instead.
-- `go run`: Go coverage is collected by `go test`.
 - Deno configurations and tasks that pass `--coverage` themselves: their data goes to their own directory. Remove the option to run them with coverage.
 
 A Go program reports the packages of the main module, or of every module in `go.work`. Go saves the data when `main` returns or the program calls `os.Exit`: a program that ends with a panic or a signal, or that you stop with **Stop**, gives no coverage.
