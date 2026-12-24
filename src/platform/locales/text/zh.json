@@ -15769,5 +15769,12 @@
   "Import Tests from File…": "从文件导入测试…",
   "Show saved test results: exported XML or a JUnit XML report; argument: the file path": "显示保存的测试结果：导出的 XML 或 JUnit XML 报告；参数：文件路径",
   "The file is not a JUnit XML report or exported test results.": "该文件不是 JUnit XML 报告，也不是导出的测试结果。",
-  "The report has no tests.": "报告中没有测试。"
+  "The report has no tests.": "报告中没有测试。",
+  "Run Inspection by Name…": "按名称运行检查…",
+  "Run Inspection by Name": "按名称运行检查",
+  "All problems": "所有问题",
+  "No matching inspections": "没有匹配的检查",
+  "Inspections are listed once a language server has reported a problem.": "语言服务器报告过问题后，检查才会列在这里。",
+  "An inspection that the profile turns off runs too. The profile sets its severity.": "配置文件中已关闭的检查也会运行。严重程度以配置文件为准。",
+  "Inspection": "检查"
 }
