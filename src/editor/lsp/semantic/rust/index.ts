@@ -6,6 +6,8 @@
  * colour. RustRover gives the standard library no colour of its own:
  * only primitive types keep the Predefined type colour.
  */
+import { syntaxTree } from "@codemirror/language";
+import type { SyntaxNode } from "@lezer/common";
 import { registerLanguageSemantics, type LanguageSemantics } from "../languages";
 
 const RUST_CLASS: Record<string, string> = {
@@ -26,6 +28,16 @@ const RUST_CLASS: Record<string, string> = {
 };
 
 const rustSemantics: LanguageSemantics = {
+  // rust-analyzer offers getters for fields covered by the request, but not at the struct name.
+  generateRange(state) {
+    const { from, to } = state.selection.main;
+    let node: SyntaxNode | null = syntaxTree(state).resolveInner(from, 1);
+    while (node && node.name !== "StructItem") node = node.parent;
+    const fields = node?.getChild("FieldDeclarationList");
+    if (!fields || to > fields.from || !fields.getChild("FieldDeclaration") || !fields.getChild("}")) return;
+    // Keep the start on the name for name-specific assists such as Generate single field `From`.
+    return { from, to: fields.to };
+  },
   tokenClasses({ type, modifiers, classes }) {
     const builtin = classes.indexOf("cm-sem-builtin");
     if (type === "builtinType") {

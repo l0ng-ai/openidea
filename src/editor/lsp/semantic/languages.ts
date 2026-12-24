@@ -89,6 +89,8 @@ export interface LanguageSemantics {
   implementMethods?(view: EditorView): Promise<boolean>;
   /** Fallback for the Override Methods action when the server offers no code action. */
   overrideMethods?(view: EditorView): Promise<boolean>;
+  /** Range to ask the server about for Generate when the selection alone misses relevant actions. */
+  generateRange?(state: EditorState): { from: number; to: number } | undefined;
   /** Generate (⌘N) entries when the server offers no code action (or beside its actions, see `generateWithServer`). */
   generate?(view: EditorView): GenerateEntry[];
   /** List the `generate` entries before the server's generate actions instead of only when it has none. */

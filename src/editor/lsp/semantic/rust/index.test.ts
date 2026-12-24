@@ -1,7 +1,45 @@
 import "./index";
 import { describe, expect, it } from "vitest";
-import { Text } from "@codemirror/state";
-import { semanticRanges } from "../index";
+import { EditorState, Text } from "@codemirror/state";
+import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
+import { completedSyntaxState } from "@/test/syntax";
+import { languageSemantics, semanticRanges } from "../index";
+
+const rust = await loadSupport(findLanguageDescription("Rust", "lib.rs")!);
+
+describe("Rust Generate", () => {
+  function rangeOf(source: string) {
+    const anchor = source.indexOf("|");
+    const doc = source.replace("|", "");
+    const head = doc.includes("|") ? doc.indexOf("|") : anchor;
+    const state = completedSyntaxState(
+      EditorState.create({ doc: doc.replace("|", ""), selection: { anchor, head }, extensions: [rust!] }),
+    );
+    const range = languageSemantics("rust")?.generateRange?.(state);
+    return range && state.sliceDoc(range.from, range.to);
+  }
+
+  it("keeps the start at the struct name and covers the fields for rust-analyzer's getter assist", () => {
+    expect(rangeOf("mod m { pub struct |User<T> { id: u32, data: T } struct Next; }")).toBe(
+      "User<T> { id: u32, data: T }",
+    );
+    expect(rangeOf("struct Us|er { id: u32 }")).toBe("er { id: u32 }");
+    expect(rangeOf("struct |User| { id: u32 }")).toBe("User { id: u32 }");
+  });
+
+  it.each([
+    "struct User { i|d: u32, name: String }",
+    "struct User { |id: u32|, name: String }",
+    "struct |User { id: u32|, name: String }",
+    "struct Id|(u32);",
+    "struct Un|it;",
+    "struct Em|pty {}",
+    "struct Un|finished { id: u32,",
+    "enum Kind { Us|er { id: u32 } }",
+  ])("keeps the original range for %s", (source) => {
+    expect(rangeOf(source)).toBeUndefined();
+  });
+});
 
 const token = (text: string, type: string, modifiers: string[] = [], rainbow = false) =>
   semanticRanges(
