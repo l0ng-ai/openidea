@@ -220,6 +220,8 @@ pub(crate) struct Snapshot {
     ignore_sizes: Vec<u64>,
     ignore_present: Vec<bool>,
     ignore_external: Vec<bool>,
+    /// Something below the root was left out, which a warm start would not see.
+    incomplete: bool,
 }
 
 impl Snapshot {
@@ -236,6 +238,10 @@ impl Snapshot {
     /// look the lossy name up on disk. (A lossy file name fails the later file check instead.)
     pub(crate) fn has_lossy_names(&self) -> bool {
         self.dirs.contains('\u{FFFD}') || self.ignore_paths.contains('\u{FFFD}')
+    }
+
+    pub(crate) fn incomplete(&self) -> bool {
+        self.incomplete
     }
 
     pub(crate) fn dirs_len(&self) -> usize {
@@ -701,6 +707,11 @@ impl Store {
         // Where each container of the file being written is in `snap.text`.
         let mut containers = Containers::new();
         for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
+            // Loading joins the saved name to the root, which has to give this file back.
+            if filter.saved_name(&e.path).as_deref() != Some(&*e.rel) {
+                snap.incomplete = true;
+                continue;
+            }
             containers.clear();
             // Siblings share a directory: allocate only when it is not already known.
             let dir = e.dir().trim_end_matches('/');

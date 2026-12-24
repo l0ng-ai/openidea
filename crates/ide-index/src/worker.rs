@@ -353,6 +353,9 @@ impl Shared {
         if filter.has_extra_roots() || snapshot.filter() != filter.stamp() {
             return Err("index scope changed");
         }
+        if snapshot.incomplete() {
+            return Err("names not valid UTF-8");
+        }
         let root = filter.root();
         // A name that was not valid UTF-8 is treated as failing every warm start; telling it apart
         // keeps the fallback from rewriting such a snapshot at every start.
@@ -1663,6 +1666,7 @@ struct ScanCounts {
 #[cfg(test)]
 mod metric_tests {
     use super::*;
+    use crate::tests::{symbol_names, write_at};
     use std::sync::Arc;
 
     fn index_files<'a>(index: &Shared, files: impl Iterator<Item = &'a Found>, force: bool) -> ExtractionCounts {
@@ -2072,6 +2076,83 @@ mod metric_tests {
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
         assert_eq!(index.try_fast_start(), Err("names not valid UTF-8"));
+    }
+
+    /// What `run` does when the warm start is refused.
+    fn fallback_start(index: &Shared) -> ScanCounts {
+        let found = index.walk_roots(None);
+        index.load_persisted(&found);
+        index.scan(None, &[], Some(found), SystemTime::now()).unwrap()
+    }
+
+    /// An indexed container `w` whose members `api` and `group/api` are both shown as `api/`,
+    /// each with an `x.rs` of equal size and time. `group/api/x.rs` is written after the first
+    /// scan, so it comes second in the snapshot. Returns both files and a way to reopen.
+    fn scanned_members(dir: &Path) -> (PathBuf, PathBuf, impl Fn() -> Shared) {
+        let root = dir.join("w");
+        std::fs::create_dir_all(root.join("api")).unwrap();
+        std::fs::create_dir_all(root.join("group/api")).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
+        let (first, second) = (root.join("api/x.rs"), root.join("group/api/x.rs"));
+        let cache = dir.join("cache");
+        let open = move || {
+            let mut index = shared(&root);
+            let folders = vec![root.join("api"), root.join("group/api")];
+            let roots = crate::IndexRoots { include_root: false, folders, ..Default::default() };
+            index.replace_filter(Arc::new(PathFilter::new(&root, &roots, &[])));
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index
+        };
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let index = open();
+        write_at(&first, "fn one() {}\n", time);
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        write_at(&second, "fn two() {}\n", time);
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert!(index.store.as_ref().unwrap().snapshot_exists());
+        (first, second, open)
+    }
+
+    #[test]
+    fn members_sharing_a_folder_name_keep_their_own_symbols() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second, open) = scanned_members(dir.path());
+        let index = open();
+        fallback_start(&index);
+        let data = index.data.read();
+        assert_eq!(symbol_names(&data, &first), ["one"]);
+        assert_eq!(symbol_names(&data, &second), ["two"]);
+    }
+
+    /// The member shown by its path below the container still loads from the snapshot.
+    #[test]
+    fn a_member_below_the_container_is_the_only_file_parsed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, open) = scanned_members(dir.path());
+        assert_eq!(fallback_start(&open()).scheduled, 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_file_refuses_the_warm_start_and_is_still_found() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
+        let file = root.join(std::ffi::OsStr::from_bytes(b"bad\xff.rs"));
+        std::fs::write(&file, "fn lossy() {}\n").unwrap();
+        let cache = dir.path().join("cache");
+        let open = || {
+            let mut index = shared(&root);
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index
+        };
+        open().scan(None, &[], None, SystemTime::now()).unwrap();
+        let index = open();
+        assert!(index.try_fast_start().is_err());
+        fallback_start(&index);
+        assert!(index.data.read().get(&file).is_some());
     }
 
     /// A snapshot the warm start rejects is stale even when nothing indexed changed: the fallback

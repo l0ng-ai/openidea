@@ -303,16 +303,18 @@ impl PathFilter {
 
     /// `/`-separated path relative to its root, as displayed; paths in extra
     /// content roots start with the root's folder name. The second element is
-    /// whether the path is also a key of the persistent store.
+    /// whether the path is also a key of the persistent store: below the project
+    /// root, and valid UTF-8 there.
     pub(crate) fn relative<'a>(&self, path: &'a Path) -> Option<(Cow<'a, str>, bool)> {
         let (base, prefix) = self.base_of(path)?;
-        let rel = rel_str(path.strip_prefix(base).ok()?);
+        let below = path.strip_prefix(base).ok()?;
+        let rel = rel_str(below);
         if rel.is_empty() {
             return None;
         }
         Some(match prefix {
             Some(p) => (Cow::Owned(format!("{p}/{rel}")), false),
-            None => (rel, true),
+            None => (rel, below.to_str().is_some()),
         })
     }
 
@@ -327,8 +329,17 @@ impl PathFilter {
         if !self.include_root || self.extra.iter().any(|e| path.starts_with(&e.path)) {
             return None;
         }
-        let rel = rel_str(path.strip_prefix(&self.root).ok()?);
-        (!rel.is_empty()).then(|| rel.into_owned())
+        self.saved_name(path).map(Cow::into_owned)
+    }
+
+    /// The `/`-separated path below the project root that leads back to `path` when saved:
+    /// `None` outside the root and where that part is not valid UTF-8, since its lossy form
+    /// can be another file's name.
+    pub(crate) fn saved_name<'a>(&self, path: &'a Path) -> Option<Cow<'a, str>> {
+        let below = path.strip_prefix(&self.root).ok()?;
+        below.to_str()?;
+        let rel = rel_str(below);
+        (!rel.is_empty()).then_some(rel)
     }
 
     /// Recent Files' stored form: the store key for a project file, the absolute
@@ -816,6 +827,17 @@ tmp/
         assert!(!filter.is_excluded(&shared.join("out/y.rs")));
         assert!(filter.same_config(&vec![shared.clone(), root.join("src")].into(), &["target".into()]));
         assert!(!filter.same_config(&vec![shared].into(), &["target".into()]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_name_with_an_unpaired_surrogate_has_no_saved_name() {
+        use std::os::windows::ffi::OsStringExt;
+        let root = Path::new(r"C:\proj");
+        let filter = PathFilter::new(root, &Vec::new().into(), &[]);
+        let name = std::ffi::OsString::from_wide(&[u16::from(b'a'), 0xD800]);
+        assert_eq!(filter.saved_name(&root.join(name)), None);
+        assert_eq!(filter.saved_name(&root.join("a\u{fffd}")).as_deref(), Some("a\u{fffd}"));
     }
 
     #[test]
