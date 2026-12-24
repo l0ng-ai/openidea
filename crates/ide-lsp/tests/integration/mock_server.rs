@@ -5027,6 +5027,29 @@ async fn exception_breakpoints_send_the_whole_list_and_decode_states() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn class_redefiner_sends_the_files_and_decodes_the_refusal() {
+    use ide_jvm_inspect::{ClassRedefiner, RedefinedClasses};
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    let (_, path) = h.open("Sample.java", "class Sample {}");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let client = ide_lsp::JdtClassRedefiner::new(h.mgr.clone(), path);
+    let files = [PathBuf::from("/out/A.class")];
+    s.respond("workspace/executeCommand", json!({"ok": {"classes": ["a.A"]}}));
+    let reloaded = client.redefine(&stream_launch_target(), &files).await.unwrap();
+    assert_eq!(reloaded, RedefinedClasses { classes: vec!["a.A".into()], error: None });
+    let asked = s.requested("workspace/executeCommand");
+    assert_eq!(asked[0]["command"], "openidea.jvm.redefine");
+    assert_eq!(
+        asked[0]["arguments"],
+        json!([{"pid": 42, "host": null, "port": null, "generation": 3}, {"files": ["/out/A.class"]}])
+    );
+    s.respond("workspace/executeCommand", json!({"ok": {"classes": ["a.A"], "error": "Add method not implemented"}}));
+    let refused = client.redefine(&stream_launch_target(), &files).await.unwrap();
+    assert_eq!(refused.error.as_deref(), Some("Add method not implemented"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn exception_class_at_asks_the_extension_and_is_none_without_it() {
     let mut caps = incremental_caps();
     caps["executeCommandProvider"] = json!({"commands": ["openidea.java.exceptionType"]});
@@ -10531,6 +10554,15 @@ async fn spring_configuration_navigation_asks_java_analyzer_for_its_files() {
         h.mgr.references_streaming(doc, Pos::new(0, 6), false, true, true, Default::default(), None).await.unwrap();
     assert_eq!(refs.locations.len(), 1);
     assert_eq!(s.requested("textDocument/references")[0]["context"]["includeDeclaration"], false);
+
+    // A key that no member is bound to goes to the code that reads it by name (`@Value`).
+    s.respond("textDocument/definition", Value::Null);
+    let elsewhere = json!({"uri": uri_of(&h.root.join("application-dev.yml")), "range": range});
+    let read = json!({"uri": uri_of(&h.root.join("Uses.java")), "range": range});
+    s.respond("textDocument/references", json!([elsewhere, read]));
+    let (doc, _) = open("application-dev.yml", "yaml", "sucEnable: true\n");
+    let found = h.mgr.goto(doc, Pos::new(0, 3), GotoKind::Definition).await.unwrap();
+    assert_eq!(found.iter().map(|l| l.path.to_path_buf()).collect::<Vec<_>>(), [h.root.join("Uses.java")]);
 
     // Other YAML is not sent, and jdtls is never started for any of it.
     let asked = s.requested("textDocument/definition").len();

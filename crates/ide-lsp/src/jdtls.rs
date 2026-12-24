@@ -43,6 +43,7 @@ pub(crate) use generated::is_processor_output;
 mod hierarchy;
 pub(crate) mod jvm_inspect;
 mod move_refactoring;
+pub(crate) mod redefine;
 pub(crate) mod reserved_names;
 mod signature;
 pub(crate) mod stream_trace;
@@ -324,9 +325,9 @@ pub struct JavaLaunchInfo {
     pub project_root: Option<ide_core::IpcPath>,
     pub class_paths: Vec<String>,
     pub module_paths: Vec<String>,
-    /// Class directories the IDE's Java build wrote for this launch (empty when it built
-    /// nothing and none were recorded). java-analyzer's `redefineClasses` reloads the changed
-    /// `.class` files under them, since unlike java-debug it has no build deltas to follow.
+    /// Class directories the IDE's Java build or the build tool wrote for this launch (empty when
+    /// jdtls compiled it, or nothing was built and none were recorded). HotSwap reloads the changed
+    /// `.class` files under them.
     pub output_dirs: Vec<String>,
     /// Class files javac wrote in this build (empty when jdtls or a build tool compiled):
     /// java-analyzer's `redefineClasses` reloads exactly these instead of scanning for changes.

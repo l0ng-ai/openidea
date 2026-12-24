@@ -1586,10 +1586,10 @@ export const commands = {
 	 *  A module with Kotlin / Groovy / Scala sources is built by its build system, whose class directories come first.
 	 *  The build streams its console, messages and progress on `on_event` while it runs; a launch
 	 *  whose build another launch's build joins receives that build's events.
-	 *  A Maven module is built by the IDE's Java build, except for a `debug` launch the language
-	 *  server serves: java-debug's HotSwap reloads the classes the language server compiles.
+	 *  Run and Debug build a module the same way, so HotSwap reloads classes of the compiler whose
+	 *  classes the program runs.
 	 */
-	javaResolveLaunch: (module: string, test: boolean, debug: boolean, policy: BuildPolicy, request: RequestId, includeProvided: boolean, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, debug, policy, request, includeProvided, onEvent })),
+	javaResolveLaunch: (module: string, test: boolean, policy: BuildPolicy, request: RequestId, includeProvided: boolean, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, policy, request, includeProvided, onEvent })),
 	/**
 	 *  Downloads the latest `vendor` JDK of Java `version` into `location` (default:
 	 *  [`jdk_download_location`]), streaming progress through `on_event`; cancellable
@@ -2859,10 +2859,15 @@ export const commands = {
 	 *  With `all_in_scope` (Replace All after the search hit its match limit) the
 	 *  scope is searched again without the limit and every match in it is replaced,
 	 *  as IDEA does: `targets` then only carry the `skip` positions of their files.
+	 *  A target's `found` results are compared with the text about to be edited: a match that is no
+	 *  longer where the search found it is skipped, not whatever is there now replaced.
 	 */
-	replaceInFiles: (request: RequestId, query: SearchQuery, replacement: string, preserveCase: boolean, targets: ReplaceTarget[], allInScope: boolean, onEvent: Channel<ReplaceEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("replace_in_files", { request, query, replacement, preserveCase, targets, allInScope, onEvent })),
-	/**  Before / after text of `path` for Replace › Preview (unsaved buffer included). */
-	replacePreview: (query: SearchQuery, replacement: string, preserveCase: boolean, path: string, only: Pos[] | null) => typedError<ReplacePreview, IdeError>(__TAURI_INVOKE("replace_preview", { query, replacement, preserveCase, path, only })),
+	replaceInFiles: (request: RequestId, query: SearchQuery, replacement: string, preserveCase: boolean, targets: ReplaceTarget_Deserialize[], allInScope: boolean, onEvent: Channel<ReplaceEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("replace_in_files", { request, query, replacement, preserveCase, targets, allInScope, onEvent })),
+	/**
+	 *  Before / after text of `path` for Replace › Preview (unsaved buffer included). `only` and
+	 *  `found` as in [`ReplaceTarget`], so it shows what Replace would do.
+	 */
+	replacePreview: (query: SearchQuery, replacement: string, preserveCase: boolean, path: string, only: Pos[] | null, found: LineMatch_Deserialize[] | null) => typedError<ReplacePreview, IdeError>(__TAURI_INVOKE("replace_preview", { query, replacement, preserveCase, path, only, found })),
 	/**
 	 *  `text`, the reStructuredText file `path` as edited, as the HTML body of its preview, with
 	 *  docutils' problems inline. Runs the project's Python interpreter, so needs a trusted project.
@@ -3214,7 +3219,7 @@ export const commands = {
 	 *  Find in Files. Results stream through `on_event`; ends with `Done`.
 	 *  Cancel with `cancel_request(request)`.
 	 */
-	searchStart: (request: RequestId, query: SearchQuery, onEvent: Channel<SearchEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("search_start", { request, query, onEvent })),
+	searchStart: (request: RequestId, query: SearchQuery, onEvent: Channel<SearchEvent_Deserialize>) => typedError<null, IdeError>(__TAURI_INVOKE("search_start", { request, query, onEvent })),
 	/**  Validates a query (e.g. regex syntax), and what Replace would insert, while the user types. */
 	searchValidate: (query: SearchQuery, replacement: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("search_validate", { query, replacement })),
 	/**
@@ -5538,11 +5543,13 @@ export type AgentPluginCapabilities_Deserialize = {
 	stdioCommands?: string[],
 	/**  Language server commands (`.lsp.json`, `lsp.json`, a manifest's `lspServers`) the agent starts. */
 	lspCommands?: string[],
+	/**  Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`). */
+	monitorCommands?: string[],
 	hasLsp?: boolean,
 	hasCanvasOrApp?: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands` and `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent?: boolean,
 };
@@ -5560,11 +5567,13 @@ export type AgentPluginCapabilities_Serialize = {
 	stdioCommands?: string[],
 	/**  Language server commands (`.lsp.json`, `lsp.json`, a manifest's `lspServers`) the agent starts. */
 	lspCommands?: string[],
+	/**  Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`). */
+	monitorCommands?: string[],
 	hasLsp: boolean,
 	hasCanvasOrApp: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands` and `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent: boolean,
 };
@@ -10045,6 +10054,8 @@ export type DbColumnInfo = {
 	primaryKey: boolean,
 	/**  `None` when it has none, or the engine keeps no comments. */
 	comment?: string | null,
+	/**  The constraint that holds the default, which SQL Server drops by name. `None` on the other engines. */
+	defaultConstraint?: string | null,
 };
 
 /**  The schema model SQL completion and resolution work from. */
@@ -12847,10 +12858,20 @@ export type FileMatch = {
 };
 
 /**  All matches in one file; streamed to the UI as they are found. */
-export type FileMatches = {
+export type FileMatches = FileMatches_Serialize | FileMatches_Deserialize;
+
+/**  All matches in one file; streamed to the UI as they are found. */
+export type FileMatches_Deserialize = {
 	path: IpcPath,
 	relPath: string,
-	matches: LineMatch[],
+	matches: LineMatch_Deserialize[],
+};
+
+/**  All matches in one file; streamed to the UI as they are found. */
+export type FileMatches_Serialize = {
+	path: IpcPath,
+	relPath: string,
+	matches: LineMatch_Serialize[],
 };
 
 /**  One file or folder move. */
@@ -15379,9 +15400,9 @@ export type JavaLaunchInfo = {
 	classPaths: string[],
 	modulePaths: string[],
 	/**
-	 *  Class directories the IDE's Java build wrote for this launch (empty when it built
-	 *  nothing and none were recorded). java-analyzer's `redefineClasses` reloads the changed
-	 *  `.class` files under them, since unlike java-debug it has no build deltas to follow.
+	 *  Class directories the IDE's Java build or the build tool wrote for this launch (empty when
+	 *  jdtls compiled it, or nothing was built and none were recorded). HotSwap reloads the changed
+	 *  `.class` files under them.
 	 */
 	outputDirs: string[],
 	/**
@@ -16277,7 +16298,9 @@ export type LineMarkers = {
 	late: string[],
 };
 
-export type LineMatch = {
+export type LineMatch = LineMatch_Serialize | LineMatch_Deserialize;
+
+export type LineMatch_Deserialize = {
 	/**  0-based line. */
 	line: number,
 	/**
@@ -16289,6 +16312,24 @@ export type LineMatch = {
 	ranges: ([number, number])[],
 	/**  Column offset of `text` in the real line (non-zero when truncated). */
 	textOffset: number,
+	/**  When the last match goes on after `text`: a checksum of what it has there. */
+	rest?: number | null,
+};
+
+export type LineMatch_Serialize = {
+	/**  0-based line. */
+	line: number,
+	/**
+	 *  Line text, truncated around the matches for very long lines: such a line comes as one
+	 *  `LineMatch` per window, so the same `line` can repeat.
+	 */
+	text: string,
+	/**  UTF-16 column ranges within `text`. */
+	ranges: ([number, number])[],
+	/**  Column offset of `text` in the real line (non-zero when truncated). */
+	textOffset: number,
+	/**  When the last match goes on after `text`: a checksum of what it has there. */
+	rest?: number | null,
 };
 
 /**  Link from an output element to the input element it came from. */
@@ -20638,12 +20679,17 @@ export type ReplaceSummary = {
 	 *  counted in `files` too.
 	 */
 	unsaved: number,
+	/**  Matches left alone because the file changed after the search found them. */
+	skipped?: number,
 	cancelled: boolean,
 	elapsedMs: number,
 };
 
 /**  One file to replace in. */
-export type ReplaceTarget = {
+export type ReplaceTarget = ReplaceTarget_Serialize | ReplaceTarget_Deserialize;
+
+/**  One file to replace in. */
+export type ReplaceTarget_Deserialize = {
 	path: IpcPath,
 	/**
 	 *  Start positions (0-based line, UTF-16 column) of the matches to replace,
@@ -20656,6 +20702,34 @@ export type ReplaceTarget = {
 	 *  replaced usages) when every other match in the file is replaced.
 	 */
 	skip?: Pos[] | null,
+	/**
+	 *  The search results that `only` comes from. A match whose result the search would no longer
+	 *  report there (the file changed since) is left alone and counted in
+	 *  [`ReplaceSummary::skipped`]. Lines without a result here go by the positions alone.
+	 */
+	found?: LineMatch_Deserialize[] | null,
+};
+
+/**  One file to replace in. */
+export type ReplaceTarget_Serialize = {
+	path: IpcPath,
+	/**
+	 *  Start positions (0-based line, UTF-16 column) of the matches to replace,
+	 *  as reported by the search; `None` replaces every match in the file.
+	 *  Positions where no match starts any more are skipped.
+	 */
+	only?: Pos[] | null,
+	/**
+	 *  Start positions of matches to leave as they are (excluded or already
+	 *  replaced usages) when every other match in the file is replaced.
+	 */
+	skip?: Pos[] | null,
+	/**
+	 *  The search results that `only` comes from. A match whose result the search would no longer
+	 *  report there (the file changed since) is left alone and counted in
+	 *  [`ReplaceSummary::skipped`]. Lines without a result here go by the positions alone.
+	 */
+	found?: LineMatch_Serialize[] | null,
 };
 
 export type ReportReason = "spam" | "abuse" | "off-topic" | "other";
@@ -21531,7 +21605,11 @@ export type SdkKind = "python" | "node" |
  */
 export type SearchContext = "any" | "inComments" | "inStringLiterals" | "exceptComments" | "exceptStringLiterals" | "exceptCommentsAndStringLiterals";
 
-export type SearchEvent = { type: "file"; file: FileMatches } | { type: "done"; summary: SearchSummary };
+export type SearchEvent = SearchEvent_Serialize | SearchEvent_Deserialize;
+
+export type SearchEvent_Deserialize = ({ type: "file"; file: FileMatches_Deserialize }) & { summary?: never } | ({ type: "done"; summary: SearchSummary }) & { file?: never };
+
+export type SearchEvent_Serialize = ({ type: "file"; file: FileMatches_Serialize }) & { summary?: never } | ({ type: "done"; summary: SearchSummary }) & { file?: never };
 
 export type SearchQuery = {
 	pattern: string,

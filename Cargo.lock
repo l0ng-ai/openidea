@@ -5537,6 +5537,7 @@ dependencies = [
  "encoding_rs",
  "globset",
  "ide-core",
+ "ide-language",
  "ide-text",
  "ide-unity",
  "ide-vfs",

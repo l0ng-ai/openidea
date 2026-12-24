@@ -147,6 +147,16 @@ const SNOWFLAKE_TYPE: &str = "CASE WHEN data_type = 'NUMBER' THEN 'NUMBER(' || n
      WHEN data_type = 'TEXT' THEN 'VARCHAR(' || character_maximum_length || ')' \
      WHEN data_type LIKE 'TIME%' THEN data_type || '(' || datetime_precision || ')' ELSE data_type END";
 
+/// A SQL Server column's type as `ALTER COLUMN` needs it back: without its length `varchar` means
+/// `varchar(1)`, and without its collation a column gets the database's.
+const SQLSERVER_TYPE: &str = "c.DATA_TYPE + CASE \
+     WHEN c.DATA_TYPE IN ('char', 'varchar', 'nchar', 'nvarchar', 'binary', 'varbinary') \
+       THEN CASE WHEN c.CHARACTER_MAXIMUM_LENGTH = -1 THEN '(max)' ELSE CONCAT('(', c.CHARACTER_MAXIMUM_LENGTH, ')') END \
+     WHEN c.DATA_TYPE IN ('decimal', 'numeric') THEN CONCAT('(', c.NUMERIC_PRECISION, ',', c.NUMERIC_SCALE, ')') \
+     WHEN c.DATA_TYPE IN ('time', 'datetime2', 'datetimeoffset') THEN CONCAT('(', c.DATETIME_PRECISION, ')') ELSE '' END \
+     + CASE WHEN c.COLLATION_NAME <> CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation')) \
+       THEN ' collate ' + c.COLLATION_NAME ELSE '' END";
+
 /// One schema's storage figures. PostgreSQL returns total + index bytes; MySQL returns data + index bytes.
 pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
     match driver {
@@ -167,7 +177,8 @@ pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
 }
 
 /// Rows: `name, type, nullable (YES/NO or 0/1), default, is_pk (0/1)`, and the column's
-/// comment on the engines that keep one (PostgreSQL, MySQL, Oracle, ClickHouse).
+/// comment on the engines that keep one (PostgreSQL, MySQL, Oracle, ClickHouse). SQL Server adds,
+/// after an empty comment, the name of the default's constraint.
 pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
@@ -200,14 +211,17 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
              ORDER BY ordinal_position"
         ),
         DbDriver::SqlServer => format!(
-            "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, \
+            "SELECT c.COLUMN_NAME, {SQLSERVER_TYPE}, c.IS_NULLABLE, c.COLUMN_DEFAULT, \
              CASE WHEN EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc \
                JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k ON k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
                AND k.TABLE_SCHEMA = tc.TABLE_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME \
                WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY' AND tc.TABLE_SCHEMA = {s} \
-               AND tc.TABLE_NAME = {t} AND k.COLUMN_NAME = c.COLUMN_NAME) THEN 1 ELSE 0 END \
+               AND tc.TABLE_NAME = {t} AND k.COLUMN_NAME = c.COLUMN_NAME) THEN 1 ELSE 0 END, NULL, \
+             (SELECT dc.name FROM sys.default_constraints dc WHERE dc.parent_object_id = OBJECT_ID(N{}) \
+               AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = c.COLUMN_NAME) \
              FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = {s} AND c.TABLE_NAME = {t} \
-             ORDER BY c.ORDINAL_POSITION"
+             ORDER BY c.ORDINAL_POSITION",
+            quote_literal(driver, &qualified(driver, schema, table))
         ),
         DbDriver::Snowflake => format!(
             "SELECT column_name, {SNOWFLAKE_TYPE}, is_nullable, column_default, 0 \
@@ -753,7 +767,9 @@ pub fn binary_column(driver: DbDriver, data_type: &str) -> bool {
     match driver {
         DbDriver::Sqlite => t.contains("blob"),
         DbDriver::Mysql => t.contains("blob") || t.contains("binary"),
-        DbDriver::SqlServer => matches!(t.as_str(), "binary" | "varbinary" | "image" | "timestamp" | "rowversion"),
+        DbDriver::SqlServer => {
+            matches!(t.split('(').next(), Some("binary" | "varbinary" | "image" | "timestamp" | "rowversion"))
+        }
         _ => false,
     }
 }
@@ -1661,8 +1677,8 @@ mod tests {
             (DbDriver::Mysql, &["binary(16)", "varbinary(8)", "tinyblob", "longblob"], &["varchar(16)", "bit(1)"]),
             (
                 DbDriver::SqlServer,
-                &["binary", "varbinary", "image", "timestamp"],
-                &["varchar", "nvarchar", "uniqueidentifier"],
+                &["binary(16)", "varbinary(max)", "image", "timestamp"],
+                &["varchar(20)", "nvarchar(max)", "uniqueidentifier"],
             ),
             (DbDriver::Postgres, &[], &["bytea", "text"]),
             (DbDriver::Oracle, &[], &["RAW", "BLOB"]),

@@ -391,6 +391,58 @@ describe("Menu shortcuts", () => {
     usePlatform.setState({ os: initialOs });
   });
 
+  it("dismisses the original menu and restores focus after a global shortcut runs", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => (finish = resolve));
+    const run = vi.fn();
+    register({
+      id: "test.menuFallback",
+      title: "Run globally",
+      run: () => {
+        run(useContextMenuStore.getState().menu, document.activeElement);
+        return pending;
+      },
+    });
+    useKeymap.setState({ overrides: { "test.menuFallback": ["Ctrl+F9"] } });
+    render(
+      <>
+        <button>Source</button>
+        <ContextMenuHost />
+      </>,
+    );
+    const source = screen.getByRole("button", { name: "Source" });
+    source.focus();
+    open([{ label: "Original" }]);
+    const menu = useContextMenuStore.getState().menu;
+    const original = screen.getByRole("menuitem", { name: "Original" });
+    expect(original).toHaveFocus();
+    press("F10", { ctrlKey: true });
+    expect(original).toHaveFocus();
+    expect(run).not.toHaveBeenCalled();
+
+    await act(async () => press("F9", { ctrlKey: true }));
+    expect(run).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledWith(menu, original);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(source).toHaveFocus();
+    finish();
+  });
+
+  it("keeps the chooser opened by a global shortcut in the same host", async () => {
+    register({
+      id: "test.menuFallback",
+      title: "Open chooser",
+      run: () => showContextMenu("center", [{ label: "Choice" }], { title: "Chooser" }),
+    });
+    useKeymap.setState({ overrides: { "test.menuFallback": ["Ctrl+F9"] } });
+    render(<ContextMenuHost />);
+    open([{ label: "Original" }]);
+
+    await act(async () => press("F9", { ctrlKey: true }));
+    expect(screen.queryByRole("menuitem", { name: "Original" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Choice" })).toHaveFocus();
+  });
+
   it("closes before the row's before hook and opens a dialog for the original argument", async () => {
     const arg = { path: "picked.txt" };
     const calls: unknown[] = [];
@@ -442,7 +494,7 @@ describe("Menu shortcuts", () => {
     expect(source).toHaveFocus();
   });
 
-  it("uses live bindings for closure rows and consumes only matching disabled rows", () => {
+  it("uses live bindings for closure rows and consumes only matching disabled rows", async () => {
     const run = vi.fn();
     const disabled = vi.fn();
     const runWithModifier = vi.fn();
@@ -458,7 +510,8 @@ describe("Menu shortcuts", () => {
     expect(screen.getByRole("menu")).toHaveFocus();
     press("F10", { ctrlKey: true });
     expect(fallback).not.toHaveBeenCalled();
-    open([{ label: "Run", shortcutAction: "test.menuRow", keepOpen: true, run, runWithModifier }, disabledRow]);
+    const runRow = { label: "Run", shortcutAction: "test.menuRow", keepOpen: true, run, runWithModifier };
+    open([runRow, disabledRow]);
     press("F9", { ctrlKey: true });
     press("F10", { ctrlKey: true });
     expect(run).toHaveBeenCalledOnce();
@@ -469,7 +522,11 @@ describe("Menu shortcuts", () => {
 
     act(() => useKeymap.setState({ overrides: { ...globalBinding, "test.menuRow": ["Ctrl+F11", "Ctrl+F12"] } }));
     expect(screen.getByRole("menuitem", { name: /^Run/ })).toHaveTextContent("Ctrl+F11");
-    press("F9", { ctrlKey: true });
+    await act(async () => press("F9", { ctrlKey: true }));
+    expect(fallback).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    open([runRow, disabledRow]);
     press("F12", { ctrlKey: true });
     expect(fallback).toHaveBeenCalledOnce();
     expect(run).toHaveBeenCalledTimes(2);
