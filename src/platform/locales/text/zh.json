@@ -627,6 +627,8 @@
   "Add databases pattern": "添加数据库模式",
   "Add folder…": "添加文件夹…",
   "Add from JSON…": "从 JSON 添加…",
+  "Add missing properties {shown}": "添加缺失的属性 {shown}",
+  "Add missing property {shown}": "添加缺失的属性 {shown}",
   "Add model": "添加模型",
   "Add new run configuration…": "添加新的运行配置…",
   "Add new…": "新增…",
