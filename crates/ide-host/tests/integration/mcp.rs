@@ -608,7 +608,15 @@ async fn project_path_of_an_attached_project_reads_and_searches_it() {
         let read = h.call_at(&attached, "read_file", json!({"file_path": "src/lib.rs"})).await.unwrap();
         assert!(read.starts_with("L1: pub fn marker_attached"), "{read}");
         let tree = at("list_directory_tree", json!({"directoryPath": "."})).await;
-        assert!(tree["tree"].as_str().unwrap().starts_with(&attached.display().to_string()), "{tree}");
+        let first_line = format!("{}/", attached.to_string_lossy().replace('\\', "/"));
+        assert_eq!(tree["tree"].as_str().unwrap().lines().next(), Some(first_line.as_str()), "{tree}");
+        assert_eq!(tree["traversedDirectory"], ".");
+        for (path, message) in
+            [("src/no/dir", "No such directory: src/no/dir"), ("src/lib.rs", "Not a directory: src/lib.rs")]
+        {
+            let error = h.call_at(&attached, "list_directory_tree", json!({"directoryPath": path})).await.unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
 
         // Paths are relative to it and the project it is attached to stays out, unless `paths` names it.
         for args in [json!({"q": "marker"}), json!({"q": "marker", "includeExcluded": true})] {
