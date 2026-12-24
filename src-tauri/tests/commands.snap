@@ -465,6 +465,7 @@ fs_language                                  always             project_host bin
 fs_open_with_system                          always             desktop      bindings async
 fs_probe                                     always             project_host bindings async
 fs_read_dir                                  always             project_host bindings async
+fs_read_file_lines                           always             project_host bindings async
 fs_read_image                                always             project_host bindings async
 fs_read_range                                always             project_host bindings async
 fs_read_svg_icon                             always             project_host bindings async
