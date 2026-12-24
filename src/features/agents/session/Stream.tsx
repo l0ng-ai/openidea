@@ -1433,11 +1433,11 @@ export function Stream({
               const wasStick = follow.position.stick;
               const stick = follow.onScroll(el, slack.current, scrollbarDragging.current);
               if (!wasStick && !stick) holdShownRow();
+              trimSlack();
               if (stick) shownRow.current = null;
               if (stick && !dragging.current && !slack.current && el.scrollHeight - el.clientHeight - el.scrollTop > 1)
                 pinEnd(el);
               else follow.save(el.scrollTop, stick);
-              trimSlack();
               updateJumpVisibility(el);
               if (wheelScrolling.current) {
                 if (turnSyncTimer.current !== null) window.clearTimeout(turnSyncTimer.current);
