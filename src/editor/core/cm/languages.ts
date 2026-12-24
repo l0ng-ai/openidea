@@ -35,7 +35,6 @@ import { customFileTypeMode } from "./customFileType";
 import { jsChainIndent } from "./jsChains";
 import { JS_TAGS } from "./jsTags";
 import { goLiterals } from "./goLiterals";
-import { jsConstants } from "./jsConstants";
 import { literalBounds } from "./javaLiterals";
 import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
 import { jsonEscapes } from "./jsonEscapes";
@@ -960,11 +959,11 @@ const EXTRA_SUPPORT: Record<string, Extension[]> = {
   JSON: [jsonEscapes],
   Kotlin: [kotlinContinuation, kotlinLanguageComments(templateLanguage)],
   YAML: [yamlIndent],
-  JavaScript: [jsChainIndent, jsConstants()],
-  TypeScript: [jsChainIndent, jsConstants()],
-  JSX: [jsChainIndent, jsConstants()],
-  TSX: [jsChainIndent, jsConstants()],
-  "Angular TypeScript": [jsChainIndent, jsConstants()],
+  JavaScript: [jsChainIndent],
+  TypeScript: [jsChainIndent],
+  JSX: [jsChainIndent],
+  TSX: [jsChainIndent],
+  "Angular TypeScript": [jsChainIndent],
   Astro: [jsChainIndent],
   HTML: [jsChainIndent],
   Svelte: [jsChainIndent],
