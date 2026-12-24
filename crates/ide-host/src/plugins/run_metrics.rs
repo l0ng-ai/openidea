@@ -4,6 +4,7 @@
 //! One process snapshot serves all pending launches and child checks, plus Windows
 //! thread counts. An unsubscribed run needs only its manager's exit state.
 
+use super::execution::{plugin_debug_id, plugin_run_id};
 use super::{EventKind, PluginHost, WorkbenchEvent};
 use ide_core::{DebugSessionId, IdeResult, RunId};
 use ide_plugin::RunMetricsEvent;
@@ -122,15 +123,15 @@ impl State {
 
 impl RunMetricsHub {
     fn track_run(&self, client: &str, id: RunId, source: RunSource) {
-        self.track(client, format!("run-{}", id.0), Source::Run(source));
+        self.track(client, plugin_run_id(id), Source::Run(source));
     }
 
     fn track_debug(&self, client: &str, id: DebugSessionId, source: DebugSource) {
-        self.track(client, format!("debug-{}", id.0), Source::Debug(source));
+        self.track(client, plugin_debug_id(id), Source::Debug(source));
     }
 
     fn end_debug(&self, id: DebugSessionId) {
-        if let Some(series) = self.series.lock().get_mut(&format!("debug-{}", id.0)) {
+        if let Some(series) = self.series.lock().get_mut(&plugin_debug_id(id)) {
             series.source = Source::DebugEnded;
         }
     }
@@ -869,7 +870,7 @@ mod tests {
             .unwrap();
             let events = tick();
             if local {
-                let expected = format!("debug-{}", session.0);
+                let expected = plugin_debug_id(session);
                 assert!(
                     matches!(
                         events.as_slice(),
@@ -983,6 +984,61 @@ mod tests {
         host.track_run_metrics("main", RunId(7), Arc::new(move || Some((std::process::id(), launch.clone()))));
         assert_eq!(host.shared.run_metrics.series.lock().len(), 1);
         host
+    }
+
+    #[test]
+    fn metrics_and_output_share_run_and_debug_ids() {
+        use ide_core::{IdeEvent, event::DebugEvent};
+        use ide_run::{OutputChunk, RunInfo};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), Default::default()).unwrap(),
+        );
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/run-output");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        host.run_command("test.run-output", "subscribe", None, Default::default()).unwrap();
+
+        let run = RunId(7);
+        let session = DebugSessionId(7);
+        let (output, handle) = host.wrap_run_output("main", "app", Arc::new(|_| {}));
+        output(OutputChunk::Stdout { text: "run".into() });
+        handle.unwrap().started(&Ok(RunInfo {
+            id: run,
+            config_id: "app".into(),
+            name: "app".into(),
+            pid: Some(1),
+            running: true,
+            pty: false,
+        }));
+        let debug = host.wrap_debug_output_sink("main", None, Arc::new(|_: IdeEvent| {}));
+        debug.emit(IdeEvent::Debug {
+            session,
+            event: DebugEvent::Output { category: "stdout".into(), output: "debug".into() },
+        });
+
+        let mut h = Harness::new();
+        h.track(run.0, "app");
+        h.hub.track_debug("main", session, Arc::new(|| Ok(Some(2))));
+        let metrics = h.tick(&["test.run-output"]);
+        let queues = host.queues.lock();
+        let events = &queues[&("test.run-output".into(), Some("main".into()))].events;
+        let [WorkbenchEvent::RunOutput(run), WorkbenchEvent::RunOutput(debug)] = events.as_slice() else {
+            panic!("expected run and debug output, got {events:?}");
+        };
+        assert_ne!(run.run_id, debug.run_id);
+        for (expected, output) in [("run", run), ("debug", debug)] {
+            let started = metrics.iter().find_map(|(_, event)| match event {
+                RunMetricsEvent::Started { id, kind, at_ms } if kind == expected => Some((id, at_ms)),
+                _ => None,
+            });
+            let (id, at_ms) = started.expect("missing metrics start");
+            assert_eq!(id, &output.run_id);
+            assert!(*at_ms > 0);
+            assert!(metrics.iter().any(|(_, event)| matches!(event,
+                RunMetricsEvent::Sample { id: sample, at_ms: time, .. } if sample == id && time == at_ms
+            )));
+        }
     }
 
     enum InstanceEnd {

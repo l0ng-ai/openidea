@@ -2777,7 +2777,7 @@ impl HostApi for PluginApi {
                 .find(|r| {
                     r.plugin == self.id()
                         && r.client == client
-                        && (format!("run-{}", r.run_id.0) == id || r.run_id.0.to_string() == id)
+                        && (super::execution::plugin_run_id(r.run_id) == id || r.run_id.0.to_string() == id)
                 })
                 .map(|r| {
                     r.killed = true;
