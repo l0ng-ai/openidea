@@ -15979,6 +15979,7 @@
   "pytest": "pytest",
   "Incomplete": "未完成",
   "Receiving binary response": "正在接收二进制响应",
+  "Copy string literal content to clipboard": "将字符串字面量内容复制到剪贴板",
   "file mask applied to results only": "文件掩码仅应用于结果",
   "Convert triple-quoted string to single-quoted string": "将三引号字符串转换为单引号字符串"
 }
