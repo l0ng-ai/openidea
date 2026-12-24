@@ -152,7 +152,7 @@ With no selection, `⌘C` / `Ctrl+C` copies the whole line at each distinct care
 
 A line copied without a selection is pasted above the caret line by default, keeping the caret on its original text. **When pasting a line copied with no selection** can instead paste at the caret, or trim leading and trailing whitespace from the copied text when pasting in the middle of a line. At the start or end of a line, the trim mode still pastes above the line. With several carets, linewise paste inserts above each distinct caret line; at-caret and mid-line modes keep the usual one clipboard line per caret behavior.
 
-Text pasted between the quotes of a string literal is escaped for its language, and text copied from inside one is unescaped: `C:\new` pasted into a Java string becomes `C:\\new`. This works in JavaScript, TypeScript, Java, Kotlin, Python, Go, Rust, C, C++, C# and Swift. Raw, multi-line and interpolated strings are left as they are. Pasted line breaks become `\n`. Turn it off with **Settings › Editor › General › Smart Keys** › **Escape text on paste in string literals**.
+Text pasted between the quotes of a string literal is escaped for its language, and text copied from inside one is unescaped: `C:\new` pasted into a Java string becomes `C:\\new`. This works in JavaScript, TypeScript, Java, Kotlin, Python, Go, Rust, C, C++, C#, Swift and Ruby. Raw, multi-line and interpolated strings are left as they are. Pasted line breaks become `\n`, except in Ruby's single-quoted strings, which keep them. Turn it off with **Settings › Editor › General › Smart Keys** › **Escape text on paste in string literals**.
 
 ## Folding
 
