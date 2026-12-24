@@ -468,6 +468,10 @@ pub enum EventKind {
     ProblemsChanged,
     /// Problems of specific files changed (API 1.26): JSON `{paths, full}` (`Event::ProblemsChangedPaths`).
     ProblemsChangedPaths,
+    /// A window took the focus: when the user switches to it, when it opens, and once when the
+    /// plugin subscribes (`Event::Other` `"window-focused"`; API 1.26). The invocation is the
+    /// focused window's.
+    WindowFocused,
     Scheduled,
     /// A project was closed (or its window closed): the project root path (`Event::ProjectClosed`).
     ProjectClosed,
@@ -515,6 +519,7 @@ impl EventKind {
             Self::VcsChanged => "vcs-changed",
             Self::ProblemsChanged => "problems-changed",
             Self::ProblemsChangedPaths => "problems-changed-paths",
+            Self::WindowFocused => "window-focused",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
@@ -906,6 +911,7 @@ mod tests {
     fn names_the_ide_uses() {
         assert_eq!(EventKind::ActionPerformed.name(), "action-performed");
         assert_eq!(EventKind::ProblemsChangedPaths.name(), "problems-changed-paths");
+        assert_eq!(EventKind::WindowFocused.name(), "window-focused");
         assert_eq!(ActionSource::parse("context-menu"), ActionSource::ContextMenu);
         assert_eq!(ActionSource::parse("pen"), ActionSource::Other, "a source of a newer IDE");
         let d = Diagnostic::new(Range::default(), Severity::Hint, "m").code("c");

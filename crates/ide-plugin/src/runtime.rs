@@ -1568,6 +1568,9 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         WorkbenchEvent::ProblemsChanged => {
             wit_events::Event::Other(wit_types::Extension { kind: "problems-changed".into(), data: "{}".into() })
         }
+        WorkbenchEvent::WindowFocused => {
+            wit_events::Event::Other(wit_types::Extension { kind: "window-focused".into(), data: "{}".into() })
+        }
         WorkbenchEvent::ProblemsChangedPaths(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "problems-changed-paths".into(),
             data: serde_json::to_string(&value).expect("problems paths serialize"),
