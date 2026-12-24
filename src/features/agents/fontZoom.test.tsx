@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { EditorState } from "@codemirror/state";
@@ -52,6 +53,9 @@ vi.mock("@/platform/ipc", async (original) => ({
       const url = imageReads.get(path);
       if (url) return { status: "ok", data: url };
       return { status: "error", error: { kind: "notFound", message: path } };
+    },
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
     },
     agentEntries: async () => ({ status: "ok", data: [] as AgentEntry[] }),
     agentChanges: async () => ({ status: "ok", data: [] }),

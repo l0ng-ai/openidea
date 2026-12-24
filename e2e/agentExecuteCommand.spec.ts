@@ -52,7 +52,7 @@ async function showEntry(page: Page, tool: AgentEntry) {
       const store = await import(storePath);
       const { useProject } = await import(projectPath);
       const { commands } = await import(ipcPath);
-      commands.agentEntries = async () => ({ status: "ok", data: entries });
+      commands.agentConversation = async () => ({ status: "ok", data: { entries, images: [] } });
       useProject.setState({ settings: { agents: { toolCalls: "grouped" } } });
       store.useAgents.setState({
         loaded: true,
