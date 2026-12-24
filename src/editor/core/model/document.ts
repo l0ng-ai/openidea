@@ -40,6 +40,7 @@ import { onPhoneReconnect, usePhoneRecovery } from "@/phone/session";
 import { isCustomFileType, onCustomFileTypesChange } from "@/platform/customFileTypes";
 import { inLinkedModule, useProjectRoots } from "@/platform/projectRoots";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
+import { moveResults } from "@/editor/resultPositions";
 import { DocSync, type Scheduler, frameScheduler } from "../sync/DocSync";
 import type { DocBackend, DocDirtyEvent, LanguageInfo } from "../backend";
 import {
@@ -327,6 +328,8 @@ export class DocModel {
   readonly paths = new Set<string>();
   readonly virtual: boolean;
   readonly sync: DocSync;
+  /** `sync.localText` as search results last followed it. */
+  private resultsText: Text;
   readonly slots = new Set<EditorSlot>();
   /** Views outside the tab system sharing this document (e.g. the editable side of a diff). */
   readonly attachments = new Set<DocAttachmentTarget>();
@@ -450,6 +453,7 @@ export class DocModel {
       },
       manager.scheduler,
     );
+    this.resultsText = this.sync.localText;
   }
 
   getMeta(): DocMeta {
@@ -646,6 +650,7 @@ export class DocModel {
       if (s !== origin) s.applyExternal(changes, [mirroredChange.of(true), Transaction.addToHistory.of(false)]);
     for (const a of this.attachments)
       if (a !== origin) a.applyExternal(changes, [mirroredChange.of(true), Transaction.addToHistory.of(false)]);
+    this.moveResults(changes);
     this.syncSizeLimits(prevOverLimit);
     try {
       if (restored) this.modified.restore(changes);
@@ -657,6 +662,12 @@ export class DocModel {
       this.modified.all = true;
     }
     this.scheduleRefresh();
+  }
+
+  private moveResults(changes: ChangeSet) {
+    const before = this.resultsText;
+    this.resultsText = this.sync.localText;
+    moveResults(this.paths, before, changes, this.resultsText);
   }
 
   private applyRemote(cs: ChangeSet, grouped = false) {
@@ -677,6 +688,7 @@ export class DocModel {
       a.applyExternal(cs, annotations(first));
       first = false;
     }
+    this.moveResults(cs);
     this.syncSizeLimits(prevOverLimit);
     this.scheduleRefresh();
   }

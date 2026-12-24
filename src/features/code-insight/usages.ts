@@ -8,6 +8,7 @@ import { clearLineTokens } from "@/editor/lineTokens";
 import { foreground } from "@/editor/lsp/foreground";
 import { showPendingHint } from "@/editor/lsp/hint";
 import { incompleteNote } from "@/editor/lsp/lsp";
+import { followEdits } from "@/editor/resultPositions";
 import { dedupeLocations } from "@/editor/lsp/navigation";
 import { overriddenMethods, overriddenReferences } from "@/editor/lsp/overriddenReferences";
 import { commands, IpcError, isCancelled, nextRequestId } from "@/platform/ipc";
@@ -152,6 +153,18 @@ interface UsagesState {
 }
 
 export const useUsages = create<UsagesState>(() => ({ tabs: [], active: null }));
+
+/** The groups of a search by path, made when one of its files is first edited. */
+const groupsByPath = new WeakMap<readonly UsageGroup[], ReadonlyMap<string, UsageGroup>>();
+
+followEdits((path) =>
+  useUsages.getState().tabs.flatMap(({ groups }) => {
+    let byPath = groupsByPath.get(groups);
+    if (!byPath) groupsByPath.set(groups, (byPath = new Map(groups.map((g) => [g.path, g]))));
+    const group = byPath.get(path);
+    return group ? [group.usages] : [];
+  }),
+);
 
 /** The selected tab's search. */
 export const activeUsageSearch = (s: UsagesState): UsageSearch | null =>
