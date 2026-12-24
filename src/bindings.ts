@@ -10553,9 +10553,12 @@ export type DbTableDetails = {
 	owner?: string | null,
 	/**
 	 *  The table's tablespace. When it names none: the database's default one (PostgreSQL), or
-	 *  empty (MySQL). On SQL Server the filegroup, `None` for a partitioned table.
+	 *  empty (MySQL). On SQL Server the filegroup. `None` for a partitioned table on
+	 *  SQL Server and Oracle.
 	 */
 	tablespace?: string | null,
+	/**  The tablespaces to choose from (Oracle). */
+	tablespaces?: string[] | null,
 	/**
 	 *  The table access method (PostgreSQL's `heap`, …) or storage engine (MySQL's `InnoDB`, …);
 	 *  `None` for PostgreSQL's partitioned tables, and on the engines without one.
@@ -10566,8 +10569,8 @@ export type DbTableDetails = {
 	/**
 	 *  The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
 	 *  its TOAST table's prefixed `toast.`; MySQL's row format and create options; SQL Server's
-	 *  `data_compression`, `mixed` or `mixed columnstore` when the partitions differ. `None` on
-	 *  the engines without any.
+	 *  `data_compression`, `mixed` or `mixed columnstore` when the partitions differ; Oracle's
+	 *  `pctfree`, `initrans` and `data_compression`. `None` on the engines without any.
 	 */
 	storageOptions?: ([string, string])[] | null,
 	/**

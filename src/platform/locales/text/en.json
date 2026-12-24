@@ -7849,6 +7849,7 @@
   "src:com.acme..* and test:com.acme..* match packages in source and test roots; .. is any packages. $Name refers to another scope.": "src:com.acme..* and test:com.acme..* match packages in source and test roots; .. is any packages. $Name refers to another scope.",
   "fillfactor=70, autovacuum_enabled=false": "fillfactor=70, autovacuum_enabled=false",
   "key_block_size=8, stats_persistent=1": "key_block_size=8, stats_persistent=1",
+  "pctfree=10, initrans=2": "pctfree=10, initrans=2",
   "flutter --version did not answer in {root}.": "flutter --version did not answer in {root}.",
   "flutter on PATH": "flutter on PATH",
   "flutter was not found on PATH.": "flutter was not found on PATH.",
