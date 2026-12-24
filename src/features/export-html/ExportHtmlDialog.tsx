@@ -196,18 +196,21 @@ function ExportItemsDialog({ targets, onClose }: { targets: ExportTargets; onClo
     onClose();
   };
 
+  const nothingToExport = () =>
+    notifications().notify({
+      level: "info",
+      key: "export-html",
+      title: "Nothing to export to HTML",
+      body: "The selected items contain no files to export.",
+    });
+
   const run = async () => {
     setBusy(true);
     const planned = await planExport(targets, folder);
     if (closed.current) return;
     if (!planned.length) {
       setBusy(false);
-      notifications().notify({
-        level: "info",
-        key: "export-html",
-        title: "Nothing to export to HTML",
-        body: "The selected items contain no files to export.",
-      });
+      nothingToExport();
       return;
     }
     const outcome = await exportPlanned(planned, {
@@ -232,6 +235,11 @@ function ExportItemsDialog({ targets, onClose }: { targets: ExportTargets; onClo
         body: tx`${outcome.written} of ${planned.length} files written`,
       });
       onClose();
+      return;
+    }
+    // Only binary files.
+    if (!outcome.written && !outcome.failed) {
+      nothingToExport();
       return;
     }
     notifications().notify({

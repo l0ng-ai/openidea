@@ -66,11 +66,12 @@ async function walk(dir: string, outDir: string, root: string, files: HtmlExport
 /**
  * The page of `source` (read from disk), in the editor's colours. Rendered in a
  * read-only view off-screen because the colours come from the theme's computed
- * styles, which need the view in the document. Null when cancelled meanwhile.
+ * styles, which need the view in the document. Null when cancelled meanwhile, and for a binary
+ * file (an image among the sources), which has no text to show.
  */
 async function htmlPageForFile(source: string, lineNumbers: boolean, cancelled: () => boolean): Promise<string | null> {
   const text = await call(commands.fsReadText(source));
-  if (cancelled()) return null;
+  if (cancelled() || text.includes("\0")) return null;
   const host = document.createElement("div");
   host.setAttribute("aria-hidden", "true");
   host.style.cssText = "position:fixed;left:-100000px;top:0;width:80em;pointer-events:none";
@@ -144,7 +145,7 @@ export async function exportPlanned(
       failed++;
       continue;
     }
-    if (html === null) return { written, failed, cancelled: true };
+    if (html === null) continue;
     // oxlint-disable-next-line no-await-in-loop -- writes follow the list, one notice per file
     const ok = await writeExportedFile(file.target, html, {
       title: "Export to HTML",
@@ -158,7 +159,7 @@ export async function exportPlanned(
     // oxlint-disable-next-line no-await-in-loop -- yields to the UI before the next file
     await new Promise((resolve) => setTimeout(resolve));
   }
-  return { written, failed, cancelled: false };
+  return { written, failed, cancelled: options.cancelled() && written + failed < total };
 }
 
 async function exists(path: string): Promise<boolean> {

@@ -523,6 +523,20 @@ describe("Export to HTML for Project view files and folders", () => {
     expect(written.map((w) => w.path)).toEqual(["/p/exportToHTML/src/a.ts.html"]);
   });
 
+  it("leaves out binary files", async () => {
+    dirs["/p/src"] = [entry("logo.png", "/p/src/logo.png", "file"), entry("a.ts", "/p/src/a.ts", "file")];
+    texts["/p/src/logo.png"] = "PNG\0\0IHDR";
+    texts["/p/src/a.ts"] = "let a;";
+    openForProject();
+    press("Export");
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Exported to HTML", body: "/p/exportToHTML" }),
+      ),
+    );
+    expect(written.map((w) => w.path)).toEqual(["/p/exportToHTML/src/a.ts.html"]);
+  });
+
   it("says so when the selected folder has no files", async () => {
     dirs["/p/src"] = [entry("notes.md", "/p/src/notes.md", "file", { ignored: true })];
     openForProject();
