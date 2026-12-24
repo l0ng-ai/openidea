@@ -3,8 +3,8 @@
 //! Only extensions whose formats are strictly binary containers (raster images, audio, video,
 //! fonts, compiled artifacts, compressed archives, office/database/tensor containers) belong here.
 //! Formats that may be plain text (e.g. `.svg`, `.obj`, `.fbx`, `.bin`, `.dat`, `.mo`, `.hdr`,
-//! `.lib`, `.pdb`, `.asset`, `.prefab`, `.meta`) are deliberately excluded and continue to rely on
-//! content-based NUL detection in `grep-searcher`.
+//! `.lib`, `.pdb`, `.asset`, `.prefab`, `.meta`, and `.doc` / `.xls` written as text, HTML or CSV)
+//! are deliberately excluded and continue to rely on content-based NUL detection in `grep-searcher`.
 
 use std::path::Path;
 
@@ -47,7 +47,6 @@ const KNOWN_BINARY_EXTENSIONS: &[&str] = &[
     // Disk images
     "dmg",
     // Documents
-    "doc",
     "docx",
     // Compiled libraries
     "dylib",
@@ -126,7 +125,6 @@ const KNOWN_BINARY_EXTENSIONS: &[&str] = &[
     // Images
     "png",
     // Documents
-    "ppt",
     "pptx",
     // Images
     "psd",
@@ -168,7 +166,6 @@ const KNOWN_BINARY_EXTENSIONS: &[&str] = &[
     "woff",
     "woff2",
     // Documents
-    "xls",
     "xlsx",
     // Compressed
     "xz",
@@ -237,6 +234,8 @@ mod tests {
             "script.cs.meta",
             "Makefile",
             "notes.txt",
+            "manual.doc",
+            "export.xls",
         ] {
             assert!(!is_known_binary_file(Path::new(path)), "expected searchable: {path}");
         }

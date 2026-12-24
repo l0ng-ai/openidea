@@ -182,7 +182,7 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
     if !ctx.ctl.should_stop() {
         let read_parent_ignore_files = reads_parent_ignore_files(req.scope, &on_disk);
         let priority = (!matches!(req.scope, SearchScope::Files { .. })).then_some(req.priority).flatten();
-        let mut visited = VisitedSet::default();
+        let mut visited = VisitedSet::new(ctx.root);
         let scope_root = on_disk.first().filter(|r| r.file_name() != Some(OsStr::new(".git")));
         let base_matcher = priority
             .as_ref()
@@ -489,47 +489,72 @@ fn safe_rel_to_scope(scope_root: &Path, path: &Path) -> Option<PathBuf> {
     (!rel.as_os_str().is_empty()).then_some(rel)
 }
 
-/// Deduplicates files across search waves by `/`-separated project-relative path, matching
-/// case-insensitively on Windows and macOS so differing open-document vs on-disk spellings never
-/// emit the same file twice.
-#[derive(Default)]
-struct VisitedSet {
+/// Deduplicates files across search waves by `/`-separated project-relative path. An open document
+/// may be spelled in another case than the file on disk, so on Windows and macOS paths differing
+/// only in case are the same when they name one file: a case-sensitive folder (WSL, a
+/// case-sensitive volume) can hold both `Foo.c` and `foo.c`.
+struct VisitedSet<'a> {
+    root: &'a Path,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    spellings: HashMap<String, Vec<String>>,
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     rels: HashSet<String>,
 }
 
-impl VisitedSet {
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl<'a> VisitedSet<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self { root, spellings: HashMap::new() }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.spellings.is_empty()
+    }
+
+    fn insert_rel(&mut self, rel: &str) {
+        self.spellings.entry(rel.to_lowercase()).or_default().push(rel.to_owned());
+    }
+
+    fn contains_rel(&self, rel: &str) -> bool {
+        if rel.len() <= MAX_STACK_REL_LEN && rel.is_ascii() {
+            let mut buf = [0u8; MAX_STACK_REL_LEN];
+            for (dst, &src) in buf.iter_mut().zip(rel.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            let lower = std::str::from_utf8(&buf[..rel.len()]).unwrap_or_default();
+            return self.names_one_of(rel, self.spellings.get(lower));
+        }
+        self.names_one_of(rel, self.spellings.get(&rel.to_lowercase()))
+    }
+
+    fn names_one_of(&self, rel: &str, spellings: Option<&Vec<String>>) -> bool {
+        let Some(spellings) = spellings else { return false };
+        if spellings.iter().any(|s| s == rel) {
+            return true;
+        }
+        let real = |rel: &str| ide_core::canonicalize(self.root.join(rel)).ok();
+        let file = real(rel);
+        file.is_some() && spellings.iter().any(|s| real(s) == file)
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+impl<'a> VisitedSet<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self { root, rels: HashSet::new() }
+    }
+
     fn is_empty(&self) -> bool {
         self.rels.is_empty()
     }
 
     fn insert_rel(&mut self, rel: &str) {
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
-        {
-            self.rels.insert(rel.to_lowercase());
-        }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            self.rels.insert(rel.to_owned());
-        }
+        let _ = self.root;
+        self.rels.insert(rel.to_owned());
     }
 
     fn contains_rel(&self, rel: &str) -> bool {
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
-        {
-            if rel.len() <= MAX_STACK_REL_LEN && rel.is_ascii() {
-                let mut buf = [0u8; MAX_STACK_REL_LEN];
-                for (dst, &src) in buf.iter_mut().zip(rel.as_bytes()) {
-                    *dst = src.to_ascii_lowercase();
-                }
-                let lower = std::str::from_utf8(&buf[..rel.len()]).unwrap_or_default();
-                return self.rels.contains(lower);
-            }
-            self.rels.contains(&rel.to_lowercase())
-        }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            self.rels.contains(rel)
-        }
+        self.rels.contains(rel)
     }
 }
 
@@ -1354,6 +1379,22 @@ mod tests {
         let mut buf = vec![0; chunk];
         while probe.read(&mut buf).unwrap() > 0 {}
         probe.is_utf8()
+    }
+
+    /// A case-sensitive folder (WSL, a case-sensitive volume) can hold both `Foo.c` and `foo.c`.
+    #[test]
+    fn paths_differing_in_case_are_one_file_only_when_the_disk_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("Foo.c"), "").unwrap();
+        let one_file = tmp.path().join("foo.c").exists();
+        if !one_file {
+            std::fs::write(tmp.path().join("foo.c"), "").unwrap();
+        }
+        let mut visited = super::VisitedSet::new(tmp.path());
+        visited.insert_rel("Foo.c");
+        assert!(visited.contains_rel("Foo.c"));
+        assert_eq!(visited.contains_rel("foo.c"), one_file);
+        assert!(!visited.contains_rel("bar.c"));
     }
 
     #[test]
