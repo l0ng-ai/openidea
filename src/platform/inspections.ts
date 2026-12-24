@@ -301,6 +301,12 @@ export const MARKDOWN_OUTDATED_TOC_INSPECTION = "builtin:markdown-outdated-toc";
 export const MARKDOWN_HEADER_SPACE_PRODUCER = "markdown-header-space";
 export const MARKDOWN_HEADER_SPACE_INSPECTION = "builtin:markdown-header-space";
 
+/** Markdown `[label]: address` lines (`features/viewers/markdown/linkDefinitionInspections.ts`). */
+export const MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER = "markdown-unused-link-definition";
+export const MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION = "builtin:markdown-unused-link-definition";
+export const MARKDOWN_DUPLICATE_LINK_DEFINITION_PRODUCER = "markdown-duplicate-link-definition";
+export const MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION = "builtin:markdown-duplicate-link-definition";
+
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
 export const PYTHON_CIRCULAR_BASES_INSPECTION = "builtin:python-circular-bases";
@@ -574,6 +580,23 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Markdown",
     description:
       "Reports text such as '##Title' at the start of a Markdown paragraph: without a space after '#' it is not a heading. A number after '#', as in '#12', is not reported. Alt+Enter inserts the space.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION,
+    producer: MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER,
+    name: "Unused link definition",
+    group: "Markdown",
+    description: "Reports link definitions in Markdown ([label]: address) that no link or image of the file refers to.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION,
+    producer: MARKDOWN_DUPLICATE_LINK_DEFINITION_PRODUCER,
+    name: "Duplicate link definition",
+    group: "Markdown",
+    description:
+      "Reports link definitions in Markdown ([label]: address) whose label an earlier one has. The first one applies.",
     defaultLevel: "warning",
   },
   {
