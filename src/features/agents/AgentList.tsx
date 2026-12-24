@@ -49,6 +49,7 @@ import { useSettingsForm } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
 import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
+import { formatAgentEnv, keepLineBreaks, parseAgentEnv } from "./agentEnv";
 import {
   approvalDefaults,
   cursorModelDefaults,
@@ -1266,16 +1267,16 @@ function ProviderSettings({
     onChanged?.();
     return value;
   });
-  const envBase = formatEnv(launchEnv(agent.env));
+  const envBase = formatAgentEnv(launchEnv(agent.env));
   const env = form.useExternal(`agents.${agent.id}.env`, envBase, async (draft) => {
-    const parsed = parseEnv(draft);
+    const parsed = keepLineBreaks(agent.env, parseEnv(draft));
     const account = agent.env[COPILOT_GITHUB_ACCOUNT_ENV];
     if (account) parsed[COPILOT_GITHUB_ACCOUNT_ENV] = account;
     await backend.setEnv(agent.id, parsed);
     await refresh();
     recheckClaudeAccount();
     onChanged?.();
-    return formatEnv(launchEnv(parsed));
+    return formatAgentEnv(launchEnv(parsed));
   });
   const saveIcon = (dark: boolean) => async (draft: string) => {
     const path = draft.trim();
@@ -1740,24 +1741,7 @@ function ProviderSettings({
   );
 }
 
-/** `NAME=value` pairs separated by `;` or new lines. */
-function parseEnv(text: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const raw of text.split(/[;\n]/)) {
-    const pair = raw.trim();
-    if (!pair) continue;
-    const eq = pair.indexOf("=");
-    const key = eq < 0 ? "" : pair.slice(0, eq).trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(tx`Expected NAME=value: ${pair}`);
-    env[key] = pair.slice(eq + 1).trim();
-  }
-  return env;
-}
-
-const formatEnv = (env: Record<string, string>) =>
-  Object.entries(env)
-    .map(([k, v]) => `${k}=${v}`)
-    .join("; ");
+const parseEnv = (text: string) => parseAgentEnv(text, (pair) => new Error(tx`Expected NAME=value: ${pair}`));
 
 /** Login hints are plain text with optional backtick-delimited command spans. */
 function LoginHint({ text }: { text: string }) {
