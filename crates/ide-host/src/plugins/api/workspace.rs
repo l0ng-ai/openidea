@@ -580,6 +580,12 @@ impl PluginWorkspace for HostWorkspace {
         }
     }
 
+    fn backend_of(&self, root: &Path) -> Option<Arc<dyn ide_vcs::Backend>> {
+        HostWorkspace::project_covering(self, root)
+            .filter(|project| project.is_trusted())
+            .and_then(|project| project.backend_of(root))
+    }
+
     fn vcs_mark_resolved(&self, client: Option<&str>, root: &Path, path: &Path) -> Result<PathBuf, HostError> {
         let project = self
             .project_for(client, root)

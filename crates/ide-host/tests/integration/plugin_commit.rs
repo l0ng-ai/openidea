@@ -27,6 +27,15 @@ fn git(dir: &Path, args: &[&str]) {
 struct Workspace {
     root: PathBuf,
     trusted: AtomicBool,
+    /// A working copy the host's scan would have found; `None` is the plain Git path.
+    backend: Option<Arc<dyn ide_vcs::Backend>>,
+}
+
+fn which(name: &str) -> Option<PathBuf> {
+    let names = [name.to_owned(), format!("{name}.exe")];
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+        .find(|p| p.is_file())
 }
 
 impl PluginWorkspace for Workspace {
@@ -44,6 +53,9 @@ impl PluginWorkspace for Workspace {
     }
     fn trusted(&self, _: &Path) -> bool {
         self.trusted.load(Ordering::Relaxed)
+    }
+    fn backend_of(&self, _: &Path) -> Option<Arc<dyn ide_vcs::Backend>> {
+        self.backend.clone()
     }
     fn project_of(&self, _: &str) -> Option<PathBuf> {
         Some(self.root.clone())
@@ -74,14 +86,58 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::build(|project| {
+            git(project, &["init", "-q"]);
+            std::fs::write(project.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+            git(project, &["add", "."]);
+            git(project, &["commit", "-qm", "base"]);
+            std::fs::write(project.join("a.txt"), "one\nDO NOT COMMIT\nthree\n").unwrap();
+            None
+        })
+    }
+
+    /// A fixture whose project is a Subversion working copy with a scheduled `b.txt`;
+    /// `None` skips the test where svn is not installed (a failure in CI).
+    fn new_svn() -> Option<Self> {
+        if which("svn").is_none() || which("svnadmin").is_none() {
+            if !cfg!(windows) && std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false") {
+                panic!("CI must install svn for the Subversion tests");
+            }
+            return None;
+        }
+        Some(Self::build(|project| {
+            let base = ide_core::canonicalize(project.parent().unwrap()).unwrap();
+            let config = base.join("svn-config");
+            std::fs::create_dir_all(&config).unwrap();
+            let repo = base.join("repo");
+            let url = format!("file:///{}", repo.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
+            let run = |cwd: &Path, args: &[&str]| {
+                let out = Command::new("svn")
+                    .args(args)
+                    .args(["--non-interactive", "--config-dir"])
+                    .arg(&config)
+                    .current_dir(cwd)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "svn {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            };
+            run(&base, &["mkdir", "-q", "-m", "layout", &format!("{url}/trunk")]);
+            run(&base, &["checkout", "-q", &format!("{url}/trunk"), project.to_str().unwrap()]);
+            std::fs::write(project.join("b.txt"), "one\ntwo\n").unwrap();
+            run(project, &["add", "b.txt"]);
+            let mut settings = ide_svn::Settings::default();
+            settings.config_dir = Some(config);
+            let ctx = Arc::new(ide_svn::SvnContext::new(settings));
+            let wc = ide_svn::WorkingCopy::discover(project, ctx).unwrap().unwrap();
+            Some(Arc::new(wc) as Arc<dyn ide_vcs::Backend>)
+        }))
+    }
+
+    fn build(setup: impl FnOnce(&Path) -> Option<Arc<dyn ide_vcs::Backend>>) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        git(&project, &["init", "-q"]);
-        std::fs::write(project.join("a.txt"), "one\ntwo\nthree\n").unwrap();
-        git(&project, &["add", "."]);
-        git(&project, &["commit", "-qm", "base"]);
-        std::fs::write(project.join("a.txt"), "one\nDO NOT COMMIT\nthree\n").unwrap();
+        let backend = setup(&project);
 
         let window = Arc::new(Mutex::new(Window { revision: 7, ..Window::default() }));
         let host_slot: Arc<Mutex<Option<std::sync::Weak<PluginHost>>>> = Arc::default();
@@ -119,7 +175,7 @@ impl Fixture {
         });
         let host = Arc::new(PluginHost::new(tmp.path().join("plugins"), sink, Limits::default()).unwrap());
         *host_slot.lock() = Some(Arc::downgrade(&host));
-        let workspace = Arc::new(Workspace { root: project.clone(), trusted: AtomicBool::new(true) });
+        let workspace = Arc::new(Workspace { root: project.clone(), trusted: AtomicBool::new(true), backend });
         host.set_workspace(Some(workspace.clone()));
         host.install_from_dir(&fixture_dir(), &Consent::all()).unwrap();
         Self { host, window, workspace, project, _tmp: tmp }
@@ -131,6 +187,11 @@ impl Fixture {
 
     /// `a.txt` included whole, with `message`.
     fn selection(&self, message: &str) -> CommitSelection {
+        self.selection_of(&self.project.join("a.txt"), message)
+    }
+
+    /// `path` included whole, with `message`.
+    fn selection_of(&self, path: &Path, message: &str) -> CommitSelection {
         let revision = self.window.lock().revision;
         CommitSelection {
             revision,
@@ -138,11 +199,7 @@ impl Fixture {
             amend: false,
             repositories: vec![CommitSelectionRepo {
                 root: self.project.clone().into(),
-                options: ide_vcs::CommitOptions {
-                    stage: vec![self.project.join("a.txt").into()],
-                    run_hooks: true,
-                    ..Default::default()
-                },
+                options: ide_vcs::CommitOptions { stage: vec![path.into()], run_hooks: true, ..Default::default() },
             }],
         }
     }
@@ -251,4 +308,17 @@ fn the_commit_points_need_plugin_api_1_3() {
         let err = host.install_from_dir(&pkg, &Consent::all()).unwrap_err();
         assert!(err.message.contains("new in plugin API 1.3") && err.message.contains(what), "{what}: {}", err.message);
     }
+}
+
+/// A Subversion working copy takes the same `pending_commit` road as Git: the
+/// draft the plugin reads covers the scheduled change, and the message lands.
+#[test]
+fn pending_commit_reads_a_subversion_working_copy() {
+    let Some(f) = Fixture::new_svn() else { return };
+    let path = f.project.join("b.txt");
+    f.window.lock().selection = Some(f.selection_of(&path, ""));
+    let out = f.host.run_command("test.commit", "describe", None, f.inv()).unwrap();
+    assert_eq!(out.as_deref(), Some("chore: added b.txt"));
+    let w = f.window.lock();
+    assert_eq!(w.message, "chore: added b.txt");
 }

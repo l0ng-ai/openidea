@@ -261,6 +261,13 @@ pub trait PluginWorkspace: Send + Sync {
     fn git_enabled(&self, _root: &Path) -> bool {
         true
     }
+    /// The working copy of the project at `root` that contains it — any backend
+    /// (Git, Subversion…), not only Git — for callers that must not assume Git.
+    /// `None` when no project covers `root` or its backend scan has not found a
+    /// working copy there yet.
+    fn backend_of(&self, _root: &Path) -> Option<std::sync::Arc<dyn ide_vcs::Backend>> {
+        None
+    }
     /// Marks conflicted `path` of the project at `root` resolved with its content on disk, as
     /// the built-in merge editor's Apply does (`git add`, `svn resolve --accept working`).
     /// Returns the path it marked, under the project root as the window knows the file.
@@ -2317,23 +2324,35 @@ pub(super) fn commit_draft(
         if cancel.is_cancelled() {
             return Err(HostError::Cancelled);
         }
-        if !workspace.git_enabled(&repo.root.0) {
-            return Err(HostError::Failed("Git integration is disabled".into()));
-        }
-        let Some(r) = ide_vcs::Repo::discover(&repo.root.0).map_err(failed)? else {
-            return Err(HostError::NotFound(format!("{} is not in a git repository", repo.root.0.display())));
+        // A backend the project's scan already found (Git, Subversion…), else a
+        // direct Git discovery, as this read did before backends were exposed here.
+        let backend = match workspace.backend_of(&repo.root.0) {
+            Some(backend) => backend,
+            None => {
+                if !workspace.git_enabled(&repo.root.0) {
+                    return Err(HostError::Failed("Git integration is disabled".into()));
+                }
+                let Some(r) = ide_vcs::Repo::discover(&repo.root.0).map_err(failed)? else {
+                    return Err(HostError::NotFound(format!("{} is not in a git repository", repo.root.0.display())));
+                };
+                Arc::new(r) as Arc<dyn ide_vcs::Backend>
+            }
         };
         // Both callers have checked that the window's project is trusted.
-        r.set_execution_allowed(true);
-        r.set_git_executable(workspace.git_executable(&repo.root.0).as_deref());
-        let backend = &r as &dyn ide_vcs::Backend;
+        if let Some(r) = backend.as_git() {
+            if !workspace.git_enabled(&repo.root.0) {
+                return Err(HostError::Failed("Git integration is disabled".into()));
+            }
+            r.set_execution_allowed(true);
+            r.set_git_executable(workspace.git_executable(&repo.root.0).as_deref());
+        }
+        let root = to_ipc(backend.root());
         let pending = backend
             .pending_changes(&repo.options, budget, &|path| Ok(workspace.vcs_encoding(path)))
             .map_err(|e| match e.kind {
                 ide_core::error::ErrorKind::InvalidInput => HostError::Invalid(e.message),
                 _ => HostError::Failed(e.message),
             })?;
-        let root = to_ipc(r.root());
         for c in pending {
             budget -= c.diff.as_ref().map_or(0, String::len).min(budget);
             changes.push(CommitChange {
