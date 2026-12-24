@@ -667,7 +667,7 @@ export class DocModel {
   private moveResults(changes: ChangeSet) {
     const before = this.resultsText;
     this.resultsText = this.sync.localText;
-    moveResults(this.paths, before, changes, this.resultsText);
+    moveResults(this.paths, before, changes.desc, this.resultsText, { id: this.doc, version: this.sync.changedFrom });
   }
 
   private applyRemote(cs: ChangeSet, grouped = false) {

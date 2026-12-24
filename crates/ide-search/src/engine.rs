@@ -939,7 +939,7 @@ impl Ctx<'_> {
             return;
         }
         self.ctl.files.fetch_add(1, Relaxed);
-        (self.on_file)(FileMatches { path: path.into(), rel_path: rel, matches: sink.lines });
+        (self.on_file)(FileMatches { path: path.into(), rel_path: rel, matches: sink.lines, doc: None });
     }
 
     /// Streams the file's bytes; a file that turns out not to be UTF-8 (GBK,
