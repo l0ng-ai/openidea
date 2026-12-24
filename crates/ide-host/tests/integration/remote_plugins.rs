@@ -183,6 +183,18 @@ async fn remote_approval_pins_the_servers_executable_only() {
         .await
         .expect("the approved command runs without another prompt");
     assert_eq!(again.unwrap(), json!("0 problems"));
+
+    // Settings inspects and renews the server's pin, never the desktop's.
+    std::fs::write(&tool, "#!/bin/sh\necho '<checkstyle/>'\n").unwrap();
+    let selection = json!({ "pluginId": "test.checkstyle", "program": "checkstyle", "scope": "global" });
+    let changed = invoke(&peer, "plugin_program", selection.clone()).await.unwrap();
+    assert_eq!(changed["kind"], "changed");
+    assert_eq!(changed["path"], json!(tool));
+    let mut approval = selection.clone();
+    approval["revision"] = changed["revision"].clone();
+    invoke(&peer, "plugin_reapprove_program", approval).await.unwrap();
+    let ready = invoke(&peer, "plugin_program", selection).await.unwrap();
+    assert_eq!(ready, json!({ "kind": "ready", "path": tool }));
     assert_eq!(
         desktop.program_for("test.checkstyle", "checkstyle").unwrap(),
         bin.join("checkstyle").canonicalize().unwrap()
