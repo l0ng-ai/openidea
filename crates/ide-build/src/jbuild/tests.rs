@@ -936,6 +936,375 @@ fn recompiles_the_classes_an_api_change_reaches() {
     assert!(failed.failure.expect("fails").contains("User.java"));
 }
 
+const PICK_LONG: &str = "package l;\npublic class X { public static int f(long v) { return 1; } }\n";
+
+fn main_class(imports: &str, call: &str) -> String {
+    format!(
+        "package a;\n{imports}\nclass A {{ public static void main(String[] s) {{ System.out.println({call}); }} }}\n"
+    )
+}
+
+/// `app` compiled after `file` changes to `after` runs as if compiled from scratch: 1, then 2.
+fn follows_the_change(files: &[(&str, &str)], file: &str, after: &str) {
+    let Some(f) = Fixture::new(files) else { return };
+    f.steps_of_launch();
+    assert_eq!(run_app(&f.launch(false).class_paths), "1");
+    f.write(file, after);
+    f.steps_of_launch();
+    assert_eq!(run_app(&f.launch(false).class_paths), "2");
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+}
+
+#[test]
+fn an_overload_added_to_a_statically_imported_class_reaches_the_importer() {
+    // A's class refers to X only: nothing in it says that Y was searched for `f` too.
+    let y = |f: &str| format!("package l;\npublic class Y {{ public static int g() {{ return 0; }}{f} }}\n");
+    let (unrelated, better) = (y(""), y(" public static int f(int v) { return 2; }"));
+    let on_demand = main_class("import static l.X.*;\nimport static l.Y.*;", "f(1)");
+    for dir in ["lib", "app"] {
+        let (x_file, y_file) = (format!("{dir}/src/main/java/l/X.java"), format!("{dir}/src/main/java/l/Y.java"));
+        follows_the_change(
+            &[(&x_file, PICK_LONG), (&y_file, &unrelated), ("app/src/main/java/a/A.java", &on_demand)],
+            &y_file,
+            &better,
+        );
+    }
+    // Named imports, of a member Y inherits.
+    follows_the_change(
+        &[
+            ("lib/src/main/java/l/X.java", PICK_LONG),
+            ("lib/src/main/java/l/Base.java", "package l;\npublic class Base {}\n"),
+            (
+                "lib/src/main/java/l/Y.java",
+                "package l;\npublic class Y extends Base { public static int f(String v) { return 0; } }\n",
+            ),
+            ("app/src/main/java/a/A.java", &main_class("import static l.X.f;\nimport static l.Y.f;", "f(1)")),
+        ],
+        "lib/src/main/java/l/Base.java",
+        "package l;\npublic class Base { public static int f(int v) { return 2; } }\n",
+    );
+}
+
+#[test]
+fn a_new_class_of_another_module_takes_over_a_simple_name() {
+    let t = |package: &str, v: u32| {
+        format!("package {package};\npublic class T {{ public static int v() {{ return {v}; }} }}\n")
+    };
+    follows_the_change(
+        &[
+            ("lib/src/main/java/l/T.java", &t("l", 1)),
+            ("app/src/main/java/a/A.java", &main_class("import l.*;", "T.v()")),
+        ],
+        "lib/src/main/java/a/T.java",
+        &t("a", 2),
+    );
+}
+
+#[test]
+fn an_import_can_name_a_nested_class() {
+    let refs = |name| incremental::import_refs(name).collect::<Vec<_>>();
+    assert_eq!(refs("a.B.C"), ["a/B/C", "a/B$C", "a$B$C"]);
+    assert!(refs("java.util.List").is_empty());
+}
+
+#[test]
+fn splits_the_class_path_off_the_options() {
+    let split =
+        |options: &[&str]| incremental::split_class_path(&options.iter().map(|o| (*o).to_owned()).collect::<Vec<_>>());
+    assert_eq!(
+        split(&["-d", "out", "-classpath", "a:b", "-g"]),
+        Some((["-d", "out", "-g"].map(String::from).into(), "a:b".into()))
+    );
+    assert_eq!(split(&["-classpath", "a", "-cp", "b"]), None);
+    assert_eq!(split(&["-classpath", "a", "--module-path=b"]), None);
+    assert_eq!(split(&["-g"]), None);
+}
+
+/// One source set compiled against jars built by the test.
+struct LibraryFixture {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    home: PathBuf,
+    service: JavaBuildService,
+}
+
+impl LibraryFixture {
+    fn new() -> Option<Self> {
+        let (home, _) = tools()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        Some(Self { _tmp: tmp, root, home, service: JavaBuildService::default() })
+    }
+
+    fn run(&self, tool: &str, args: &[&str]) {
+        let out = std::process::Command::new(self.home.join("bin").join(tool))
+            .args(args)
+            .current_dir(&self.root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// Builds `name` from the sources and other files of `files`.
+    fn jar(&self, name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = self.root.join("work");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("classes")).unwrap();
+        for (rel, text) in files {
+            let to = if rel.ends_with(".java") { "work/src" } else { "work/classes" };
+            write(&self.root, &format!("{to}/{rel}"), text);
+            if rel.ends_with(".java") {
+                self.run("javac", &["-proc:none", "-d", "work/classes", "-cp", "work/classes", &format!("{to}/{rel}")]);
+            }
+        }
+        self.run("jar", &["cf", name, "-C", "work/classes", "."]);
+        self.root.join(name)
+    }
+
+    /// Compiles `src` against `libraries` and returns how many files it compiled.
+    fn compile(&self, libraries: &[&PathBuf], extra: &[&str]) -> usize {
+        let output = self.root.join("out");
+        let class_path = std::env::join_paths(std::iter::once(&output).chain(libraries.iter().copied())).unwrap();
+        let mut options: Vec<String> =
+            ["-d", &output.to_string_lossy(), "-classpath", &class_path.to_string_lossy()].map(str::to_owned).into();
+        options.extend(["-sourcepath", "", "-g"].map(str::to_owned));
+        options.extend(extra.iter().map(|o| (*o).to_owned()));
+        let set = IncrementalSet {
+            module_name: "m".into(),
+            set_name: "main",
+            cwd: self.root.clone(),
+            sources: sources_of(&self.root.join("src")),
+            output,
+            options,
+            libraries: libraries.iter().map(|l| (*l).clone()).collect(),
+            upstream_states: Vec::new(),
+            processor_path: Vec::new(),
+            processor_states: Vec::new(),
+            java_home: self.home.clone(),
+            jvm_args: Vec::new(),
+            encoding: None,
+            state_file: self.root.join("state.json"),
+            generated_dir: self.root.join("generated"),
+            force: &BTreeSet::new(),
+            jar: Path::new(JAR),
+            clean: false,
+        };
+        let mut messages = Vec::new();
+        let outcome =
+            self.service.compile_incremental(&set, &CancellationToken::new(), &|_| {}, &mut messages).unwrap();
+        assert!(!outcome.failed, "{messages:?}");
+        outcome.compiled_files
+    }
+
+    fn output(&self, libraries: &[&PathBuf]) -> String {
+        let mut class_path = vec![self.root.join("out")];
+        class_path.extend(libraries.iter().map(|l| (*l).clone()));
+        run_app(&class_path)
+    }
+}
+
+fn lib_class(package: &str, class: &str, body: &str) -> String {
+    format!("package {package};\npublic class {class} {{ {body} }}\n")
+}
+
+#[test]
+fn a_changed_library_recompiles_only_the_sets_that_looked_into_it() {
+    let Some(f) = LibraryFixture::new() else { return };
+    let x = f.jar("x.jar", &[("l/X.java", PICK_LONG)]);
+    let other = f.jar("other-1.jar", &[("o/O.java", &lib_class("o", "O", ""))]);
+    write(&f.root, "src/a/A.java", &main_class("import static l.X.*;", "f(1)"));
+    write(&f.root, "src/a/B.java", "package a;\nclass B {}\n");
+    assert_eq!(f.compile(&[&x, &other], &[]), 2);
+
+    // Another version of a library nothing was looked up in, one more, or the same classes again.
+    let newer = f.jar("other-2.jar", &[("o/O.java", &lib_class("o", "O", "public int added;"))]);
+    let third = f.jar("third.jar", &[("t/T.java", &lib_class("t", "T", ""))]);
+    assert_eq!(f.compile(&[&x, &newer], &[]), 0);
+    assert_eq!(f.compile(&[&newer, &third, &x], &[]), 0);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    f.jar("x.jar", &[("l/X.java", PICK_LONG), ("notes.txt", "rebuilt")]);
+    assert_eq!(f.compile(&[&x, &newer], &[]), 0);
+    // The skipped builds keep what javac depends on: a source change stays incremental.
+    write(&f.root, "src/a/B.java", "package a;\nclass B { o.O o; }\n");
+    assert_eq!(f.compile(&[&x, &newer], &[]), 1);
+    assert_eq!(f.compile(&[&x, &other], &[]), 2, "B now looks into o");
+
+    // A class javac would now find first, in a jar and package it had asked for in vain.
+    assert_eq!(f.output(&[&x]), "1");
+    let shadow =
+        f.jar("shadow.jar", &[("l/X.java", &PICK_LONG.replace("return 1", "return 3").replace("(long v)", "(int v)"))]);
+    assert_eq!(f.compile(&[&shadow, &x, &other], &[]), 2);
+    assert_eq!(f.output(&[&shadow, &x]), "3");
+    // Hidden behind the class javac read, it changes nothing.
+    assert_eq!(f.compile(&[&x, &other], &[]), 2);
+    assert_eq!(f.compile(&[&x, &shadow, &other], &[]), 0);
+    // Other options always compile everything.
+    assert_eq!(f.compile(&[&x, &shadow, &other], &["-parameters"]), 2);
+}
+
+#[test]
+fn a_library_that_takes_over_a_name_or_a_constant_recompiles() {
+    let Some(f) = LibraryFixture::new() else { return };
+    let c = |v: u32| lib_class("l", "C", &format!("public static final int V = {v};"));
+    let one = f.jar("c-1.jar", &[("l/C.java", &c(1))]);
+    let two = f.jar("c-2.jar", &[("l/C.java", &c(2))]);
+    write(&f.root, "src/a/A.java", &main_class("import l.*;", "C.V"));
+    f.compile(&[&one], &[]);
+    assert_eq!(f.output(&[]), "1");
+    assert_eq!(f.compile(&[&two], &[]), 1);
+    assert_eq!(f.output(&[]), "2");
+    // A package-mate comes before the on-demand import.
+    let mate = f.jar("mate.jar", &[("a/C.java", &c(3).replace("package l", "package a"))]);
+    assert_eq!(f.compile(&[&two, &mate], &[]), 1);
+    assert_eq!(f.output(&[]), "3");
+}
+
+#[test]
+fn a_multi_release_library_counts_by_the_classes_of_the_target_release() {
+    let Some(f) = LibraryFixture::new() else { return };
+    let jar = |versioned: &str, version: &str| {
+        let _ = fs::remove_dir_all(f.root.join("work"));
+        for (dir, value) in [("base", "1"), ("versioned", versioned)] {
+            write(&f.root, &format!("work/{dir}/X.java"), &PICK_LONG.replace("return 1", &format!("return {value}")));
+            f.run("javac", &["-d", &format!("work/{dir}"), &format!("work/{dir}/X.java")]);
+        }
+        write(&f.root, "work/manifest", "Multi-Release: true\n");
+        let to = f.root.join(format!("work/base/META-INF/versions/{version}/l"));
+        fs::create_dir_all(&to).unwrap();
+        fs::rename(f.root.join("work/versioned/l/X.class"), to.join("X.class")).unwrap();
+        let name = format!("x-{versioned}-{version}.jar");
+        f.run("jar", &["cfm", &name, "work/manifest", "-C", "work/base", "l", "-C", "work/base", "META-INF"]);
+        f.root.join(name)
+    };
+    write(&f.root, "src/a/A.java", &main_class("import static l.X.*;", "f(1)"));
+    let release = ["--release", "11"];
+    assert_eq!(f.compile(&[&jar("2", "9")], &release), 1);
+    assert_eq!(f.compile(&[&jar("3", "9")], &release), 1, "javac read the class for 9");
+    assert_eq!(f.compile(&[&jar("1", "17")], &release), 1, "back to the plain class");
+    assert_eq!(f.compile(&[&jar("2", "17")], &release), 0, "11 never sees a class for 17");
+    let release = ["--release=11"];
+    assert_eq!(f.compile(&[&jar("2", "17")], &release), 1, "other options");
+    assert_eq!(f.compile(&[&jar("3", "17")], &release), 0, "the same release, written the other way");
+}
+
+#[test]
+fn an_unknown_processor_on_the_class_path_recompiles_for_any_library() {
+    let Some(f) = LibraryFixture::new() else { return };
+    let processor = "package p;\npublic class P extends javax.annotation.processing.AbstractProcessor {\n  public boolean process(java.util.Set<? extends javax.lang.model.element.TypeElement> a, javax.annotation.processing.RoundEnvironment r) { return false; }\n}\n";
+    let service = "META-INF/services/javax.annotation.processing.Processor";
+    let p = f.jar("p.jar", &[("p/P.java", processor), (service, "p.P\n")]);
+    let own = f.jar(
+        "lombok.jar",
+        &[("lombok/P.java", &processor.replace("package p", "package lombok")), (service, "lombok.P\n")],
+    );
+    let [t1, t2] = ["1", "2"]
+        .map(|n| f.jar(&format!("t{n}.jar"), &[(&format!("t/T{n}.java"), &lib_class("t", &format!("T{n}"), ""))]));
+    write(&f.root, "src/a/A.java", &main_class("", "1"));
+    let full = ["-Xlint:-options"];
+    f.compile(&[&p, &t1], &full);
+    assert_eq!(f.compile(&[&p, &t2], &full), 1, "p.P may load classes of t2");
+    // A self-contained one doesn't, but coming, going or changing itself counts.
+    assert_eq!(f.compile(&[&own, &t2], &full), 1);
+    assert_eq!(f.compile(&[&own, &t1], &full), 0);
+    assert_eq!(f.compile(&[&t1], &full), 1);
+    assert_eq!(f.compile(&[&own, &t1], &full), 1);
+}
+
+#[test]
+fn a_compiler_plugin_on_the_class_path_recompiles_for_any_library() {
+    let Some(f) = LibraryFixture::new() else { return };
+    // javac 10 and later start such a plugin without an `-Xplugin` option.
+    let plugin = "package p;\npublic class P implements com.sun.source.util.Plugin {\n  public String getName() { return \"P\"; }\n  public boolean autoStart() { return true; }\n  public void init(com.sun.source.util.JavacTask task, String... args) {}\n}\n";
+    let p = f.jar("p.jar", &[("p/P.java", plugin), ("META-INF/services/com.sun.source.util.Plugin", "p.P\n")]);
+    let [t1, t2] = ["1", "2"]
+        .map(|n| f.jar(&format!("t{n}.jar"), &[(&format!("t/T{n}.java"), &lib_class("t", &format!("T{n}"), ""))]));
+    write(&f.root, "src/a/A.java", &main_class("", "1"));
+    f.compile(&[&t1], &[]);
+    assert_eq!(f.compile(&[&p, &t1], &[]), 1, "the plugin came");
+    assert_eq!(f.compile(&[&p, &t2], &[]), 1, "p.P may load classes of t2");
+}
+
+#[test]
+fn mapstruct_on_the_class_path_recompiles_only_for_what_it_loads() {
+    let Some(f) = LibraryFixture::new() else { return };
+    let processor = "package org.mapstruct.ap;\npublic class P extends javax.annotation.processing.AbstractProcessor {\n  public boolean process(java.util.Set<? extends javax.lang.model.element.TypeElement> a, javax.annotation.processing.RoundEnvironment r) { return false; }\n}\n";
+    let own = "META-INF/services/org.mapstruct.ap.spi.EnumTransformationStrategy";
+    let mapstruct = f.jar(
+        "mapstruct.jar",
+        &[
+            ("org/mapstruct/ap/P.java", processor),
+            ("META-INF/services/javax.annotation.processing.Processor", "org.mapstruct.ap.P\n"),
+            (own, "org.mapstruct.ap.spi.Prefix\n"),
+        ],
+    );
+    let spi = f.jar("spi.jar", &[("META-INF/services/org.mapstruct.ap.spi.AccessorNamingStrategy", "acme.Naming\n")]);
+    let lib = |name: &str, pkg: &str, class: &str| {
+        f.jar(name, &[(&format!("{}/{class}.java", pkg.replace('.', "/")), &lib_class(pkg, class, ""))])
+    };
+    let [t1, t2] = [lib("t1.jar", "t", "T1"), lib("t2.jar", "t", "T2")];
+    let joda = lib("joda.jar", "org.joda.time.format", "DateTimeFormat");
+    write(&f.root, "src/a/A.java", &main_class("", "1"));
+    let full = ["-Xlint:-options"];
+    f.compile(&[&mapstruct, &t1], &full);
+    assert_eq!(f.compile(&[&mapstruct, &t2], &full), 0);
+    assert_eq!(f.compile(&[&mapstruct, &joda], &full), 1, "it checks date formats with Joda-Time");
+    assert_eq!(f.compile(&[&mapstruct, &spi, &t1], &full), 1);
+    assert_eq!(f.compile(&[&mapstruct, &spi, &t2], &full), 1, "acme.Naming may load classes of t2");
+}
+
+/// Modules that each fit the heap, but not together.
+#[test]
+fn modules_that_exceed_the_heap_together_compile_in_turn() {
+    let Some((home, _)) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
+    let body: String = (0..60)
+        .map(|i| format!("  int f{i}(List<Integer> l) {{ return l.stream().map(x -> x + {i}).filter(x -> x > 1).collect(Collectors.toList()).size(); }}\n"))
+        .collect();
+    let options = |module: &str| -> Vec<String> {
+        let output = root.join(module).join("out");
+        fs::create_dir_all(&output).unwrap();
+        ["-d", &output.to_string_lossy(), "-classpath", &output.to_string_lossy(), "-proc:none"]
+            .map(str::to_owned)
+            .into()
+    };
+    let modules = ["m0", "m1", "m2", "m3", "m4", "m5"].map(|module| {
+        let sources: Vec<PathBuf> = (0..100)
+            .map(|i| {
+                let rel = format!("{module}/src/C{i}.java");
+                write(
+                    &root,
+                    &rel,
+                    &format!("import java.util.*;\nimport java.util.stream.*;\nclass C{i} {{\n{body}}}\n"),
+                );
+                root.join(rel)
+            })
+            .collect();
+        (options(module), sources)
+    });
+    let key = javac::ServerKey { java_home: home, jvm_args: vec!["-Xmx120m".into()] };
+    let service = JavaBuildService::default();
+    let server = service.servers.server(Path::new(JAR), &key).unwrap();
+    std::thread::scope(|scope| {
+        for (options, sources) in &modules {
+            scope.spawn(|| {
+                let mut errors = Vec::new();
+                let result = server.compile(options, sources, None, &CancellationToken::new(), |reply| {
+                    if let javac::Reply::Diagnostic { message, .. } = reply {
+                        errors.push(message.clone());
+                    }
+                });
+                assert!(matches!(result, Ok(true)), "{result:?} {errors:?}");
+            });
+        }
+    });
+}
+
 #[test]
 fn a_constant_reaches_its_users_through_other_constants() {
     let constant =
@@ -1081,9 +1450,9 @@ fn reads_what_a_class_file_declares() {
 #[test]
 fn follows_api_changes_through_the_log() {
     let mut state = SetState { generation: 1, ..Default::default() };
-    let changes = |classes: &[&str], constants: &[&str]| {
+    let changes = |classes: &[&str], names: &[&str]| {
         let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
-        incremental::Changes { classes: set(classes), constants: set(constants) }
+        incremental::Changes { classes: set(classes), names: set(names) }
     };
     state.log(2, changes(&["a/A"], &["X"]), false);
     state.log(3, changes(&["a/B"], &[]), false);
@@ -2917,6 +3286,39 @@ fn install_maven_artifact(f: &Fixture, dir_name: &str, pom: &str, files: &[(&str
         .status()
         .unwrap();
     status.success()
+}
+
+#[test]
+fn another_dependency_version_in_the_pom_recompiles_only_when_it_was_looked_into() {
+    let used = main_class("import static u.U.*;", "f()");
+    let app =
+        |unused: &str, used: &str| standalone_pom("app", "1", &[&format!("unused:{unused}"), &format!("used:{used}")]);
+    let Some(f) = workspace(&[("app", app("1", "1"))], &[], &[("app/src/main/java/a/A.java", &used)]) else { return };
+    for version in ["1", "2"] {
+        let class = |package: &str, name: &str| {
+            format!("package {package};\npublic class {name} {{ public static int f() {{ return {version}; }} }}\n")
+        };
+        let (n, u) = (class("n", "N"), class("u", "U"));
+        let install = |artifact: &str, file: &str, text: &str| {
+            let dir = format!("{artifact}-{version}");
+            install_maven_artifact(&f, &dir, &standalone_pom(artifact, version, &[]), &[(file, text)])
+        };
+        if !install("unused", "src/main/java/n/N.java", &n) || !install("used", "src/main/java/u/U.java", &u) {
+            return;
+        }
+    }
+    let javac = |f: &Fixture| f.steps_of_launch().into_iter().filter(|s| s.starts_with("javac")).collect::<Vec<_>>();
+    assert_eq!(javac(&f), ["javac app (main, 1 file)"]);
+    f.write("app/pom.xml", &app("2", "1"));
+    assert_eq!(javac(&f), Vec::<String>::new());
+    let class_paths = f.launch(false).class_paths;
+    assert!(class_paths.iter().any(|p| p.ends_with("unused-2.jar")), "{class_paths:?}");
+    // Back again, as switching branches does.
+    f.write("app/pom.xml", &app("1", "1"));
+    assert_eq!(javac(&f), Vec::<String>::new());
+    f.write("app/pom.xml", &app("1", "2"));
+    assert_eq!(javac(&f), ["javac app (main, 1 file)"]);
+    assert_eq!(run_app(&f.launch(false).class_paths), "2");
 }
 
 #[test]

@@ -556,9 +556,3 @@ fn element_value(b: &mut Bytes, pool: &Pool, refs: &mut BTreeSet<String>, h: &mu
     }
     Some(())
 }
-
-/// The simple name of a class (`com/acme/Order$Line` → `Line`), which a new class can shadow.
-pub fn simple_name(name: &str) -> &str {
-    let tail = name.rsplit('/').next().unwrap_or(name);
-    tail.rsplit('$').next().unwrap_or(tail)
-}
