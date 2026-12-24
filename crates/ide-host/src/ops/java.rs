@@ -1713,6 +1713,8 @@ mod tests {
         assert_eq!(launch.index, dir.join("docs/api").join("index.html"));
         assert!(dir.join("docs/api").is_dir());
         let class_path = joined(&["classes", "run.jar", "compile-only.jar"]);
+        // The files the walk finds have the platform's separators.
+        let found = |name: &str| at(name).replace('/', std::path::MAIN_SEPARATOR_STR);
         let expected = [
             ["-d", &at("docs/api")],
             ["-encoding", "GBK"],
@@ -1721,7 +1723,7 @@ mod tests {
             ["-classpath", &class_path],
             // Without `module-info.java` and its folder: the module has no module path.
             ["-sourcepath", &at("src/gen/in")],
-            [&at("src/a/A.java"), &at("src/gen/in/I.java")],
+            [&found("src/a/A.java"), &found("src/gen/in/I.java")],
         ];
         assert_eq!(args, expected.concat());
     }

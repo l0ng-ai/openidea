@@ -1799,7 +1799,6 @@ fn leaves_gradle_projects_with_other_compilers_to_gradle() {
 }
 
 /// The `.java` files `java_sources` lists for one source root.
-#[cfg(unix)]
 fn sources_of(root: &Path) -> Vec<PathBuf> {
     let set = SourceSet { source_roots: vec![root.to_path_buf()], ..Default::default() };
     java_sources(&set, &CancellationToken::new()).unwrap()
