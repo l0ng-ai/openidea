@@ -388,7 +388,7 @@ impl Shared {
             .map(|i| snapshot.ignore_path(i))
             .collect();
         if external.len() != saved_external.len()
-            || external.iter().zip(&saved_external).any(|(path, saved)| path.to_string_lossy() != **saved)
+            || external.iter().zip(&saved_external).any(|(path, saved)| crate::store::exact_text(path) != **saved)
         {
             return Err("ignore files changed");
         }
@@ -2126,6 +2126,59 @@ mod metric_tests {
         let dir = tempfile::tempdir().unwrap();
         let name = std::ffi::OsStr::from_bytes(b"project\xff");
         let root = project_at(dir.path().join(name), &["main.rs", ".gitignore"]);
+        let open = scanned(root, dir.path().join("cache"));
+        assert_eq!(open().try_fast_start(), Ok(()));
+    }
+
+    fn outside_ignore(path: PathBuf) {
+        crate::store::EXTRA_IGNORE.set(Some(path));
+    }
+
+    /// Two files outside the project whose names read alike as text, with different rules of equal
+    /// size and time.
+    #[cfg(target_os = "linux")]
+    fn lookalike_ignore_files(dir: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::ffi::OsStrExt;
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let [first, second] = [(&b"ignore\xfe"[..], "one\n"), (b"ignore\xff", "two\n")].map(|(name, rules)| {
+            let file = dir.join(std::ffi::OsStr::from_bytes(name));
+            write_at(&file, rules, time);
+            file
+        });
+        (first, second)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_outside_ignore_file_whose_name_reads_the_same_refuses_the_warm_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        let (first, second) = lookalike_ignore_files(dir.path());
+        outside_ignore(first);
+        let open = scanned(root, dir.path().join("cache"));
+        outside_ignore(second);
+        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_outside_ignore_file_with_an_unreadable_name_starts_warm_until_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        let (file, _) = lookalike_ignore_files(dir.path());
+        outside_ignore(file.clone());
+        let open = scanned(root, dir.path().join("cache"));
+        assert_eq!(open().try_fast_start(), Ok(()));
+        write_while_closed(file, "other\n");
+        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+    }
+
+    /// An empty `GIT_CONFIG_GLOBAL` is listed as an empty path.
+    #[test]
+    fn an_empty_outside_ignore_path_still_starts_warm() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        outside_ignore(PathBuf::new());
         let open = scanned(root, dir.path().join("cache"));
         assert_eq!(open().try_fast_start(), Ok(()));
     }
