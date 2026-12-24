@@ -689,13 +689,12 @@ impl Store {
         let mut snap = Snapshot { filter: filter.stamp(), stamp: self.stamp.clone(), ..Default::default() };
         let mut dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         dirs.insert(String::new());
-        for dir in filter.dirs(root) {
-            if let Ok(rel) = dir.strip_prefix(root) {
-                let Some(rel) = rel.to_str() else {
-                    snap.incomplete = true;
-                    continue;
-                };
-                dirs.insert(rel.replace('\\', "/").trim_end_matches('/').to_owned());
+        for dir in filter.dirs(root).iter().filter(|dir| *dir != root) {
+            match filter.saved_name(dir) {
+                Some(name) => {
+                    dirs.insert(name.into_owned());
+                }
+                None => snap.incomplete = true,
             }
         }
         snap.rel_ends.reserve_exact(data.file_count as usize);
@@ -806,14 +805,16 @@ impl Store {
                 let changed = path.strip_prefix(root).unwrap_or(&path);
                 return Ok(Some(changed.to_string_lossy().replace('\\', "/")));
             }
-            // A missing file may stay listed under its lossy name: it is missing under that one too.
-            snap.incomplete |= present && path.to_str().is_none();
-            snap.ignore_paths.push_str(&path.to_string_lossy());
+            // One below the root is in a listed folder, so it has a saved name; an external one is
+            // only compared, since the next start lists the same paths.
+            let is_external = external.contains(&path);
+            let saved = filter.saved_name(&path).filter(|_| !is_external);
+            snap.ignore_paths.push_str(&saved.unwrap_or_else(|| path.to_string_lossy()));
             snap.ignore_ends.push(fit(snap.ignore_paths.len())?);
             snap.ignore_mtimes.push(if present { mtime } else { 0 });
             snap.ignore_sizes.push(if present { meta.as_ref().map_or(0, |m| m.len()) } else { 0 });
             snap.ignore_present.push(present);
-            snap.ignore_external.push(external.contains(&path));
+            snap.ignore_external.push(is_external);
         }
         fit(snap.rels.len())?;
         fit(snap.text.len())?;

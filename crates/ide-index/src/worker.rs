@@ -388,8 +388,14 @@ impl Shared {
         {
             return Err("ignore files changed");
         }
+        // External entries are in `external`'s order, and read by its real paths.
+        let mut real = external.iter();
         for i in 0..snapshot.ignore_len() {
-            let path = Path::new(snapshot.ignore_path(i));
+            let path = if snapshot.ignore_external(i) {
+                real.next().cloned().unwrap_or_default()
+            } else {
+                root.join(snapshot.ignore_path(i))
+            };
             let meta = std::fs::metadata(path).ok();
             let present = meta.is_some();
             if present != snapshot.ignore_present(i) {
@@ -2117,12 +2123,97 @@ mod metric_tests {
         assert_eq!(index.try_fast_start(), Ok(()));
     }
 
+    /// A project at `root` holding the empty `files`, with their folders.
+    fn project_at(root: PathBuf, files: &[&str]) -> PathBuf {
+        std::fs::create_dir_all(&root).unwrap();
+        for file in files {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        ide_core::canonicalize(root).unwrap()
+    }
+
+    /// Scans the project at `root` into the cache at `cache`. Returns a way to reopen it.
+    fn scanned(root: PathBuf, cache: PathBuf) -> impl Fn() -> Shared {
+        let open = move || {
+            let mut index = shared(&root);
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index
+        };
+        open().scan(None, &[], None, SystemTime::now()).unwrap();
+        open
+    }
+
+    /// Writes `text` late enough for the modification times to differ from the scan's.
+    fn write_while_closed(path: PathBuf, text: &str) {
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// On Unix `x\y` is one folder name, not `x/y`.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_in_a_folder_with_a_backslash_in_its_name_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &[]);
+        std::fs::create_dir_all(root.join("x/y")).unwrap();
+        std::fs::create_dir(root.join(r"x\y")).unwrap();
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        write_while_closed(root.join(r"x\y").join("new.rs"), "fn new() {}\n");
+        assert_eq!(open().try_fast_start(), Err("directory changed"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ignore_file_in_a_folder_with_a_backslash_in_its_name_is_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &[r"x\y/.gitignore"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        assert_eq!(open().try_fast_start(), Ok(()));
+        write_while_closed(root.join(r"x\y/.gitignore"), "*.tmp\n");
+        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+    }
+
+    /// A folder above the project whose name is not UTF-8.
+    #[cfg(target_os = "linux")]
+    fn unreadable_parent(dir: &Path) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        dir.join(std::ffi::OsStr::from_bytes(b"par\xff"))
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
-    fn an_ignore_file_with_an_unreadable_path_refuses_the_warm_start() {
+    fn an_ignore_file_beside_an_unreadable_folders_twin_is_not_read_for_it() {
         let dir = tempfile::tempdir().unwrap();
-        let index = scanned_unreadable_project(dir.path(), &["main.rs", ".gitignore"]);
-        assert_eq!(index.try_fast_start(), Err("names not valid UTF-8"));
+        project_at(dir.path().join("par\u{fffd}"), &[".ignore"]);
+        let root = project_at(unreadable_parent(dir.path()).join("proj"), &["main.rs"]);
+        let open = scanned(root, dir.path().join("cache"));
+        assert_eq!(open().try_fast_start(), Ok(()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_ignore_file_created_in_an_unreadable_folder_above_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = unreadable_parent(dir.path());
+        let root = project_at(parent.join("proj"), &["main.rs"]);
+        let open = scanned(root, dir.path().join("cache"));
+        write_while_closed(parent.join(".ignore"), "*.tmp\n");
+        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_ignore_file_with_an_unreadable_path_above_the_project_keeps_it_warm() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = unreadable_parent(dir.path());
+        let root = project_at(parent.join("proj"), &["main.rs", "sub/.gitignore"]);
+        std::fs::write(parent.join(".ignore"), "").unwrap();
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        assert_eq!(open().try_fast_start(), Ok(()));
+        write_while_closed(root.join("sub/.gitignore"), "*.tmp\n");
+        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
     }
 
     /// What `run` does when the warm start is refused.
@@ -2794,10 +2885,9 @@ mod metric_tests {
         for (rel, mtime) in &dirs {
             assert_eq!(*mtime, mtime_of(&std::fs::symlink_metadata(root.join(rel)).unwrap()), "{rel}");
         }
-        let ignores: Vec<_> = ignores.iter().map(|p| Path::new(p).strip_prefix(&root).unwrap().to_owned()).collect();
         let expected =
             [".gitignore", "out/g2/d2/.gitignore", "out/g3/d3/.ignore", "out/g4/d4/.gitignore", "out/g4/d4/.ignore"];
-        assert_eq!(ignores, expected.map(PathBuf::from));
+        assert_eq!(ignores, expected);
     }
 
     /// #8927: a dangling `.ignore` symlink whose target appears after the scan, before the write,
@@ -2850,7 +2940,8 @@ mod metric_tests {
             out.push((rel, std::fs::symlink_metadata(&path).map_or(0, |m| mtime_of(&m))));
             for name in [".gitignore", ".ignore"] {
                 if path.join(name).is_file() {
-                    ignores.insert(path.join(name).to_string_lossy().into_owned());
+                    let ignore = path.join(name);
+                    ignores.insert(ignore.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
                 }
             }
         }
