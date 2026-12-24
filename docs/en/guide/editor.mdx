@@ -71,6 +71,8 @@ In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Fix 
 
 In a fenced code block, **Copy code fence content to the clipboard** copies the code between the fences, without the indentation and `>` marks it has inside a list or a block quote.
 
+On a Markdown link, **Convert to reference link** turns `[text](address)` into `[text][label]` and adds the definition `[label]: address` at the end of the file, or uses the one that is there. Every link with the same address and title is converted with it. On a reference, **Convert to inline link** does the reverse for every link and image with that label and deletes the definition.
+
 In a JSON file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Sort properties alphabetically** sorts the object at the caret. With a selection it also sorts the objects inside that the selection touches. Comments move with their property.
 
 In a YAML file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Expand collection** turns the `[a, b]` or `{k: v}` at the caret, and those around it, into one entry per line; **Expand all collections inside** also expands the ones in it. **Inline collection** does the reverse. They are not offered where a comment, a block scalar or a multi-line value would be lost.
