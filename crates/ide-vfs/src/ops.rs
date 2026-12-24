@@ -1,7 +1,7 @@
 //! Create / rename / delete / copy.
 
 use ide_core::error::{ErrorData, ErrorKind};
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::fs;
 use std::path::Path;
 
@@ -139,7 +139,7 @@ pub(crate) fn rename(from: &Path, to: &Path) -> IdeResult<()> {
     match fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-            copy_recursive(from, to)?;
+            copy_recursive(from, to, &mut |_| Ok(()))?;
             remove_permanently(from)
         }
         Err(e) => Err(e.into()),
@@ -207,6 +207,12 @@ fn move_to_trash(path: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn copy(from: &Path, to: &Path) -> IdeResult<()> {
+    copy_with(from, to, &mut |_| Ok(()))
+}
+
+/// [`copy`] that calls `before` with every item inside a copied folder. An error from it stops the
+/// copy; when that error is a cancellation, what was copied so far is removed again.
+pub(crate) fn copy_with(from: &Path, to: &Path, before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
     let meta = fs::symlink_metadata(from).map_err(|_| not_found(from))?;
     validate_destination(to)?;
     if exists(to) {
@@ -220,19 +226,43 @@ pub(crate) fn copy(from: &Path, to: &Path) -> IdeResult<()> {
         }
     }
     ensure_parent(to)?;
-    copy_recursive(from, to)
+    let result = copy_recursive(from, to, before);
+    // `before` first runs once the destination folder was created here, so it is ours to remove.
+    if matches!(&result, Err(e) if e.kind == ErrorKind::Cancelled) {
+        remove_permanently(to)?;
+    }
+    result
 }
 
-fn copy_recursive(from: &Path, to: &Path) -> IdeResult<()> {
+pub(crate) fn count_items(path: &Path, cancel: &CancellationToken) -> IdeResult<u32> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Ok(0);
+    }
+    let mut count = 0;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        count += 1;
+        if entry.file_type()?.is_dir() {
+            count += count_items(&entry.path(), cancel)?;
+        }
+    }
+    Ok(count)
+}
+
+fn copy_recursive(from: &Path, to: &Path, before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
     let meta = fs::symlink_metadata(from)?;
     let ft = meta.file_type();
     if ft.is_symlink() {
-        copy_symlink(from, to)
+        copy_symlink(from, to, before)
     } else if ft.is_dir() {
         fs::create_dir(to)?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
-            copy_recursive(&entry.path(), &to.join(entry.file_name()))?;
+            before(&entry.path())?;
+            copy_recursive(&entry.path(), &to.join(entry.file_name()), before)?;
         }
         fs::set_permissions(to, meta.permissions())?;
         Ok(())
@@ -243,16 +273,16 @@ fn copy_recursive(from: &Path, to: &Path) -> IdeResult<()> {
 }
 
 #[cfg(unix)]
-fn copy_symlink(from: &Path, to: &Path) -> IdeResult<()> {
+fn copy_symlink(from: &Path, to: &Path, _before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
     let target = fs::read_link(from)?;
     std::os::unix::fs::symlink(target, to)?;
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn copy_symlink(from: &Path, to: &Path) -> IdeResult<()> {
+fn copy_symlink(from: &Path, to: &Path, before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
     if fs::metadata(from)?.is_dir() {
-        copy_recursive(&fs::canonicalize(from)?, to)
+        copy_recursive(&fs::canonicalize(from)?, to, before)
     } else {
         fs::copy(from, to)?;
         Ok(())

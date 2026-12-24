@@ -42,8 +42,12 @@ fn copy_of(from: PathBuf, to: PathBuf) -> Vec<FileMove> {
     vec![FileMove { from: from.into(), to: to.into() }]
 }
 
+async fn copy_files(host: &Host, copies: Vec<FileMove>) -> ide_core::IdeResult<Vec<Option<ide_core::IdeError>>> {
+    ops::refactor::refactor_copy_files(host, WINDOW, copies, ide_core::RequestId(1), ops::Channel::new(|_| {})).await
+}
+
 async fn copy(host: &Host, from: PathBuf, to: PathBuf) {
-    let failed = ops::refactor::refactor_copy_files(host, WINDOW, copy_of(from, to)).await.unwrap();
+    let failed = copy_files(host, copy_of(from, to)).await.unwrap();
     assert!(failed.iter().all(Option::is_none), "{failed:?}");
 }
 
@@ -322,14 +326,14 @@ async fn a_file_open_with_another_text_keeps_every_copy_as_it_is() {
         copies
     };
     *server.rename_edit.lock() = json!({ "package": "y", "skip": "B.java" });
-    ops::refactor::refactor_copy_files(&host, WINDOW, together("y")).await.unwrap();
+    copy_files(&host, together("y")).await.unwrap();
     assert_eq!((read("y/b/B.java"), read("y/Single.java")), ("package x.b;\n".into(), "package x;\n".into()));
     assert_eq!((notices(&server).len(), *server.renames.lock()), (1, 0));
 
     // The same file, saved, changes on disk while the server answers and has nothing for it.
     project.documents.replace_all(b, "package x.b;\n").unwrap();
     *server.rename_edit.lock() = json!([{ "package": "z", "skip": "B.java" }]);
-    let copying = async { ops::refactor::refactor_copy_files(&host, WINDOW, together("z")).await.unwrap() };
+    let copying = async { copy_files(&host, together("z")).await.unwrap() };
     tokio::join!(copying, async {
         eventually("the first answer", || server.rename_edit.lock().is_object()).await;
         std::fs::write(root.join("x/b/B.java"), "package x.b; // new\n").unwrap();
