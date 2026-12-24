@@ -425,7 +425,7 @@ export function installLinterOnTheFly(enabled: () => boolean): () => void {
     off = onEditorEvent((e) => {
       if (e.type !== "docChanged" || !/\.rs$/i.test(e.path) || !enabled()) return;
       clearTimeout(timer);
-      timer = setTimeout(() => void executeAction("file.save"), LINTER_ON_THE_FLY_DELAY_MS);
+      timer = setTimeout(() => void executeAction("file.save", { skipUntitled: true }), LINTER_ON_THE_FLY_DELAY_MS);
     });
   });
   return () => {

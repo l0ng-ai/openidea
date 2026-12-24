@@ -18,6 +18,7 @@ mod close_project;
 mod container_php_real;
 #[cfg(unix)]
 mod container_python_real;
+mod copy_java_package;
 mod csharpier;
 mod data_dirs;
 mod db_consoles;

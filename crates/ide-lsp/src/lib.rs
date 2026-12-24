@@ -4989,8 +4989,7 @@ impl LspManager {
         moves: &[(PathBuf, PathBuf)],
         cancel: CancellationToken,
     ) -> IdeResult<FileRenameEdits> {
-        let moves: Vec<(PathBuf, PathBuf, bool)> =
-            moves.iter().map(|(f, t)| (f.clone(), t.clone(), f.is_dir())).collect();
+        let moves = with_kind(moves);
         let servers = self.servers_for_paths(&moves.iter().map(|(f, _, d)| (f.clone(), *d)).collect::<Vec<_>>());
         for s in &servers {
             self.ensure_started(s);
@@ -4998,21 +4997,118 @@ impl LspManager {
         let ready = join_all(servers.iter().map(|s| s.wait_ready(FILE_OP_START_WAIT))).await;
         let targets: Vec<Target> =
             servers.iter().zip(ready).filter_map(|(s, run)| Some(Target::new(s.clone(), run?))).collect();
+        self.file_rename_edits(targets, &moves, LONG_TIMEOUT, cancel).await
+    }
+
+    /// Whether a running Java server serves one of `paths`.
+    pub fn has_java_server(&self, paths: &[PathBuf]) -> bool {
+        !self.java_targets(paths.iter()).is_empty()
+    }
+
+    fn java_targets<'a>(&self, paths: impl Iterator<Item = &'a PathBuf>) -> Vec<Target> {
+        let java = LanguageId::new("java");
+        let mut targets: Vec<Target> = Vec::new();
+        for s in paths.flat_map(|path| self.servers_for(&java, path)) {
+            if !targets.iter().any(|t| t.server.id == s.id)
+                && let Some(run) = s.running()
+            {
+                targets.push(Target::new(s, run));
+            }
+        }
+        targets
+    }
+
+    /// The edits [`Self::will_rename_files`] would make for Java files and folders that are copied
+    /// instead (`copies`: from → to, before the copy). A copy doesn't wait for a server to start:
+    /// only the running ones are asked.
+    ///
+    /// `texts` is what the copy of each Java file will have. Edits are positions in the text the
+    /// server has, and a server may read a file on disk differently, so each file is open there with
+    /// that very text for the request. Fails when an editor has it open with another one.
+    pub async fn java_copy_edits(
+        &self,
+        copies: &[(PathBuf, PathBuf)],
+        texts: &[(PathBuf, String)],
+    ) -> IdeResult<FileRenameEdits> {
+        let java = LanguageId::new("java");
+        let targets = self.java_targets(copies.iter().map(|(from, _)| from));
+        let unsure = |path: &Path| {
+            IdeError::invalid(format!(
+                "{} has unsaved changes or is open in another way than as this Java file",
+                path.display()
+            ))
+        };
+        // Before `file_rename_edits` opens a sample file with the text on disk.
+        let mut held = Vec::new();
+        for t in &targets {
+            if !t.caps().open_close {
+                return Err(IdeError::invalid(format!("{} doesn't take the text of files", t.server.name)));
+            }
+            let mut opened = scope::TransientFiles::empty(self, t);
+            let mut versions = Vec::with_capacity(texts.len());
+            for (path, text) in texts {
+                let version = self.served_version(t, path, text).ok_or_else(|| unsure(path))?;
+                if version.is_none() && !opened.hold_alone(path, &java, text) {
+                    return Err(unsure(path));
+                }
+                versions.push(version);
+            }
+            held.push((opened, versions));
+        }
+        let edits = self
+            .file_rename_edits(targets.clone(), &with_kind(copies), DEFAULT_TIMEOUT, CancellationToken::new())
+            .await?;
+        for (t, (_, versions)) in targets.iter().zip(&held) {
+            for ((path, text), version) in texts.iter().zip(versions) {
+                // An editor may have opened, changed or closed the file meanwhile.
+                let taken = version.is_none() && !t.server.suppresses_diagnostics(path);
+                if taken || self.served_version(t, path, text).as_ref() != Some(version) {
+                    return Err(IdeError::invalid(format!("{} was changed meanwhile", path.display())));
+                }
+            }
+        }
+        Ok(edits)
+    }
+
+    /// The document and version at which an editor has `path` open on `t` with exactly `text`,
+    /// `Some(None)` when no editor has it open. `None`: open with another text, on another server
+    /// or through a link, or `t` was restarted.
+    fn served_version(&self, t: &Target, path: &Path, text: &str) -> Option<Option<(DocId, i32)>> {
+        t.server.running().filter(|run| run.generation == t.run.generation)?;
+        let docs = self.docs.lock();
+        let mut version = None;
+        for (id, d) in docs.iter().filter(|(_, d)| d.path == path || d.canonical == path) {
+            let served = d.servers.iter().any(|a| a.server.id == t.server.id && a.opened_gen == Some(t.run.generation));
+            if d.path != path || !served || d.text.as_str() != text {
+                return None;
+            }
+            version = Some((*id, d.version));
+        }
+        Some(version)
+    }
+
+    async fn file_rename_edits(
+        &self,
+        targets: Vec<Target>,
+        moves: &[(PathBuf, PathBuf, bool)],
+        timeout: Duration,
+        cancel: CancellationToken,
+    ) -> IdeResult<FileRenameEdits> {
         let mut out = FileRenameEdits::default();
         let mut svelte = WorkspaceEdit::default();
         for t in targets {
-            let Some(params) = Self::file_op_params(&t, "willRename", &moves) else {
+            let Some(params) = Self::file_op_params(&t, "willRename", moves) else {
                 if t.server.config.tsserver_project && t.caps().commands().iter().any(|c| c == ts_file_moves::COMMAND) {
                     out.servers.push(t.server.name.clone());
-                    let opened = self.open_for_file_op(&t, &moves);
-                    for (from, to, _) in &moves {
+                    let opened = self.open_for_file_op(&t, moves);
+                    for (from, to, _) in moves {
                         let r: IdeResult<Value> = self
                             .call(
                                 &t,
                                 "workspace/executeCommand",
                                 ts_file_moves::request(from, to),
                                 Some(&cancel),
-                                LONG_TIMEOUT,
+                                timeout,
                             )
                             .await;
                         match r {
@@ -5024,8 +5120,8 @@ impl LspManager {
                     drop(opened);
                 } else if t.server.name == svelte_file_moves::SERVER {
                     out.servers.push(t.server.name.clone());
-                    let opened = self.open_for_file_op(&t, &moves);
-                    for (from, to, _) in &moves {
+                    let opened = self.open_for_file_op(&t, moves);
+                    for (from, to, _) in moves {
                         if cancel.is_cancelled() {
                             return Err(IdeError::cancelled());
                         }
@@ -5035,7 +5131,7 @@ impl LspManager {
                                 svelte_file_moves::METHOD,
                                 svelte_file_moves::request(from, to),
                                 Some(&cancel),
-                                LONG_TIMEOUT,
+                                timeout,
                             )
                             .await;
                         // VS Code asks after the move; here the edits join the move's preview and
@@ -5044,13 +5140,7 @@ impl LspManager {
                         // there. Asking for the way back restores its project, whether the move is
                         // made or not; the documents it dropped are sent again.
                         let back: IdeResult<Value> = self
-                            .call(
-                                &t,
-                                svelte_file_moves::METHOD,
-                                svelte_file_moves::request(to, from),
-                                None,
-                                LONG_TIMEOUT,
-                            )
+                            .call(&t, svelte_file_moves::METHOD, svelte_file_moves::request(to, from), None, timeout)
                             .await;
                         if let Err(e) = back {
                             tracing::debug!("{}: {}: {e:?}", t.server.name, svelte_file_moves::METHOD);
@@ -5070,9 +5160,26 @@ impl LspManager {
                 continue;
             };
             out.servers.push(t.server.name.clone());
-            let opened = self.open_for_file_op(&t, &moves);
-            let r: IdeResult<Option<lsp::WorkspaceEdit>> =
-                self.call(&t, "workspace/willRenameFiles", params, Some(&cancel), LONG_TIMEOUT).await;
+            let opened = self.open_for_file_op(&t, moves);
+            let start = std::time::Instant::now();
+            let mut attempt = 0;
+            // A server still taking in a file change withdraws the answer (`ContentModified`).
+            let r: IdeResult<Option<lsp::WorkspaceEdit>> = loop {
+                let left = timeout.saturating_sub(start.elapsed());
+                match self.call(&t, "workspace/willRenameFiles", params.clone(), Some(&cancel), left).await {
+                    Err(e) if e.kind == ErrorKind::Cancelled && !cancel.is_cancelled() => {
+                        attempt += 1;
+                        if attempt >= RENAME_ATTEMPTS || start.elapsed() + RENAME_RETRY_DELAY >= timeout {
+                            break Err(IdeError::invalid(format!(
+                                "{} was still analysing a change and withdrew its answer",
+                                t.server.name
+                            )));
+                        }
+                        tokio::time::sleep(RENAME_RETRY_DELAY).await;
+                    }
+                    r => break r,
+                }
+            };
             drop(opened);
             match r {
                 Ok(Some(edit)) => out.edit.files.extend(convert::workspace_edit(&self.conv(t.enc()), edit).files),
@@ -5082,7 +5189,7 @@ impl LspManager {
             }
         }
         // After the others: what they already update is left out.
-        svelte_file_moves::merge(&mut out.edit, svelte, &moves);
+        svelte_file_moves::merge(&mut out.edit, svelte, moves);
         Ok(out)
     }
 
@@ -7195,6 +7302,11 @@ impl Drop for LspManager {
             }
         }
     }
+}
+
+/// `moves` with whether each is a folder.
+fn with_kind(moves: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf, bool)> {
+    moves.iter().map(|(from, to)| (from.clone(), to.clone(), from.is_dir())).collect()
 }
 
 /// Up to `limit` files below `dir` (hidden folders, `node_modules` and `target` skipped).

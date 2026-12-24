@@ -124,3 +124,51 @@ test("smooth caret follows the pointer during a drag and still glides a click", 
   await expect.poll(async () => (await caretState(page)).empty).toBe(true);
   await expect.poll(async () => (await caretState(page)).glide).toBe(true);
 });
+
+test("smooth caret animates mouse clicks after typing without cancellation from non-selection updates", async ({
+  workbench: page,
+}) => {
+  const editor = await openFromTree(page, "README.md");
+  await enableSmoothCaret(page);
+  await expect(editor).toHaveClass(/cm-openidea-caretMotion-gliding/);
+  await editor.locator(".cm-content").click();
+  await page.waitForTimeout(250);
+
+  const { a, b } = await linePoints(page, 0, 20);
+  await page.mouse.click(a.x, a.y);
+  await page.waitForTimeout(250);
+
+  // Typing disables glide so the caret snaps with input.
+  await page.keyboard.type("x");
+  await nextFrames(page);
+  expect((await caretState(page)).glide).toBe(false);
+
+  // Listen for transition lifecycle events and dispatch a non-selection update mid-glide.
+  await page.evaluate(async () => {
+    const controllerModule = "/src/editor/core/controller.ts";
+    const { editorController, useEditorStatus } = await import(/* @vite-ignore */ controllerModule);
+    const path = useEditorStatus.getState().status!.path;
+    const view = editorController().manager.get(path)!.primarySlot()!.view!;
+    const layer = view.scrollDOM.querySelector(":scope > .cm-cursorLayer") as HTMLElement;
+    const events: string[] = [];
+    (window as unknown as { __caretTransitions: string[] }).__caretTransitions = events;
+    layer.addEventListener("transitionstart", (e) => {
+      if (e.propertyName === "left") {
+        events.push("start");
+        // Simulate a background decoration/LSP refresh arriving during the glide.
+        view.dispatch({});
+      }
+    });
+    layer.addEventListener("transitionend", (e) => {
+      if (e.propertyName === "left") events.push("end");
+    });
+    layer.addEventListener("transitioncancel", (e) => {
+      if (e.propertyName === "left") events.push("cancel");
+    });
+  });
+
+  await page.mouse.click(b.x, b.y);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __caretTransitions: string[] }).__caretTransitions))
+    .toEqual(["start", "end"]);
+});

@@ -9,7 +9,7 @@ import { projectSession } from "@/platform/projectSession";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { ask, showError } from "@/workbench/messages";
 import { chooseTargetChangelist, moveToChangelist } from "./changelistsUi";
-import { setChangelistDraft, useCommit } from "./commitStore";
+import { rememberMessage, setChangelistDraft, useCommit } from "./commitStore";
 import { stripSlash } from "./model";
 import { isModalCommit, openCommit } from "./commitUi";
 import { rememberSetting } from "./confirmations";
@@ -94,13 +94,17 @@ async function rangeTouchesUpstream(
 // Undo Commit
 
 export async function undoCommit(commit: Commit) {
+  const session = projectSession();
+  const project = useVcs.getState().root;
   const repo = commitRepo(commit) ?? currentRepo();
   try {
     const branch = await call(commands.vcsBranchInfo(repo));
+    if (session !== projectSession()) return;
     const problem = undoCommitProblem(commit, branch);
     if (problem) return refuse("Cannot undo commit", problem);
 
     const published = await protectedHistoryProblem(repo, commit.id);
+    if (session !== projectSession()) return;
     if (published) return refuse("Cannot undo commit", published);
 
     const warnings = [
@@ -114,20 +118,28 @@ export async function undoCommit(commit: Commit) {
         okLabel: "Undo Commit",
         danger: true,
       });
-      if (!ok) return;
+      if (!ok || session !== projectSession()) return;
     }
 
     const staging = stagingAreaOn();
     const files = staging ? [] : await call(commands.vcsCommitFiles(repo, commit.id));
+    if (session !== projectSession()) return;
     const target = staging ? null : await chooseTargetChangelist(commit.summary);
-    if (!staging && target === null) return;
+    if ((!staging && target === null) || session !== projectSession()) return;
     const message = await runOp(
       tx`Undo commit ${short(commit.id)}`,
       () => call(commands.vcsUndoCommit(repo, commit.id)),
       {
         success: tx`Undid commit ${short(commit.id)} “${commit.summary}”`,
+        refresh: false,
       },
     );
+    if (session !== projectSession()) {
+      // The commit is gone: its message waits in the message history of its own project.
+      if (message !== undefined && project) rememberMessage(message, project);
+      return;
+    }
+    void refreshNow();
     if (message === undefined) return;
     if (target !== null) {
       const root = repo ?? useVcs.getState().root ?? "";
@@ -140,7 +152,7 @@ export async function undoCommit(commit: Commit) {
       useCommit.setState({ message });
     }
   } catch (error) {
-    refuse("Cannot undo commit", errorMessage(error));
+    if (session === projectSession()) refuse("Cannot undo commit", errorMessage(error));
   }
 }
 

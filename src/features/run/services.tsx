@@ -562,7 +562,12 @@ function groupConfigs(kind: string, folder?: string): RunConfig[] {
   });
 }
 
-/** Starts the group's stopped configurations in order: run (restarting the running ones first) or debug. */
+const MAX_CONCURRENT_LAUNCHES = 5;
+
+/**
+ * Starts the group's stopped configurations in display order, a few at a time: run (restarting the
+ * running ones first) or debug. Configurations that share a before-launch task start one after another.
+ */
 async function startAll(kind: string, restart: boolean, folder?: string, debug = false): Promise<void> {
   const root = useProject.getState().project?.root;
   const entries = groupConfigs(kind, folder).filter((c) => debug || !isDebugOnly(c));
@@ -577,20 +582,34 @@ async function startAll(kind: string, restart: boolean, folder?: string, debug =
       null,
     );
   }
-  for (const config of entries) {
-    if (useProject.getState().project?.root !== root) return;
-    const running = serviceSessions(useRun.getState().sessions, useDebugRunSessions.getState().serviceSessions);
-    if (running.some((s) => s.config.id === config.id && liveServiceSession(s))) continue;
-    try {
-      // oxlint-disable-next-line no-await-in-loop -- project changes cancel the loop and each iteration rechecks live sessions before starting
-      await (debug
-        ? executeActionOrThrow("run.debugConfig", { config, show: false })
-        : startRun(config, undefined, undefined, { show: false }));
-    } catch (e) {
-      const title = debug ? tx`Cannot debug '${config.name}'` : tx`Cannot run '${config.name}'`;
-      notifications().notify({ group: "run", level: "error", title, body: String(e) });
+  const pending = entries.map((config) => ({
+    config,
+    tasks: (config.beforeLaunch ?? []).map((t) => JSON.stringify([t.kind, t.target ?? "", t.projectDir ?? ""])),
+  }));
+  const activeTasks = new Set<string>();
+  const worker = async () => {
+    while (useProject.getState().project?.root === root) {
+      const index = pending.findIndex(({ tasks }) => tasks.every((task) => !activeTasks.has(task)));
+      // The rest wait for tasks that are running: the workers running them go on with the rest.
+      if (index === -1) return;
+      const { config, tasks } = pending.splice(index, 1)[0]!;
+      const running = serviceSessions(useRun.getState().sessions, useDebugRunSessions.getState().serviceSessions);
+      if (running.some((s) => s.config.id === config.id && liveServiceSession(s))) continue;
+      for (const task of tasks) activeTasks.add(task);
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- each worker starts one configuration at a time
+        await (debug
+          ? executeActionOrThrow("run.debugConfig", { config, show: false })
+          : startRun(config, undefined, undefined, { show: false }));
+      } catch (e) {
+        const title = debug ? tx`Cannot debug '${config.name}'` : tx`Cannot run '${config.name}'`;
+        notifications().notify({ group: "run", level: "error", title, body: String(e) });
+      } finally {
+        for (const task of tasks) activeTasks.delete(task);
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENT_LAUNCHES, entries.length) }, worker));
 }
 
 function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[] {
