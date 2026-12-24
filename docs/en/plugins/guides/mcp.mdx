@@ -107,7 +107,15 @@ This example uses `serde_json`, so add it to `Cargo.toml`.
   project without an open window, these return `invalid`.
 - Modal prompts (`pick`, `input`, `confirm`, file choosers), `read-clipboard`,
   `command-runner`, `run.start`, `workspace.open-project`, and plugin dialogs remain
-  reserved to commands and events and return `invalid` during an MCP call.
+  reserved to commands and events and return `invalid` during an MCP call. The next
+  item is the one exception.
+- A tool with `destructive = true` and `readOnly = false` may start a run through the plugin's own
+  [executor](/en/plugins/guides/commands): `host::execute_command("pluginExecutor.<plugin id>.run", Some(configuration_id))`,
+  or `.debug`. It needs `ide.commands` and an open project window, and the confirmation of the
+  call covers it. Success means the action ran, not that the run started: the IDE reports a
+  launch it refuses in the window, and an unknown id opens the configuration chooser there.
+  Before-launch tasks count towards the 5-second budget; past it the call fails, but the
+  launch goes on. OpenIDEA versions before API 1.26 return `invalid`.
 - A `destructive` call that the user rejects or cancels, or that has no window to ask in,
   fails.
 - If two enabled plugins normalise to the same tool name, both tools are withheld.

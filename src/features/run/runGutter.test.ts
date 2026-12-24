@@ -8,7 +8,7 @@ import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { cargoTargetsForFile, invalidateCargoTargets, loadCargoTargets, watchCargoTargets } from "./cargoTargets";
 import { activate } from "./index";
-import { gutterTestState, runGutter } from "./runGutter";
+import { gutterTestState, runGutter, targetMenuItems } from "./runGutter";
 import { useRun } from "./store";
 import { detectRunTargets, zigTargets } from "./targets";
 import { phpunitParser, rubyParser, zigParser, jsParser, type TestOutputParser } from "./testing";
@@ -239,6 +239,35 @@ describe("runGutter", () => {
     expect(runCargoTargets).toHaveBeenCalledTimes(4);
   });
 
+  it("titles a benchmark as one, without Debug, once only its attribute changed", async () => {
+    isTauri.mockReturnValue(true);
+    const target: CargoTarget = {
+      kind: "bench",
+      name: "parse",
+      packageName: "app",
+      manifestPath: `${ROOT}/Cargo.toml`,
+    };
+    runCargoTargets.mockResolvedValue({ status: "ok", data: { targets: [target], complete: true } });
+    const path = `${ROOT}/benches/parse.rs`;
+    const view = new EditorView({
+      doc: "#[test]\nfn sum() {}\n",
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "rust", uiMode: null, readOnly: false })],
+    });
+    const title = () => view.dom.querySelector('[role="button"][aria-label^="Run"]')?.getAttribute("aria-label");
+    try {
+      await expect.poll(title).toBe("Run test 'sum'");
+      view.dispatch({ changes: { from: 2, to: 6, insert: "bench" } });
+      await expect.poll(title).toBe("Run benchmark 'sum'");
+      const content = view.state.doc.toString();
+      const items = targetMenuItems({ line: 1, kind: "test", name: "sum", path: ["sum"], bench: true }, path, content);
+      const labels = items.flatMap((item) => ("label" in item ? [String(item.label)] : []));
+      expect(labels.filter((label) => /^(Run|Debug) /.test(label))).toEqual(["Run 'sum'"]);
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("matches the results of a C++ test by its new macro when only that changed", async () => {
     const path = `${ROOT}/test/unit_test.cpp`;
     const exe: RunConfig = {
@@ -270,6 +299,30 @@ describe("runGutter", () => {
       expect(icon()).toBe("gutter-run");
       view.dispatch({ changes: { from: 0, to: "TEST_F".length, insert: "TEST_P" } });
       await expect.poll(icon).toBe("gutter-run-passed");
+    } finally {
+      view.destroy();
+      clearTestStates();
+    }
+  });
+
+  it("runs a Rails test by its new description when only its spaces change", async () => {
+    const path = `${ROOT}/test/page_test.rb`;
+    const view = new EditorView({
+      doc: 'class PageTest < ActiveSupport::TestCase\n  test "a_b" do\n  end\nend\n',
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "ruby", uiMode: null, readOnly: false })],
+    });
+    const icons = () =>
+      [...view.dom.querySelectorAll('[role="button"][aria-label^="Run"] svg')].map((i) => i.getAttribute("data-icon"));
+    try {
+      await expect.poll(icons).toEqual(["gutter-run-all", "gutter-run"]);
+      const results = new TestResults();
+      results.apply([{ type: "result", path: ["PageTest", "test_0001_a b"], status: "passed" }]);
+      recordTestStates(results);
+      expect(icons()).toEqual(["gutter-run-passed", "gutter-run"]);
+      const at = view.state.doc.toString().indexOf("a_b");
+      view.dispatch({ changes: { from: at, to: at + 3, insert: "a b" } });
+      await expect.poll(icons).toEqual(["gutter-run-passed", "gutter-run-passed"]);
     } finally {
       view.destroy();
       clearTestStates();

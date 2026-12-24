@@ -577,9 +577,10 @@ export function cancelTask() {
   if (t) void commands.cancelRequest(t.request);
 }
 
-export const pullImage = (connId: string, reference: string) =>
+/** `platform` (`linux/amd64`) asks for that variant instead of the daemon's own. */
+export const pullImage = (connId: string, reference: string, platform: string | null = null) =>
   task(connId, `Pulling ${reference}…`, tx`Could not pull ${reference}`, (r, out) =>
-    call(commands.dockerPull(r, endpointOf(connId), reference, out)),
+    call(commands.dockerPull(r, endpointOf(connId), reference, platform, out)),
   );
 
 /** IDEA's Push Image: `source` tagged as `target` when they differ, then pushed. */

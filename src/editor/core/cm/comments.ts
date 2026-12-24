@@ -4,15 +4,17 @@
  */
 import {
   EditorSelection,
+  EditorState,
   Facet,
+  Prec,
   countColumn,
   type ChangeSpec,
-  type EditorState,
   type SelectionRange,
 } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
 import { indentString, syntaxTree } from "@codemirror/language";
-import { toggleBlockComment, toggleComment } from "@codemirror/commands";
+import type { SyntaxNode } from "@lezer/common";
+import { toggleBlockComment, toggleBlockCommentByLine, toggleComment } from "@codemirror/commands";
 import { offsetAtVisibleColumn, visibleColumn } from "./visibleColumn";
 
 /** Code Style › <Language> › Code Generation › Comment Code. */
@@ -24,6 +26,20 @@ export interface LineCommentStyle {
 export const lineCommentStyle = Facet.define<LineCommentStyle, LineCommentStyle>({
   combine: (values) => values[0] ?? { atFirstColumn: true, addSpace: false },
 });
+
+const JS_COMMENT = [{ commentTokens: { line: "//", block: { open: "/*", close: "*/" } } }];
+
+/**
+ * JSX comments out children as `{/* … *\/}`, and CodeMirror offers those tokens at every JSX node.
+ * Inside a tag (between attributes) and inside `{…}` only JavaScript's own comments are valid.
+ */
+export const jsxCodeComments = Prec.high(
+  EditorState.languageData.of((state, pos, side) => {
+    let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side);
+    while (node && (node.from >= pos || node.to <= pos)) node = node.parent;
+    return node && /^JSX(?!Element$|Text$)/.test(node.name) ? JS_COMMENT : [];
+  }),
+);
 
 function lineToken(state: EditorState, pos: number): string | undefined {
   return state.languageDataAt<{ line?: string }>("commentTokens", pos)[0]?.line;
@@ -535,7 +551,8 @@ function blockCommentLines(view: EditorView): boolean {
     });
     return true;
   }
-  return toggleComment(view);
+  // Each line by its own tokens; `toggleComment` goes by the main selection's alone.
+  return toggleBlockCommentByLine(view) || toggleComment(view);
 }
 
 // --- Enter in a line comment ------------------------------------------------------

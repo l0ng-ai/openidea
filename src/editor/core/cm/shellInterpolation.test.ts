@@ -57,6 +57,63 @@ describe("shell interpolation", () => {
     expect(result.filter((item) => item.text === "echo")).toHaveLength(2);
   });
 
+  /** Whether the line after `script` is read as code. */
+  const codeAfter = (script: string) =>
+    tokens(`${script}\ncurl`).some(
+      (item) => item.text === "curl" && item.cls === token("", tags.standard(tags.variableName)).cls,
+    );
+
+  it("reads << in a (( … )) command as a shift", () => {
+    const result = tokens("(( flags |= 1 << 3 ))");
+    expect(result).toContainEqual(token("flags", tags.variableName));
+    expect(result).toContainEqual(token("<<", tags.operator));
+    expect(result).toContainEqual(token("3", tags.number));
+    for (const script of [
+      "((x=1<<n))",
+      "for ((i = 1 << 4; i > (a * (b)); i--)); do :; done",
+      "if (( a << 1 )); then :; fi",
+      "ls && ! (( a << 1 ))",
+      "x=$( (( a << 1 )) && id)",
+      "case $a in b) ((x <<= 1)) ;; esac",
+      "double() (( n = $1 << 1 ))",
+      "x=${y:1<<2}",
+      "x=$((1 << 2))",
+    ])
+      expect(codeAfter(script), script).toBe(true);
+  });
+
+  it("still reads a heredoc in nested subshells and next to arithmetic", () => {
+    for (const script of [
+      "((cat <<E); (id))",
+      "( (cat <<E) )",
+      "(( a << 1 )) && cat <<E",
+      "[[ $x =~ ((a|b)) ]] && cat <<E",
+    ]) {
+      expect(codeAfter(script), script).toBe(false);
+      expect(codeAfter(`${script}\nit's\nE`), script).toBe(true);
+    }
+    expect(codeAfter("x=${ cat <<E\nit's\nE\n}")).toBe(true);
+  });
+
+  it("doesn't take other double parentheses for arithmetic", () => {
+    for (const script of [
+      "[[ $x =~ ((ab|c)) ]]",
+      "[[ $x =~ d|((ab|c)) ]]",
+      "[[ $x && ((-f ab || -d c)) ]]",
+      "ls !((ab|c))",
+      '((echo "ab))"); id)',
+      "((echo ab \\)); id)",
+    ]) {
+      expect(tokens(script), script).not.toContainEqual(token("ab", tags.variableName));
+      expect(codeAfter(`${script}\nid # it's`), script).toBe(true);
+    }
+    expect(tokens("[[ $x ]] && ((ab << 1))")).toContainEqual(token("ab", tags.variableName));
+  });
+
+  it("ends arithmetic with its line when the line is too long to read", () => {
+    expect(codeAfter(`(( a = 1${" + 1".repeat(3000)} ))\nid # it's`)).toBe(true);
+  });
+
   it("leaves single quotes, escaped dollars, comments and heredocs intact", () => {
     for (const doc of ["echo '$name ${count}'", 'echo "\\$name"', '# "${count}"', "cat <<'EOF'\n$name ${count}\nEOF"]) {
       expect(tokens(doc).some((item) => item.cls === openideaHighlightStyle.style([tags.special(tags.brace)]))).toBe(
