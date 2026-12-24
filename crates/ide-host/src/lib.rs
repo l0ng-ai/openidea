@@ -223,6 +223,12 @@ struct ShutdownWork {
     retired: Option<Arc<Project>>,
 }
 
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// `projects` without the repeats of a project shown in several windows.
 pub(crate) fn unique(projects: impl Iterator<Item = Arc<Project>>) -> Vec<Arc<Project>> {
     let mut out: Vec<Arc<Project>> = Vec::new();
