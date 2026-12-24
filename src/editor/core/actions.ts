@@ -1003,7 +1003,7 @@ const schemeSwitch = (id: string, title: string, key: SchemeSwitch, keywords: st
  * Opens the menu a right-click opens: at the caret of the focused editor, on the selected row of a
  * list or tree, else on the focused element.
  */
-function showContextMenu() {
+function showContextMenuAtFocus() {
   const active = document.activeElement;
   if (!active) return;
   const at = (target: Element, x: number, y: number) =>
@@ -2492,7 +2492,7 @@ export function registerEditorActions(): () => void {
       title: "Show Context Menu",
       category: "Edit",
       keywords: ["context menu", "right click", "popup menu"],
-      run: showContextMenu,
+      run: showContextMenuAtFocus,
     },
     {
       id: "file.save",
