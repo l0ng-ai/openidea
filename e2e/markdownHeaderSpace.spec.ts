@@ -10,7 +10,7 @@ test("a Markdown heading without a space after its marker is underlined, and Alt
     const { editorService } = await import(contributionsPath);
     const source = "/dev/acme-api/guide.md";
     docBackend().files.set(source, "# Guide\n\n##Notes on it\n");
-    await editorService().openFile(source, { selection: { line: 3, col: 3 }, focus: true });
+    await editorService().openFile(source, { selection: { line: 2, col: 3 }, focus: true });
   });
   await stubDesktop(page);
   await page.evaluate(() => {
