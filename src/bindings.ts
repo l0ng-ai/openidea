@@ -10049,6 +10049,8 @@ export type DbColumnInfo = {
 	primaryKey: boolean,
 	/**  `None` when it has none, or the engine keeps no comments. */
 	comment?: string | null,
+	/**  The constraint that holds the default, which SQL Server drops by name. `None` on the other engines. */
+	defaultConstraint?: string | null,
 };
 
 /**  The schema model SQL completion and resolution work from. */

@@ -991,10 +991,29 @@ function propertySql(
 }
 
 /**
+ * SQL Server's statements for a changed column, named `name` by now. `alter column` takes the type and
+ * nullability together. The default is a constraint, and has to go for as long as the type changes.
+ */
+function alterSqlServerColumn(q: string, name: string, c: ColumnDraft, o: DbColumnInfo): string[] {
+  const type = c.dataType.trim() || o.dataType;
+  const value = c.default.trim();
+  const typeChanged = type !== o.dataType;
+  const defaultChanged = value !== (o.default ?? "").trim();
+  const col = ident("sqlServer", name);
+  const named = o.defaultConstraint ? ident("sqlServer", o.defaultConstraint) : "";
+  const out: string[] = [];
+  if (named && (typeChanged || defaultChanged)) out.push(`alter table ${q} drop constraint ${named};`);
+  if (typeChanged || c.notNull !== !o.nullable)
+    out.push(`alter table ${q} alter column ${col} ${type} ${c.notNull ? "not null" : "null"};`);
+  if (value && (defaultChanged || (named && typeChanged)))
+    out.push(`alter table ${q} add ${named ? `constraint ${named} ` : ""}default ${value} for ${col};`);
+  return out;
+}
+
+/**
  * The statements turning the table `table` into `name` with `columns`
  * (Modify Table): renames, added / dropped columns, and — PostgreSQL / MySQL /
- * Oracle / Snowflake — type, nullability, default and comment changes, and the table's comment;
- * SQL Server takes a type change (which carries the column's nullability) and a column's first default;
+ * SQL Server / Oracle / Snowflake — type, nullability, default and comment changes, and the table's comment;
  * with `keys`, the primary key, unique keys, indexes, checks and foreign keys (see `keySupport`); with `properties`,
  * the engine, owner, tablespace, storage options and persistence (see `propertySupport`).
  */
@@ -1030,6 +1049,7 @@ export function alterTableSql(
       continue;
     }
     if (c.dropped) {
+      if (o.defaultConstraint) out.push(`alter table ${q()} drop constraint ${ident(driver, o.defaultConstraint)};`);
       out.push(`alter table ${q()} drop column ${ident(driver, o.name)};`);
       continue;
     }
@@ -1065,17 +1085,7 @@ export function alterTableSql(
     }
     if (driver === "sqlServer") {
       if (renamed) out.push(spRename(`${q()}.${ident(driver, o.name)}`, c.name, "COLUMN"));
-      const col = ident(driver, renamed ? c.name : o.name);
-      const type = c.dataType.trim();
-      // T-SQL's ALTER COLUMN restates the type, and makes the column nullable when NULL / NOT NULL
-      // is left out, so both go in one statement. A nullability change alone has no type to
-      // restate: `INFORMATION_SCHEMA.COLUMNS` reports `varchar` for a `varchar(20)` column.
-      if (type && type !== o.dataType)
-        out.push(`alter table ${q()} alter column ${col} ${type} ${c.notNull ? "not null" : "null"};`);
-      // A default is a constraint of its own here, named by the server when the statement doesn't;
-      // introspection doesn't read that name back, so only a column's first default can be written.
-      if (c.default.trim() && !(o.default ?? "").trim())
-        out.push(`alter table ${q()} add default ${c.default.trim()} for ${col};`);
+      out.push(...alterSqlServerColumn(q(), renamed ? c.name : o.name, c, o));
       continue;
     }
     if (renamed) out.push(`alter table ${q()} rename column ${ident(driver, o.name)} to ${ident(driver, c.name)};`);
