@@ -110,19 +110,12 @@ fn missing_source(module: &Path, package: &str, name: &str) -> PathBuf {
 }
 
 fn find_source(module: &Path, package: &str, name: &str) -> Option<PathBuf> {
-    let rel = source_path(package, name);
     if let Ok(sets) = std::fs::read_dir(module.join("src")) {
         let mut sets: Vec<PathBuf> = sets.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         // `main` first, so a class compiled from main sources does not resolve into tests.
         sets.sort_by_key(|p| (!p.ends_with("main"), p.clone()));
         for set in sets {
-            let roots = LANGS.iter().map(|lang| set.join(lang));
-            if let Some(found) = roots.clone().map(|root| root.join(&rel)).find(|p| p.is_file()) {
-                return Some(found);
-            }
-            if name.ends_with(".kt")
-                && let Some(found) = locate_without_root_package(roots, package, name)
-            {
+            if let Some(found) = source_in(LANGS.iter().map(|lang| set.join(lang)), package, name) {
                 return Some(found);
             }
         }
@@ -247,6 +240,16 @@ fn artifact_id(pom: &str) -> Option<String> {
     }
 }
 
+/// The file `name` of `package` in the source roots `roots`.
+pub(crate) fn source_in(roots: impl Iterator<Item = PathBuf> + Clone, package: &str, name: &str) -> Option<PathBuf> {
+    let rel = source_path(package, name);
+    roots
+        .clone()
+        .map(|root| root.join(&rel))
+        .find(|p| p.is_file())
+        .or_else(|| name.ends_with(".kt").then(|| locate_without_root_package(roots, package, name)).flatten())
+}
+
 /// `com/example/app/ui/Main.kt` kept as `ui/Main.kt` because every file is in `com.example.app`.
 /// Another package may have a file at that place, so the file has to declare `package`.
 fn locate_without_root_package(
@@ -320,8 +323,12 @@ pub(crate) fn parse_project_into(xml: &str, module: &Path, root: &Path, acc: &mu
     })
 }
 
-/// `source` gives the file for a group (empty: none), a package and a file name.
-fn parse_with(xml: &str, acc: &mut Accumulator, source: impl Fn(&str, &str, &str) -> PathBuf) -> IdeResult<()> {
+/// `source` gives the file for a group (empty: none), a package and a file name; `None` leaves it out.
+pub(crate) fn parse_with<S: Into<Option<PathBuf>>>(
+    xml: &str,
+    acc: &mut Accumulator,
+    source: impl Fn(&str, &str, &str) -> S,
+) -> IdeResult<()> {
     let mut reader = Reader::from_str(xml);
     let mut group = String::new();
     let mut package = String::new();
@@ -334,9 +341,10 @@ fn parse_with(xml: &str, acc: &mut Accumulator, source: impl Fn(&str, &str, &str
                 "package" => package = attr(&e, "name").unwrap_or_default(),
                 "sourcefile" => {
                     let name = attr(&e, "name").unwrap_or_default();
-                    let path = source(&group, &package, &name);
-                    acc.declare_file(&path)?;
-                    file = Some(path);
+                    file = source(&group, &package, &name).into();
+                    if let Some(path) = &file {
+                        acc.declare_file(path)?;
+                    }
                 }
                 "line" => {
                     let Some(f) = file.as_deref() else { continue };
