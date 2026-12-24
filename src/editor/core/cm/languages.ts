@@ -970,6 +970,10 @@ const EXTRA_SUPPORT: Record<string, Extension[]> = {
   Vue: [jsChainIndent],
 };
 
+/** The language's name on the view's element, for a Color Scheme's own colours of that language. */
+export const languageAttribute = (desc: LanguageDescription) =>
+  EditorView.editorAttributes.of({ "data-language": desc.name });
+
 function patchSupport(desc: LanguageDescription, support: LanguageSupport): LanguageSupport {
   const extra = EXTRA_TAGS[desc.name];
   const props = [...(extra ? [styleTags(extra)] : []), ...(EXTRA_PROPS[desc.name] ?? [])];
@@ -985,7 +989,7 @@ function patchSupport(desc: LanguageDescription, support: LanguageSupport): Lang
     injected?.support ?? support.support,
     ...(EXTRA_SUPPORT[desc.name] ?? []),
     docCommentTags(desc.name),
-    EditorView.editorAttributes.of({ "data-language": desc.name }),
+    languageAttribute(desc),
   ]);
   // `loadedSupport` reads `desc.support` synchronously; keep it on the patched instance.
   (desc as { support: LanguageSupport | undefined }).support = result;

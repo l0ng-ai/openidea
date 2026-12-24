@@ -1,6 +1,6 @@
 //! The names of the last commands the pages called and events they were sent, for the log line of a
-//! web engine crash: a page that runs out of memory can't say what it was doing. Names, sizes and
-//! ages only, never arguments or content.
+//! web engine crash or a jump in its memory: a page that runs out of memory can't say what it was
+//! doing. Names, sizes and ages only, never arguments or content.
 
 use parking_lot::Mutex;
 use std::collections::VecDeque;
@@ -8,6 +8,9 @@ use std::fmt::Write;
 use std::time::{Duration, Instant};
 
 const KEPT: usize = 40;
+const MB: usize = 1024 * 1024;
+/// Growth of the app's memory between two samples that is logged.
+const JUMP: u64 = 512 * MB as u64;
 
 static RECENT: Mutex<Trace> = Mutex::new(Trace(VecDeque::new()));
 
@@ -45,8 +48,8 @@ impl Trace {
             if call.count > 1 {
                 let _ = write!(out, " x{}", call.count);
             }
-            if call.bytes >= 1024 * 1024 {
-                let _ = write!(out, " {} MB", call.bytes / (1024 * 1024));
+            if call.bytes >= MB {
+                let _ = write!(out, " {} MB", call.bytes / MB);
             }
             let age: Duration = now.saturating_duration_since(call.last);
             let _ = write!(out, " -{:.1}s", age.as_secs_f64());
@@ -65,12 +68,33 @@ pub fn note_event(json: &str) {
     RECENT.lock().note(&format!("event:{name}"), json.len(), Instant::now());
 }
 
+/// Data streamed to a page over a channel. Only large messages: terminal output would push out the rest.
+pub fn note_channel(bytes: usize) {
+    if bytes >= MB {
+        RECENT.lock().note("channel", bytes, Instant::now());
+    }
+}
+
+/// Logs what the pages were doing when the app's memory (its own and the web engine's) grew a lot
+/// since the last sample.
+pub fn note_memory(bytes: u64) {
+    static LAST: Mutex<Option<u64>> = Mutex::new(None);
+    let last = LAST.lock().replace(bytes);
+    if let Some(before) = last.filter(|&before| jumped(before, bytes)) {
+        let mb = |bytes: u64| bytes / MB as u64;
+        tracing::warn!(before_mb = mb(before), after_mb = mb(bytes), recent_ipc = %recent(), "memory use jumped");
+    }
+}
+
+fn jumped(before: u64, after: u64) -> bool {
+    after.saturating_sub(before) >= JUMP
+}
+
 fn event_name(json: &str) -> &str {
     json.strip_prefix(r#"{"type":""#).and_then(|rest| rest.split('"').next()).unwrap_or("?")
 }
 
 /// What the pages were last doing, newest first.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn recent() -> String {
     RECENT.lock().describe(Instant::now())
 }
@@ -99,6 +123,13 @@ mod tests {
         }
         assert_eq!(trace.0.len(), KEPT);
         assert_eq!(trace.0.front().unwrap().name, "c5");
+    }
+
+    #[test]
+    fn only_a_large_growth_is_a_jump() {
+        assert!(jumped(300 * MB as u64, 2240 * MB as u64));
+        assert!(!jumped(300 * MB as u64, 700 * MB as u64));
+        assert!(!jumped(2240 * MB as u64, 300 * MB as u64));
     }
 
     #[test]

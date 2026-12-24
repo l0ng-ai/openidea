@@ -8,6 +8,7 @@ const ipc = vi.hoisted(() => {
   return {
     ok,
     runStop: vi.fn(() => ok(null)),
+    runList: vi.fn(async () => []),
     debugStep: vi.fn(() => ok(null)),
     debugStepInstruction: vi.fn(() => ok(null)),
     debugResume: vi.fn(() => ok(null)),
@@ -86,7 +87,7 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
   };
 });
 
-import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
+import { executeAction, executeActionOrThrow, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
 import type { DebugCapabilities, RunConfig } from "@/platform/ipc";
@@ -96,6 +97,7 @@ import {
   provideToolWindowService,
   type ToolWindowService,
 } from "@/workbench/contributions";
+import { clearNotifications, notify as showNotification } from "@/workbench/notificationStore";
 import { registerDebugActions } from "../actions";
 import { breakpointsOf, loadBreakpoints, toggleBreakpoint, updateBreakpoint } from "../breakpoints/store";
 import {
@@ -1064,5 +1066,42 @@ it("reports Java Debug save failures and does not start the adapter", async () =
   });
   expect(ipc.debugStart).not.toHaveBeenCalled();
   expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "save failed" }));
+  useProject.setState({ project: null });
+});
+
+it("tells the agent at once why its debug configuration did not start", async () => {
+  provideNotificationService({ notify: showNotification });
+  useProject.setState({ project: { root: "/p" } as never });
+  setContext("projectOpen", true);
+  // Run's Debug action reaches the debugger through `debug.startConfig`, which reports to the user.
+  const unregister = registerActions([
+    {
+      id: "run.debugConfig",
+      title: "Debug",
+      run: async ({ arg }) => void (await executeAction("debug.startConfig", arg)),
+    },
+  ]);
+  const onStarted = vi.fn();
+  const config = {
+    id: "app",
+    name: "App",
+    kind: "application",
+    command: "java",
+    args: ["a.Main"],
+    cwd: null,
+    module: "",
+    env: {},
+    detected: false,
+    isTest: false,
+    debugAdapter: "java-debug",
+  };
+  saveAll.mockRejectedValueOnce(new Error("save failed"));
+  await expect(executeActionOrThrow("debug.mcpStart", { config, onStarted })).rejects.toThrow(
+    "Cannot start debugging: save failed",
+  );
+  expect(onStarted).not.toHaveBeenCalled();
+  unregister();
+  clearNotifications();
+  clearContext("projectOpen");
   useProject.setState({ project: null });
 });

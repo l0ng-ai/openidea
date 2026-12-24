@@ -1794,3 +1794,114 @@ fn reads_the_idea_projects_inside_the_opened_folder() {
     assert_eq!(bbb.extras.module.as_deref(), Some("group/bbb"));
     assert_eq!(cwd(bbb), Some(PathBuf::from("group/bbb/run")));
 }
+
+/// Goals, profiles, working directory and environment, and the options IDEA passes to Maven for the
+/// configuration's own Maven and runner settings.
+#[test]
+fn maven_configurations_are_converted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "api/pom.xml", "<project/>");
+    write(
+        &root,
+        ".idea/runConfigurations/deploy.xml",
+        r#"<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="deploy" type="MavenRunConfiguration" factoryName="Maven">
+    <MavenSettings>
+      <option name="myGeneralSettings" />
+      <option name="myRunnerSettings" />
+      <option name="myRunnerParameters">
+        <MavenRunnerParameters>
+          <option name="cmdOptions" />
+          <option name="profiles"><set /></option>
+          <option name="goals"><list><option value="clean" /><option value="deploy" /></list></option>
+          <option name="pomFileName" value="pom.xml" />
+          <option name="profilesMap">
+            <map><entry key="snapshot" value="true" /><entry key="dev" value="false" /></map>
+          </option>
+          <option name="workingDirPath" value="$PROJECT_DIR$" />
+        </MavenRunnerParameters>
+      </option>
+    </MavenSettings>
+    <method v="2" />
+  </configuration>
+</component>"#,
+    );
+    write(
+        &root,
+        ".idea/workspace.xml",
+        &workspace(
+            r#"    <configuration name="api" type="MavenRunConfiguration" factoryName="Maven">
+      <MavenSettings>
+        <option name="myGeneralSettings">
+          <MavenGeneralSettings>
+            <option name="workOffline" value="true" />
+            <option name="outputLevel" value="INFO" />
+            <option name="threads" value="2C" />
+            <option name="userSettingsFile" value="$PROJECT_DIR$/ci/settings.xml" />
+          </MavenGeneralSettings>
+        </option>
+        <option name="myRunnerSettings">
+          <MavenRunnerSettings>
+            <option name="environmentProperties"><map><entry key="STAGE" value="$HOME and more" /></map></option>
+            <option name="jreName" value="17" />
+            <option name="mavenProperties"><map><entry key="revision" value="1.2" /></map></option>
+            <option name="skipTests" value="true" />
+            <option name="vmOptions" value="-Xmx2g" />
+          </MavenRunnerSettings>
+        </option>
+        <option name="myRunnerParameters">
+          <MavenRunnerParameters>
+            <option name="cmdOptions" value="-am &quot;-Dtitle=a b&quot;" />
+            <option name="projectsCmdOptionValues"><list><option value="core" /><option value="web" /></list></option>
+            <option name="profiles"><set><option value="ci" /></set></option>
+            <option name="goals"><list><option value="package" /></list></option>
+            <option name="pomFileName" value="pom-ci.xml" />
+            <option name="workingDirPath" value="$PROJECT_DIR$/api/pom.xml" />
+          </MavenRunnerParameters>
+        </option>
+      </MavenSettings>
+    </configuration>
+    <configuration name="empty" type="MavenRunConfiguration" factoryName="Maven">
+      <MavenSettings>
+        <option name="myRunnerParameters"><MavenRunnerParameters /></option>
+      </MavenSettings>
+    </configuration>"#,
+        ),
+    );
+
+    let r = import_from(&root, &[]);
+
+    let deploy = get(&r, "deploy");
+    assert_eq!((deploy.kind.as_str(), deploy.command.as_str()), ("maven", "mvn"));
+    assert_eq!(deploy.args, s(&["clean", "deploy", "-P", "snapshot,!dev"]));
+    assert_eq!(deploy.cwd, None);
+    assert!(ignored(&r, "deploy").is_empty());
+
+    let api = get(&r, "api");
+    assert_eq!(
+        api.args,
+        s(&[
+            "package",
+            "-f",
+            "pom-ci.xml",
+            "-pl",
+            "core,web",
+            "-am",
+            "-Dtitle=a b",
+            "-P",
+            "ci",
+            "-DskipTests=true",
+            "-Drevision=1.2",
+            "--offline",
+            "-T",
+            "2C",
+            "-s",
+            "../ci/settings.xml",
+        ])
+    );
+    assert_eq!(api.env["STAGE"], "$HOME and more");
+    assert_eq!(api.env["MAVEN_OPTS"], "-Xmx2g");
+    assert_eq!(ignored(&r, "api"), ["JRE"]);
+    assert!(r.imported.iter().all(|c| c.config.name != "empty"));
+}

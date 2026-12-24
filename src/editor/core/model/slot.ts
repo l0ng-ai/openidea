@@ -36,7 +36,14 @@ import { showContextMenu } from "@/ui";
 import { usePlatform } from "@/platform/platformInfo";
 import { alignScrollOnWayland } from "../cm/alignScrollOnWayland";
 import { appearanceEffects, baseExtensions, compartments, contributionExtensions, prefsOf } from "../cm/setup";
-import { effectiveAppearance, localAppearanceField, setLocalAppearance, type LocalAppearanceKey } from "../cm/prefs";
+import {
+  effectiveAppearance,
+  fontZoomVersion,
+  localAppearanceField,
+  setLocalAppearance,
+  showSharedFontZoom,
+  type LocalAppearanceKey,
+} from "../cm/prefs";
 import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/localAppearance";
 import { openideaHighlightStyle } from "../cm/highlight";
 import { syntaxHighlighting } from "@codemirror/language";
@@ -129,6 +136,8 @@ export class EditorSlot {
   private pendingReveal: Reveal | null = null;
   /** `restoreView` scrolled the view (a reopened tab); a navigation may still reveal its target after. */
   private restoredScroll = false;
+  /** `fontZoomVersion` when the view was last shown. */
+  private zoomVersion = fontZoomVersion();
   /** First visible line (0-based) when the view was last unmounted. */
   private savedTopLine: number | undefined;
   private contributionsVersion: number;
@@ -338,6 +347,7 @@ export class EditorSlot {
       if (this.scroll) view.dispatch({ effects: this.scroll });
     }
     this.scroll = null;
+    showSharedFontZoom(view, this.zoomVersion);
     const path = this.host.locateTab?.(this.tabId)?.tab.input.path;
     this.handle = {
       view,
@@ -361,6 +371,7 @@ export class EditorSlot {
     if (this.handle) _removeEditor(this.handle);
     this.handle = null;
     this.view = null;
+    this.zoomVersion = fontZoomVersion();
     this.kept = view;
     if (!keep) return this.release();
     view.dom.remove();

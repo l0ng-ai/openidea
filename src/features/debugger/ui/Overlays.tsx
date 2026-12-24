@@ -50,7 +50,7 @@ import {
   updateBreakpoint,
   useBreakpoints,
 } from "../breakpoints/store";
-import { activeSession, addWatch, evaluate, isLive, startSession, useDebug } from "../state";
+import { activeSession, addWatch, evaluate, isLive, selectedFrame, startSession, useDebug } from "../state";
 import { markObject } from "../objectMarks";
 import { cancelSmartStep, chooseStepTarget, smartStepAnchor } from "../editor/smartStep";
 import { AmbiguousClassError, rememberImport } from "../classImports";
@@ -1204,6 +1204,12 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
   } as CSSProperties;
   const session = useDebug((s) => (s.active != null ? s.sessions[s.active] : undefined));
   const paused = session?.status === "paused";
+  // A step leaves the session without frames until it stops: the last frame's language stays meanwhile.
+  const live = session && isLive(session) ? session : null;
+  const frame = live && selectedFrame(live);
+  const [last, setLast] = useState<{ session?: number; path?: string | null }>({});
+  const languagePath = frame || last.session !== live?.id ? frame?.path : last.path;
+  if (last.session !== live?.id || last.path !== languagePath) setLast({ session: live?.id, path: languagePath });
   const close = () => useOverlays.setState({ evaluate: null });
   const completion = useExpressionCompletion(field, expression, setExpression, session);
   const run = async () => {
@@ -1297,6 +1303,8 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
             <TextField
               ref={field}
               path="openidea://debug-evaluate"
+              // The selected frame evaluates the expression, so its language colours it.
+              languagePath={languagePath}
               textKeys
               className={styles.evalInput}
               value={expression}

@@ -992,7 +992,7 @@ impl Host {
                     }
                     let (ignored, ignored_gone) = ignored_changes(batch);
                     index.ignore_rules_changed(&batch.ignore_rules);
-                    index.update(&[&changed[..], &ignored].concat(), &[&batch.removed[..], &ignored_gone].concat());
+                    index.update(&reported(batch, &changed, &ignored), &reported(batch, &batch.removed, &ignored_gone));
                     kotlin_bridge.files_changed(changed.iter().chain(&batch.removed));
                     phpstan.files_removed(batch.removed.iter());
                     swiftlint.files_removed(batch.removed.iter());
@@ -1031,7 +1031,11 @@ impl Host {
                     {
                         documents.redetect_languages();
                     }
-                    record_external_changes(&history, &changed, &batch.removed);
+                    record_external_changes(
+                        &history,
+                        &reported(batch, &changed, &[]),
+                        &reported(batch, &batch.removed, &[]),
+                    );
                     // The project's settings file, edited outside the Settings UI (it may be ignored).
                     if let Some(file) = &settings_file
                         && changed.iter().chain(&batch.removed).chain(&batch.ignored).any(|p| p == file)
@@ -1041,17 +1045,20 @@ impl Host {
                     }
                     if trusted.load(Ordering::Acquire) {
                         // An ignored folder that appears is reported as created too.
-                        let changed = changed.iter().filter(|p| !batch.ignored.contains(p)).cloned().collect();
+                        let mut changed = reported(batch, &changed, &[]);
+                        changed.retain(|p| !batch.ignored.contains(p));
                         let (runtime, remote, root) = (&runtime, remote.clone(), root.clone());
                         upload_external(runtime, remote, &settings, root, host.clone(), changed, sink.clone());
                     }
-                    if trusted.load(Ordering::Acquire) && !batch.removed.is_empty() {
+                    // A folder goes with its files, and a mapped one stays: don't delete those one by one.
+                    let removed = reported(batch, &batch.removed, &[]);
+                    if trusted.load(Ordering::Acquire) && !removed.is_empty() {
                         delete_deployed(
                             &runtime,
                             remote.clone(),
                             settings.clone(),
                             root.clone(),
-                            batch.removed.clone(),
+                            removed,
                             sink.clone(),
                         );
                     }
@@ -1291,6 +1298,8 @@ impl Host {
                 }),
             )?
         };
+        let known = index.clone();
+        watcher.set_known_files(Box::new(move |folders, limit| known.files_below(folders, limit)));
         let watcher = Arc::new(watcher);
         let _ = watcher_weak.set(Arc::downgrade(&watcher));
         if let Some(reason) = watcher.polling() {
@@ -3332,6 +3341,13 @@ impl Project {
 /// Files the watcher reports per batch that Local History snapshots.
 const HISTORY_BATCH_LIMIT: usize = 500;
 
+/// The paths of both lists without those filled in for a renamed or moved folder. For whoever
+/// handles the folder as a whole (the index, uploads, remote deletions) or takes a limited number
+/// of paths (Local History); everyone else looks for particular files and gets them all.
+fn reported(batch: &ide_vfs::FsBatch, paths: &[PathBuf], more: &[PathBuf]) -> Vec<PathBuf> {
+    paths.iter().chain(more).filter(|path| batch.with_folder.binary_search(path).is_err()).cloned().collect()
+}
+
 /// Local History for changes made outside the IDE (other tools, VCS, deletions).
 /// Contents equal to the last snapshot (e.g. the IDE's own saves) are skipped.
 /// The batch's ignored files (`.env`), split into those still on disk and those removed.
@@ -3515,9 +3531,12 @@ fn java_builds_changed(root: &Path, batch: &ide_vfs::FsBatch, lsp: &ide_lsp::Lsp
     let linked = |path: &PathBuf| {
         links.iter().any(|link| link.starts_with(path) || (path.parent() == Some(link) && is_java_build_file(path)))
     };
+    // A folder is searched with everything below it, so not again for each path filled in there.
     let searched = |path: &&PathBuf| {
-        path.strip_prefix(root)
-            .is_ok_and(|rel| !rel.iter().any(|name| ide_core::project_roots::is_skipped_dir(&name.to_string_lossy())))
+        batch.with_folder.binary_search(path).is_err()
+            && path.strip_prefix(root).is_ok_and(|rel| {
+                !rel.iter().any(|name| ide_core::project_roots::is_skipped_dir(&name.to_string_lossy()))
+            })
     };
     batch.rescan.is_some()
         || (batch.created.iter().chain(&batch.ignored_changes.created).filter(searched))
@@ -3773,6 +3792,7 @@ fn content_root_watcher(
     let (kotlin_bridge, phpstan, repos) = (kotlin_bridge.cloned(), phpstan.cloned(), Arc::downgrade(repos));
     let (index, documents, history, lsp) = (index.clone(), documents.clone(), history.clone(), lsp.clone());
     let (root, events) = (dir.to_path_buf(), sink.clone());
+    let known = index.clone();
     Watcher::start(
         dir,
         excludes.to_vec(),
@@ -3781,7 +3801,7 @@ fn content_root_watcher(
             let changed: Vec<PathBuf> = batch.created.iter().chain(&batch.modified).cloned().collect();
             let (ignored, ignored_gone) = ignored_changes(batch);
             index.ignore_rules_changed(&batch.ignore_rules);
-            index.update(&[&changed[..], &ignored].concat(), &[&batch.removed[..], &ignored_gone].concat());
+            index.update(&reported(batch, &changed, &ignored), &reported(batch, &batch.removed, &ignored_gone));
             // A workspace member's PHP language level follows its own composer.json.
             if composer_changed(&root, changed.iter().chain(&batch.removed))
                 || ts_config_changed(changed.iter().chain(&batch.removed))
@@ -3799,7 +3819,7 @@ fn content_root_watcher(
             if let Some(scope) = &batch.rescan {
                 documents.on_events_dropped(|path| scope.covers_file(path));
             }
-            record_external_changes(&history, &changed, &batch.removed);
+            record_external_changes(&history, &reported(batch, &changed, &[]), &reported(batch, &batch.removed, &[]));
             let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
             if let Some(repos) = repos.upgrade() {
                 forget_blames(repos.read().all(), &[&changed[..], &batch.removed, &batch.ignored, &vcs].concat());
@@ -3811,6 +3831,7 @@ fn content_root_watcher(
             }
         }),
     )
+    .inspect(|watcher| watcher.set_known_files(Box::new(move |folders, limit| known.files_below(folders, limit))))
     .map_err(|e| tracing::warn!("content root watcher {}: {e}", dir.display()))
     .ok()
 }
@@ -4033,8 +4054,14 @@ fn overlay_reported_roots(
     let mut out: Vec<SourceFolder> = Vec::new();
     // Another Android build variant's folders: static detection must not mark them either.
     let mut hidden: Vec<String> = Vec::new();
+    // An Android build reports every variant's folders of every module, most of them absent, and
+    // the same project with each: look at a parent folder and a project once.
+    let mut parents: HashMap<PathBuf, bool> = HashMap::new();
+    let mut projects: HashMap<PathBuf, PathBuf> = HashMap::new();
     for (dir, kind, project) in reported {
-        if !dir.is_dir() {
+        let parent_exists =
+            dir.parent().is_none_or(|p| *parents.entry(p.to_path_buf()).or_insert_with_key(|p| p.is_dir()));
+        if !parent_exists || !dir.is_dir() {
             continue;
         }
         let path = ide_workspace::roots::normalize(&dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy());
@@ -4055,12 +4082,13 @@ fn overlay_reported_roots(
             // absolute owner (without `normalize`, which strips a leading `/`), except an ancestor
             // of the root (opened from a subproject) or a filesystem/drive root, which stay
             // `<tag>` so they cannot shadow in-project modules or collapse to a bare drive `D:`.
-            let project = ide_core::canonicalize(&project).unwrap_or(project);
+            let project =
+                projects.entry(project).or_insert_with_key(|p| ide_core::canonicalize(p).unwrap_or_else(|_| p.clone()));
             let detected_from = match project.strip_prefix(root) {
                 Ok(rel) if !rel.as_os_str().is_empty() => {
                     format!("{}/{}", ide_workspace::roots::normalize(&rel.to_string_lossy()), tag)
                 }
-                Err(_) if !root.starts_with(&project) && project.parent().is_some() => {
+                Err(_) if !root.starts_with(&*project) && project.parent().is_some() => {
                     let raw = project.to_string_lossy().replace('\\', "/");
                     let owner = raw.trim_end_matches('/');
                     let drive_root =

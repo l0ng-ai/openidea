@@ -549,7 +549,7 @@ pub async fn db_execute(
     #[default] console_manual: Option<bool>,
 ) -> IdeResult<Vec<StatementOutcome>> {
     let mut outcomes = Vec::new();
-    let limits = Limits { skip, max_rows, cell_limit };
+    let limits = Limits { skip, max_rows, cell_limit, cursor: false };
     execute_statements(
         host,
         window,
@@ -560,6 +560,60 @@ pub async fn db_execute(
         schema.as_deref(),
         console.as_deref(),
         console_manual,
+        None,
+        |event| {
+            if let ExecutionEvent::Completed { outcome, .. } = event {
+                outcomes.push(outcome);
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    Ok(outcomes)
+}
+
+/// An All-rows page read in one cursor snapshot. The first chunk starts the cursor for `cursor`
+/// (the load's first request id, unique within the window); later chunks continue it.
+#[derive(Clone, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DbExecuteCursorRequest {
+    pub request: RequestId,
+    pub id: String,
+    pub statements: Vec<SqlStatement>,
+    #[serde(default)]
+    pub skip: u32,
+    pub max_rows: u32,
+    pub schema: Option<String>,
+    #[serde(default)]
+    pub cell_limit: Option<u32>,
+    #[serde(default)]
+    pub console: Option<String>,
+    #[serde(default)]
+    pub console_manual: Option<bool>,
+    pub cursor: String,
+}
+
+/// Executes one All-rows chunk, holding its read-only result in a cursor across chunks.
+#[command(trust = trusted)]
+pub async fn db_execute_cursor(
+    host: &Host,
+    window: &str,
+    input: DbExecuteCursorRequest,
+) -> IdeResult<Vec<StatementOutcome>> {
+    let mut outcomes = Vec::new();
+    let limits = Limits { skip: input.skip, max_rows: input.max_rows, cell_limit: input.cell_limit, cursor: true };
+    let cursor_load = format!("{window}:{}", input.cursor);
+    execute_statements(
+        host,
+        window,
+        input.request,
+        &input.id,
+        input.statements,
+        limits,
+        input.schema.as_deref(),
+        input.console.as_deref(),
+        input.console_manual,
+        Some(&cursor_load),
         |event| {
             if let ExecutionEvent::Completed { outcome, .. } = event {
                 outcomes.push(outcome);
@@ -602,9 +656,25 @@ pub fn db_release_result(
     statement: String,
     schema: Option<String>,
     #[default] console: Option<String>,
+    #[default] cursor_load: Option<String>,
 ) -> IdeResult<()> {
     let console = console.as_deref().map(|path| ConsoleId::new(window, path));
-    host.project(window)?.db.release_console_result(&id, &statement, schema.as_deref(), console);
+    let cursor_load = cursor_load.map(|load| format!("{window}:{load}"));
+    host.project(window)?.db.release_console_result(
+        &id,
+        &statement,
+        schema.as_deref(),
+        console,
+        cursor_load.as_deref(),
+    );
+    Ok(())
+}
+
+/// Closes the cursor of one All-rows load (a cancelled/closed result or table view).
+#[command(trust = trusted)]
+pub fn db_release_cursor(host: &Host, window: &str, load: String) -> IdeResult<()> {
+    let load = format!("{window}:{load}");
+    host.project(window)?.db.release_load(&load);
     Ok(())
 }
 
@@ -633,7 +703,7 @@ pub async fn db_execute_stream(
     #[default] console: Option<String>,
     #[default] console_manual: Option<bool>,
 ) -> IdeResult<()> {
-    let limits = Limits { skip: 0, max_rows, cell_limit };
+    let limits = Limits { skip: 0, max_rows, cell_limit, cursor: false };
     let result = execute_statements(
         host,
         window,
@@ -644,6 +714,7 @@ pub async fn db_execute_stream(
         schema.as_deref(),
         console.as_deref(),
         console_manual,
+        None,
         |event| on_progress.send(event),
     )
     .await;
@@ -665,7 +736,7 @@ pub async fn db_execute_file_stream(
     on_progress: Channel<ExecutionEvent>,
 ) -> IdeResult<()> {
     let cancel = host.begin_request(request);
-    let limits = Limits { skip: 0, max_rows, cell_limit };
+    let limits = Limits { skip: 0, max_rows, cell_limit, cursor: false };
     let result = async {
         let project = host.project(window)?;
         let driver = project.db.source(&id)?.driver;
@@ -696,6 +767,7 @@ pub async fn db_execute_file_stream(
             schema.as_deref(),
             None,
             script,
+            None,
             |mut event| {
                 if let ExecutionEvent::Completed { ref mut outcome, .. } = event {
                     cap_outcome_sql(outcome);
@@ -716,6 +788,7 @@ struct Limits {
     skip: u32,
     max_rows: u32,
     cell_limit: Option<u32>,
+    cursor: bool,
 }
 
 fn script_console<'a>(window: &'a str, run: &'a str, active: bool) -> Option<ConsoleId<'a>> {
@@ -734,6 +807,7 @@ async fn execute_statements(
     schema: Option<&str>,
     console: Option<&str>,
     console_manual: Option<bool>,
+    cursor_load: Option<&str>,
     emit: impl FnMut(ExecutionEvent) -> IdeResult<()>,
 ) -> IdeResult<()> {
     let db = host.project(window)?.db.clone();
@@ -742,8 +816,19 @@ async fn execute_statements(
     // sets, locks or begins holds for the next, and none of it is left on the pool afterwards.
     let run = format!("\0script {request}");
     let script = script_console(window, &run, console.is_none() && statements.len() > 1);
-    let result =
-        execute_statements_with_cancel(&db, &cancel, id, statements, limits, schema, console, script, emit).await;
+    let result = execute_statements_with_cancel(
+        &db,
+        &cancel,
+        id,
+        statements,
+        limits,
+        schema,
+        console,
+        script,
+        cursor_load,
+        emit,
+    )
+    .await;
     host.end_request(request);
     result
 }
@@ -754,10 +839,11 @@ async fn execute_statements_with_cancel(
     cancel: &CancellationToken,
     id: &str,
     statements: Vec<SqlStatement>,
-    Limits { skip, max_rows, cell_limit }: Limits,
+    Limits { skip, max_rows, cell_limit, cursor }: Limits,
     schema: Option<&str>,
     console: Option<ConsoleId<'_>>,
     script: Option<ConsoleId<'_>>,
+    cursor_load: Option<&str>,
     mut emit: impl FnMut(ExecutionEvent) -> IdeResult<()>,
 ) -> IdeResult<()> {
     let result = async {
@@ -768,7 +854,7 @@ async fn execute_statements_with_cancel(
             }
             emit(ExecutionEvent::Started { index: index as u32 })?;
             let outcome = match db
-                .execute_in_console(
+                .execute_in_console_cursor(
                     id,
                     &statement.text,
                     skip as usize,
@@ -776,6 +862,8 @@ async fn execute_statements_with_cancel(
                     cancel,
                     schema,
                     console.or(script),
+                    cursor,
+                    cursor_load,
                 )
                 .await
             {
@@ -821,13 +909,29 @@ pub async fn db_table_page(
     sort: Vec<SortKey>,
     offset: u32,
     limit: u32,
+    // Read chunks from one cursor snapshot for this All-rows load id (first request id).
+    #[default] cursor: Option<String>,
 ) -> IdeResult<TablePage> {
     // One page of the rows of `table` (the table editor).
     let db = host.project(window)?.db.clone();
     let cancel = host.begin_request(request);
-    let result = db
-        .table_page(&id, &schema, &table, filter.as_deref(), &sort, offset.into(), limit.max(1).into(), &cancel)
-        .await;
+    let cursor_load = cursor.map(|load| format!("{window}:{load}"));
+    let result = if cursor_load.is_some() {
+        db.table_cursor_page(
+            &id,
+            &schema,
+            &table,
+            filter.as_deref(),
+            &sort,
+            offset.into(),
+            limit.max(1).into(),
+            &cancel,
+            cursor_load.as_deref(),
+        )
+        .await
+    } else {
+        db.table_page(&id, &schema, &table, filter.as_deref(), &sort, offset.into(), limit.max(1).into(), &cancel).await
+    };
     host.end_request(request);
     result
 }
@@ -1028,6 +1132,7 @@ ide_command::domain!(
     db_disconnect,
     db_drop_database,
     db_execute,
+    db_execute_cursor,
     db_execute_file_stream,
     db_execute_stream,
     db_explain,
@@ -1042,6 +1147,7 @@ ide_command::domain!(
     db_remove_jdbc_driver,
     db_object_ddl,
     db_release_result,
+    db_release_cursor,
     db_release_console,
     db_result_row,
     db_remove_history,
@@ -1307,7 +1413,8 @@ mod tests {
             request,
             id,
             statements,
-            Limits { skip: 0, max_rows: 10, cell_limit: None },
+            Limits { skip: 0, max_rows: 10, cell_limit: None, cursor: false },
+            None,
             None,
             None,
             None,
@@ -1335,6 +1442,78 @@ mod tests {
         let outcomes =
             db_execute(&host, window, RequestId(2), id.into(), query, 1, 10, None, None, None, None).await.unwrap();
         assert_eq!(outcomes[0].result.as_ref().unwrap().rows, vec![vec![Some("0".into())]]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn db_execute_cursor_reads_one_snapshot_and_rejects_non_queries() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let setup = ide_db::split::split(
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); \
+             INSERT INTO items VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e'),(6,'f'),(7,'g');",
+            DbDriver::Sqlite,
+        );
+        db_execute(&host, "main", RequestId(1), "test".into(), setup, 0, 10, None, None, None, None).await.unwrap();
+        let query = || ide_db::split::split("SELECT id, name FROM items ORDER BY id", DbDriver::Sqlite);
+        let first = db_execute_cursor(
+            &host,
+            "main",
+            DbExecuteCursorRequest {
+                request: RequestId(2),
+                id: "test".into(),
+                statements: query(),
+                skip: 0,
+                max_rows: 3,
+                schema: None,
+                cell_limit: None,
+                console: None,
+                console_manual: None,
+                cursor: "host-all".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(first[0].result.as_ref().unwrap().rows[0][0].as_deref(), Some("1"));
+        assert!(first[0].result.as_ref().unwrap().has_more);
+        let second = db_execute_cursor(
+            &host,
+            "main",
+            DbExecuteCursorRequest {
+                request: RequestId(3),
+                id: "test".into(),
+                statements: query(),
+                skip: 3,
+                max_rows: 3,
+                schema: None,
+                cell_limit: None,
+                console: None,
+                console_manual: None,
+                cursor: "host-all".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(second[0].result.as_ref().unwrap().rows[0][0].as_deref(), Some("4"));
+        let write = ide_db::split::split("DELETE FROM items WHERE id = 7", DbDriver::Sqlite);
+        let outcomes = db_execute_cursor(
+            &host,
+            "main",
+            DbExecuteCursorRequest {
+                request: RequestId(4),
+                id: "test".into(),
+                statements: write,
+                skip: 0,
+                max_rows: 10,
+                schema: None,
+                cell_limit: None,
+                console: None,
+                console_manual: None,
+                cursor: "host-write".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(outcomes[0].error.as_deref().is_some_and(|e| e.contains("All rows is only available")));
     }
 
     /// What Run SQL Script sends: every statement of `script` in one run, without a console.

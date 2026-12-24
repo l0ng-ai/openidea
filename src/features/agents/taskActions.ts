@@ -366,7 +366,9 @@ export const taskActions: Action[] = [
       const selection = arg as { task?: string; provider?: string } | undefined;
       const task = state.tasks.get(selection?.task ?? inputSession()?.taskId ?? "");
       if (!task || task.status === "archived") return;
-      const available = state.providers.filter((p) => p.installed);
+      const available = state.providers.filter(
+        (p) => p.installed && (p.id === task.provider || !state.hiddenProviders.includes(p.id)),
+      );
       const provider =
         selection?.provider ??
         (
