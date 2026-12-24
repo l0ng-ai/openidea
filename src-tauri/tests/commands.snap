@@ -865,6 +865,7 @@ recent_import_jetbrains                      always             desktop      bin
 recent_project_groups                        always             desktop      bindings sync
 recent_projects                              always             desktop      bindings async
 redo_workspace_edit                          always             project_host bindings async
+refactor_copy_files                          always             project_host bindings async
 refactor_file_move_edits                     always             project_host bindings async
 refactor_file_move_text_edits                always             project_host bindings async
 refactor_move_files                          always             project_host bindings async
