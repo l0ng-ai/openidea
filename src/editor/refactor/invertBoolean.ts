@@ -2189,7 +2189,7 @@ function isBooleanExpr(analysis: Analysis, node: SyntaxNode, ctx: BooleanContext
     return memberBoolEvidence(analysis, node, ctx);
   }
   if (node.name === "CallExpression") {
-    if (isBuiltinBoolCall(analysis, node)) return true;
+    if (isBuiltinBoolCall(analysis, node) || isStandardBoolCall(analysis, node)) return true;
     const fn = resolveCallTarget(analysis, node);
     if (!fn) return false;
     return functionReturnsBool(analysis, fn, ctx);
@@ -2205,6 +2205,19 @@ function isBooleanExpr(analysis: Analysis, node: SyntaxNode, ctx: BooleanContext
     return false;
   }
   return false;
+}
+
+/** Standard functions and methods of strings, sets and paths that always give `True` or `False`. */
+const BOOL_FUNCTION = /^(?:isinstance|issubclass|callable|hasattr|any|all)$/;
+const BOOL_METHOD =
+  /\.(?:startswith|endswith|is(?:alnum|alpha|ascii|decimal|digit|identifier|lower|numeric|space|title|upper|disjoint|subset|superset)|is_(?:file|dir|symlink|absolute))$|^(?:os\.)?path\.(?:exists|is(?:file|dir|link|abs))$/;
+
+function isStandardBoolCall(analysis: Analysis, call: SyntaxNode): boolean {
+  const callee = callCallee(call);
+  if (!callee) return false;
+  const text = tokenText(analysis.state, callee);
+  if (callee.name === "VariableName") return BOOL_FUNCTION.test(text) && !lookupBinding(analysis, callee, text);
+  return callee.name === "MemberExpression" && BOOL_METHOD.test(text) && !resolveCallTarget(analysis, call);
 }
 
 function isBuiltinBoolCall(analysis: Analysis, call: SyntaxNode): boolean {
@@ -2377,15 +2390,8 @@ function needsBool(analysis: Analysis, occurrences: SyntaxNode[], annotated: boo
   });
 }
 
-const BOOL_CALL =
-  /^(?:isinstance|issubclass|callable|hasattr|any|all|.*\.(?:startswith|endswith|is(?:alnum|alpha|ascii|decimal|digit|identifier|lower|numeric|space|title|upper|file|dir|link|abs|disjoint|subset|superset)|exists|is_(?:file|dir|symlink|absolute|set|alive)))$/s;
-
 function givesBool(analysis: Analysis, node: SyntaxNode): boolean {
-  return logicalOperands(analysis, node).every((part) => {
-    const callee = part.node.name === "CallExpression" ? callCallee(part.node) : null;
-    if (part.negated || (callee && BOOL_CALL.test(tokenText(analysis.state, callee)))) return true;
-    return isBooleanExpr(analysis, part.node);
-  });
+  return logicalOperands(analysis, node).every((part) => part.negated || isBooleanExpr(analysis, part.node));
 }
 
 /** Whether `node` still gives `True` or `False` once negated: `not items` becomes `items`, which does not. */
@@ -2468,8 +2474,11 @@ function negateRange(
   if (substituted === null) return null;
   let negated = negateValueExpression(substituted);
   if (negated === null) return null;
-  if (strict && !negationGivesBool(analysis, expressionIn(analysis, range), occurrences))
-    negated = isWholeParen(negated) ? `bool${negated}` : `bool(${negated})`;
+  if (strict && !negationGivesBool(analysis, expressionIn(analysis, range), occurrences)) {
+    // Parentheses around a tuple or a `yield` are its own.
+    const ownParens = isWholeParen(negated) && !/^\(\s*yield\b|,/.test(negated);
+    negated = ownParens ? `bool${negated}` : `bool(${negated})`;
+  }
   // `return(not a)`
   return isIdentifierChar(analysis.state.sliceDoc(range.from - 1, range.from)) ? ` ${negated}` : negated;
 }

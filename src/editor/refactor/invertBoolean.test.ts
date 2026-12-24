@@ -146,6 +146,9 @@ describe("Invert Boolean planner", () => {
     ["parentheses", "(not a) and (not b)", "(not empty) is True", "bool(a or b)", "(empty) is True"],
     ["a conditional value", "not (a if c else b)", "empty == True", "bool(a if c else b)", "empty != True"],
     ["a call that gives a bool", "not isinstance(a, str)", "empty == True", "isinstance(a, str)", "empty != True"],
+    ["a call after not", "not a and b.isdigit()", "empty == True", "bool(a or not b.isdigit())", "empty != True"],
+    ["a method that may give a number", "not db.exists(a)", "empty == True", "bool(db.exists(a))", "empty != True"],
+    ["a tuple", "not (a, b)", "empty == True", "bool((a, b))", "empty != True"],
     ["a comparison", "not a == b", "empty == True", "a == b", "empty != True"],
     ["a truth test", "not items", "1 if not empty else 2", "items", "1 if empty else 2"],
     ["a use that gains a not", "not items", "[empty]", "items", "[not empty]"],
@@ -187,6 +190,18 @@ describe("Invert Boolean planner", () => {
 
   it("does not join a name to the keyword after it", () => {
     expect(inverted("|ok = True\nprint(1 if not(ok)else 2)\n").text).toBe("ok = False\nprint(1 if (ok)else 2)\n");
+  });
+
+  it("does not trust a standard name that the file imports from elsewhere", () => {
+    expect(inverted("from numpy import any\n|empty = not any(a)\nprint(empty is True)\n").text).toBe(
+      "from numpy import any\nempty = bool(any(a))\nprint(empty is not True)\n",
+    );
+  });
+
+  it("keeps the parentheses of a yield", () => {
+    expect(inverted("def f():\n    |empty = not (yield)\n    print(empty is True)\n").text).toBe(
+      "def f():\n    empty = bool((yield))\n    print(empty is not True)\n",
+    );
   });
 
   it("refuses a value that is not a bool", () => {
