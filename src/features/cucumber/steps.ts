@@ -11,6 +11,7 @@ import {
   pythonStepSnippet,
   type PythonFramework,
 } from "./pythonSteps";
+import type { GherkinDialect } from "@/platform/gherkinDialects";
 
 /**
  * A step definition: the pattern literal of a `Given` / `When` / `Then` / `Step` call, or of a
@@ -304,35 +305,17 @@ export function expressionRegExp(expression: string): RegExp | null {
   }
 }
 
-/** A spoken language's Gherkin keywords; step keywords keep their trailing space (`Given `, but `假如`). */
-export interface GherkinDialect {
-  given: string[];
-  when: string[];
-  then: string[];
-  and: string[];
-  but: string[];
-  /** Feature, Rule, Background, Scenario and Scenario Outline keywords (before their `:`). */
-  blocks: string[];
-  examples: string[];
-}
-
 export const ENGLISH: GherkinDialect = {
   given: ["Given "],
   when: ["When "],
   then: ["Then "],
   and: ["And "],
   but: ["But "],
-  blocks: [
-    "Scenario Outline",
-    "Scenario Template",
-    "Background",
-    "Business Need",
-    "Feature",
-    "Ability",
-    "Scenario",
-    "Example",
-    "Rule",
-  ],
+  features: ["Feature", "Business Need", "Ability"],
+  rules: ["Rule"],
+  backgrounds: ["Background"],
+  scenarios: ["Example", "Scenario"],
+  outlines: ["Scenario Outline", "Scenario Template"],
   examples: ["Examples", "Scenarios"],
 };
 
@@ -384,6 +367,8 @@ function tableCells(row: string): string[] {
 export function featureSteps(text: string, dialect: GherkinDialect = ENGLISH): FeatureStep[] {
   let keywords = keywordCache.get(dialect);
   if (!keywords) keywordCache.set(dialect, (keywords = stepKeywords(dialect)));
+  const { examples: exampleKeywords, features, rules, backgrounds, scenarios, outlines } = dialect;
+  const sections = [...exampleKeywords, ...features, ...rules, ...backgrounds, ...scenarios, ...outlines];
   const out: FeatureStep[] = [];
   let outline: FeatureStep[] = [];
   let header: string[] | null = null;
@@ -403,9 +388,9 @@ export function featureSteps(text: string, dialect: GherkinDialect = ENGLISH): F
       continue;
     }
     if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("@")) continue;
-    const block = [...dialect.examples, ...dialect.blocks].find((k) => trimmed.startsWith(`${k}:`));
+    const block = sections.find((k) => trimmed.startsWith(`${k}:`));
     if (block !== undefined) {
-      examples = dialect.examples.includes(block);
+      examples = exampleKeywords.includes(block);
       if (!examples) outline = [];
       header = null;
       continue;
