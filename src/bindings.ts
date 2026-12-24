@@ -83,7 +83,7 @@ export const commands = {
 /**  The uncommitted files against `HEAD`; commits made since the start stay. */
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
-"lastTurn" | null) => typedError<AgentChange[], IdeError>(__TAURI_INVOKE("agent_changes", { task, view })),
+"lastTurn" | null) => typedError<AgentChange_Serialize[], IdeError>(__TAURI_INVOKE("agent_changes", { task, view })),
 	/**  Checks out (or creates and checks out) a Git branch in an idle task's working directory. */
 	agentCheckoutBranch: (task: string, branch: string, create: boolean) => typedError<CheckoutOutcome, IdeError>(__TAURI_INVOKE("agent_checkout_branch", { task, branch, create })),
 	/**  The account Claude Code agent `id` is signed in to; `None` when unknown. */
@@ -108,6 +108,11 @@ export const commands = {
 	agentCommands: (provider: string, task: string | null) => typedError<AgentCommand[], IdeError>(__TAURI_INVOKE("agent_commands", { provider, task })),
 	/**  Reads the running session's context categories without sending a prompt. */
 	agentContextUsage: (task: string) => typedError<AgentContextUsage, IdeError>(__TAURI_INVOKE("agent_context_usage", { task })),
+	/**
+	 *  [`agent_entries`] for showing the conversation: its images come as references when there are
+	 *  too many of them for one response.
+	 */
+	agentConversation: (task: string, subagent: string | null) => typedError<Conversation, IdeError>(__TAURI_INVOKE("agent_conversation", { task, subagent })),
 	/**  Default Copilot CLI sign-in status alongside authenticated `github.com` accounts in `gh`. */
 	agentCopilotAuthStatus: () => typedError<CopilotAuthStatus, IdeError>(__TAURI_INVOKE("agent_copilot_auth_status")),
 	agentCreate: (request: NewAgentTask_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_create", { request })),
@@ -164,7 +169,7 @@ export const commands = {
 	 */
 	agentGhLoginSpawn: (cols: number, rows: number, onEvent: Channel<AgentLoginEvent>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("agent_gh_login_spawn", { cols, rows, onEvent })),
 	/**  The task's uncommitted changes and the commits made since it started. */
-	agentGroupedChanges: (task: string) => typedError<AgentChanges, IdeError>(__TAURI_INVOKE("agent_grouped_changes", { task })),
+	agentGroupedChanges: (task: string) => typedError<AgentChanges_Serialize, IdeError>(__TAURI_INVOKE("agent_grouped_changes", { task })),
 	/**  Hermes Agent profiles on this machine (`default` first); empty without Hermes. */
 	agentHermesProfiles: () => typedError<HermesProfile[], IdeError>(__TAURI_INVOKE("agent_hermes_profiles")),
 	/**  Imports an external session as a task: its first turn loads and replays it. */
@@ -4692,7 +4697,13 @@ export type AgentCapabilities_Serialize = {
  *  A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
  *  grouped view.
  */
-export type AgentChange = {
+export type AgentChange = AgentChange_Serialize | AgentChange_Deserialize;
+
+/**
+ *  A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
+ *  grouped view.
+ */
+export type AgentChange_Deserialize = {
 	path: IpcPath,
 	relPath: string,
 	kind: ChangeKind,
@@ -4702,18 +4713,36 @@ export type AgentChange = {
 	oldPath: string | null,
 	/**  The repository the file is in, when the task's project holds nested repositories. */
 	repo: IpcPath | null,
+	/**
+	 *  True when this change is shown for inspection only (for example, pre-existing or branch
+	 *  changes in an external linked worktree) and cannot be rolled back by this task.
+	 */
+	readOnly?: boolean,
+};
+
+/**
+ *  A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
+ *  grouped view.
+ */
+export type AgentChange_Serialize = {
+	path: IpcPath,
+	relPath: string,
+	kind: ChangeKind,
+	added: number,
+	removed: number,
+	/**  Path before a rename; the left side of its diff reads this path. */
+	oldPath: string | null,
+	/**  The repository the file is in, when the task's project holds nested repositories. */
+	repo: IpcPath | null,
+	/**
+	 *  True when this change is shown for inspection only (for example, pre-existing or branch
+	 *  changes in an external linked worktree) and cannot be rolled back by this task.
+	 */
+	readOnly?: boolean,
 };
 
 /**  A task's uncommitted files and the commits made since it started. */
-export type AgentChanges = {
-	/**  Files changed against `HEAD`, less those changed before the task started and untouched since. */
-	uncommitted: AgentChange[],
-	/**
-	 *  Commits from the task's start (exclusive) to `HEAD` (inclusive), newest first. Empty
-	 *  for tasks working in the project's own checkout.
-	 */
-	commits: AgentCommit[],
-};
+export type AgentChanges = AgentChanges_Serialize | AgentChanges_Deserialize;
 
 /**  Which comparison a rollback of the task's changes uses. */
 export type AgentChangesView = 
@@ -4723,6 +4752,28 @@ export type AgentChangesView =
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn";
+
+/**  A task's uncommitted files and the commits made since it started. */
+export type AgentChanges_Deserialize = {
+	/**  Files changed against `HEAD`, less those changed before the task started and untouched since. */
+	uncommitted: AgentChange_Deserialize[],
+	/**
+	 *  Commits from the task's start (exclusive) to `HEAD` (inclusive), newest first. Empty
+	 *  for tasks working in the project's own checkout.
+	 */
+	commits: AgentCommit_Deserialize[],
+};
+
+/**  A task's uncommitted files and the commits made since it started. */
+export type AgentChanges_Serialize = {
+	/**  Files changed against `HEAD`, less those changed before the task started and untouched since. */
+	uncommitted: AgentChange_Serialize[],
+	/**
+	 *  Commits from the task's start (exclusive) to `HEAD` (inclusive), newest first. Empty
+	 *  for tasks working in the project's own checkout.
+	 */
+	commits: AgentCommit_Serialize[],
+};
 
 export type AgentCliInstallResult = { status: "installed" } | { status: "nodeRequired" } | { status: "error"; code: string };
 
@@ -4761,7 +4812,10 @@ export type AgentCommandReadOnlyReason = "packageRunner" | "registry" | "customA
 export type AgentCommandSource = "command" | "skill";
 
 /**  A commit made while the task ran, with the files it changed against its first parent. */
-export type AgentCommit = {
+export type AgentCommit = AgentCommit_Serialize | AgentCommit_Deserialize;
+
+/**  A commit made while the task ran, with the files it changed against its first parent. */
+export type AgentCommit_Deserialize = {
 	id: string,
 	shortId: string,
 	summary: string,
@@ -4769,7 +4823,19 @@ export type AgentCommit = {
 	timeMs: number | null,
 	/**  First parent, or `None` for a root commit. */
 	parent: string | null,
-	files: AgentChange[],
+	files: AgentChange_Deserialize[],
+};
+
+/**  A commit made while the task ran, with the files it changed against its first parent. */
+export type AgentCommit_Serialize = {
+	id: string,
+	shortId: string,
+	summary: string,
+	message: string,
+	timeMs: number | null,
+	/**  First parent, or `None` for a root commit. */
+	parent: string | null,
+	files: AgentChange_Serialize[],
 };
 
 /**  What an [`AgentEntry::Tool`] call that compacted the conversation reported. */
@@ -9647,6 +9713,12 @@ export type ContributionInfo = {
 	label: string,
 };
 
+export type Conversation = {
+	entries: AgentEntry[],
+	/**  The images left out of `entries` (their `data` is empty), to read with `agent_entry_image`. */
+	images: MobileImageRef[],
+};
+
 /**  GitHub Copilot's default sign-in status alongside the accounts available through `gh`. */
 export type CopilotAuthStatus = {
 	authenticated: boolean,
@@ -12477,6 +12549,8 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
  *  `problems` refresh when the change cannot be described by paths.
  */
 "problems-changed-paths" | 
+/**  A window of the IDE took the focus (API 1.26). */
+"window-focused" | 
 /**  A project was closed (or its window closed): the project root path. */
 "project-closed" | 
 /**  Paths outside the project watched with `events.watch-paths` changed (API 1.18). */
@@ -25344,6 +25418,8 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
  *  paths with `problems(Some(path))` or everything on `full`.
  */
 { kind: "problemsChangedPaths"; value: ProblemsChangedPathsEvent } | 
+/**  The window reporting it took the focus (API 1.26). */
+{ kind: "windowFocused" } | 
 /**  A project closed (API 1.18); payload is the canonical absolute root path. */
 { kind: "projectClosed"; value: string } | 
 /**

@@ -388,6 +388,35 @@ fn metadata_and_path_cache_survive_restart_without_caching_refs_or_filters() {
 }
 
 #[test]
+fn linked_worktrees_share_one_log_cache_per_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main = tmp.path().join("main");
+    std::fs::create_dir(&main).unwrap();
+    git(&main, &["init", "-q"]);
+    let first = commit(&main, "a", "first");
+    git(&main, &["worktree", "add", "-q", "-b", "wt", "../linked"]);
+    let linked = tmp.path().join("linked");
+    let second = commit(&linked, "b", "second");
+    let cache = tmp.path().join("cache");
+    let main_repo = Repo::discover(&main).unwrap().unwrap();
+    main_repo.enable_log_index(&cache);
+    let main_log = main_repo.log(&LogQuery { summary_only: true, ..Default::default() }).unwrap();
+    assert!(main_log.iter().any(|c| c.id == first));
+    let linked_repo = Repo::discover(&linked).unwrap().unwrap();
+    linked_repo.enable_log_index(&cache);
+    let linked_log = linked_repo.log(&LogQuery { summary_only: true, ..Default::default() }).unwrap();
+    assert_eq!(linked_log[0].id, second);
+    // One database for the whole repository, not one per worktree.
+    let mut databases = Vec::new();
+    for entry in std::fs::read_dir(&cache).unwrap() {
+        let dir = entry.unwrap().path();
+        assert!(dir.join("commits.redb").is_file(), "{dir:?}");
+        databases.push(dir);
+    }
+    assert_eq!(databases.len(), 1, "{databases:?}");
+}
+
+#[test]
 fn cancelled_query_does_not_publish_a_partial_page() {
     let tmp = tempfile::tempdir().unwrap();
     git(tmp.path(), &["init", "-q"]);

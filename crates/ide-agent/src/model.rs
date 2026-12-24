@@ -1410,6 +1410,11 @@ pub struct AgentChange {
     pub old_path: Option<String>,
     /// The repository the file is in, when the task's project holds nested repositories.
     pub repo: Option<IpcPath>,
+    /// True when this change is shown for inspection only (for example, pre-existing or branch
+    /// changes in an external linked worktree) and cannot be rolled back by this task.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub read_only: bool,
 }
 
 /// A commit made while the task ran, with the files it changed against its first parent.

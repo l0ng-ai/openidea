@@ -80,7 +80,7 @@ function splitRecords(line: string): {
 
 const EVENT_START = '{"kind":"event","payload":{';
 const EVENT_END_RE = /"testID":("(?:[^"\\]|\\.)*")\},"version":(?:\d+|"[^"]*")\}/;
-const EVENT_KIND_RE = /"kind":"(testStarted|testSkipped|issueRecorded|testEnded)"/;
+const EVENT_KIND_RE = /"kind":"(testStarted|testSkipped|testCancelled|issueRecorded|testEnded)"/;
 const MESSAGE_RE = /"symbol":"(\w+)","text":("(?:[^"\\\n]|\\.)*")/g;
 /** Longest broken record (with the text inside it) to wait for the end of. */
 const MAX_BROKEN = 1 << 20;
@@ -174,6 +174,8 @@ export function swiftParser(): TestOutputParser {
   const locations = new Map<string, TestLocation>();
   const started = new Map<string, number>();
   const failed = new Set<string>();
+  /** The tests that called `Test.cancel()`. */
+  const cancelled = new Set<string>();
   const broken = brokenEvents();
   /** The XCTest test between its `started` line and its result. */
   let running: string | null = null;
@@ -257,6 +259,10 @@ export function swiftParser(): TestOutputParser {
         return [{ type: "start", path }, ...located];
       case "testSkipped":
         return [...located, { type: "result", path, status: "skipped" }];
+      case "testCancelled":
+        cancelled.add(id);
+        // Cancelled by a trait's `provideScope`, a test has no other events.
+        return started.has(id) ? [] : [...located, { type: "result", path, status: "skipped" }];
       case "issueRecorded":
         if (p.issue?.isKnown) return [];
         failed.add(id);
@@ -270,8 +276,12 @@ export function swiftParser(): TestOutputParser {
       case "testEnded": {
         const from = started.get(id);
         const durationMs = from !== undefined && p.instant ? (p.instant.absolute - from) * 1000 : undefined;
+        let status: "passed" | "failed" | "skipped" = "passed";
+        const says = (symbol: string) => p.messages?.some((m) => m.symbol === symbol);
         // Some toolchains repeat the outcome here: the issue's own record can be lost.
-        const status = failed.has(id) || p.messages?.some((m) => m.symbol === "fail") ? "failed" : "passed";
+        if (failed.has(id) || says("fail")) status = "failed";
+        // A parameterized test with cancelled cases still passes, so the outcome comes before `testCancelled`.
+        else if (says("skip") || (cancelled.has(id) && !p.messages?.length)) status = "skipped";
         return [{ type: "result", path, status, durationMs, ...takeComparison(path) }];
       }
       default:

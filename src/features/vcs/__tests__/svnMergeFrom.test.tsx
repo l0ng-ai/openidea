@@ -9,12 +9,14 @@ import type { SvnBranchLayout, SvnWorkingCopyInfo } from "@/bindings";
 import { useLspPopup } from "@/editor/lsp/popupStore";
 import { executeAction } from "@/platform/actions";
 import { commands } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
+import { deferred } from "@/test/deferred";
 import { showCommitDialog } from "../CommitDialog";
 import { messageHistory, useCommit } from "../commitStore";
 import { confirmDialog, VcsDialogHost } from "../dialogs";
 import * as vcsOps from "../ops";
 import { shelveSilently } from "../shelf";
-import { useVcs } from "../store";
+import { refreshNow, useVcs } from "../store";
 import { startSvnMergeFrom } from "../svnMergeFrom";
 
 const notify = vi.hoisted(() => vi.fn());
@@ -320,6 +322,103 @@ describe("Merge From… (IntelliJ's Quick Merge)", () => {
         ),
       );
       expect(showCommitDialog).not.toHaveBeenCalled();
+    });
+
+    describe("when another project is opened meanwhile", () => {
+      const open = (root: string) =>
+        act(() => {
+          useProject.setState({ project: { root } as never });
+          useVcs.setState({ root, status: [] });
+        });
+      const switchProject = () => {
+        open("/other");
+        useCommit.setState({ message: "typed in the other project" });
+        vi.mocked(refreshNow).mockClear();
+      };
+      const leavesItAlone = () => {
+        expect(useCommit.getState().message).toBe("typed in the other project");
+        expect(messageHistory("/other")).toEqual([]);
+        expect(showCommitDialog).not.toHaveBeenCalled();
+        expect(executeAction).not.toHaveBeenCalled();
+        expect(refreshNow).not.toHaveBeenCalled();
+      };
+      const mergeAll = async () => {
+        await start();
+        await pickTrunkOrBranch("trunk (trunk)");
+        await variantButton("Merge All");
+      };
+      /** Runs the merge up to `svn merge`, opens another project, then ends the merge. */
+      const switchDuringMerge = async (result: Awaited<ReturnType<typeof commands.svnMerge>>) => {
+        const running = deferred<typeof result>();
+        vi.mocked(commands.svnMerge).mockReturnValueOnce(running.promise);
+        await mergeAll();
+        await waitFor(() => expect(commands.svnMerge).toHaveBeenCalled());
+        switchProject();
+        await act(async () => running.resolve(result));
+        // The Commit dialog is loaded on demand after the merge.
+        await act(async () => new Promise((done) => setTimeout(done, 20)));
+      };
+
+      beforeEach(() => {
+        localStorage.clear();
+        open("/wc");
+      });
+      afterEach(() => {
+        useProject.setState({ project: null });
+        useVcs.setState({ root: null });
+      });
+
+      it("keeps the merge message in the history of the merged project", async () => {
+        await switchDuringMerge(mergeResult());
+        leavesItAlone();
+        expect(messageHistory("/wc")).toEqual(["Merged from trunk"]);
+      });
+
+      it("does not open the conflict resolver there", async () => {
+        await switchDuringMerge(mergeResult({ conflicted: 2 }));
+        leavesItAlone();
+        expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Merge finished with 2 conflicts" }));
+        expect(messageHistory("/wc")).toEqual([]);
+      });
+
+      it("still reports a failed merge", async () => {
+        await switchDuringMerge({ status: "error", error: { kind: "internal", message: "E155015" } } as never);
+        leavesItAlone();
+        expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "E155015" }));
+      });
+
+      it("does not offer its branches there", async () => {
+        const reading = deferred<Awaited<ReturnType<typeof commands.svnBranchLayout>>>();
+        vi.mocked(commands.svnBranchLayout).mockReturnValue(reading.promise);
+        const started = startSvnMergeFrom("/wc");
+        switchProject();
+        await act(async () => {
+          reading.resolve(ok(layout()));
+          await started;
+        });
+        expect(useLspPopup.getState().popup).toBeNull();
+      });
+
+      it("does not merge a branch picked from a popup left open", async () => {
+        await start();
+        const trunk = popupItem("trunk (trunk)");
+        switchProject();
+        await act(async () => trunk.run());
+        expect(vcsOps.saveAll).not.toHaveBeenCalled();
+        expect(screen.queryByRole("dialog")).toBeNull();
+        leavesItAlone();
+      });
+
+      it("does not merge when the project changed before the merge started", async () => {
+        const reading = deferred<void>();
+        vi.mocked(refreshNow).mockReturnValueOnce(reading.promise);
+        await mergeAll();
+        await waitFor(() => expect(refreshNow).toHaveBeenCalled());
+        switchProject();
+        await act(async () => reading.resolve());
+        expect(commands.svnMerge).not.toHaveBeenCalled();
+        leavesItAlone();
+      });
     });
 
     describe("with local changes", () => {

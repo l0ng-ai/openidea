@@ -298,6 +298,8 @@ pub enum EventKind {
     /// `paths` are bounded, deduplicated workspace paths; `full` asks for a full
     /// `problems` refresh when the change cannot be described by paths.
     ProblemsChangedPaths,
+    /// A window of the IDE took the focus (API 1.26).
+    WindowFocused,
     /// A project was closed (or its window closed): the project root path.
     ProjectClosed,
     /// Paths outside the project watched with `events.watch-paths` changed (API 1.18).
@@ -322,7 +324,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -345,6 +347,7 @@ impl EventKind {
         Self::VcsChanged,
         Self::ProblemsChanged,
         Self::ProblemsChangedPaths,
+        Self::WindowFocused,
         Self::ProjectClosed,
         Self::WatchedFilesChanged,
         Self::ProjectTreeExpanded,
@@ -380,6 +383,7 @@ impl EventKind {
             Self::VcsChanged => "vcs-changed",
             Self::ProblemsChanged => "problems-changed",
             Self::ProblemsChangedPaths => "problems-changed-paths",
+            Self::WindowFocused => "window-focused",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
@@ -664,6 +668,8 @@ pub enum WorkbenchEvent {
     /// Problems of specific files changed (API 1.26); plugins re-read those
     /// paths with `problems(Some(path))` or everything on `full`.
     ProblemsChangedPaths(ProblemsChangedPathsEvent),
+    /// The window reporting it took the focus (API 1.26).
+    WindowFocused,
     /// A project closed (API 1.18); payload is the canonical absolute root path.
     ProjectClosed(String),
     /// Changes to paths outside the project watched with `events.watch-paths` (API 1.18);
@@ -712,6 +718,7 @@ impl WorkbenchEvent {
             Self::VcsChanged(_) => EventKind::VcsChanged,
             Self::ProblemsChanged => EventKind::ProblemsChanged,
             Self::ProblemsChangedPaths(_) => EventKind::ProblemsChangedPaths,
+            Self::WindowFocused => EventKind::WindowFocused,
             Self::ProjectClosed(_) => EventKind::ProjectClosed,
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
             Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,

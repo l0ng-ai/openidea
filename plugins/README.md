@@ -2123,6 +2123,7 @@ log/blame return empty lists and diff returns `None`.
 | `input-method-changed`   | `events.input` | API 1.25, `Event::Other`: JSON `{language, hkl, imeOpen}` when the OS keyboard layout or IME state changes on Windows, and once when subscribing           |
 | `problems-changed`       | `events`       | problems changed; re-read all problems with `host::problems(None)`                                                                                         |
 | `problems-changed-paths` | `events`       | API 1.26, `Event::ProblemsChangedPaths`: JSON `{paths, full}`; up to 256 deduplicated in-project paths, or `full: true` to re-read all problems            |
+| `window-focused`         | `events`       | API 1.26, `Event::Other`: this window took the focus, opened or shows another project; once when subscribing. Sent once while the same window keeps it     |
 | `files-changed`          | `events`       | debounced created, modified and removed paths in open projects (API 1.3)                                                                                   |
 | `file-saved`             | `events`       | after the file is written                                                                                                                                  |
 | `editor-focused`         | `events`       | the focused editor changes (path, or none)                                                                                                                 |
