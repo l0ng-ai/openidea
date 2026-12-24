@@ -1239,9 +1239,9 @@ mod clone_tests {
 
 /// Creates an empty repository in `dir` (`git init`).
 pub fn init(dir: &Path) -> IdeResult<()> {
-    // `git init` runs nothing a repository config names, so the configured git runs as it is.
     let _scope = ExecutionScope::enter_with(true, opening_git_executable());
-    cli::run(dir, &["init", "-q"], None).map(|_| ())
+    // Writing the first `HEAD` runs the `reference-transaction` hook of a `.git` that was already there.
+    cli::run(dir, &["-c", "core.hooksPath=", "init", "-q"], None).map(|_| ())
 }
 
 /// Checks a complete reference name using Git's reference naming rules.
