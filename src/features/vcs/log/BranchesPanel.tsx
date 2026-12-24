@@ -830,7 +830,10 @@ export function BranchesPanel() {
                 ? menu.flatMap((item) =>
                     n?.branch &&
                     "label" in item &&
-                    (item.label === "Delete" || item.label === "Update Selected" || item.label === "Compare Branches")
+                    (item.label === "Delete" ||
+                      item.label === "Update Selected" ||
+                      item.label === "Compare Branches" ||
+                      item.label === "Show File Differences")
                       ? [item]
                       : inRepo(repo, [item]),
                   )

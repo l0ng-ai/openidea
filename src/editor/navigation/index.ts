@@ -14,13 +14,14 @@ import { dedupeLocations, locationItems, navigateTo } from "@/editor/lsp/navigat
 import { showHint } from "@/editor/lsp/hint";
 import { registerActions, executeAction, type Action } from "@/platform/actions";
 import { call, commands, isCancelled, nextRequestId, type Location, type OutlineItem, type Pos } from "@/platform/ipc";
+import { hostSupports } from "@/platform/hostCommands";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { editorService } from "@/workbench/contributions";
 import { fileIconName } from "@/ui";
 import { registerRelatedProvider, relatedItems } from "@/editor/relatedProviders";
-import { createTestFor, gotoTestOrSubject, type TestNavDeps } from "./gotoTest";
+import { createTestFor, gotoTestOrSubject, methodAtCaretInOutline, type TestNavDeps } from "./gotoTest";
 import { componentFileItems } from "./componentFiles";
 import { createPythonTest } from "./pythonCreateTest";
 import { headerSourceItems, switchHeaderSource } from "./headerSource";
@@ -149,10 +150,14 @@ function testDeps(view: EditorView, ctx: EditorDocContext): TestNavDeps {
   return {
     projectRoot: () => useProject.getState().project?.root ?? null,
     roots: () => currentRoots(),
+    // Older remote servers only have the fuzzy search.
     findByName: async (name) =>
-      (await call(commands.findFiles(name, 50))).filter((m) => basename(m.path) === name).map((m) => m.path),
-    open: async (path, offset) => {
-      const selection = offset !== undefined && path === ctx.path ? offsetToPos(view.state.doc, offset) : undefined;
+      hostSupports("find_files_named")
+        ? findFilesNamed(name)
+        : (await call(commands.findFiles(name, 50))).filter((m) => basename(m.path) === name).map((m) => m.path),
+    open: async (path, target) => {
+      const selection =
+        typeof target === "number" ? (path === ctx.path ? offsetToPos(view.state.doc, target) : undefined) : target;
       await editorService().openFile(path, { selection, focus: true });
     },
     choose: (title, items) =>
@@ -175,6 +180,13 @@ function testDeps(view: EditorView, ctx: EditorDocContext): TestNavDeps {
       const outline = await call(commands.docOutline(ctx.doc));
       return topLevelTypeAt(outline, offsetToPos(view.state.doc, view.state.selection.main.head))?.name ?? null;
     },
+    methodAtCaret: async () => {
+      await whenSynced(view);
+      const outline = await outlineOf(ctx.doc);
+      const method = methodAtCaretInOutline(outline, offsetToPos(view.state.doc, view.state.selection.main.head));
+      return method;
+    },
+    outline: (path) => withDoc(path, outlineOf),
     createPythonTest: (req) =>
       void createPythonTest(view, ctx, req).catch((e) => showHint(view, String(e), { tone: "error" })),
     createTest: ({ directory, name, extension }) =>
@@ -323,7 +335,7 @@ export function registerNavigationActions(): () => void {
   const unregister = registerActions([
     editorAction("navigate.gotoTest", "Test", gotoTest, { keywords: ["go to test", "test subject", "create test"] }),
     editorAction("navigate.createTest", "Create Test…", createTest, {
-      keywords: ["new test", "generate test", "pytest"],
+      keywords: ["new test", "generate test", "pytest", "unittest"],
     }),
     alsoInDiff(
       editorAction("navigate.superMethod", "Super Method", superMethod, {
@@ -371,3 +383,5 @@ export { recursionGutter } from "./recursionGutter";
 export { lambdaGutter } from "./lambdaGutter";
 export { springBeanGutter } from "./springBeanGutter";
 export { pythonStubGutter } from "./pythonStubs";
+export { PythonCreateTestDialog } from "./PythonCreateTestDialog";
+export { PYTHON_CREATE_TEST_DIALOG_ID } from "./pythonTestDialogStore";

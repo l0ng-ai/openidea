@@ -701,3 +701,107 @@ async fn foreign_keys_carry_their_name_and_actions() -> IdeResult<()> {
     db.execute("m", "DROP DATABASE oi_fk", 10, &c).await?;
     Ok(())
 }
+
+/// Modify Table lists a table's own check constraints, and the statements it generates drop one
+/// by its name and add another.
+#[tokio::test]
+async fn check_constraints_are_listed_dropped_and_added() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_check",
+        "CREATE DATABASE oi_check",
+        "CREATE TABLE oi_check.lines (id INT PRIMARY KEY, qty INT NOT NULL, state VARCHAR(10), \
+         CONSTRAINT lines_qty_check CHECK (qty > 0), CONSTRAINT lines_state_check CHECK (state IN ('new', 'paid')))",
+        "CREATE TABLE oi_check.other (id INT PRIMARY KEY, CONSTRAINT other_check CHECK (id > 5))",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let checks = |d: ide_db::TableDetails| d.checks.into_iter().map(|c| (c.name, c.expression)).collect::<Vec<_>>();
+    let listed = checks(db.table_details("m", "oi_check", "lines").await?);
+    let expected = [
+        ("lines_qty_check".to_owned(), "(`qty` > 0)".to_owned()),
+        ("lines_state_check".to_owned(), "(`state` in (_utf8mb4'new',_utf8mb4'paid'))".to_owned()),
+    ];
+    assert_eq!(listed, expected);
+    for stmt in [
+        "alter table oi_check.lines drop constraint lines_qty_check;",
+        "alter table oi_check.lines add constraint lines_check check (qty < id);",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let listed = checks(db.table_details("m", "oi_check", "lines").await?);
+    assert_eq!(listed, [("lines_check".to_owned(), "(`qty` < `id`)".to_owned()), expected[1].clone()]);
+    db.execute("m", "DROP DATABASE oi_check", 10, &c).await?;
+    Ok(())
+}
+
+/// Modify Table's properties: engine, row format, options, tablespace and partition key are read,
+/// and the statements the dialog generates change them.
+#[tokio::test]
+async fn table_details_read_the_storage_properties() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let version = db.execute("m", "SELECT version()", 1, &c).await?.rows[0][0].clone().unwrap_or_default();
+    let mariadb = version.contains("MariaDB");
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_table_props",
+        "CREATE DATABASE oi_table_props",
+        "CREATE TABLE oi_table_props.packed (id INT PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=COMPRESSED \
+         KEY_BLOCK_SIZE=8 STATS_PERSISTENT=1 COMMENT='Packed'",
+        "CREATE TABLE oi_table_props.events (id INT, at DATE) ENGINE=InnoDB \
+         PARTITION BY RANGE (year(at)) (PARTITION p0 VALUES LESS THAN MAXVALUE)",
+        "CREATE VIEW oi_table_props.recent AS SELECT id FROM oi_table_props.events",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let sorted = |options: &Option<Vec<(String, String)>>| {
+        let mut all: Vec<_> = options.iter().flatten().map(|(name, value)| format!("{name}={value}")).collect();
+        all.sort();
+        all
+    };
+    let packed = db.table_details("m", "oi_table_props", "packed").await?;
+    assert_eq!(packed.comment.as_deref(), Some("Packed"));
+    assert_eq!(packed.access_method.as_deref(), Some("InnoDB"));
+    let engines = packed.engines.unwrap_or_default();
+    assert!(engines.iter().any(|e| e == "InnoDB") && engines.iter().any(|e| e == "MyISAM"), "{engines:?}");
+    let left_out = ["BLACKHOLE", "MRG_MYISAM", "PERFORMANCE_SCHEMA", "SEQUENCE"];
+    assert!(!engines.iter().any(|e| left_out.contains(&e.to_uppercase().as_str())), "{engines:?}");
+    assert_eq!(sorted(&packed.storage_options), ["key_block_size=8", "row_format=compressed", "stats_persistent=1"]);
+    // Empty: none named. MariaDB has no tablespaces to name.
+    assert_eq!(packed.tablespace.as_deref(), (!mariadb).then_some(""));
+    assert_eq!((packed.partitioning, packed.owner, packed.persistence), (None, None, None));
+
+    let events = db.table_details("m", "oi_table_props", "events").await?;
+    assert_eq!(events.partitioning.as_deref(), Some("RANGE (year(`at`))"));
+    assert_eq!(sorted(&events.storage_options), ["row_format=dynamic"]);
+    assert_eq!(events.comment, None);
+
+    let recent = db.table_details("m", "oi_table_props", "recent").await?;
+    assert_eq!((recent.access_method, recent.storage_options, recent.comment), (None, None, None));
+
+    db.execute(
+        "m",
+        "alter table oi_table_props.packed row_format = default, key_block_size = 0, stats_persistent = default, \
+         stats_sample_pages = 40;",
+        10,
+        &c,
+    )
+    .await?;
+    if !mariadb {
+        db.execute("m", "alter table oi_table_props.packed tablespace innodb_file_per_table;", 10, &c).await?;
+    }
+    let packed = db.table_details("m", "oi_table_props", "packed").await?;
+    assert_eq!(sorted(&packed.storage_options), ["row_format=dynamic", "stats_sample_pages=40"]);
+    assert_eq!(packed.tablespace.as_deref(), (!mariadb).then_some("innodb_file_per_table"));
+
+    db.execute("m", "alter table oi_table_props.events remove partitioning", 10, &c).await?;
+    db.execute("m", "alter table oi_table_props.events engine = MyISAM;", 10, &c).await?;
+    let events = db.table_details("m", "oi_table_props", "events").await?;
+    assert_eq!(events.access_method.as_deref(), Some("MyISAM"));
+    assert_eq!((events.tablespace, events.partitioning), (None, None));
+    db.execute("m", "DROP DATABASE oi_table_props", 10, &c).await?;
+    Ok(())
+}

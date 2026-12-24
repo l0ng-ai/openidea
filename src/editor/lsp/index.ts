@@ -29,7 +29,7 @@ import { registerKeyClaim } from "@/platform/keymap";
 import { completionExtension, lookupTabClaim } from "./completion";
 import { inplaceRenameExtension } from "./inplaceRename";
 import { diagnosticsExtension, installDiagnosticsEvents } from "./diagnostics";
-import { hoverExtension } from "./hover";
+import { hoverExtension, installDocumentationAutoUpdate } from "./hover";
 import { parameterTabKeys, signatureExtension } from "./signature";
 import { navigationExtension, workingCopyNavigation } from "./navigation";
 import { intentionsExtension, registerClientCommand } from "./intentions";
@@ -53,7 +53,9 @@ import { unresolvedReferences } from "./fileReferences";
 import { syntaxErrorsExtension } from "./syntaxErrors";
 import { spellingExtension } from "./spelling";
 import { DocumentationWindow, LspPopups, UsagesStatus } from "./Popups";
+import { lazyWhen } from "@/ui";
 import { MemberChooserDialog } from "./MemberChooserDialog";
+import { useTypeFromJson } from "./semantic/go/generateFromJson";
 import { DOCUMENTATION_WINDOW } from "./docs";
 import { prefetchMarkdown } from "./markdown";
 import { outsideProjectBanner } from "./outsideProject";
@@ -66,6 +68,8 @@ import {
   recursionGutter,
   lambdaGutter,
   springBeanGutter,
+  PythonCreateTestDialog,
+  PYTHON_CREATE_TEST_DIALOG_ID,
 } from "@/editor/navigation";
 import {
   ChangeSignatureDialog,
@@ -78,6 +82,8 @@ import {
 
 /** Languages clangd serves: their prototypes without a definition are greyed out. */
 const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
+
+const useTypeFromJsonOpen = () => useTypeFromJson((s) => s.request !== null);
 
 export function lspExtensions(ctx: EditorDocContext): Extension[] {
   return [
@@ -200,6 +206,7 @@ export function activate(): () => void {
     installDiagnosticsEvents(),
     installAvailabilityEvents(),
     installConfigurationNavigationEvents(),
+    installDocumentationAutoUpdate(),
     registerEditorContribution({
       id: "lsp",
       order: 50,
@@ -231,6 +238,13 @@ export function activate(): () => void {
     registerOverlay({ id: "editor-lsp.extractInterfaceDialog", component: ExtractInterfaceDialog }),
     registerOverlay({ id: "editor-lsp.pythonMoveDialog", component: PythonMoveDialog }),
     registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
+    registerOverlay({ id: PYTHON_CREATE_TEST_DIALOG_ID, component: PythonCreateTestDialog }),
+    registerOverlay({
+      id: "editor-lsp.goTypeFromJson",
+      component: lazyWhen(useTypeFromJsonOpen, () =>
+        import("./GoTypeFromJsonDialog").then((m) => m.GoTypeFromJsonDialog),
+      ),
+    }),
     registerClientCommand(JAVA_REFACTORING_COMMAND, runJavaRefactoringCommand),
     registerClientCommand(MOVE_TO_FILE_COMMAND, moveToFile),
     registerClientCommand(ROSLYN_NESTED_COMMAND, chooseRoslynAction),

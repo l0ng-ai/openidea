@@ -13,7 +13,8 @@ impl ReplaceHost for DocumentsHost<'_> {
         &self,
         path: &Path,
         compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
-    ) -> IdeResult<(u32, bool)> {
+        applied: &mut Vec<TextEdit>,
+    ) -> IdeResult<bool> {
         let docs = self.0;
         let (doc, transient) = match docs.by_path(path) {
             Some(doc) => (doc, false),
@@ -28,27 +29,29 @@ impl ReplaceHost for DocumentsHost<'_> {
                 let snap = docs.text_snapshot(doc)?;
                 let edits = compute(&snap.text)?;
                 if edits.is_empty() {
-                    return Ok((0, false));
+                    return Ok(false);
                 }
-                if docs.text_snapshot(doc)?.version != snap.version {
+                if docs.apply_edits_at(doc, snap.version, &edits)?.is_none() {
                     continue;
                 }
-                docs.apply_edits(doc, &edits)?;
+                *applied = edits;
                 // An open tab's file may have changed on disk before the watcher reported it:
                 // autosave keeps that change and leaves the replacement unsaved. A file opened
                 // just for this was read now.
-                let disk_conflict = if transient {
+                return if transient {
                     docs.save(doc)?;
-                    false
+                    Ok(false)
                 } else {
-                    save && !docs.autosave(doc)?
+                    Ok(save && !docs.autosave(doc)?)
                 };
-                return Ok((edits.len() as u32, disk_conflict));
             }
             Err(ide_core::IdeError::unavailable("the file kept changing during Replace"))
         })();
         if transient {
             docs.close(doc);
+        }
+        if result.is_err() && !applied.is_empty() && docs.by_path(path) != Some(doc) {
+            applied.clear();
         }
         result
     }

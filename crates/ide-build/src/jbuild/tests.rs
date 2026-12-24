@@ -388,6 +388,7 @@ impl Fixture {
             local_repo: None,
             ignored_maven_compile_goals,
             javac_heap_mb: None,
+            javac_vm_options: &[],
             service: &self.service,
             jdk: &|_| None,
             fallback_encoding: None,
@@ -732,6 +733,10 @@ fn spring_boot_can_run_with_a_provided_reactor_module() {
     assert!(boot.class_paths.contains(&lib));
     assert_eq!(f.java_build(&[]).recorded_launch(&module, false, true), Some(boot.class_paths));
     assert!(!f.launch(false).class_paths.contains(&lib));
+    let sets = f.java_build(&[]).recorded_source_sets(&module, true).unwrap();
+    assert_eq!(sets.len(), 2);
+    assert!(sets[0].classpath.contains(&lib));
+    assert_eq!(java_sources(&sets[0], &CancellationToken::new()).unwrap(), [module.join("src/main/java/a/A.java")]);
     assert!(f.launch(true).class_paths.contains(&lib));
 }
 
@@ -883,11 +888,12 @@ fn recompiles_the_classes_an_api_change_reaches() {
         ("lib/src/main/java/l/ConstUser.java", "package l;\nclass ConstUser { int c() { return Const.X; } }\n"),
         ("lib/src/main/java/l/Other.java", "package l;\npublic class Other { public int o() { return 1; } }\n"),
         ("app/src/main/java/a/A.java", "package a;\nclass A { int a() { return new l.Other().o(); } }\n"),
-        ("app/src/main/java/a/B.java", "package a;\nclass B { int b() { return l.Const.X; } }\n"),
+        ("app/src/main/java/a/B.java", "package a;\nclass B { static final int Y = l.Const.X; }\n"),
+        ("app/src/main/java/a/C.java", "package a;\nclass C { int c() { return B.Y; } }\n"),
     ]) else {
         return;
     };
-    assert_eq!(f.steps_of_launch()[1..], ["javac lib (main, 6 files)", "javac app (main, 2 files)"]);
+    assert_eq!(f.steps_of_launch()[1..], ["javac lib (main, 6 files)", "javac app (main, 3 files)"]);
 
     // A body change: that class only, and nothing downstream.
     f.write("lib/src/main/java/l/Other.java", "package l;\npublic class Other { public int o() { return 2; } }\n");
@@ -905,19 +911,57 @@ fn recompiles_the_classes_an_api_change_reaches() {
         "lib/src/main/java/l/Other.java",
         "package l;\npublic class Other { public int o() { return 2; } public void p() {} }\n",
     );
-    assert_eq!(f.steps_of_launch(), ["javac lib (main, 1 of 6 files)", "javac app (main, 1 of 2 files)"]);
+    assert_eq!(f.steps_of_launch(), ["javac lib (main, 1 of 6 files)", "javac app (main, 1 of 3 files)"]);
 
-    // A compile-time constant is copied into its uses: everything compiled against it compiles again.
+    // A compile-time constant is copied into its uses, and the constants made of it into theirs.
     f.write("lib/src/main/java/l/Const.java", "package l;\npublic class Const { public static final int X = 2; }\n");
     assert_eq!(
         f.steps_of_launch(),
-        ["javac lib (main, 1 of 6 files)", "javac lib (main, 5 of 6 files)", "javac app (main, 2 files)"]
+        [
+            "javac lib (main, 1 of 6 files)",
+            "javac lib (main, 1 of 6 files)",
+            "javac app (main, 1 of 3 files)",
+            "javac app (main, 1 of 3 files)"
+        ]
     );
+    // A removed one fails a class that has only its value.
+    f.write("lib/src/main/java/l/Const.java", "package l;\npublic class Const {}\n");
+    assert!(f.launch(false).failure.expect("fails").contains("ConstUser.java"));
+    f.write("lib/src/main/java/l/Const.java", "package l;\npublic class Const { public static final int X = 2; }\n");
+    assert_eq!(f.launch(false).failure, None);
 
     // A removed method fails the classes that still call it.
     f.write("lib/src/main/java/l/Base.java", "package l;\npublic class Base { public int n() { return 2; } }\n");
     let failed = f.launch(false);
     assert!(failed.failure.expect("fails").contains("User.java"));
+}
+
+#[test]
+fn a_constant_reaches_its_users_through_other_constants() {
+    let constant =
+        |class: &str, value: &str| format!("package l;\nclass {class} {{ static final int {class}_C = {value}; }}\n");
+    let Some(f) = Fixture::new(&[
+        ("lib/src/main/java/l/P.java", &constant("P", "1")),
+        ("lib/src/main/java/l/J.java", &constant("J", "P.P_C + 1")),
+        ("lib/src/main/java/l/K.java", &constant("K", "J.J_C + 1")),
+        ("lib/src/main/java/l/V.java", "package l;\nclass V { int v() { return P.P_C + K.K_C; } }\n"),
+        ("app/src/main/java/a/A.java", "package a;\nclass A {}\n"),
+    ]) else {
+        return;
+    };
+    assert_eq!(f.launch(false).failure, None);
+    f.steps();
+    // V compiles with J, before K has its new value, and again after it.
+    f.write("lib/src/main/java/l/P.java", &constant("P", "2"));
+    assert_eq!(
+        f.steps_of_launch(),
+        [
+            "javac lib (main, 1 of 4 files)",
+            "javac lib (main, 2 of 4 files)",
+            "javac lib (main, 1 of 4 files)",
+            "javac lib (main, 1 of 4 files)"
+        ]
+    );
 }
 
 #[test]
@@ -941,7 +985,7 @@ fn an_api_change_from_a_failed_build_still_reaches_other_modules() {
     let failed = f.launch(false);
     assert!(failed.failure.expect("app fails").contains("A.java"), "{:?}", failed.messages);
 
-    // So does a changed constant: C compiles, then the whole set, where U fails.
+    // So does a changed constant: C compiles, then U, which fails.
     f.write("app/src/main/java/a/A.java", "package a;\nclass A { int a() { return l.L.n() + l.C.X; } }\n");
     let c = |x: u32, y: &str| format!("package l;\npublic class C {{ public static final int X = {x};{y} }}\n");
     f.write("lib/src/main/java/l/C.java", &c(1, " public static int y() { return 0; }"));
@@ -1017,7 +1061,7 @@ fn reads_what_a_class_file_declares() {
     let b = compile(
         "package p;\nimport java.util.List;\npublic class C extends Thread implements Runnable {\n  public static final String K = \"k\";\n  @Deprecated public List<javax.swing.JButton> f;\n  public Object g() { return \"x\"; }\n  private long hidden2() { return 1; }\n}\nclass Z {}\n",
     );
-    assert_eq!((a.api, a.constants), (b.api, b.constants));
+    assert_eq!((a.api, &a.constants), (b.api, &b.constants));
     let c = compile(
         "package p;\nimport java.util.List;\npublic class C extends Thread implements Runnable {\n  public static final String K = \"changed\";\n  @Deprecated public List<javax.swing.JButton> f;\n  public Object g() { return \"x\"; }\n}\nclass Z {}\n",
     );
@@ -1037,15 +1081,32 @@ fn reads_what_a_class_file_declares() {
 #[test]
 fn follows_api_changes_through_the_log() {
     let mut state = SetState { generation: 1, ..Default::default() };
-    state.log(2, ["a/A".to_owned()].into(), false);
-    state.log(3, ["a/B".to_owned()].into(), false);
-    assert_eq!(state.changes_since(3), Some(BTreeSet::new()));
-    assert_eq!(state.changes_since(2), Some(["a/B".to_owned()].into()));
-    assert_eq!(state.changes_since(1), Some(["a/A".to_owned(), "a/B".to_owned()].into()));
+    let changes = |classes: &[&str], constants: &[&str]| {
+        let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+        incremental::Changes { classes: set(classes), constants: set(constants) }
+    };
+    state.log(2, changes(&["a/A"], &["X"]), false);
+    state.log(3, changes(&["a/B"], &[]), false);
+    assert_eq!(state.changes_since(3), Some(changes(&[], &[])));
+    assert_eq!(state.changes_since(2), Some(changes(&["a/B"], &[])));
+    assert_eq!(state.changes_since(1), Some(changes(&["a/A", "a/B"], &["X"])));
     // Unknown generations, and a log entry where everything changed, mean everything.
     assert_eq!(state.changes_since(0), None);
-    state.log(4, BTreeSet::new(), true);
+    state.log(4, changes(&[], &[]), true);
     assert_eq!(state.changes_since(3), None);
+}
+
+#[test]
+fn finds_the_sources_that_name_a_constant() {
+    let names: BTreeSet<String> = ["MAX".to_owned()].into();
+    let mentions = |text: &[u8]| incremental::mentions(text, &names);
+    assert!(mentions(b"int a = Limits.MAX;"));
+    assert!(mentions(b"int a = \\u004dA\\uu0058+1;"));
+    assert!(!mentions(b"int a = MAX_SIZE + Limits.CMAX; // \\u4e2d \\"));
+    // GBK text next to it, and UTF-16.
+    assert!(mentions(b"/* \xd6\xd0 */MAX"));
+    assert!(mentions(b"M\0A\0X\0"));
+    assert!(incremental::mentions(b"int a;", &["\u{4e2d}".to_owned()].into()));
 }
 
 #[test]
@@ -1355,6 +1416,7 @@ fn leaves_gradle_projects_with_other_compilers_to_gradle() {
         local_repo: None,
         ignored_maven_compile_goals: &[],
         javac_heap_mb: None,
+        javac_vm_options: &[],
         service: &f.service,
         jdk: &jdk,
         fallback_encoding: None,
@@ -2663,6 +2725,7 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
             local_repo: None,
             ignored_maven_compile_goals: &[],
             javac_heap_mb: None,
+            javac_vm_options: &[],
             service: &service,
             jdk: &jdk,
             fallback_encoding: None,
@@ -2813,6 +2876,7 @@ fn relevant_maven_reactors_skips_unrelated_sibling_services() {
         local_repo: None,
         ignored_maven_compile_goals: &[],
         javac_heap_mb: None,
+        javac_vm_options: &[],
         service: &service,
         jdk: &jdk,
         fallback_encoding: None,
@@ -2961,4 +3025,113 @@ fn a_failed_prepare_run_says_why() {
     let target = Target::Launch { module: &app, test: false, include_provided: false };
     let Ok(Built::Unsupported(reason)) = f.try_build(target, &[]) else { panic!("the build was prepared") };
     assert!(reason.starts_with("Maven could not prepare the build: ") && reason.contains("gone-plugin"), "{reason}");
+}
+
+#[test]
+fn relevant_maven_reactors_ignores_non_import_dependency_management_but_keeps_bom_imports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let platform_pom = standalone_pom("platform", "1", &[]).replace(
+        "</project>",
+        "<dependencyManagement><dependencies>\
+         <dependency><groupId>t</groupId><artifactId>downstream-plugin</artifactId><version>1</version></dependency>\
+         <dependency><groupId>t</groupId><artifactId>shared-bom</artifactId><version>1</version>\
+         <type>pom</type><scope>import</scope></dependency>\
+         </dependencies></dependencyManagement>\
+         <distributionManagement><relocation><groupId>t</groupId><artifactId>relocated-svc</artifactId>\
+         <version>1</version></relocation></distributionManagement></project>",
+    );
+    let projects = [
+        ("app", standalone_pom("app", "1", &["platform:1"])),
+        ("downstream-plugin", standalone_pom("downstream-plugin", "1", &["downstream-svc:1"])),
+        ("downstream-svc", standalone_pom("downstream-svc", "1", &[])),
+        ("platform", platform_pom),
+        ("relocated-svc", standalone_pom("relocated-svc", "1", &[])),
+        (
+            "shared-bom",
+            standalone_pom("shared-bom", "1", &[]).replace("</project>", "<packaging>pom</packaging></project>"),
+        ),
+    ];
+    for (dir, pom) in &projects {
+        write(root, &format!("{dir}/pom.xml"), pom);
+    }
+    let cache = root.join(".cache");
+    let settings = ide_core::settings::MavenSettings {
+        linked_projects: projects.iter().map(|(dir, _)| format!("{dir}/pom.xml")).collect(),
+        ..Default::default()
+    };
+    let model = crate::load_linked(root, &cache, None, &settings, &Default::default(), &Default::default());
+    let service = JavaBuildService::default();
+    let jdk = |_: Option<u32>| None;
+    let build = JavaBuild {
+        root,
+        model: &model,
+        cache: &cache,
+        jar: Path::new(JAR),
+        jar_version: "test",
+        local_repo: None,
+        ignored_maven_compile_goals: &[],
+        javac_heap_mb: None,
+        javac_vm_options: &[],
+        service: &service,
+        jdk: &jdk,
+        fallback_encoding: None,
+    };
+    let m = model.maven.as_ref().unwrap();
+    let reactor_of = |dir: &str| Reactor::Maven(m.projects.iter().find(|p| p.dir == dir).unwrap());
+    let mut nest = Nesting::default();
+    let mut keys = |dir: &str| -> Vec<String> {
+        build.relevant_maven_reactors(reactor_of(dir), &mut nest).into_iter().map(|r| r.key()).collect()
+    };
+    assert_eq!(keys("platform"), vec!["shared-bom"]);
+    assert_eq!(keys("app"), vec!["platform", "shared-bom"]);
+}
+
+#[test]
+fn order_maven_reactors_deps_first_orders_upstream_before_dependents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let projects = [
+        ("a-mid", standalone_pom("a-mid", "1", &["z-base:1"])),
+        ("app", standalone_pom("app", "1", &["a-mid:1", "c1:1"])),
+        ("c1", standalone_pom("c1", "1", &["c2:1", "z-base:1"])),
+        ("c2", standalone_pom("c2", "1", &["c1:1", "z-base:1"])),
+        ("z-base", standalone_pom("z-base", "1", &[])),
+    ];
+    for (dir, pom) in &projects {
+        write(root, &format!("{dir}/pom.xml"), pom);
+    }
+    let cache = root.join(".cache");
+    let settings = ide_core::settings::MavenSettings {
+        linked_projects: projects.iter().map(|(dir, _)| format!("{dir}/pom.xml")).collect(),
+        ..Default::default()
+    };
+    let model = crate::load_linked(root, &cache, None, &settings, &Default::default(), &Default::default());
+    let service = JavaBuildService::default();
+    let jdk = |_: Option<u32>| None;
+    let build = JavaBuild {
+        root,
+        model: &model,
+        cache: &cache,
+        jar: Path::new(JAR),
+        jar_version: "test",
+        local_repo: None,
+        ignored_maven_compile_goals: &[],
+        javac_heap_mb: None,
+        javac_vm_options: &[],
+        service: &service,
+        jdk: &jdk,
+        fallback_encoding: None,
+    };
+    let m = model.maven.as_ref().unwrap();
+    let reactor_of = |dir: &str| Reactor::Maven(m.projects.iter().find(|p| p.dir == dir).unwrap());
+    let mut nest = Nesting::default();
+    let relevant = build.relevant_maven_reactors(reactor_of("app"), &mut nest);
+    let ordered: Vec<String> =
+        build.order_maven_reactors_deps_first(relevant, &mut nest).into_iter().map(|r| r.key()).collect();
+    let pos = |name: &str| ordered.iter().position(|k| k == name).unwrap();
+    assert_eq!(ordered.len(), 4);
+    assert_eq!(pos("z-base"), 0, "base reactor must prepare before dependents and cycles: {ordered:?}");
+    assert!(pos("z-base") < pos("a-mid"), "{ordered:?}");
+    assert!(pos("z-base") < pos("c1") && pos("z-base") < pos("c2"), "{ordered:?}");
 }

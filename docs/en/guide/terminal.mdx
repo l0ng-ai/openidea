@@ -55,7 +55,8 @@ The pane's context menu has **Copy**, **Paste**, **Select All**, **Clear Buffer*
 ## Links, paths and drops
 
 - `http`, `https` and `file` URLs open in your browser. OSC 8 hyperlinks from programs work too.
-- File locations such as `src/main.rs:42:7` or `Main.java(42,7)` open in the editor at that line. Paths resolve against the shell's current directory, then by file name across the project.
+- File locations such as `src/main.rs:42:7` or `Main.java(42,7)` open in the editor at that line, and so do Python's `File "app.py", line 42` and PHP's `in /app/index.php on line 42`. Paths resolve against the shell's current directory, then by file name across the project.
+- In results grouped under their file, as ESLint, Stylelint, `ruff --output-format grouped`, `rg` and `git grep --heading -n` print them, the `12:5` or `12` at the start of a row opens that file at the line. The file's name needs an extension.
 - Hold `⌘` (`Ctrl` on Windows/Linux) and hover over an existing file or folder name (`README.md`, `src/features`, `/tmp`) to turn it into a link: clicking opens files in an editor tab of the current window, opens project folders in the **Project** tool window, and reveals folders outside the project in Finder / Explorer / Files.
 - Pasting copied files pastes their paths, quoted for the shell in use (bash/zsh/fish, PowerShell or cmd). Pasting an image from the clipboard saves it to a file and pastes that file's path.
 - Dropping files from your file manager onto the terminal types their quoted paths at the prompt. They are not run.
@@ -84,7 +85,7 @@ With **Shell integration** on, zsh, bash and fish report the current directory a
 | **Start directory**                             | Project root | Relative paths resolve against the project root. **Open in Terminal** still opens the chosen folder. Project setting.                       |
 | **Environment variables**                       | none         | Added to new sessions. Project setting.                                                                                                     |
 | **Shell path**                                  | login shell  | A command line, e.g. `/bin/zsh --login`. **Installed Shells** lists what was found.                                                         |
-| **Default Tab name**                            | `Local`      | In a remote window, `Local` names tabs after the remote host.                                                                               |
+| **Default Tab name**                            | empty        | Empty names tabs `Local`, or after the remote host in a remote window. A name you type is used as is.                                       |
 | **Keep SSH connection name as tab name**        | off          | On: tabs opened by **Start SSH Session** ignore the titles the remote host sets.                                                            |
 | **Audible bell**                                | on           |                                                                                                                                             |
 | **Close session when it ends**                  | on           |                                                                                                                                             |

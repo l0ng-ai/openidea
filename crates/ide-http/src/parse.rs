@@ -5,6 +5,9 @@
 //! ### Get user                 # separator; the rest of the line names the request
 //! # @name getUser              # explicit name
 //! # @no-cookie-jar             # do not save the cookies it receives
+//! # @no-redirect               # return a redirect instead of following it
+//! # @timeout 600               # seconds without data from the server (or `100 ms`, `2 m`)
+//! # @connection-timeout 10     # the same for connecting
 //! GET https://{{host}}/users/1
 //! Accept: application/json
 //!
@@ -80,6 +83,11 @@ pub struct RawRequest {
     pub handlers: Vec<Script>,
     /// `# @no-cookie-jar` above the request line.
     pub no_cookie_jar: bool,
+    /// `# @no-redirect` above the request line.
+    pub no_redirect: bool,
+    /// Values of `# @timeout` and `# @connection-timeout` above the request line, as written.
+    pub timeout: Option<String>,
+    pub connection_timeout: Option<String>,
 }
 
 /// `import path` as written. `line` is 0-based.
@@ -149,16 +157,21 @@ fn comment_text(line: &str) -> Option<&str> {
     t.strip_prefix('#').or_else(|| t.strip_prefix("//")).map(str::trim_start)
 }
 
-/// `# @no-cookie-jar` / `// @no-cookie-jar`, a note after it allowed.
-fn is_no_cookie_jar(line: &str) -> bool {
-    comment_text(line).and_then(|t| t.split_whitespace().next()) == Some("@no-cookie-jar")
+/// Whether `line` is `# @tag` / `// @tag`, a note after it allowed.
+fn has_tag(line: &str, tag: &str) -> bool {
+    comment_text(line).and_then(|t| t.split_whitespace().next()) == Some(tag)
 }
 
-/// `# @name foo` / `// @name foo` / `# @name=foo`.
-fn name_tag(line: &str) -> Option<String> {
-    let rest = comment_text(line)?.strip_prefix("@name")?;
-    let name = rest.trim_start_matches([' ', '\t', '=']).trim();
-    (!name.is_empty() && (rest.starts_with([' ', '\t', '=']))).then(|| name.to_owned())
+/// The value of `# @name foo` / `// @name foo` / `# @name=foo`.
+fn tag_value(line: &str, tag: &str) -> Option<String> {
+    let rest = comment_text(line)?.strip_prefix(tag)?;
+    let value = rest.trim_start_matches([' ', '\t', '=']).trim();
+    (!value.is_empty() && (rest.starts_with([' ', '\t', '=']))).then(|| value.to_owned())
+}
+
+/// The value of `# @timeout 5 s`. Words (`# @timeout is set by the gateway`) are a plain comment.
+fn timeout_tag(line: &str, tag: &str) -> Option<String> {
+    tag_value(line, tag).filter(|value| !value.starts_with(char::is_alphabetic))
 }
 
 /// `@name = value` (file variable).
@@ -333,6 +346,9 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
         // request line, `@var`, `# @name`, `import`, or `run`.
         let mut pre_scripts = Vec::new();
         let mut no_cookie_jar = false;
+        let mut no_redirect = false;
+        let mut timeout = None;
+        let mut connection_timeout = None;
         let mut request = None;
         let mut script_line = None;
         let first_entry = file.entries.len();
@@ -362,10 +378,16 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
                 i += 1;
                 continue;
             }
-            if let Some(n) = name_tag(line) {
+            if let Some(n) = tag_value(line, "@name") {
                 name = Some(n);
-            } else if is_no_cookie_jar(line) {
+            } else if has_tag(line, "@no-cookie-jar") {
                 no_cookie_jar = true;
+            } else if has_tag(line, "@no-redirect") {
+                no_redirect = true;
+            } else if let Some(value) = timeout_tag(line, "@timeout") {
+                timeout = Some(value);
+            } else if let Some(value) = timeout_tag(line, "@connection-timeout") {
+                connection_timeout = Some(value);
             } else if let Some(v) = file_variable(line) {
                 file.variables.push(v);
             } else if line.trim().is_empty() || is_comment(line) {
@@ -516,6 +538,9 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
             pre_scripts,
             handlers,
             no_cookie_jar,
+            no_redirect,
+            timeout,
+            connection_timeout,
         }));
     }
     Ok(file)
@@ -582,6 +607,18 @@ pub(crate) fn is_http_ext(path: &str) -> bool {
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("http") || ext.eq_ignore_ascii_case("rest"))
+}
+
+/// Whether every line of `text` stays text in a request's body: none starts the next request, names
+/// a file or opens a script.
+pub(crate) fn is_body_text(text: &str) -> bool {
+    text.lines().all(|line| {
+        let t = line.trim_start();
+        !(is_separator(line)
+            || ["< ", "> ", "<>", ">>"].iter().any(|&prefix| t.starts_with(prefix))
+            || is_inline_open(line, '<')
+            || is_inline_open(line, '>'))
+    })
 }
 
 /// `< {%` or `> {%` at the start of `line` (leading whitespace ignored).

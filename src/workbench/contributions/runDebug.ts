@@ -13,6 +13,12 @@ import { create } from "zustand";
 export interface ExecutorLaunch {
   /** Launched instead of the configuration (the Run tab still shows the configuration). */
   launch: RunConfig;
+  /**
+   * For an Application or Spring Boot configuration: gives the command to start once the module is
+   * built and the classpath and JDK are resolved. The IDE starts it itself then, not through Gradle.
+   * Throwing stops the launch with that message.
+   */
+  resolved?(launch: RunConfig): Promise<RunConfig>;
   /** The process exited (not called when it failed to start). */
   finished(result: { exitCode: number | null; stopped: boolean }): void;
   /**

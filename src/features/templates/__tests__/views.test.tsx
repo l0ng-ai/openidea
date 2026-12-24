@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { useMemo } from "react";
 import { addContributedSnippets, SettingsPageFocusContext, type SettingsPageFocus } from "@/workbench/contributions";
 import { describe, expect, it, vi } from "vitest";
@@ -5,13 +6,16 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { LiveTemplatesPage, groupTemplates } from "../settings/LiveTemplatesPage";
 import { PostfixPage } from "../settings/PostfixPage";
+import { EmmetPage } from "../settings/EmmetPage";
+import { postfixTemplatesFor } from "../postfix/model";
 import { FileTemplatesPage } from "../settings/FileTemplatesPage";
 import { NewFileDialogHost, openNewFileDialog } from "../files/NewFileDialog";
 import { ChooserHost } from "../popup/Chooser";
 import { showChooser } from "../popup/store";
 import { BUILTIN_TEMPLATES } from "../live/builtins";
 import { removeTemplate, saveTemplate, useLiveTemplates } from "../live/store";
-import { usePostfixSettings } from "../postfix/store";
+import { updatePostfixSettings, usePostfixSettings } from "../postfix/store";
+import { EMMET_KEY, updateEmmetSettings, useEmmetSettings } from "../emmet/store";
 import { reloadFileTemplates, resetInclude, saveInclude, setTemplateScheme, useFileTemplates } from "../files/store";
 import { useProject } from "@/platform/project";
 import type { ProjectInfo } from "@/platform/ipc";
@@ -270,31 +274,223 @@ describe("settings pages", () => {
     expect(usePostfixSettings.getState().disabled).not.toContain("ts.if");
   });
 
-  it("adds, edits and removes a postfix template of the selected language", () => {
+  it("configures Emmet expansion and previews its output", () => {
+    const previous = { ...useEmmetSettings.getState() };
+    const view = render(<EmmetPage />);
+    try {
+      expect(screen.getByLabelText("Enable Emmet")).toBeChecked();
+      expect(screen.getByRole("radio", { name: "Tab" })).toBeChecked();
+      const preview = screen.getByRole("region", { name: "Emmet preview" });
+      expect(preview).toHaveTextContent('<li class="item"></li>');
+      expect(preview).toHaveTextContent("margin: 10px;");
+      fireEvent.click(screen.getByRole("radio", { name: "Enter" }));
+      expect(useEmmetSettings.getState().expandKey).toBe("Enter");
+      expect(JSON.parse(localStorage.getItem(EMMET_KEY)!)).toMatchObject({ enabled: true, expandKey: "Enter" });
+      fireEvent.click(screen.getByLabelText("Enable Emmet for unknown CSS properties"));
+      expect(useEmmetSettings.getState().expandUnknown).toBe(false);
+      expect(JSON.parse(localStorage.getItem(EMMET_KEY)!).expandUnknown).toBe(false);
+      fireEvent.click(screen.getByLabelText("Enable Emmet"));
+      expect(useEmmetSettings.getState().enabled).toBe(false);
+      expect(screen.getByRole("radio", { name: "Enter" })).toBeDisabled();
+      expect(screen.getByLabelText("Enable Emmet for unknown CSS properties")).toBeDisabled();
+    } finally {
+      updateEmmetSettings({
+        enabled: previous.enabled,
+        expandKey: previous.expandKey,
+        expandUnknown: previous.expandUnknown,
+      });
+      view.unmount();
+    }
+  });
+
+  it("previews a template that depends on the enclosing function", () => {
+    render(<PostfixPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Go" }));
+    fireEvent.click(screen.getByText(".rr"));
+    expect(screen.getByRole("region", { name: "Template preview" })).toHaveTextContent(
+      "if expr != nil { return expr }",
+    );
+  });
+
+  it("previews a template that uses the expression's text", () => {
     render(<PostfixPage />);
     fireEvent.click(screen.getByRole("tab", { name: "Java" }));
-    expect(screen.getByRole("button", { name: "Remove Template" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Add Template" }));
+    fireEvent.click(screen.getByText(".soutv"));
+    expect(screen.getByRole("region", { name: "Template preview" })).toHaveTextContent(/println\("(\S+) = " \+ \1\);/);
+  });
+
+  it("adds, edits and removes a postfix template of the selected language", () => {
+    const view = render(<PostfixPage />);
+    try {
+      fireEvent.click(screen.getByRole("tab", { name: "Java" }));
+      expect(screen.getByRole("button", { name: "Remove Template" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Add Template" }));
+      const editor = screen.getByRole("region", { name: "Edit postfix template" });
+      fireEvent.change(within(editor).getByRole("textbox", { name: "Key" }), { target: { value: "new" } });
+      fireEvent.change(within(editor).getByRole("textbox", { name: "Template text" }), {
+        target: { value: "$EXPR$ $NAME$ = new $EXPR$();$END$" },
+      });
+      fireEvent.change(within(editor).getByRole("textbox", { name: "NAME expression" }), {
+        target: { value: "suggestVariableName()" },
+      });
+      expect(usePostfixSettings.getState().custom).toEqual([
+        expect.objectContaining({
+          group: "java",
+          key: "new",
+          body: "$EXPR$ $NAME$ = new $EXPR$();$END$",
+          variables: [{ name: "NAME", expression: "suggestVariableName()" }],
+        }),
+      ]);
+      expect(screen.getByRole("button", { name: ".new" })).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(screen.getByRole("button", { name: "Remove Template" }));
+      expect(usePostfixSettings.getState().custom).toEqual([]);
+      expect(screen.queryByRole("button", { name: ".new" })).toBeNull();
+      const selected = screen.getByRole("button", { pressed: true });
+      expect(selected).toHaveAttribute("tabindex", "0");
+      const key = selected.getAttribute("aria-label")!.slice(1);
+      const remainingEditor = screen.getByRole("region", { name: "Edit postfix template" });
+      expect(within(remainingEditor).getByRole("textbox", { name: "Key" })).toHaveValue(key);
+    } finally {
+      view.unmount();
+      updatePostfixSettings({ custom: [], overrides: {} });
+    }
+  });
+
+  it("keeps a remaining postfix template keyboard-reachable after removing one", () => {
+    const view = render(<PostfixPage />);
+    try {
+      fireEvent.click(screen.getByRole("tab", { name: "Java" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add Template" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remove Template" }));
+      const selected = screen.getByRole("button", { pressed: true });
+      expect(selected).toHaveAttribute("tabindex", "0");
+      selected.focus();
+      expect(selected).toHaveFocus();
+      fireEvent.keyDown(screen.getByRole("list", { name: "Postfix templates" }), { key: "ArrowUp" });
+      const moved = screen.getByRole("button", { pressed: true });
+      expect(moved).not.toBe(selected);
+      expect(moved).toHaveAttribute("tabindex", "0");
+      expect(moved).toHaveFocus();
+    } finally {
+      view.unmount();
+      updatePostfixSettings({ custom: [], overrides: {} });
+    }
+  });
+
+  it("highlights an edited built-in postfix template over the mono key style", () => {
+    const view = render(<PostfixPage />);
+    try {
+      const row = () => screen.getByRole("button", { name: ".if" });
+      expect(row().querySelector('[class*="modified"]')).toBeNull();
+      fireEvent.change(screen.getByRole("textbox", { name: "Description" }), { target: { value: "If condition" } });
+      expect(row().querySelector('[class*="modified"]')).toBeInTheDocument();
+      fireEvent.click(screen.getByText("Restore Default"));
+      expect(row().querySelector('[class*="modified"]')).toBeNull();
+      const css = readFileSync("src/features/templates/settings/Settings.module.css", "utf8");
+      const rule = css.indexOf(".mono.modified");
+      expect(rule).toBeGreaterThan(-1);
+      expect(css.slice(rule, css.indexOf("}", rule))).toContain("color: var(--link);");
+    } finally {
+      view.unmount();
+      updatePostfixSettings({ custom: [], overrides: {} });
+    }
+  });
+
+  it("edits and restores a built-in postfix template with expression types", () => {
+    const view = render(<PostfixPage />);
+    try {
+      const editor = screen.getByRole("region", { name: "Edit postfix template" });
+      const description = within(editor).getByRole("textbox", { name: "Description" });
+      fireEvent.change(description, { target: { value: "If condition" } });
+      expect(usePostfixSettings.getState().overrides["ts.if"]?.description).toBe("If condition");
+      const boolean = within(editor).getByRole("checkbox", { name: "Boolean value" });
+      fireEvent.click(boolean);
+      expect(usePostfixSettings.getState().overrides["ts.if"]?.expressionTypes).toEqual(["boolean"]);
+      expect(screen.getByText("Restore Default")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByText("Restore Default"));
+      expect(usePostfixSettings.getState().overrides).toEqual({});
+      expect(description).toHaveValue("if (expr)");
+      expect(screen.queryByText("Restore Default")).toBeNull();
+      expect(boolean).not.toBeChecked();
+    } finally {
+      view.unmount();
+      updatePostfixSettings({ custom: [], overrides: {} });
+    }
+  });
+
+  it("duplicates a postfix template into an editable custom copy", () => {
+    const view = render(<PostfixPage />);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Duplicate Template" }));
+      const copy = usePostfixSettings.getState().custom[0];
+      expect(copy).toEqual(
+        expect.objectContaining({
+          group: "ts",
+          key: "if",
+          description: "if (expr)",
+          body: "if ($EXPR$) {\n\t$END$\n}",
+          statement: true,
+        }),
+      );
+      expect(copy?.id.startsWith("custom.ts.")).toBe(true);
+      expect(screen.getByRole("button", { pressed: true })).toHaveTextContent(".if");
+      expect(screen.getByRole("button", { name: "Remove Template" })).toBeEnabled();
+      expect(screen.getByRole("region", { name: "Edit postfix template" })).toBeInTheDocument();
+    } finally {
+      view.unmount();
+      updatePostfixSettings({ custom: [], overrides: {} });
+    }
+  });
+
+  it("keeps a built-in template's behavior when duplicating it", () => {
+    const view = render(<PostfixPage />);
+    try {
+      fireEvent.click(screen.getByText(".not"));
+      fireEvent.click(screen.getByRole("button", { name: "Duplicate Template" }));
+      const tsCopy = usePostfixSettings.getState().custom.at(-1)!;
+      expect(tsCopy.wrapCompound).toBe(true);
+      expect(
+        postfixTemplatesFor("typescript", new Set<string>(), [tsCopy]).find((t) => t.id === tsCopy.id)?.wrapCompound,
+      ).toBe(true);
+
+      fireEvent.click(screen.getByRole("tab", { name: "Go" }));
+      fireEvent.click(screen.getByText(".rr"));
+      fireEvent.click(screen.getByRole("button", { name: "Duplicate Template" }));
+      const goCopy = usePostfixSettings.getState().custom.at(-1)!;
+      expect(goCopy.sourceId).toBe("go.rr");
+      expect(
+        postfixTemplatesFor("go", new Set<string>(), [goCopy])
+          .find((t) => t.id === goCopy.id)
+          ?.values?.("err"),
+      ).toEqual({ ERROR: "err", RETURN: "return err" });
+
+      fireEvent.click(screen.getByRole("tab", { name: "Java" }));
+      fireEvent.click(screen.getByText(".var"));
+      fireEvent.click(screen.getByRole("button", { name: "Duplicate Template" }));
+      const javaCopy = usePostfixSettings.getState().custom.at(-1)!;
+      expect(javaCopy.action).toBe("refactor.extractVariable");
+      expect(postfixTemplatesFor("java", new Set<string>(), [javaCopy]).find((t) => t.id === javaCopy.id)?.action).toBe(
+        "refactor.extractVariable",
+      );
+    } finally {
+      view.unmount();
+      updatePostfixSettings({ custom: [], overrides: {} });
+    }
+  });
+
+  it("hides postfix variables the template fills in itself", () => {
+    render(<PostfixPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Go" }));
+    fireEvent.click(screen.getByText(".rr"));
     const editor = screen.getByRole("region", { name: "Edit postfix template" });
-    fireEvent.change(within(editor).getByRole("textbox", { name: "Key" }), { target: { value: "new" } });
-    fireEvent.change(within(editor).getByRole("textbox", { name: "Template text" }), {
-      target: { value: "$EXPR$ $NAME$ = new $EXPR$();$END$" },
-    });
-    fireEvent.change(within(editor).getByRole("textbox", { name: "NAME expression" }), {
-      target: { value: "suggestVariableName()" },
-    });
-    expect(usePostfixSettings.getState().custom).toEqual([
-      expect.objectContaining({
-        group: "java",
-        key: "new",
-        body: "$EXPR$ $NAME$ = new $EXPR$();$END$",
-        variables: [{ name: "NAME", expression: "suggestVariableName()" }],
-      }),
-    ]);
-    expect(screen.getByRole("button", { name: ".new" })).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(screen.getByRole("button", { name: "Remove Template" }));
-    expect(usePostfixSettings.getState().custom).toEqual([]);
-    expect(screen.queryByRole("region", { name: "Edit postfix template" })).toBeNull();
+    expect(within(editor).queryByRole("textbox", { name: "ERROR default value" })).toBeNull();
+    expect(within(editor).queryByRole("textbox", { name: "RETURN default value" })).toBeNull();
+
+    fireEvent.click(screen.getByText(".varCheckError"));
+    const checkEditor = screen.getByRole("region", { name: "Edit postfix template" });
+    expect(within(checkEditor).getByRole("textbox", { name: "NAME default value" })).toBeInTheDocument();
+    expect(within(checkEditor).queryByRole("textbox", { name: "ERR default value" })).toBeNull();
   });
 
   it("renders file templates", () => {
@@ -336,6 +532,16 @@ describe("settings pages", () => {
 });
 
 describe("dialogs", () => {
+  it("previews both Rust module layouts for the same input", () => {
+    render(<NewFileDialogHost />);
+    act(() => openNewFileDialog({ directory: "/p", templateId: "rust" }));
+    const name = screen.getByLabelText("Name");
+    fireEvent.change(name, { target: { value: "demo/src/HttpClient" } });
+    expect(name).toHaveAccessibleDescription(/demo\/src\/http_client\.rs$/);
+    fireEvent.keyDown(name, { key: "ArrowDown" });
+    expect(name).toHaveAccessibleDescription(/demo\/src\/http_client\/mod\.rs$/);
+  });
+
   it("offers Exception inside New Java Class", () => {
     render(<NewFileDialogHost />);
     act(() => openNewFileDialog({ directory: "/p/src/main/java/com/acme" }));

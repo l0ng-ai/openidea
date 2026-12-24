@@ -65,7 +65,7 @@ describe("Bookmarks popup", () => {
     fireEvent.keyDown(list, { key: "Delete" });
     expect(useBookmarks.getState().items.map((b) => b.line)).toEqual([5, 0]);
     fireEvent.keyDown(list, { key: "F2" });
-    expect(useBookmarkPopups.getState().editing).toEqual({ path: "/p/a", line: 5 });
+    expect(useBookmarkPopups.getState().editing).toMatchObject({ path: "/p/a", line: 5 });
     expect(screen.getByText("Description:")).toBeInTheDocument();
     const input = screen.getByLabelText("Description");
     expect(input.closest("form")).toBeInTheDocument();

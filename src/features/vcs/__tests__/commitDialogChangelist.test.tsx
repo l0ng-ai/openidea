@@ -4,7 +4,7 @@
  * active list, the tree and the commit hold that list and the unversioned files only, and the
  * included changes are counted under the tree (CommitLegendComponent).
  */
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -15,7 +15,11 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 vi.mock("../DiffEditor", () => ({ DiffEditor: () => <div /> }));
 
 import type { ChangelistState, FileStatus, Settings } from "@/bindings";
+import { setContext } from "@/platform/context";
+import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
+import { registerVcsActions } from "../actions";
 import { showCommitDialog } from "../CommitDialog";
 import { commitLegend } from "../commitLegend";
 import { initialChangelists, useChangelists } from "../changelists";
@@ -121,6 +125,59 @@ describe.each(["git", "subversion"] as const)("the Commit Changes dialog in a %s
     const commitDialog = await screen.findByRole("dialog", { name: "Commit Changes" });
     expect(within(commitDialog).getByRole("button", { name: "Changelist" })).toHaveTextContent("Changes");
     expect(included()).toEqual(expected);
+  });
+
+  describe("with Commit… or Commit and Push… pressed again", () => {
+    const disposers: (() => void)[] = [];
+
+    beforeEach(() => {
+      useProject.setState({ settings: { vcs: { commit: { nonModal: false } } } as Settings });
+      usePlatform.setState({ os: "macos" });
+      useKeymap.setState({ preset: "intellij-macos", overrides: {} });
+      setContext("vcsAvailable", true);
+      setContext("vcsKind", kind);
+      setContext("vcsAnyGit", kind === "git");
+      disposers.push(registerVcsActions(), installKeyboardDispatcher(window));
+    });
+    afterEach(() => {
+      for (const dispose of disposers.splice(0)) dispose();
+      setContext("vcsAvailable", false);
+      setContext("vcsKind", "git");
+      setContext("vcsAnyGit", true);
+    });
+
+    // Commit and Push… is Git's.
+    it.each([
+      { name: "Commit…", altKey: false },
+      ...(kind === "git" ? [{ name: "Commit and Push…", altKey: true }] : []),
+    ])("keeps the unchecked files and focuses the message on $name", async ({ altKey }) => {
+      open(twoLists, kind, "feature");
+      fireEvent.mouseDown(within(dialog()).getByRole("checkbox", { name: "Include a.ts in commit" }));
+      expect(included()).toEqual(["gone.ts"]);
+      const chooser = within(dialog()).getByRole("button", { name: "Changelist" });
+      act(() => chooser.focus());
+
+      fireEvent.keyDown(chooser, { key: "k", code: "KeyK", metaKey: true, altKey });
+      await waitFor(() => expect(within(dialog()).getByRole("textbox", { name: "Commit message" })).toHaveFocus());
+      expect(included()).toEqual(["gone.ts"]);
+    });
+
+    it("stays closed when cancelled right after Commit…", async () => {
+      open(twoLists, kind, "feature");
+      await act(async () => {
+        fireEvent.keyDown(dialog(), { key: "k", code: "KeyK", metaKey: true });
+        fireEvent.click(within(dialog()).getByRole("button", { name: "Cancel" }));
+      });
+      await act(() => vi.dynamicImportSettled());
+      expect(screen.queryByRole("dialog")).toBeNull();
+      act(() => showCommitDialog()); // For the shared cleanup, which cancels it.
+    });
+
+    it("takes the chosen files of the dialog's list", async () => {
+      open(twoLists, kind, "feature");
+      await act(async () => commitFromContext({ arg: "/p/a.ts" }));
+      expect(included()).toEqual(["a.ts"]);
+    });
   });
 
   it("leaves out a file ticked in another list", () => {

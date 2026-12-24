@@ -6,9 +6,9 @@ use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, IdeError, IdeResult, RequestId};
 use ide_docker::{
-    ComposeOp, ContainerOp, DockerContainer, DockerContainerStats, DockerContainerStatsSample, DockerEndpoint,
-    DockerEvent, DockerImageLayer, DockerLogLine, DockerObject, DockerProcessList, DockerRegistry, DockerSettings,
-    DockerSnapshot, PruneTarget, RegistryAuth,
+    ComposeOp, ComposeService, ContainerOp, DockerContainer, DockerContainerStats, DockerContainerStatsSample,
+    DockerEndpoint, DockerEvent, DockerImageLayer, DockerLogLine, DockerObject, DockerProcessList, DockerRegistry,
+    DockerSettings, DockerSnapshot, PruneTarget, RegistryAuth,
 };
 use ide_ssh::Tunnel;
 use std::collections::{BTreeMap, HashMap};
@@ -318,13 +318,14 @@ pub async fn docker_pull(
     request: RequestId,
     endpoint: DockerEndpoint,
     reference: String,
+    platform: Option<String>,
     on_output: Channel<String>,
 ) -> IdeResult<()> {
     let endpoint = resolve(host, endpoint).await?;
     let data_dir = host.data_dir.clone();
     cancellable(host, request, move |cancel| {
         let auth = ide_docker::auth_for(&data_dir, &reference);
-        ide_docker::pull(&endpoint, &reference, auth.as_ref(), cancel, &|line| {
+        ide_docker::pull(&endpoint, &reference, platform.as_deref(), auth.as_ref(), cancel, &|line| {
             let _ = on_output.send(line);
         })
     })
@@ -392,6 +393,25 @@ pub async fn docker_compose_op(
     .await
 }
 
+/// Runs a Compose service in `replicas` containers.
+#[command(trust = trusted)]
+pub async fn docker_compose_scale(
+    host: &Host,
+    request: RequestId,
+    endpoint: DockerEndpoint,
+    service: ComposeService,
+    replicas: u32,
+    on_output: Channel<String>,
+) -> IdeResult<()> {
+    let endpoint = resolve(host, endpoint).await?;
+    cancellable(host, request, move |cancel| {
+        ide_docker::compose_scale(&endpoint, &service, replicas, cancel, &|line| {
+            let _ = on_output.send(line);
+        })
+    })
+    .await
+}
+
 /// Docker connections and registries of the project host.
 #[command(trust = always)]
 pub async fn docker_settings(host: &Host) -> IdeResult<DockerSettings> {
@@ -445,6 +465,7 @@ pub async fn docker_run_env(host: &Host, endpoint: DockerEndpoint) -> IdeResult<
 ide_command::domain!(
     docker:
     docker_compose_op,
+    docker_compose_scale,
     docker_container_op,
     docker_container_stats,
     docker_container_stats_stream,

@@ -23,6 +23,7 @@ import {
   completeStatementSpec,
   isBlockHead,
   lineCommentToken,
+  pythonCompleteStatementSpec,
   recordSelectionAfter,
   unclosedQuote,
 } from "./editing";
@@ -346,6 +347,12 @@ export function planCompleteStatement(
   const head = state.selection.main.head;
   const line = state.doc.lineAt(head);
   if (!line.text.trim()) return null;
+  // Python method headers and collection entries are finished by the text rules:
+  // tree-sitter's missing brackets here would have to be inserted before `self` / `,`.
+  if (language === "python") {
+    const special = pythonCompleteStatementSpec(state);
+    if (special) return special;
+  }
   if (errors) {
     const block = keywordBlockSpec(state, language, errors);
     if (block) return block;

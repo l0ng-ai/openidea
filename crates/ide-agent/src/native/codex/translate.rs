@@ -953,6 +953,15 @@ pub(super) fn usage(params: &Value) -> Option<Value> {
     Some(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }))
 }
 
+/// The `total` or `last` input, cached and output tokens of a `thread/tokenUsage/updated`.
+pub(super) fn token_counts(params: &Value, which: &str) -> Option<[u64; 3]> {
+    let counts = params.get("tokenUsage")?.get(which)?;
+    Some(
+        ["inputTokens", "cachedInputTokens", "outputTokens"]
+            .map(|k| counts.get(k).and_then(Value::as_u64).unwrap_or(0)),
+    )
+}
+
 /// A thread name from the model's reply to the naming prompt: its first line, without
 /// quotes or a closing period. `None` when nothing is left.
 pub(super) fn thread_name(reply: &str) -> Option<String> {

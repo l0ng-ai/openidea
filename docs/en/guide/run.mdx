@@ -57,6 +57,8 @@ If you edit a detected configuration, the change is saved as a user configuratio
   </Step>
 </Steps>
 
+In a Terraform or OpenTofu file (`.tf`, `.tofu`), the ▶ icon is on the first block. It runs `init`, `validate`, `plan`, `apply` or `destroy` in the file's folder, in a terminal, so `apply` and `destroy` ask for confirmation as usual. The menu also lists your other Terraform configurations for that folder, and says when the folder isn't initialized. The commands use `tofu` when the folder has a `.tofu` file or a lock file written by `tofu init`, or when it has neither and your configurations use only `tofu`.
+
 After a test run, the gutter icon turns green or red to show the last result of that test.
 
 ## Launch a configuration
@@ -167,7 +169,7 @@ A **Compound** configuration starts several configurations at once. Run it to st
 
 Each launch opens a tab in the **Run** tool window (bottom). The toolbar has **Rerun**, **Debug**, **Rerun Failed Tests** (for test runs), **Update Application**, **Find…**, **Scroll to End**, **Soft-Wrap**, **Clear All** and **Edit Configurations…**.
 
-- File paths and stack trace frames in the output are links. **Up the Stack Trace** / **Down the Stack Trace** in the toolbar (or **Previous / Next Occurrence**, `⌥⌘↑` / `⌥⌘↓`, `Ctrl+Alt+↑` / `Ctrl+Alt+↓` on Windows and Linux) select the previous / next one and open it; links in collapsed folds are skipped. In a test run these keys go through the failed tests instead.
+- File paths and stack trace frames in the output are links. In a log line of a Java or Kotlin program, the logger's class name (`com.acme.OrderService`, also shortened to `c.a.OrderService`) becomes a link to the class while the pointer is on the line. **Up the Stack Trace** / **Down the Stack Trace** in the toolbar (or **Previous / Next Occurrence**, `⌥⌘↑` / `⌥⌘↓`, `Ctrl+Alt+↑` / `Ctrl+Alt+↓` on Windows and Linux) select the previous / next one and open it; links in collapsed folds are skipped. In a test run these keys go through the failed tests instead.
 - Repeated lines can be folded; configure the patterns in **Settings › Build, Execution, Deployment › Console**, along with the buffer size and the console encoding. **Fold Lines Like This** in the console's context menu opens that page with the selected text (or the clicked line) added as a pattern.
 - **Search with Google** in the console's context menu searches the web for the selected output, such as an error message, in the browser.
 - **Compare with Clipboard** in the console's context menu opens a diff of the clipboard against the selected output, or against all of it when nothing is selected.

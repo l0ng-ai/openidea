@@ -43,11 +43,43 @@ interface Token {
   col: number;
 }
 
+/** The end of the Scala string interpolation (`s"…"`) whose quote is at `at`; null when it isn't closed. */
+function interpolationEnd(src: string, at: number): number | null {
+  const raw = src.startsWith('"""', at);
+  let i = at + (raw ? 3 : 1);
+  while (i < src.length) {
+    const c = src[i];
+    if (raw ? src.startsWith('"""', i) : c === '"') {
+      i += raw ? 3 : 1;
+      while (raw && src[i] === '"') i++;
+      return i;
+    }
+    if (c === "\n" && !raw) return null;
+    if ((c === "\\" && !raw) || (c === "$" && src[i + 1] === "$")) i += 2;
+    else if (c === "$" && src[i + 1] === "{") {
+      // The expression can hold strings, braces and line breaks of its own.
+      let depth = 0;
+      for (i++; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}" && --depth === 0) break;
+        else if (src[i] === '"') {
+          const end = interpolationEnd(src, i);
+          if (end === null) return null;
+          i = end - 1;
+        }
+      }
+      i++;
+    } else i++;
+  }
+  return null;
+}
+
 /** Blanks comments, strings, text blocks and char literals (newlines kept). */
 export function stripCommentsAndStrings(src: string): string {
   let out = "";
   let i = 0;
   const n = src.length;
+  let interpolated: number | null;
   const blank = (s: string) => s.replace(/[^\n]/g, " ");
   while (i < n) {
     const c = src[i]!;
@@ -62,17 +94,29 @@ export function stripCommentsAndStrings(src: string): string {
       const stop = end < 0 ? n : end + 2;
       out += blank(src.slice(i, stop));
       i = stop;
+    } else if (c === "`" && /^`[^`\n]+`/.test(src.slice(i, i + 200))) {
+      // A quoted name (Kotlin, Scala) can hold anything: `application/*`.
+      const stop = src.indexOf("`", i + 1) + 1;
+      out += src.slice(i, stop);
+      i = stop;
+    } else if (c === '"' && /\w/.test(src[i - 1] ?? "") && (interpolated = interpolationEnd(src, i))) {
+      out += '"' + blank(src.slice(i + 1, interpolated - 1)) + '"';
+      i = interpolated;
     } else if (c === '"' && src.startsWith('"""', i)) {
       const end = src.indexOf('"""', i + 3);
-      const stop = end < 0 ? n : end + 3;
+      let stop = end < 0 ? n : end + 3;
+      // Kotlin and Scala: quotes right before the closing ones belong to the string.
+      while (src[stop] === '"') stop++;
       out += '""' + blank(src.slice(i + 2, stop));
       i = stop;
     } else if (c === '"' || c === "'") {
       let j = i + 1;
       while (j < n && src[j] !== c && src[j] !== "\n") j += src[j] === "\\" ? 2 : 1;
-      const stop = Math.min(n, j + 1);
-      out += c + blank(src.slice(i + 1, stop - 1)) + (src[stop - 1] === c ? c : " ");
-      i = stop;
+      if (src[j] === c) out += c + blank(src.slice(i + 1, j++)) + c;
+      // Not closed on its line: a Scala symbol (`'name`), or a string still being typed.
+      else if (c === "'") out += src.slice(i, (j = i + 1));
+      else out += c + blank(src.slice(i + 1, j));
+      i = j;
     } else {
       out += c;
       i++;
@@ -246,9 +290,9 @@ function scan(src: string, relPath: string, kotlin: boolean) {
     let d = 0;
     for (let k = i + 1; k < tokens.length; k++) {
       const pt = tokens[k]!.text;
-      if (pt === "(") d++;
-      else if (pt === ")" && --d === 0) break;
-      else params.push(pt);
+      if (pt === "(" && d++ === 0) continue;
+      if (pt === ")" && --d === 0) break;
+      params.push(pt);
     }
     const modifiers: string[] = [];
     for (let k = i - 1; k >= 0 && !MEMBER_END.has(tokens[k]!.text); k--) modifiers.push(tokens[k]!.text);
@@ -276,10 +320,16 @@ function scan(src: string, relPath: string, kotlin: boolean) {
         if (!frames[f - 1]!.annotations.includes("Nested")) break;
       }
     } else if (name === "main") {
-      const paramText = params.filter((p) => p !== "final").join(" ");
+      const paramText = withoutAnnotations(params)
+        .filter((p) => p !== "final")
+        .join(" ");
       const stringArgs =
-        /^(java\s*\.\s*lang\s*\.\s*)?String\s*(\[\s*]|\.\s*\.\s*\.)/.test(paramText) || paramText === "";
-      const kotlinArgs = /^\w+\s*:\s*Array\s*<\s*(out\s+)?String\s*>$/.test(paramText) || paramText === "";
+        /^(java \. lang \. )?String (\[ \] [^\s,]+|\. \. \. [^\s,]+|[^\s,]+ \[ \])$/.test(paramText) ||
+        paramText === "";
+      const kotlinArgs =
+        /^(\S+ : (kotlin \. )?Array < (out )?(kotlin \. )?String >|vararg \S+ : (kotlin \. )?String)( ,)?$/.test(
+          paramText,
+        ) || paramText === "";
       if (kotlin && kotlinArgs) {
         if (!owner) {
           const jvmName = /@file:JvmName\(\s*"([^"]+)"\s*\)/.exec(src)?.[1];
@@ -340,6 +390,27 @@ function scan(src: string, relPath: string, kotlin: boolean) {
     targets: [...suites, ...unique].sort((a, b) => a.line - b.line),
     candidates: candidates.filter((c) => !own.has(c.className)),
   };
+}
+
+/** Parameter tokens without their annotations (`@NotNull`, `@Named({"a"})`, the type-use `String @NonNull []`). */
+function withoutAnnotations(params: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < params.length; i++) {
+    if (params[i] !== "@") {
+      out.push(params[i]!);
+      continue;
+    }
+    i++;
+    // Only a dot before a name belongs to the annotation: `String @NonNull ... args`.
+    while (params[i + 1] === "." && isIdent(params[i + 2])) i += 2;
+    if (params[i + 1] !== "(") continue;
+    let d = 0;
+    for (i++; i < params.length; i++) {
+      if (params[i] === "(") d++;
+      else if (params[i] === ")" && --d === 0) break;
+    }
+  }
+  return out;
 }
 
 function hasModifier(tokens: Token[], at: number, modifier: string): boolean {

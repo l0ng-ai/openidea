@@ -1,17 +1,28 @@
-/** Create Test for a Python module: choose functions and methods, then write pytest stubs. */
+/** Create Test for a Python module: choose where and what to test, then write pytest or unittest stubs. */
 import { EditorSelection } from "@codemirror/state";
 import { indentUnit } from "@codemirror/language";
 import type { EditorView } from "@codemirror/view";
 import { editorsFor, useEditorRegistry, type EditorDocContext, type TextEditorHandle } from "@/editor/api";
 import { showHint } from "@/editor/lsp/hint";
-import { chooseMembers } from "@/editor/lsp/memberChooser";
+import { chooseMembers, type ChooserMember } from "@/editor/lsp/memberChooser";
 import { offsetToPos } from "@/editor/lsp/positions";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
-import { basename, useProject } from "@/platform/project";
+import { basename, samePath, useProject } from "@/platform/project";
 import { currentRoots } from "@/platform/projectRoots";
-import { editorService } from "@/workbench/contributions";
-import { pytestStubEdit, pythonImportPath, pythonTestSubjects, subjectsAtLine } from "./pythonTests";
+import { editorService, useContributions } from "@/workbench/contributions";
+import { choosePythonTest, PYTHON_CREATE_TEST_DIALOG_ID, type PythonTestDialogResult } from "./pythonTestDialogStore";
+import {
+  pytestStubEdit,
+  pythonImportPath,
+  pythonTestClassConflict,
+  pythonTestDefaults,
+  pythonTestFilePath,
+  pythonTestProblem,
+  pythonTestSubjects,
+  subjectsAtLine,
+  unittestStubEdit,
+} from "./pythonTests";
 
 /** The text editor of `path` once its tab has mounted one (opening a file resolves before that). */
 function editorOf(path: string, timeoutMs = 5000): Promise<TextEditorHandle | null> {
@@ -41,22 +52,34 @@ export async function createPythonTest(
   const caretLine = offsetToPos(view.state.doc, view.state.selection.main.head).line;
   const preselected = new Set(subjectsAtLine(subjects, caretLine).map((s) => s.id));
   const file = basename(ctx.path);
-  const ids = await chooseMembers(view, {
-    title: tx`Create Test for ${file}`,
-    members: subjects.map((s) => ({
-      id: s.id,
-      label: `${s.name}()`,
-      icon: s.cls ? "symbol-method" : "symbol-function",
-      group: s.cls ?? file,
-      checked: preselected.has(s.id),
-    })),
-  });
-  if (!ids?.length) return;
-  const chosen = subjects.filter((s) => ids.includes(s.id));
+  const title = tx`Create Test for ${file}`;
+  const members: ChooserMember[] = subjects.map((s) => ({
+    id: s.id,
+    label: `${s.name}()`,
+    icon: s.cls ? "symbol-method" : "symbol-function",
+    group: s.cls ?? file,
+    groupIcon: s.cls ? "class" : "file",
+    checked: preselected.has(s.id),
+  }));
+  const defaults = pythonTestDefaults(ctx.path, existing, path);
+  let choice: PythonTestDialogResult | null = null;
+  if (useContributions.getState().overlays.has(PYTHON_CREATE_TEST_DIALOG_ID)) {
+    choice = await choosePythonTest(view, { title, defaults, members });
+  } else {
+    // A host without the dialog overlay keeps the member chooser and pytest stubs.
+    const ids = await chooseMembers(view, { title, members });
+    choice = ids?.length ? { ...defaults, selected: ids } : null;
+  }
+  if (!choice) return;
+  const selected = new Set(choice.selected);
+  const chosen = subjects.filter((s) => selected.has(s.id));
+  if (!chosen.length) return;
+  const problem = pythonTestProblem(choice, chosen.length);
+  if (problem) return showHint(view, problem);
 
-  const target = existing ?? path;
-  // Go to Test found no test file, so `path` is new; one created meanwhile is used as it is.
-  if (!existing) await call(commands.fsCreateFile(path)).catch(() => undefined);
+  const target = pythonTestFilePath(choice.directory, choice.fileName);
+  // Go to Test found `existing`; any other target is new (a file created meanwhile is used as it is).
+  if (!existing || !samePath(target, existing)) await call(commands.fsCreateFile(target)).catch(() => undefined);
   await editorService().openFile(target, { focus: true });
   const editor = await editorOf(target);
   if (!editor || editor.view.state.readOnly) return showHint(view, "The test file can't be edited");
@@ -66,7 +89,18 @@ export async function createPythonTest(
     .map((r) => `${root}/${r.path}`);
   const module = pythonImportPath(ctx.path, root, root ? sourceRoots : []);
   const state = editor.view.state;
-  const edit = pytestStubEdit(state.doc.toString(), module, chosen, state.facet(indentUnit));
+  const text = state.doc.toString();
+  if (choice.framework === "unittest" && pythonTestClassConflict(text, choice.className.trim())) {
+    return showHint(
+      editor.view,
+      tx`A class named ${choice.className.trim()} already exists and is not a unittest.TestCase`,
+    );
+  }
+  const unit = state.facet(indentUnit);
+  const edit =
+    choice.framework === "unittest"
+      ? unittestStubEdit(text, module, chosen, choice.className.trim(), unit)
+      : pytestStubEdit(text, module, chosen, unit);
   if (!edit) return showHint(editor.view, "The chosen tests already exist");
   editor.view.dispatch({
     changes: edit.changes,

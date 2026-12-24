@@ -16,6 +16,7 @@ import { openProject, useProject } from "@/platform/project";
 import { isTauri } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
 import { editorService } from "./contributions";
+import { featuresReady } from "@/platform/startupReadiness";
 
 export interface PerfProbe {
   /** Seeds file contents for the in-memory document backend (plain-browser mode). */
@@ -27,6 +28,8 @@ export interface PerfProbe {
   diagnosticsPublished(generation: number): boolean;
   /** Opens project `path` in this window (as the welcome screen does), without the window chooser. */
   openProject(path: string): Promise<void>;
+  /** Resolves once every deferred feature is active. */
+  settled(): Promise<void>;
   runAction(id: string, arg?: unknown): Promise<boolean>;
   /** Effective keymap bindings of an action, e.g. `["Ctrl+Shift+A"]`. */
   bindings(id: string): string[];
@@ -196,11 +199,12 @@ function requireView() {
 }
 
 export function installPerfProbe(): () => void {
-  if (!isTauri()) {
-    // The plain-browser perf build has no backend: answer `close_project` so closing a project
-    // runs the same frontend cleanup as the desktop app.
-    setRoute("perfCloseProject", (cmd) => (cmd === "close_project" ? Promise.resolve(undefined) : null));
-  }
+  // The plain-browser perf build has no backend: answer `close_project` so closing a project runs
+  // the same frontend cleanup as the desktop app. A Tauri runtime installed later (the e2e stub)
+  // gets the command itself; only a window without one answers here.
+  const closeRoute = !isTauri();
+  if (closeRoute)
+    setRoute("perfCloseProject", (cmd) => (cmd === "close_project" && !isTauri() ? Promise.resolve(undefined) : null));
   let diagnosticGeneration = 0;
   let diagnosticOpening: { generation: number; path: string; doc: number | null; published: boolean } | null = null;
   let stopDiagnostics: (() => void) | null = null;
@@ -246,6 +250,7 @@ export function installPerfProbe(): () => void {
       );
     },
     openProject: async (path) => void (await openProject(path)),
+    settled: () => featuresReady(),
     runAction: (id, arg) => executeAction(id, arg),
     bindings: (id) => bindingsFor(id),
     setCursor(offset) {
@@ -403,6 +408,7 @@ export function installPerfProbe(): () => void {
   const w = window as unknown as { __openideaPerf?: PerfProbe };
   w.__openideaPerf = probe;
   return () => {
+    if (closeRoute) setRoute("perfCloseProject", null);
     stopDiagnostics?.();
     delete w.__openideaPerf;
   };

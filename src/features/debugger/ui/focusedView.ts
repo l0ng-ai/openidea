@@ -14,6 +14,8 @@ export interface DebugViewCommands {
   moveWatch?: (delta: -1 | 1) => void;
   /** Mark or unmark the selected JVM object instance. */
   markObject?: () => void;
+  /** Pin to Top / Unpin on the selected field. */
+  togglePin?: () => void;
   /** What Evaluate Expression (⌥F8) opens with: the selected value's expression, if it has one. */
   evaluateSeed?: () => string | undefined;
 }

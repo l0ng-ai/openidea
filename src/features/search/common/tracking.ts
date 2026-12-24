@@ -93,15 +93,18 @@ let pendingChanged = false;
 function scheduleRecord(view: EditorView, path: string, changed: boolean) {
   pendingChanged ||= changed;
   clearTimeout(recordTimer);
+  // The delay must not keep a closed editor's view and DOM alive.
+  const pending = new WeakRef(view);
   recordTimer = setTimeout(() => {
+    const current = pending.deref();
     const handle = activeEditor();
-    if (!handle || handle.view !== view || !view.dom.isConnected) return;
-    const c = caretOf(view, path, handle.ctx.doc);
+    if (!current || !handle || handle.view !== current || !current.dom.isConnected) return;
+    const c = caretOf(current, path, handle.ctx.doc);
     const entry: RecentLocation = {
       path,
       line: c.line,
       col: c.col,
-      ...snippetAround(view, c.line),
+      ...snippetAround(current, c.line),
       changed: pendingChanged,
       time: Date.now(),
     };

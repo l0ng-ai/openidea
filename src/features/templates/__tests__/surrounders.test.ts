@@ -52,6 +52,44 @@ describe("surround with entries", () => {
     expect(descriptions(false, true)).toEqual(["(expr)", "!(expr)"]);
   });
 
+  it("wraps Swift in statements that compile", () => {
+    const swift = surroundersFor("swift", { lines: true, inline: false });
+    expect(swift.map((s) => [s.description, s.body])).toEqual([
+      ["if", "if $COND$ {\n\t$SELECTION$\n}$END$"],
+      ["if / else", "if $COND$ {\n\t$SELECTION$\n} else {\n\t$END$\n}"],
+      ["while", "while $COND$ {\n\t$SELECTION$\n}$END$"],
+      ["repeat / while", "repeat {\n\t$SELECTION$\n} while ($COND$)$END$"],
+      ["do { }", "do {\n\t$SELECTION$\n}$END$"],
+    ]);
+    expect(surroundersFor("swift", { lines: false, inline: true }).map((s) => s.description)).toEqual([
+      "(expr)",
+      "!(expr)",
+    ]);
+  });
+
+  it.each(["c", "cpp", "csharp", "scala", "dart", "objective-c"])("keeps do / while for %s", (language) => {
+    const labels = surroundersFor(language, { lines: true, inline: false }).map((s) => s.description);
+    expect(labels).toEqual(["if", "if / else", "while", "do / while", "{ }"]);
+  });
+
+  it("offers the PHP statements PhpStorm does", () => {
+    const labels = surroundersFor("php", { lines: true, inline: false }).map((s) => s.description);
+    expect(labels.slice(0, 8)).toEqual([
+      "if",
+      "if / else",
+      "while",
+      "do / while",
+      "for",
+      "foreach",
+      "try / catch",
+      "function",
+    ]);
+    expect(surroundersFor("php", { lines: false, inline: true }).map((s) => s.description)).toEqual([
+      "(expr)",
+      "!(expr)",
+    ]);
+  });
+
   it("filters statement and expression surrounders by the selection", () => {
     const kinds = (lines: boolean, inline: boolean) =>
       new Set(surroundersFor("typescript", { lines, inline }).map((s) => s.kind));

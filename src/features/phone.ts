@@ -44,6 +44,7 @@ import { activate as plots } from "./plots";
 import { activate as pythonConsole } from "./python-console";
 import { activate as django } from "./django";
 import { activate as jinja } from "./jinja";
+import { activate as editorconfig } from "./editorconfig";
 import { activate as pythonPackages } from "./python-packages";
 import { activate as web } from "./web";
 import { activate as analysis } from "./analysis";
@@ -116,6 +117,7 @@ const OTHERS: Array<[string, Activate]> = [
   ["python-console", pythonConsole],
   ["django", django],
   ["jinja", jinja],
+  ["editorconfig", editorconfig],
   ["python-packages", pythonPackages],
   ["web", web],
   ["analysis", analysis],

@@ -1924,6 +1924,7 @@ describe("`(` completion trigger", () => {
 describe("hyphenated completion tokens", () => {
   let view: EditorView | null = null;
   let calls = 0;
+  let docId = 950;
 
   afterEach(() => {
     view?.destroy();
@@ -1941,10 +1942,12 @@ describe("hyphenated completion tokens", () => {
     });
 
   function mount(doc: string, caret: number, reply: CompletionItem[], language = "typescriptreact") {
-    setInvokeRoute((cmd) => {
+    const id = ++docId;
+    setInvokeRoute((cmd, args) => {
       if (cmd === "cancel_request") return Promise.resolve(null);
       if (cmd === "lsp_completion") {
-        calls++;
+        // A query CodeMirror has scheduled still runs after its view is destroyed, so count only this view's.
+        if ((args as { doc: number }).doc === id) calls++;
         return Promise.resolve({ isIncomplete: false, items: reply });
       }
       return Promise.resolve(null);
@@ -1954,7 +1957,7 @@ describe("hyphenated completion tokens", () => {
         doc,
         selection: { anchor: caret },
         extensions: [
-          lspDoc.of({ doc: 950, path: "/p/a.tsx", language, uiMode: "TypeScript React", readOnly: false }),
+          lspDoc.of({ doc: id, path: "/p/a.tsx", language, uiMode: "TypeScript React", readOnly: false }),
           completionExtension(),
         ],
       }),
@@ -2011,6 +2014,7 @@ describe("hyphenated completion tokens", () => {
     const at = view!.state.selection.main.head;
     view!.dispatch({ changes: { from: at, insert: "-b" }, selection: { anchor: at + 2 }, userEvent: "input.type" });
     await vi.waitFor(() => expect(completionStatus(view!.state)).not.toBe("active"));
+    await vi.waitFor(() => expect(calls).toBe(2));
   });
 
   it("prunes a huge list to the options the typed token can still reach", () => {
@@ -2056,7 +2060,8 @@ describe("hyphenated completion tokens", () => {
     ];
     mount("ite", 3, reply);
     startCompletion(view!);
-    await vi.waitFor(() => expect(calls).toBe(1));
+    await vi.waitFor(() => expect(labels()).toContain("ite-0"));
+    expect(calls).toBe(1);
     view!.dispatch({ changes: { from: 2, to: 3 }, selection: { anchor: 2 }, userEvent: "delete.backward" });
     await vi.waitFor(() => expect(calls).toBe(2));
   });

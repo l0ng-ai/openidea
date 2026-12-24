@@ -184,10 +184,19 @@ function upTo(dir: string, projectRoot: string): string[] {
   return [...dirs, projectRoot];
 }
 
+/** `workspacePatterns` by folder, shared by the lookups of one batch: its packages have most ancestors in common. */
+type KnownPatterns = Map<string, Promise<string[]>>;
+
 /** Where the package in `dir` installs: the outermost enclosing workspace root in the project, else `dir`. */
-async function installRoot(dir: string, projectRoot: string): Promise<string> {
+async function installRoot(dir: string, projectRoot: string, known: KnownPatterns = new Map()): Promise<string> {
   const dirs = upTo(dir, projectRoot);
-  const patterns = await Promise.all(dirs.map(workspacePatterns));
+  const patterns = await Promise.all(
+    dirs.map((d) => {
+      const read = known.get(d) ?? workspacePatterns(d);
+      known.set(d, read);
+      return read;
+    }),
+  );
   return (
     dirs.findLast((d, i) => patterns[i]!.length > 0 && isWorkspaceMember(dir.slice(d.length + 1), patterns[i]!)) ?? dir
   );
@@ -289,19 +298,26 @@ async function install(root: string, pm: string) {
   }
 }
 
+/** Checks begun, and by install root the newest one answered: a slower, older check does not undo it. */
+let begun = 0;
+const answered = new Map<string, number>();
+
 function check(root: string) {
   const project = useProject.getState().project;
   if (!isTauri() || !project?.trusted || installing.has(root)) return;
+  const order = ++begun;
   void inspect(root)
     .then(({ due, pm, state }) => {
       if (useProject.getState().project?.root !== project.root) return;
+      const outdated = (answered.get(root) ?? 0) > order;
+      if (!outdated) answered.set(root, order);
       const key = notificationKey(root);
       if (!due) {
         notifications().expire?.(key);
         return;
       }
       const seen = `${root}\n${pm}\n${state}`;
-      if (installing.has(root) || notified.has(seen) || readStore().ignored[root] === state) return;
+      if (outdated || installing.has(root) || notified.has(seen) || readStore().ignored[root] === state) return;
       notified.add(seen);
       const command = `${pm} install`;
       const rel = root.slice(project.root.length + 1);
@@ -328,20 +344,41 @@ function check(root: string) {
     .catch(() => {});
 }
 
-/** A `package.json` or lockfile at `path` changed: checks its install root. */
-async function changed(path: string) {
-  const projectRoot = useProject.getState().project?.root;
-  if (!projectRoot || !path.startsWith(`${projectRoot}/`) || path.includes("/node_modules/")) return;
-  const dir = dirOf(path);
-  if (
-    !path.endsWith("/package.json") &&
-    (await call(commands.fsEntryKind(`${dir}/package.json`)).catch(() => null)) !== "file"
-  )
-    return;
-  const root = await installRoot(dir, projectRoot);
-  if (!members.has(root)) members.set(root, new Set());
-  members.get(root)!.add(`${dir}/package.json`);
+/** A `package.json` or lockfile changed in `dir`: checks its install root. */
+async function changed(
+  dir: string,
+  manifest: boolean,
+  projectRoot: string,
+  known: KnownPatterns,
+  checked: Set<string>,
+) {
+  if (!manifest && (await call(commands.fsEntryKind(`${dir}/package.json`)).catch(() => null)) !== "file") return;
+  const root = await installRoot(dir, projectRoot, known);
+  if (useProject.getState().project?.root !== projectRoot) return;
+  const path = `${dir}/package.json`;
+  const paths = members.get(root) ?? new Set<string>();
+  members.set(root, paths);
+  // One check of a root for the members it had; a member first seen here is read by its own.
+  if (paths.has(path) && checked.has(root)) return;
+  paths.add(path);
+  checked.add(root);
   check(root);
+}
+
+/** The `package.json` files and lockfiles at `paths` changed together. */
+function changedFiles(paths: string[]) {
+  const projectRoot = useProject.getState().project?.root;
+  if (!projectRoot) return;
+  /** By package folder: whether its `package.json` is among `paths`, not only a lockfile. */
+  const dirs = new Map<string, boolean>();
+  for (const path of paths) {
+    if (!path.startsWith(`${projectRoot}/`) || path.includes("/node_modules/")) continue;
+    const dir = dirOf(path);
+    dirs.set(dir, dirs.get(dir) || path.endsWith("/package.json"));
+  }
+  const known: KnownPatterns = new Map();
+  const checked = new Set<string>();
+  for (const [dir, manifest] of dirs) void changed(dir, manifest, projectRoot, known, checked);
 }
 
 /** Install for the active file's package (its workspace root), else the project's. */
@@ -400,7 +437,8 @@ async function open() {
   const projectRoot = useProject.getState().project?.root;
   if (!projectRoot) return;
   const dirs = await packageDirs(projectRoot);
-  const roots = new Set(await Promise.all(dirs.map((d) => installRoot(d, projectRoot))));
+  const known: KnownPatterns = new Map();
+  const roots = new Set(await Promise.all(dirs.map((d) => installRoot(d, projectRoot, known))));
   const found = await Promise.all([...roots].map(async (root) => [root, await workspaceMembers(root)] as const));
   if (useProject.getState().project?.root !== projectRoot) return;
   for (const [root, paths] of found) {
@@ -425,7 +463,7 @@ export function registerNpmInstall(): () => void {
     ]),
     onIdeEvent("fsChanged", (e) => {
       const paths = [...e.created, ...e.modified, ...e.removed];
-      for (const path of paths) if (WATCHED.test(path)) void changed(path);
+      changedFiles(paths.filter((p) => WATCHED.test(p)));
       if (paths.some((p) => INSTALL_OUTPUT.test(p))) recheck();
     }),
     onIdeEvent("excludedDirsChanged", (e) => {

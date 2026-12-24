@@ -10,6 +10,20 @@ The HTTP client runs requests written in `.http` and `.rest` files, in the same 
 - **Tools › New HTTP Request** creates a scratch file `requests.http` (then `requests_2.http`, and so on) in the IDE's scratch folder.
 - In the Project tool window, **New › HTTP Request** creates a `.http` file in the selected folder.
 - Any file ending in `.http` or `.rest` works.
+- `Alt+Enter` on an `http://` or `https://` URL in a string literal, or in a JSON, YAML, TOML, `.properties` or `.env` file, offers **Generate Request in HTTP Client**: a `GET` request to the URL is added to the scratch file `generated-requests.http`, which opens. Interpolated names become variables (`${id}` is written as `{{id}}`).
+
+On a line where a request can start, a [live template](/en/guide/templates#live-templates) writes one. Type its abbreviation and press `⇥` / `Tab`:
+
+| Abbreviation | Request                                  |
+| ------------ | ---------------------------------------- |
+| `gtr`        | `GET`                                    |
+| `gtrp`       | `GET` with query parameters              |
+| `ptr`        | `POST` with a JSON body                  |
+| `ptrp`       | `POST` with form parameters              |
+| `fptr`       | `POST` with the body from a file         |
+| `mptr`       | `POST` with a `multipart/form-data` body |
+
+Below another request, type `###` on its own line first: until then the line belongs to that request.
 
 ## Syntax
 
@@ -40,11 +54,18 @@ Content-Type: application/json
 | Name          | `# @name createUser` or `// @name createUser` (overrides the separator text).                                                                                                         |
 | Comments      | Lines starting with `#` or `//` before the request line and among the headers. Lines in the body are sent as written.                                                                 |
 | Request line  | `METHOD URL [HTTP/version]`, or just a URL for `GET`. Methods: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `TRACE`, `CONNECT`.                                        |
-| Long URLs     | Indented lines starting with `?`, `&` or `/` continue the URL.                                                                                                                        |
+| Long URLs     | Indented lines starting with `?`, `&` or `/` continue the URL, and so does any indented line after one that ends in `?` or `&`.                                                       |
 | Relative URLs | `GET /path` needs a `Host:` header. A URL without a scheme gets `http://`.                                                                                                            |
 | Headers       | `Name: value` lines up to the first blank line. `Authorization: Basic user password` is sent Base64-encoded.                                                                          |
 | Body          | Everything after the blank line, except a `< {% … %}` block, which is not part of the body and is not run. `< ./file` sends a file's bytes as they are, relative to the `.http` file. |
 | Multipart     | With a `multipart/*` `Content-Type`, body lines are joined with CRLF. Write the boundaries yourself.                                                                                  |
+
+To break a long query or form body into lines, press <kbd>Alt</kbd>+<kbd>Enter</kbd> in it:
+
+- **Put query parameters on separate lines** in the query of a URL. The lines are indented as the file is.
+- **Put form-urlencoded parameters on separate lines** in the body of a request with the `Content-Type` `application/x-www-form-urlencoded`.
+
+The request that is sent stays the same.
 
 ## Variables
 
@@ -76,6 +97,14 @@ Dynamic variables:
 | `{{$isoTimestamp}}`                     | Current UTC time, `YYYY-MM-DDTHH:MM:SSZ`                                                             |
 | `{{$randomInt}}`, `{{$random.integer}}` | A random integer from 0 to 999                                                                       |
 | `{{$random.integer(from, to)}}`         | A random integer from `from` up to, but not including, `to`, such as `{{$random.integer(100, 500)}}` |
+| `{{$random.float}}`                     | A random number from 0 up to, but not including, 1000                                                |
+| `{{$random.float(from, to)}}`           | A random number from `from` up to, but not including, `to`, such as `{{$random.float(10.5, 20.3)}}`  |
+| `{{$random.alphabetic(length)}}`        | `length` random letters, uppercase and lowercase                                                     |
+| `{{$random.alphanumeric(length)}}`      | `length` random letters, digits and underscores                                                      |
+| `{{$random.hexadecimal(length)}}`       | `length` random hexadecimal digits, `0`–`9` and `a`–`f`                                              |
+| `{{$random.email}}`                     | A random email address at `example.com`, a domain reserved for examples                              |
+
+`length` is from 1 to 65536.
 
 ### Environments
 
@@ -125,6 +154,7 @@ The **HTTP Client** tab in the Services tool window lists past exchanges on the 
 
 - The status, HTTP version, total time (hover for the time to headers) and size.
 - **Response**: the body. JSON, XML and HTML are pretty-printed and coloured with the editor colour scheme (bodies over 200,000 characters stay plain); switch with **Show Raw** / **Show Formatted**. **Show Raw** is plain text. Binary bodies show their type and size only. Bodies over 16 MiB are cut off.
+- For an HTML body, **Preview** shows the rendered page. Scripts don't run and nothing is loaded over the network, so only styles and images inside the page show. **Open in Browser** opens the response in your default browser, where its scripts run (the collapsible nodes of Laravel's `dd()`, for example). Styles and scripts the page refers to by a relative address don't load there.
 - **Headers**: the response headers.
 - **Request**: the request as it was sent, after variable substitution. A binary file in the body shows as its `< ./file` line.
 - **Tests**: logs from a pre-request script, when it logged anything, and the response handler's tests and logs. The tab is there when the request had either.
@@ -144,9 +174,14 @@ Each project has its own jar of up to 300 cookies. It survives a restart and is 
 
 - HTTP/1.1 and HTTP/2. gzip, deflate and brotli responses are decoded.
 - TLS certificates are verified against the system trust store.
-- Redirects are followed (up to 50): a 303 continues as GET without the body, other redirects keep the method and body, and the hops are shown in the response.
+- Redirects are followed (up to 50): a 303 continues as GET without the body, other redirects keep the method and body, and the hops are shown in the response. To get the redirect itself as the response, put `# @no-redirect` before the request line.
 - Cookies are kept between requests, see [Cookies](#cookies).
-- Connections time out after 30 seconds; there is no overall request timeout.
+- Connections time out after 30 seconds; there is no overall request timeout. To change this for one request, put a tag before its request line:
+  - `# @connection-timeout 2 m`: how long connecting may take.
+  - `# @timeout 600`: the longest wait for the response to start, connecting and sending the body included, and then for each next part of its body.
+
+  The value is in seconds, or in the unit after it: `ms`, `s` or `m`. `0` means no limit. The tags also work after `//`, and only before the request line. **Convert to cURL and Copy** leaves them out.
+
 - The proxy comes from **Settings › Appearance & Behavior › System Settings › HTTP Proxy**.
 
 There is no separate HTTP client settings page.
@@ -160,7 +195,7 @@ OpenIDEA indexes Spring Web endpoints (`@RestController` / `@Controller` classes
 - Generated requests use `http://localhost:<server.port>` plus the context path from `application.properties` or `application.yml` (port 8080 by default). Path variables become `{{var}}`, and a JSON skeleton of the `@RequestBody` type is filled in.
 - When the HTTP Client environments define `host` (or `baseUrl`), generated requests from any framework write it as `{{host}}` instead of the address. The variable must resolve for `generated-requests.http`: in the environment selected there, or in `$shared` when none is selected. Its files are the ones in the scratches folder, else in the project root; files in subfolders do not apply. Without such a variable the request keeps the literal address. Select the environment before generating. The request is written so that it stays valid when you switch environments: if any value has a scheme, an `http` request is written as `{{host}}/…` and the client adds `http://` to bare values. When no single text suits all values (some end in `/` and others do not, or they disagree on including the context path, or the server is `https` and only some values have a scheme), the request keeps the literal address.
 - Search Everywhere has an **Endpoints** tab.
-- In a `.http` file, URL completion after the method suggests known endpoints.
+- In a `.http` file, completion suggests the method that starts a request, header names and common header values. After the method, it suggests the URLs of known endpoints.
 
 ### JAX-RS
 
@@ -172,23 +207,46 @@ JAX-RS (`jakarta.ws.rs` and `javax.ws.rs`) resources in Java and Kotlin are inde
 - Regex path templates such as `{id: \d+}` are normalized to `{id}`, and `@Consumes` / `@Produces`, `@QueryParam` / `@HeaderParam` / `@DefaultValue` and entity body types feed generated requests (using `quarkus.http.port` / `quarkus.http.root-path` or `server.port` when configured).
 - The routes appear in the **Endpoints** tool window (under the **JAX-RS** framework filter) and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get gutter icons and **Actions for URL** on `@Path` literals.
 
+### Micronaut
+
+Micronaut controllers in Java and Kotlin are indexed next to Spring:
+
+- The methods of `@Controller` classes annotated with `@Get`, `@Post`, `@Put`, `@Delete`, `@Patch`, `@Head`, `@Options`, `@Trace` or `@CustomHttpMethod`, including ones inherited from an interface or a base class. Every path in `uris` is listed.
+- URI templates are simplified: `{id:[0-9]+}` and `{+id}` become `{id}`, `{/id}` becomes `/{id}`, and the variables of `{?max,offset}` become query parameters of the generated request. A placeholder such as `${api.path:/v1}` is replaced by its default.
+- Generated requests take `@QueryValue`, `@Header`, `@Body` and the media types from the method, and `micronaut.server.port`, `micronaut.server.context-path` and TLS from `application.properties` or `application.yml`.
+- The routes appear under the **Micronaut** framework filter in the **Endpoints** tool window and in Search Everywhere, complete and navigate in `.http` files, and get gutter icons and **Actions for URL**.
+
+The `HEAD` route Micronaut adds for each `@Get`, management endpoints (`@Endpoint`), routes built in code and Groovy controllers aren't listed. An inherited method is missed when a class between it and the controller doesn't import `io.micronaut.http.annotation`.
+
 ### Flask and FastAPI
 
 Flask and FastAPI routes are indexed too, from the Python files that import either framework (virtualenvs and excluded folders are skipped):
 
 - Flask: `@app.route(path, methods=[...])`, `@app.get` / `post` / `put` / `patch` / `delete` and `app.add_url_rule(...)`, on the app and on blueprints, with the blueprint's `url_prefix` or the one `register_blueprint(...)` gives it.
 - FastAPI: `@app.get` / `post` / `put` / `patch` / `delete` / `head` / `options` and `@app.api_route(path, methods=[...])`, on the app and on `APIRouter`s, with the router's `prefix` plus the one `include_router(...)` adds, through nested routers and sub-applications (`app.mount(...)`).
-- Blueprints and routers registered from another module are followed through its imports. A path, prefix or method list may be a module constant or a settings attribute (`settings.API_V1_STR` with `settings = Settings()`); a route whose path or prefix is only known at runtime (an f-string, a computed value) is left out rather than shown under a wrong URL.
+- Blueprints and routers registered from another module are followed through its imports, also when a package's `__init__.py` passes them on. A path, prefix or method list may be a module constant or a settings attribute (`settings.API_V1_STR` with `settings = Settings()`); a route whose path or prefix is only known at runtime (an f-string, a computed value) is left out rather than shown under a wrong URL.
 - Only decorators on a known app, blueprint or router count, so `@mock.patch(...)` in a test is not a route.
 - Path parameters are written `{name}` (Flask's `<int:id>` becomes `{id}`). The routes show in the **Endpoints** tab of Search Everywhere, complete in `.http` files, and a request URL navigates to its view function.
 - Each route gets an **Open in HTTP Client** gutter icon, which follows the file as you type; the request goes to `http://127.0.0.1:5000` (Flask) or `http://127.0.0.1:8000` (FastAPI).
+
+### Django
+
+Django routes are indexed too, from the project's URLconfs (virtualenvs and excluded folders are skipped):
+
+- The `path()`, `re_path()` and `url()` entries of `urlpatterns`, under the prefixes of the `include()`s that lead to them. An `include()` may name a module, or be given an imported module or a list of patterns.
+- URLs start at the `ROOT_URLCONF` of the settings, so a URLconf that nothing includes shows no routes. Without a `ROOT_URLCONF` in the project (a reusable app), they start at each URLconf that no other one includes.
+- `urlpatterns` may be put together with `+`, `+=`, `append`, `extend` and `*other`. Under `i18n_patterns()` the language is a parameter, `/{language_code}/about/`; with `prefix_default_language=False` the URL is the default language's, without a prefix.
+- Parameters are written `{name}` (`<int:pk>` and `(?P<pk>\d+)` become `{pk}`), an unnamed group of a regular expression `{var}`.
+- A route is left out rather than shown under a wrong URL when its path is only known at runtime (an f-string, `settings.BASE_PATH`) or its regular expression has no single form (`a|b`). Routes of installed packages, the admin and Django REST framework routers (`router.urls`) are not listed.
+- Django sends requests of any method to the view, so routes show the method `*` and generate a `GET` request.
+- The routes show in the **Endpoints** tool window and the **Endpoints** tab of Search Everywhere, and complete in `.http` files. Each gets an **Open in HTTP Client** gutter icon, which follows the file as you type; the request goes to `http://127.0.0.1:8000`, where `manage.py runserver` listens.
 
 ### Laravel and Symfony
 
 Laravel and Symfony routes are indexed too, from the PHP and YAML files that declare them (`vendor`, `node_modules`, Symfony's `var`, Laravel's `storage` and excluded folders are skipped):
 
-- Laravel: `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view`, and `Route::resource` / `apiResource` with their `only` and `except`, in the files of a `routes` folder and in any file that imports the `Route` facade. The prefixes and controllers of the groups around a route are added (`Route::prefix('admin')->group(…)`, `Route::group(['prefix' => …], …)`, `Route::controller(…)`), and the routes of `routes/api.php` go under `/api`.
-- Symfony: `#[Route]` attributes and `@Route` annotations on a controller's methods, with the path and methods of the one on the class; an invokable controller's own route; and the routes of `config/routes.yaml` and `config/routes/*.yaml` that have a `path` and a `controller`.
+- Laravel: `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view` / `redirect`, and `Route::resource` / `apiResource` / `singleton` / `apiSingleton` (or a list of them, `Route::apiResources([…])`) with their `only`, `except`, `parameters` and `shallow`, in the files of a `routes` folder and in any file that imports the `Route` facade. The prefixes and controllers of the groups around a route are added (`Route::prefix('admin')->group(…)`, `Route::group(['prefix' => …], …)`, `Route::controller(…)`), and the routes of `routes/api.php` go under `/api`.
+- Symfony: `#[Route]` attributes and `@Route` annotations on a controller's methods, with the path and methods of the one on the class, and an attribute's localized route once for each of its paths; an invokable controller's own route; and the routes of `config/routes.yaml` and `config/routes/*.yaml` that have a `path` and a `controller`.
 - A route whose path is only known at runtime (a variable, a concatenation) is left out rather than shown under a wrong URL. A prefix that another file adds is not known: a `Route::prefix()` in a service provider, or a YAML `resource:` import with a `prefix`.
 - Path parameters are written `{name}` (Laravel's `{user?}` and `{post:slug}` become `{user}` and `{post}`). The routes show in the **Endpoints** tab of Search Everywhere and complete in `.http` files.
 - Each route gets an **Open in HTTP Client** gutter icon, which follows the file as you type; the request goes to `http://127.0.0.1:8000`, where `artisan serve` and the **Symfony server** configuration listen.
@@ -218,6 +276,18 @@ Node.js routes are indexed too, from the JavaScript and TypeScript files (`.js`,
 - Paths and prefixes may be string literals, static template literals, `+` concatenations, or constants (including imported constants, object constants and string enums). Routes whose path or prefix is only known at runtime (dynamic template expressions, regex paths, environment lookups) are left out rather than shown under a wrong URL.
 - Path parameters are written `{name}` (`:id`, `:id?`, `:id(\d+)`, Hono's `:id{[0-9]+}` and `*splat` become `{id}` and `{splat}`). The routes show in the **Endpoints** tool window and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get an **Open in HTTP Client** gutter icon (requesting `http://localhost:3000` by default) that follows the file as you type.
 
+### Go
+
+Go routes are indexed too, from the `.go` files that import a router of `net/http`, Gin, Chi or Gorilla mux, or register a route (`_test.go` files, `vendor`, `testdata` and excluded folders are skipped):
+
+- `net/http`: `HandleFunc` and `Handle` on a `ServeMux` and on the default one, with the method, host and wildcards of a pattern (`GET /tasks/{id}/`), and the prefix `http.StripPrefix` cuts off before another router.
+- Gin: `GET` / `POST` / `PUT` / `PATCH` / `DELETE` / `HEAD` / `OPTIONS`, `Any`, `Handle` and `Match`, under the prefixes of nested `Group`s.
+- Chi: `Get` / `Post` / …, `Method`, `MethodFunc`, `Handle` and `HandleFunc`, under the prefixes of `Route` and `Mount`, inside `Group` and after `With`.
+- Gorilla mux: `HandleFunc` and `Handle` with the methods given by `Methods`, `PathPrefix(…).Subrouter()` and routes built from `Path(…)`.
+- A router is followed through variables, struct fields, function parameters and results, also into the other packages of the project: `users.Register(r.Group("/users"))` puts the routes of `Register` under `/users`.
+- A path may be a string literal, a constant, a function parameter that callers give one of these, or a `+` of them. Routes registered through a function of your own (`a.Get("/users", h)`) are listed where it is called. A route whose path, method or prefix is only known at runtime (a configuration value, a loop over a table of routes) is left out rather than shown under a wrong URL. So is a route on a Gin group that nothing in the project passes in.
+- Path parameters are written `{name}` (`:id`, `*path`, `{id:[0-9]+}` and `{path...}` become `{id}` and `{path}`). The routes show in the **Endpoints** tool window and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get an **Open in HTTP Client** gutter icon (requesting `http://localhost:8080`) that follows the file as you type.
+
 Plugins can contribute endpoints of other frameworks; they get an **Open in HTTP Client** gutter icon.
 
 ### Feign navigation
@@ -225,6 +295,8 @@ Plugins can contribute endpoints of other frameworks; they get an **Open in HTTP
 In Java and Kotlin `@FeignClient` interfaces, click the **Go to Feign Endpoint** gutter arrow or use the same action from the editor menu or Find Action. On a literal mapping path such as `@GetMapping("/users/{id}")`, modifier-click or Go to Declaration also opens matching controller methods. Multiple matches use the existing declaration chooser; method declarations keep their usual Find Usages behavior.
 
 The built-in index matches HTTP methods and literal paths, including whole `{variable}` segments. A literal Feign `name` or `value` narrows candidates against an unambiguous `spring.application.name` in the destination module's `src/main/resources/application.properties`, `.yml` or `.yaml` (also under `resources/config`). Configuration is never inherited from a parent module or test sources. Conflicting profile names, dynamic or missing identities, and clients with explicit/dynamic `url` retain method/path candidates. No HTTP request is sent.
+
+A controller that leaves the mappings on an interface it implements (`class UserController implements UserApi`) is found too, and its implementing method opens. The interface must be a source of the project. The class-level `@RequestMapping` is the controller's own, or else the interface's.
 
 To see what calls a Spring endpoint, open the endpoint’s gutter menu and choose **Find Clients**. You can also invoke the action from the editor menu or Find Action with the caret in the controller method. The chooser lists Feign interface methods together with `RestTemplate`, `WebClient` and `RestClient` calls whose URL is a single string literal, each call named after the method that makes it. The project is searched for those calls only when you run the action. A single service match opens directly. When a file could not be read, the search stopped early or more than 256 clients were found, a warning says the results may be incomplete and the chooser is shown instead; **Go to Feign Endpoint** does the same. Clients whose service cannot be established, such as a call to `localhost` or to a path without a host, appear below known matches as **Possible match**, even when only one is found. A client known to target another service is excluded.
 
@@ -360,6 +432,16 @@ A `run` after the request line, in the same block, is body text. Several `run` l
 
 The HTTP client tool for agents lists each entry's `kind` (`request` or `run`). It will not run a `run` entry: run the requests it points to, one by one.
 
+## Move requests to another file
+
+**Move…** (`F6`) in a request file, or **Move HTTP Requests…** in `⌥Enter` (`Alt+Enter`) on a request, moves requests to another `.http` or `.rest` file. The dialog lists the requests and `run` blocks of the file, with the ones at the caret or in the selection checked. In **To file**, choose a request file of the project or type a path, relative to the project or absolute; a file that does not exist yet is created. The requests are added at the end of that file, and the move is one undo step.
+
+- `@name = value` lines and `import` lines stay in the file. The variables the moved requests read are also added to the destination, unless it defines them.
+- Relative paths after `<`, `>`, `>>` and `run` are rewritten when the destination is in another folder. Paths inside scripts are not.
+- **Problems Detected** lists what would change, for you to confirm: a variable with another value in the destination, a variable that one file's requests would now read from the other's `@name` line, a `run` that would no longer find its request or would find another one, a path starting with a variable, a request name the destination already has, and an error in the destination. Only these two files are checked, not other files that import them.
+
+Environment files are looked up from the destination's folder, so requests moved to another folder may use a different `http-client.env.json`.
+
 ## Not supported
 
 - Saving responses with `>>` / `>>!`, and `<>` references to previous responses (skipped).
@@ -367,7 +449,7 @@ The HTTP client tool for agents lists each entry's `kind` (`request` or `run`). 
 - `$auth` and `Security` blocks.
 - Searching for a `run #name` in the imports of an imported file. Import the file that defines the name.
 - WebSocket, gRPC and GraphQL requests in `.http` files. GraphQL has its own support in `.graphql` files.
-- Per-request SSL options, client certificates, and turning off redirects.
+- Per-request SSL options and client certificates.
 - DOM APIs for XML bodies, Crypto API in response handlers, shell `exec`, and ES module `import`.
 - In pre-request scripts: `client.test`, `client.assert`, `crypto.subtle`, `jwt`, `crypto.hmac.sha3`, `client.global.headers`, `client.variables`, `request.iteration()`, `request.templateValue()`, and an array passed to `request.variables.set` (`collections are not supported`). Calling one ends the script with `… is not supported in pre-request scripts` (the array says `collections are not supported`), and the request is not sent.
 - `sleep()`, `setTimeout()`, `clearTimeout()`, and `await` at the top level of a pre-request script. Top-level `await` fails with `await is not supported in pre-request scripts`.

@@ -1191,6 +1191,31 @@ fn find_built_war(root: &Path, module: Option<&Path>) -> Option<PathBuf> {
     newest.map(|(_, path)| path)
 }
 
+fn recorded_artifact(base: &Path, config: &RunConfig) -> Option<PathBuf> {
+    let id = fs::read_to_string(base.join("artifact-id.txt")).ok();
+    let selected = config.extras.params.get("artifact").filter(|s| !s.is_empty());
+    if selected.is_some_and(|s| id.as_deref().map(str::trim) != Some(s.as_str())) {
+        return None;
+    }
+    let path = PathBuf::from(fs::read_to_string(base.join("artifact-path.txt")).ok()?.trim());
+    // A later jar:jar goal can replace Maven's project.artifact.file (#12419). Only accept
+    // the sibling WAR if it was produced since the WAR module probe, never a previous build.
+    if id.is_some_and(|id| id.trim().starts_with("maven:"))
+        && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jar"))
+        && !path.is_dir()
+        && let Ok(probe) = fs::metadata(base.join("artifact-project.txt")).and_then(|m| m.modified())
+    {
+        let war = path.with_extension("war");
+        if let Ok(meta) = fs::metadata(&war)
+            && meta.is_file()
+            && meta.modified().is_ok_and(|time| time >= probe)
+        {
+            return Some(war);
+        }
+    }
+    Some(path)
+}
+
 /// Whether the WAR a Tomcat config deploys is newer than the module's sources, so its
 /// "Before launch › Build" task can be skipped (IDEA's up-to-date check). Conservative:
 /// a missing WAR or a newer source/build file means it is not current. Besides the WAR
@@ -1203,11 +1228,7 @@ pub fn artifact_is_current(root: &Path, base: &Path, config: &RunConfig, modules
         return true;
     }
     let module = artifact_module_dir(root, config);
-    let selected = p.get("artifact").filter(|s| !s.is_empty());
-    let recorded_id = fs::read_to_string(base.join("artifact-id.txt")).ok();
-    let id_matches = selected.is_none_or(|id| recorded_id.as_deref().map(str::trim) == Some(id.as_str()));
-    let recorded = fs::read_to_string(base.join("artifact-path.txt")).ok().map(|s| PathBuf::from(s.trim()));
-    let war = match recorded.filter(|_| id_matches) {
+    let war = match recorded_artifact(base, config) {
         Some(war) if (war.is_file() && is_war(&war)) || war.is_dir() => war,
         // Deployment uses the matching record. Rebuild it instead of checking an unrelated WAR.
         Some(_) => return false,
@@ -1254,12 +1275,8 @@ pub fn deployment(root: &Path, base: &Path, config: &RunConfig, resources_only: 
             // A build run this launch records its archive here. Without one (Before launch ›
             // Build removed, as IDEA allows), reuse the last build's archive, or an archive a
             // build tool already left in the module output, instead of rebuilding.
-            let selected = p.get("artifact").filter(|s| !s.is_empty());
-            let recorded_id = fs::read_to_string(base.join("artifact-id.txt")).ok();
-            let id_matches = selected.is_none_or(|id| recorded_id.as_deref().map(str::trim) == Some(id.as_str()));
-            let recorded = fs::read_to_string(base.join("artifact-path.txt")).ok().map(|s| PathBuf::from(s.trim()));
             let module = artifact_module_dir(root, config);
-            let war = match recorded.filter(|_| id_matches) {
+            let war = match recorded_artifact(base, config) {
                 Some(path) if path.is_file() && is_war(&path) => path,
                 Some(path) if path.is_dir() => return Ok(path),
                 Some(path) => {
@@ -1394,17 +1411,27 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
         .iter()
         .map(|d| state_dir(&base, d))
         .flat_map(|dir| ARTIFACT_RECORDS.map(|name| dir.join(name)))
-        .filter_map(|path| fs::read(&path).ok().map(|bytes| (path, bytes)))
+        .filter_map(|path| {
+            let bytes = fs::read(&path).ok()?;
+            let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            Some((path, bytes, modified))
+        })
         .collect();
     if base.exists() {
         fs::remove_dir_all(&base)?;
     }
     fs::create_dir_all(&base)?;
-    for (path, bytes) in metadata {
+    for (path, bytes, modified) in metadata {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        fs::write(path, bytes)?;
+        fs::write(&path, bytes)?;
+        // Recreating the runtime must not move Maven's pre-package probe past the WAR.
+        if path.ends_with("artifact-project.txt")
+            && let Some(time) = modified
+        {
+            fs::OpenOptions::new().write(true).open(path)?.set_modified(time)?;
+        }
     }
     copy_tree(&source.join("conf"), &base.join("conf"))?;
     let deploy_apps = config.extras.params.get("deployTomcatApps").is_some_and(|v| v == "true");
@@ -1632,11 +1659,8 @@ fn resolve_deployment_info(root: &Path, base: &Path, d: &RunConfig, index: usize
     let deployment_kind = p.get("deployment").map(String::as_str).unwrap_or("artifact").to_owned();
     let state = state_dir(base, d);
     let doc_hint = if deployment_kind == "artifact" {
-        fs::read_to_string(state.join("artifact-path.txt"))
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
+        recorded_artifact(&state, d)
+            .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| state.join("deployment"))
     } else {
         p.get("deploymentPath")
@@ -2117,6 +2141,35 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(&source, "class App { int changed; }").unwrap();
         assert!(!artifact_is_current(root, &base, &c, &[]));
+    }
+
+    #[test]
+    fn deploys_the_matching_war_when_maven_reports_a_jar_after_packaging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let base = root.join("cache");
+        fs::create_dir(&base).unwrap();
+        let mut c = config();
+        c.extras.params.insert("artifact".into(), "maven:web/pom.xml".into());
+        fs::write(base.join("artifact-id.txt"), "maven:web/pom.xml").unwrap();
+        let probe = base.join("artifact-project.txt");
+        fs::write(&probe, "test:web:war:1").unwrap();
+        let war = root.join("web/custom output/web-1.war");
+        archive(&war, &[("index.html", "web")]);
+        let jar = war.with_extension("jar");
+        fs::write(&jar, "").unwrap();
+        fs::write(base.join("artifact-path.txt"), jar.to_string_lossy().as_bytes()).unwrap();
+        archive(&root.join("web/target/other.war"), &[("index.html", "unrelated")]);
+
+        let dest = deployment(root, &base, &c, false).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("index.html")).unwrap(), "web");
+        assert!(artifact_is_current(root, &base, &c, &[]));
+
+        // A new build that didn't produce this WAR must not deploy the previous one.
+        let later = fs::metadata(&war).unwrap().modified().unwrap() + std::time::Duration::from_secs(5);
+        fs::OpenOptions::new().write(true).open(&probe).unwrap().set_modified(later).unwrap();
+        assert!(!artifact_is_current(root, &base, &c, &[]));
+        assert!(deployment(root, &base, &c, false).is_err());
     }
 
     #[test]

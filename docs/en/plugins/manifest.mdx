@@ -56,6 +56,7 @@ mac = "Meta+Alt+C"
 | `categories`        | No       | Up to 3 marketplace categories (see below).                                                                                                                                                                       |
 | `icon`              | No       | Package SVG for Settings › Plugins and the marketplace. At most 16 KiB, sanitised (no scripts, external references or `foreignObject`); an invalid icon fails the package. Needs `engines.openidea = "^1.2"`.     |
 | `icon-dark`         | No       | Variant used with dark themes. Needs `icon`.                                                                                                                                                                      |
+| `[[screenshots]]`   | No       | Up to five pictures for the plugin page, each with `path` and `alt` (API 1.26). See [Screenshots](#screenshots).                                                                                                  |
 | `engines.openidea`  | Yes      | A semver requirement on the plugin API, for example `"^1.4"`. The IDE refuses a package whose requirement doesn't match its API. See [API versions](/en/plugins/versioning).                                      |
 | `wasm`              | No       | Path of the component. Omit it for data-only plugins.                                                                                                                                                             |
 | `activation`        | No       | Events that load the code (see below). Needs `wasm`.                                                                                                                                                              |
@@ -65,6 +66,21 @@ mac = "Meta+Alt+C"
 Unknown top-level fields are an error.
 
 All paths are relative to the package directory and may not leave it. The manifest is validated as a whole: if one contribution is invalid, nothing is installed or loaded. Contribution types the IDE does not know (from a newer API) are skipped with a warning.
+
+### Screenshots
+
+Optional. **Settings › Plugins** shows them at the top of the Overview, before and after installing:
+
+```toml
+[[screenshots]]
+path = "screenshots/endpoints.png"
+alt = "The Endpoints tool window next to a controller"
+```
+
+- PNG, JPEG or WebP, at most 1 MiB each and 4096 pixels a side; up to five, shown in the order listed.
+- `alt` says what the picture shows, in up to 300 characters. It is required, is read by screen readers, and is the caption of the larger view. The plugin's `locales/<tag>.json` can translate it.
+- The files are part of the signed package. The marketplace serves copies taken from it, so the IDE never loads pictures from other sites.
+- They need `engines.openidea = "^1.26"`: earlier IDEs refuse the manifest.
 
 ### Categories
 

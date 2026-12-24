@@ -577,6 +577,16 @@ impl PluginHost {
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
         self.edit_calls_plugins(self.document_plugins(kind, doc, keep), f)
     }
+    /// [`Self::document_calls`] for navigation the user waits for, with its longer deadlines.
+    pub(super) fn navigation_calls<R: Send + 'static>(
+        &self,
+        kind: ProviderKind,
+        doc: &ProviderDocument,
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> Vec<(Arc<LoadedPlugin>, R)> {
+        let deadlines = (self.limits.navigation_soft, self.limits.navigation_hard);
+        self.calls_plugins_late(self.document_plugins(kind, doc, |_| true), deadlines, f).0
+    }
     /// [`Self::document_calls`], plus the ids of the plugins whose call was dropped as late.
     pub(super) fn document_calls_late<R: Send + 'static>(
         &self,
@@ -610,7 +620,14 @@ impl PluginHost {
         plugins: Vec<Arc<LoadedPlugin>>,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
-        let (soft, hard) = (self.limits.edit_soft, self.limits.edit_hard);
+        self.calls_plugins_late(plugins, (self.limits.edit_soft, self.limits.edit_hard), f)
+    }
+    fn calls_plugins_late<R: Send + 'static>(
+        &self,
+        plugins: Vec<Arc<LoadedPlugin>>,
+        (soft, hard): (Duration, Duration),
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
         let queued: Vec<_> = plugins
             .into_iter()
             .filter_map(|plugin| {
@@ -814,12 +831,10 @@ impl PluginHost {
 
     pub fn provide_definition(&self, doc: &ProviderDocument, at: ide_core::Pos) -> Vec<Location> {
         let d = Arc::new(doc.clone());
-        self.edit_calls(ProviderKind::Definition, &doc.language, move |rt, timeout| {
-            rt.provide_definition(&d, at, timeout)
-        })
-        .into_iter()
-        .flat_map(|(_, locations)| locations)
-        .collect()
+        self.navigation_calls(ProviderKind::Definition, doc, move |rt, timeout| rt.provide_definition(&d, at, timeout))
+            .into_iter()
+            .flat_map(|(_, locations)| locations)
+            .collect()
     }
 
     pub fn provide_prepare_rename(

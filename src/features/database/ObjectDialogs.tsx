@@ -40,6 +40,7 @@ import {
   canAlterForeignKey,
   canAlterIndex,
   canChangePrimaryKey,
+  checkDraftOf,
   createDatabaseSql,
   createSchemaSql,
   commentsSupported,
@@ -52,6 +53,7 @@ import {
   grantMatrix,
   grantsSupported,
   hasTableProperties,
+  mysqlRowFormats,
   indexDraftOf,
   keyName,
   keySupport,
@@ -66,6 +68,7 @@ import {
   renameSql,
   tablePropertiesOf,
   truncateSql,
+  type CheckDraft,
   type ColumnDraft,
   type ForeignKeyDraft,
   type IndexDraft,
@@ -92,13 +95,16 @@ import {
   refresh,
   renameSourceFolder,
   renameSource,
-  runSql,
+  notifySqlFailure,
+  tryRunSql,
   schemasKey,
   sourceById,
   tablesKey,
   useDatabase,
   withConnection,
   type DialogState,
+  type SqlFailure,
+  type SqlRun,
 } from "./store";
 import { openTableData } from "./treeActions";
 import styles from "./Database.module.css";
@@ -143,18 +149,42 @@ function objectName(o: DbObjectRef): string {
 
 function useRunner() {
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<(SqlFailure & { sql: string }) | null>(null);
   const running = useRef(false);
-  const runAndClose = async (id: string, statements: string[]): Promise<boolean> => {
+  const open = useRef(false);
+  useEffect(() => {
+    open.current = true;
+    return () => void (open.current = false);
+  }, []);
+  /** `run` replaces how the statements run, for a dialog whose statement needs more than that. */
+  const runAndClose = async (id: string, statements: string[], run?: () => Promise<SqlRun>): Promise<boolean> => {
     if (running.current) return false;
     running.current = true;
     setBusy(true);
-    const ok = await runSql(id, statements);
+    setFailed(null);
+    const { ok, failure } = await (run ? run() : tryRunSql(id, statements));
     running.current = false;
     setBusy(false);
+    // Cancelled while the statement ran: the dialog is gone.
+    if (failure && !open.current) notifySqlFailure(failure);
+    else if (failure) setFailed({ ...failure, sql: statements.join("\n") });
     if (ok) closeDialog();
     return ok;
   };
-  return { busy, runAndClose };
+  /** The error of the last run, until the dialog's statements change. */
+  const failureOf = (statements: readonly string[]) =>
+    failed && failed.sql === statements.join("\n") && <SqlFailureText failure={failed} />;
+  return { busy, runAndClose, failureOf };
+}
+
+/** Notifications are below dialogs, so a dialog that stays open shows its statement's error itself. */
+function SqlFailureText({ failure }: { failure: SqlFailure }) {
+  return (
+    <div className={styles.sqlFailure} role="alert">
+      <div>{failure.title}</div>
+      <div>{failure.error}</div>
+    </div>
+  );
 }
 
 // ---- Rename ------------------------------------------------------------------
@@ -164,8 +194,7 @@ function RenameDialog({ id, object, database }: { id: string; object: DbObjectRe
   const source = sourceById(id);
   const initial = database ?? (object ? objectName(object) : (source?.name ?? ""));
   const [name, setName] = useState(initial);
-  const { busy, runAndClose } = useRunner();
-  const [renaming, setRenaming] = useState(false);
+  const { busy, runAndClose, failureOf } = useRunner();
   const driver = driverOf(id);
   const changed = !!name.trim() && name.trim() !== initial;
   const sql = !changed
@@ -177,12 +206,7 @@ function RenameDialog({ id, object, database }: { id: string; object: DbObjectRe
         : "";
   const submit = async () => {
     if (!changed) return closeDialog();
-    if (database !== undefined) {
-      setRenaming(true);
-      if (await renameDatabase(id, database, sql)) closeDialog();
-      else setRenaming(false);
-      return;
-    }
+    if (database !== undefined) return void runAndClose(id, [sql], () => renameDatabase(id, database, sql));
     if (!object) return void renameSource(id, name).then(closeDialog);
     void runAndClose(id, [sql]);
   };
@@ -198,7 +222,7 @@ function RenameDialog({ id, object, database }: { id: string; object: DbObjectRe
         {
           label: "Refactor",
           role: "default",
-          disabled: busy || renaming || !name.trim(),
+          disabled: busy || !name.trim(),
           onClick: () => void submit(),
         },
       ]}
@@ -215,6 +239,7 @@ function RenameDialog({ id, object, database }: { id: string; object: DbObjectRe
           onChange={(e) => setName(e.target.value)}
         />
         {(object || database !== undefined) && <SqlPreview sql={sql || `-- ${what} keeps its name`} />}
+        {failureOf([sql])}
       </div>
     </Dialog>
   );
@@ -312,7 +337,7 @@ function DropDialog({ id, objects }: { id: string; objects: DbObjectRef[] }) {
           )}
         </div>
         {failure && isBatch && (
-          <div className={styles.dropFailure} role="alert">
+          <div className={styles.sqlFailure} role="alert">
             {failure.dropped.length > 0 && <div>{tx`Dropped: ${names}`}</div>}
             <div>{tx`Failed on ${name}: ${error}`}</div>
           </div>
@@ -341,7 +366,7 @@ function TruncateDialog({ id, schema, table }: { id: string; schema: string; tab
   const driver = driverOf(id);
   const [restartIdentity, setRestart] = useState(false);
   const [cascade, setCascade] = useState(false);
-  const { busy, runAndClose } = useRunner();
+  const { busy, runAndClose, failureOf } = useRunner();
   const sql = truncateSql(driver, schema, table, { restartIdentity, cascade });
   return (
     <Dialog
@@ -365,6 +390,7 @@ function TruncateDialog({ id, schema, table }: { id: string; schema: string; tab
           </>
         )}
         <SqlPreview sql={sql} />
+        {failureOf([sql])}
       </div>
     </Dialog>
   );
@@ -404,18 +430,14 @@ function CreateDialog({ id, what }: { id: string; what: "database" | "schema" })
   const driver = driverOf(id);
   const [name, setName] = useState("");
   const [opts, setOpts] = useState<CreateOptions>({});
-  const { busy: running, runAndClose } = useRunner();
-  const [creating, setCreating] = useState(false);
-  const busy = running || creating;
+  const { busy, runAndClose, failureOf } = useRunner();
   const sql = (what === "database" ? createDatabaseSql : createSchemaSql)(driver, name.trim() || "<name>", opts);
   const submit = async () => {
     if (what === "schema") {
       if (await runAndClose(id, [sql])) void refresh(id);
       return;
     }
-    setCreating(true);
-    if (await createDatabase(id, templateOf(driver, opts), sql)) closeDialog();
-    else setCreating(false);
+    await runAndClose(id, [sql], () => createDatabase(id, templateOf(driver, opts), sql));
   };
   const field = (key: keyof CreateOptions, label: string) => (
     <OptionField
@@ -469,8 +491,9 @@ function CreateDialog({ id, what }: { id: string; what: "database" | "schema" })
           </>
         )}
         {what === "schema" && driver !== "mysql" && field("owner", "Owner:")}
-        <div className={styles.formFull}>
+        <div className={styles.formWide}>
           <SqlPreview sql={sql} />
+          {failureOf([sql])}
         </div>
       </div>
     </Dialog>
@@ -698,7 +721,7 @@ function ModifyTableDialog(props: ModifyProps) {
   );
 }
 
-/** A row of the Modify Table list after Columns: a key, foreign key, index or trigger. */
+/** A row of the Modify Table list after Columns: a key, foreign key, index, check or trigger. */
 interface ObjectRow {
   key: string;
   name: string;
@@ -717,20 +740,21 @@ type KeyDraft = IndexDraft & { columnKeys: number[] };
  */
 type FkDraft = ForeignKeyDraft & { columnKeys: number[]; named: boolean };
 
-/** What the Modify Table list has selected: a column, a key / index or a foreign key draft, by its draft key. */
+/** What the Modify Table list has selected: a column, a key / index, a foreign key or a check draft, by its draft key. */
 interface Selection {
-  group: "column" | "index" | "foreignKey";
+  group: "column" | "index" | "foreignKey" | "check";
   key: number;
 }
 
 /**
  * The groups after Columns, as DataGrip lists them: the primary key of the columns as edited and
- * the unique keys, the foreign keys, the indexes, and the triggers the table has (shown, not edited here).
+ * the unique keys, the foreign keys, the indexes, the checks, and the triggers the table has (shown, not edited here).
  */
 function objectGroups(
   columns: readonly ColumnDraft[],
   indexes: readonly IndexDraft[],
   foreignKeys: readonly ForeignKeyDraft[],
+  checks: readonly CheckDraft[],
   schema: string,
   details: DbTableDetails | null | undefined,
 ): Array<{ id: string; label: string; icon: string; rows: ObjectRow[] }> {
@@ -783,6 +807,18 @@ function objectGroups(
       rows: indexes.filter((d) => d.kind === "index").map(draftRow),
     },
     {
+      id: "checks",
+      label: "Checks",
+      icon: "db-check",
+      rows: checks.map((d) => ({
+        key: `ck-${d.key}`,
+        name: d.name,
+        detail: d.expression,
+        select: { group: "check", key: d.key },
+        dropped: d.dropped,
+      })),
+    },
+    {
       id: "triggers",
       label: "Triggers",
       icon: "db-trigger",
@@ -826,6 +862,9 @@ function ModifyTableForm({
       named: true,
     })),
   );
+  const [checks, setChecks] = useState<CheckDraft[]>(() =>
+    (details?.checks ?? []).map((c) => checkDraftOf(c, nextDraftKey++)),
+  );
   // New keys and indexes list their columns as named now; existing ones as the catalog has them.
   const indexes = useMemo(
     () =>
@@ -862,7 +901,7 @@ function ModifyTableForm({
   useEffect(() => {
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
   }, [selected]);
-  const { busy, runAndClose } = useRunner();
+  const { busy, runAndClose, failureOf } = useRunner();
   const comments = commentsSupported(driver);
   const [comment, setComment] = useState(details?.comment ?? "");
   const support = keySupport(driver);
@@ -875,7 +914,7 @@ function ModifyTableForm({
       return [
         createTableSql(driver, schema, created, columns, comment),
         ...createTableCommentSql(driver, schema, created, columns, comment),
-        ...createTableKeySql(driver, schema, created, indexes, foreignKeys),
+        ...createTableKeySql(driver, schema, created, indexes, foreignKeys, checks),
       ];
     }
     return alterTableSql(
@@ -885,14 +924,15 @@ function ModifyTableForm({
       name,
       columns,
       { original: details?.comment ?? "", value: comment },
-      { primaryKeyName: pkIndex, indexes, foreignKeys },
+      { primaryKeyName: pkIndex, indexes, foreignKeys, checks },
       { original: tablePropertiesOf(details), value: properties },
     );
-  }, [columns, indexes, foreignKeys, driver, schema, table, name, comment, details, pkIndex, properties]);
+  }, [columns, indexes, foreignKeys, checks, driver, schema, table, name, comment, details, pkIndex, properties]);
 
   const current = (selected?.group === "column" && columns.find((c) => c.key === selected.key)) || null;
   const currentIndex = (selected?.group === "index" && indexes.find((d) => d.key === selected.key)) || null;
   const currentFk = (selected?.group === "foreignKey" && foreignKeys.find((d) => d.key === selected.key)) || null;
+  const currentCheck = (selected?.group === "check" && checks.find((d) => d.key === selected.key)) || null;
   const patch = (p: Partial<ColumnDraft>) => {
     if (!current) return;
     setColumns((cs) => cs.map((c) => (c.key === current.key ? { ...c, ...p } : c)));
@@ -901,18 +941,22 @@ function ModifyTableForm({
     setDrafts((ds) => ds.map((d) => (d.key === currentIndex?.key ? { ...d, ...p } : d)));
   const patchFk = (p: Partial<FkDraft>) =>
     setFkDrafts((ds) => ds.map((d) => (d.key === currentFk?.key ? { ...d, ...p } : d)));
-  /** A name for a new foreign key to `refTable`, as DataGrip names them (`orders_customers_fk`), unique in the dialog. */
-  const fkName = (refTable: string, own?: number) => {
+  const patchCheck = (p: Partial<CheckDraft>) =>
+    setChecks((ds) => ds.map((d) => (d.key === currentCheck?.key ? { ...d, ...p } : d)));
+  /** A name for a new key or constraint of the table ending in `suffix`, unique in the dialog but for the draft `own`. */
+  const freeName = (suffix: string, own?: number) => {
     const base = name.trim() || table || "table_name";
-    const suffix = refTable ? `${refTable}_fk` : "fk";
     const taken = new Set([
       ...indexes.map((d) => d.name),
       ...foreignKeys.filter((d) => d.key !== own).map((d) => d.name),
+      ...checks.map((d) => d.name),
     ]);
     let n = keyName(driver, base, suffix);
     for (let i = 2; taken.has(n); i++) n = keyName(driver, base, `${suffix}_${i}`);
     return n;
   };
+  /** A new foreign key's name follows the table it references, as DataGrip names them (`orders_customers_fk`). */
+  const fkName = (refTable: string, own?: number) => freeName(refTable ? `${refTable}_fk` : "fk", own);
   /** Adds a foreign key on the selected column; its referenced table is picked in the panel. */
   const addForeignKey = () => {
     const d: FkDraft = {
@@ -939,16 +983,11 @@ function ModifyTableForm({
   };
   /** Adds a unique key or an index on the selected column, named as DataGrip names them. */
   const addIndex = (kind: IndexDraft["kind"]) => {
-    const base = name.trim() || table || "table_name";
-    const taken = new Set(indexes.map((d) => d.name));
-    const suffix = kind === "unique" ? "uk" : "index";
-    let indexName = keyName(driver, base, suffix);
-    for (let n = 2; taken.has(indexName); n++) indexName = keyName(driver, base, `${suffix}_${n}`);
     const d: KeyDraft = {
       key: nextDraftKey++,
       kind,
       original: null,
-      name: indexName,
+      name: freeName(kind === "unique" ? "uk" : "index"),
       columns: [],
       columnKeys: current && !current.dropped ? [current.key] : [],
       unique: kind === "unique",
@@ -957,7 +996,26 @@ function ModifyTableForm({
     setDrafts((ds) => [...ds, d]);
     setSelected({ group: "index", key: d.key });
   };
+  const addCheck = () => {
+    const d: CheckDraft = {
+      key: nextDraftKey++,
+      original: null,
+      name: freeName("check"),
+      expression: "",
+      dropped: false,
+    };
+    setChecks((ds) => [...ds, d]);
+    setSelected({ group: "check", key: d.key });
+  };
   const remove = () => {
+    if (currentCheck) {
+      if (currentCheck.original) patchCheck({ dropped: !currentCheck.dropped });
+      else {
+        setChecks((ds) => ds.filter((d) => d.key !== currentCheck.key));
+        setSelected(null);
+      }
+      return;
+    }
     if (currentFk) {
       if (currentFk.original) patchFk({ dropped: !currentFk.dropped });
       else {
@@ -1014,7 +1072,7 @@ function ModifyTableForm({
   const query = filter.trim().toLowerCase();
   const matches = (...texts: string[]) => !query || texts.some((t) => t.toLowerCase().includes(query));
   const shownColumns = columns.filter((c) => matches(c.name, c.dataType));
-  const groups = objectGroups(columns, indexes, foreignKeys, schema, details)
+  const groups = objectGroups(columns, indexes, foreignKeys, checks, schema, details)
     .map((g) => ({ ...g, rows: g.rows.filter((r) => matches(r.name, r.detail)) }))
     .filter((g) => g.rows.length);
   const toggleGroup = (group: string) =>
@@ -1126,27 +1184,32 @@ function ModifyTableForm({
                 {support.foreignKey && (
                   <IconButton icon="db-foreign-key" title="Add Foreign Key" size="small" onClick={addForeignKey} />
                 )}
+                {support.check && <IconButton icon="db-check" title="Add Check" size="small" onClick={addCheck} />}
                 <IconButton
                   icon="minus"
                   title={
-                    currentFk
-                      ? currentFk.dropped
-                        ? "Keep Foreign Key"
-                        : "Drop Foreign Key"
-                      : currentIndex
-                        ? currentIndex.dropped
-                          ? currentIndex.kind === "unique"
-                            ? "Keep Key"
-                            : "Keep Index"
-                          : currentIndex.kind === "unique"
-                            ? "Drop Key"
-                            : "Drop Index"
-                        : current?.dropped
-                          ? "Keep Column"
-                          : "Drop Column"
+                    currentCheck
+                      ? currentCheck.dropped
+                        ? "Keep Check"
+                        : "Drop Check"
+                      : currentFk
+                        ? currentFk.dropped
+                          ? "Keep Foreign Key"
+                          : "Drop Foreign Key"
+                        : currentIndex
+                          ? currentIndex.dropped
+                            ? currentIndex.kind === "unique"
+                              ? "Keep Key"
+                              : "Keep Index"
+                            : currentIndex.kind === "unique"
+                              ? "Drop Key"
+                              : "Drop Index"
+                          : current?.dropped
+                            ? "Keep Column"
+                            : "Drop Column"
                   }
                   size="small"
-                  disabled={!(current || (currentIndex && !indexLocked) || (currentFk && !fkLocked))}
+                  disabled={!(current || currentCheck || (currentIndex && !indexLocked) || (currentFk && !fkLocked))}
                   onClick={remove}
                 />
                 <SearchField
@@ -1358,6 +1421,29 @@ function ModifyTableForm({
                     patchFk(p);
                   }}
                 />
+              ) : currentCheck ? (
+                <>
+                  <label className={styles.formLabel} htmlFor="db-check-name">
+                    <T>Name</T>
+                  </label>
+                  <Input
+                    id="db-check-name"
+                    value={currentCheck.name}
+                    disabled={!!currentCheck.original}
+                    onChange={(e) => patchCheck({ name: e.target.value })}
+                  />
+                  <label className={styles.formLabel} htmlFor="db-check-expression">
+                    <T>Expression</T>
+                  </label>
+                  <Input
+                    id="db-check-expression"
+                    mono
+                    placeholder="condition"
+                    value={currentCheck.expression}
+                    disabled={!!currentCheck.original}
+                    onChange={(e) => patchCheck({ expression: e.target.value })}
+                  />
+                </>
               ) : (
                 <span className={styles.formHint}>
                   <T>Select a column</T>
@@ -1371,7 +1457,10 @@ function ModifyTableForm({
             <option key={t} value={t} />
           ))}
         </datalist>
-        <SqlPreview sql={statements.join("\n") || "-- no changes"} />
+        <div className={styles.modifyPreview}>
+          <SqlPreview sql={statements.join("\n") || "-- no changes"} />
+          {failureOf(statements)}
+        </div>
       </div>
     </Dialog>
   );
@@ -1636,7 +1725,8 @@ const PERSISTENCE: Record<DbPersistence, string> = {
 
 /**
  * The Modify Table dialog's Properties tab: the owner, tablespace, storage options and
- * persistence the engine reports (editable per `propertySupport`), its access method and partition key read-only.
+ * persistence the engine reports, and its access method or MySQL engine (editable per
+ * `propertySupport`); its partition key read-only.
  */
 function PropertiesPanel({
   driver,
@@ -1654,8 +1744,31 @@ function PropertiesPanel({
   const original = details?.persistence;
   // A temporary table can't be made permanent, nor a permanent one temporary.
   const persistence: DbPersistence[] = original === "temporary" ? ["temporary"] : ["permanent", "unlogged"];
+  const engine = details?.accessMethod ?? "";
+  const engines = [
+    ...(details?.engines ?? []).filter((e) => e.toLowerCase() !== engine.toLowerCase()),
+    ...(engine ? [engine] : []),
+  ].sort((a, b) => a.localeCompare(b));
+  const accessMethod = reported(details?.accessMethod) && (
+    <>
+      <label className={styles.formLabel} htmlFor="db-table-access-method">
+        {driver === "mysql" ? <T>Engine</T> : <T>Access method</T>}
+      </label>
+      {support.accessMethod ? (
+        <Select
+          id="db-table-access-method"
+          value={value.accessMethod}
+          options={engines.map((e) => ({ value: e, label: e }))}
+          onChange={(engine) => onChange({ accessMethod: engine })}
+        />
+      ) : (
+        <Input id="db-table-access-method" mono value={value.accessMethod} readOnly disabled />
+      )}
+    </>
+  );
   return (
     <div className={styles.propertiesPanel}>
+      {support.accessMethod && accessMethod}
       {reported(details?.owner) && (
         <>
           <label className={styles.formLabel} htmlFor="db-table-owner">
@@ -1696,6 +1809,19 @@ function PropertiesPanel({
           />
         </>
       )}
+      {!!tablePropertiesOf(details).rowFormat && (
+        <>
+          <label className={styles.formLabel} htmlFor="db-table-row-format">
+            <T>Row format</T>
+          </label>
+          <Select
+            id="db-table-row-format"
+            value={value.rowFormat}
+            options={mysqlRowFormats(value.accessMethod, value.rowFormat).map((f) => ({ value: f, label: f }))}
+            onChange={(rowFormat) => onChange({ rowFormat })}
+          />
+        </>
+      )}
       {reported(details?.storageOptions) && (
         <>
           <label className={styles.formLabel} htmlFor="db-table-options">
@@ -1704,21 +1830,16 @@ function PropertiesPanel({
           <Input
             id="db-table-options"
             mono
-            placeholder="fillfactor=70, autovacuum_enabled=false"
+            placeholder={
+              driver === "mysql" ? "key_block_size=8, stats_persistent=1" : "fillfactor=70, autovacuum_enabled=false"
+            }
             value={value.storageOptions}
             disabled={!support.storageOptions}
             onChange={(e) => onChange({ storageOptions: e.target.value })}
           />
         </>
       )}
-      {reported(details?.accessMethod) && (
-        <>
-          <label className={styles.formLabel} htmlFor="db-table-access-method">
-            <T>Access method</T>
-          </label>
-          <Input id="db-table-access-method" mono value={details?.accessMethod ?? ""} readOnly disabled />
-        </>
-      )}
+      {!support.accessMethod && accessMethod}
       {reported(details?.partitioning) && (
         <>
           <label className={styles.formLabel} htmlFor="db-table-partitioning">
@@ -1947,6 +2068,8 @@ function QuickDoc({ node, anchor }: { node: DbNode; anchor: { x: number; y: numb
     definition = `${node.index.unique ? "unique " : ""}index ${node.index.name} (${node.index.columns.join(", ")})`;
   } else if (node.kind === "foreignKey") {
     definition = `foreign key (${node.fk.columns.join(", ")}) references ${node.fk.refTable} (${node.fk.refColumns.join(", ")})`;
+  } else if (node.kind === "check") {
+    definition = `constraint ${node.check.name} check ${node.check.expression}`;
   } else if (node.kind === "key") {
     definition = `primary key (${node.columns.join(", ")})`;
   }

@@ -7,10 +7,19 @@ import { TestStdout, type TestEvent, type TestLocation, type TestOutputParser } 
 
 // macOS: `-[TallyTests.TallyXCTests testAdds]`; swift-corelibs-xctest (Linux, Windows): `TallyXCTests.testAdds`.
 const XC_NAME = String.raw`(?:-\[(\w+)\.(\w+) (\w+)\]|(\w+)\.(\w+))`;
+// Text the code under test printed without a newline can stand before either line.
 const XC_CASE_RE = new RegExp(
-  String.raw`^Test Case '${XC_NAME}' (started|passed|failed|skipped)\b(?: \((\d+(?:\.\d+)?) seconds\))?`,
+  String.raw`Test Case '${XC_NAME}' (?:started(?:\.| at \S+ \S+)|(passed|failed|skipped) \((\d+(?:\.\d+)?) seconds\)\.?)$`,
 );
-const XC_ERROR_RE = new RegExp(String.raw`^(.+\.swift):(\d+): error: ${XC_NAME} : (.*)$`);
+const XC_ERROR_RE = new RegExp(
+  String.raw`^(?:(?![^/]*\b[A-Za-z]:/)[^/]*(?=/))?(.+\.swift):(\d+): error: ${XC_NAME} : (.*)$`,
+);
+/**
+ * A record of the event stream, anywhere in a line: a record and its newline are written apart from each
+ * other and from the text of tests running in parallel, so text can stand before and after it.
+ */
+const RECORD_RE =
+  /\{"kind":"(?:test|event)","payload":\{(?:(?!\{"kind":"(?:test|event)",).)*?"version":(?:\d+|"[^"]*")\}/g;
 
 /** A Swift Testing event stream record (ABI version 0), as far as the tree reads it. */
 interface StreamRecord {
@@ -27,14 +36,24 @@ interface StreamRecord {
   };
 }
 
-function streamRecord(line: string): StreamRecord | null {
-  if (!line.startsWith('{"kind":')) return null;
-  try {
-    const r = JSON.parse(line) as StreamRecord;
-    return (r.kind === "test" || r.kind === "event") && typeof r.payload === "object" ? r : null;
-  } catch {
-    return null;
-  }
+/** The event stream records in `line`, the rest of it, and whether the line ends with a record. */
+function splitRecords(line: string): { records: StreamRecord[]; text: string; recordLast: boolean } {
+  const records: StreamRecord[] = [];
+  let recordLast = false;
+  const text = line.replace(RECORD_RE, (json, at: number) => {
+    try {
+      const record = JSON.parse(json) as StreamRecord;
+      const { kind, id, testID, instant } = record.payload;
+      // JSON the tests print can look similar.
+      if (!kind || !(id || testID || instant)) return json;
+      records.push(record);
+      recordLast = at + json.length === line.length;
+      return "";
+    } catch {
+      return json;
+    }
+  });
+  return { records, text, recordLast };
 }
 
 /**
@@ -53,22 +72,28 @@ export function swiftParser(): TestOutputParser {
   const locations = new Map<string, TestLocation>();
   const started = new Map<string, number>();
   const failed = new Set<string>();
+  /** The XCTest test between its `started` line and its result. */
+  let running: string | null = null;
 
   const xctest = (line: string): TestEvent[] => {
-    let m = XC_CASE_RE.exec(line);
+    const error = XC_ERROR_RE.exec(line);
+    if (error) {
+      const path = error[3] ? [error[3], error[4]!, error[5]!] : [error[6]!, error[7]!];
+      return [
+        { type: "location", path, location: { path: error[1]!, line: Number(error[2]), resolve: "path" } },
+        { type: "output", path, line: error[8]! },
+      ];
+    }
+    const m = XC_CASE_RE.exec(line);
     if (m) {
       const path = m[1] ? [m[1], m[2]!, m[3]!] : [m[4]!, m[5]!];
-      const status = m[6]!;
-      if (status === "started") return [{ type: "start", path }];
-      const durationMs = m[7] === undefined ? undefined : Number(m[7]) * 1000;
-      return [{ type: "result", path, status: status as "passed" | "failed" | "skipped", durationMs }];
-    }
-    m = XC_ERROR_RE.exec(line);
-    if (m) {
-      const path = m[3] ? [m[3], m[4]!, m[5]!] : [m[6]!, m[7]!];
+      const name = path.join(".");
+      // XCTest runs one test at a time: after other text, only its result or, between tests, a start is not a quote.
+      if (m.index > 0 && running !== (m[6] ? name : null)) return [];
+      running = m[6] ? null : name;
+      if (!m[6]) return [{ type: "start", path }];
       return [
-        { type: "location", path, location: { path: m[1]!, line: Number(m[2]), resolve: "path" } },
-        { type: "output", path, line: m[8]! },
+        { type: "result", path, status: m[6] as "passed" | "failed" | "skipped", durationMs: Number(m[7]) * 1000 },
       ];
     }
     return [];
@@ -112,8 +137,8 @@ export function swiftParser(): TestOutputParser {
 
   return {
     feed(line) {
-      const r = streamRecord(line);
-      return r ? stream(r) : xctest(line);
+      const { records, text } = splitRecords(line);
+      return [...records.flatMap(stream), ...xctest(text)];
     },
   };
 }
@@ -121,7 +146,11 @@ export function swiftParser(): TestOutputParser {
 /** The console shows the runners' own output; the event stream's records are the tree's. */
 export class SwiftTestOutput extends TestStdout {
   constructor(feedLine: (line: string) => void) {
-    super(feedLine, (line) => (streamRecord(line) ? "" : line + "\n"));
+    super(feedLine, (line) => {
+      const { text, recordLast } = splitRecords(line);
+      // The newline after a record is the record's, not the text's.
+      return recordLast ? text : text + "\n";
+    });
   }
 }
 

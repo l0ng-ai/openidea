@@ -4,11 +4,13 @@
  * Changes apply immediately and are remembered per tab.
  */
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { sampleFileName } from "@/platform/fileTypes";
 import { useTx } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
 import { Button, Checkbox, Icon, Input, Popup, T, fileIconName, type PopupAnchor } from "@/ui";
 import { listNavigate } from "@/ui/List";
 import { recentMasks, refreshProjectMasks, useProjectMasks } from "../find/store";
-import { KIND_LABELS, kindsFor, type FilterTab, type SeFilters } from "./filters";
+import { filterableLanguages, KIND_LABELS, kindsFor, type FilterTab, type SeFilters } from "./filters";
 import { loadLanguages } from "./deps";
 import { setSearchEverywhereFilter } from "./store";
 import styles from "./SearchEverywhere.module.css";
@@ -95,22 +97,22 @@ export function FilterPopup({
   onClose: () => void;
 }) {
   const [languages, setLanguages] = useState<Option[]>([]);
+  const fileSettings = useProject((s) => s.settings?.files);
   useEffect(() => {
     if (tab === "text") return;
     let alive = true;
     void loadLanguages().then((list) => {
       if (!alive) return;
       setLanguages(
-        list
-          .filter((l) => l.extensions.length > 0)
-          .map((l) => ({ id: l.id, label: l.name, icon: fileIconName(`file.${l.extensions[0]}`) }))
+        filterableLanguages(list, fileSettings)
+          .map((l) => ({ id: l.id, label: l.name, icon: fileIconName(sampleFileName(l) ?? "") }))
           .sort((a, b) => a.label.localeCompare(b.label)),
       );
     });
     return () => {
       alive = false;
     };
-  }, [tab]);
+  }, [tab, fileSettings]);
   const kinds = useMemo<Option[]>(
     () =>
       tab === "classes" || tab === "symbols"

@@ -44,11 +44,25 @@ export function inlineValue(value: string, max = 60): string {
   return flat.length > max ? flat.slice(0, max - 1) + "…" : flat;
 }
 
-/** Identifier occurrences in a line, keeping UTF-16 offsets after masking quoted literals. */
-export function identifierOccurrences(text: string): { name: string; offset: number }[] {
+/**
+ * Identifier occurrences in a line, keeping UTF-16 offsets after masking quoted literals.
+ * `quotes` tells whether the quote at an offset can open a literal (not the one of `'static` or `don't`).
+ */
+export function identifierOccurrences(
+  text: string,
+  quotes: (offset: number) => boolean = () => true,
+): { name: string; offset: number }[] {
   // Skip string literal contents roughly so `"total"` doesn't count.
-  const code = text.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, (literal) => " ".repeat(literal.length));
-  return [...code.matchAll(/[A-Za-z_$][\w$]*/g)].map((m) => ({ name: m[0], offset: m.index }));
+  const literal = /(["'`])(?:\\.|(?!\1).)*\1/y;
+  let code = "";
+  for (const { index } of text.matchAll(/["'`]/g)) {
+    if (index < code.length || !quotes(index)) continue;
+    literal.lastIndex = index;
+    const m = literal.exec(text);
+    if (m) code += text.slice(code.length, index) + " ".repeat(m[0].length);
+  }
+  code += text.slice(code.length);
+  return [...code.matchAll(/[\p{L}_$][\p{L}\p{M}\p{N}_$]*/gu)].map((m) => ({ name: m[0], offset: m.index }));
 }
 
 /** Identifiers in a line of code (for matching inline values). */

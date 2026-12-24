@@ -27,10 +27,11 @@ export interface JniSymbolHit {
 }
 
 /** `Java_pkg_Class_method`, with `_` → `_1`, `;` → `_2`, `[` → `_3`,
- * `$` (nested class) → `_00024` and non-ASCII → `_0xxxx`. */
+ * `$` (nested class) → `_00024` and each non-ASCII UTF-16 unit → `_0xxxx`. */
 export function mangleJni(fqn: string): string {
   let out = "";
-  for (const ch of fqn) {
+  for (let i = 0; i < fqn.length; i++) {
+    const ch = fqn[i]!;
     if (ch === "." || ch === "/") out += "_";
     else if (ch === "_") out += "_1";
     else if (ch === ";") out += "_2";
@@ -42,20 +43,20 @@ export function mangleJni(fqn: string): string {
   return `Java_${out}`;
 }
 
+/** What an overloaded native method has after its name: `__` and its mangled argument types, none for `f()`.
+ * A type starts with an uppercase letter or `[` (`_3`); `__0` and `__1` start a name, e.g. `Class__065b9`. */
+const OVERLOAD_SUFFIX = String.raw`__(?:[A-Z_]\w*)?`;
+const OVERLOAD_SUFFIX_RE = new RegExp(`${OVERLOAD_SUFFIX}$`);
+
+/** Regex source for the implementations of a {@link mangleJni} name, those of its overloads included. */
+export function jniImplementations(symbol: string): string {
+  return String.raw`\b${symbol}(?:${OVERLOAD_SUFFIX})?\b`;
+}
+
 /** Reverse of {@link mangleJni}; drops the overload signature suffix (`__...`). */
 export function unmangleJni(symbol: string): { fqn: string; method: string } | null {
   if (!symbol.startsWith("Java_")) return null;
-  let rest = symbol.slice("Java_".length);
-  // `__` also appears where a name starts with a unicode escape (`_0xxxx`),
-  // e.g. `Class__065b9`. A real overload suffix is `__` followed by a mangled
-  // argument signature, which starts with an uppercase letter or `[`→`_3`.
-  for (let at = rest.indexOf("__"); at >= 0; at = rest.indexOf("__", at + 1)) {
-    const next = rest[at + 2];
-    if (next && (/[A-Z]/.test(next) || next === "_")) {
-      rest = rest.slice(0, at);
-      break;
-    }
-  }
+  const rest = symbol.slice("Java_".length).replace(OVERLOAD_SUFFIX_RE, "");
   let out = "";
   for (let i = 0; i < rest.length; i++) {
     const ch = rest[i]!;

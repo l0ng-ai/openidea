@@ -448,6 +448,38 @@ describe("mermaid in the markdown preview", () => {
             cScale0: "#3871e1",
             lineColor: "#9fa2a8",
             classText: "#dfe1e5",
+            sequenceNumberColor: "#191a1c",
+          }),
+        }),
+      );
+    } finally {
+      computed.mockRestore();
+      if (previous === undefined) delete root.dataset.theme;
+      else root.dataset.theme = previous;
+    }
+  });
+
+  it("paints sequence numbers with the canvas colour so they contrast with the signal circles", async () => {
+    const root = document.documentElement;
+    const previous = root.dataset.theme;
+    root.dataset.theme = "light";
+    const values: Record<string, string> = {
+      "--bg-editor": "#ffffff",
+      "--fg-strong": "#191a22",
+      "--fg": "#2a2b36",
+    };
+    const computed = vi
+      .spyOn(globalThis, "getComputedStyle")
+      .mockImplementation(
+        () => ({ getPropertyValue: (n: string) => values[n] ?? "" }) as unknown as CSSStyleDeclaration,
+      );
+    try {
+      await renderMermaidIn(preview(SEQ)).done;
+      expect(m.initialize).toHaveBeenCalledWith(
+        expect.objectContaining({
+          themeVariables: expect.objectContaining({
+            signalColor: "#2a2b36",
+            sequenceNumberColor: "#ffffff",
           }),
         }),
       );

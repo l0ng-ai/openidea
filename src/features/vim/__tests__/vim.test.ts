@@ -16,6 +16,8 @@ import {
 import { executeAction, registerAction } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { editCommand } from "../../app/appActions";
+import { completionExtension, startCompletion } from "@/editor/lsp/completion";
+import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { _handleEx, applyRcCommands, vimExtension } from "../engine";
 import { closeVimActionList, useVimActionList } from "../ActionList";
 import { activate } from "../index";
@@ -291,6 +293,32 @@ describe("Vim engine", () => {
     view.destroy();
   });
 
+  it.each(["inoremap", "imap"])("does nothing for a key mapped to <nop> with %s", (command) => {
+    const view = makeView();
+    const cm = getCM(view)!;
+    applyRcCommands(parseVimrc(`${command} X <nop>\n${command} <C-u> <Nop>\nnnoremap x <NOP>`).commands);
+    Vim.handleKey(cm as never, "x", "user");
+    Vim.handleKey(cm as never, "i", "user");
+    Vim.handleKey(cm as never, "X", "user");
+    Vim.handleKey(cm as never, "<C-u>", "user");
+    expect(view.state.doc.toString()).toBe("one two\nthree");
+    expect(cm.state.vim?.insertMode).toBe(true);
+    view.destroy();
+  });
+
+  it("runs a mapping with joined flags, and leaves the key of an <expr> one to Vim", () => {
+    const view = makeView();
+    const cm = getCM(view)!;
+    applyRcCommands(parseVimrc("nnoremap <nowait><silent> X x\nnnoremap <expr> j v:count ? 'j' : 'gj'").commands);
+    Vim.handleKey(cm as never, "X", "user");
+    expect(view.state.doc.toString()).toBe("ne two\nthree");
+    Vim.handleKey(cm as never, "j", "user");
+    expect(cm.state.vim?.visualMode).toBeFalsy();
+    expect(view.state.selection.main.head).toBe("ne two\n".length);
+    applyRcCommands([]);
+    view.destroy();
+  });
+
   it("breaks insert undo at <C-g>u instead of inserting it literally", () => {
     const view = makeView([vimExtension(), history()]);
     const cm = getCM(view)!;
@@ -494,6 +522,97 @@ describe("Vim engine", () => {
     // Preedit, commit and the cleanup itself never reach the document model.
     expect(transient).toEqual([true, true, true]);
     view.destroy();
+  });
+
+  it("drops direct non-ASCII IME text in Normal mode and keeps it in Insert mode", async () => {
+    const view = makeView([vimExtension()]);
+    const cm = getCM(view)!;
+    const typeText = (text: string) => {
+      const { from, to } = view.state.selection.main;
+      const insert = () => view.state.update({ changes: { from, to, insert: text }, userEvent: "input.type" });
+      if (!view.state.facet(EditorView.inputHandler).some((h) => h(view, from, to, text, insert))) {
+        view.dispatch(insert());
+      }
+    };
+    try {
+      view.dispatch({ selection: { anchor: 0 } });
+      typeText("，");
+      typeText("。");
+      typeText("你好");
+      expect(view.state.doc.toString()).toBe("one two\nthree");
+      expect(view.state.selection.main.head).toBe(0);
+      expect(cm.state.vim?.insertMode).toBe(false);
+
+      Vim.handleKey(cm as never, "i", "user");
+      await tick();
+      typeText("，");
+      expect(view.state.doc.toString()).toBe("，one two\nthree");
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps IME keydowns from running Vim commands in Normal mode", async () => {
+    const view = makeView([vimExtension()]);
+    const cm = getCM(view)!;
+    const press = (key: string, code: string, keyCode: number, isComposing: boolean) => {
+      const event = new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true, isComposing });
+      Object.defineProperty(event, "keyCode", { get: () => keyCode });
+      view.contentDOM.dispatchEvent(event);
+      return event;
+    };
+    try {
+      Vim.handleKey(cm as never, "x", "user");
+      await tick();
+      expect(view.state.doc.toString()).toBe("ne two\nthree");
+      const head = view.state.selection.main.head;
+
+      const composingJ = press("j", "KeyJ", 229, true);
+      expect(composingJ.defaultPrevented).toBe(false);
+      expect(view.state.selection.main.head).toBe(head);
+
+      const punctuation = press(".", "Period", 229, false);
+      expect(punctuation.defaultPrevented).toBe(false);
+      expect(view.state.doc.toString()).toBe("ne two\nthree");
+      expect(view.state.selection.main.head).toBe(head);
+      expect(cm.state.vim?.insertMode).toBe(false);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps IME keydowns away from Vim when Normal-mode preedit selects its text", async () => {
+    const view = makeView([vimExtension()]);
+    const cm = getCM(view)!;
+    const content = view.contentDOM;
+    const composition = (type: string, data: string) =>
+      content.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+    try {
+      composition("compositionstart", "");
+      view.dispatch({
+        changes: { from: 0, insert: "ni" },
+        selection: { anchor: 0, head: 2 },
+        userEvent: "input.type.compose.start",
+      });
+      expect(cm.state.vim?.visualMode).toBe(true);
+      const event = new KeyboardEvent("keydown", {
+        key: "x",
+        code: "KeyX",
+        bubbles: true,
+        cancelable: true,
+        isComposing: true,
+      });
+      Object.defineProperty(event, "keyCode", { get: () => 229 });
+      content.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(view.state.doc.toString()).toBe("nione two\nthree");
+      composition("compositionend", "");
+      await tick();
+      expect(view.state.doc.toString()).toBe("one two\nthree");
+      expect(cm.state.vim?.visualMode).toBe(false);
+    } finally {
+      view.destroy();
+    }
   });
 
   it("keeps Normal-mode Vim edits in the document", async () => {
@@ -782,6 +901,274 @@ describe("Vim engine", () => {
     expect(cm.state.vim?.insertMode).toBe(false);
     expect(runs).toBe(1);
     view.destroy();
+  });
+
+  describe("Insert mode IME keys", () => {
+    type ImeKeyInit = KeyboardEventInit & { keyCode?: number };
+    const press = (view: EditorView, init: ImeKeyInit) => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+      view.contentDOM.dispatchEvent(event);
+      return event;
+    };
+    const composition = (view: EditorView, type: string, data: string) =>
+      view.contentDOM.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+    const enterInsert = (view: EditorView) => {
+      press(view, { key: "i", code: "KeyI" });
+      expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+    };
+    const imeKey = (view: EditorView, key: string, init: ImeKeyInit = {}) =>
+      press(view, { key, code: key, keyCode: 229, isComposing: true, ...init });
+
+    it.each([
+      ["Escape", { key: "Escape", code: "Escape" }],
+      ["Enter", { key: "Enter", code: "Enter" }],
+      ["Space", { key: " ", code: "Space" }],
+      ["ArrowLeft", { key: "ArrowLeft", code: "ArrowLeft" }],
+      ["ArrowDown", { key: "ArrowDown", code: "ArrowDown" }],
+      ["Backspace", { key: "Backspace", code: "Backspace" }],
+    ] as const)("leaves a composing %s to the input method", (_name, init) => {
+      const editorKeys: string[] = [];
+      const editorKeymap = Prec.highest(
+        keymap.of(
+          ["Escape", "Enter", " ", "ArrowLeft", "ArrowDown", "Backspace"].map((key) => ({
+            key,
+            run: () => {
+              editorKeys.push(key);
+              return true;
+            },
+          })),
+        ),
+      );
+      const view = makeView([vimExtension(), editorKeymap]);
+      try {
+        enterInsert(view);
+        view.dispatch({ selection: { anchor: 3 } });
+        composition(view, "compositionstart", "");
+        const event = imeKey(view, init.key, init);
+        expect(event.defaultPrevented).toBe(false);
+        expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+        expect(editorKeys).toEqual([]);
+        expect(view.state.doc.toString()).toBe("one two\nthree");
+        expect(view.state.selection.main.head).toBe(3);
+      } finally {
+        view.destroy();
+      }
+    });
+
+    it("keeps a composing Escape from closing an open editor popup", () => {
+      let popupOpen = true;
+      const closePopup = Prec.highest(
+        keymap.of([{ key: "Escape", run: () => (popupOpen ? !(popupOpen = false) : false) }]),
+      );
+      const view = makeView([vimExtension(), closePopup]);
+      try {
+        enterInsert(view);
+        composition(view, "compositionstart", "");
+        const event = imeKey(view, "Escape");
+        expect(event.defaultPrevented).toBe(false);
+        expect(popupOpen).toBe(true);
+        expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+      } finally {
+        view.destroy();
+      }
+    });
+
+    it("does not run an insert mapping for composing pinyin keys, while ordinary keys still map", () => {
+      let clock = 1000;
+      vi.spyOn(Date, "now").mockImplementation(() => clock);
+      applyRcCommands(parseVimrc("inoremap jk <esc>").commands);
+      const view = makeView();
+      try {
+        enterInsert(view);
+        composition(view, "compositionstart", "");
+        expect(imeKey(view, "j").defaultPrevented).toBe(false);
+        expect(imeKey(view, "k").defaultPrevented).toBe(false);
+        expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+        expect(view.state.doc.toString()).toBe("one two\nthree");
+        composition(view, "compositionend", "");
+        // Past CodeMirror's 100ms Safari composition guard.
+        clock += 150;
+
+        press(view, { key: "j", code: "KeyJ" });
+        expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+        press(view, { key: "k", code: "KeyK" });
+        expect(getCM(view)?.state.vim?.insertMode).toBe(false);
+      } finally {
+        vi.restoreAllMocks();
+        view.destroy();
+      }
+    });
+
+    it.each([
+      ["Escape", { key: "Escape", code: "Escape" }],
+      ["Enter", { key: "Enter", code: "Enter" }],
+      ["Space", { key: " ", code: "Space" }],
+    ] as const)("leaves the commit %s after compositionend (keyCode 229) to the input method", (_name, init) => {
+      let clock = 1000;
+      vi.spyOn(Date, "now").mockImplementation(() => clock);
+      const editorKeys: string[] = [];
+      const editorKeymap = Prec.highest(
+        keymap.of(
+          ["Escape", "Enter", " "].map((key) => ({
+            key,
+            run: () => {
+              editorKeys.push(key);
+              return true;
+            },
+          })),
+        ),
+      );
+      const view = makeView([vimExtension(), editorKeymap]);
+      try {
+        enterInsert(view);
+        composition(view, "compositionstart", "");
+        composition(view, "compositionend", "你");
+        // Past CodeMirror's 100ms Safari composition guard.
+        clock += 150;
+        const event = press(view, { ...init, keyCode: 229, isComposing: false });
+        expect(event.defaultPrevented).toBe(false);
+        expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+        expect(editorKeys).toEqual([]);
+        expect(view.state.doc.toString()).toBe("one two\nthree");
+      } finally {
+        vi.restoreAllMocks();
+        view.destroy();
+      }
+    });
+
+    it("keeps Ctrl-N and Ctrl-P from moving an open lookup while composing", async () => {
+      const source = (ctx: { pos: number }) => ({
+        from: ctx.pos,
+        options: [{ label: "alpha" }, { label: "bravo" }, { label: "charlie" }],
+      });
+      const view = makeView([
+        completionExtension(),
+        EditorState.languageData.of(() => [{ openideaCompletion: source }]),
+        vimExtension(),
+      ]);
+      const selected = () => document.querySelector("li[aria-selected=true] .cm-completionLabel")?.textContent;
+      try {
+        enterInsert(view);
+        startCompletion(view);
+        await until(() => selected() === "alpha");
+        // Past CodeMirror's completion interaction delay.
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        composition(view, "compositionstart", "");
+        const next = imeKey(view, "n", { code: "KeyN", ctrlKey: true });
+        expect(next.defaultPrevented).toBe(false);
+        expect(selected()).toBe("alpha");
+        const previous = imeKey(view, "p", { code: "KeyP", ctrlKey: true });
+        expect(previous.defaultPrevented).toBe(false);
+        expect(selected()).toBe("alpha");
+        expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+        composition(view, "compositionend", "");
+        // Past CodeMirror's 100ms Safari composition guard.
+        await new Promise((resolve) => setTimeout(resolve, 120));
+
+        press(view, { key: "n", code: "KeyN", ctrlKey: true });
+        expect(selected()).toBe("bravo");
+      } finally {
+        view.destroy();
+      }
+    });
+
+    it("commits Chinese once without extra keys and keeps candidate cancel in Insert mode", async () => {
+      let clock = 1000;
+      vi.spyOn(Date, "now").mockImplementation(() => clock);
+      const view = makeView([vimExtension(), history()]);
+      try {
+        enterInsert(view);
+        composition(view, "compositionstart", "");
+        imeKey(view, "n");
+        imeKey(view, "i");
+        view.dispatch({
+          changes: { from: 0, insert: "ni" },
+          selection: { anchor: 2 },
+          userEvent: "input.type.compose.start",
+        });
+        // Space picks the candidate; it must not become a space in the document or a Vim key.
+        expect(imeKey(view, " ", { code: "Space" }).defaultPrevented).toBe(false);
+        composition(view, "compositionupdate", "你");
+        view.dispatch({
+          changes: { from: 0, to: 2, insert: "你" },
+          selection: { anchor: 1 },
+          userEvent: "input.type.compose",
+        });
+        composition(view, "compositionend", "你");
+        await tick();
+        expect(view.state.doc.toString()).toBe("你one two\nthree");
+        expect(view.state.selection.main.head).toBe(1);
+        expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+
+        // Cancelling a candidate leaves the document and Insert mode alone.
+        clock += 150;
+        composition(view, "compositionstart", "");
+        imeKey(view, "Escape");
+        composition(view, "compositionend", "");
+        await tick();
+        expect(view.state.doc.toString()).toBe("你one two\nthree");
+        expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+
+        // Ordinary Escape still exits Insert mode; undo and redo cover the Chinese commit.
+        clock += 150;
+        press(view, { key: "Escape", code: "Escape" });
+        expect(getCM(view)?.state.vim?.insertMode).toBe(false);
+        press(view, { key: "u", code: "KeyU" });
+        expect(view.state.doc.toString()).toBe("one two\nthree");
+        press(view, { key: "r", code: "KeyR", ctrlKey: true });
+        expect(view.state.doc.toString()).toBe("你one two\nthree");
+      } finally {
+        vi.restoreAllMocks();
+        view.destroy();
+      }
+    });
+
+    it("keeps the Pinyin input-source switch commit correction in Insert mode", async () => {
+      const view = makeView([vimExtension(), imeSyllableSpaces]);
+      try {
+        enterInsert(view);
+        composition(view, "compositionstart", "");
+        imeKey(view, "o");
+        composition(view, "compositionupdate", "ni hao");
+        view.dispatch({
+          changes: { from: 0, insert: "ni hao" },
+          selection: { anchor: 6 },
+          userEvent: "input.type.compose.start",
+        });
+        composition(view, "compositionend", "ni hao");
+        await tick();
+        expect(view.state.doc.toString()).toBe("nihaoone two\nthree");
+        expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+      } finally {
+        view.destroy();
+      }
+    });
+
+    it("still accepts ordinary Insert mode text and mappings after IME input", () => {
+      let clock = 1000;
+      vi.spyOn(Date, "now").mockImplementation(() => clock);
+      applyRcCommands(parseVimrc("inoremap jk <esc>").commands);
+      const view = makeView();
+      try {
+        enterInsert(view);
+        composition(view, "compositionstart", "");
+        imeKey(view, "Escape");
+        composition(view, "compositionend", "");
+        // Past CodeMirror's 100ms Safari composition guard.
+        clock += 150;
+        view.dispatch({ changes: { from: 0, insert: "a" }, userEvent: "input.type" });
+        expect(view.state.doc.toString()).toBe("aone two\nthree");
+        press(view, { key: "j", code: "KeyJ" });
+        press(view, { key: "k", code: "KeyK" });
+        expect(getCM(view)?.state.vim?.insertMode).toBe(false);
+        press(view, { key: "i", code: "KeyI" });
+        view.dispatch({ changes: { from: 1, insert: "b" }, userEvent: "input.type" });
+        expect(view.state.doc.toString()).toBe("abone two\nthree");
+      } finally {
+        vi.restoreAllMocks();
+        view.destroy();
+      }
+    });
   });
 });
 

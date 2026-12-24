@@ -116,6 +116,8 @@ use text::{DocText, Encoding};
 use types::*;
 
 const DART_SERVER: &str = "dart";
+/// The server that reports a JSON document's schemas ([`LspManager::document_schemas`]).
+const JSON_SERVER: &str = "vscode-json-language-server";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const ON_TYPE_FORMAT_TIMEOUT: Duration = Duration::from_secs(3);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -123,6 +125,9 @@ const LONG_TIMEOUT: Duration = Duration::from_secs(30);
 /// An explicit Find Usages in Java (#7376): searching a large workspace's sources takes jdtls
 /// longer than other requests, and the user cancels it from the Find tool window instead.
 const USAGES_TIMEOUT: Duration = Duration::from_secs(300);
+/// Finding out which usages write the symbol: the usages are shown already, so it has to be short.
+const ACCESS_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_ACCESS_FILES: usize = 200;
 
 fn did_change_content(
     sync: SyncKind,
@@ -981,6 +986,13 @@ impl LspManager {
         *self.java_build_exclusions.write() = ide_vfs::ExcludeMatcher::new(globs);
     }
 
+    /// Whether `path`, a removed file or folder, held one of the [`Self::set_linked_build_roots`].
+    pub fn holds_linked_build(&self, path: &Path) -> bool {
+        let current = self.linked_build_roots.read();
+        let next = self.next_linked_build_roots.lock();
+        next.as_ref().unwrap_or(&current).iter().any(|build| build.starts_with(path))
+    }
+
     /// The Maven and Gradle builds inside the opened root ([`Self::linked_build_roots`]).
     pub fn set_linked_build_roots(&self, mut roots: Vec<PathBuf>) {
         roots.sort();
@@ -989,8 +1001,9 @@ impl LspManager {
         let changed = {
             let servers = self.servers.lock();
             let mut current = self.linked_build_roots.write();
-            let changed = *current != roots;
-            if servers.iter().any(|s| s.name == "java-analyzer") {
+            // One build is served alike whether it is listed or not.
+            let changed = shared_builds(&current) != shared_builds(&roots);
+            if changed && servers.iter().any(|s| s.name == "java-analyzer") {
                 *self.next_linked_build_roots.lock() = Some(roots);
             } else {
                 *self.next_linked_build_roots.lock() = None;
@@ -1036,7 +1049,12 @@ impl LspManager {
                                 && s.root == self.project_root_for(build)
                                 && launch::marked_root(&s.root, &s.root, &s.config.root_markers).is_none()
                         })
-                        || (shared_builds(&roots).contains(&root) && s.root != self.project_root_for(&root))
+                        || {
+                            // Its files may belong to a build that appeared above it.
+                            let project = self.project_root_for(&root);
+                            let build = launch::marked_root(&project, &root, &s.config.root_markers);
+                            s.root != project && shared_builds(&roots).contains(&build.unwrap_or(root))
+                        }
                 })
         })
         .await;
@@ -1948,8 +1966,8 @@ impl LspManager {
                     for a in
                         d.servers.iter_mut().filter(|a| a.server.id == server.id && a.opened_gen != Some(generation))
                     {
-                        if open_close && let Err(e) = peer.notify("textDocument/didOpen", params.clone()) {
-                            tracing::debug!("{}: didOpen: {e}", server.name);
+                        if open_close {
+                            user_did_open(&server, &run, &d.path, &d.uri, params.clone());
                         }
                         a.opened_gen = Some(generation);
                         reopened.push(*id);
@@ -3956,13 +3974,82 @@ impl LspManager {
             {
                 partial(v.clone());
             }
+            let shown = v.locations.len();
             v.locations.extend(self.go_mentions_beyond_search(&snap, t, pos, &cancel, false).await.locations);
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
             convert::dedup_locations(&mut v.locations);
+            if t.caps().has("documentHighlightProvider") {
+                if let Some(partial) = partial.filter(|_| v.locations.len() > shown) {
+                    partial(v.clone());
+                }
+                v.classified = self.reference_access(t, &v.locations, &cancel).await;
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+            }
         }
         Ok(v)
+    }
+
+    /// Which of a symbol's `locations` read and which write it, as the server's document
+    /// highlights say: one request per file, since the answer covers the file's other usages.
+    /// One entry per location, `Unknown` where the server gives no kind; empty when nothing
+    /// is written, as for a function or a type.
+    async fn reference_access(
+        &self,
+        t: &Target,
+        locations: &[Location],
+        cancel: &CancellationToken,
+    ) -> Vec<ClassifiedReference> {
+        let mut seen = std::collections::HashSet::new();
+        let firsts: Vec<Location> = locations
+            .iter()
+            .filter(|l| l.uri.is_none() && seen.insert(l.path.clone()))
+            .take(MAX_ACCESS_FILES)
+            .cloned()
+            .collect();
+        let mut answers = futures::stream::iter(firsts)
+            .map(|l| async move {
+                let conv = self.conv(t.enc());
+                let params = json!({
+                    "textDocument": { "uri": uri::path_to_uri_string(&l.path) },
+                    "position": conv.lsp_pos(&l.path, l.range.start)?,
+                });
+                let highlights: Option<Vec<lsp::DocumentHighlight>> =
+                    self.call(t, "textDocument/documentHighlight", params, Some(cancel), ACCESS_TIMEOUT).await.ok()?;
+                let highlights = highlights?.into_iter().map(|h| convert::highlight(&conv, &l.path, h));
+                Some(highlights.map(|h| ((l.path.clone(), h.range), h.kind)).collect::<Vec<_>>())
+            })
+            .buffer_unordered(8);
+        let mut kinds = std::collections::HashMap::new();
+        // The usages are complete already: what the server doesn't answer in time stays unknown.
+        let _ = tokio::time::timeout(ACCESS_TIMEOUT, async {
+            while let Some(found) = answers.next().await {
+                kinds.extend(found.into_iter().flatten());
+            }
+        })
+        .await;
+        let access = |l: &Location| match kinds.get(&(l.path.clone(), l.range)).filter(|_| l.uri.is_none()) {
+            Some(HighlightKind::Read) => ReferenceAccess::Read,
+            Some(HighlightKind::Write) => ReferenceAccess::Write,
+            Some(HighlightKind::Text) | None => ReferenceAccess::Unknown,
+        };
+        let classified: Vec<_> = locations
+            .iter()
+            .map(|l| ClassifiedReference {
+                access: Some(access(l)),
+                location: l.clone(),
+                kind: ReferenceKind::Unknown,
+                text: None,
+            })
+            .collect();
+        if classified.iter().any(|r| matches!(r.access, Some(ReferenceAccess::Write))) {
+            classified
+        } else {
+            Vec::new()
+        }
     }
 
     pub async fn document_highlights(&self, doc: DocId, pos: Pos) -> IdeResult<Vec<Highlight>> {
@@ -5724,6 +5811,36 @@ impl LspManager {
         out.finish(Vec::new())
     }
 
+    /// The URLs of the schemas the JSON or YAML server checks the document against; none when no
+    /// schema applies to it.
+    pub async fn document_schemas(&self, doc: DocId) -> IdeResult<Vec<String>> {
+        let snap = self.snapshot(doc)?;
+        let servers: Vec<_> = snap
+            .servers
+            .iter()
+            .filter(|s| [JSON_SERVER, compose::SERVER].contains(&s.name.as_str()))
+            .cloned()
+            .collect();
+        let Some(t) = self.doc_ready_targets(&snap, &servers, |_| true).await.pop() else {
+            return Err(unsupported(&servers, "JSON schemas"));
+        };
+        let params = json!([snap.uri]);
+        if t.server.name == JSON_SERVER {
+            #[derive(serde::Deserialize)]
+            struct Status {
+                schemas: Vec<String>,
+            }
+            Ok(self.call::<_, Status>(&t, "json/languageStatus", params, None, DEFAULT_TIMEOUT).await?.schemas)
+        } else {
+            #[derive(serde::Deserialize)]
+            struct Schema {
+                uri: String,
+            }
+            let schemas: Vec<Schema> = self.call(&t, "yaml/get/jsonSchema", params, None, DEFAULT_TIMEOUT).await?;
+            Ok(schemas.into_iter().map(|s| s.uri).collect())
+        }
+    }
+
     /// The colors the servers find in the document (`textDocument/documentColor`), each tagged with
     /// its server for [`Self::color_presentations`]. An answer for an older version is dropped.
     pub async fn document_colors(&self, doc: DocId) -> IdeResult<Vec<DocumentColor>> {
@@ -6696,8 +6813,12 @@ impl LspManager {
     /// A server enabled again shadows the fallbacks attached in its place, and a
     /// fallback that took over may replace a server attached earlier: they leave the
     /// open documents, and stop once no document uses them. So do the servers of a
-    /// loose file that is no longer trusted.
+    /// loose file that is no longer trusted. A document whose project got another instance
+    /// (a build left the shared java-analyzer) leaves the former one, which keeps running
+    /// as it does when the document closes.
     async fn detach_shadowed_fallbacks(&self) {
+        // As in `attach_fallbacks`: no other pass moves a document between the choice and the move.
+        let gate = self.injections.gate.lock();
         let open: Vec<(DocId, LanguageId, PathBuf)> = self
             .docs
             .lock()
@@ -6709,14 +6830,21 @@ impl LspManager {
         for (id, language, path) in open {
             let configs = self.language_servers(&language);
             let wanted = self.servers_for(&language, &path);
+            let library = self.is_library(&path);
             let docs = self.docs.lock();
             let Some(d) = docs.get(&id) else { continue };
+            // A library source has no project of its own: it stays on the server it has.
+            let moved = |former: &Server| {
+                let attached = |s: &Arc<Server>| d.servers.iter().any(|a| a.server.id == s.id);
+                !library && wanted.iter().any(|w| w.name == former.name && attached(w))
+            };
             let gone: Vec<ide_core::ServerId> = d
                 .servers
                 .iter()
                 .filter(|a| {
                     !wanted.iter().any(|w| w.id == a.server.id)
                         && (!self.may_serve(&path)
+                            || moved(&a.server)
                             || a.server.config.dynamic_documents
                             || configs.iter().any(|c| (c.fallback || c.joins.is_some()) && c.name == a.server.name)
                             || configs.iter().any(|c| c.replaces.contains(&a.server.name))
@@ -6732,6 +6860,7 @@ impl LspManager {
             return;
         }
         let mut detached: Vec<Arc<Server>> = Vec::new();
+        let mut moved: Vec<(Arc<Server>, PathBuf)> = Vec::new();
         {
             let mut docs = self.docs.lock();
             for (id, gone) in shadowed {
@@ -6740,26 +6869,45 @@ impl LspManager {
                     d.servers.drain(..).partition(|a| gone.contains(&a.server.id));
                 d.servers = staying;
                 for a in leaving {
+                    let successor = d.servers.iter().find(|s| s.server.name == a.server.name).map(|s| s.server.clone());
                     if let Some(run) = a.server.running()
                         && a.opened_gen == Some(run.generation)
                         && (a.server.config.dynamic_documents || run.caps.read().open_close)
-                        && let Err(e) =
-                            run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } }))
                     {
-                        tracing::debug!("{}: didClose: {e}", a.server.name);
+                        if successor.is_some() {
+                            a.server.drop_late_diagnostics(&d.path, run.generation);
+                        }
+                        if let Err(e) =
+                            run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } }))
+                        {
+                            tracing::debug!("{}: didClose: {e}", a.server.name);
+                        }
                     }
+                    a.server.forget_diagnostics(&d.path);
                     self.sink.emit(ide_core::IdeEvent::Diagnostics {
                         path: d.path.clone().into(),
                         source: a.server.name.clone(),
                         items: Vec::new(),
                     });
-                    if !detached.iter().any(|s| s.id == a.server.id) {
+                    if (successor.is_none() || a.server.config.fallback)
+                        && !detached.iter().any(|s| s.id == a.server.id)
+                    {
                         detached.push(a.server);
                     }
+                    moved.extend(successor.map(|s| (s, d.path.clone())));
                 }
             }
             let in_use = |s: &Arc<Server>| docs.values().any(|d| d.servers.iter().any(|a| a.server.id == s.id));
             detached.retain(|s| !in_use(s));
+        }
+        drop(gate);
+        // Clearing what the former server showed also cleared what the new one reported by now.
+        for (server, path) in moved {
+            let items = server.diagnostics_for(&path);
+            if !items.is_empty() {
+                let encoding = server.running().map(|r| r.caps.read().encoding).unwrap_or_default();
+                self.emit_diagnostics(&server, path, items, encoding);
+            }
         }
         if detached.is_empty() {
             return;

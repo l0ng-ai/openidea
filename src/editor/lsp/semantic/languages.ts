@@ -118,12 +118,18 @@ const modules = {
   go: () => import("./go"),
   java: () => import("./java"),
   javascript: () => import("./javascript"),
+  json: () => import("./json"),
   kotlin: () => import("./kotlin"),
+  markdown: () => import("./markdown"),
   php: () => import("./php"),
+  properties: () => import("./properties"),
   python: () => import("./python"),
   razor: () => import("./razor"),
+  ruby: () => import("./ruby"),
   rust: () => import("./rust"),
   scala: () => import("./scala"),
+  shell: () => import("./shell"),
+  yaml: () => import("./yaml"),
 };
 const loaders: Record<string, keyof typeof modules> = {
   c: "cpp",
@@ -138,12 +144,19 @@ const loaders: Record<string, keyof typeof modules> = {
   typescript: "javascript",
   typescriptreact: "javascript",
   svelte: "javascript",
+  json: "json",
+  jsonc: "json",
   kotlin: "kotlin",
+  markdown: "markdown",
   php: "php",
+  properties: "properties",
   python: "python",
   razor: "razor",
+  ruby: "ruby",
   rust: "rust",
   scala: "scala",
+  shellscript: "shell",
+  yaml: "yaml",
 };
 const loading = new Map<string, Promise<void>>();
 const attempted = new Set<string>();

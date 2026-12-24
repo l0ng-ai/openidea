@@ -251,9 +251,11 @@ pub fn table_comment(driver: DbDriver, schema: &str, table: &str) -> Option<Stri
     }
 }
 
-/// One row: `owner, tablespace, access method, storage options (name=value per line),
-/// partition key, persistence (p/u/t)` of a table. `None` for the engines whose tables have none
-/// of these the IDE reads (all but PostgreSQL).
+/// One row of a table's properties and, last, its comment; no row for a view. `None` for the
+/// engines whose tables have none the IDE reads.
+/// PostgreSQL: `owner, tablespace, access method, storage options (name=value per line),
+/// partition key, persistence (p/u/t)`. MySQL: `engine, the engines to choose from, row
+/// format, create options, 1 where a tablespace can be named`; [`mysql_ddl_properties`] has the rest.
 pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
@@ -270,8 +272,63 @@ pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<S
              LEFT JOIN pg_tablespace ts ON ts.oid = c.reltablespace LEFT JOIN pg_am am ON am.oid = c.relam \
              WHERE n.nspname = {s} AND c.relname = {t} AND c.relkind IN ('r', 'p')"
         )),
+        // MariaDB parses `tablespace` and ignores it. `BLACKHOLE` and
+        // `MRG_MYISAM` would discard the table's rows; the other two engines left out take no user tables.
+        DbDriver::Mysql => Some(format!(
+            "SELECT engine, (SELECT GROUP_CONCAT(e.engine ORDER BY e.engine) FROM information_schema.engines e \
+             WHERE e.support IN ('YES', 'DEFAULT') \
+             AND e.engine NOT IN ('BLACKHOLE', 'MRG_MYISAM', 'PERFORMANCE_SCHEMA', 'SEQUENCE')), row_format, create_options, \
+             CASE WHEN engine = 'InnoDB' AND version() NOT LIKE '%MariaDB%' THEN 1 END, table_comment \
+             FROM information_schema.tables \
+             WHERE table_schema = {s} AND table_name = {t} AND table_type <> 'VIEW'"
+        )),
         _ => None,
     }
+}
+
+/// MySQL's `create_options` (`max_rows=10 COMPRESSION="zlib" partitioned`, MariaDB's
+/// `` `page_compressed`='1' ``) as `(name, value)`: names in lower case, values without quotes,
+/// words that aren't options left out.
+pub fn mysql_create_options(text: &str) -> Vec<(String, String)> {
+    let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
+    for c in text.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if matches!(c, '"' | '\'' | '`') => quote = Some(c),
+            None if c == ' ' => words.push(std::mem::take(&mut word)),
+            _ => word.push(c),
+        }
+    }
+    words.push(word);
+    words
+        .iter()
+        .filter_map(|w| w.split_once('='))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
+        .collect()
+}
+
+/// The tablespace a MySQL table names and its partition key (`RANGE (year(`at`))`), from its
+/// `SHOW CREATE TABLE`: `information_schema` has the first only for users with `PROCESS`.
+pub fn mysql_ddl_properties(ddl: &str) -> (Option<String>, Option<String>) {
+    // Columns and keys are indented, so the first line starting with `)` has the table's options.
+    let mut lines = ddl.lines().skip_while(|l| !l.starts_with(')'));
+    let tablespace = lines
+        .next()
+        .and_then(|l| l[1..].trim_start().strip_prefix("/*!50100 TABLESPACE `"))
+        .and_then(|rest| rest.split_once("` */"))
+        .map(|(name, _)| name.replace("``", "`"));
+    let clause = |line: &str, keyword: &str| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("/*!50100 ").or_else(|| line.strip_prefix("/*!50500 ")).unwrap_or(line);
+        line.strip_prefix(keyword).map(|key| key.trim_end().trim_end_matches("*/").trim_end().to_owned())
+    };
+    let partitioning = lines.next().and_then(|l| clause(l, "PARTITION BY ")).map(|key| {
+        match lines.next().and_then(|l| clause(l, "SUBPARTITION BY ")) {
+            Some(sub) => format!("{key} SUBPARTITION BY {sub}"),
+            None => key,
+        }
+    });
+    (tablespace, partitioning)
 }
 
 /// Rows: `index name, unique (0/1), column, key` (one row per indexed column, in order); `key` is
@@ -922,6 +979,70 @@ pub fn triggers(driver: DbDriver, schema: &str, table: &str) -> String {
     }
 }
 
+/// `name, expression` rows of `table`'s check constraints. `None` for the engines whose
+/// catalog lists none (SQLite keeps them in the table's SQL only).
+pub fn checks(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
+    let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
+    match driver {
+        DbDriver::Postgres => Some(format!(
+            "SELECT con.conname, pg_get_expr(con.conbin, con.conrelid) FROM pg_constraint con \
+             JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE con.contype = 'c' AND n.nspname = {s} AND c.relname = {t} ORDER BY 1"
+        )),
+        // Only MariaDB runs the `/*M! */` part: its check names are unique per table, not per schema,
+        // and MySQL's `check_constraints` has no `table_name`.
+        DbDriver::Mysql => Some(format!(
+            "SELECT c.constraint_name, c.check_clause FROM information_schema.table_constraints tc \
+             JOIN information_schema.check_constraints c ON c.constraint_schema = tc.constraint_schema \
+             AND c.constraint_name = tc.constraint_name /*M! AND c.table_name = tc.table_name */ \
+             WHERE tc.constraint_type = 'CHECK' AND tc.table_schema = {s} AND tc.table_name = {t} ORDER BY 1"
+        )),
+        DbDriver::SqlServer => Some(format!(
+            "SELECT name, definition FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N{}) ORDER BY 1",
+            quote_literal(driver, &qualified(driver, schema, table))
+        )),
+        // `search_condition` is a LONG, which a WHERE clause cannot read: see `check_expression`.
+        DbDriver::Oracle => Some(format!(
+            "SELECT constraint_name, search_condition FROM all_constraints \
+             WHERE constraint_type = 'C' AND owner = {s} AND table_name = {t} ORDER BY 1"
+        )),
+        DbDriver::Sqlite | DbDriver::Clickhouse | DbDriver::Snowflake | DbDriver::Jdbc => None,
+    }
+}
+
+/// The expression of a [`checks`] row as SQL. `None` for the check Oracle keeps for a `NOT NULL` column.
+pub fn check_expression(driver: DbDriver, raw: &str) -> Option<String> {
+    match driver {
+        DbDriver::Oracle => {
+            let column = raw.trim().strip_prefix('"').and_then(|r| r.strip_suffix("\" IS NOT NULL"));
+            (!column.is_some_and(|c| !c.contains('"'))).then(|| raw.to_owned())
+        }
+        DbDriver::Mysql => Some(unescape_check_clause(raw).unwrap_or_else(|| raw.to_owned())),
+        _ => Some(raw.to_owned()),
+    }
+}
+
+/// MySQL reports a check clause escaped as a string literal's contents (`_utf8mb4\'new\'`).
+/// `None` when it isn't: MariaDB leaves the quotes bare.
+fn unescape_check_clause(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => return None,
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                '0' => out.push('\0'),
+                'Z' => out.push('\u{1a}'),
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
 /// `grantee, grantor, privilege, grantable` rows of `table`'s object privileges, for the
 /// engines whose catalog keeps them per table: PostgreSQL's ACL (its implicit owner
 /// privileges when `relacl` is null) and MySQL's `TABLE_PRIVILEGES` (no grantor). `None`
@@ -1282,6 +1403,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mysql_create_options_split_outside_quotes() {
+        let options = |text: &str| {
+            mysql_create_options(text).into_iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            options("row_format=COMPRESSED KEY_BLOCK_SIZE=8 stats_persistent=1 partitioned"),
+            ["row_format=COMPRESSED", "key_block_size=8", "stats_persistent=1"]
+        );
+        assert_eq!(options("COMPRESSION=\"zlib\" max_rows=10"), ["compression=zlib", "max_rows=10"]);
+        // MariaDB quotes the options its engines define.
+        assert_eq!(
+            options("transactional=1 `page_compressed`='1' `x`='a b'"),
+            ["transactional=1", "page_compressed=1", "x=a b"]
+        );
+        assert!(options("").is_empty());
+    }
+
+    #[test]
+    fn mysql_ddl_has_the_tablespace_and_partition_key() {
+        let some = |v: &str| Some(v.to_owned());
+        assert_eq!(
+            mysql_ddl_properties(
+                "CREATE TABLE `t` (\n  `id` int COMMENT ') /*!50100 TABLESPACE `no` */'\n) \
+                 /*!50100 TABLESPACE `fast``1` */ ENGINE=InnoDB"
+            ),
+            (some("fast`1"), None)
+        );
+        assert_eq!(
+            mysql_ddl_properties(
+                "CREATE TABLE `t` (\n  `id` int\n) ENGINE=InnoDB\n/*!50100 PARTITION BY RANGE (year(`at`))\n\
+                 SUBPARTITION BY HASH (`id`)\nSUBPARTITIONS 2\n(PARTITION p0 VALUES LESS THAN MAXVALUE) */"
+            ),
+            (None, some("RANGE (year(`at`)) SUBPARTITION BY HASH (`id`)"))
+        );
+        // MariaDB indents the clause and has no version comment.
+        assert_eq!(
+            mysql_ddl_properties(
+                "CREATE TABLE `t` (\n  `id` int\n) ENGINE=InnoDB COMMENT='x'\n PARTITION BY KEY (`id`)\nPARTITIONS 3"
+            ),
+            (None, some("KEY (`id`)"))
+        );
+        assert_eq!(mysql_ddl_properties("CREATE TABLE `t` (\n  `id` int\n) ENGINE=MyISAM"), (None, None));
+    }
+
+    #[test]
     fn mysql_completion_limits_columns_and_both_sides_of_foreign_keys() {
         let names = ["claim-core", "shop's"];
         let sql = completion_columns(DbDriver::Mysql, CompletionScope::Selected(&names));
@@ -1556,6 +1722,7 @@ mod tests {
             completion_columns(d, CompletionScope::All),
             foreign_keys(d).to_owned(),
             table_foreign_keys(d, "dbo", "t"),
+            checks(d, "dbo", "t").unwrap(),
             routines(d, "dbo").unwrap(),
         ];
         const COLUMNS: [&str; 15] = [
@@ -1627,6 +1794,22 @@ mod tests {
         assert!(routines(DbDriver::Oracle, "hr").unwrap().contains("all_objects"));
         assert!(packages(DbDriver::Oracle, "hr").unwrap().contains("object_type = 'PACKAGE'"));
         assert!(sequences(DbDriver::Oracle, "hr").unwrap().contains("all_sequences"));
+    }
+
+    #[test]
+    fn check_expressions_read_as_sql() {
+        let of = check_expression;
+        // The row Oracle keeps for a NOT NULL column is not a check the user wrote.
+        assert_eq!(of(DbDriver::Oracle, "\"QTY\" IS NOT NULL"), None);
+        assert_eq!(of(DbDriver::Oracle, "qty > 0").as_deref(), Some("qty > 0"));
+        let either = "\"A\" IS NOT NULL OR \"B\" IS NOT NULL";
+        assert_eq!(of(DbDriver::Oracle, either).as_deref(), Some(either));
+
+        let mysql = r"(`state` in (_utf8mb4\'new\',_utf8mb4\'it\\\'s\'))";
+        assert_eq!(of(DbDriver::Mysql, mysql).as_deref(), Some(r"(`state` in (_utf8mb4'new',_utf8mb4'it\'s'))"));
+        let mariadb = r"`state` in ('new','it\'s')";
+        assert_eq!(of(DbDriver::Mysql, mariadb).as_deref(), Some(mariadb));
+        assert_eq!(of(DbDriver::Postgres, r"(a ~ '\d'::text)").as_deref(), Some(r"(a ~ '\d'::text)"));
     }
 
     #[test]
@@ -1926,6 +2109,7 @@ mod tests {
             foreign_keys(pg).to_owned(),
             table_foreign_keys(pg, "s", "t"),
             triggers(pg, "s", "t"),
+            checks(pg, "s", "t").unwrap(),
             routines(pg, "s").unwrap(),
             sequences(pg, "s").unwrap(),
         ];

@@ -131,3 +131,67 @@ test("Coverage column widths follow the dividers and survive a narrower dock and
   await expect.poll(() => width(line)).toBeCloseTo(originalLine, 0);
   await expect.poll(() => width(branch)).toBeCloseTo(originalBranch, 0);
 });
+
+test("Coverage follows the active editor tab and opens the selected file from its ⋮ options", async ({
+  workbench: page,
+}) => {
+  await importCoverage(page, 380);
+  await page.evaluate(async () => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendModule);
+    for (const name of ["Ready", "Uncovered", "settlement/Report30", "settlement/Report31", "settlement/Report32"])
+      docBackend().files.set(`/dev/acme-api/src/${name}.ts`, `// ${name}\n`);
+  });
+  const openFile = (path: string) =>
+    page.evaluate(async (path) => {
+      const services = "/src/workbench/contributions.ts";
+      const { editorService } = await import(/* @vite-ignore */ services);
+      await editorService().openFile(path);
+    }, path);
+  const coverage = page.getByRole("region", { name: "Coverage", exact: true });
+  const tree = coverage.getByRole("tree", { name: "Coverage" });
+  const selected = tree.getByRole("treeitem", { selected: true });
+  const tab = page.getByRole("tab", { selected: true });
+  const toggle = async (name: string) => {
+    await coverage.hover();
+    await coverage.getByRole("button", { name: "Options", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name }).click();
+  };
+
+  await toggle("Always Select Opened File");
+  await openFile("/dev/acme-api/src/settlement/Report30.ts");
+  await expect(selected).toHaveAccessibleName(/^Report30\.ts/);
+  await expect(selected).toBeInViewport({ ratio: 1 });
+
+  await toggle("Navigate with Single Click");
+  await selected.click();
+  await tree.press("ArrowDown");
+  await tree.press("ArrowDown");
+  await expect(tab.filter({ hasText: "Report32.ts" })).toBeVisible();
+  await expect(selected).toHaveAccessibleName(/^Report32\.ts/);
+  await expect(tree).toBeFocused();
+});
+
+test("Generate Coverage Report saves the shown suite from a narrow tool window", async ({ workbench: page }) => {
+  await importCoverage(page, 280);
+  const coverage = page.getByRole("region", { name: "Coverage", exact: true });
+  const button = coverage.getByRole("button", { name: /^Generate Coverage Report/ });
+  await expect(button).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => {
+    window.__ipc.handlers.coverage_write_report = ({ name, dir }) => {
+      document.title = `${name} ${dir}`;
+      return `${dir}/index.html`;
+    };
+  });
+  await button.click();
+  const dialog = page.getByRole("dialog", { name: "Generate Coverage Report" });
+  const directory = dialog.getByRole("textbox", { name: "Output directory:" });
+  await expect(directory).toBeFocused();
+  await expect(directory).toHaveValue(/\/htmlReport$/);
+  await directory.fill("/tmp/report");
+  await dialog.getByRole("checkbox", { name: "Open generated HTML in browser" }).uncheck();
+  await directory.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveTitle("coverage.lcov /tmp/report");
+  await expect(page.getByText("Coverage report generated")).toBeVisible();
+});

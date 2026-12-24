@@ -8,6 +8,7 @@ import { intellijWindows } from "./intellij-windows";
 
 export const visualStudioWindows: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...intellijWindows,
   "build.buildProject": ["F7"],
@@ -86,6 +87,8 @@ export const visualStudioWindows: Record<string, string[]> = {
   "editor.scrollToCenter": ["Ctrl+M C", "Ctrl+M Ctrl+C"],
   "editor.toggleLocalWhitespaces": ["Ctrl+R W", "Ctrl+R Ctrl+W"],
   "file.openFile": ["Ctrl+O"],
+  // Its key is Save here.
+  "markdown.toggleStrikethrough": [],
   "file.save": ["Ctrl+Shift+S"],
   "file.saveAs": [],
   "find.highlightUsages": ["Alt+Shift+F11"],
@@ -95,6 +98,7 @@ export const visualStudioWindows: Record<string, string[]> = {
   "find.replaceInPath": ["Ctrl+Shift+H"],
   "find.showUsages": ["Alt+Shift+F12"],
   "find.usages": ["Shift+F12"],
+  "find.usagesInFile": [],
   "layout.restoreCurrent": [],
   "localHistory.recentChanges": [],
   "localHistory.showSelectionHistory": [],
@@ -117,6 +121,9 @@ export const visualStudioWindows: Record<string, string[]> = {
   "navigate.nextOccurrence": ["Ctrl+Alt+Down", "F8"],
   "navigate.prevBookmark": ["Ctrl+K P", "Ctrl+K Ctrl+P"],
   "navigate.prevError": ["Alt+PageUp"],
+  // Alt+Shift+[ is Move Caret to Code Block Start here.
+  "emmet.nextEditPoint": [],
+  "emmet.previousEditPoint": [],
   "navigate.prevOccurrence": ["Ctrl+Alt+Up", "Shift+F8"],
   "navigate.recentFiles": ["Ctrl+,"],
   "navigate.relatedSymbol": ["Ctrl+Alt+F7"],

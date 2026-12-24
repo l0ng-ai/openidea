@@ -14,7 +14,7 @@ export interface SelectedBuildTarget {
 const ROOT_MODULE = ".";
 
 function resolvePath(raw: string, root: string | null): string | null {
-  if (/^(?:[A-Za-z]:[\\/]|\/)/.test(raw)) return joinPath("/", raw);
+  if (/^(?:[A-Za-z]:[\\/]|\/)/.test(raw)) return joinPath(root ?? "/", raw);
   if (!root) return null;
   return raw ? joinPath(root, raw) : root;
 }

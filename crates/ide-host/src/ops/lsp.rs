@@ -1625,7 +1625,7 @@ pub async fn lsp_implementations(
     if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Implementation) {
         let count = positions.len();
         let found = plugin_call(move || {
-            positions.into_iter().map(|pos| plugins.language_implementation(&d, pos)).collect::<Vec<_>>()
+            positions.into_iter().map(|pos| plugins.language_implementation_markers(&d, pos)).collect::<Vec<_>>()
         })
         .await
         .unwrap_or_default();
@@ -3143,6 +3143,18 @@ pub async fn ruff_fix_text(
     crate::formatter::ruff_fix_text(host, window, path, text).await
 }
 
+/// The edits `go fix` makes to a Go text snapshot, without writing the file.
+#[command(trust = trusted)]
+pub async fn go_fix_text(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+    text: String,
+    request: RequestId,
+) -> IdeResult<Vec<TextEdit>> {
+    crate::go_fix::go_fix_text(host, window, path, text, request).await
+}
+
 #[command(trust = trusted)]
 pub async fn lsp_source_action_text(
     host: &Host,
@@ -3349,6 +3361,12 @@ pub async fn lsp_document_links(host: &Host, window: &str, doc: DocId) -> IdeRes
         })
     }));
     Ok(out)
+}
+
+/// URLs of the JSON schemas a JSON or YAML document is checked against.
+#[command(trust = trusted_file)]
+pub async fn lsp_document_schemas(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<String>> {
+    host.project(window)?.lsp.document_schemas(doc).await
 }
 
 /// Colors in a document from its language servers (Tailwind classes, CSS values…).
@@ -4970,6 +4988,7 @@ ide_command::domain!(
     lsp_doc_comment_stub,
     lsp_editable_arguments,
     lsp_document_links,
+    lsp_document_schemas,
     lsp_exception_class_at,
     lsp_execute_code_action,
     lsp_execute_command,
@@ -4979,6 +4998,7 @@ ide_command::domain!(
     lsp_format_text,
     ruff_fix,
     ruff_fix_text,
+    go_fix_text,
     lsp_snapshot_completion,
     lsp_snapshot_diagnostics,
     lsp_source_action_text,

@@ -1,9 +1,9 @@
 ---
 title: "Refactoring"
-description: "Rename, introduce and extract, inline, move, change signature and safe delete, and which ones depend on the language server."
+description: "Rename, introduce and extract, inline, move, change signature, safe delete and invert boolean, and which ones depend on the language server."
 ---
 
-The **Refactor** menu has IntelliJ IDEA's refactorings with their usual shortcuts. Most of them are carried out by the file's language server, so what is available depends on the language: Rename works almost everywhere, while Extract Method, Inline or Change Signature appear only where the server offers them. When a refactoring cannot run at the caret, a hint says why (for example "Cannot perform refactoring. Select the code to extract").
+The **Refactor** menu has IntelliJ IDEA's refactorings with their usual shortcuts. Most of them are carried out by the file's language server, so what is available depends on the language: Rename works almost everywhere, while Extract Method, Inline or Change Signature appear only where the server offers them; Invert Boolean for Python runs in the editor from the syntax tree. When a refactoring cannot run at the caret, a hint says why (for example "Cannot perform refactoring. Select the code to extract").
 
 ## Refactor This
 
@@ -29,6 +29,7 @@ The **Refactor** menu has IntelliJ IDEA's refactorings with their usual shortcut
 | **Inline…**              | `⌥⌘N` | `Ctrl+Alt+N`    | Language server                                       |
 | **Move…**                | `F6`  | `F6`            | Language server or Python (symbols); the IDE (files)  |
 | **Safe Delete…**         | `⌘⌦`  | `Alt+Delete`    | The IDE, using the server's references                |
+| **Invert Boolean…**      | —     | —               | Python, from the syntax tree (no server)              |
 | **Pull Members Up…**     | —     | —               | Java; PHP with Phoxite                                |
 | **Push Members Down…**   | —     | —               | Java; PHP with Phoxite                                |
 
@@ -69,6 +70,8 @@ In the editor, **Move…** on a symbol runs the server's move refactoring, where
 
 In Python, **Move…** (`F6`) in a `.py` file moves top-level functions, classes and variables to another module. The dialog lists them (the one at the caret is checked) and takes the destination **To file**, a `.py` path inside the project that may not exist yet. Decorators and the comments above move along, both modules get the imports they need, and `from … import` statements and `module.name` uses across the project, unsaved editors included, point to the new module. A name already defined at the destination is refused; import cycles, `import *`, strings naming the old module and similar cases are listed in a confirmation first. Class methods are not moved. It runs with the Python of **pylsp-rope (Python refactorings)**.
 
+In a `.http` file, **Move…** (`F6`) moves requests to [another request file](/en/guide/http-client#move-requests-to-another-file).
+
 ## Safe Delete
 
 <Steps>
@@ -81,6 +84,14 @@ In Python, **Move…** (`F6`) in a `.py` file moves top-level functions, classes
     the declaration is removed together with its doc comment and annotations, as one undo step.
   </Step>
 </Steps>
+
+## Invert Boolean
+
+In Python, **Invert Boolean…** flips the truth value of a boolean variable, parameter, attribute or function/method at the caret or selection, and updates every use in the file in one undoable step. It runs in the editor from the Python syntax tree, so it needs no language server and also works in unsaved files.
+
+Put the caret on a boolean's declaration or use, or select a declaration or expression. The target is recognized from a `: bool` or `-> bool` annotation, a `True`/`False` initializer or default, or consistent boolean call arguments on its call sites. Declarations and writes (`=`) are flipped between `True` and `False` or negated; reads get a `not` prefix where precedence allows it, or are wrapped as `(not …)`; an existing `not` in a use is removed and comparisons with `True`/`False` are flipped. Uses of `and`, `or`, `not` and conditional expressions are negated following De Morgan's laws.
+
+Invert Boolean refuses with a hint when there is no boolean target at the caret or selection, when the evidence is unknown or mixed, or when a rewrite would not be safe — for example tuple unpacking, augmented or chained assignments, `del`, comments inside a rewritten expression, a property with a setter, a plain method referenced without a call, an unawaited async call, names imported from other files, a call or access through an unresolved receiver or subclass, `super()`, or a dotted decorator target such as `@checker.is_valid`. It only looks at the current file's syntax tree, not at a type checker or other modules. When other files of the project mention the name, it asks first, because their uses are not updated.
 
 ## Pull Members Up and Push Members Down
 
@@ -106,6 +117,7 @@ A refactoring is one undo step, even when it changed several files. After a mult
 
 ## Limits
 
-- Refactorings other than Rename, Safe Delete and the syntax-based fallbacks need a running language server that offers them. Check the **Language Services** widget in the status bar if one is missing.
+- Refactorings other than Rename, Safe Delete, Invert Boolean and the other syntax-based fallbacks need a running language server that offers them. Check the **Language Services** widget in the status bar if one is missing.
 - Outside Java, Python and Go, Change Signature appears only when the server offers a signature rewrite as a code action. In Python, a subclass constructor call (`Child()` with no `__init__` of its own) and calls through names the type checker cannot follow may not be updated.
+- **Invert Boolean…** is Python-only and works from the syntax tree of the current file. It relies on annotations, boolean literals and call sites in that file; it does not follow imports or external types, and refuses a target when its type or a use cannot be proven safe, including subclass calls and `super()` uses.
 - There is no structural search-and-replace refactoring in this menu; see **Edit › Find › Replace Structurally…** in [Inspections](/en/guide/inspections).

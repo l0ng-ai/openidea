@@ -12,6 +12,7 @@ use grep_regex::RegexMatcher;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ignore::{WalkBuilder, WalkState};
+use std::cell::Cell;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -342,6 +343,7 @@ impl Ctx<'_> {
         if self.max_file_bytes.is_some_and(|max| std::fs::metadata(path).is_ok_and(|meta| meta.len() > max)) {
             return;
         }
+        let lone_crs = LoneCrs::default();
         // The search context needs the whole text to find comments and string literals. A file
         // whose text is past the longest the parser takes has none, so it is not read for them.
         let in_context = match self.literals {
@@ -378,12 +380,13 @@ impl Ctx<'_> {
                 if ranges.is_none() && self.context.needs_literals() {
                     return;
                 }
+                lone_crs.note(text.as_bytes());
                 Some((text, ranges.unwrap_or_default()))
             }
             None => None,
         };
-        let context = in_context.as_ref().map(|(_, ranges)| (self.context, ranges.as_slice()));
-        let mut sink = FileSink::new(matcher, &self.ctl, context);
+        let context = in_context.as_ref().map(|(text, ranges)| (self.context, ranges.as_slice(), without_bom(text)));
+        let mut sink = FileSink::new(matcher, &self.ctl, context, &lone_crs);
         let result = match &in_context {
             Some((text, _)) => searcher.search_slice(matcher, text.as_bytes(), &mut sink),
             None => match (self.text.overlay)(path) {
@@ -418,7 +421,9 @@ impl Ctx<'_> {
         searcher: &mut Searcher,
         sink: &mut FileSink<'s>,
     ) -> io::Result<()> {
-        let mut reader = Utf8Probe::new(StopReader { inner: std::fs::File::open(path)?, ctl: &self.ctl, hard: true });
+        let lone_crs = sink.lone_crs;
+        let file = StopReader { inner: std::fs::File::open(path)?, ctl: &self.ctl, hard: true };
+        let mut reader = Utf8Probe::new(CountLoneCrs { inner: file, lone_crs });
         let result = searcher.search_reader(matcher, &mut reader, &mut *sink);
         // NUL bytes in the head of UTF-16 text stop the byte search; later ones mark binary.
         let decode = if sink.binary {
@@ -446,11 +451,13 @@ impl Ctx<'_> {
             return Ok(());
         }
         let claimed = sink.claimed;
-        *sink = FileSink::new(matcher, &self.ctl, None);
+        lone_crs.reset();
+        *sink = FileSink::new(matcher, &self.ctl, None, lone_crs);
         sink.claimed = claimed;
         sink.binary_in_matches = true;
         searcher.set_binary_detection(BinaryDetection::none());
-        let result = searcher.search_reader(matcher, io::Cursor::new(head).chain(text), sink);
+        let text = CountLoneCrs { inner: io::Cursor::new(head).chain(text), lone_crs };
+        let result = searcher.search_reader(matcher, text, sink);
         searcher.set_binary_detection(BinaryDetection::quit(0));
         result
     }
@@ -481,15 +488,19 @@ struct FileSink<'a> {
     /// Scratch buffers reused across lines.
     found: Vec<(usize, usize)>,
     ranges: Vec<(usize, usize)>,
-    /// Search context filter and the file's comments / string literals.
-    context: Option<(SearchContext, &'a [LiteralRange])>,
+    /// Search context filter, the file's comments / string literals and its text.
+    context: Option<(SearchContext, &'a [LiteralRange], &'a str)>,
+    lone_crs: &'a LoneCrs,
+    /// An offset in the file and how many lone `\r`s are before it.
+    counted: (u64, u64),
 }
 
 impl<'a> FileSink<'a> {
     fn new(
         matcher: &'a RegexMatcher,
         ctl: &'a Control<'a>,
-        context: Option<(SearchContext, &'a [LiteralRange])>,
+        context: Option<(SearchContext, &'a [LiteralRange], &'a str)>,
+        lone_crs: &'a LoneCrs,
     ) -> Self {
         Self {
             matcher,
@@ -503,7 +514,27 @@ impl<'a> FileSink<'a> {
             found: Vec::new(),
             ranges: Vec::new(),
             context,
+            lone_crs,
+            counted: (0, 0),
         }
+    }
+
+    /// How many lone `\r`s the file has before `m`: each ends a line in the editor.
+    fn lone_crs_before(&mut self, m: &SinkMatch<'_>) -> u64 {
+        if self.lone_crs.is_empty() {
+            return 0;
+        }
+        let (buffer, from) = (m.buffer(), m.bytes_range_in_buffer().start);
+        let start = m.absolute_byte_offset();
+        let (at, count) = self.counted;
+        let gap = usize::try_from(start - at).unwrap_or(usize::MAX);
+        let before = match self.context {
+            Some((.., text)) => count + count_lone_crs(&text.as_bytes()[at as usize..start as usize]),
+            None if gap <= from => count + count_lone_crs(&buffer[from - gap..from]),
+            None => self.lone_crs.up_to_end_of(buffer).saturating_sub(count_lone_crs(&buffer[from..])),
+        };
+        self.counted = (start, before);
+        before
     }
 
     /// Claims the matches kept since the last claim. When the budget cannot take them
@@ -564,22 +595,30 @@ impl Sink for FileSink<'_> {
         for_each_match(self.matcher, self.ctl.whole_word, &buffer[..range.end], range.start, |mm| {
             found.push((mm.start() - range.start, mm.end() - range.start));
         });
-        if let Some((context, literals)) = self.context {
+        if let Some((context, literals, _)) = self.context {
             let block_start = usize::try_from(m.absolute_byte_offset()).unwrap_or(usize::MAX);
             found.retain(|&(a, _)| context.keeps(literals, block_start.saturating_add(a)));
         }
 
         let mut next = found.iter().copied().peekable();
         let mut line_start = 0;
-        let mut line_no = first_line;
-        while line_start < block.len() && next.peek().is_some() {
-            let line_end_incl = memchr::memchr(b'\n', &block[line_start..]).map_or(block.len(), |i| line_start + i + 1);
+        let mut line_no = first_line + self.lone_crs_before(m);
+        let split_at_crs = !self.lone_crs.is_empty();
+        let mut keep_going = true;
+        while keep_going && line_start < block.len() && next.peek().is_some() {
+            let rest = &block[line_start..];
+            let line_end = if split_at_crs { memchr::memchr2(b'\r', b'\n', rest) } else { memchr::memchr(b'\n', rest) };
+            let line_end_incl = match line_end.map(|i| line_start + i) {
+                Some(end) if block[end..].starts_with(b"\r\n") => end + 2,
+                Some(end) => end + 1,
+                None => block.len(),
+            };
             let mut content_end = line_end_incl;
             if content_end > line_start && block[content_end - 1] == b'\n' {
                 content_end -= 1;
-                if content_end > line_start && block[content_end - 1] == b'\r' {
-                    content_end -= 1;
-                }
+            }
+            if content_end > line_start && block[content_end - 1] == b'\r' {
+                content_end -= 1;
             }
             ranges.clear();
             while let Some(&(a, b)) = next.peek() {
@@ -595,15 +634,18 @@ impl Sink for FileSink<'_> {
                 self.count = self.count.saturating_add(u32::try_from(ranges.len()).unwrap_or(u32::MAX));
                 let line_no = u32::try_from(line_no).unwrap_or(u32::MAX);
                 line_matches(line_no, &block[line_start..content_end], &ranges, &mut self.lines);
+                // One match beyond the remaining budget is enough to know the limit is hit.
+                let unclaimed = self.count.saturating_sub(self.claimed);
+                if unclaimed >= CLAIM_BATCH || unclaimed > self.ctl.remaining() {
+                    keep_going = self.claim();
+                }
             }
             line_start = line_end_incl;
             line_no += 1;
         }
         self.found = found;
         self.ranges = ranges;
-        // One match beyond the remaining budget is enough to know the limit is hit.
-        let unclaimed = self.count.saturating_sub(self.claimed);
-        Ok(if unclaimed >= CLAIM_BATCH || unclaimed > self.ctl.remaining() { self.claim() } else { true })
+        Ok(keep_going)
     }
 
     fn binary_data(&mut self, _searcher: &Searcher, _offset: u64) -> Result<bool, io::Error> {
@@ -631,6 +673,81 @@ impl<R: Read> Read for StopReader<'_, R> {
 
 /// How many leading bytes [`Utf8Probe`] keeps for the binary check.
 const HEAD_LEN: usize = 8 * 1024;
+/// [`Utf8Probe`] decodes only the blocks of this many bytes that are not ASCII.
+const CHECK_LEN: usize = 1024;
+
+/// `text` as the searcher counts its offsets.
+fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// How many `\r`s of `bytes` are not followed by a `\n`.
+fn count_lone_crs(bytes: &[u8]) -> u64 {
+    let Some(first) = memchr::memchr(b'\r', bytes) else { return 0 };
+    let bytes = &bytes[first..];
+    let pairs = || bytes.iter().zip(&bytes[1..]).map(|(&a, &b)| (a == b'\r') & (b != b'\n'));
+    // CRLF text has a `\r` on every line: without an early exit this vectorizes.
+    let inside = if pairs().fold(false, |any, lone| any | lone) { pairs().filter(|&lone| lone).count() } else { 0 };
+    inside as u64 + u64::from(bytes.last() == Some(&b'\r'))
+}
+
+/// Counts the lone `\r`s of a text read in pieces: the editor ends a line there, the
+/// searcher doesn't. Its buffer ends after the last `\n` read, or with the text.
+#[derive(Default)]
+struct LoneCrs {
+    up_to_lf: Cell<u64>,
+    after_lf: Cell<u64>,
+    /// Whether the last byte is a `\r`, counted until a `\n` follows.
+    ends_in_cr: Cell<bool>,
+}
+
+impl LoneCrs {
+    fn note(&self, bytes: &[u8]) {
+        let Some(&last) = bytes.last() else { return };
+        if self.ends_in_cr.replace(last == b'\r') && bytes[0] == b'\n' {
+            self.after_lf.set(self.after_lf.get() - 1);
+        }
+        let new = count_lone_crs(bytes);
+        let after = self.after_lf.get() + new;
+        if after == 0 {
+            return;
+        }
+        let tail = match memchr::memrchr(b'\n', bytes) {
+            Some(lf) => count_lone_crs(&bytes[lf..]),
+            None => after,
+        };
+        self.up_to_lf.set(self.up_to_lf.get() + after - tail);
+        self.after_lf.set(tail);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.up_to_lf.get() + self.after_lf.get() == 0
+    }
+
+    fn up_to_end_of(&self, buffer: &[u8]) -> u64 {
+        self.up_to_lf.get() + if buffer.ends_with(b"\n") { 0 } else { self.after_lf.get() }
+    }
+
+    fn reset(&self) {
+        self.up_to_lf.set(0);
+        self.after_lf.set(0);
+        self.ends_in_cr.set(false);
+    }
+}
+
+/// Passes bytes through while counting their lone `\r`s.
+struct CountLoneCrs<'a, R> {
+    inner: R,
+    lone_crs: &'a LoneCrs,
+}
+
+impl<R: Read> Read for CountLoneCrs<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.lone_crs.note(&buf[..n]);
+        Ok(n)
+    }
+}
 
 /// Passes bytes through while checking that they are UTF-8, keeping the head
 /// of the file.
@@ -654,7 +771,7 @@ impl<R> Utf8Probe<R> {
     }
 
     fn check(&mut self, mut bytes: &[u8]) {
-        if self.invalid {
+        if self.invalid || (self.partial.is_empty() && bytes.is_ascii()) {
             return;
         }
         if let Some(&lead) = self.partial.first() {
@@ -697,7 +814,7 @@ impl<R: Read> Read for Utf8Probe<R> {
             let take = (HEAD_LEN - self.head.len()).min(n);
             self.head.extend_from_slice(&read[..take]);
         }
-        self.check(read);
+        read.chunks(CHECK_LEN).for_each(|block| self.check(block));
         Ok(n)
     }
 }
@@ -723,6 +840,13 @@ mod tests {
             assert!(probe(utf8, chunk), "chunk {chunk}");
             assert!(!probe(&gbk, chunk), "chunk {chunk}");
             assert!(!probe(&utf8[..utf8.len() - 2], chunk), "truncated, chunk {chunk}");
+        }
+        // Around the blocks that are checked one by one.
+        for pad in super::CHECK_LEN - 8..super::CHECK_LEN + 2 {
+            for tail in [utf8, &gbk, b"\xe4\xb8a", b"\xed\xa0\x80", b"\xf0\x9f\x98", b"\x80", b"\xc0\x80", b"ab"] {
+                let bytes = [&vec![b'a'; pad], tail, &[b'a'; 2 * super::CHECK_LEN]].concat();
+                assert_eq!(probe(&bytes, 64 * 1024), std::str::from_utf8(&bytes).is_ok(), "{tail:?} after {pad}");
+            }
         }
     }
 }
@@ -787,8 +911,8 @@ mod budget_tests {
     }
 
     /// Searches `lines` matching lines without finishing the file, like a walker thread mid-file.
-    fn scan<'a>(ctl: &'a Control<'a>, matcher: &'a RegexMatcher, lines: usize) -> FileSink<'a> {
-        let mut sink = FileSink::new(matcher, ctl, None);
+    fn scan<'a>(ctl: &'a Control<'a>, matcher: &'a RegexMatcher, crs: &'a LoneCrs, lines: usize) -> FileSink<'a> {
+        let mut sink = FileSink::new(matcher, ctl, None, crs);
         let mut searcher = SearcherBuilder::new().line_number(true).build();
         searcher.search_slice(matcher, "x\n".repeat(lines).as_bytes(), &mut sink).unwrap();
         sink
@@ -799,7 +923,8 @@ mod budget_tests {
         let cancel = CancellationToken::new();
         let ctl = control(&cancel, 100);
         let matcher = RegexMatcher::new("x").unwrap();
-        let (first, second) = (scan(&ctl, &matcher, 150), scan(&ctl, &matcher, 150));
+        let crs = LoneCrs::default();
+        let (first, second) = (scan(&ctl, &matcher, &crs, 150), scan(&ctl, &matcher, &crs, 150));
         assert_eq!((first.lines.len(), second.lines.len()), (100, 0));
         assert_eq!(ctl.matches.load(Relaxed), 100);
         assert!(ctl.limit_hit.load(Relaxed));
@@ -810,8 +935,9 @@ mod budget_tests {
         let cancel = CancellationToken::new();
         let ctl = control(&cancel, 1000);
         let matcher = RegexMatcher::new("x").unwrap();
-        let mut first = scan(&ctl, &matcher, 40);
-        let second = scan(&ctl, &matcher, 2000);
+        let crs = LoneCrs::default();
+        let mut first = scan(&ctl, &matcher, &crs, 40);
+        let second = scan(&ctl, &matcher, &crs, 2000);
         assert_eq!((first.lines.len(), second.lines.len()), (40, 1000));
         assert!(!first.claim());
         assert_eq!((first.lines.len(), ctl.matches.load(Relaxed)), (0, 1000));

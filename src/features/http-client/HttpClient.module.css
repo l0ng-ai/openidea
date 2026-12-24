@@ -194,6 +194,19 @@
   font-weight: var(--fw-code-bold);
   color: var(--fg-secondary);
 }
+.preview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+/* A page without colours of its own expects the browser's: black on white, in every theme. */
+.preview iframe {
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  background: white;
+  color-scheme: light;
+}
 .pre {
   margin: 0;
   padding: 8px;
@@ -233,6 +246,28 @@
   padding: 2px 0;
   color: var(--fg);
   word-break: break-all;
+}
+.rawHeaders {
+  margin: var(--space-3) 8px 8px;
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-2);
+}
+.rawHeaders summary {
+  width: fit-content;
+  color: var(--fg-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  user-select: none;
+}
+.rawHeaders summary:hover {
+  color: var(--fg);
+}
+.rawHeaders summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.rawHeadersText {
+  padding: var(--space-2) 0 0;
 }
 .center {
   height: 100%;

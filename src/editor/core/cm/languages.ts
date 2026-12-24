@@ -28,8 +28,11 @@ import { languages as languageData } from "@codemirror/language-data";
 import type { DocBackend, LanguageInfo } from "../backend";
 import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
+import { customFileTypes, isCustomFileType, withCustomFileTypes } from "@/platform/customFileTypes";
 import { wildcardMatch } from "@/platform/fileTypes";
 import { CSS_TAGS } from "./cssTags";
+import { customFileTypeMode } from "./customFileType";
+import { jsChainIndent } from "./jsChains";
 import { JS_TAGS } from "./jsTags";
 import { literalBounds } from "./javaLiterals";
 import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
@@ -37,6 +40,7 @@ import { jsonEscapes } from "./jsonEscapes";
 import { docCommentTags } from "./docCommentTags";
 import { SCRIPT_RANGE_LANGUAGES, inScriptRange, scriptRangesField } from "./scriptRanges";
 import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
+import { kotlinLanguageComments } from "./kotlinLanguageComments";
 import type { FencedCodeMode } from "./markdown";
 import { sqlEditorLanguage } from "../../sqlEditorLanguage";
 
@@ -48,7 +52,7 @@ export function loadLanguageInfos(backend: DocBackend): Promise<Map<string, Lang
   infosBackend = backend;
   return (infosPromise ??= backend
     .languages()
-    .then((list) => (infos = new Map(list.map((l) => [l.id, l]))))
+    .then((list) => (infos = new Map(withCustomFileTypes(list, customFileTypes()).map((l) => [l.id, l]))))
     .catch((e) => {
       console.warn("languages() failed", e);
       infosPromise = null;
@@ -79,8 +83,8 @@ export function bracketSyntax(): BracketSyntax {
 }
 
 /**
- * The language list changed (a plugin added or removed languages): fetch it
- * again. Open documents follow through their `docLanguage` events.
+ * The language list changed (a plugin added or removed languages, a custom file type was edited):
+ * fetch it again. Open documents follow through their `docLanguage` events.
  */
 export function refreshLanguageInfos(): Promise<unknown> {
   infosPromise = null;
@@ -183,6 +187,14 @@ const OWN_MODES = [
     load: async () => new LanguageSupport((await import("./cmake")).cmakeLanguage),
   }),
   LanguageDescription.of({
+    name: "Dockerfile",
+    load: () => import("./dockerfile").then((m) => new LanguageSupport(m.dockerfileLanguage)),
+  }),
+  LanguageDescription.of({
+    name: "R",
+    load: async () => new LanguageSupport(StreamLanguage.define((await import("./r")).rParser)),
+  }),
+  LanguageDescription.of({
     name: "AsciiDoc",
     extensions: ["adoc", "asciidoc"],
     load: () => import("./asciidoc").then((m) => new LanguageSupport(m.asciidocLanguage)),
@@ -191,6 +203,10 @@ const OWN_MODES = [
     name: "reStructuredText",
     extensions: ["rst"],
     load: () => import("./restructuredtext").then((m) => new LanguageSupport(m.restructuredtextLanguage)),
+  }),
+  LanguageDescription.of({
+    name: "LaTeX",
+    load: () => import("./latex").then((m) => new LanguageSupport(m.latexLanguage)),
   }),
   LanguageDescription.of({
     name: "Typst",
@@ -230,6 +246,26 @@ const OWN_MODES = [
       return new LanguageSupport(StreamLanguage.define(shellInterpolation(shell)));
     },
   }),
+  LanguageDescription.of({
+    name: "Swift",
+    load: () => import("./swift").then((m) => new LanguageSupport(m.swiftLanguage)),
+  }),
+  LanguageDescription.of({
+    name: "Perl",
+    load: async () => {
+      const { perl } = await import("@codemirror/legacy-modes/mode/perl");
+      const { perlParser } = await import("./perl");
+      return new LanguageSupport(StreamLanguage.define(perlParser(perl)));
+    },
+  }),
+  LanguageDescription.of({
+    name: "Ruby",
+    load: async () => {
+      const { ruby } = await import("@codemirror/legacy-modes/mode/ruby");
+      const { rubyParser } = await import("./ruby");
+      return new LanguageSupport(StreamLanguage.define(rubyParser(ruby)));
+    },
+  }),
   ...(["Kotlin", "Scala", "Dart", "Groovy", "C#"] as const).map((name) =>
     LanguageDescription.of({
       name,
@@ -241,6 +277,16 @@ const OWN_MODES = [
             ? (await import("@codemirror/legacy-modes/mode/groovy")).groovy
             : modes[name === "C#" ? "csharp" : (name.toLowerCase() as "kotlin" | "scala" | "dart")];
         return new LanguageSupport(StreamLanguage.define(interpolationParser(base, name)));
+      },
+    }),
+  ),
+  ...(["OCaml", "F#"] as const).map((name) =>
+    LanguageDescription.of({
+      name,
+      load: async () => {
+        const { mlLiterals } = await import("./mlLiterals");
+        const { fSharp, oCaml } = await import("@codemirror/legacy-modes/mode/mllike");
+        return new LanguageSupport(StreamLanguage.define(mlLiterals(name === "F#" ? fSharp : oCaml, name)));
       },
     }),
   ),
@@ -305,6 +351,7 @@ const OWN_MODES = [
     load: () => import("./freemarker").then((m) => m.freemarker()),
   }),
   LanguageDescription.of({ name: "JSP", load: () => import("./jsp").then((m) => m.jsp()) }),
+  LanguageDescription.of({ name: "GSP", load: () => import("./gsp").then((m) => m.gsp()) }),
   LanguageDescription.of({
     name: "Razor",
     alias: ["razor", "cshtml", "aspnetcorerazor"],
@@ -325,6 +372,13 @@ const OWN_MODES = [
     alias: ["gotmpl", "tmpl"],
     extensions: ["gotmpl", "tmpl"],
     load: () => import("./helm").then((m) => m.goTemplate()),
+  }),
+  LanguageDescription.of({
+    name: "Go HTML Template",
+    alias: ["gohtml"],
+    extensions: ["gohtml"],
+    filename: /\.html?\.gotmpl$/i,
+    load: () => import("./gohtml").then((m) => m.goHtml()),
   }),
   LanguageDescription.of({
     name: "Helm Template",
@@ -365,6 +419,10 @@ const OWN_MODES = [
   LanguageDescription.of({
     name: "TOML",
     load: async () => new LanguageSupport(StreamLanguage.define((await import("./toml")).tomlParser)),
+  }),
+  LanguageDescription.of({
+    name: "PowerShell",
+    load: () => import("./powershell").then((m) => new LanguageSupport(m.powershellLanguage)),
   }),
   LanguageDescription.of({
     name: "Properties files",
@@ -458,6 +516,8 @@ const BUILTIN_MODES: readonly LanguageDescription[] = [...languageData, batchLan
 
 export function findLanguageDescription(uiMode: string | null, path: string): LanguageDescription | null {
   if (uiMode) {
+    const custom = customFileTypeMode(uiMode);
+    if (custom) return custom;
     const contributed = _languageMode(uiMode) ?? OWN_MODES.find((l) => l.name === uiMode);
     if (contributed) return contributed;
     const exact = BUILTIN_MODES.find((l) => l.name === uiMode);
@@ -783,6 +843,48 @@ const caseBodyIndent = indentService.of((cx, pos) => {
   return cx.countColumn(before, before.search(/\S|$/)) + cx.unit;
 });
 
+/** Enter after a YAML key with nothing beside it goes to its children's column, else one level past the key. */
+const yamlIndent = indentService.of((cx, pos) => {
+  if (cx.simulatedBreak == null || cx.textAfterPos(pos).trim()) return undefined;
+  const state = cx.state;
+  const line = state.doc.lineAt(pos);
+  const tree = syntaxTree(state);
+  if (tree.length < pos) return undefined;
+  const before = line.text.slice(0, pos - line.from);
+  let end = pos;
+  const node = tree.resolveInner(pos, -1);
+  if (node.name === "Comment") {
+    end = node.from;
+  }
+  while (end > line.from && /[ \t]/.test(state.sliceDoc(end - 1, end))) {
+    end--;
+  }
+  const previousNode = tree.resolveInner(end, -1);
+  const mapping = previousNode.parent?.parent;
+  // In flow mappings such as `{key: …}`, CodeMirror aligns continuations with the first key.
+  if (mapping?.name !== "BlockMapping") return undefined;
+  const keyNode = previousNode.prevSibling;
+  if (
+    previousNode.name === ":" &&
+    previousNode.parent?.name === "Pair" &&
+    keyNode?.name === "Key" &&
+    keyNode.from >= line.from
+  ) {
+    let value = previousNode.nextSibling;
+    while (value?.name === "Comment") value = value.nextSibling;
+    // The key's children are on the lines below: the new line joins them. A block starts right after the `:`.
+    const child = value?.getChild("Pair") ?? value?.getChild("-") ?? value;
+    if (child) return child.from > line.to ? cx.column(child.from, 1) : undefined;
+    return cx.countColumn(before, keyNode.from - line.from) + cx.unit;
+  }
+  // A leading comment can be the mapping's first child. Align with the first pair instead.
+  if (mapping.firstChild?.name === "Comment") {
+    const pairNode = mapping.getChild("Pair");
+    if (pairNode) return cx.column(pairNode.from, 1);
+  }
+  return undefined;
+});
+
 /**
  * Kotlin: Enter after a `when` branch's `->` or an assignment's `=` with nothing after it
  * continues one level deeper (the branch body or the assigned expression follows), as IDEA does.
@@ -822,7 +924,17 @@ const EXTRA_SUPPORT: Record<string, Extension[]> = {
   "C++": [...cppAccessSpecifierIndent, caseBodyIndent],
   PHP: [caseBodyIndent],
   JSON: [jsonEscapes],
-  Kotlin: [kotlinContinuation],
+  Kotlin: [kotlinContinuation, kotlinLanguageComments(templateLanguage)],
+  YAML: [yamlIndent],
+  JavaScript: [jsChainIndent],
+  TypeScript: [jsChainIndent],
+  JSX: [jsChainIndent],
+  TSX: [jsChainIndent],
+  "Angular TypeScript": [jsChainIndent],
+  Astro: [jsChainIndent],
+  HTML: [jsChainIndent],
+  Svelte: [jsChainIndent],
+  Vue: [jsChainIndent],
 };
 
 function patchSupport(desc: LanguageDescription, support: LanguageSupport): LanguageSupport {
@@ -933,7 +1045,8 @@ function indentationCode(text: string, lineComment: string | undefined): string 
  */
 export function fallbackIndent(language?: string): Extension {
   return indentService.of((cx, pos) => {
-    if (cx.state.facet(languageFacet) && !BRACE_INDENT_OVER_MODE.has(language ?? "")) return undefined;
+    const overMode = !!language && (BRACE_INDENT_OVER_MODE.has(language) || isCustomFileType(language));
+    if (cx.state.facet(languageFacet) && !overMode) return undefined;
     const lineComment = cx.state.languageDataAt<{ line?: string }>("commentTokens", pos)[0]?.line;
     const stripComment = (text: string) => indentationCode(text, lineComment);
 

@@ -1,8 +1,9 @@
 name: Plugin index
 
 # Refreshes the community plugins in the latest release's plugins-index.json
-# (what released apps read) from the registry, l0ng-ai/openidea-plugins. The
-# openidea publisher's key and revocations stay as the release wrote them.
+# (what released apps read) from the registry, l0ng-ai/openidea-plugins, and
+# the plugins' ratings from the review service. The openidea publisher's key and
+# revocations stay as the release wrote them.
 on:
   schedule:
     - cron: "17 * * * *"
@@ -19,6 +20,7 @@ concurrency:
 
 env:
   COMMUNITY_PLUGINS_INDEX: https://github.com/l0ng-ai/openidea-plugins/releases/download/index/index.json
+  PLUGIN_RATINGS: https://api.openidea.sh/v1/ratings
 
 jobs:
   merge:
@@ -41,6 +43,20 @@ jobs:
           gunzip "$tool.gz" && chmod +x "$tool"
           cp plugins-index.json before.json
           "./$tool" merge plugins-index.json "$COMMUNITY_PLUGINS_INDEX" --keep openidea
+          # Ratings by plugin id; without an answer the plugins keep those they had. Anything but
+          # a number of stars and a count is left out: apps would refuse the whole index.
+          if ! curl -fsS --retry 3 --max-time 20 "$PLUGIN_RATINGS" -o ratings.json ||
+            ! jq -e '.ratings | type == "object"' ratings.json > /dev/null; then
+            echo "::warning::the plugin ratings were not refreshed"
+            jq '{ratings: [.plugins[] | select(.rating) | {key: .id, value: .rating}] | from_entries}' before.json > ratings.json
+          fi
+          jq --slurpfile service ratings.json '
+            def rating: select(type == "object") | {average, count}
+              | select((.average | type == "number" and . >= 1 and . <= 5)
+                and (.count | type == "number" and . >= 1 and . < 4294967296 and . == floor));
+            .plugins |= map(del(.rating) + ([$service[0].ratings[.id] | rating | {rating: .}] | add // {}))
+          ' plugins-index.json > rated.json
+          mv rated.json plugins-index.json
           if cmp -s before.json plugins-index.json; then
             echo "unchanged"
           else

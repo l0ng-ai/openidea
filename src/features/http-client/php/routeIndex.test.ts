@@ -62,6 +62,25 @@ describe("the Laravel / Symfony endpoint provider", () => {
     expect(await urls()).toEqual(["Symfony GET /blog/{slug}", "Symfony * /"]);
   });
 
+  it("drops a deleted file without reading the text an editor may still hold", async () => {
+    dispose = registerPhpEndpointProvider();
+    scanSources.mockResolvedValue({ status: "ok", data: [{ path: ipcPath("/p/routes/web.php"), text: web("/a") }] });
+    expect(await urls()).toEqual(["Laravel GET /a"]);
+    readText.mockResolvedValue(text(web("/draft")));
+    emitLocalIdeEvent({
+      type: "fsChanged",
+      created: [],
+      modified: [],
+      removed: ["/p/routes", "/p/routes/web.php"].map(ipcPath),
+    });
+    expect(await urls()).toEqual([]);
+    expect(readText).not.toHaveBeenCalled();
+
+    // Saving the draft puts the file back.
+    changed("created", "/p/routes/web.php");
+    expect(await urls()).toEqual(["Laravel GET /draft"]);
+  });
+
   it("keeps the newer text of a file when an older read of it finishes last", async () => {
     dispose = registerPhpEndpointProvider();
     scanSources.mockResolvedValue({ status: "ok", data: [{ path: ipcPath("/p/routes/web.php"), text: web("/a") }] });

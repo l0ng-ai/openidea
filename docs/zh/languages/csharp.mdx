@@ -66,6 +66,8 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 在解决方案（`.sln`、`.slnx`）或项目（`.csproj`、`.fsproj`、`.vbproj`）上右键，可以执行 **构建 .NET 项目**、**还原 .NET 项目**、**清理 .NET 项目**。同样的操作也在 **查找操作…**（`⌘⇧A` / `Ctrl+Shift+A`）中，作用对象依次为：项目视图中选中的文件、当前编辑器文件所在的项目、第一个解决方案。它们在 **构建** 工具窗口中运行：状态栏显示进度，错误列在树中，完成时会有通知；**停止构建** 可以中止。**重新加载 .NET 工作区** 会重新扫描文件夹，**取消 .NET 操作** 会停止正在进行的工作区扫描或 NuGet 操作。
 
+解决方案或解决方案文件夹右键菜单中的 **添加新项目…** 会用已安装的 `dotnet new` 模板创建项目，并添加到该处。表单与 **文件 › 新建项目 › .NET** 相同，但没有解决方案选项；**位置** 默认为解决方案所在的文件夹。解决方案上的 **添加现有项目…** 用于添加已有的项目文件。如果解决方案使用中央包管理（`Directory.Packages.props`），请把模板写入新项目的包版本移到该文件中，否则还原会报 NU1008 错误。
+
 项目信息由 MSBuild 求值得到，因此目标框架、输出路径和包都是 MSBuild 实际计算的结果，包括导入的属性。构建使用 `Debug` 配置。
 
 ## 程序集
@@ -142,7 +144,7 @@ AppHost 输出 Aspire Dashboard 的登录地址后，会弹出通知，点击 **
 
 引用了 `Microsoft.NET.Test.Sdk`、MSTest、NUnit 或 xUnit，或者设置了 `IsTestProject` 的项目被视为测试项目，每个都会生成一个 `dotnet test (<项目>)` 配置。
 
-- 在编辑器中，标注了 `[Fact]`、`[Theory]`、`[Test]`、`[TestCase]`、`[TestCaseSource]`、`[TestMethod]` 或 `[DataTestMethod]` 的测试方法在行号栏会显示运行图标。
+- 在编辑器中，标注了 `[Fact]`、`[Theory]`、`[Test]`、`[TestCase]`、`[TestCaseSource]`、`[TestMethod]` 或 `[DataTestMethod]` 的测试方法在行号栏会显示运行图标。特性名称以 `Fact` 或 `Theory` 结尾的方法也会显示，例如 `[SkippableFact]`、`[WpfTheory]` 或你自定义的 `[DockerFact]`。
 - **发现 .NET 测试** 会列出所有测试（`dotnet test --list-tests`），**运行 .NET 测试** 会运行它们。两者都在 **查找操作…** 中，作用的项目与上面的构建操作相同。
 
 结果显示在运行工具窗口的测试树中：IDE 让 VSTest 生成 TRX 报告并读取它。基于 Microsoft.Testing.Platform 的项目需要 `Microsoft.Testing.Extensions.TrxReport` 包才能生成报告，**安装 TRX 报告支持** 会按项目所用测试平台的版本添加它。

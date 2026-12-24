@@ -193,8 +193,17 @@ describe("argument parsing", () => {
     expect(parseArgs("  ")).toEqual([]);
   });
 
+  it("joins lines continued with a backslash", () => {
+    expect(parseArgs("--a 1 \\\n  --b 2 \\\n--c")).toEqual(["--a", "1", "--b", "2", "--c"]);
+    expect(parseArgs('--na\\\nme "two \\\nwords" \\\n')).toEqual(["--name", "two words"]);
+    // Not continuations: single quotes, an escaped backslash, a Windows path at the end of its line.
+    expect(parseArgs("'a\\\nb' c\\\\\nd")).toEqual(["a\\\nb", "c\\", "d"]);
+    expect(parseArgs("C:\\out\\\nnext", true)).toEqual(["C:\\out\\", "next"]);
+    expect(parseArgs("--a 1 \\\n  --b 2", true)).toEqual(["--a", "1", "--b", "2"]);
+  });
+
   it("round-trips through formatArgs", () => {
-    const args = ["test", "--", "it's here", "", "$HOME", "plain"];
+    const args = ["test", "--", "it's here", "", "$HOME", "plain", "line \\\nbreak"];
     expect(parseArgs(formatArgs(args))).toEqual(args);
     expect(commandLine({ command: "cargo", args: ["run", "--bin", "my app"] })).toBe("cargo run --bin 'my app'");
   });
@@ -315,8 +324,9 @@ describe("context configuration", () => {
     expect(contextConfig("polls/tests.py", configs)).toMatchObject({
       kind: "python",
       isTest: false,
-      command: ".venv/bin/python",
-      args: ["polls/tests.py"],
+      command: "../.venv/bin/python",
+      cwd: "polls",
+      args: ["tests.py"],
     });
     const django = cfg({
       id: "django:test",
@@ -379,8 +389,9 @@ describe("context configuration", () => {
   it("finds run targets and script invocations", () => {
     expect(contextConfig("src/bin/server.rs", configs)!.id).toBe("cargo:run:server");
     expect(contextConfig("tools/gen.py", configs)).toMatchObject({
-      command: ".venv/bin/python",
-      args: ["tools/gen.py"],
+      command: "../.venv/bin/python",
+      cwd: "tools",
+      args: ["gen.py"],
     });
     // Run in a terminal, as IDEA's Shell Script "Execute in the terminal": interactive scripts work.
     expect(contextConfig("scripts/build.sh", configs)).toMatchObject({
@@ -428,9 +439,9 @@ describe("context configuration", () => {
       cwd: "backend",
     });
     // Absolute imports, a top-level file, a folder that can't be a package: as a script.
-    expect(contextConfig("src/tasks/cli.py", configs, "import os\n")!.args).toEqual(["src/tasks/cli.py"]);
+    expect(contextConfig("src/tasks/cli.py", configs, "import os\n")!.args).toEqual(["cli.py"]);
     expect(contextConfig("tool.py", [], "from .x import y\n")!.args).toEqual(["tool.py"]);
-    expect(contextConfig("my-scripts/run.py", [], "from .x import y\n")!.args).toEqual(["my-scripts/run.py"]);
+    expect(contextConfig("my-scripts/run.py", [], "from .x import y\n")!.args).toEqual(["run.py"]);
   });
 
   it("runs pytest for a test file even without a detected pytest config", () => {
@@ -463,9 +474,13 @@ describe("context configuration", () => {
 
   it("derives the interpreter from a venv pytest config", () => {
     const venv = [cfg({ id: "pytest", kind: "pytest", command: ".venv/bin/pytest", args: [], isTest: true })];
-    expect(contextConfig("tools/gen.py", venv)).toMatchObject({ command: ".venv/bin/python", args: ["tools/gen.py"] });
+    expect(contextConfig("tools/gen.py", venv)).toMatchObject({
+      command: "../.venv/bin/python",
+      cwd: "tools",
+      args: ["gen.py"],
+    });
     const uv = [cfg({ id: "pytest", kind: "pytest", command: "uv", args: ["run", "pytest"], isTest: true })];
-    expect(contextConfig("tools/gen.py", uv)).toMatchObject({ command: "uv", args: ["run", "python", "tools/gen.py"] });
+    expect(contextConfig("tools/gen.py", uv)).toMatchObject({ command: "uv", args: ["run", "python", "gen.py"] });
   });
 
   it("prefers a detected Python config's interpreter over one made by hand", () => {
@@ -475,7 +490,7 @@ describe("context configuration", () => {
     ];
     expect(contextConfig("tools/gen.py", configs)).toMatchObject({
       command: "uv",
-      args: ["run", "python", "tools/gen.py"],
+      args: ["run", "python", "gen.py"],
     });
   });
 
@@ -483,12 +498,13 @@ describe("context configuration", () => {
     const runserver = (command: string, args: string[]) =>
       cfg({ id: "django:runserver", kind: "python", command, args: [...args, "manage.py", "runserver"] });
     expect(contextConfig("tools/seed.py", [runserver(".venv/bin/python", [])])).toMatchObject({
-      command: ".venv/bin/python",
-      args: ["tools/seed.py"],
+      command: "../.venv/bin/python",
+      cwd: "tools",
+      args: ["seed.py"],
     });
     expect(contextConfig("tools/seed.py", [runserver("uv", ["run", "python"])])).toMatchObject({
       command: "uv",
-      args: ["run", "python", "tools/seed.py"],
+      args: ["run", "python", "seed.py"],
     });
     expect(contextConfig("worker/test_worker.py", [runserver(".venv/bin/python", [])])).toMatchObject({
       args: ["-m", "pytest", "worker/test_worker.py"],
@@ -497,8 +513,8 @@ describe("context configuration", () => {
 
   it("keeps the interpreter of a plain python config", () => {
     const plain = [cfg({ id: "python:module:app", kind: "python", command: "python3", args: ["-m", "app"] })];
-    expect(contextConfig("tools/gen.py", plain)).toMatchObject({ command: "python3", args: ["tools/gen.py"] });
-    expect(contextConfig("tools/gen.py", [])).toMatchObject({ command: "python3", args: ["tools/gen.py"] });
+    expect(contextConfig("tools/gen.py", plain)).toMatchObject({ command: "python3", args: ["gen.py"] });
+    expect(contextConfig("tools/gen.py", [])).toMatchObject({ command: "python3", args: ["gen.py"] });
   });
 
   describe("system python per OS (#1885)", () => {
@@ -511,13 +527,13 @@ describe("context configuration", () => {
     it("falls back to `python` on Windows, `python3` elsewhere", () => {
       usePlatform.setState({ os: "windows" });
       // `python3` is not a command on Windows.
-      expect(contextConfig("tools/gen.py", [])).toMatchObject({ command: "python", args: ["tools/gen.py"] });
+      expect(contextConfig("tools/gen.py", [])).toMatchObject({ command: "python", args: ["gen.py"] });
       expect(contextConfig("worker/test_worker.py", [])).toMatchObject({
         command: "python",
         args: ["-m", "pytest", "worker/test_worker.py"],
       });
       usePlatform.setState({ os: "linux" });
-      expect(contextConfig("tools/gen.py", [])).toMatchObject({ command: "python3", args: ["tools/gen.py"] });
+      expect(contextConfig("tools/gen.py", [])).toMatchObject({ command: "python3", args: ["gen.py"] });
       expect(contextConfig("worker/test_worker.py", [])).toMatchObject({
         command: "python3",
         args: ["-m", "pytest", "worker/test_worker.py"],

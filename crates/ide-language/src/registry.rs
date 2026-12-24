@@ -1,6 +1,6 @@
 use crate::LanguageConfig;
 use crate::plugin_point::PluginLanguages;
-use ide_core::settings::{FileSettings, FileTypeAssociation};
+use ide_core::settings::{CustomFileType, FileSettings, FileTypeAssociation};
 use ide_core::{IdeError, IdeResult, LanguageId};
 use parking_lot::RwLock;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -43,12 +43,14 @@ const BUILTIN: &[(&str, &str)] = &[
     ("gleam", include_str!("../../../languages/gleam.toml")),
     ("go", include_str!("../../../languages/go.toml")),
     ("gotmpl", include_str!("../../../languages/gotmpl.toml")),
+    ("gohtml", include_str!("../../../languages/gohtml.toml")),
     ("gherkin", include_str!("../../../languages/gherkin.toml")),
     ("gomod", include_str!("../../../languages/gomod.toml")),
     ("gowork", include_str!("../../../languages/gowork.toml")),
     ("godot-resource", include_str!("../../../languages/godot-resource.toml")),
     ("graphql", include_str!("../../../languages/graphql.toml")),
     ("groovy", include_str!("../../../languages/groovy.toml")),
+    ("gsp", include_str!("../../../languages/gsp.toml")),
     ("haskell", include_str!("../../../languages/haskell.toml")),
     ("hcl", include_str!("../../../languages/hcl.toml")),
     ("helm-template", include_str!("../../../languages/helm-template.toml")),
@@ -104,6 +106,12 @@ const BUILTIN: &[(&str, &str)] = &[
     ("strings", include_str!("../../../languages/strings.toml")),
     ("swift", include_str!("../../../languages/swift.toml")),
     ("t4", include_str!("../../../languages/t4.toml")),
+    // Before `terraform`: the later definition wins, so a user's terraform.toml that lists `tftest.hcl` keeps it.
+    ("terraform-deploy", include_str!("../../../languages/terraform-deploy.toml")),
+    ("terraform-mock", include_str!("../../../languages/terraform-mock.toml")),
+    ("terraform-search", include_str!("../../../languages/terraform-search.toml")),
+    ("terraform-stack", include_str!("../../../languages/terraform-stack.toml")),
+    ("terraform-test", include_str!("../../../languages/terraform-test.toml")),
     ("terraform", include_str!("../../../languages/terraform.toml")),
     ("terraform-vars", include_str!("../../../languages/terraform-vars.toml")),
     ("textproto", include_str!("../../../languages/textproto.toml")),
@@ -149,6 +157,8 @@ struct State {
 pub struct FileTypes {
     /// Language id → patterns added to / removed from its definition.
     pub associations: BTreeMap<String, FileTypeAssociation>,
+    /// Language id → a file type the user defined.
+    pub custom: BTreeMap<String, CustomFileType>,
     /// Absolute path → language id.
     pub overrides: HashMap<PathBuf, LanguageId>,
 }
@@ -166,7 +176,7 @@ impl FileTypes {
                 Some((abs, LanguageId::new(lang.trim())))
             })
             .collect();
-        Self { associations: files.file_types.clone(), overrides }
+        Self { associations: files.file_types.clone(), custom: files.custom_file_types.clone(), overrides }
     }
 }
 
@@ -394,6 +404,11 @@ impl LanguageRegistry {
                 }
             }
         }
+        for (id, custom) in &file_types.custom {
+            if !languages.iter().any(|l| l.id.as_str() == id) {
+                languages.push(custom_language(id, custom));
+            }
+        }
         let tables = Tables::build(&languages, file_types);
         State { languages, tables, plugins_revision }
     }
@@ -532,6 +547,32 @@ impl LanguageRegistry {
     }
 }
 
+/// A user-defined file type as a language; the UI highlights its keywords from the settings.
+fn custom_language(id: &str, custom: &CustomFileType) -> LanguageConfig {
+    let delimiter = |s: &str| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
+    LanguageConfig {
+        id: LanguageId::new(id),
+        name: custom.name.clone(),
+        extensions: Vec::new(),
+        filenames: Vec::new(),
+        first_line: None,
+        line_comment: delimiter(&custom.line_comment),
+        block_comment: delimiter(&custom.block_comment_start).zip(delimiter(&custom.block_comment_end)),
+        indent: None,
+        ui_mode: None,
+        framework_ui_modes: Vec::new(),
+        framework_files: Vec::new(),
+        tree_sitter: None,
+        injections: false,
+        language_servers: Vec::new(),
+        debugger: None,
+        formatter: None,
+        scratch_template: None,
+        rainbow_brackets: Default::default(),
+        editing: Default::default(),
+    }
+}
+
 fn is_cpp_toolchain_header(path: &Path, name: &str) -> bool {
     if name.is_empty() || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') {
         return false;
@@ -631,6 +672,7 @@ mod tests {
         "CQL",
         "CSS",
         "Go",
+        "Go HTML Template",
         "Go Template",
         "HTML",
         "Java",
@@ -786,6 +828,7 @@ mod tests {
         "Blade",
         "Twig",
         "JSP",
+        "GSP",
         "Razor",
         "FreeMarker",
         "Astro",
@@ -1224,6 +1267,9 @@ mod tests {
         let names: Vec<&str> = cfg.language_servers.iter().map(|s| s.name.as_str()).collect();
         // After the fallback: hover, rename and symbols stay with Intelephense.
         assert_eq!(names, ["intelephense", "phpantom", "phpactor", "phoxite", "devsense-php-ls", "laravel-lsp"]);
+        // Intelephense itself suggests `$parameter_bag` for a property or promoted parameter.
+        let options = serde_json::to_value(&cfg.language_servers[0].initialization_options).unwrap();
+        assert_eq!(options["completion"]["propertyCase"], "camel");
         let phpantom = &cfg.language_servers[1];
         assert!(phpantom.fallback && phpantom.args.is_empty());
         assert_eq!(phpantom.command, "phpantom_lsp");
@@ -1564,10 +1610,19 @@ mod tests {
             ("config.go.tmpl", "gotmpl"),
             ("config.GO.TMPL", "gotmpl"),
             ("docker-stack.yaml.tmpl", "gotmpl"),
+            ("templates/base.gohtml", "gohtml"),
+            ("templates/BASE.GOHTML", "gohtml"),
+            ("page.html.gotmpl", "gohtml"),
+            ("page.htm.gotmpl", "gohtml"),
+            ("page.html.tmpl", "html"),
             ("docker-stack.yaml", "yaml"),
             ("main.go", "go"),
         ] {
             assert_eq!(reg.detect(Path::new(path), None).as_str(), language, "{path}");
+        }
+        // gopls takes both for Go templates, by the id it knows.
+        for language in ["gotmpl", "gohtml"] {
+            assert_eq!(reg.server_language_id(&LanguageId::new(language), "gopls"), "gotmpl");
         }
     }
 
@@ -1797,6 +1852,7 @@ mod tests {
             ("App.vue", "vue"),
             ("App.svelte", "svelte"),
             ("index.jsp", "jsp"),
+            ("grails-app/views/book/show.gsp", "gsp"),
             ("WEB-INF/tags/card.tag", "jsp"),
             ("index.astro", "astro"),
             ("package.json", "json"),
@@ -1823,7 +1879,14 @@ mod tests {
             ("schema.prisma", "prisma"),
             ("main.tf", "terraform"),
             ("prod.tfvars", "terraform-vars"),
+            ("network.tfcomponent.hcl", "terraform-stack"),
+            ("prod.tfdeploy.hcl", "terraform-deploy"),
+            ("tests/web.tftest.hcl", "terraform-test"),
+            ("tests/aws.tfmock.hcl", "terraform-mock"),
+            ("find.tfquery.hcl", "terraform-search"),
             ("job.nomad", "hcl"),
+            ("terragrunt.hcl", "hcl"),
+            ("tfcomponent.hcl", "hcl"),
             ("flake.nix", "nix"),
             ("setup.cfg", "ini"),
             ("app.properties", "properties"),
@@ -1831,6 +1894,13 @@ mod tests {
             (".env.local", "dotenv"),
             (".gitignore", "ignore"),
             (".worktreeinclude", "ignore"),
+            ("Dockerfile.dockerignore", "ignore"),
+            ("Dockerfile.dev.dockerignore", "ignore"),
+            ("api.Dockerfile.dockerignore", "ignore"),
+            ("Containerfile.dockerignore", "ignore"),
+            ("Dockerfile.containerignore", "ignore"),
+            ("Containerfile.dev.containerignore", "ignore"),
+            ("Dockerfile.ignore", "dockerfile"),
             (".gitattributes", "gitattributes"),
             ("server.log", "log"),
             ("player.gd", "gdscript"),
@@ -2027,6 +2097,52 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_file_type_is_a_language_while_it_is_defined() {
+        let reg = reg().fork();
+        let custom = |start: &str, end: &str| CustomFileType {
+            name: "Acme rules".into(),
+            line_comment: " ;; ".into(),
+            block_comment_start: start.into(),
+            block_comment_end: end.into(),
+            ..Default::default()
+        };
+        let mut files = FileSettings {
+            file_types: [("custom-acme".to_owned(), assoc(&["*.acme", "Rulefile", "*.toml"], &[], &["acme"]))].into(),
+            custom_file_types: [
+                ("custom-acme".to_owned(), custom("(*", "*)")),
+                ("rust".to_owned(), custom("", "")),
+                ("custom-half".to_owned(), custom("<!", " ")),
+            ]
+            .into(),
+            file_type_overrides: [("notes.txt".to_owned(), "custom-acme".to_owned())].into(),
+            ..Default::default()
+        };
+        let apply =
+            |files: &FileSettings| reg.set_file_types(FileTypes::from_settings(files, Some(Path::new("/proj"))));
+        assert!(apply(&files));
+        for path in ["a/x.acme", "Rulefile", "Cargo.toml", "/proj/notes.txt"] {
+            assert_eq!(detect(&reg, path), "custom-acme", "{path}");
+        }
+        assert_eq!(reg.detect(Path::new("run"), Some("#!/usr/bin/env acme")).as_str(), "custom-acme");
+        let acme = reg.get(&LanguageId::new("custom-acme")).unwrap();
+        assert_eq!((acme.name.as_str(), acme.line_comment.as_deref()), ("Acme rules", Some(";;")));
+        assert_eq!(acme.block_comment, Some(("(*".into(), "*)".into())));
+        assert_eq!(
+            reg.get(&LanguageId::new("custom-half")).unwrap().block_comment,
+            None,
+            "one delimiter is not enough"
+        );
+        assert_eq!(reg.get(&LanguageId::new("rust")).unwrap().name, "Rust", "a definition's id is not taken over");
+
+        files.custom_file_types.clear();
+        assert!(apply(&files));
+        assert!(reg.get(&LanguageId::new("custom-acme")).is_none());
+        assert_eq!(detect(&reg, "x.acme"), "plaintext");
+        assert_eq!(detect(&reg, "Cargo.toml"), "toml");
+        assert_eq!(detect(&reg, "/proj/notes.txt"), "plaintext");
+    }
+
+    #[test]
     fn override_file_type_per_file() {
         let reg = reg().fork();
         let files = FileSettings {
@@ -2043,6 +2159,16 @@ mod tests {
         assert_eq!(detect(&reg, "/other/notes.txt"), "plaintext");
         assert_eq!(detect(&reg, "/abs/run"), "python");
         assert_eq!(detect(&reg, "/proj/bad.txt"), "plaintext");
+    }
+
+    #[test]
+    fn a_users_terraform_definition_keeps_its_test_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = "id = \"terraform\"\nname = \"OpenTofu\"\nextensions = [\"tf\", \"tofu\", \"tftest.hcl\"]\n";
+        std::fs::write(dir.path().join("terraform.toml"), user).unwrap();
+        let reg = LanguageRegistry::load(Some(dir.path())).unwrap();
+        assert_eq!(detect(&reg, "web.tftest.hcl"), "terraform");
+        assert_eq!(detect(&reg, "aws.tfmock.hcl"), "terraform-mock");
     }
 
     #[test]

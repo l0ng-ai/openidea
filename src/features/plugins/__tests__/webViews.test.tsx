@@ -328,6 +328,7 @@ describe("WebView", () => {
       read: () => ({ version: 0, text: "", readOnly: true, name: "data.parquet" }),
       size: async () => 536870924,
       readRange,
+      resolveLanguage: async () => "xml",
     };
     const { view } = setup(false, doc);
     const { posted, send } = await frameOf(view.container);
@@ -336,7 +337,9 @@ describe("WebView", () => {
     send({ call: 3, op: "document.readRange", args: { offset: 0, length: 1048577 } });
     send({ call: 4, op: "document.readRange", args: { offset: Number.MAX_SAFE_INTEGER, length: 4 } });
     send({ call: 5, op: "document.replace", args: { version: 0, text: "changed" } });
-    await waitFor(() => expect(posted.filter((event) => event.reply)).toHaveLength(5));
+    send({ call: 6, op: "document.resolveLanguage", args: { path: "/ignored" } });
+    await waitFor(() => expect(posted.filter((event) => event.reply)).toHaveLength(6));
+    expect(posted.find((event) => event.reply === 6)?.value).toBe("xml");
     expect(posted.find((event) => event.reply === 1)?.value).toBe(536870924);
     expect(posted.find((event) => event.reply === 2)?.value).toEqual(Uint8Array.of(80, 65, 82, 49));
     expect(posted.find((event) => event.reply === 3)?.error).toBe("invalid byte range (at most 1 MiB per read)");

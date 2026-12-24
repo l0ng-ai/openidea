@@ -63,7 +63,7 @@ fn problems_reported_by_a_window(call: &Call) -> IdeResult<()> {
 async fn open_editors(call: Call) -> IdeResult<Output> {
     call.needs_window()?;
     let paths = PathScope::of(&call)?;
-    let windows = call.host.windows_for_root(call.root());
+    let windows = call.host.windows_for_root(call.window_root());
     let open = call.host.mcp_reports.editors(&windows);
     let active = call.host.mcp_reports.focused(call.window()).filter(|e| paths.matches_path(&e.path.0));
     Output::json(json!({
@@ -99,7 +99,7 @@ async fn file_problems(call: Call) -> IdeResult<Output> {
     problems_reported_by_a_window(&call)?;
     let path = call.resolve_readable(&call.str("filePath")?).await?;
     let errors_only = call.flag("errorsOnly", true)?;
-    let files = call.host.mcp_reports.problems(&call.host.windows_for_root(call.root()));
+    let files = call.host.mcp_reports.problems(&call.host.windows_for_root(call.window_root()));
     let (project, file) = (call.project.clone(), path.clone());
     let text = call.host.blocking(move || project.text_of(&file)).await.unwrap_or_default();
     let errors: Vec<_> = files
@@ -117,7 +117,7 @@ async fn project_problems(call: Call) -> IdeResult<Output> {
     let page = Page::of(&call, PROBLEMS_LIMIT)?;
     let errors_only = call.flag("errorsOnly", true)?;
     let paths = PathScope::of(&call)?;
-    let files = call.host.mcp_reports.problems(&call.host.windows_for_root(call.root()));
+    let files = call.host.mcp_reports.problems(&call.host.windows_for_root(call.window_root()));
     let problems: Vec<(String, Value)> = files
         .into_iter()
         .filter(|f| paths.matches_path(&f.path.0))
