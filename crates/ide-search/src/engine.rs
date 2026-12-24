@@ -453,15 +453,16 @@ fn ignored_by_ancestors(dir: &Path) -> bool {
 /// Compares two path components, case-insensitively on Windows and macOS to match filesystem
 /// and [`FileMask`] semantics.
 fn components_eq(a: Component<'_>, b: Component<'_>) -> bool {
+    if a == b {
+        return true;
+    }
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        if let (Some(a), Some(b)) = (a.as_os_str().to_str(), b.as_os_str().to_str())
-            && (a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase())
-        {
-            return true;
+        if let (Some(a), Some(b)) = (a.as_os_str().to_str(), b.as_os_str().to_str()) {
+            return a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase();
         }
     }
-    a == b
+    false
 }
 
 /// Strips `scope_root` from `path` and rejects `.git` (both as `scope_root` and as any descendant
