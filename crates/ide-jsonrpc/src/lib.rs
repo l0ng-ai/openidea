@@ -259,6 +259,9 @@ pub trait Handler: Send + Sync + 'static {
     /// Called once the response to a `method` request is queued: what it sends follows the response.
     fn after_response(&self, _method: &str) {}
 
+    /// Called once the connection has closed, after its last notification.
+    fn on_closed(&self) {}
+
     /// Adjusts every message from the peer (responses included) before it is dispatched, e.g.
     /// to repair values the peer spells more loosely than the types that read them accept.
     fn normalize_incoming(&self, _message: &mut Value) {}
@@ -808,6 +811,7 @@ impl Peer {
                             }
                         }
                     }
+                    handler.on_closed();
                 })
                 .expect("spawn jsonrpc notification thread");
         }
