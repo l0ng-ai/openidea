@@ -232,6 +232,24 @@ end
       off();
     });
 
+    it("show a failure of any test an interpolated name stands for", () => {
+      const src =
+        'class HostTest < ActiveSupport::TestCase\n  [1, 2].each do |n|\n    test "adds #{n} items" do\n    end\n  end\nend\n';
+      const run = (statuses: Record<string, "passed" | "failed">) => {
+        const results = new TestResults();
+        results.apply(
+          Object.entries(statuses).map(([name, status]) => ({ type: "result", path: ["HostTest", name], status })),
+        );
+        recordTestStates(results);
+        return gutterTestState(target("HostTest#test_adds_#{n}_items", src), FILE);
+      };
+      expect(run({ test_drops_1_items: "failed" })).toBeNull();
+      expect(run({ test_adds_1_items: "failed", test_adds_2_items: "passed" })).toBe("failed");
+      // A run of the other one alone doesn't change that.
+      expect(run({ test_adds_2_items: "passed" })).toBe("failed");
+      expect(run({ test_adds_1_items: "passed", test_adds_2_items: "passed" })).toBe("passed");
+    });
+
     it("tell apart names that differ in an emoji", () => {
       const emoji =
         'class T < ActiveSupport::TestCase\n  test "party 🎉" do\n  end\n  test "party 🚀" do\n  end\nend\n';

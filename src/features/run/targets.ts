@@ -24,6 +24,7 @@ import { escapeRegExp } from "./testing/rerun";
 import { pestFilter, phpunitArgs, phpunitFilter } from "./testing/phpunit";
 import { frameworkFor } from "./testing";
 import {
+  railsTest,
   railsTestPattern,
   rubyHeredocLines,
   specExample,
@@ -437,20 +438,19 @@ function rubyTargets(lines: string[], specs: boolean): RunTarget[] {
       continue;
     }
     if (!owner?.test) continue;
-    const [, quote, literal = ""] = /^\s*test\s*\(?\s*(["'])((?:\\.|(?!\1)[^\\])+)\1/.exec(line) ?? [];
-    const description = literal.replace(quote === "'" ? /\\(['\\])/g : /\\(["'\\])/g, "$1");
-    const method =
-      /^\s*def\s+(test_\w*[?!]?)/.exec(line)?.[1] ?? description.replace(/\s+/g, "_").replace(/^(?=.)/, "test_");
-    if (method && method !== "test_") {
-      for (const f of frames) f.hasTests ||= f.group === undefined;
-      out.push({
-        line: i,
-        kind: "test",
-        name: `${fullName()}#${method}`,
-        path: [fullName(), method],
-        ...(description && { rubyTest: railsTestPattern(fullName(), description) }),
-      });
-    }
+    const test = railsTest(line);
+    const method = /^\s*def\s+(test_\w*[?!]?)/.exec(line)?.[1];
+    if (!test && (!method || method === "test_")) continue;
+    for (const f of frames) f.hasTests ||= f.group === undefined;
+    if (test === "unnamed") continue;
+    const name = test ? `test_${test.text.replace(/\s+/g, "_")}` : method!;
+    out.push({
+      line: i,
+      kind: "test",
+      name: `${fullName()}#${name}`,
+      path: [fullName(), name],
+      ...(test && { rubyTest: railsTestPattern(fullName(), test) }),
+    });
   }
   // A class or module that holds no tests is noise.
   return out
