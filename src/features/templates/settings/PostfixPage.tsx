@@ -341,6 +341,7 @@ export function PostfixPage() {
         </div>
         {selected && (
           <div className={styles.postfixDetails}>
+            <PostfixPreview template={selected} />
             {selectedCustom ? (
               <PostfixTemplateEditor
                 key={selectedCustom.id}
@@ -359,7 +360,6 @@ export function PostfixPage() {
                 />
               )
             )}
-            <PostfixPreview template={selected} />
           </div>
         )}
       </div>

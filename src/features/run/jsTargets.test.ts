@@ -71,6 +71,7 @@ describe("JS/TS gutter targets", () => {
     "test(name, 't')",
     "testing('t')",
     "items.test('t')",
+    "test(`a \\`\nb`, () => {})",
   ])("not a test: %s", (src) => {
     expect(detect(src)).toEqual([]);
   });
@@ -121,6 +122,27 @@ describe("JS/TS gutter targets", () => {
       return names.flatMap((name, i) => (pattern.test(name) ? [i] : []));
     });
     expect(selected).toEqual([[0, 1, 2, 3], [0, 1], [0], [2]]);
+  });
+
+  it.each([
+    [String.raw`'caf\u00e9 \u{1F600} \ud83d\ude00 \x41'`, "café 😀 😀 A"],
+    [String.raw`'a\tb\nc\0'`, "a\tb\nc\0"],
+    [String.raw`"doesn\'t \"quote\" C:\\new \d"`, `doesn't "quote" C:\\new d`],
+    [String.raw`'\\u0041 \\n'`, String.raw`\u0041 \n`],
+    ["'long \\\nname'", "long name"],
+    ["'long \\\r\nname'", "long name"],
+    ["`a\\tb \\`c\\``", "a\tb `c`"],
+    [String.raw`'half \ud83d'`, "half \ufffd"],
+    [String.raw`'\u{110000} \u12 \xg'`, String.raw`\u{110000} u12 xg`],
+  ])("reads the escapes of %s", (literal, name) => {
+    expect(detect(`it(${literal}, () => {});\nit('next', () => {});`).map((t) => t.path)).toEqual([[name], ["next"]]);
+  });
+
+  it("selects a test whose title has control characters without passing them on", () => {
+    const pattern = jsNamePattern(detect(String.raw`it('a\tb\nc\x00\x31', () => {});`)[0]!);
+    expect(pattern).not.toMatch(/\p{Cc}/u);
+    expect(new RegExp(pattern).test("a\tb\nc\x001")).toBe(true);
+    expect(new RegExp(pattern).test("atbnc01")).toBe(false);
   });
 
   it("joins the parts of a title", () => {

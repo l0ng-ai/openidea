@@ -406,6 +406,7 @@ doc_set_line_ending                          always             project_host bin
 doc_snapshot                                 always             project_host bindings async
 doc_sync_from_disk                           always             project_host bindings async
 docker_compose_op                            trusted            project_host bindings async
+docker_compose_scale                         trusted            project_host bindings async
 docker_container_op                          trusted            project_host bindings async
 docker_container_stats                       trusted            project_host bindings async
 docker_container_stats_stream                trusted            project_host bindings async
@@ -576,6 +577,7 @@ lsp_doc_comment_stub                         trusted_file       project_host bin
 lsp_document_colors                          trusted_file       project_host bindings async
 lsp_document_highlights                      trusted_file       project_host bindings async
 lsp_document_links                           trusted_file       project_host bindings async
+lsp_document_schemas                         trusted_file       project_host bindings async
 lsp_document_servers                         always             project_host bindings sync
 lsp_edit_argument                            trusted_file       project_host bindings async
 lsp_editable_arguments                       trusted_file       project_host bindings async

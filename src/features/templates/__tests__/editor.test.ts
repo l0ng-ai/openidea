@@ -50,7 +50,13 @@ import { setInvokeRoute } from "@/platform/tauriCore";
 import { completionExtension } from "@/editor/lsp/completion";
 import { tabKeymap } from "@/editor/core/cm/smartKeys";
 import { liveTemplates, removeTemplate, saveTemplate } from "../live/store";
-import { resetPostfixOverride, savePostfixOverride, updatePostfixSettings } from "../postfix/store";
+import {
+  removeCustomPostfixTemplate,
+  resetPostfixOverride,
+  saveCustomPostfixTemplate,
+  savePostfixOverride,
+  updatePostfixSettings,
+} from "../postfix/store";
 
 const MODES: Record<string, string> = {
   typescript: "TypeScript",
@@ -460,6 +466,25 @@ it.each([
   expect(expandPostfixAtCaret(v)).toBe(true);
   await tick();
   expect(v.state.doc.toString()).toBe(expected);
+});
+
+it("keeps the indentation of a multi-line expression in a custom postfix template indented with spaces", async () => {
+  const id = "custom.py.lock";
+  saveCustomPostfixTemplate({
+    id,
+    group: "py",
+    key: "lock",
+    description: "",
+    body: "with lock:\n    $EXPR$$END$",
+  });
+  try {
+    const v = await editor("python", "def f():\n    foo(\n        a,\n    ).lock");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("def f():\n    with lock:\n        foo(\n            a,\n        )");
+  } finally {
+    removeCustomPostfixTemplate(id);
+  }
 });
 
 describe("C# postfix templates", () => {
