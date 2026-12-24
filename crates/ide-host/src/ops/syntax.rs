@@ -197,8 +197,8 @@ pub async fn syntax_structural_ranges(
     on_doc(host, window, doc, request, move |s, snap, c| s.structural_ranges(snap, pos, c)).await
 }
 
-/// The statement at `pos` written with the opposite keyword where that reads better (Ruby's
-/// `if !a` as `unless a`), or nothing.
+/// The code at `pos` written the other way (Ruby's `if !a` as `unless a`, `{ }` as `do end`), or
+/// nothing.
 #[command(trust = always)]
 pub async fn syntax_rewrite_at(
     host: &Host,

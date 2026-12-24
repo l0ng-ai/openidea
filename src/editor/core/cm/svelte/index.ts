@@ -20,6 +20,7 @@ import { componentTagNames } from "../customTags";
 import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "../htmlScripts";
 import { sassParser } from "../sassParser";
 import { blockFoldAt, blockIndent } from "./blocks";
+import { svelteCloseBlock } from "./closeBlock";
 import { expressionParser, genericsParser, tsParser } from "./expression";
 import { maskExpressions, scanExpressions, type Expression } from "./scan";
 
@@ -183,5 +184,6 @@ export function svelte(): LanguageSupport {
     foldService.of(blockFoldAt),
     indentService.of((cx, pos) => (svelteLanguage.isActiveAt(cx.state, pos) ? blockIndent(cx, pos) : undefined)),
     svelteLanguage.data.of({ indentOnInput: /^\s*\{\s*[:/][a-z][^}]*\}$/ }),
+    svelteCloseBlock,
   ]);
 }

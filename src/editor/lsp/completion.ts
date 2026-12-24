@@ -1040,8 +1040,30 @@ interface Remainder {
 }
 
 const remainders = new WeakMap<EditorView, Remainder>();
+/** How long an answer nobody took stays available, so a later lookup doesn't reuse an old one. */
+const REMAINDER_KEPT_MS = 1000;
+
+/** The answer on its way that also serves `pos`: asked for there, or earlier in the word being typed. */
+function remainderAt(view: EditorView | undefined, state: EditorState, pos: number): Remainder | null {
+  const pending = view && remainders.get(view);
+  if (!pending) return null;
+  if (pending.doc === state.doc && pending.pos === pos) return pending;
+  const typed = pos - pending.pos;
+  if (typed <= 0 || state.doc.length - pending.doc.length !== typed) return null;
+  const word = new CompletionContext(state, pos, false).matchBefore(WORD_BEFORE);
+  if (!word || word.from > pending.pos) return null;
+  const inserted = state.doc.slice(pending.pos, pos);
+  return pending.doc.replace(pending.pos, pending.pos, inserted).eq(state.doc) ? pending : null;
+}
+
+function dropRemainder(view: EditorView, remainder: Remainder) {
+  if (remainders.get(view) === remainder) remainders.delete(view);
+}
+
 /** Results made of the plugins' items alone; the language server's follow. */
 const earlyResults = new WeakSet<CompletionResult>();
+/** Incomplete results the server gave for less of the word than is typed by now. */
+const outdatedResults = new WeakSet<CompletionResult>();
 
 async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionResult | null> {
   const doc = ctx.state.facet(lspDoc);
@@ -1062,10 +1084,11 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   if (!occurrence && !ctx.explicit && word && !trigger && /^\d/.test(word.text)) return null;
   const smart = ctx.state.field(smartLookup, false) ?? false;
   if (!occurrence && !ctx.explicit && completionBackoff.active(doc.doc)) return smart ? null : fallback(ctx);
-  const pending = ctx.view && remainders.get(ctx.view);
-  const remainder = pending && pending.doc === ctx.state.doc && pending.pos === ctx.pos ? pending : null;
-  if (ctx.view) remainders.delete(ctx.view);
-  if (!remainder) cancelInflight();
+  const remainder = remainderAt(ctx.view, ctx.state, ctx.pos);
+  if (!remainder) {
+    if (ctx.view) remainders.delete(ctx.view);
+    cancelInflight();
+  }
   const id = remainder?.id ?? nextRequestId();
   inflight = id;
   ctx.addEventListener("abort", () => {
@@ -1091,6 +1114,8 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
       list = { isIncomplete: false, items };
     } else if (remainder) {
       list = await remainder.list;
+      // After a newer keystroke, the lookup for that one takes the answer.
+      if (ctx.view?.state.doc === ctx.state.doc) dropRemainder(ctx.view, remainder);
     } else {
       let showEarly: (list: ServerList) => void = () => {};
       const first = new Promise<ServerList>((resolve) => (showEarly = resolve));
@@ -1108,8 +1133,13 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
       );
       list = await Promise.race([all, first.then((items) => ((early = true), items))]);
       if (early && ctx.view) {
-        all.catch(() => {});
-        remainders.set(ctx.view, { doc: ctx.state.doc, pos: ctx.pos, id, sent, list: all });
+        const { view } = ctx;
+        const rest: Remainder = { doc: ctx.state.doc, pos: ctx.pos, id, sent, list: all };
+        remainders.set(view, rest);
+        all.then(
+          () => setTimeout(() => dropRemainder(view, rest), REMAINDER_KEPT_MS),
+          () => dropRemainder(view, rest),
+        );
         // The only item so far need not be the only one.
         explicitPending.delete(ctx.view);
       }
@@ -1137,7 +1167,9 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   // only the `c` after the hyphen; CodeMirror matches a one-character pattern only
   // at the start of a label, so filtering on `c` drops `items-center`.
   const completionFrom =
-    (sent.text === ctx.state.doc ? serverTokenStart(list.items, ctx.state.doc, ctx.pos, wordFrom) : null) ?? wordFrom;
+    (sent.text === (remainder?.doc ?? ctx.state.doc)
+      ? serverTokenStart(list.items, sent.text, sent.pos, wordFrom)
+      : null) ?? wordFrom;
   const typed = ctx.state.sliceDoc(completionFrom, ctx.pos);
   let lower: ReadonlySet<CompletionItem> = new Set();
   if (smart) {
@@ -1212,6 +1244,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   };
   if (list.isIncomplete && result.validFor) incompleteResults.add(result);
   if (early) earlyResults.add(result);
+  if (list.isIncomplete && remainder && remainder.pos !== ctx.pos) outdatedResults.add(result);
   return result;
 }
 
@@ -1260,6 +1293,26 @@ function refreshing(
 }
 
 /**
+ * `result` with its option for the same item as `kept` replaced by `kept` itself, since CodeMirror
+ * keeps the selection on an identical option only; `null` when it doesn't list that item.
+ */
+function keepingOption(result: CompletionResult, kept: Completion): CompletionResult | null {
+  const { lsp } = kept as Partial<LspCompletion>;
+  // A live template belongs to another source, whose list stays.
+  if (!lsp) return result;
+  const at = result.options.findIndex((option) => {
+    const other = (option as Partial<LspCompletion>).lsp;
+    return (
+      option.label === kept.label &&
+      option.displayLabel === kept.displayLabel &&
+      other?.kind === lsp.kind &&
+      other?.detail === lsp.detail
+    );
+  });
+  return at < 0 ? null : { ...result, options: result.options.map((option, i) => (i === at ? kept : option)) };
+}
+
+/**
  * Asks the server again for the editor's current text, unless already asked for it. After an early
  * list, `source` answers with the rest of the same request instead.
  */
@@ -1267,9 +1320,9 @@ function askAgain(view: EditorView, explicit: boolean, source: CompletionSource,
   const { state } = view;
   const pos = state.selection.main.head;
   const asked = refreshes.get(view);
+  const rest = remainderAt(view, state, pos);
   if (afterEarly) {
-    const rest = remainders.get(view);
-    if (!rest || rest.doc !== state.doc || rest.pos !== pos) return;
+    if (!rest) return;
   } else if (asked && asked.doc === state.doc && asked.pos === pos) return;
   if (!completionStatus(state)) return;
   const refresh: Refresh = { doc: state.doc, pos };
@@ -1281,8 +1334,12 @@ function askAgain(view: EditorView, explicit: boolean, source: CompletionSource,
       // A newer keystroke asks again; a lookup the user moved through keeps its selection; a failed
       // request keeps the list on screen.
       if (!result || !current() || !view.dom.isConnected || view.composing) return;
-      if (!completionStatus(view.state) || (selectedCompletionIndex(view.state) ?? 0) > 0) return;
-      refresh.fresh = result;
+      if (!completionStatus(view.state)) return;
+      // The rest of an early list joins it around the item the user moved to.
+      const moved = (selectedCompletionIndex(view.state) ?? 0) > 0 ? selectedCompletion(view.state) : null;
+      const fresh = moved && rest ? keepingOption(result, moved) : moved ? null : result;
+      if (!fresh) return;
+      refresh.fresh = fresh;
       // A typing transaction with no change makes the list consult `update`, which hands it over.
       const swapIn = () =>
         view.dispatch({ annotations: [Transaction.userEvent.of("input.type"), Transaction.addToHistory.of(false)] });
@@ -1626,6 +1683,13 @@ function gated(source: CompletionSource, exact = false): CompletionSource {
         if (!sorted.options.length) return gatedSelf(ctx);
         setTimeout(() => askAgain(view, ctx.explicit, gatedSelf, true), 0);
         return refreshing(sorted, view, ctx.explicit, gatedSelf);
+      }
+      if (view && outdatedResults.has(r)) {
+        setTimeout(() => {
+          if (refreshes.get(view)?.fresh) return;
+          refreshes.delete(view);
+          askAgain(view, ctx.explicit, gatedSelf);
+        }, 0);
       }
       if (!incompleteResults.has(r)) return sorted;
       return ctx.view ? refreshing(sorted, ctx.view, ctx.explicit, gatedSelf) : { ...sorted, update: undefined };

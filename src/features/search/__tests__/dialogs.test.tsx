@@ -1101,6 +1101,28 @@ describe("Find in Files dialog", () => {
   });
 });
 
+it("answers the Actions tab immediately instead of waiting for the debounce", async () => {
+  const dispose = registerAction({
+    id: "test.immediate",
+    title: "Order Immediate",
+    category: "Test",
+    run: () => {},
+  });
+  try {
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("actions"));
+    await act(async () => {});
+    const input = screen.getByRole("combobox", { name: "Search query" });
+    fireEvent.change(input, { target: { value: "ord imm" } });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(document.getElementById("se-results")!.textContent).toContain("Order Immediate");
+  } finally {
+    act(dispose);
+  }
+});
+
 it("restarts a custom query restored before its debounce expires", async () => {
   let resolve!: (page: import("@/bindings").PluginSearchPage) => void;
   const search = vi

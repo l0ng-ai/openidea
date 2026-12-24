@@ -45,6 +45,7 @@ import { docCommentStubExtension } from "./docCommentStub";
 import { formatBlockRange } from "./format";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
+import { installJavaModuleNavigationEvents } from "./javaModuleNavigation";
 import { installAvailabilityEvents } from "./availability";
 import { registerActionsOnSave, registerFormatOnSave, registerLspActions } from "./actions";
 import { lspTheme } from "./theme";
@@ -207,6 +208,7 @@ export function activate(): () => void {
     installAvailabilityEvents(),
     installConfigurationNavigationEvents(),
     installDocumentationAutoUpdate(),
+    installJavaModuleNavigationEvents(),
     registerEditorContribution({
       id: "lsp",
       order: 50,
