@@ -4,6 +4,7 @@ import { automatedTaskVisible, latestAutomatedTaskIds, useAutomations } from "./
 import { groupMembers, pinnedMembers, statusGroups } from "./organize";
 import { useAgents, useListedTasks } from "./storeState";
 import { swarmListTasks, useSwarms } from "./swarm";
+import { useTaskListOptions } from "./taskListOptions";
 import { matchTask } from "./taskSearch";
 
 /** Swarm members by their coordinator's task, and the ids that list under one. */
@@ -31,6 +32,7 @@ export function useTaskList(query: string, phoneBranch?: string | null) {
   const tasks = useMemo(() => swarmListTasks(taskRecords, swarms), [taskRecords, swarms]);
   const unread = useAgents((s) => s.unread);
   const organize = useAgents((s) => s.organize);
+  const sortBy = useTaskListOptions((s) => s.sortBy);
   const automatedRunFilter = useAutomations((s) => s.automatedRunFilter);
   // While searching: the matching tasks of every section, collapsed ones included; empty sections go.
   const matches = useMemo(() => {
@@ -64,10 +66,10 @@ export function useTaskList(query: string, phoneBranch?: string | null) {
     return {
       pinned: pinnedMembers(all, organize),
       custom: organize.groups
-        .map((group) => ({ group, tasks: groupMembers(all, organize, group.id) }))
+        .map((group) => ({ group, tasks: groupMembers(all, organize, group.id, sortBy) }))
         .filter((section) => !matches || section.tasks.length),
-      groups: statusGroups(all, organize),
+      groups: statusGroups(all, organize, sortBy),
     };
-  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated, swarmMembers]);
+  }, [tasks, organize, sortBy, matches, unread, automatedRunFilter, latestAutomated, swarmMembers]);
   return { tasks, unread, organize, matches, swarmMembers, ...sections };
 }

@@ -10,6 +10,7 @@ import type {
   InterruptionReason,
 } from "@/bindings";
 import { isIconName, logoIcon, type IconName } from "@/ui/icons";
+import type { TaskSortBy } from "./taskListOptions";
 
 export const SESSION_KIND = "agent-session";
 export const COMPARE_KIND = "agent-compare";
@@ -264,16 +265,17 @@ export function taskDisplayTitle(task: Pick<AgentTask, "title" | "automation">):
   return task.title;
 }
 
-/** Active sections sort by creation time (newest first) so turns don't reshuffle rows. */
+/** Active sections sort by creation time by default (newest first) so turns don't reshuffle rows. */
 export const compareTaskCreated = (a: AgentTask, b: AgentTask): number =>
   (b.createdMs ?? b.updatedMs ?? 0) - (a.createdMs ?? a.updatedMs ?? 0) || (b.updatedMs ?? 0) - (a.updatedMs ?? 0);
 
-/** Archived tasks sort by last update (newest first) so a just-archived task appears at the top. */
+/** Last-update order (newest first), with creation time as a deterministic tie-breaker. */
 export const compareTaskUpdated = (a: AgentTask, b: AgentTask): number =>
-  (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0);
+  (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0) || (b.createdMs ?? 0) - (a.createdMs ?? 0);
 
-export function groupTasks(tasks: Iterable<AgentTask>): TaskGroup[] {
+export function groupTasks(tasks: Iterable<AgentTask>, sortBy: TaskSortBy = "created"): TaskGroup[] {
   const list = [...tasks];
+  const compareActive = sortBy === "updated" ? compareTaskUpdated : compareTaskCreated;
   return GROUPS.map(([status, label]) => ({
     status,
     label,
@@ -284,7 +286,7 @@ export function groupTasks(tasks: Iterable<AgentTask>): TaskGroup[] {
           ? compareTaskUpdated
           : status === "automated"
             ? (a, b) => taskAttentionRank(a) - taskAttentionRank(b) || compareTaskUpdated(a, b)
-            : compareTaskCreated,
+            : compareActive,
       ),
   })).filter((g) => g.tasks.length > 0);
 }
