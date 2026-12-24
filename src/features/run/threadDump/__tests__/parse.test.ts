@@ -3,6 +3,8 @@ import { isThreadDump, parseThreadDump } from "../parse";
 import jdk11Sync from "../__fixtures__/jdk11-sync.txt?raw";
 import jdk17Juc from "../__fixtures__/jdk17-juc.txt?raw";
 import jdk21Mixed from "../__fixtures__/jdk21-mixed.txt?raw";
+import jdk25Clinit from "../__fixtures__/jdk25-clinit.txt?raw";
+import jdk25ClinitLocks from "../__fixtures__/jdk25-clinit-locks.txt?raw";
 import jdk25None from "../__fixtures__/jdk25-none.txt?raw";
 import jdk25Sync from "../__fixtures__/jdk25-sync.txt?raw";
 
@@ -151,6 +153,119 @@ ${cycle("a", "b")}${cycle("c", "d")}Found 2 deadlocks.
     ]);
     expect(dump.threads.map((t) => t.name)).toEqual(["a", "c"]);
     expect(dump.threads.every((t) => t.deadlocked)).toBe(true);
+  });
+
+  it("finds two classes whose static initializers wait for each other", () => {
+    expect(jdk25Clinit).not.toContain("Java-level deadlock");
+    const dump = parsed(jdk25Clinit);
+    expect(dump.deadlocks).toEqual([
+      [
+        {
+          thread: "init-config",
+          waitsFor: "Class initialization monitor for ClassInit$Registry",
+          heldBy: "init-registry",
+        },
+        {
+          thread: "init-registry",
+          waitsFor: "Class initialization monitor for ClassInit$Config",
+          heldBy: "init-config",
+        },
+      ],
+    ]);
+    // late-reader waits for the deadlocked classes, but no thread waits for it.
+    expect(thread(jdk25Clinit, "late-reader").waitsOn).toBe("Class initialization monitor for ClassInit$Config");
+    expect(dump.threads.filter((t) => t.deadlocked).map((t) => t.name)).toEqual(["init-config", "init-registry"]);
+  });
+
+  it("finds a static initializer that waits for a lock whose owner waits for the class", () => {
+    const cycles = parsed(jdk25ClinitLocks).deadlocks.map((links) => links.map((l) => [l.thread, l.waitsFor]));
+    expect(cycles).toEqual([
+      [
+        ["monitor-init", expect.stringMatching(/^java\.lang\.Object <0x/)],
+        ["monitor-owner", "Class initialization monitor for Locks$UsesMonitor"],
+      ],
+      [
+        ["lock-init", expect.stringMatching(/ReentrantLock\$NonfairSync <0x/)],
+        ["lock-owner", "Class initialization monitor for Locks$UsesLock"],
+      ],
+    ]);
+  });
+
+  it("reports no deadlock while a static initializer is only slow", () => {
+    const slow = jdk25Clinit.replace("- waiting on the Class initialization monitor for ClassInit$Registry", "");
+    expect(slow).not.toBe(jdk25Clinit);
+    expect(parsed(slow).deadlocks).toEqual([]);
+    expect(parsed(slow).threads.some((t) => t.deadlocked)).toBe(false);
+  });
+
+  it("lists the JVM's deadlocks once, next to one of static initializers", () => {
+    const at = jdk25Sync.indexOf("Found one Java-level deadlock:");
+    const both = `${jdk25Sync.slice(0, at)}${jdk25Clinit.slice(jdk25Clinit.indexOf('"init-config"'))}\n${jdk25Sync.slice(at)}`;
+    expect(parsed(both).deadlocks.map((links) => links.map((l) => l.thread))).toEqual([
+      ["sync-1", "sync-2"],
+      ["init-config", "init-registry"],
+    ]);
+  });
+
+  describe("a static-initializer deadlock next to other threads", () => {
+    const block = (name: string, state: string, ...lines: string[]) =>
+      `"${name}" #7 [7] prio=5 os_prio=0 tid=0x7 nid=7\n   java.lang.Thread.State: ${state}\n${lines.map((l) => `\t${l}\n`).join("")}`;
+    const text = (...blocks: string[]) => `Full thread dump VM (25):\n\n${blocks.join("\n")}`;
+    const names = (dump: string) => parsed(dump).deadlocks.map((links) => links.map((l) => l.thread));
+    const waitFor = (name: string) => `- waiting on the Class initialization monitor for ${name}`;
+    const LOCKED = "- locked <0x0a> (a java.lang.Object)";
+    const init = block(
+      "init",
+      "BLOCKED (on object monitor)",
+      "at K.<clinit>(K.java:3)",
+      "- waiting to lock <0x0a> (a java.lang.Object)",
+    );
+    const owner = block("owner", "RUNNABLE", "at App.run(App.java:9)", waitFor("K"), LOCKED);
+
+    it.each([
+      ["waits for a notify", "WAITING (on object monitor)", "- waiting on <0x0a> (a java.lang.Object)"],
+      ["waits on an unreadable object", "WAITING (on object monitor)", "- waiting on <no object reference available>"],
+      [
+        "gets the monitor back",
+        "BLOCKED (on object monitor)",
+        "- waiting to re-lock in wait() <0x0a> (a java.lang.Object)",
+      ],
+    ])("does not take a thread that %s for the monitor's owner", (_, state, line) => {
+      const waiter = block(
+        "waiter",
+        state,
+        "at java.lang.Object.wait0(Native Method)",
+        line,
+        "at App.idle(App.java:4)",
+        LOCKED,
+      );
+      expect(names(text(waiter, init, owner))).toEqual([["init", "owner"]]);
+      expect(names(text(init, owner, waiter))).toEqual([["init", "owner"]]);
+    });
+
+    it("does not guess between two classes of one name", () => {
+      const other = block("other", "RUNNABLE", "at K.<clinit>(K.java:3)", waitFor("L"));
+      expect(names(text(init, owner, other))).toEqual([]);
+      const running = block("running", "RUNNABLE", "at K.<clinit>(K.java:3)");
+      expect(names(text(init, owner, running))).toEqual([]);
+    });
+
+    it("keeps the dumps of a pasted log apart", () => {
+      expect(names(`${text(owner)}\n${text(init)}`)).toEqual([]);
+      expect(names(`${text(init, owner)}\n${text(init, owner)}`)).toHaveLength(2);
+      const before = block("init", "RUNNABLE", "at K.<clinit>(K.java:2)");
+      expect(parsed(`${text(before)}\n${text(init, owner)}`).threads.map((t) => t.deadlocked)).toEqual([
+        false,
+        true,
+        true,
+      ]);
+    });
+
+    it("marks an unnamed thread", () => {
+      const dump = parsed(text(init, owner.replace('"owner"', '""')));
+      expect(dump.deadlocks[0]?.map((l) => l.thread)).toEqual(["init", "#7"]);
+      expect(dump.threads.every((t) => t.deadlocked)).toBe(true);
+    });
   });
 
   it("returns null when there is no thread header", () => {

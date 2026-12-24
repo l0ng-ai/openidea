@@ -681,7 +681,7 @@ export const commands = {
 	 *  background, reporting progress on `on_progress`; cancellable with `cancel_request(request)`.
 	 *  Returns the refreshed model, none with `skip_model` (a reload of several members wants only
 	 *  the last one's); a failed build is reported in its `syncError`. With `changed_only` (an
-	 *  automatic reload) Maven runs only on the top-level projects whose inputs changed.
+	 *  automatic reload) a top-level Maven project with the inputs of a recent sync keeps its results.
 	 */
 	buildSync: (tool: BuildTool, request: RequestId, offline: boolean, profiles: string[], buildDir: string | null, onProgress: Channel<SyncProgress>, skipModel: boolean, changedOnly: boolean) => typedError<{
 	maven: MavenModel | null,
@@ -1640,7 +1640,11 @@ export const commands = {
 	lspCodeLens: (doc: DocId, implementations: boolean) => typedError<CodeLens[], IdeError>(__TAURI_INVOKE("lsp_code_lens", { doc, implementations })),
 	/**  How the server that reported `color` writes it with new components. */
 	lspColorPresentations: (doc: DocId, color: DocumentColor) => typedError<ColorPresentation[], IdeError>(__TAURI_INVOKE("lsp_color_presentations", { doc, color })),
-	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null, onEarly: Channel<CompletionList_Serialize>) => typedError<CompletionList_Serialize, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger, onEarly })),
+	/**
+	 *  `on_early` receives the plugins' items when the language server is slower than they are; the
+	 *  answer that follows holds them again, merged with the server's.
+	 */
+	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null, onEarly: Channel<CompletionList_Deserialize>) => typedError<CompletionList_Serialize, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger, onEarly })),
 	/**  The XML documentation comment stub for the `///` typed just before `pos` (Roslyn). */
 	lspDocCommentStub: (doc: DocId, pos: Pos, tabSize: number, insertSpaces: boolean) => typedError<{
 	range: Range,
@@ -1782,24 +1786,6 @@ export const commands = {
 	start: Pos,
 	end: Pos,
 } | null, IdeError>(__TAURI_INVOKE("lsp_prepare_rename", { doc, pos })),
-	lspPrepareTypeHierarchy: (doc: DocId, pos: Pos) => typedError<{
-	name: string,
-	kind: SymbolKind,
-	detail: string | null,
-	/**  File path, or the URI of a virtual document (see `uri`). */
-	path: IpcPath,
-	/**  Set for non-`file:` items (library classes). */
-	uri?: string | null,
-	range: Range,
-	selectionRange: Range,
-	/**  Call sites, for call hierarchy. */
-	fromRanges: Range[],
-	/**
-	 *  The file of `from_ranges` when it is not the item's own: for an outgoing call, the
-	 *  file of the prepared item that makes it (a path, or the URI of a virtual document).
-	 */
-	fromPath?: IpcPath | null,
-} | null, IdeError>(__TAURI_INVOKE("lsp_prepare_type_hierarchy", { doc, pos })),
 	/**
 	 *  References of the symbol at `pos`. `project_wide` also searches project files
 	 *  outside the language server's analysis scope; bulk scans over many symbols
@@ -1836,6 +1822,11 @@ export const commands = {
 	lspRestartNamed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart_named", { name })),
 	/**  Puts the working copy back on `path`'s servers when a revision pane goes away, so the pane's session never outlives it (a file nobody else has open closes with the pane and needs no restore). */
 	lspRestoreRevision: (path: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("lsp_restore_revision", { path })),
+	/**
+	 *  [`lsp_type_hierarchy`] with the type it is for. A command of its own: clients and servers of
+	 *  other builds expect the list from that one.
+	 */
+	lspRootedTypeHierarchy: (request: RequestId, doc: DocId, pos: Pos, direction: HierarchyDirection) => typedError<TypeHierarchy, IdeError>(__TAURI_INVOKE("lsp_rooted_type_hierarchy", { request, doc, pos, direction })),
 	lspSemanticTokens: (doc: DocId) => typedError<{
 	/**  Flattened `[line, col, len, typeIdx, modifierBits]` quintuples (absolute). */
 	data: number[],
@@ -3481,13 +3472,13 @@ export const commands = {
 	ancestors: SyntaxNode[],
 } | null, IdeError>(__TAURI_INVOKE("syntax_node_at", { doc, range, request })),
 	/**
-	 *  The statement at `pos` written with the opposite keyword where that reads better (Ruby's
-	 *  `if !a` as `unless a`), or nothing.
+	 *  The code at `pos` written the other way (Ruby's `if !a` as `unless a`, `{ }` as `do end`), or
+	 *  nothing.
 	 */
 	syntaxRewriteAt: (doc: DocId, pos: Pos, request: number | null) => typedError<{
-	/**  The keyword now, e.g. `if`. */
+	/**  The keyword now, e.g. `if`, or the pair of delimiters, e.g. `{ }`. */
 	from: string,
-	/**  The keyword after `edits`, e.g. `unless`. */
+	/**  The keyword after `edits`, e.g. `unless` or `do end`. */
 	to: string,
 	/**  Edits of the document that do not overlap, the keyword's first. */
 	edits: TextEdit[],
@@ -7465,6 +7456,8 @@ export type AppearanceSettings_Deserialize = {
 	treeStickyScrollMaxRows?: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling?: boolean,
+	/**  macOS: how far a step of a notched mouse wheel scrolls, in percent (10–400) of the system's distance. */
+	mouseWheelSpeed?: number,
 	fullPathInTitle?: boolean,
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames?: boolean,
@@ -7566,6 +7559,8 @@ export type AppearanceSettings_Serialize = {
 	treeStickyScrollMaxRows: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling: boolean,
+	/**  macOS: how far a step of a notched mouse wheel scrolls, in percent (10–400) of the system's distance. */
+	mouseWheelSpeed: number,
 	fullPathInTitle: boolean,
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames: boolean,
@@ -10558,7 +10553,7 @@ export type DbTableDetails = {
 	owner?: string | null,
 	/**
 	 *  The table's tablespace. When it names none: the database's default one (PostgreSQL), or
-	 *  empty (MySQL).
+	 *  empty (MySQL). On SQL Server the filegroup, `None` for a partitioned table.
 	 */
 	tablespace?: string | null,
 	/**
@@ -10570,11 +10565,15 @@ export type DbTableDetails = {
 	engines?: string[] | null,
 	/**
 	 *  The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
-	 *  its TOAST table's prefixed `toast.`; MySQL's row format and create options. `None` on the
-	 *  engines without any.
+	 *  its TOAST table's prefixed `toast.`; MySQL's row format and create options; SQL Server's
+	 *  `data_compression`, `mixed` or `mixed columnstore` when the partitions differ. `None` on
+	 *  the engines without any.
 	 */
 	storageOptions?: ([string, string])[] | null,
-	/**  The partition key (`RANGE (created)`); `None` when the table isn't partitioned. */
+	/**
+	 *  The partition key (`RANGE (created)`), or SQL Server's partition scheme and column
+	 *  (`by_year (created)`); `None` when the table isn't partitioned.
+	 */
 	partitioning?: string | null,
 	/**  Whether the table is logged, unlogged or temporary (PostgreSQL). */
 	persistence?: DbPersistence | null,
@@ -23575,11 +23574,11 @@ export type SyntaxNodeSnapshot = {
 	parent: number | null,
 };
 
-/**  A statement written with another keyword (`rewrite_at`), the meaning unchanged. */
+/**  Code written with other keywords (`rewrite_at`), the meaning unchanged. */
 export type SyntaxRewrite = {
-	/**  The keyword now, e.g. `if`. */
+	/**  The keyword now, e.g. `if`, or the pair of delimiters, e.g. `{ }`. */
 	from: string,
-	/**  The keyword after `edits`, e.g. `unless`. */
+	/**  The keyword after `edits`, e.g. `unless` or `do end`. */
 	to: string,
 	/**  Edits of the document that do not overlap, the keyword's first. */
 	edits: TextEdit[],
@@ -24382,6 +24381,12 @@ export type TurnUsageSummary_Serialize = {
 
 /**  What sets a `Class` symbol apart for its icon; the kind stays `Class`, so nothing that treats classes alike changes. */
 export type TypeFlavor = "object" | "annotation" | "abstract";
+
+export type TypeHierarchy = {
+	/**  The type the hierarchy is for; `None` when the server prepared several at the position. */
+	root?: HierarchyItem | null,
+	items: HierarchyItem[],
+};
 
 export type TypeKind = "class" | "interface" | "struct" | "delegate" | "enum";
 

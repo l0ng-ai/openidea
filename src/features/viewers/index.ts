@@ -58,6 +58,7 @@ import { markdownGenerateEntries } from "./markdown/generate";
 import { registerMarkdownLiveSource } from "./markdown/live";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
 import { omitHeadingIntentions } from "./markdown/omitHeading";
+import { outdatedTableInspection } from "./markdown/outdatedTable";
 import { reformatTableIntentions } from "./markdown/reformatTable";
 import { tableEditIntentions } from "./markdown/tableEdits";
 import { tableNavigationKeys } from "./markdown/tableNavigation";
@@ -333,6 +334,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "markdown.omitHeading",
       extensions: ({ language }) => (language === "markdown" ? asyncIntentionProviders.of(omitHeadingIntentions) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.outdatedTableOfContents",
+      extensions: (doc) => (doc.language === "markdown" ? outdatedTableInspection(doc) : []),
     }),
     registerEditorContribution({
       id: "markdown.tableNavigation",

@@ -1120,7 +1120,7 @@ fn cached_maven_sources(
 /// background, reporting progress on `on_progress`; cancellable with `cancel_request(request)`.
 /// Returns the refreshed model, none with `skip_model` (a reload of several members wants only
 /// the last one's); a failed build is reported in its `syncError`. With `changed_only` (an
-/// automatic reload) Maven runs only on the top-level projects whose inputs changed.
+/// automatic reload) a top-level Maven project with the inputs of a recent sync keeps its results.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn build_sync(
