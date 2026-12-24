@@ -9247,6 +9247,7 @@
   "Incomplete": "Incomplete",
   "Receiving binary response": "Receiving binary response",
   "Copy string literal content to clipboard": "Copy string literal content to clipboard",
+  "Convert to variable annotation": "Convert to variable annotation",
   "file mask applied to results only": "file mask applied to results only",
   "1-{last} loaded": "1-{last} loaded",
   "Cancel Loading": "Cancel Loading",

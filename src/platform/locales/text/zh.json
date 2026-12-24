@@ -16006,6 +16006,7 @@
   "Incomplete": "未完成",
   "Receiving binary response": "正在接收二进制响应",
   "Copy string literal content to clipboard": "将字符串字面量内容复制到剪贴板",
+  "Convert to variable annotation": "转换为变量注解",
   "file mask applied to results only": "文件掩码仅应用于结果",
   "1-{last} loaded": "已加载 1-{last} 行",
   "Cancel Loading": "取消加载",

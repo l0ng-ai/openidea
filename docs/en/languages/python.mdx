@@ -170,6 +170,10 @@ With the caret in a simple `for` loop, `⌥⏎` / `Alt+Enter` offers **Transform
 
 With the caret inside a string literal, `⌥⏎` / `Alt+Enter` offers **Copy string literal content to clipboard**. It copies the string's value: escape sequences such as `\n`, `\t`, `\xHH`, `\uXXXX` and octal escapes are decoded, while raw strings keep their backslashes. Triple-quoted, bytes and implicitly concatenated literals are supported, and concatenated parts are copied as one joined string. In an f-string, each `{...}` replacement field becomes `?` and doubled braces become single braces. The action works in read-only files and does not change the document.
 
+### Type comments
+
+With the caret on an assignment that ends in a type comment, `⌥⏎` / `Alt+Enter` offers **Convert to variable annotation**: `x = []  # type: List[int]` becomes `x: List[int] = []`. A comment after the type, such as `# type: ignore`, stays. Python evaluates the annotations of module and class variables, so a type that may fail there is put in quotes: one that uses a name not defined yet or imported only under `if TYPE_CHECKING:`, or syntax such as `int | None` that is newer than the oldest Python `requires-python` allows. The action is not offered for several targets (`a, b = …` or `a = b = …`), for a `global` name, or in a class where the annotation would add a field: a `NamedTuple`, a `msgspec.Struct` or a class with a decorator, such as a dataclass.
+
 ### Triple-quoted strings
 
 With the caret inside a triple-quoted string that is not a docstring, `⌥⏎` / `Alt+Enter` offers **Convert triple-quoted string to single-quoted string**. A single-line `"""abc"""` becomes `"abc"`. A multi-line string splits into adjacent quoted strings with `\n` escapes inside parentheses: `"""a\nb"""` becomes `("a\n"\n"b")`. Raw strings split into chunks that alternate the quote character and join the lines with non-raw `'\n'` separators; a raw line ending with an odd number of backslashes is left alone. Implicit concatenations convert all their parts. Docstrings and template strings are not converted, and neither are raw f-strings with replacement fields.
