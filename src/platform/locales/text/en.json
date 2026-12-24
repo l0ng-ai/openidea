@@ -1,5 +1,6 @@
 {
   "Refactor": "Refactor",
+  "1-{last} loaded": "1-{last} loaded",
   "The file changed meanwhile": "The file changed meanwhile",
   "Invert Boolean": "Invert Boolean",
   "Other files could not be searched for '{name}'. Only the current file is updated.": "Other files could not be searched for '{name}'. Only the current file is updated.",
@@ -1003,6 +1004,7 @@
   "Can't move '{name}' to the Trash: {reason}. Delete it permanently?": "Can't move '{name}' to the Trash: {reason}. Delete it permanently?",
   "Can't move {count} items to the Trash: {reason}. Delete them permanently?": "Can't move {count} items to the Trash: {reason}. Delete them permanently?",
   "Cancel": "Cancel",
+  "Cancel Loading": "Cancel Loading",
   "Cancel .NET Operation": "Cancel .NET Operation",
   "Cancel Heap Snapshot": "Cancel Heap Snapshot",
   "Cancel Hot Swap Build": "Cancel Hot Swap Build",
@@ -3663,6 +3665,7 @@
   "Loaded by more than one class loader": "Loaded by more than one class loader",
   "Loaded directly by {agent}.": "Loaded directly by {agent}.",
   "LoadedOnly": "LoadedOnly",
+  "Loading all rows": "Loading all rows",
   "Loading Flutter DevTools…": "Loading Flutter DevTools…",
   "Loading JDBC driver profiles…": "Loading JDBC driver profiles…",
   "Loading MCP registry…": "Loading MCP registry…",

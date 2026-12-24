@@ -13,11 +13,13 @@ import { activeTableEditor, installTableEditorFocus, type TableCommand } from ".
 import { tableInput } from "./tableInput";
 import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { exportData } from "./export";
+import { ALL_ROWS_CHUNK } from "./resultView";
 
 const backend = vi.hoisted(() => ({
   driver: "clickhouse" as DbDriver,
   page: vi.fn(),
   catalogPage: vi.fn(),
+  releaseCursor: vi.fn(),
   applyEdits: vi.fn(),
   openDdl: vi.fn(),
   completion: {} as Record<string, unknown>,
@@ -30,6 +32,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...actual.commands,
       cancelRequest: vi.fn().mockResolvedValue({ status: "ok", data: null }),
+      dbReleaseCursor: backend.releaseCursor,
       dbConsolesDir: async () => ({ status: "ok", data: "/data/consoles/db" }),
       dbTablePage: backend.page,
       dbCatalogTablePage: backend.catalogPage,
@@ -94,6 +97,7 @@ beforeEach(() => {
   _resetTableViewStates();
   backend.driver = "clickhouse";
   backend.page.mockResolvedValue({ status: "ok", data: page });
+  backend.releaseCursor.mockResolvedValue({ status: "ok", data: null });
   backend.applyEdits.mockClear();
 });
 
@@ -1191,5 +1195,470 @@ describe("copy column reference in the table grid", () => {
       fireEvent.keyDown(grid, { key: "c", code: "KeyC", metaKey: true });
     });
     expect(writeText).toHaveBeenCalledExactlyOnceWith("Ann");
+  });
+});
+
+describe("All rows", () => {
+  beforeEach(() => {
+    backend.driver = "postgres";
+  });
+
+  const tablePage = (rows: (string | null)[][], hasMore: boolean, offset = 0) => ({
+    ...page,
+    offset,
+    result: { ...page.result, rows, hasMore, truncated: [] },
+  });
+
+  it("loads every table row in progressive chunks with an All pager", async () => {
+    backend.page.mockImplementation(
+      (
+        _request: unknown,
+        _id: unknown,
+        _schema: unknown,
+        _table: unknown,
+        _filter: unknown,
+        _sort: unknown,
+        offset: number,
+        _limit: number,
+      ) =>
+        Promise.resolve({
+          status: "ok" as const,
+          data:
+            offset === 0
+              ? tablePage(
+                  [
+                    ["1", "Ann"],
+                    ["2", "Bob"],
+                  ],
+                  true,
+                )
+              : tablePage([["3", "Cat"]], false, offset),
+        }),
+    );
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    expect(await screen.findByRole("gridcell", { name: "Cat" })).toBeVisible();
+    const allCalls = backend.page.mock.calls.map((call) => [call[6], call[7], call[8]]);
+    const chunkCalls = allCalls.filter(([, limit]) => limit === ALL_ROWS_CHUNK);
+    expect(chunkCalls.map(([offset, limit]) => [offset, limit])).toEqual([
+      [0, ALL_ROWS_CHUNK],
+      [2, ALL_ROWS_CHUNK],
+    ]);
+    expect(allCalls.some(([, limit]) => limit === 0)).toBe(false);
+    expect(allCalls[0]).toEqual([0, 500, null]);
+    const allLoads = chunkCalls.map((call) => call[2]);
+    expect(typeof allLoads[0]).toBe("string");
+    expect(allLoads[1]).toBe(allLoads[0]);
+    expect(screen.getByText("1-3 of 3")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Next Page" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Page size" })).toHaveTextContent("All");
+  });
+
+  it("keeps MySQL executable comments out of All while allowing them inside string filters", async () => {
+    backend.driver = "mysql";
+    const calls: Array<{ filter: string | null; limit: number }> = [];
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        filter: string | null,
+        _sort: unknown,
+        offset: number,
+        limit: number,
+      ) => {
+        calls.push({ filter, limit });
+        if (limit === ALL_ROWS_CHUNK)
+          return Promise.resolve({ status: "ok", data: tablePage([["2", "All"]], false, offset) });
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) });
+      },
+    );
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    const where = screen.getByRole("textbox", { name: "WHERE filter" });
+    fireEvent.change(where, { target: { value: "name = '/*! x */'" } });
+    if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(where, { key: "Escape" });
+    await act(async () => fireEvent.keyDown(where, { key: "Enter" }));
+    await vi.waitFor(() => expect(calls.some((c) => c.filter === "name = '/*! x */'" && c.limit === 500)).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    expect(await screen.findByRole("gridcell", { name: "All" })).toBeVisible();
+    expect(calls.some((c) => c.filter === "name = '/*! x */'" && c.limit === ALL_ROWS_CHUNK)).toBe(true);
+
+    fireEvent.change(where, { target: { value: "id = 1 /*! ; DELETE FROM users */" } });
+    if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(where, { key: "Escape" });
+    await act(async () => fireEvent.keyDown(where, { key: "Enter" }));
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.filter === "id = 1 /*! ; DELETE FROM users */" && c.limit === 500)).toBe(true),
+    );
+    expect(calls.some((c) => c.filter === "id = 1 /*! ; DELETE FROM users */" && c.limit === ALL_ROWS_CHUNK)).toBe(
+      false,
+    );
+    expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeVisible();
+  });
+
+  it("restores the finite page when All is cancelled before its first chunk and can be chosen again", async () => {
+    let releaseFirstAll!: (value: unknown) => void;
+    let allCalls = 0;
+    let allLoad: string | null = null;
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        _f: unknown,
+        _so: unknown,
+        offset: number,
+        limit: number,
+        load: string | null,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK) {
+          allCalls++;
+          allLoad ??= load;
+          if (allCalls === 1) return new Promise((resolve) => (releaseFirstAll = resolve));
+          return Promise.resolve({ status: "ok", data: tablePage([["3", "Cat"]], false, offset) });
+        }
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false) });
+      },
+    );
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    await vi.waitFor(() => expect(allCalls).toBe(1));
+    expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Loading" })));
+    expect(screen.queryByRole("button", { name: "Cancel Loading" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
+    expect(backend.releaseCursor).toHaveBeenCalledWith(allLoad);
+    expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeVisible();
+    releaseFirstAll({
+      status: "ok",
+      data: tablePage([["9", "Stale"]], false),
+    });
+    await act(async () => {});
+    expect(screen.queryByRole("gridcell", { name: "Stale" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    expect(await screen.findByRole("gridcell", { name: "Cat" })).toBeVisible();
+    expect(allCalls).toBe(2);
+  });
+
+  it("exits a persisted cold-open All when cancelled before its first chunk", async () => {
+    const pendingAll: Array<(value: unknown) => void> = [];
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        _f: unknown,
+        _so: unknown,
+        offset: number,
+        limit: number,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK) return new Promise((resolve) => pendingAll.push(resolve));
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) });
+      },
+    );
+    const input = tableInput("source", "default", "users");
+    let first!: ReturnType<typeof render>;
+    await act(async () => {
+      first = render(<TableEditor input={input} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    await vi.waitFor(() => expect(pendingAll).toHaveLength(1));
+    // The table view state remembers limit=All; mounting again is a cold open with no loaded page.
+    await act(async () => first.unmount());
+    await act(async () => {
+      render(<TableEditor input={input} />);
+    });
+    await vi.waitFor(() => expect(pendingAll).toHaveLength(2));
+    expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Loading" })));
+    expect(screen.queryByRole("button", { name: "Cancel Loading" })).toBeNull();
+    expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
+    expect(backend.page.mock.calls.at(-1)?.[7]).toBe(500);
+    expect(backend.page.mock.calls.at(-1)?.[8]).toBeNull();
+    await act(async () => {
+      for (const release of pendingAll) release({ status: "ok", data: tablePage([["9", "Stale"]], false) });
+    });
+    expect(screen.queryByRole("gridcell", { name: "Stale" })).toBeNull();
+  });
+
+  it("restores the old All filter and order when changing WHERE or ORDER then cancelling", async () => {
+    let pendingFilter: (() => void) | null = null;
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        filter: unknown,
+        sort: unknown,
+        offset: number,
+        limit: number,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK) {
+          if ((filter && filter !== "") || (Array.isArray(sort) && sort.length > 0))
+            return new Promise((resolve) => {
+              pendingFilter = () => resolve({ status: "ok", data: tablePage([["8", "Filtered"]], false, offset) });
+            });
+          return Promise.resolve({
+            status: "ok",
+            data: tablePage(
+              [
+                ["1", "Ann"],
+                ["2", "Bob"],
+              ],
+              false,
+              offset,
+            ),
+          });
+        }
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) });
+      },
+    );
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    expect(await screen.findByRole("gridcell", { name: "Bob" })).toBeVisible();
+
+    const where = screen.getByRole("textbox", { name: "WHERE filter" });
+    fireEvent.change(where, { target: { value: "id > 1" } });
+    if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(where, { key: "Escape" });
+    await act(async () => fireEvent.keyDown(where, { key: "Enter" }));
+    await vi.waitFor(() => expect(pendingFilter).not.toBeNull());
+    expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Loading" })));
+    expect(screen.getByRole("textbox", { name: "WHERE filter" })).toHaveValue("");
+    expect(screen.getByRole("gridcell", { name: "Ann" })).toBeVisible();
+    expect(screen.queryByRole("gridcell", { name: "Filtered" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
+
+    const order = screen.getByRole("textbox", { name: "ORDER BY" });
+    fireEvent.change(order, { target: { value: "name" } });
+    if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(order, { key: "Escape" });
+    await act(async () => fireEvent.keyDown(order, { key: "Enter" }));
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible());
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Loading" })));
+    expect(screen.getByRole("textbox", { name: "ORDER BY" })).toHaveValue("");
+    expect(screen.getByRole("gridcell", { name: "Bob" })).toBeVisible();
+    expect(screen.queryByRole("gridcell", { name: "Filtered" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
+  });
+
+  it("restores the old All filter and order when a new filter fails on its first chunk", async () => {
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        filter: unknown,
+        sort: unknown,
+        offset: number,
+        limit: number,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK) {
+          if ((filter && filter !== "") || (Array.isArray(sort) && sort.length > 0))
+            return Promise.resolve({ status: "error", error: { kind: "invalid", message: "boom", data: null } });
+          return Promise.resolve({
+            status: "ok",
+            data: tablePage(
+              [
+                ["1", "Ann"],
+                ["2", "Bob"],
+              ],
+              false,
+              offset,
+            ),
+          });
+        }
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) });
+      },
+    );
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    expect(await screen.findByRole("gridcell", { name: "Bob" })).toBeVisible();
+
+    const where = screen.getByRole("textbox", { name: "WHERE filter" });
+    fireEvent.change(where, { target: { value: "id > 1" } });
+    if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(where, { key: "Escape" });
+    await act(async () => fireEvent.keyDown(where, { key: "Enter" }));
+    await vi.waitFor(() => expect(screen.getByRole("textbox", { name: "WHERE filter" })).toHaveValue(""));
+    expect(screen.getByRole("gridcell", { name: "Ann" })).toBeVisible();
+    expect(screen.getByRole("gridcell", { name: "Bob" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Cancel Loading" })).toBeNull();
+  });
+
+  it("disables editing, submit, revert and reload after the first chunk while All is still loading", async () => {
+    const uninstall = installTableEditorFocus();
+    try {
+      let releaseSecond!: (value: unknown) => void;
+      let allCalls = 0;
+      backend.page.mockImplementation(
+        (
+          _r: unknown,
+          _id: unknown,
+          _s: unknown,
+          _t: unknown,
+          _f: unknown,
+          _so: unknown,
+          offset: number,
+          limit: number,
+        ) => {
+          if (limit === ALL_ROWS_CHUNK) {
+            allCalls++;
+            if (allCalls === 1)
+              return Promise.resolve({
+                status: "ok",
+                data: tablePage(
+                  [
+                    ["1", "Ann"],
+                    ["2", "Bob"],
+                  ],
+                  true,
+                  offset,
+                ),
+              });
+            return new Promise((resolve) => (releaseSecond = resolve));
+          }
+          return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], true, offset) });
+        },
+      );
+      await act(async () => {
+        render(<TableEditor input={tableInput("source", "default", "users")} />);
+      });
+      await screen.findByRole("gridcell", { name: "Ann" });
+      act(() => screen.getByRole("grid").focus());
+      fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+      await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+      expect(await screen.findByRole("gridcell", { name: "Bob" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Revert" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Reload Page" })).toBeDisabled();
+      expect(activeTableEditor()!.commands!.reload!.enabled([])).toBe(false);
+      expect(activeTableEditor()!.commands!.addRow!.enabled([])).toBe(false);
+      fireEvent.doubleClick(screen.getByRole("gridcell", { name: "Ann" }));
+      expect(screen.queryByRole("textbox", { name: "Edit name" })).toBeNull();
+      await act(async () => {
+        releaseSecond({ status: "ok", data: tablePage([["3", "Cat"]], false, 2) });
+      });
+      expect(await screen.findByRole("gridcell", { name: "Cat" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Add Row" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
+      fireEvent.doubleClick(screen.getByRole("gridcell", { name: "Ann" }));
+      expect(screen.getByRole("textbox", { name: "Edit name" })).toBeVisible();
+    } finally {
+      uninstall();
+    }
+  });
+
+  it("disables All for drivers without cursor support and falls back a remembered All to a finite page", async () => {
+    backend.driver = "postgres";
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        _f: unknown,
+        _so: unknown,
+        offset: number,
+        _limit: number,
+      ) => Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) }),
+    );
+    const input = tableInput("source", "default", "users");
+    let first!: ReturnType<typeof render>;
+    await act(async () => {
+      first = render(<TableEditor input={input} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    await screen.findByText("1-1 of 1");
+    await act(async () => first.unmount());
+
+    backend.driver = "oracle";
+    backend.page.mockClear();
+    await act(async () => {
+      render(<TableEditor input={input} />);
+    });
+    expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeVisible();
+    expect(backend.page.mock.calls.at(-1)?.[7]).toBe(500);
+    expect(backend.page.mock.calls.at(-1)?.[8]).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    expect(backend.page.mock.calls.at(-1)?.[7]).toBe(500);
+    expect(backend.page.mock.calls.at(-1)?.[8]).toBeNull();
+  });
+
+  it("drops a late chunk after the table input changes", async () => {
+    let releaseStale!: (value: unknown) => void;
+    let staleAll = false;
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        table: unknown,
+        _f: unknown,
+        _so: unknown,
+        offset: number,
+        limit: number,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK && table === "users" && !staleAll) {
+          staleAll = true;
+          return new Promise((resolve) => (releaseStale = resolve));
+        }
+        if (limit === ALL_ROWS_CHUNK)
+          return Promise.resolve({ status: "ok", data: tablePage([["2", "New"]], false, offset) });
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], true) });
+      },
+    );
+    let rendered!: ReturnType<typeof render>;
+    await act(async () => {
+      rendered = render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    await vi.waitFor(() => expect(staleAll).toBe(true));
+    await act(async () => {
+      rendered.rerender(<TableEditor input={tableInput("source", "default", "orders")} />);
+    });
+    expect(await screen.findByRole("gridcell", { name: "New" })).toBeVisible();
+    releaseStale({
+      status: "ok",
+      data: tablePage([["9", "Stale"]], false),
+    });
+    await act(async () => {});
+    expect(screen.queryByRole("gridcell", { name: "Stale" })).toBeNull();
+    expect(screen.getByRole("gridcell", { name: "New" })).toBeVisible();
   });
 });

@@ -88,7 +88,7 @@ import { lex, type Token } from "./sql/lexer";
 import { bindParams, findParams, unbindRange } from "./sql/params";
 import { unsafeStatement, type UnsafeStatement } from "./sql/unsafe";
 import { isReadOnlyQuery } from "./sql/readOnly";
-import { pageFetch } from "./resultView";
+import { ALL_ROWS, ALL_ROWS_CHUNK, pageFetch, supportsAllRows } from "./resultView";
 import type { TableSnapshot } from "./schemaCompare";
 import { resolutionScopeOf, resolutionScopesOf, type SqlResolutionScope } from "./resolutionScopes";
 import { databaseRequest, invalidateDatabaseRequests, projectRequest } from "./requests";
@@ -516,7 +516,7 @@ useDatabase.subscribe((state, previous) => {
     if (tab.plan || keys.has(resultKey(tab))) continue;
     const schema = tab.schema ?? consoleSchema(tab.path);
     const console = sourceById(tab.sourceId)?.driver === "postgres" ? tab.path : null;
-    void call(commands.dbReleaseResult(tab.sourceId, tab.outcome.statement.text, schema || null, console)).catch(
+    void call(commands.dbReleaseResult(tab.sourceId, tab.outcome.statement.text, schema || null, console, null)).catch(
       () => {},
     );
   }
@@ -1615,6 +1615,80 @@ const cancelWaiters = new Map<RequestId, Set<() => void>>();
 const incompleteResultDelivery = Symbol("incomplete SQL result delivery");
 const streamingResultTabs = new Set<number>();
 
+/** One progressive All-rows load: its cancellation flag, active request and optional canceller. */
+interface AllLoad {
+  cancelled: boolean;
+  request: RequestId | null;
+  cancel?: () => void;
+  loaded?: boolean;
+  parent?: RequestId;
+  loadId?: string;
+  before?: { page?: number; pageSize?: number; total?: number | null };
+}
+/** Progressive All loads by result tab id (query results and console result tabs). */
+const allResultLoads = new Map<number, AllLoad>();
+/** Console execution requests whose Stop was pressed between progressive chunks. */
+
+function quietProgress() {
+  return {
+    emit: () => {},
+    current: () => true,
+    onStatementCancelled: () => {},
+    onIncompleteDelivery: () => {},
+  };
+}
+
+function releaseLoadCursor(tabId: number, loadId: string | undefined) {
+  if (!loadId) return;
+  const tab = findResult(tabId);
+  if (!tab) return;
+  const schema = tab.schema ?? consoleSchema(tab.path);
+  const console = sourceById(tab.sourceId)?.driver === "postgres" ? tab.path : null;
+  void call(commands.dbReleaseResult(tab.sourceId, tab.outcome.statement.text, schema || null, console, loadId)).catch(
+    () => {},
+  );
+}
+
+/** Keeps the rows loaded so far after an All load stops: more rows may exist, so not a total. */
+function stopPartialAllLoad(tabId: number) {
+  const tab = findResult(tabId);
+  const result = tab?.outcome.result;
+  if (!tab || !result) {
+    patchResult(tabId, { busy: false });
+    return;
+  }
+  patchResult(tabId, {
+    busy: false,
+    page: 0,
+    pageSize: ALL_ROWS,
+    total: null,
+    outcome: { ...tab.outcome, result: { ...result, hasMore: true } },
+  });
+}
+
+function cancelAllLoad(tabId: number) {
+  const load = allResultLoads.get(tabId);
+  if (!load || load.cancelled) return;
+  if (load.cancel) {
+    // The console load's own cancel stops it synchronously and removes its ownership.
+    load.cancel();
+    return;
+  }
+  allResultLoads.delete(tabId);
+  load.cancelled = true;
+  // Before the first chunk, restore the page that was showing; after it, keep the partial rows
+  // marked as stopped (still more rows, unknown total).
+  if (load.loaded) stopPartialAllLoad(tabId);
+  else patchResult(tabId, { busy: false, ...(load.before ?? {}) });
+  releaseLoadCursor(tabId, load.loadId);
+  if (load.request !== null) void commands.cancelRequest(load.request);
+}
+
+/** Stops an All-rows load of result tab `tabId` (its partial rows stay shown). */
+export function cancelResultLoad(tabId: number) {
+  cancelAllLoad(tabId);
+}
+
 /** The schema model of `id` for completion (cached; one load at a time). */
 export function loadCompletion(id: string): Promise<DbCompletion | null> {
   const cached = useDatabase.getState().completion[id];
@@ -2165,12 +2239,16 @@ async function run(
     onStatementCancelled: () => void;
     onIncompleteDelivery: () => void;
   },
+  cursorLoad: string | null = null,
 ): Promise<DbStatementOutcome[]> {
+  const cursor = cursorLoad !== null;
   const current = databaseRequest(id);
   const wasConnected = useDatabase.getState().connected.has(id);
   // Only a query that is safe to run again has its cells cut: the whole value is read by running it again.
   const driver = sourceById(id)?.driver ?? "sqlite";
   const cellLimit = statements.every((s) => isReadOnlyQuery(s.text, driver)) ? CELL_LIMIT : null;
+  // All rows are fetched progressively in chunks, never as one unbounded request.
+  const fetchRows = maxRows === ALL_ROWS ? ALL_ROWS_CHUNK : maxRows;
   const outcomes = await withConsoleConnection(
     id,
     path,
@@ -2178,7 +2256,20 @@ async function run(
       const execute = async () => {
         progress?.emit({ type: "started", index: 0 });
         const outcomes = await call(
-          commands.dbExecute(request, id, statements, skip, maxRows, schema || null, cellLimit, console, manual),
+          cursorLoad !== null
+            ? commands.dbExecuteCursor({
+                request,
+                id,
+                statements,
+                skip,
+                maxRows: fetchRows,
+                schema: schema || null,
+                cellLimit,
+                console,
+                consoleManual: manual,
+                cursor: cursorLoad,
+              })
+            : commands.dbExecute(request, id, statements, skip, fetchRows, schema || null, cellLimit, console, manual),
         ).catch((error: unknown) => {
           if (isCancelled(error)) progress?.onStatementCancelled();
           throw error;
@@ -2186,7 +2277,7 @@ async function run(
         outcomes.forEach((outcome, index) => progress?.emit({ type: "completed", index, outcome }));
         return outcomes;
       };
-      if (!progress || statements.length === 1 || !hostSupports("db_execute_stream")) return execute();
+      if (!progress || statements.length === 1 || cursor || !hostSupports("db_execute_stream")) return execute();
       const outcomes: DbStatementOutcome[] = [];
       return streamExecution({
         request,
@@ -2209,7 +2300,7 @@ async function run(
               request,
               id,
               statements,
-              maxRows,
+              fetchRows,
               schema || null,
               cellLimit,
               channel,
@@ -2459,8 +2550,19 @@ export async function runScriptFileOn(
     prepared = true;
     totalStatements = parsed.length;
     if (!parsed.length) return;
+    const scriptRows = useDatabase.getState().maxRows;
     const outcomes = await call(
-      commands.dbExecute(request, id, parsed, 0, useDatabase.getState().maxRows, schema || null, null, null, null),
+      commands.dbExecute(
+        request,
+        id,
+        parsed,
+        0,
+        scriptRows === ALL_ROWS ? ALL_ROWS_CHUNK : scriptRows,
+        schema || null,
+        null,
+        null,
+        null,
+      ),
     );
     const batchFailed = outcomes.filter((o) => o.error).length;
     ran += outcomes.length - batchFailed;
@@ -2532,7 +2634,7 @@ export async function runScriptFileOn(
               request,
               id,
               filePath,
-              useDatabase.getState().maxRows,
+              useDatabase.getState().maxRows === ALL_ROWS ? ALL_ROWS_CHUNK : useDatabase.getState().maxRows,
               schema || null,
               null,
               channel,
@@ -2805,6 +2907,13 @@ export async function executeConsole(
     onStart?.(statements);
     if (!inline) revealDatabaseResults(path);
     const pageSize = useDatabase.getState().maxRows;
+    const runDriver = sourceById(id)?.driver ?? "sqlite";
+    const allRun =
+      pageSize === ALL_ROWS &&
+      statements.length === 1 &&
+      supportsAllRows(runDriver) &&
+      isReadOnlyQuery(statements[0]?.text ?? "", runDriver);
+    const allLoad = allRun ? String(request) : null;
     const source = sourceById(id);
     const schema =
       consoleSchema(path) ||
@@ -2814,6 +2923,7 @@ export async function executeConsole(
     if (!ownsRun() || (wasOpen && !editor?.openPaths?.()?.includes(path))) return [];
     let logConnected = !useDatabase.getState().connected.has(id);
     let runNumber: number | undefined;
+    const tabIds: Array<number | undefined> = [];
     let queued: StatementProgress[] = [];
     let frame: number | undefined;
     const publish = () => {
@@ -2834,7 +2944,16 @@ export async function executeConsole(
         const index = resultIds.size + 1;
         const title = index === 1 ? tx`Result ${runNumber}` : tx`Result ${runNumber}-${index}`;
         const outcome = (inline ? placed?.get(event.index) : undefined) ?? event.outcome;
-        const tab = { id: nextTab++, title, path, sourceId: id, schema, outcome, page: 0, pageSize };
+        // All rows can be continued only for read-only statements; a mutating result keeps a
+        // finite chunk page instead of pretending to be an All load.
+        const tabPageSize =
+          pageSize === ALL_ROWS && !isReadOnlyQuery(outcome.statement.text, runDriver)
+            ? ALL_ROWS_CHUNK
+            : pageSize === ALL_ROWS && !allRun
+              ? ALL_ROWS_CHUNK
+              : pageSize;
+        const tab = { id: nextTab++, title, path, sourceId: id, schema, outcome, page: 0, pageSize: tabPageSize };
+        tabIds[event.index] = tab.id;
         resultIds.add(tab.id);
         if (!inline) streamingResultTabs.add(tab.id);
         tabs.push(tab);
@@ -2865,21 +2984,38 @@ export async function executeConsole(
     };
     let outcomes: DbStatementOutcome[];
     try {
-      outcomes = await run(id, statements, request, pageSize, 0, schema, path, {
-        emit,
-        current: ownsRun,
-        onStatementCancelled: () => {
-          statementCancelled = true;
+      outcomes = await run(
+        id,
+        statements,
+        request,
+        pageSize,
+        0,
+        schema,
+        path,
+        {
+          emit,
+          current: ownsRun,
+          onStatementCancelled: () => {
+            statementCancelled = true;
+          },
+          onIncompleteDelivery: () => {
+            deliveryIncomplete = true;
+          },
         },
-        onIncompleteDelivery: () => {
-          deliveryIncomplete = true;
-        },
-      });
+        allLoad,
+      );
     } finally {
       if (frame !== undefined) cancelAnimationFrame(frame);
       publish();
     }
     if (!ownsRun()) return [];
+    if (pageSize === ALL_ROWS) {
+      for (const [index, outcome] of outcomes.entries()) {
+        const tabId = tabIds[index];
+        // oxlint-disable-next-line no-await-in-loop -- one cursor per target: results continue in order
+        if (tabId !== undefined && outcome.result?.hasMore) await loadConsoleAllRows(id, path, tabId, request, ownsRun);
+      }
+    }
     if (deliveryIncomplete) {
       const summary = tx("SQL result delivery was incomplete. The final execution status is unknown.");
       log("info", summary, undefined, path);
@@ -3180,6 +3316,12 @@ function patchResult(tabId: number, p: Partial<ResultTab>) {
 export async function loadResultPage(tabId: number, page: number, pageSize: number, rerun = false): Promise<void> {
   const tab = findResult(tabId);
   if (!tab || tab.busy || tab.plan) return;
+  if (pageSize === ALL_ROWS) {
+    // All rows are read by continuing a cursor snapshot of a read-only query; never replay a
+    // mutating statement or fall back to OFFSET re-runs on drivers without cursors.
+    if (!pageable(tab) || !supportsAllRows(sourceById(tab.sourceId)?.driver ?? "sqlite")) return;
+    return loadAllResult(tab, rerun);
+  }
   if (page > 0 && !pageable(tab)) return;
   patchResult(tabId, { busy: true });
   const { maxRows, skip } = pageFetch(page, pageSize);
@@ -3209,6 +3351,213 @@ export async function loadResultPage(tabId: number, page: number, pageSize: numb
   } catch (e) {
     patchResult(tabId, { busy: false });
     if (!isCancelled(e)) log("error", message(e), undefined, tab.path);
+  }
+}
+
+/**
+ * Loads every row of result tab `tab` progressively in [`ALL_ROWS_CHUNK`] requests,
+ * appending each chunk so the virtualized grid shows progress, and stops on cancel.
+ * Only read-only result statements are continued; other tabs keep their original page.
+ */
+async function loadAllResult(tab: ResultTab, _rerun: boolean): Promise<void> {
+  if (!pageable(tab) || !supportsAllRows(sourceById(tab.sourceId)?.driver ?? "sqlite")) return;
+  const tabId = tab.id;
+  const before = { page: tab.page, pageSize: tab.pageSize, total: tab.total };
+  const load: AllLoad = { cancelled: false, request: null, loaded: false, before };
+  allResultLoads.set(tabId, load);
+  const current = () => !load.cancelled && allResultLoads.get(tabId) === load && findResult(tabId) !== undefined;
+  patchResult(tabId, { busy: true, page: 0, pageSize: ALL_ROWS, total: null });
+  const schema = tab.schema ?? consoleSchema(tab.path);
+  const progress = quietProgress();
+  let completed = false;
+  try {
+    let base: DbQueryResult | undefined;
+    let outcome: DbStatementOutcome = tab.outcome;
+    const rows: DbQueryResult["rows"] = [];
+    const truncated: DbQueryResult["truncated"] = [];
+    let skip = 0;
+    let loaded = false;
+    while (current()) {
+      const request = nextRequestId();
+      load.request = request;
+      load.loadId ??= String(request);
+      // oxlint-disable-next-line no-await-in-loop -- chunks are appended in order from one cursor
+      const [next] = await run(
+        tab.sourceId,
+        [tab.outcome.statement],
+        request,
+        ALL_ROWS_CHUNK,
+        skip,
+        schema,
+        tab.path,
+        progress,
+        load.loadId,
+      );
+      load.request = null;
+      if (!current()) return;
+      const result = next?.result;
+      if (!result) {
+        if (load.loaded) stopPartialAllLoad(tabId);
+        else patchResult(tabId, { busy: false, ...before });
+        if (next?.error) {
+          log("error", next.error, undefined, tab.path);
+          showOutputFor(tab.path);
+        }
+        return;
+      }
+      if (!base) {
+        base = { ...result, rows: [], truncated: [], hasMore: result.hasMore };
+        outcome = next!;
+      }
+      const offset = rows.length;
+      for (const cut of result.truncated ?? []) truncated.push({ ...cut, row: cut.row + offset });
+      rows.push(...result.rows);
+      loaded = true;
+      load.loaded = true;
+      // An empty page with hasMore must not spin forever; treat it as the end.
+      const done = !result.hasMore || result.rows.length === 0;
+      const merged: DbQueryResult = {
+        ...base,
+        rows,
+        truncated,
+        hasMore: !done,
+        elapsedMs: Math.max(base.elapsedMs ?? 0, result.elapsedMs ?? 0),
+      };
+      patchResult(tabId, {
+        outcome: { ...outcome, result: merged },
+        page: 0,
+        pageSize: ALL_ROWS,
+        busy: !done,
+        total: done ? rows.length : null,
+      });
+      if (done) {
+        completed = true;
+        return;
+      }
+      skip += result.rows.length;
+    }
+    if (!loaded && current()) patchResult(tabId, { busy: false, ...before });
+  } catch (e) {
+    if (!load.cancelled && allResultLoads.get(tabId) === load) {
+      if (!isCancelled(e)) log("error", message(e), undefined, tab.path);
+      if (load.loaded) stopPartialAllLoad(tabId);
+      else patchResult(tabId, { busy: false, ...before });
+    }
+  } finally {
+    if (allResultLoads.get(tabId) === load) {
+      allResultLoads.delete(tabId);
+      if (!completed) {
+        if (load.loaded) stopPartialAllLoad(tabId);
+        else if (findResult(tabId)?.busy) patchResult(tabId, { busy: false });
+      }
+    }
+  }
+}
+
+/**
+ * Continues an All-rows console result tab from the initial chunk, appending chunks
+ * while its execution request stays current; Stop/cancel aborts its active request.
+ */
+async function loadConsoleAllRows(
+  id: string,
+  path: string,
+  tabId: number,
+  runRequest: RequestId,
+  ownsRun: () => boolean,
+): Promise<void> {
+  const tab = findResult(tabId);
+  const initial = tab?.outcome.result;
+  if (!tab || tab.pageSize !== ALL_ROWS || !initial?.hasMore) return;
+  const driver = sourceById(id)?.driver ?? "sqlite";
+  // Re-running a mutating statement could execute it again: only read-only queries can be
+  // read past the first chunk by running them again.
+  if (!isReadOnlyQuery(tab.outcome.statement.text, driver) || !supportsAllRows(driver)) return;
+  const load: AllLoad = {
+    cancelled: false,
+    request: null,
+    loaded: true,
+    parent: runRequest,
+    loadId: String(runRequest),
+    cancel: () => {
+      if (load.cancelled) return;
+      load.cancelled = true;
+      if (allResultLoads.get(tabId) === load) allResultLoads.delete(tabId);
+      stopPartialAllLoad(tabId);
+      releaseLoadCursor(tabId, load.loadId);
+      if (load.request !== null) cancelExecution(load.request);
+    },
+  };
+  allResultLoads.set(tabId, load);
+  const current = () =>
+    !load.cancelled && allResultLoads.get(tabId) === load && ownsRun() && findResult(tabId) !== undefined;
+  const schema = tab.schema ?? consoleSchema(path);
+  const progress = quietProgress();
+  const base: DbQueryResult = {
+    ...initial,
+    rows: initial.rows,
+    truncated: (initial.truncated ?? []).slice(),
+    hasMore: true,
+  };
+  let skip = base.rows.length;
+  let completed = false;
+  patchResult(tabId, { busy: true, total: null });
+  try {
+    while (current()) {
+      const request = nextRequestId();
+      load.request = request;
+      // oxlint-disable-next-line no-await-in-loop -- console result chunks are appended in order
+      const [next] = await run(
+        id,
+        [tab.outcome.statement],
+        request,
+        ALL_ROWS_CHUNK,
+        skip,
+        schema,
+        path,
+        progress,
+        load.loadId,
+      );
+      if (load.request === request) load.request = null;
+      if (!current()) return;
+      const result = next?.result;
+      if (!result) {
+        if (next?.error) log("error", `[${targetLabel(id)}] ${next.error}`, undefined, path);
+        return;
+      }
+      const offset = base.rows.length;
+      for (const cut of result.truncated ?? []) base.truncated.push({ ...cut, row: cut.row + offset });
+      base.rows.push(...result.rows);
+      const done = !result.hasMore || result.rows.length === 0;
+      const merged: DbQueryResult = {
+        ...base,
+        rows: base.rows,
+        truncated: base.truncated,
+        hasMore: !done,
+      };
+      patchResult(tabId, {
+        outcome: { ...tab.outcome, result: merged },
+        busy: !done,
+        total: done ? base.rows.length : null,
+      });
+      if (done) {
+        completed = true;
+        return;
+      }
+      skip += result.rows.length;
+    }
+  } catch (e) {
+    // Stop on this tab cancels its own continuation request; the initial console run still
+    // completed normally, so its result tabs replace the previous ones with the partial rows.
+    if (!load.cancelled && !isCancelled(e)) {
+      log("error", `[${targetLabel(id)}] ${message(e)}`, undefined, path);
+    }
+  } finally {
+    // Only close what is still this load's: a cancelled or superseded load must not touch a
+    // newer page or a retried All load that replaced its map entry.
+    if (allResultLoads.get(tabId) === load) {
+      allResultLoads.delete(tabId);
+      if (!completed) stopPartialAllLoad(tabId);
+    }
   }
 }
 
@@ -3431,6 +3780,7 @@ function raceCancel<T>(request: RequestId | undefined, promise: Promise<T>): Pro
 function cancelExecution(request: RequestId) {
   stopResultDelivery.get(request)?.();
   for (const abort of [...(cancelWaiters.get(request) ?? [])]) abort();
+  for (const load of [...allResultLoads.values()]) if (load.parent === request) load.cancel?.();
   void commands.cancelRequest(request);
 }
 
@@ -3465,6 +3815,7 @@ export function selectResult(id: number, path?: string) {
 }
 
 export function closeResult(id: number) {
+  cancelResultLoad(id);
   useDatabase.setState((s) => {
     const index = s.results.findIndex((r) => r.id === id);
     if (index < 0) return s;
@@ -3488,6 +3839,7 @@ export function closeResult(id: number) {
 /** Closes in-editor results `ids`. */
 export function closeInlineResults(ids: readonly number[]) {
   if (!ids.length) return;
+  for (const id of ids) cancelResultLoad(id);
   useDatabase.setState((s) => ({ inline: s.inline.filter((r) => !ids.includes(r.id)) }));
 }
 

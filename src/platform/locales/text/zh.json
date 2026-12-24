@@ -1,4 +1,5 @@
 {
+  "1-{last} loaded": "已加载 1-{last} 行",
   "The file changed meanwhile": "文件在此期间已更改",
   "Invert Boolean": "反转布尔值",
   "Other files could not be searched for '{name}'. Only the current file is updated.": "无法在其他文件中搜索“{name}”。只会更新当前文件。",
@@ -1611,6 +1612,7 @@
   "Can't move {count} items to the Trash: {reason}. Delete them permanently?": "无法将 {count} 个项目移到回收站：{reason}。要永久删除它们吗？",
   "Can't rename '{name}' based on syntax: only local variables can be renamed this way": "无法基于语法重命名 '{name}'：这种方式只能重命名局部变量",
   "Cancel": "取消",
+  "Cancel Loading": "取消加载",
   "Cancel .NET Operation": "取消 .NET 操作",
   "Cancel Exclusion": "取消排除",
   "Cancel Heap Snapshot": "取消堆快照",
@@ -15924,5 +15926,6 @@
   "The test file name must end with .py": "测试文件名必须以 .py 结尾",
   "The test file name must not contain a path": "测试文件名不能包含路径",
   "A class named {name} already exists and is not a unittest.TestCase": "名为 {name} 的类已存在，且不是 unittest.TestCase",
-  "pytest": "pytest"
+  "pytest": "pytest",
+  "Loading all rows": "正在加载全部行"
 }
