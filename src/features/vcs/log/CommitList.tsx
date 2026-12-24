@@ -218,7 +218,11 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
     () => presentLogGraph(all, { collapseLinear, linearizeMerges, longEdges }, fragments, keep ?? new Set()),
     [all, collapseLinear, linearizeMerges, longEdges, fragments, keep],
   );
-  const { edges: highlighted, nodes: highlightedNodes, continuation } = useMemo(() => {
+  const {
+    edges: highlighted,
+    nodes: highlightedNodes,
+    continuation,
+  } = useMemo(() => {
     const empty = {
       edges: new Set<string>(),
       nodes: new Set<string>(),

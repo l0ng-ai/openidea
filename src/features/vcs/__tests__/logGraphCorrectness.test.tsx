@@ -199,12 +199,7 @@ describe("graph projections", () => {
       width: 3,
     };
     const { container } = render(
-      <GraphCell
-        row={row}
-        interactive={false}
-        activeColor={"e\0f"}
-        highlighted={new Set(["a\0b", "e\0f"])}
-      />,
+      <GraphCell row={row} interactive={false} activeColor={"e\0f"} highlighted={new Set(["a\0b", "e\0f"])} />,
     );
     const strokes = [...container.querySelectorAll("path")].map((path) => path.getAttribute("stroke"));
     expect(strokes).toEqual([laneColor(1), laneColor(0), laneColor(2)]);

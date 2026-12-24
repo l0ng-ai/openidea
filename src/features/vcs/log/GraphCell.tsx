@@ -56,17 +56,10 @@ export function GraphCell({
   // A merged edge only draws the diagonal into the lane it joined; the lane from the join
   // down belongs to another edge, so follow it to keep the hovered path continuous.
   const continues = (s: GraphSegment) =>
-    continuation != null &&
-    rowIndex != null &&
-    rowIndex >= continuation.fromRow &&
-    s.edge === continuation.edge;
+    continuation != null && rowIndex != null && rowIndex >= continuation.fromRow && s.edge === continuation.edge;
   // Hovered and highlighted edges are drawn last so crossings never hide them.
   const rank = (s: GraphSegment) =>
-    continues(s) || (s.edge != null && activeColor === s.edge)
-      ? 2
-      : s.edge != null && highlighted?.has(s.edge)
-        ? 1
-        : 0;
+    continues(s) || (s.edge != null && activeColor === s.edge) ? 2 : s.edge != null && highlighted?.has(s.edge) ? 1 : 0;
   const draw = (s: GraphSegment, i: number, up: boolean) => {
     const fromX = x(s.fromX ?? s.from);
     const toX = x(s.toX ?? s.to);
