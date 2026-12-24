@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { suggestNames, uniqueNames } from "./names";
+import { isKeyword, suggestNames, uniqueNames } from "./names";
 import {
   constantDeclaration,
   isLiteral,
@@ -30,7 +30,7 @@ describe("suggestNames", () => {
   it("names calls whose node kind mentions functions after the callee, not as lambdas", () => {
     expect(s("get_user_name(id)", "function_call", "lua")).toEqual(["user_name", "name", "value"]);
     expect(s("getUserName($id)", "function_call_expression", "php")).toEqual(["userName", "name", "value"]);
-    expect(s("function(x) return x end", "function_definition", "lua")).toEqual(["callback"]);
+    expect(s("function(x) return x end", "function_definition", "lua")).toEqual(["fn", "callback"]);
     expect(s("fn($x) => $x * 2", "arrow_function", "php")).toEqual(["callback"]);
   });
 
@@ -106,11 +106,66 @@ describe("suggestNames", () => {
     expect(s("getClass()")).toEqual(["value"]);
   });
 
+  it.each([
+    ["go", "x.Type()"],
+    ["go", "db.Select()"],
+    ["go", "ast.Range"],
+    ["go", "uuid.Nil"],
+    ["go", "cache.Delete(k)"],
+    ["c", "node.getClass()"],
+    ["rust", "x.type()"],
+    ["rust", "node.get_ref()"],
+    ["csharp", "args.Object"],
+    ["csharp", "reader.GetString()"],
+    ["javascript", "getDebugger()"],
+    ["typescriptreact", "getEnum()"],
+    ["swift", "node.getExtension()"],
+    ["cpp", "node.getTemplate()"],
+  ])("suggests no %s keyword for %s", (language, text) => {
+    expect(s(text, "", language)).toEqual(["value"]);
+  });
+
+  it("suggests a word reserved only in other languages", () => {
+    expect(s("range.end", "member_expression", "typescript")).toEqual(["end", "value"]);
+    expect(s("getMatch()", "call_expression", "javascript")).toEqual(["match", "value"]);
+    expect(s("event.type", "attribute", "python")).toEqual(["type", "value"]);
+    expect(s("getModule()")).toEqual(["module", "value"]);
+    expect(s('"default"', "string_literal", "java", true)).toEqual(["DEFAULT", "S", "TEXT"]);
+    expect(s("x.Int()", "call_expression", "go")).toEqual(["value"]);
+  });
+
   it("drops taken names and numbers the best one when all are taken", async () => {
     const taken = new Set(["user", "value", "user1"]);
     const isTaken = (n: string) => Promise.resolve(taken.has(n));
     expect(await uniqueNames(["user", "name", "value"], isTaken)).toEqual(["name"]);
     expect(await uniqueNames(["user", "value"], isTaken)).toEqual(["user2"]);
+  });
+});
+
+describe("isKeyword", () => {
+  it("goes by the words of the language", () => {
+    for (const name of ["end", "from", "of", "match", "begin", "fn"]) {
+      expect(isKeyword(name, "typescript")).toBe(false);
+      expect(isKeyword(name, "go")).toBe(false);
+    }
+    expect(isKeyword("end", "ruby")).toBe(true);
+    expect(isKeyword("match", "rust")).toBe(true);
+    expect(isKeyword("from", "python")).toBe(true);
+    expect(isKeyword("range", "go")).toBe(true);
+    expect(isKeyword("lock", "csharp")).toBe(true);
+    expect(isKeyword("lock", "java")).toBe(false);
+    // An extracted method or type is named through the same check.
+    expect(isKeyword("yield", "java")).toBe(true);
+    expect(isKeyword("boolean", "typescript")).toBe(true);
+  });
+
+  it("minds the case only where the language's words are known", () => {
+    expect(isKeyword("None", "python")).toBe(true);
+    expect(isKeyword("none", "python")).toBe(false);
+    expect(isKeyword("Type", "go")).toBe(false);
+    expect(isKeyword("CLASS", "php")).toBe(true);
+    expect(isKeyword("Class")).toBe(true);
+    expect(isKeyword("constructor", "javascript")).toBe(false);
   });
 });
 
