@@ -3,6 +3,7 @@ import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import {
   EmptyState,
@@ -20,6 +21,7 @@ import {
   type MenuItem,
   type TreeHandle,
 } from "@/ui";
+import { useFilePresentations } from "@/ui/filePresentation";
 import { maybeEditorService, menuGroupItems, type EditorInput } from "@/workbench/contributions";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import clsx from "clsx";
@@ -790,6 +792,7 @@ function LineStats({ added, removed }: { added: number; removed: number }) {
 
 function ChangedFileRow({ node, flat = false }: { node: FileTreeNode<ChangedFile | LogChange>; flat?: boolean }) {
   const stats = nodeLineCount(node);
+  const root = useProject((s) => s.project?.root ?? null);
   // The changes root: IDEA's root node with the total (its own line stats come pre-aggregated).
   if (node.key === CHANGES_ROOT)
     return (
@@ -818,10 +821,12 @@ function ChangedFileRow({ node, flat = false }: { node: FileTreeNode<ChangedFile
       </span>
     );
   const f = node.file;
+  const repo = "repo" in f ? f.repo : null;
+  const diskPath = f.kind === "deleted" ? null : absolutePath(f.path, repo ?? root ?? undefined);
   const kind: EffectiveKind = f.kind === "untracked" ? "added" : f.kind;
   return (
     <span className={styles.fileRow} title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
-      <ChangedFileIcon name={node.name} link={f.link} />
+      <ChangedFileIcon path={diskPath} name={node.name} link={f.link} />
       <span className={styles.fileName} style={{ color: KIND_COLOR[kind] }}>
         {node.name}
       </span>
@@ -833,13 +838,15 @@ function ChangedFileRow({ node, flat = false }: { node: FileTreeNode<ChangedFile
 }
 
 /** Like the Project tree: a link shows its target's folder or file icon with IDEA's link arrow. */
-function ChangedFileIcon({ name, link }: { name: string; link?: LinkTarget | null }) {
-  if (!link) return <Icon name={fileIconName(name)} size={16} className={styles.fileIcon} />;
-  const icon = link === "dir" ? "folder" : link === "file" ? fileIconName(name) : "file-unknown";
+function ChangedFileIcon({ path, name, link }: { path: string | null; name: string; link?: LinkTarget | null }) {
+  const icons = useFilePresentations(path ? [path] : []);
+  const icon = path ? (icons.get(path)?.icon ?? fileIconName(name)) : fileIconName(name);
+  if (!link) return <Icon name={icon} size={16} className={styles.fileIcon} />;
+  const linked = link === "dir" ? "folder" : link === "file" ? icon : "file-unknown";
   const label = link === "unresolved" ? tx("Symbolic link, target not found in this revision") : tx("Symbolic link");
   return (
     <span className={styles.iconStack} data-link={link}>
-      <Icon name={icon} size={16} />
+      <Icon name={linked} size={16} />
       <Icon name="symlink-mark" size={16} className={styles.iconOverlay} label={label} />
     </span>
   );
