@@ -6,11 +6,12 @@ import {
   type CompletionSource,
   pickedCompletion,
 } from "@codemirror/autocomplete";
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, language, syntaxTree } from "@codemirror/language";
 import { EditorSelection, type Text } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 import { editorPrefs } from "@/platform/editorSettings";
 import { CONDITION, contextsAt, type ExpressionFunction, functionsAt, PROPERTIES } from "./contexts";
+import { usedOutputs } from "./uses";
 import { items, pairs, rootOf, scalarBefore, scalarText, valueAt } from "./yaml";
 
 const PARSE_MS = 100;
@@ -133,9 +134,17 @@ class Declarations {
     return needs?.name.endsWith("Sequence") ? items(needs).map(this.text) : [this.text(needs)];
   }
 
-  private jobOutputs(name: string): string[] {
+  /** The step or job that `steps.name`, `needs.name` or `jobs.name` stands for. */
+  private producer(context: string | undefined, name: string): Map<string, SyntaxNode | null> | undefined {
+    if (context === "steps") return this.steps().find((step) => same(this.text(step.get("id")), name));
     const job = this.keys("jobs").find((key) => same(key, name));
-    return job === undefined ? [] : this.keys("jobs", job, "outputs");
+    return job === undefined ? undefined : pairs(this.doc, this.at("jobs", job));
+  }
+
+  /** The `uses:` that declares the properties of the object at `path`: `steps.name.outputs` and the like. */
+  usesOf([context, name = "", part = "", ...rest]: readonly string[]): string {
+    if (rest.length || !same(part, "outputs") || !/^(?:steps|needs|jobs)$/.test(context ?? "")) return "";
+    return this.text(this.producer(context, name)?.get("uses"));
   }
 
   private inputs(): string[] {
@@ -183,11 +192,10 @@ class Declarations {
         if (context === "github" && same(name, "event") && same(part, "inputs"))
           return this.keys("on", "workflow_dispatch", "inputs");
         if (!same(part, "outputs")) return [];
-        if (context === "needs" || context === "jobs") return this.jobOutputs(name);
-        if (context === "steps") {
-          const step = this.steps().find((other) => same(this.text(other.get("id")), name));
-          return writtenNames(this.text(step?.get("run")), "GITHUB_OUTPUT");
-        }
+        if (context === "needs" || context === "jobs")
+          return [...pairs(this.doc, this.producer(context, name)?.get("outputs") ?? null).keys()];
+        if (context === "steps")
+          return writtenNames(this.text(this.producer(context, name)?.get("run")), "GITHUB_OUTPUT");
     }
     return PROPERTIES.get([context, ...path].join(".").toLowerCase()) ?? [];
   }
@@ -221,8 +229,8 @@ const functionOption = ({ name, parameters }: ExpressionFunction): Completion =>
 });
 
 export const expressionCompletion =
-  (action: boolean): CompletionSource =>
-  (ctx: CompletionContext): CompletionResult | null => {
+  (file: string, action: boolean): CompletionSource =>
+  (ctx: CompletionContext): CompletionResult | null | Promise<CompletionResult | null> => {
     const { state, pos } = ctx;
     const tree = ensureSyntaxTree(state, state.doc.length, PARSE_MS) ?? syntaxTree(state);
     const scalar = scalarBefore(state.doc, tree, pos);
@@ -236,12 +244,18 @@ export const expressionCompletion =
     if (!typed && !object.length && !ctx.explicit) return null;
     const context = object[0]?.toLowerCase();
     if (context !== undefined && !contexts.includes(context)) return null;
-    const found = context
-      ? new Declarations(state.doc, rootOf(tree), path, action).properties([context, ...object.slice(1)])
-      : contexts;
-    const labels = [...new Set(found)].filter((name) => NAME.test(name));
-    if (!labels.length) return null;
-    const options = labels.map((label): Completion => ({ label, type: context ? "property" : "variable" }));
-    if (!context) options.push(...functionsAt(path, action).map(functionOption));
-    return { from: pos - typed.length, options, validFor: /^[\w-]*$/ };
+    const result = (found: readonly string[]): CompletionResult | null => {
+      const labels = [...new Set(found)].filter((name) => NAME.test(name));
+      if (!labels.length) return null;
+      const options = labels.map((label): Completion => ({ label, type: context ? "property" : "variable" }));
+      if (!context) options.push(...functionsAt(path, action).map(functionOption));
+      return { from: pos - typed.length, options, validFor: /^[\w-]*$/ };
+    };
+    if (!context) return result(contexts);
+    const target = [context, ...object.slice(1)];
+    const declarations = new Declarations(state.doc, rootOf(tree), path, action);
+    const uses = declarations.usesOf(target);
+    const parser = state.facet(language)?.parser;
+    if (parser && uses.startsWith("./")) return usedOutputs(uses, file, parser).then(result);
+    return result(declarations.properties(target));
   };

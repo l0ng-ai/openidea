@@ -58,7 +58,7 @@ export function surroundSyntax(state: EditorState, language: string, from: numbe
 }
 
 /** Whether `from..to` is a JSX element, or whole children of one (text may be cut). */
-function isJsxRange(state: EditorState, from: number, to: number): boolean {
+export function isJsxRange(state: EditorState, from: number, to: number): boolean {
   const tree = syntaxTree(state);
   /** The element or element's child that starts (`side` 1) or ends (-1) at `pos`. */
   const nodeAt = (pos: number, side: 1 | -1, parent?: SyntaxNode) => {
