@@ -74,7 +74,7 @@ OpenIDEA 每天检查一次它安装的服务器和调试器是否有新版本�
 - 在 Terraform 中，对以 `${path.module}` 开头的路径（`templatefile("${path.module}/user.tftpl", …)`、`file(…)`、`source_dir = …`）执行 **转到声明**，会打开该文件或选中该文件夹；在 `${path.module}/` 之后，代码补全会列出模块中的文件。
 - 在 `.gitlab-ci.yml` 及以其命名的文件（`build.gitlab-ci.yml`）中，`needs:`、`dependencies:`、`extends:`、`environment:on_stop` 和 `!reference` 里的作业名称，以及 `stage:` 里的阶段名称可以补全，对其执行 **转到声明** 会跳转到该作业，或 `stages:` 中的阶段。不会列出被包含文件中的作业和阶段。
 
-- 在 GitHub 工作流和 `action.yml` 文件的表达式（`${{ }}` 和 `if:`）中，可以补全该位置允许使用的上下文及其属性：`github.*` 和 `runner.*`，以及取自文件本身的 `env.*`、`inputs.*`、`matrix.*`、`secrets.*`、`needs.*` 中的作业及其输出，还有 `steps.*` 中之前的步骤及其脚本写入 `$GITHUB_OUTPUT` 的输出。`contains()`、`fromJSON()` 等函数也可以补全：`hashFiles()` 仅在 GitHub 允许的位置提供，`success()`、`failure()`、`always()` 和 `cancelled()` 仅在 `if:` 中提供。
+- 在 GitHub 工作流和 `action.yml` 文件的表达式（`${{ }}` 和 `if:`）中，可以补全该位置允许使用的上下文及其属性：`github.*` 和 `runner.*`，以及取自文件本身的 `env.*`、`inputs.*`、`matrix.*`、`secrets.*`、`needs.*` 中的作业及其输出，还有 `steps.*` 中之前的步骤及其脚本写入 `$GITHUB_OUTPUT` 的输出。`contains()`、`fromJSON()` 等函数也可以补全：`hashFiles()` 仅在 GitHub 允许的位置提供，`success()`、`failure()`、`always()` 和 `cancelled()` 仅在 `if:` 中提供。对步骤、作业、输出、输入、密钥、服务以及 `env.*` 或 `matrix.*` 中的名称执行 **转到声明**，会跳转到文件中声明它的位置；如果输出或变量由脚本写入，则跳转到脚本中的那一行。
 
 按名称跳转到文件、类和符号，见 [搜索与导航](/zh/guide/search)。
 
