@@ -25,7 +25,7 @@ import {
   unresolvedTypes,
   type SchemaFile,
 } from "./model";
-import { configurationFor, schemaOf } from "./store";
+import { configurationFor, endpointFor, schemaOf } from "./store";
 
 describe("parseYaml", () => {
   it("reads nested maps, lists and flow lists", () => {
@@ -495,6 +495,28 @@ projects:
         local: http://z
 `;
     expect(endpointLines(".graphqlrc.yml", text)).toEqual([{ endpoint: "local", line: 8, project: "app" }]);
+  });
+
+  it("runs a file against the endpoint of its own project", () => {
+    const projects = discover(`projects:
+  app:
+    documents: app/**
+    extensions:
+      endpoints:
+        dev: http://app
+  admin:
+    documents: admin/**
+    extensions:
+      endpoints:
+        dev: http://admin
+        prod: http://admin-prod
+`);
+    const url = (path: string, endpointBySchema = {}) => endpointFor({ projects, endpointBySchema }, path)?.url;
+    expect(url("/p/app/q.graphql")).toBe("http://app");
+    expect(url("/p/admin/q.graphql")).toBe("http://admin");
+    const chosen = { [schemaOf(projects, "/p/admin/q.graphql")!.key]: "prod" };
+    expect(url("/p/admin/q.graphql", chosen)).toBe("http://admin-prod");
+    expect(url("/p/app/q.graphql", chosen)).toBe("http://app");
   });
 
   it("does not introspect two projects into one default file", () => {
