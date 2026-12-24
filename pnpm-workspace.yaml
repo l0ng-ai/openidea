@@ -9,5 +9,6 @@ patchedDependencies:
   "@codemirror/view": patches/@codemirror__view.patch
   "@lezer/common@1.5.6": patches/@lezer__common@1.5.6.patch
   "@lezer/lr": patches/@lezer__lr.patch
+  "@lezer/sass@1.1.0": patches/@lezer__sass@1.1.0.patch
   "@replit/codemirror-vim-core@0.1.0": patches/@replit__codemirror-vim-core@0.1.0.patch
   "@replit/codemirror-vim@6.4.0": patches/@replit__codemirror-vim@6.4.0.patch

@@ -761,16 +761,35 @@ fn ruby_test_runs_load_the_reporter_and_other_runs_do_not() {
         assert_eq!(wait_exit(&h, info.id, Duration::from_secs(10)), Some(0));
         text(&chunks, stdout)
     };
-    for kind in ["ruby", "rake"] {
+    for kind in ["ruby", "rake", "rspec"] {
         let out = run(kind, true);
         // The directory has a space: it is on RUBYLIB and only the bare feature name is in RUBYOPT.
         assert!(out.contains(&format!("lib={}", reporter.display())), "{out}");
         assert!(out.contains("-ropenidea_test_hook") && !out.contains(&format!("-r{}", reporter.display())), "{out}");
         assert!(out.contains("report=1"), "{out}");
     }
-    for (kind, is_test) in [("ruby", false), ("rspec", true), ("pytest", true)] {
+    for (kind, is_test) in [("ruby", false), ("rspec", false), ("pytest", true)] {
         assert!(run(kind, is_test).contains("report=\n"), "{kind} {is_test}");
     }
+}
+
+#[test]
+fn an_output_file_keeps_no_reporter_records() {
+    let h = harness();
+    let mut config = cfg(
+        "ruby-file",
+        "/bin/sh",
+        &["-c", r#"printf 'a\n.@@OPENIDEA@@{"t":"printed"}\nF\n'; sleep 0.1; printf 'end@'"#],
+    );
+    config.kind = "rspec".into();
+    config.is_test = true;
+    config.extras.output_file = Some("out.log".into());
+    let (id, chunks) = start(&h, &config);
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(0));
+    let kept = std::fs::read_to_string(h.root.path().join("out.log")).unwrap();
+    // The command line above the output has the record's text too.
+    assert!(kept.contains("\na\n.F\nend@"), "{kept}");
+    assert!(text(&chunks, stdout).contains("@@OPENIDEA@@"));
 }
 
 #[test]

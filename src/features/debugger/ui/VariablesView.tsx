@@ -397,7 +397,11 @@ export function VariablesView({
   const [editing, setEditing] = useState<{ key: string; value: string; error: string | null } | null>(null);
   const [valuePopup, setValuePopup] = useState<VarNode | null>(null);
   const editable = (n: VarNode | undefined): n is VarNode =>
-    !!n && session != null && (n.kind === "var" || n.kind === "watch") && (n.container > 0 || !!n.evaluateName);
+    !!n &&
+    session != null &&
+    !sessionSupports("coreDump") &&
+    (n.kind === "var" || n.kind === "watch") &&
+    (n.container > 0 || !!n.evaluateName);
   const startEdit = (n: VarNode) => setEditing({ key: n.key, value: n.value, error: null });
   const commitEdit = async () => {
     const e = editing;

@@ -1456,8 +1456,10 @@ function ModifyTableForm({
             <option key={t} value={t} />
           ))}
         </datalist>
-        <SqlPreview sql={statements.join("\n") || "-- no changes"} />
-        {failureOf(statements)}
+        <div className={styles.modifyPreview}>
+          <SqlPreview sql={statements.join("\n") || "-- no changes"} />
+          {failureOf(statements)}
+        </div>
       </div>
     </Dialog>
   );

@@ -1643,6 +1643,9 @@ pub fn configure_server_with_trust(
         if !layer.is_empty() {
             merge_init_options(cfg, Value::Object(layer));
         }
+        if let Some(features) = crate::cargo_features::analysis_options(root, server_root, s) {
+            merge_init_options(cfg, features);
+        }
         if let Some((bin, toolchain)) = rust_bin(root, s) {
             path_dirs.push(bin);
             if let Some(t) = toolchain {

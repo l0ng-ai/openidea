@@ -28,12 +28,14 @@ description: "使用覆盖率运行配置，在编辑器、项目视图和覆盖
 | 运行时                  | 配置                                                                   | 覆盖率工具                                                                                               |
 | ----------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | Rust                    | `cargo test`、`cargo run`、`cargo nextest`                             | `cargo llvm-cov`（需安装 `cargo-llvm-cov` 和 rustup 组件 `llvm-tools-preview`）                          |
-| Go                      | `go test`                                                              | `go test -coverprofile`                                                                                  |
+| Go                      | `go test`；程序（Go 1.20+）：`go run`、构建后运行的 Go Build           | `go test -coverprofile`；程序使用 `-cover` 和 `go tool covdata`                                          |
 | .NET                    | `dotnet test` 配置                                                     | coverlet.collector 或 Microsoft.Testing.Extensions.CodeCoverage（见 [C# 与 .NET](/zh/languages/csharp)） |
 | Java / Kotlin（Maven）  | 运行测试的 Maven 配置（`test`、`verify`）                              | JaCoCo Maven 插件目标                                                                                    |
 | Java / Kotlin（Gradle） | 运行测试的 Gradle 配置（`test`、`check`）                              | JaCoCo，通过 init 脚本应用                                                                               |
+| Java / Kotlin（应用）   | Application 和 Spring Boot 配置                                        | JaCoCo 代理（见 [Java 应用](#java-应用)）                                                                |
 | JavaScript / TypeScript | 运行 vitest 或 jest 的 `package.json` 测试脚本（npm、pnpm、yarn、bun） | 测试框架自带的 `--coverage`（vitest 需要 `@vitest/coverage-v8` 或 `@vitest/coverage-istanbul`）          |
 | Node.js                 | `node`、`npx`、`tsx`、`ts-node` 程序                                   | `c8`                                                                                                     |
+| Deno                    | `deno test`、`deno run` 以及运行它们的 task                            | `deno coverage`；需要 Deno 2.3，`deno run` 需要 2.4                                                      |
 | PHP                     | 本地 PHPUnit 和 Pest 配置                                              | Xdebug 或 PCOV（见 [PHP](/zh/languages/php#运行与测试)）                                                 |
 | Python                  | 脚本、模块、pytest                                                     | 项目解释器中的 coverage.py（`coverage run --branch`）                                                    |
 | Ruby                    | rspec、minitest、rake、rails 和普通脚本                                | SimpleCov（Bundler 项目需写在 Gemfile 中）                                                               |
@@ -41,15 +43,26 @@ description: "使用覆盖率运行配置，在编辑器、项目视图和覆盖
 
 暂不支持：
 
-- 直接用 `java` 运行的应用：请改用 Maven 或 Gradle 测试配置收集覆盖率。
-- `go run`：Go 的覆盖率由 `go test` 收集。
-- Deno 任务。
+- JAR 应用配置和其他 `java` 命令行：请使用 Application 或 Spring Boot 配置，或者 Maven、Gradle 测试配置。
+- 自带 `--coverage` 的 Deno 配置和 task：数据会写到它们自己的目录。去掉该选项即可收集覆盖率。
+
+Go 程序会报告主模块中的包；有 `go.work` 时报告其中所有模块的包。Go 在 `main` 返回或程序调用 `os.Exit` 时保存数据：因 panic 或信号结束的程序，以及用 **停止** 结束的程序，不会有覆盖率。
 
 <Note>
   IDE 不会改动项目文件。Gradle 通过临时 init 脚本接入 JaCoCo；没有自行配置 SimpleCov 的 Ruby 项目，通过环境变量预加载
   SimpleCov。安装缺失工具（例如 `bundle add simplecov --group test` 或 `uv add --dev
   coverage`）会修改项目，所以只有在你点击 **安装** 时才会执行。
 </Note>
+
+## Java 应用
+
+对 Application 或 Spring Boot 配置 **使用覆盖率运行**，可以看到手动操作时实际执行了哪些代码。操作应用后让它退出，或点击 **停止**：进程结束后就会显示覆盖率。如果进程在代理写入数据之前就被强制终止（例如第二次点击 **停止**），则不会有覆盖率数据。
+
+- 只统计项目自己的类：即类路径上各 class 目录中的包，不包括依赖库。
+- 即使 **构建和运行使用** 设为 Gradle，也由 IDE 自己构建并启动应用。
+- 首次运行时会从 Maven Central 下载 JaCoCo 的代理和命令行工具。
+- JaCoCo 会把 class 文件与应用运行时的类进行比对。应用运行期间重新构建过的类会显示为未覆盖。
+- 配置必须在本机运行，不能使用[运行目标](/zh/guide/run)。
 
 ## 导入 CI 生成的报告
 

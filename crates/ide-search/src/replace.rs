@@ -181,7 +181,7 @@ fn edits_except(
         buf.clear();
         template.expand(caps, haystack, &mut buf);
         let mut new_text = String::from_utf8_lossy(&buf).into_owned();
-        if preserve {
+        if preserve && !template.changes_case() {
             new_text = preserve_case(&text[m.start()..m.end()], &new_text);
         }
         edits.push(TextEdit { range: Range::new(start, lines.pos(m.end())), new_text });

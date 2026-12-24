@@ -390,7 +390,7 @@ export function testConfigFor(
       // unittest's dotted name of the module, which also runs a module of a namespace package.
       return derived(base, relPath, unittestSelection(base, { module: djangoLabel(file) }));
     case "phpunit":
-      return derived(base, relPath, { args: phpunitArgs(base.args, { target: file }) });
+      return derived(base, relPath, { args: phpunitArgs(base.command, base.args, { target: file }) });
     case "rake": {
       // `rake test` (minitest) takes the file as TEST=; `rake spec` as SPEC=.
       const task = base.args.at(-1) ?? "";

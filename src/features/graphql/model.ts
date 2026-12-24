@@ -324,7 +324,43 @@ const DEFINITION =
 /** Comments and strings blanked out, offsets kept (so positions still match `text`). */
 function codeOnly(text: string): string {
   const blank = (s: string) => s.replace(/[^\n]/g, " ");
-  return text.replace(/"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, blank);
+  return text.replace(/"""(?:\\"""|[\s\S])*?"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, blank);
+}
+
+/** The offset after the bracket closing the one at `open`, or -1 while it is still being typed. */
+function closeOf(code: string, open: number): number {
+  const closers: string[] = [];
+  for (let i = open; i < code.length; i++) {
+    const c = code.charAt(i);
+    if (c === "(") closers.push(")");
+    else if (c === "[") closers.push("]");
+    else if (c === "{") closers.push("}");
+    else if (")]}".includes(c)) {
+      if (closers.pop() !== c) return -1;
+      if (!closers.length) return i + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * `code` with applied directives and object and list default values blanked out: their names are
+ * not types. Commas (ignored by GraphQL) keep the words around them apart, unlike spaces.
+ */
+function withoutValues(code: string): string {
+  let out = "";
+  let from = 0;
+  for (const m of code.matchAll(/(\bdirective[ \t]+)?@[ \t]*\w+(\s*\()?|=\s*[[{]/g)) {
+    if (m.index < from || m[1]) continue;
+    const end = m.index + m[0].length;
+    const bracket = m[2] !== undefined || m[0].startsWith("=");
+    const close = bracket ? closeOf(code, end - 1) : end;
+    if (close < 0 && !m[2]) continue;
+    const to = close < 0 ? end - m[2]!.length : close;
+    out += code.slice(from, m.index) + code.slice(m.index, to).replace(/[^\n]/g, ",");
+    from = to;
+  }
+  return out + code.slice(from);
 }
 
 /** The body of the `{ … }` block starting at `open`, or "" when there is none. */
@@ -335,7 +371,7 @@ function blockAt(code: string, open: number): { body: string; start: number } {
 
 /** Definitions and type references of a schema file (a light parse, enough for discovery). */
 export function analyzeSchema(text: string): Pick<SchemaFile, "stats" | "defined" | "references"> {
-  const code = codeOnly(text);
+  const code = withoutValues(codeOnly(text));
   const lineStarts = [0];
   for (let i = 0; i < code.length; i++) if (code[i] === "\n") lineStarts.push(i + 1);
   const position = (offset: number) => {

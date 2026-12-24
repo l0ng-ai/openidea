@@ -985,6 +985,61 @@ const sqlCode = group(
   ],
 );
 
+/**
+ * HTTP Client requests, as IDEA writes them: each ends with a separator, so the next one can follow.
+ * `http-request` is reported by the HTTP client where a request line may start.
+ */
+const httpRequest = (method: string, rest: string, end = "$END$") =>
+  `${method} http://$HOST$/$PATH$${rest}\n\n###\n${end}`;
+const httpAddress = [v("HOST", undefined, '"localhost:80"'), v("PATH", undefined, '"api/item"')];
+const http = group(
+  "HTTP Request",
+  "http",
+  ["http-request"],
+  [
+    {
+      abbrev: "gtr",
+      description: "GET request",
+      body: httpRequest("GET", "\nAccept: application/json"),
+      variables: httpAddress,
+    },
+    {
+      abbrev: "gtrp",
+      description: "GET request with query parameters",
+      body: httpRequest("GET", "?$NAME$=$VALUE$\nAccept: application/json"),
+      variables: [...httpAddress, v("NAME", undefined, '"id"'), v("VALUE", undefined, '"99"')],
+    },
+    {
+      abbrev: "ptr",
+      description: "POST request with a JSON body",
+      // Not a field: Enter in the body starts a new line.
+      body: httpRequest("POST", "\nContent-Type: application/json\n\n{$END$}", ""),
+      variables: httpAddress,
+    },
+    {
+      abbrev: "ptrp",
+      description: "POST request with form parameters",
+      body: httpRequest("POST", "\nContent-Type: application/x-www-form-urlencoded\n\n$NAME$=$VALUE$"),
+      variables: [...httpAddress, v("NAME", undefined, '"id"'), v("VALUE", undefined, '"99"')],
+    },
+    {
+      abbrev: "fptr",
+      description: "POST request with the body from a file",
+      body: httpRequest("POST", "\nContent-Type: application/json\n\n< $FILE$"),
+      variables: [...httpAddress, v("FILE", undefined, '"./input.json"')],
+    },
+    {
+      abbrev: "mptr",
+      description: "POST request with a multipart/form-data body",
+      body: httpRequest(
+        "POST",
+        '\nContent-Type: multipart/form-data; boundary=WebAppBoundary\n\n--WebAppBoundary\nContent-Disposition: form-data; name="$NAME$"\n\n$VALUE$\n--WebAppBoundary--',
+      ),
+      variables: [...httpAddress, v("NAME", undefined, '"field-name"'), v("VALUE", undefined, '"field-value"')],
+    },
+  ],
+);
+
 export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
   ...unityJson,
   ...rust,
@@ -1004,6 +1059,7 @@ export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
   ...sqlQuery,
   ...sqlStatement,
   ...sqlCode,
+  ...http,
   ...general,
   ...surround,
 ];
