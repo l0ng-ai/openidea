@@ -1,12 +1,14 @@
 /** What the Services toolbar, context menu and `docker.*` actions do with a node of a connection. */
 import { writeClipboardText } from "@/platform/clipboard";
+import { parseArgs } from "@/platform/commandLine";
 import { tx, txTemplate } from "@/platform/i18n";
 import type { PruneTarget } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
 import { confirm, confirmChecked } from "@/workbench/messages";
-import { promptText } from "./dialogs";
+import { promptExec, promptText } from "./dialogs";
+import { rememberExec } from "./execHistory";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
 import { devContainerConfigOf, devContainerFolderOf, openServiceDevContainerLimitsDialog } from "./containerResources";
@@ -256,6 +258,27 @@ export function execShell(t: DockerTarget | null, root = false) {
   });
 }
 
+/**
+ * Exec…: asks for a command and runs it in the container, without a shell around it (as
+ * `docker exec` does). The terminal tab stays when the command ends, so its output can be read.
+ */
+export async function execPrompt(t: DockerTarget | null) {
+  const c = t?.node.kind === "container" ? t.node.container : null;
+  if (!t || !c || !isRunning(c)) return;
+  const command = await promptExec(c.name);
+  if (!command) return;
+  const args = parseArgs(command);
+  // As in a shell, a leading space keeps the command (a password in it) out of the history.
+  if (!/^\s/.test(command)) rememberExec(command.trim());
+  const snap = connectionState(t.conn).snapshot;
+  void executeAction("terminal.runCommand", {
+    program: snap?.executable ?? "docker",
+    args: [...(snap?.globalArgs ?? []), "exec", "-it", c.id, ...args],
+    name: `${c.name}: ${args[0]}`,
+    keepOpen: true,
+  });
+}
+
 /** Push Image…: the image under another repository or tag when the name is changed. */
 export async function pushPrompt(conn: string, image: string) {
   const target = await promptText("Push Image", "Push as:", "e.g. registry.example.com/team/app:1.0", image);
@@ -409,6 +432,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { label: "Inspect", icon: "info", run: () => showDetail("inspect") },
       { label: "Create Terminal", icon: "terminal", disabled: !running, run: () => execShell(t) },
       { label: "Create Terminal as Root", icon: "terminal", disabled: !running, run: () => execShell(t, true) },
+      { label: "Exec…", icon: "terminal", disabled: !running, run: () => void execPrompt(t) },
       { kind: "separator" },
       { label: "Copy Container ID", icon: "copy", run: () => copy(n.container.id) },
       { label: "Copy Image Name", run: () => copy(n.container.image) },
