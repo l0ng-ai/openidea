@@ -12,6 +12,7 @@
 use ide_core::{Range, SymbolKind, TypeFlavor};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::ops::Range as IndexRange;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -80,7 +81,7 @@ fn arena_limit() -> usize {
 }
 
 /// A substring of an interned text arena.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Span {
     pub start: u32,
     pub len: u32,
@@ -445,8 +446,49 @@ pub(crate) struct SymHead {
     pub name: Span,
 }
 
+/// Where each container of one file is stored. Members of a class follow each other, so the
+/// previous container is compared before the map is asked.
+pub(crate) struct Containers<K> {
+    last: Option<(K, Span)>,
+    spans: HashMap<K, Span>,
+}
+
+impl<K: Copy + Eq + Hash> Containers<K> {
+    pub(crate) fn new() -> Self {
+        Self { last: None, spans: HashMap::new() }
+    }
+
+    /// Forgets the previous file's containers.
+    pub(crate) fn clear(&mut self) {
+        self.last = None;
+        self.spans.clear();
+    }
+
+    /// The span of `container`; `write` stores its text when this file does not hold it yet.
+    pub(crate) fn span(&mut self, container: K, write: impl FnOnce() -> Span) -> Span {
+        if let Some((last, span)) = self.last
+            && last == container
+        {
+            return span;
+        }
+        let span = *self.spans.entry(container).or_insert_with(write);
+        self.last = Some((container, span));
+        span
+    }
+}
+
+/// What only some type definitions have, kept beside the columns: a slot in every row would
+/// cost more than the entries do.
+#[derive(Clone, Copy)]
+struct SymExtra {
+    sym: u32,
+    bases: Span,
+    flavor: Option<TypeFlavor>,
+}
+
 /// Index-wide symbol storage: one row per symbol in parallel arrays, with names and
-/// containers interned in a single arena. Each file points at a contiguous range.
+/// containers interned in a single arena, where the symbols of a file share the text of each
+/// container. Each file points at a contiguous range.
 #[derive(Default)]
 pub(crate) struct SymTable {
     head: Vec<SymHead>,
@@ -454,9 +496,9 @@ pub(crate) struct SymTable {
     kind: Vec<SymbolKind>,
     range: Vec<Range>,
     definition: Vec<bool>,
-    /// Base names joined with `'\0'`, one interned span per symbol (`NONE` for none).
-    bases: Vec<Span>,
-    flavor: Vec<Option<TypeFlavor>>,
+    /// One entry for each symbol with base names (joined with `'\0'`) or a flavor, by
+    /// ascending symbol number.
+    extras: Vec<SymExtra>,
     text: String,
     dead_rows: usize,
 }
@@ -468,26 +510,48 @@ impl SymTable {
     }
 
     #[inline]
-    pub(crate) fn mask(&self, i: u32) -> u64 {
-        self.head[i as usize].mask
-    }
-
-    #[inline]
     pub(crate) fn container(&self, i: u32) -> Option<&str> {
         let span = self.container[i as usize];
         (span.start != u32::MAX).then(|| span.get(&self.text))
     }
 
+    fn extra(&self, i: u32) -> Option<&SymExtra> {
+        self.extras.binary_search_by_key(&i, |e| e.sym).ok().map(|k| &self.extras[k])
+    }
+
+    /// The entries of the symbols from `start` on.
+    fn extras_from(&self, start: u32) -> &[SymExtra] {
+        &self.extras[self.extras.partition_point(|e| e.sym < start)..]
+    }
+
     /// The symbol's base names joined with `'\0'`; empty when it has none.
     #[inline]
     pub(crate) fn bases(&self, i: u32) -> &str {
-        let span = self.bases[i as usize];
-        if span.start == u32::MAX { "" } else { span.get(&self.text) }
+        self.base_names(self.extra(i))
     }
 
-    /// The base names of row `i`, split out of the interned string.
-    pub(crate) fn base_list(&self, i: u32) -> Vec<&str> {
-        self.bases(i).split('\0').filter(|b| !b.is_empty()).collect()
+    fn base_names(&self, extra: Option<&SymExtra>) -> &str {
+        match extra {
+            Some(e) if e.bases != Span::NONE => e.bases.get(&self.text),
+            _ => "",
+        }
+    }
+
+    /// The symbols of a contiguous range, reading their extra entries in one pass.
+    fn symbols(&self, start: u32, len: u32) -> impl Iterator<Item = SymRef<'_>> {
+        let mut extras = self.extras_from(start).iter().peekable();
+        (start..start + len).map(move |i| {
+            let extra = extras.next_if(|e| e.sym == i);
+            SymRef {
+                name: self.name(i),
+                kind: self.kind(i),
+                container: self.container(i),
+                range: self.range(i),
+                definition: self.definition(i),
+                bases: self.base_names(extra),
+                flavor: extra.and_then(|e| e.flavor),
+            }
+        })
     }
 
     /// The mask + name rows of a file's contiguous symbol range.
@@ -514,7 +578,24 @@ impl SymTable {
 
     #[inline]
     pub(crate) fn flavor(&self, i: u32) -> Option<TypeFlavor> {
-        self.flavor[i as usize]
+        self.extra(i).and_then(|e| e.flavor)
+    }
+
+    /// Heap bytes of each column and of the text arena, for memory measurements.
+    #[cfg(feature = "bench-support")]
+    pub(crate) fn column_bytes(&self) -> [(&'static str, usize); 7] {
+        fn bytes<T>(column: &Vec<T>) -> usize {
+            column.capacity() * size_of::<T>()
+        }
+        [
+            ("head", bytes(&self.head)),
+            ("container", bytes(&self.container)),
+            ("kind", bytes(&self.kind)),
+            ("range", bytes(&self.range)),
+            ("definition", bytes(&self.definition)),
+            ("extras", bytes(&self.extras)),
+            ("text", self.text.capacity()),
+        ]
     }
 
     fn intern(&mut self, s: &str) -> Span {
@@ -523,27 +604,34 @@ impl SymTable {
         span
     }
 
+    /// Records the extra fields of the symbol about to be pushed, if it has any.
+    fn push_extra(&mut self, bases: Span, flavor: Option<TypeFlavor>) {
+        if bases != Span::NONE || flavor.is_some() {
+            self.extras.push(SymExtra { sym: self.head.len() as u32, bases, flavor });
+        }
+    }
+
     /// Appends a file's symbols; they stay contiguous. Returns the start index
     /// and the union of their masks.
     fn push(&mut self, symbols: &[StoredSymbol]) -> (u32, u64) {
         let start = self.head.len() as u32;
         let mut agg_mask = 0u64;
+        let mut containers = Containers::new();
         for s in symbols {
             let mask = char_mask(&s.name);
             agg_mask |= mask;
             let name = self.intern(&s.name);
             let container = match &s.container {
-                Some(c) => self.intern(c),
+                Some(c) => containers.span(c.as_str(), || self.intern(c)),
                 None => Span::NONE,
             };
             let bases = if s.bases.is_empty() { Span::NONE } else { self.intern(&s.bases.join("\0")) };
+            self.push_extra(bases, s.flavor);
             self.head.push(SymHead { mask, name });
             self.container.push(container);
             self.kind.push(s.kind);
             self.range.push(s.range);
             self.definition.push(s.definition);
-            self.bases.push(bases);
-            self.flavor.push(s.flavor);
         }
         (start, agg_mask)
     }
@@ -551,28 +639,26 @@ impl SymTable {
     /// Appends a symbol whose strings are already in the arena; returns its mask.
     fn push_spans(&mut self, s: SpanSymbol) -> u64 {
         let mask = char_mask(s.name.get(&self.text));
+        self.push_extra(s.bases, s.flavor);
         self.head.push(SymHead { mask, name: s.name });
         self.container.push(s.container);
         self.kind.push(s.kind);
         self.range.push(s.range);
         self.definition.push(s.definition);
-        self.bases.push(s.bases);
-        self.flavor.push(s.flavor);
         mask
     }
 
     /// Whether `symbols` would flatten to exactly the range at `start`.
     fn same(&self, start: u32, len: u32, symbols: &[StoredSymbol]) -> bool {
         len as usize == symbols.len()
-            && symbols.iter().enumerate().all(|(k, s)| {
-                let i = start + k as u32;
-                self.name(i) == s.name
-                    && self.container(i) == s.container.as_deref()
-                    && self.kind(i) == s.kind
-                    && self.range(i) == s.range
-                    && self.definition(i) == s.definition
-                    && self.flavor(i) == s.flavor
-                    && self.base_list(i) == s.bases.iter().map(String::as_str).collect::<Vec<_>>()
+            && self.symbols(start, len).zip(symbols).all(|(old, s)| {
+                old.name == s.name
+                    && old.container == s.container.as_deref()
+                    && old.kind == s.kind
+                    && old.range == s.range
+                    && old.definition == s.definition
+                    && old.flavor == s.flavor
+                    && old.bases.split('\0').filter(|b| !b.is_empty()).eq(s.bases.iter().map(String::as_str))
             })
     }
 
@@ -590,9 +676,10 @@ impl SymTable {
         let mut kind = Vec::with_capacity(head.capacity());
         let mut range = Vec::with_capacity(head.capacity());
         let mut definition = Vec::with_capacity(head.capacity());
-        let mut bases = Vec::with_capacity(head.capacity());
-        let mut flavor = Vec::with_capacity(head.capacity());
+        let mut extras = Vec::with_capacity(self.extras.len());
         let mut live = 0u32;
+        // The containers of the file being copied: old span to new.
+        let mut containers = Containers::new();
         for (slot, row) in rows.iter_mut().enumerate() {
             if !row.live {
                 row.sym_start = 0;
@@ -603,6 +690,9 @@ impl SymTable {
             if let Some(e) = files.get_mut(slot).and_then(Option::as_mut) {
                 e.sym_start = live;
             }
+            containers.clear();
+            // Per file: a replaced file's rows lie after those of later slots.
+            let mut file_extras = self.extras_from(start).iter().peekable();
             for i in start..end {
                 let name_span = self.head[i as usize].name;
                 let name = name_span.get(&self.text);
@@ -612,21 +702,26 @@ impl SymTable {
                 if container_span.start == u32::MAX {
                     container.push(Span::NONE);
                 } else {
-                    let c = container_span.get(&self.text);
-                    container.push(Span::of(&text, c));
-                    text.push_str(c);
+                    container.push(containers.span(container_span, || {
+                        let c = container_span.get(&self.text);
+                        let span = Span::of(&text, c);
+                        text.push_str(c);
+                        span
+                    }));
                 }
                 kind.push(self.kind[i as usize]);
                 range.push(self.range[i as usize]);
                 definition.push(self.definition[i as usize]);
-                flavor.push(self.flavor[i as usize]);
-                let bases_span = self.bases[i as usize];
-                if bases_span.start == u32::MAX {
-                    bases.push(Span::NONE);
-                } else {
-                    let b = bases_span.get(&self.text);
-                    bases.push(Span::of(&text, b));
-                    text.push_str(b);
+                if let Some(&extra) = file_extras.next_if(|e| e.sym == i) {
+                    let bases = if extra.bases == Span::NONE {
+                        Span::NONE
+                    } else {
+                        let b = extra.bases.get(&self.text);
+                        let span = Span::of(&text, b);
+                        text.push_str(b);
+                        span
+                    };
+                    extras.push(SymExtra { sym: live, bases, ..extra });
                 }
                 live += 1;
             }
@@ -636,8 +731,7 @@ impl SymTable {
         self.kind = kind;
         self.range = range;
         self.definition = definition;
-        self.bases = bases;
-        self.flavor = flavor;
+        self.extras = extras;
         self.text = text;
         self.dead_rows = 0;
     }
@@ -648,8 +742,7 @@ impl SymTable {
         self.kind.shrink_to_fit();
         self.range.shrink_to_fit();
         self.definition.shrink_to_fit();
-        self.bases.shrink_to_fit();
-        self.flavor.shrink_to_fit();
+        self.extras.shrink_to_fit();
         self.text.shrink_to_fit();
     }
 }
@@ -725,8 +818,6 @@ impl IndexData {
         self.syms.kind.reserve(symbols);
         self.syms.range.reserve(symbols);
         self.syms.definition.reserve(symbols);
-        self.syms.bases.reserve(symbols);
-        self.syms.flavor.reserve(symbols);
     }
 
     /// Hydrates a validated warm-start snapshot in one pass, without per-file
@@ -828,16 +919,7 @@ impl IndexData {
 
     /// The symbols of one file, in declaration order.
     pub(crate) fn symbols_of<'a>(&'a self, e: &'a FileEntry) -> impl Iterator<Item = SymRef<'a>> + 'a {
-        let syms = &self.syms;
-        (e.sym_start..e.sym_start + e.sym_len).map(move |i| SymRef {
-            name: syms.name(i),
-            kind: syms.kind(i),
-            container: syms.container(i),
-            range: syms.range(i),
-            definition: syms.definition(i),
-            bases: syms.bases(i),
-            flavor: syms.flavor(i),
-        })
+        self.syms.symbols(e.sym_start, e.sym_len)
     }
 
     /// Adds or replaces a file. A file whose text doesn't fit an arena is left out, along
@@ -1024,6 +1106,11 @@ impl IndexData {
         doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
     }
 
+    #[cfg(feature = "bench-support")]
+    pub(crate) fn compact_symbols(&mut self) {
+        self.syms.compact(&mut self.hot.rows, &mut self.files);
+    }
+
     /// Reclaims the space of replaced/removed files once it dominates a table.
     fn compact_if_needed(&mut self) {
         if self.hot.dead_text > 1 << 16 && self.hot.dead_text * 2 > self.hot.text.len() {
@@ -1071,7 +1158,7 @@ fn fits(arena: &str, extra: usize) -> bool {
     arena.len().saturating_add(extra) < arena_limit()
 }
 
-/// The bytes [`SymTable::push`] interns for `s`.
+/// The most bytes [`SymTable::push`] interns for `s`: its container may already be there.
 fn symbol_text_len(s: &StoredSymbol) -> usize {
     let bases = s.bases.iter().map(String::len).sum::<usize>() + s.bases.len().saturating_sub(1);
     s.name.len() + s.container.as_ref().map_or(0, String::len) + bases
@@ -1407,6 +1494,133 @@ mod tests {
         assert_eq!(d.record(d.get(Path::new("/r/c.rs")).unwrap()).symbols[0].name, "b".repeat(40));
         assert_eq!((d.file_count, d.symbol_count, d.skipped), (1, 1, 2));
         assert_consistent(&d);
+    }
+
+    /// Containers that repeat, interleave, are empty or are absent, and every optional column.
+    fn members() -> Vec<StoredSymbol> {
+        let member = |name: &str, container: &str| StoredSymbol { container: Some(container.into()), ..symbol(name) };
+        vec![
+            StoredSymbol {
+                kind: SymbolKind::Class,
+                bases: vec!["Base".into(), "pkg.Other".into()],
+                flavor: Some(TypeFlavor::Object),
+                ..symbol("Outer")
+            },
+            member("load", "Outer"),
+            StoredSymbol { kind: SymbolKind::Class, ..member("Inner", "Outer") },
+            member("run", "Inner"),
+            StoredSymbol { definition: false, ..member("save", "Outer") },
+            member("orphan", ""),
+            symbol("free"),
+            StoredSymbol { flavor: Some(TypeFlavor::Object), ..symbol("Lone") },
+            StoredSymbol { bases: vec!["Ünit".into()], ..member("café", "Ünit") },
+            member("thé", "Ünit"),
+        ]
+    }
+
+    /// The arena bytes of `files` when each file holds a container once.
+    fn shared_len(files: &[&[StoredSymbol]]) -> usize {
+        files
+            .iter()
+            .map(|symbols| {
+                let containers: std::collections::BTreeSet<&str> =
+                    symbols.iter().filter_map(|s| s.container.as_deref()).collect();
+                let own: usize = symbols.iter().map(|s| s.name.len() + s.bases.join("\0").len()).sum();
+                own + containers.iter().map(|c| c.len()).sum::<usize>()
+            })
+            .sum()
+    }
+
+    /// `d` after a warm start from the snapshot of it.
+    fn reloaded(d: &IndexData) -> IndexData {
+        let cache = tempfile::tempdir().unwrap();
+        let root = Path::new("/r");
+        let store = crate::store::Store::open(cache.path(), root, "fp").unwrap();
+        let filter = crate::filter::PathFilter::new(root, &Vec::new().into(), &[]);
+        assert_eq!(store.save_snapshot(d, &filter, std::time::SystemTime::now()), Ok(None));
+        let snapshot = store.load_snapshot().expect("snapshot");
+        let files = (0..snapshot.len()).map(|i| (snapshot.file_entry(i, root), i)).collect();
+        let mut loaded = IndexData::default();
+        snapshot.load_into(&mut loaded, files, root);
+        loaded
+    }
+
+    /// The loaded, compacted and inserted forms of one index, with the files each should hold.
+    fn each_stage(check: impl Fn(&str, &IndexData, &[(&str, &[StoredSymbol])])) {
+        let all = members();
+        let mut d = IndexData::default();
+        insert_symbols(&mut d, "a.rs", all.clone());
+        insert_symbols(&mut d, "b.rs", all.clone());
+        check("inserted", &d, &[("/r/a.rs", &all), ("/r/b.rs", &all)]);
+        let fewer = all[..5].to_vec();
+        insert_symbols(&mut d, "a.rs", fewer.clone());
+        d.shrink();
+        assert_eq!(d.syms.head.len(), 15, "compacted");
+        let files: [(&str, &[StoredSymbol]); 2] = [("/r/a.rs", &fewer), ("/r/b.rs", &all)];
+        check("compacted", &d, &files);
+        let loaded = reloaded(&d);
+        check("loaded", &loaded, &files);
+        let mut compacted = loaded;
+        insert_symbols(&mut compacted, "c.rs", all.clone());
+        compacted.remove(Path::new("/r/c.rs"));
+        compacted.shrink();
+        check("loaded and compacted", &compacted, &files);
+    }
+
+    fn assert_reads_back(stage: &str, d: &IndexData, files: &[(&str, &[StoredSymbol])]) {
+        for (path, symbols) in files {
+            let read = d.record(d.get(Path::new(path)).unwrap()).symbols;
+            assert_eq!(format!("{read:?}"), format!("{symbols:?}"), "{stage} {path}");
+        }
+    }
+
+    #[test]
+    fn symbols_read_back_as_they_were_stored() {
+        each_stage(|stage, d, files| {
+            assert_reads_back(stage, d, files);
+            assert_consistent(d);
+        });
+    }
+
+    #[test]
+    fn a_change_of_only_a_flavor_or_only_a_base_is_stored() {
+        let mut d = IndexData::default();
+        let mut symbols = members();
+        insert_symbols(&mut d, "a.rs", symbols.clone());
+        type Change = fn(&mut [StoredSymbol]);
+        let changes: [(&str, Change); 4] = [
+            ("flavor changed", |s| s[7].flavor = Some(TypeFlavor::Abstract)),
+            ("flavor removed", |s| s[7].flavor = None),
+            ("base changed", |s| s[0].bases[1] = "pkg.Else".into()),
+            ("bases removed", |s| s[0].bases.clear()),
+        ];
+        for (stage, change) in changes {
+            change(&mut symbols);
+            insert_symbols(&mut d, "a.rs", symbols.clone());
+            assert_reads_back(stage, &d, &[("/r/a.rs", &symbols)]);
+        }
+    }
+
+    #[test]
+    fn a_replaced_file_reads_back_before_compaction() {
+        let all = members();
+        let fewer = all[..5].to_vec();
+        let mut d = IndexData::default();
+        insert_symbols(&mut d, "a.rs", all.clone());
+        insert_symbols(&mut d, "b.rs", all.clone());
+        insert_symbols(&mut d, "a.rs", fewer.clone());
+        assert_eq!(d.syms.head.len(), 25, "not compacted");
+        let files: [(&str, &[StoredSymbol]); 2] = [("/r/a.rs", &fewer), ("/r/b.rs", &all)];
+        assert_reads_back("replaced", &d, &files);
+        assert_reads_back("loaded", &reloaded(&d), &files);
+    }
+
+    #[test]
+    fn a_file_holds_each_container_once() {
+        each_stage(|stage, d, files| {
+            let symbols: Vec<&[StoredSymbol]> = files.iter().map(|(_, symbols)| *symbols).collect();
+            assert_eq!(d.syms.text.len(), shared_len(&symbols), "{stage}");
+        });
     }
 
     #[test]

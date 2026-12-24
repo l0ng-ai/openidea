@@ -76,6 +76,14 @@ impl Field {
         Self { name: name.to_owned(), content, filename: None, content_type: None, headers: Vec::new() }
     }
 
+    /// The content, unless it is a file.
+    pub(super) fn text(&self) -> Option<&str> {
+        match &self.content {
+            Content::Text(text) => Some(text),
+            Content::File(_) => None,
+        }
+    }
+
     pub(super) fn write(&self, out: &mut String) {
         out.push_str(&format!("--{BOUNDARY}\nContent-Disposition: form-data; name=\"{}\"", escape(&self.name)));
         if let Some(filename) = &self.filename {

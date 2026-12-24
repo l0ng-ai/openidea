@@ -13,8 +13,10 @@
 //! dynamic variables. `{{var}}` inside an override value is resolved without the
 //! override layer.
 //! Dynamic variables (`$uuid` / `$random.uuid`, `$timestamp`, `$isoTimestamp`,
-//! `$randomInt` / `$random.integer`, `$random.integer(from, to)`) are cached only for requests
-//! with pre-request scripts.
+//! `$randomInt` / `$random.integer`, `$random.integer(from, to)`, `$random.float`,
+//! `$random.float(from, to)`, `$random.alphabetic(length)`, `$random.alphanumeric(length)`,
+//! `$random.hexadecimal(length)`, `$random.email`) are cached only for requests with pre-request
+//! scripts.
 
 use ide_core::{IdeError, IdeResult, IpcPath};
 use serde::{Deserialize, Serialize};
@@ -717,24 +719,74 @@ fn dynamic(name: &str) -> Option<String> {
         "$timestamp" => Some(now.as_secs().to_string()),
         "$isoTimestamp" => Some(iso8601(now.as_secs())),
         "$randomInt" | "$random.integer" | "$random.integer()" => Some(random_in(0, 1000)),
-        _ => random_integer_in(name),
+        "$random.float" | "$random.float()" => Some(random_float(0.0, 1000.0)),
+        // example.com is reserved: mail to it reaches nobody.
+        "$random.email" => Some(format!("{}@example.com", random_text(b"abcdefghijklmnopqrstuvwxyz0123456789", 12))),
+        _ => random_call(name),
     }
 }
 
-/// `$random.integer(from, to)` with integer bounds and `from < to`; `None` for any other form.
-fn random_integer_in(name: &str) -> Option<String> {
-    let args = name.strip_prefix("$random.integer(")?.strip_suffix(')')?;
+/// The longest text `$random.alphabetic(length)` and the like generate. Each 10 characters or fewer
+/// cost a call to the system's random source, and a pre-request script has 500 ms in all.
+const MAX_RANDOM_TEXT: usize = 1 << 16;
+
+/// `$random.<function>(<arguments>)`; `None` for an unknown function or arguments it does not take.
+fn random_call(name: &str) -> Option<String> {
+    let (function, args) = name.strip_prefix("$random.")?.strip_suffix(')')?.split_once('(')?;
+    let text = |alphabet| {
+        let len = args.trim().parse().ok()?;
+        (1..=MAX_RANDOM_TEXT).contains(&len).then(|| random_text(alphabet, len))
+    };
+    match function {
+        "integer" => {
+            let (from, to) = bounds::<i64>(args)?;
+            Some(random_in(from, to))
+        }
+        "float" => {
+            let (from, to) = bounds::<f64>(args)?;
+            (from.is_finite() && to.is_finite()).then(|| random_float(from, to))
+        }
+        "alphabetic" => text(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"),
+        "alphanumeric" => text(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"),
+        "hexadecimal" => text(b"0123456789abcdef"),
+        _ => None,
+    }
+}
+
+/// `from, to` with `from < to`.
+fn bounds<T: std::str::FromStr + PartialOrd>(args: &str) -> Option<(T, T)> {
     let (from, to) = args.split_once(',')?;
-    let (from, to) = (from.trim().parse::<i64>().ok()?, to.trim().parse::<i64>().ok()?);
-    (from < to).then(|| random_in(from, to))
+    let (from, to) = (from.trim().parse().ok()?, to.trim().parse().ok()?);
+    (from < to).then_some((from, to))
+}
+
+/// 62 random bits: the low 64 bits of a v4 UUID start with two fixed variant bits.
+fn random_bits() -> u64 {
+    uuid::Uuid::new_v4().as_u128() as u64 & ((1 << 62) - 1)
+}
+
+/// `len` characters of `alphabet`, which has at most 64, each equally likely.
+fn random_text(alphabet: &[u8], len: usize) -> String {
+    std::iter::repeat_with(random_bits)
+        .flat_map(|bits| (0..10).map(move |i| (bits >> (6 * i) & 63) as usize))
+        .filter_map(|i| alphabet.get(i).map(|&c| char::from(c)))
+        .take(len)
+        .collect()
+}
+
+/// A random number in `[from, to)`. Needs finite `from < to`.
+fn random_float(from: f64, to: f64) -> String {
+    // 53 bits, the precision of an f64, as a fraction in [0, 1).
+    let at = (random_bits() >> 9) as f64 / (1_u64 << 53) as f64;
+    // Weighted rather than `from + at * (to - from)`: the span of two finite bounds can overflow.
+    // Rounding can reach `to`.
+    (from * (1.0 - at) + to * at).clamp(from, to.next_down()).to_string()
 }
 
 /// A random integer in `[from, to)`. Needs `from < to`.
 fn random_in(from: i64, to: i64) -> String {
-    // The low 64 bits of a v4 UUID start with two fixed variant bits: take the 62 random bits
-    // below them from two UUIDs, so a span up to 2^64 is covered evenly.
-    const LOW_62: u128 = (1 << 62) - 1;
-    let bits = (uuid::Uuid::new_v4().as_u128() & LOW_62) << 62 | uuid::Uuid::new_v4().as_u128() & LOW_62;
+    // Bits of two UUIDs, so a span up to 2^64 is covered evenly.
+    let bits = u128::from(random_bits()) << 62 | u128::from(random_bits());
     let span = (i128::from(to) - i128::from(from)) as u128;
     (i128::from(from) + (bits % span) as i128).to_string()
 }
@@ -1201,7 +1253,66 @@ mod tests {
     }
 
     #[test]
-    fn random_integer_with_bounds_is_substituted_and_bad_bounds_are_reported_missing() {
+    fn random_float_stays_in_the_half_open_range() {
+        let float = |name: &str| dynamic(name).unwrap().parse::<f64>().unwrap();
+        for _ in 0..200 {
+            assert!((10.5..20.3).contains(&float("$random.float(10.5, 20.3)")));
+            assert!((-3.0..-1.0).contains(&float("$random.float( -3 ,-1 )")));
+            assert!((0.0..1000.0).contains(&float("$random.float")));
+            assert!((0.0..1000.0).contains(&float("$random.float()")));
+            // Adjacent numbers: only `from` is in the range.
+            assert_eq!(float(&format!("$random.float(1, {})", 1_f64.next_up())), 1.0);
+            // The span is above f64::MAX.
+            assert!(float("$random.float(-1.7e308, 1.7e308)").is_finite());
+        }
+        // The value is written without an exponent, and both halves of the range are reached.
+        let halves: BTreeSet<bool> = (0..64).map(|_| float("$random.float(0, 1)") < 0.5).collect();
+        assert_eq!(halves.len(), 2);
+        assert!(!dynamic("$random.float(1e-20, 2e-20)").unwrap().contains(['e', 'E']));
+        for bad in ["(5, 5)", "(9.5, 1)", "(1)", "(1, 2, 3)", "(a, 10)", "(NaN, 1)", "(0, inf)", "(0, 1e999)", "(1, 10"]
+        {
+            assert_eq!(dynamic(&format!("$random.float{bad}")), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn random_text_has_the_length_and_characters_of_its_kind() {
+        type Kind = (&'static str, usize, fn(char) -> bool);
+        let kinds: [Kind; 3] = [
+            ("alphabetic", 52, |c| c.is_ascii_alphabetic()),
+            ("alphanumeric", 63, |c| c.is_ascii_alphanumeric() || c == '_'),
+            ("hexadecimal", 16, |c| matches!(c, '0'..='9' | 'a'..='f')),
+        ];
+        for (kind, characters, allowed) in kinds {
+            let text = |args: &str| dynamic(&format!("$random.{kind}{args}"));
+            for len in [1, 9, 10, 11, 64] {
+                assert_eq!(text(&format!("({len})")).unwrap().len(), len, "{kind}");
+            }
+            let long = text("( 20000 )").unwrap();
+            assert!(long.chars().all(allowed), "{kind}");
+            assert_eq!(long.chars().collect::<BTreeSet<_>>().len(), characters, "{kind}");
+            assert_ne!(text("(32)"), text("(32)"), "{kind}");
+            assert_eq!(text(&format!("({MAX_RANDOM_TEXT})")).unwrap().len(), MAX_RANDOM_TEXT);
+            let too_long = format!("({})", MAX_RANDOM_TEXT + 1);
+            for bad in ["", "()", "(0)", "(-1)", "(1.5)", "(a)", "(1, 2)", "(5", "(99999999999999999999)", &too_long] {
+                assert_eq!(text(bad), None, "{kind}{bad}");
+            }
+        }
+        assert_eq!(dynamic("$random.unknown(5)"), None);
+    }
+
+    #[test]
+    fn random_email_is_a_new_address_at_example_com() {
+        let email = dynamic("$random.email").unwrap();
+        let local = email.strip_suffix("@example.com").unwrap();
+        assert_eq!(local.len(), 12);
+        assert!(local.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9')), "{email}");
+        assert_ne!(dynamic("$random.email").unwrap(), email);
+        assert_eq!(dynamic("$random.email(5)"), None);
+    }
+
+    #[test]
+    fn random_values_are_substituted_and_bad_bounds_are_reported_missing() {
         let empty = HashMap::new();
         let r = Resolver {
             overrides: &[],
@@ -1216,6 +1327,12 @@ mod tests {
         let mut missing = BTreeSet::new();
         let page: i64 = r.substitute("{{ $random.integer(1, 3) }}", &mut missing).parse().unwrap();
         assert!((1..3).contains(&page), "{page}");
+        assert!(missing.is_empty());
+        let body =
+            r.substitute(r#"{"id": "{{$random.hexadecimal(8)}}", "price": {{$random.float(1, 2)}}}"#, &mut missing);
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["id"].as_str().unwrap().len(), 8);
+        assert!((1.0..2.0).contains(&body["price"].as_f64().unwrap()), "{body}");
         assert!(missing.is_empty());
         assert_eq!(r.substitute("n={{$random.integer(3, 1)}}", &mut missing), "n={{$random.integer(3, 1)}}");
         assert_eq!(missing.into_iter().collect::<Vec<_>>(), vec!["$random.integer(3, 1)"]);

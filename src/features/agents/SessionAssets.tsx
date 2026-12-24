@@ -360,24 +360,39 @@ export function SessionAssets({
     return map;
   }, [effectiveRepoRemotes]);
 
-  // Enrich GitHub PRs and Issues whose title or state wasn't present in the conversation text.
+  const prCount = assets.pullRequests.length;
+  const resourceCount = assets.createdIssues.length + assets.artifacts.length;
+  const activeCategory =
+    (openCategory === "prs" && prCount > 0) || (openCategory === "resources" && resourceCount > 0)
+      ? openCategory
+      : null;
+
+  // Enrich GitHub PRs and Issues whose title or state wasn't present in the conversation text,
+  // only when their popup is open or a single PR's state/title is shown directly on the pill.
   useEffect(() => {
     if (!isTauri() || gitRoots === undefined) return;
+    const enrichPrs = activeCategory === "prs" || assets.pullRequests.length === 1;
+    const enrichIssues = activeCategory === "resources";
+    if (!enrichPrs && !enrichIssues) return;
     let alive = true;
     const targets: Array<{ key: string; repo: string; kind: "pr" | "issue"; number: number }> = [];
-    for (const pr of assets.pullRequests) {
-      if (pr.githubRepo && (!pr.hasExplicitTitle || !pr.hasExplicitState) && getResolvedMeta(pr.key) === undefined) {
-        targets.push({ key: pr.key, repo: pr.githubRepo, kind: "pr", number: pr.number });
+    if (enrichPrs) {
+      for (const pr of assets.pullRequests) {
+        if (pr.githubRepo && (!pr.hasExplicitTitle || !pr.hasExplicitState) && getResolvedMeta(pr.key) === undefined) {
+          targets.push({ key: pr.key, repo: pr.githubRepo, kind: "pr", number: pr.number });
+        }
       }
     }
-    for (const issue of assets.createdIssues) {
-      if (
-        issue.githubRepo &&
-        issue.number !== null &&
-        (!issue.hasExplicitTitle || !issue.hasExplicitState) &&
-        getResolvedMeta(issue.key) === undefined
-      ) {
-        targets.push({ key: issue.key, repo: issue.githubRepo, kind: "issue", number: issue.number });
+    if (enrichIssues) {
+      for (const issue of assets.createdIssues) {
+        if (
+          issue.githubRepo &&
+          issue.number !== null &&
+          (!issue.hasExplicitTitle || !issue.hasExplicitState) &&
+          getResolvedMeta(issue.key) === undefined
+        ) {
+          targets.push({ key: issue.key, repo: issue.githubRepo, kind: "issue", number: issue.number });
+        }
       }
     }
     const batch = targets.slice(0, MAX_REMOTE_FETCHES);
@@ -395,7 +410,7 @@ export function SessionAssets({
     return () => {
       alive = false;
     };
-  }, [assets.pullRequests, assets.createdIssues, gitRoots, githubRepoToRoot, taskRepoRoot]);
+  }, [activeCategory, assets.pullRequests, assets.createdIssues, gitRoots, githubRepoToRoot, taskRepoRoot]);
 
   const dismissItem = useCallback(
     (key: string) => {
@@ -490,32 +505,28 @@ export function SessionAssets({
     };
   };
 
+  if (prCount === 0 && resourceCount === 0) return null;
+
   const prSections: PopupSection[] =
-    assets.pullRequests.length > 0
+    activeCategory === "prs"
       ? [{ id: "prs", header: tx("Pull Requests"), items: assets.pullRequests.map(prItem) }]
       : [];
 
-  const createdIssueItems = assets.createdIssues.map(issueItem);
-  const websites = assets.artifacts
-    .filter((a): a is Extract<SessionArtifact, { kind: "website" }> => a.kind === "website")
-    .map(artifactItem);
-  const files = assets.artifacts
-    .filter((a): a is Extract<SessionArtifact, { kind: "file" }> => a.kind === "file")
-    .map(artifactItem);
-  const resourceSections: PopupSection[] = [
-    ...(createdIssueItems.length > 0 ? [{ id: "issues", header: tx("Issues"), items: createdIssueItems }] : []),
-    ...(websites.length > 0 ? [{ id: "websites", header: tx("Websites"), items: websites }] : []),
-    ...(files.length > 0 ? [{ id: "files", header: tx("Files"), items: files }] : []),
-  ];
-
-  const resourceCount = createdIssueItems.length + websites.length + files.length;
-  const prCount = assets.pullRequests.length;
-  if (prCount === 0 && resourceCount === 0) return null;
-
-  const activeCategory =
-    (openCategory === "prs" && prSections.length > 0) || (openCategory === "resources" && resourceSections.length > 0)
-      ? openCategory
-      : null;
+  let resourceSections: PopupSection[] = [];
+  if (activeCategory === "resources") {
+    const createdIssueItems = assets.createdIssues.map(issueItem);
+    const websites = assets.artifacts
+      .filter((a): a is Extract<SessionArtifact, { kind: "website" }> => a.kind === "website")
+      .map(artifactItem);
+    const files = assets.artifacts
+      .filter((a): a is Extract<SessionArtifact, { kind: "file" }> => a.kind === "file")
+      .map(artifactItem);
+    resourceSections = [
+      ...(createdIssueItems.length > 0 ? [{ id: "issues", header: tx("Issues"), items: createdIssueItems }] : []),
+      ...(websites.length > 0 ? [{ id: "websites", header: tx("Websites"), items: websites }] : []),
+      ...(files.length > 0 ? [{ id: "files", header: tx("Files"), items: files }] : []),
+    ];
+  }
 
   const toggle = (cat: CategoryId) => setOpenCategory((prev) => (prev === cat ? null : cat));
 
@@ -546,15 +557,17 @@ export function SessionAssets({
             <span className={styles.pillLabel}>{prPillLabel}</span>
             <Icon name="chevron-down" size={11} className={styles.chevron} />
           </button>
-          <AssetPopup
-            open={activeCategory === "prs"}
-            anchor={prsAnchor}
-            placement={placement}
-            label={tx("Pull Requests")}
-            sections={prSections}
-            onDismiss={dismissItem}
-            onClose={() => setOpenCategory(null)}
-          />
+          {activeCategory === "prs" && (
+            <AssetPopup
+              open
+              anchor={prsAnchor}
+              placement={placement}
+              label={tx("Pull Requests")}
+              sections={prSections}
+              onDismiss={dismissItem}
+              onClose={() => setOpenCategory(null)}
+            />
+          )}
         </>
       )}
 
@@ -574,15 +587,17 @@ export function SessionAssets({
             <span className={styles.pillLabel}>{tx("Resources")}</span>
             <span className={styles.pillCount}>{resourceCount}</span>
           </button>
-          <AssetPopup
-            open={activeCategory === "resources"}
-            anchor={resourcesAnchor}
-            placement={placement}
-            label={tx("Resources")}
-            sections={resourceSections}
-            onDismiss={dismissItem}
-            onClose={() => setOpenCategory(null)}
-          />
+          {activeCategory === "resources" && (
+            <AssetPopup
+              open
+              anchor={resourcesAnchor}
+              placement={placement}
+              label={tx("Resources")}
+              sections={resourceSections}
+              onDismiss={dismissItem}
+              onClose={() => setOpenCategory(null)}
+            />
+          )}
         </>
       )}
     </div>

@@ -28,6 +28,8 @@ export const intellijMacos: Record<string, string[]> = {
   "navigate.fileStructure": ["Meta+F12"],
   "navigate.nextError": ["F2"],
   "navigate.prevError": ["Shift+F2"],
+  "emmet.nextEditPoint": ["Ctrl+Alt+Right"],
+  "emmet.previousEditPoint": ["Ctrl+Alt+Left"],
   "navigate.callHierarchy": ["Ctrl+Alt+H"],
   "navigate.typeHierarchy": ["Ctrl+H"],
   // Shared with Shelve Silently, which only takes it in the Commit and Git tool windows.
@@ -79,6 +81,7 @@ export const intellijMacos: Record<string, string[]> = {
   "find.inPath": ["Meta+Shift+F"],
   "find.replaceInPath": ["Meta+Shift+R"],
   "find.usages": ["Alt+F7"],
+  "find.usagesInFile": ["Meta+F7"],
   "find.showUsages": ["Meta+Alt+F7"],
   "find.recentUsages": [],
   "find.highlightUsages": ["Meta+Shift+F7"],
@@ -95,6 +98,7 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.inlineCompletion.previous": ["Alt+["],
   "code.parameterInfo": ["Meta+P"],
   "code.quickDocumentation": ["F1", "Ctrl+J"],
+  "code.externalDocumentation": ["Shift+F1"],
   "code.quickDefinition": ["Alt+Space", "Meta+Y"],
   "code.showIntentions": ["Alt+Enter"],
   "code.applyQuickFix": ["Alt+Shift+Enter"],
@@ -289,6 +293,7 @@ export const intellijMacos: Record<string, string[]> = {
   "file.reloadFromDisk": ["Meta+Alt+Y"],
   // Before the project view's ⇧⌘C (Copy Absolute Path), which wins there.
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": [],
   "editor.copyPathReference": ["Meta+Shift+C"],
@@ -350,6 +355,8 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.toggleZen": [],
   // ToggleZenMode has no default.
   "view.toggleZenMode": [],
+  // TogglePresentationMode has no default.
+  "view.togglePresentationMode": [],
   "editor.toggleLineNumbers": [],
   "editor.toggleRenderedDocsForAll": [],
   "editor.toggleIndentGuides": [],
@@ -408,6 +415,8 @@ export const intellijMacos: Record<string, string[]> = {
   "debug.attachToProcess": ["Alt+Shift+F5"],
   "debug.setValue": ["F2"],
   "debug.markObject": ["F3"],
+  "debug.pinToTop": [],
+  "debug.addInlineWatch": [],
   "debug.moveWatchUp": ["Alt+Shift+Up"],
   "debug.moveWatchDown": ["Alt+Shift+Down"],
   "debug.jumpToTypeSource": ["Shift+F4"],
@@ -493,6 +502,8 @@ export const intellijMacos: Record<string, string[]> = {
   "code.pasteAsPlainText": ["Meta+Alt+Shift+V"],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "file.exportToHtml": [],
+  "xml.generateDtd": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
   "code.implementMethods": ["Ctrl+I"],
   "code.overrideMethods": ["Ctrl+O"],
@@ -611,6 +622,11 @@ export const intellijMacos: Record<string, string[]> = {
   "find.popup.previousResult": ["Meta+Shift+G"],
   "find.popup.openResult": jumpToSource,
   "find.popup.recentSearches": ["Alt+Down"],
+  // After Go to Declaration, Save As and Copy Path, whose keys these take in a Markdown file.
+  "markdown.toggleBold": ["Meta+B"],
+  "markdown.toggleItalic": ["Meta+I"],
+  "markdown.toggleStrikethrough": ["Meta+Shift+S"],
+  "markdown.toggleCodeSpan": ["Meta+Shift+C"],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Meta+Shift+Enter"],

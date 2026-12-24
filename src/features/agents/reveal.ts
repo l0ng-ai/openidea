@@ -78,7 +78,7 @@ export function withoutBrokenTail(text: string): string {
  * is painted there, and shown again it has all of the text at once.
  */
 export function useRevealedText(text: string, streaming: boolean): string {
-  const shown = usePaneShown();
+  const shown = usePaneShown(streaming);
   const live = streaming && shown;
   const [state, setState] = useState({ text, count: text.length, shown });
   let count = state.count;

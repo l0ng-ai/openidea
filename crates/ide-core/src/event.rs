@@ -134,6 +134,8 @@ pub enum IdeEvent {
     McpBackgroundProjectsChanged,
     /// A phone paired with this desktop, connected, disconnected or was removed.
     MobileDevicesChanged,
+    /// The user signed in to or out of their OpenIDEA account.
+    AccountChanged,
     /// The list of remote hosts paired with this desktop over iroh P2P changed.
     IrohHostsChanged,
     /// The embedded web server started or stopped (any window may show its state).

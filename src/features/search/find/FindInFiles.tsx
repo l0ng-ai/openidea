@@ -45,6 +45,7 @@ import { useRowHeight } from "@/ui/density";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { basename, dirname, openLocation } from "../common/open";
 import { CodePreview, MatchText, ReplaceDiffPreview } from "./parts";
+import { useEnclosingFunction } from "./enclosing";
 import { clearPreviewCache } from "./preview";
 import { confirmReplacement } from "./ReplaceAllConfirmation";
 import {
@@ -386,10 +387,10 @@ function FindInFilesDialog() {
         query,
         replacement: s.replacement,
         preserveCase: s.preserveCase,
-        targets: allInScope ? skipTargets(rows, marks) : replaceTargets(usages),
+        targets: allInScope ? skipTargets(marks) : replaceTargets(usages),
         allInScope,
       },
-      setProgress,
+      { onProgress: setProgress },
     );
     setRunning(run);
     try {
@@ -666,6 +667,7 @@ function FindInFilesDialog() {
                   source={{ path: r.path, line: r.line, col: r.textCol }}
                 />
               </span>
+              {!phone && <RowFunction row={r} active={st.active} />}
               <span className={clsx(styles.rowLocation, st.active && styles.rowLocationActive)}>
                 <span
                   className={clsx(styles.rowFile, repeatedFile && styles.rowFileRepeated)}
@@ -1081,6 +1083,16 @@ function FindInFilesDialog() {
 }
 
 /** IDEA's header count: shown once something matched. */
+/** The function or method the result is in, beside its file as in IDEA. */
+function RowFunction({ row, active }: { row: MatchRow; active: boolean }) {
+  const name = useEnclosingFunction(row);
+  return name === null ? null : (
+    <span className={clsx(styles.rowFunction, active && styles.rowLocationActive)} title={name}>
+      {name}
+    </span>
+  );
+}
+
 function statusText(s: FindState): string {
   if (!s.matchCount) return "";
   const key = s.summary?.limitHit ? "search.find.matchesIncomplete" : "search.find.matches";

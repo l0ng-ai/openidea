@@ -2,12 +2,13 @@ import type { RunTarget } from "./targets";
 
 /** Mask comments/literals without changing UTF-16 offsets or line breaks. */
 export function csharpTargets(text: string): RunTarget[] {
-  const code = text.replace(
-    /\/\*[\s\S]*?\*\/|\/\/[^\n]*|@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
-    (value) => value.replace(/[^\r\n]/g, " "),
-  );
+  const blank = (value: string) => value.replace(/[^\r\n]/g, " ");
+  const code = text
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, blank)
+    // `new[] { 1, 2 }` in an attribute: its brackets and braces are not the attribute's or a block's.
+    .replace(/\bnew\b[^;{}()[\]]*\[[^;{}[\]]*\]\s*\{[^{}]*\}/g, blank);
   const tokens =
-    /\bnamespace\s+([\w.]+)\s*([;{])|\b(?:class|record|struct)\s+(\w+)[^;{}]*\{|\[([^\]]*)\]|\b(\w+)\s*\([^;{}]*\)\s*(?=\{|=>)|[{};]/g;
+    /\bnamespace\s+([\w.]+)\s*([;{])|\b(?:class|record|struct)\s+(\w+)[^;{}]*\{|\[([^\]]*)\]|\b(\w+)(?:\s*<[\w\s,]*>)?\s*\([^;{}]*\)\s*(?:where\s+\w+\s*:[^;{}=]*)?(?=\{|=>)|[{};]/g;
   const scopes: Array<{ name: string; depth: number; line: number; kind: "namespace" | "class" }> = [];
   const out: RunTarget[] = [];
   const suites = new Set<string>();

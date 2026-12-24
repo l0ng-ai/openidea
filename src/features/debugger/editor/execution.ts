@@ -18,6 +18,7 @@ import {
 import type { EditorDocContext } from "@/editor/api";
 import type { Variable } from "@/platform/ipc";
 import { showHint } from "@/editor/lsp/hint";
+import { executionLine } from "../inlineWatches";
 import { activeSession, rootOf, useDebug, useExecutionPoint } from "../state";
 import { isJvmDebugAdapter, markForValue, useObjectMarks } from "../objectMarks";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
@@ -52,7 +53,9 @@ const FRAME_SCOPES = new Set([
   "ClassExpression",
 ]);
 const MODULE_SCOPES = new Set(["Program", "Script", "SourceFile"]);
-const NOT_CODE = /comment|string|regexp/i;
+/** Where a quote is not the start of a literal: `don't`, `/'/`, `'static`, `'outer:`, `1'000`. */
+const PLAIN_QUOTE = /comment|regexp|^(Lifetime|LoopLabel|JSXText|Number)$/i;
+const NOT_CODE = new RegExp(`string|${PLAIN_QUOTE.source}`, "i");
 
 function frameAt(tree: Tree, pos: number): SyntaxNode | null {
   for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
@@ -70,6 +73,13 @@ function inFrame(tree: Tree, pos: number, frame: SyntaxNode | null): boolean {
   return frame === null;
 }
 
+function opensLiteral(tree: Tree, pos: number): boolean {
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
+    if (PLAIN_QUOTE.test(node.name)) return false;
+  }
+  return true;
+}
+
 function frameIdentifiers(
   text: string,
   from: number,
@@ -78,7 +88,8 @@ function frameIdentifiers(
   values: Record<string, string>,
 ): string[] {
   const names = new Set<string>();
-  for (const { name, offset } of identifierOccurrences(text)) {
+  const quotes = tree ? (offset: number) => opensLiteral(tree, from + offset) : undefined;
+  for (const { name, offset } of identifierOccurrences(text, quotes)) {
     if (!Object.hasOwn(values, name) || names.has(name)) continue;
     if (!tree || inFrame(tree, from + offset, frame)) names.add(name);
   }
@@ -136,8 +147,9 @@ class InlineValues extends WidgetType {
         e.stopPropagation();
         const session = activeSession();
         if (!session || session.status !== "paused") return;
-        showHint(view, () => valueHint(view, part.name, part.variable, session.id, null), {
-          pos: view.posAtDOM(piece),
+        const pos = view.posAtDOM(piece);
+        showHint(view, () => valueHint(view, part.name, part.variable, session.id, null, { pos }), {
+          pos,
           timeout: 60_000,
         });
       });
@@ -152,8 +164,9 @@ class InlineValues extends WidgetType {
           e.stopPropagation();
           const session = activeSession();
           if (!session || session.status !== "paused") return;
-          showHint(view, () => valueHint(view, part.name, part.variable, session.id, null), {
-            pos: view.posAtDOM(show),
+          const pos = view.posAtDOM(show);
+          showHint(view, () => valueHint(view, part.name, part.variable, session.id, null, { pos }), {
+            pos,
             timeout: 60_000,
           });
         });
@@ -275,6 +288,10 @@ export function executionPoint(ctx: EditorDocContext): Extension {
       return value;
     },
     provide: (f) => [
+      executionLine.computeN([f], (state) => {
+        const exec = state.field(f);
+        return exec ? [exec.line] : [];
+      }),
       EditorView.decorations.compute([f], (state) => lineDecorations(state, state.field(f))),
       arrow ? gutterLineClass.compute([f], (state) => arrowMarkers(state, state.field(f))) : [],
     ],

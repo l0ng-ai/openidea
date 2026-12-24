@@ -118,6 +118,9 @@ pub struct PluginInfo {
     #[serde(default)]
     pub change_notes_locales: BTreeMap<String, String>,
     pub icon: Option<PluginIcon>,
+    /// How many screenshots its package has.
+    #[serde(default)]
+    pub screenshots: usize,
     /// The Java agent this plugin declares, and whether it is still approved.
     pub java_agent: Option<PluginJavaAgent>,
     pub source: PluginSource,

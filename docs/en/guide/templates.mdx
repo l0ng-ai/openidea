@@ -17,6 +17,10 @@ After expansion, the caret is in the first field. `⇥` / `Tab` moves to the nex
 
 Built-in templates exist for Rust, JavaScript / TypeScript, Python, Go, Java, Kotlin, PHP and SQL, plus a few general ones (`todo`, `fixme`, `hack`, `date`). **Insert Live Template…** lists the templates that apply at the caret. By default templates expand only in code, not in comments or strings.
 
+Django and Jinja HTML templates have a Django group of template tags (`autoescape`, `block`, `comment`, `csrf_token`, `cycle`, `extends`, `filter`, `firstof`, `for`, `if`, `ifchanged`, `include`, `load`, `now`, `spaceless`, `static`, `templatetag`, `url`, `verbatim`, `with`).
+
+`.http` files have an HTTP Request group: see [Create a request file](/en/guide/http-client#create-a-request-file).
+
 ### Import from JetBrains
 
 Choose **File › Manage IDE Settings › Import Settings from JetBrains IDE…** to use an IDE's settings directory on this computer, or **Import Settings…** to select an exported `settings.zip`. The importer reads `templates/*.xml` and lists the imported and skipped counts before writing. Cancel leaves existing templates unchanged.
@@ -27,7 +31,7 @@ Unknown or ambiguous contexts are skipped, not treated as global. Macro expressi
 
 ### Surround With
 
-Select code and press `⌥⌘T` / `Ctrl+Alt+T`. The list starts with the language's wrappers (`if`, `while`, `try` and so on), followed by live templates that use `$SELECTION$`. **Surround with Live Template…** shows only the latter.
+Select code and press `⌥⌘T` / `Ctrl+Alt+T`. The list starts with the language's wrappers (`if`, `while`, `try` and so on), followed by live templates that use `$SELECTION$`. **Surround with Live Template…** shows only the latter. In markup, both also offer [Emmet](#emmet).
 
 ## Postfix completion
 
@@ -38,7 +42,13 @@ user.name.nn      →  if (user.name != null) { … }
 items.for         →  for (var item : items) { … }
 ```
 
-Postfix templates are available for JavaScript / TypeScript, Rust, Python, Go, Java and Kotlin. Common keys are `if`, `else`, `not`, `var`, `return`, `for`, `fori`, `nn` (not null), `null`, `par` (wrap in parentheses) and `try`; each language adds its own, such as `match`, `ok` and `some` in Rust, `sout` in Java and Kotlin, `when` in Kotlin, `await` in JavaScript / TypeScript and Python.
+Postfix templates are available for JavaScript / TypeScript, Rust, Python, Go, Java, Kotlin, C#, C and C++. Common keys are `if`, `else`, `not`, `var`, `return`, `for`, `fori`, `nn` (not null), `null`, `par` (wrap in parentheses) and `try`; each language adds its own, such as `match`, `ok` and `some` in Rust, `sout` in Java and Kotlin, `opt`, `reqnonnull`, `twr` (try-with-resources) and `soutv` in Java, `when` in Kotlin, `await` in JavaScript / TypeScript and Python.
+
+In Go, `err.rr` (or `.reterr`) checks the error and returns it from the enclosing function, with zero values for its other results: `if err != nil { return 0, err }`. On a call it declares `err` first. `os.Open(name).varCheckError` also declares a variable for the call's value.
+
+C# uses Rider's keys: `foreach` iterates over a collection, `for` and `forr` loop over its indexes (type over `Length` if the collection has `Count`), and there are also `notnull`, `await`, `throw`, `switch`, `lock`, `using`, `while`, `yield`, `typeof`, `new`, `cast`, `parse`, `tryparse`, `arg` and `to` (assign to a variable).
+
+C and C++ add `while`, `do` and `switch`. In C, `cast` puts a type before the expression, and `var` asks for the variable's type. C++ uses Rider's keys: `foreach` is a range-based `for`, `items.beg` gives `items.begin(), items.end()` (`cbeg` for `cbegin` and `cend`), and there are also `static_cast`, `dynamic_cast`, `const_cast`, `reinterpret_cast`, `forward`, `co_await`, `co_yield` and `co_return`. After a type, use `new`, `make_unique` and `make_shared`: `Point.make_unique` gives `std::make_unique<Point>()`.
 
 Enable or disable postfix completion, individual templates, `Tab` expansion and whether postfix templates appear in the completion list in **Settings › Editor › General › Postfix Completion**.
 
@@ -47,6 +57,10 @@ To add your own, select a language there and click **+**: give the key, a descri
 ## Emmet
 
 In HTML, Vue, Svelte, JSX and TSX files, and in CSS, SCSS, Less and Sass, `⇥` / `Tab` expands Emmet abbreviations, for example `ul>li*3` or `m10`. In markup files, the editor context menu also has **Update Tag with Emmet**, which rewrites the tag at the caret from an abbreviation.
+
+To wrap markup in new tags, select it, press `⌥⌘J` / `Ctrl+Alt+J`, choose **Emmet** and enter an abbreviation. The selection goes into the innermost element: `section>div.card` puts it in the `div`. A `*` without a number repeats the element for each selected line, so `ul>li*` turns lines of text into a list.
+
+**Next Emmet Edit Point** (`⌃⌥→` / `Alt+Shift+]`) and **Previous Emmet Edit Point** (`⌃⌥←` / `Alt+Shift+[`) move the caret between the places in HTML, XML and JSX markup still to be filled in: empty attribute values, adjacent tags such as `<li></li>`, and blank lines in the content.
 
 ## Write your own templates
 
@@ -111,4 +125,4 @@ A macro records the actions you run, the text you type and the editing keys you 
 
 **Edit Macros…** renames or deletes saved macros, and removes a selected recorded step of one. Every saved macro is also an action with the macro's name, so you can find it in Find Action and give it a shortcut in **Settings › Keymap**. None of the macro commands has a default shortcut.
 
-Playback stops with a notification when a recorded step cannot run in the current context. Actions run with an argument that cannot be stored (such as a menu item that acts on a selected tree node) are not recorded.
+Playback stops with a notification when a recorded step cannot run in the current context. Actions run with an argument that cannot be stored (such as a menu item that acts on a selected tree node) are not recorded, and neither is the text inserted by accepting a completion.

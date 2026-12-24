@@ -180,6 +180,26 @@
   padding: 2px var(--space-2);
   --icon-color: currentColor;
 }
+.timeDivider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-1) 0 var(--agent-chat-head-gap);
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.timeDividerRule {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.timeDividerLabel {
+  flex: none;
+  white-space: nowrap;
+}
 
 /* The conversation with its find bar. */
 .streamArea {
@@ -200,6 +220,10 @@
   overflow-x: hidden;
   overscroll-behavior-y: none;
   overflow-anchor: none;
+  /* Isolate the conversation stream from sibling layout queries (e.g. Composer's CodeMirror
+     measure) without toggling `content-visibility: hidden` on the scroll container, which forces
+     WebKit to discard and synchronously re-lay out every row when returning to a kept-alive tab. */
+  contain: strict;
   /* Keep the navigation gutter stable when Jump to Latest appears. */
   padding: var(--agent-chat-stream-padding);
   padding-right: calc(var(--agent-chat-stream-padding) + var(--nav-size));
@@ -244,9 +268,11 @@
   min-width: 0;
   contain-intrinsic-size: auto var(--row-height, 120px);
 }
-/* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`). */
+/* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`),
+   and releases its compositing layer while skipped so long histories don't bloat WebKit's layer tree. */
 .conversationRow[data-measured]:not([data-near]) {
   content-visibility: auto;
+  will-change: auto;
 }
 /* WebKit leaves a stale selection highlight on rows that skipped rendering (`useOffscreenRows`). */
 .conversationRow[data-measured][data-selection] {
@@ -263,15 +289,6 @@
 }
 .stream:focus {
   outline: none;
-}
-/* Isolate the conversation stream from sibling layout queries (e.g. Composer's CodeMirror
-   IntersectionObserver measure) while the kept-alive tab is hidden, without blocking WebKit's
-   stale-selection flush when `[data-selection]` is set on the hidden tab. */
-.streamHidden {
-  content-visibility: hidden;
-}
-:global([data-selection]) .streamHidden {
-  content-visibility: visible;
 }
 .jumpToLatest {
   position: absolute;
@@ -572,10 +589,37 @@
   user-select: none;
 }
 .agentMessage {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: var(--agent-chat-agent-gap);
+}
+/* Quiet clock badge on intermediate agent updates, revealed on hover/focus without shifting flow. */
+.stepTime {
+  position: absolute;
+  bottom: calc(100% + var(--space-0-5));
+  right: 0;
+  z-index: 1;
+  padding: 1px var(--space-1-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-row);
+  background: var(--bg-elev);
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.agentMessage:hover > .stepTime,
+.agentMessage:focus-within > .stepTime {
+  opacity: 1;
+  pointer-events: auto;
 }
 .swarmReplyLink {
   margin-top: var(--space-1);
@@ -584,12 +628,10 @@
   display: flex;
   align-items: center;
   min-height: var(--h-control-small);
+  margin-bottom: var(--agent-chat-head-gap);
 }
 .agentAuthor > .role {
   margin-bottom: 0;
-}
-:where(.conversationRow[data-author]) > :nth-child(2) {
-  margin-top: var(--agent-chat-head-gap);
 }
 .conversationRow > .process,
 .conversationRow > .permissionLine {
@@ -904,6 +946,11 @@
   -webkit-user-select: none;
   user-select: none;
 }
+/* Mermaid sizes label boxes before the host inherits the chat's wrapping; wrapping a
+   name onto a second line then clips it outside the foreignObject. */
+.markdown :global(.mermaid-drawing) {
+  overflow-wrap: normal;
+}
 .markdown :global([data-mermaid-state="error"] > .mermaid-output) {
   margin-top: 6px;
   padding: 6px 10px;
@@ -1189,6 +1236,25 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.processTime {
+  flex: none;
+  margin-left: auto;
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.processSummary:hover > .processTime,
+.processSummary:focus-visible > .processTime {
+  opacity: 1;
+}
+.session[data-narrow-420] .processTime {
+  display: none;
 }
 .processStat {
   display: inline-flex;
@@ -1607,11 +1673,17 @@
 
 .working {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   color: var(--fg-muted);
   /* The elapsed time ticks every second: fixed-width digits keep the row from reflowing. */
   font-variant-numeric: tabular-nums;
+}
+.workingTiming {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
 }
 
 .retrying {
@@ -1876,6 +1948,12 @@
 }
 
 /* The Changes tab: the file tree beside the diff of every file, under one toolbar. */
+.changesTreeWrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
 .changes {
   composes: surface glassClear from "../../styles/BackgroundImage.module.css";
   --background-image-surface: var(--bg-app);
@@ -2381,6 +2459,46 @@
 }
 .questionOption:has(input:checked) :is(.questionDescription, .questionKey) {
   color: var(--fg);
+}
+/* The text area and a hidden copy of its text share a grid cell; the copy sets the height. */
+.questionAnswer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.questionAnswer::after,
+.questionAnswer textarea {
+  grid-area: 1 / 1;
+  min-height: var(--h-field, 28px);
+  max-height: 100px;
+  padding: var(--space-1) var(--space-2);
+  font: inherit;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.questionAnswer::after {
+  content: attr(data-value) " ";
+  overflow: hidden;
+  visibility: hidden;
+}
+.questionAnswer textarea {
+  resize: none;
+  border: 0;
+  outline: none;
+  border-radius: var(--radius-control);
+  background: var(--bg-field, var(--bg-button));
+  box-shadow: inset 0 0 0 1px var(--border-button);
+  color: var(--fg-strong);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.questionAnswer textarea::placeholder {
+  color: var(--fg-faint);
+}
+.questionAnswer textarea:focus {
+  box-shadow:
+    inset 0 0 0 1px var(--focus-ring),
+    0 0 0 1px var(--focus-ring);
 }
 .questionOther {
   margin: var(--space-0-5) 0 0 calc(16px + var(--space-2) * 2);

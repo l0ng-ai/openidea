@@ -5,7 +5,18 @@
  */
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import type { HttpExchange, HttpHistoryEntry, HttpPreScriptResult, HttpScriptResult } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  isTauri,
+  type HttpExchange,
+  type HttpHistoryEntry,
+  type HttpPreScriptResult,
+  type HttpScriptResult,
+} from "@/platform/ipc";
+import { hasMachineRoute } from "@/platform/tauriCore";
+import { isWebMode } from "@/platform/webBridge";
+import { notifications } from "@/workbench/contributions";
 import {
   Button,
   EmptyState,
@@ -25,6 +36,7 @@ import { DEFAULT_FIND_OPTIONS, findInLines, type ConsoleMatch, type FindOptions 
 import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { CookiesDialog } from "./CookiesDialog";
 import { bodyKind, formatMs, formatSize, prettyBody } from "./format";
+import { previewDocument } from "./htmlPreview";
 import { cancelRunning, clearHistory, refreshHistory, selectEntry, useHttpClient } from "./store";
 import styles from "./HttpClient.module.css";
 import { tx } from "@/platform/i18n";
@@ -56,6 +68,22 @@ function EntryRow({ entry, selected }: { entry: HttpHistoryEntry; selected: bool
   );
 }
 
+/** The page is written and opened on this machine, so a phone or a browser client can't. */
+const canOpenInBrowser = () => isTauri() && !isWebMode() && !hasMachineRoute();
+
+async function openInBrowser(html: string) {
+  try {
+    await call(commands.webOpenHtml(html));
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot open the browser",
+      body: e instanceof Error ? e.message : String(e),
+      key: "web-open",
+    });
+  }
+}
+
 type Tab = "body" | "headers" | "request" | "tests";
 
 function ExchangeView({ ex }: { ex: HttpExchange }) {
@@ -63,9 +91,14 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
   const pane = useRef<HTMLDivElement>(null);
   useSelectionBoundary(pane);
   const [raw, setRaw] = useState(false);
+  const [preview, setPreview] = useState(false);
   const r = ex.response;
   const kind = r?.body != null ? bodyKind(r.contentType, r.body) : "text";
-  const body = useMemo(() => (r?.body == null ? null : raw ? r.body : prettyBody(kind, r.body)), [r, raw, kind]);
+  const body = useMemo(
+    () => (r?.body == null ? null : raw ? r.body : prettyBody(kind, r.body, r.contentType)),
+    [r, raw, kind],
+  );
+  const page = useMemo(() => (preview && r?.body != null ? previewDocument(r.body) : null), [preview, r]);
   const [colored, setColored] = useState<{ body: string; tokens: SourceToken[] } | null>(null);
   // Syntax colours for a formatted body; Show Raw and bodies past the cap stay plain.
   useEffect(() => {
@@ -84,7 +117,7 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
   const [findOptions, setFindOptions] = useState<FindOptions>(DEFAULT_FIND_OPTIONS);
   const [active, setActive] = useState(0);
   const findInput = useRef<HTMLInputElement>(null);
-  const searchable = findOpen && tab === "body" && body != null;
+  const searchable = findOpen && tab === "body" && body != null && !preview;
   // Only Find reads the body line by line: a large response is not split into
   // line objects until the find bar is open on the body tab.
   const lines = useMemo(
@@ -121,7 +154,7 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
     if (!refocus.current) return;
     refocus.current = false;
     if (!root.current?.contains(document.activeElement)) pane.current?.focus();
-  }, [raw]);
+  }, [raw, preview]);
   const goToMatch = (step: number) => {
     const n = found.matches.length;
     if (n) setActive((activeIndex + step + n) % n);
@@ -131,6 +164,7 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
     if (
       tab === "body" &&
       body != null &&
+      !preview &&
       e.key.toLowerCase() === "f" &&
       hasPrimaryModifier(e) &&
       !e.altKey &&
@@ -190,14 +224,16 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
         trailing={
           tab === "body" && body != null ? (
             <>
-              <IconButton
-                icon="search"
-                title="Find…"
-                shortcut={formatBinding(hostBinding("Meta+F"))}
-                pressed={findOpen}
-                onClick={() => (findOpen ? closeFind() : openFind())}
-              />
-              {kind !== "text" && (
+              {!preview && (
+                <IconButton
+                  icon="search"
+                  title="Find…"
+                  shortcut={formatBinding(hostBinding("Meta+F"))}
+                  pressed={findOpen}
+                  onClick={() => (findOpen ? closeFind() : openFind())}
+                />
+              )}
+              {kind !== "text" && !preview && (
                 <IconButton
                   icon="soft-wrap"
                   title={raw ? "Show Formatted" : "Show Raw"}
@@ -207,6 +243,20 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
                     setRaw((v) => !v);
                   }}
                 />
+              )}
+              {kind === "html" && (
+                <IconButton
+                  icon="eye"
+                  title="Preview"
+                  pressed={preview}
+                  onClick={() => {
+                    refocus.current = true;
+                    setPreview((v) => !v);
+                  }}
+                />
+              )}
+              {kind === "html" && canOpenInBrowser() && (
+                <IconButton icon="web" title="Open in Browser" onClick={() => void openInBrowser(r!.body!)} />
               )}
             </>
           ) : undefined
@@ -244,6 +294,11 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
             <EmptyState title="Binary response">
               {r.contentType ?? tx("unknown type")}, {formatSize(r.size)}
             </EmptyState>
+          ) : page != null ? (
+            <div className={styles.preview}>
+              <iframe sandbox="" referrerPolicy="no-referrer" srcDoc={page} title={tx("Response preview")} />
+              {r.truncated && <div className={styles.truncated}>{`… truncated (${formatSize(r.size)} received)`}</div>}
+            </div>
           ) : (
             <pre className={styles.pre} aria-label={tx("Response body")}>
               {found.matches.length
@@ -256,7 +311,21 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
               )}
             </pre>
           ))}
-        {tab === "headers" && r && <HeaderTable headers={r.headers} />}
+        {tab === "headers" && r && (
+          <>
+            <HeaderTable headers={r.headers} />
+            {r.headers.length > 0 && (
+              <details className={styles.rawHeaders}>
+                <summary>
+                  <T>Raw headers</T>
+                </summary>
+                <pre className={clsx(styles.pre, styles.rawHeadersText)} aria-label={tx("Raw response headers")}>
+                  {r.headers.map(([k, v]) => `${k}: ${v}`).join("\n")}
+                </pre>
+              </details>
+            )}
+          </>
+        )}
         {tab === "tests" && (ex.script || ex.preScript) && <TestsTab script={ex.script} preScript={ex.preScript} />}
         {tab === "request" && (
           <pre className={styles.pre}>

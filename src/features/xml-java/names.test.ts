@@ -17,7 +17,7 @@ function seg(doc: string, at: string, nth = 1) {
 }
 const beans = (body: string) => `<?xml version="1.0"?>\n<!-- c -->\n<beans xmlns="x">\n${body}\n</beans>`;
 
-describe("Java names in Spring and web.xml files", () => {
+describe("Java names in XML files", () => {
   it("splits a class name into package and type segments", () => {
     const doc = beans('<bean class="com.acme.Outer$Inner"/>');
     expect(seg(doc, "acme")).toMatchObject({ name: "com.acme", type: false, within: "com.acme" });
@@ -75,6 +75,91 @@ describe("Java names in Spring and web.xml files", () => {
     ).not.toBeNull();
     expect(seg(`<project>${bean}</project>`, "acme")).toBeNull();
     expect(seg(`<mapper namespace="a.B">${bean}</mapper>`, "acme")).toBeNull();
+  });
+
+  it.each([
+    ["a CDI interceptor", "<beans><interceptors><class>com.acme.Foo</class></interceptors></beans>"],
+    ["a CDI stereotype", "<beans><alternatives><stereotype>com.acme.Foo</stereotype></alternatives></beans>"],
+    ["a Log4j 1 renderer", '<log4j:configuration><renderer renderedClass="com.acme.Foo"/></log4j:configuration>'],
+    ["an orm.xml result", '<entity-mappings><entity-result entity-class="com.acme.Foo"/></entity-mappings>'],
+    ["a named query's result", "<entity-mappings><result-class>com.acme.Foo</result-class></entity-mappings>"],
+    ["a Hibernate cache", '<hibernate-configuration><class-cache class="com.acme.Foo"/></hibernate-configuration>'],
+    ["a mapped collection", '<hibernate-mapping><bag collection-type="com.acme.Foo"/></hibernate-mapping>'],
+    ["a logback appender", '<configuration><appender name="A" class="com.acme.Foo"/></configuration>'],
+    ["a logback conversion rule", '<configuration><conversionRule converterClass="com.acme.Foo"/></configuration>'],
+    ["a logback include", '<included><appender class="com.acme.Foo"/></included>'],
+    ["a logback logger of a class", '<configuration><logger name="com.acme.Foo" level="INFO"/></configuration>'],
+    [
+      "a Log4j 1 layout",
+      '<log4j:configuration><appender><layout class="com.acme.Foo"/></appender></log4j:configuration>',
+    ],
+    ["a Log4j 2 logger", '<Configuration><Loggers><AsyncLogger name="com.acme.Foo"/></Loggers></Configuration>'],
+    ["a JPA entity", "<persistence><persistence-unit><class>com.acme.Foo</class></persistence-unit></persistence>"],
+    [
+      "a JPA provider",
+      "<persistence><persistence-unit><provider>\n com.acme.Foo\n</provider></persistence-unit></persistence>",
+    ],
+    ["an orm.xml entity", '<entity-mappings><entity class="com.acme.Foo"/></entity-mappings>'],
+    [
+      "an orm.xml target",
+      '<entity-mappings><entity><one-to-many target-entity="com.acme.Foo"/></entity></entity-mappings>',
+    ],
+    [
+      "a Hibernate mapping",
+      '<hibernate-configuration><session-factory><mapping class="com.acme.Foo"/></session-factory></hibernate-configuration>',
+    ],
+    ["a mapped class", '<hibernate-mapping><class name="com.acme.Foo" table="foo"/></hibernate-mapping>'],
+    ["a mapped subclass", '<hibernate-mapping><joined-subclass name="com.acme.Foo"/></hibernate-mapping>'],
+    ["a Hibernate user type", '<hibernate-mapping><class><property type="com.acme.Foo"/></class></hibernate-mapping>'],
+    [
+      "a JSF managed bean",
+      "<faces-config><managed-bean><managed-bean-class>com.acme.Foo</managed-bean-class></managed-bean></faces-config>",
+    ],
+    [
+      "a JSF phase listener",
+      "<faces-config><lifecycle><phase-listener>com.acme.Foo</phase-listener></lifecycle></faces-config>",
+    ],
+    [
+      "a JSF factory",
+      "<faces-config><factory><faces-context-factory>com.acme.Foo</faces-context-factory></factory></faces-config>",
+    ],
+    ["a Struts action", '<struts><package name="p"><action name="a" class="com.acme.Foo"/></package></struts>'],
+    [
+      "a Struts exception mapping",
+      '<struts><package><global-exception-mappings><exception-mapping exception="com.acme.Foo"/></global-exception-mappings></package></struts>',
+    ],
+    ["a TestNG class", '<suite><test><classes><class name="com.acme.Foo"/></classes></test></suite>'],
+    ["a TestNG listener", '<suite><listeners><listener class-name="com.acme.Foo"/></listeners></suite>'],
+  ])("reads %s", (_, doc) => {
+    expect(seg(doc, "Foo")).toMatchObject({ name: "com.acme.Foo", type: true, within: "com.acme" });
+    expect(seg(doc, "acme")).toMatchObject({ name: "com.acme", type: false });
+  });
+
+  it.each([
+    ["a logback logger", '<configuration><logger name="com.acme.web"/></configuration>'],
+    ["Log4j 2 plugin packages", '<Configuration packages="com.acme.web, org.x"/>'],
+    ["an orm.xml package", "<entity-mappings><package>com.acme.web</package></entity-mappings>"],
+    ["a Hibernate mapping's package", '<hibernate-mapping package="com.acme.web"/>'],
+    ["a TestNG package", '<suite><packages><package name="com.acme.web"/></packages></suite>'],
+    ["a TestNG package with those below it", '<suite><packages><package name="com.acme.web.*"/></packages></suite>'],
+  ])("reads a package in %s", (_, doc) => {
+    expect(seg(doc, "web")).toMatchObject({ name: "com.acme.web", type: false, within: "com.acme.web" });
+  });
+
+  it.each([
+    ["a logback property", '<configuration><property name="com.acme.Foo" value="x"/></configuration>'],
+    ["a MyBatis mapper", '<configuration><mappers><mapper class="com.acme.Foo"/></mappers></configuration>'],
+    ["an appender's name", '<configuration><appender name="com.acme.Foo"/></configuration>'],
+    ["a persistence unit's property", '<persistence><property name="com.acme.Foo" value="x"/></persistence>'],
+    ["a Hibernate property", '<hibernate-configuration><property name="com.acme.Foo"/></hibernate-configuration>'],
+    ["a mapped property's name", '<hibernate-mapping><property name="com.acme.Foo"/></hibernate-mapping>'],
+    ["a Struts constant", '<struts><constant name="com.acme.Foo" value="true"/></struts>'],
+    ["a TestNG suite's name", '<suite name="com.acme.Foo"/>'],
+    ["a wildcard inside a package", '<suite><package name="com.acme.*.Foo"/></suite>'],
+    ["a wildcard after a class", '<configuration><appender class="com.acme.Foo.*"/></configuration>'],
+  ])("finds no name in %s", (_, doc) => {
+    expect(seg(doc, "acme")).toBeNull();
+    expect(seg(doc, "Foo")).toBeNull();
   });
 
   it.each([

@@ -770,6 +770,12 @@ fn maven_goal_prefix(config: &RunConfig) -> Option<usize> {
 /// Applies the current Maven settings at launch, including temporary configurations
 /// made before build-tool defaults stopped being stored in their command and arguments.
 pub fn prepare_maven_run(config: &mut RunConfig, root: &Path, s: &Settings) {
+    prepare_maven_run_in(config, root, None, s)
+}
+
+/// [`prepare_maven_run`] with the primary project and its settings: a workspace member that
+/// chooses no Maven runner JRE and no JDK of its own runs on the primary project's.
+pub fn prepare_maven_run_in(config: &mut RunConfig, root: &Path, fallback: Option<(&Path, &Settings)>, s: &Settings) {
     let mut detected = config.detected;
     if generated_maven_goal(config) {
         // The id records the user's original goals; only the settings prefix before them is derived.
@@ -818,7 +824,18 @@ pub fn prepare_maven_run(config: &mut RunConfig, root: &Path, s: &Settings) {
     }
     let original = config.detected;
     config.detected = detected;
-    apply_to_run_configs(std::slice::from_mut(config), root, s);
+    apply_to_run_configs_in(std::slice::from_mut(config), root, fallback.map(|(root, _)| root), s);
+    if let Some((fallback_root, fallback_settings)) = fallback
+        && config.kind == "maven"
+        && s.languages.java.maven.runner_jre.trim().is_empty()
+        && project_jdk(root, s).is_none()
+    {
+        let env = maven_build_env(fallback_root, fallback_settings, None);
+        apply_java_home(config, &env, java_home_is_derived(config));
+        for (key, value) in env {
+            config.env.entry(key).or_insert(value);
+        }
+    }
     config.detected = original;
 }
 
@@ -1625,6 +1642,9 @@ pub fn configure_server_with_trust(
         }
         if !layer.is_empty() {
             merge_init_options(cfg, Value::Object(layer));
+        }
+        if let Some(features) = crate::cargo_features::analysis_options(root, server_root, s) {
+            merge_init_options(cfg, features);
         }
         if let Some((bin, toolchain)) = rust_bin(root, s) {
             path_dirs.push(bin);

@@ -96,6 +96,26 @@ describe("formatSql", () => {
     expect(formatted("select ?|mask", "sqlite")).toBe("select ? | mask");
   });
 
+  it.each([
+    ["mysql", "select a <=> b, a << 2, a && b, a->>'$.x', 1.5e-3, x'4D', _utf8mb4'é', @@session.sql_mode from t"],
+    ["postgres", "select a #>> '{x}', a ~* 'x', a @@ b, a <-> b, a #- '{x}', a @? '$.x', b'101', 1E+10 from t"],
+    ["sqlite", "select a == b, a << 2, x'ff', 1e-6, ?1, $name from t"],
+    ["sqlServer", "select N'é', 1e-6, @@rowcount, a !< 3 from #order join ##all on 1 = 1"],
+    ["oracle", "select s.serial#, n'é', 1e-6, a ^= b, 2 ** 3 from t s"],
+    ["duckdb", "select a ** 2, a == b, 1e-6, a @> b, id = $user_id from t"],
+  ] as const)("keeps the parts of one %s token together", (driver, sql) => {
+    const once = formatted(sql, driver);
+    expect(once.replace(/\s+/g, " ")).toBe(sql.replace(/\s+/g, " ").replace("a->>'", "a ->> '"));
+    expect(formatted(once, driver)).toBe(once);
+  });
+
+  it("still spaces a sign or a parameter after an operator", () => {
+    expect(formatted("select a=-1,b*-2,c-1,0x1E-3 from t where d=? and e=@p", "sqlite")).toBe(
+      "select a = -1,\n       b * -2,\n       c - 1,\n       0x1E - 3\nfrom t\nwhere d = ?\n  and e = @p",
+    );
+    expect(formatted("select a=-1 from t where d=?", "postgres")).toBe("select a = -1\nfrom t\nwhere d = ?");
+  });
+
   it("keeps DuckDB integer division, escaped strings and non-ASCII identifier letters", () => {
     expect(
       formatted(String.raw`from sales select Äscii // 2, E'it\'s ok' qualify row_number() over ()=1;`, "duckdb", {

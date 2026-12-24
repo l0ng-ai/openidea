@@ -1,7 +1,8 @@
 /**
  * Hover tooltip (500ms): diagnostics under the pointer + quick documentation,
  * plus the explicit actions code.quickDocumentation (F1, sticky popup with
- * history, `docs.ts`) and code.quickDefinition (⌥Space, definition source popup).
+ * history, `docs.ts`), code.externalDocumentation (Shift+F1) and
+ * code.quickDefinition (⌥Space, definition source popup).
  */
 import { EditorSelection, Text } from "@codemirror/state";
 import { javascriptLanguage } from "@codemirror/lang-javascript";
@@ -29,8 +30,12 @@ import {
   type RequestId,
 } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
+import { externalDocsMappings } from "@/platform/externalDocsSettings";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
+import { openExternalUrl } from "@/platform/openUrl";
+import { pythonExternalDocUrl } from "./semantic/python/externalDocs";
+import { pythonImportStatement } from "./semantic/python/importStatement";
 import { diagnosticsAt, type PlacedDiagnostic, type EditorDiagnostic } from "./diagnostics";
 import { isEmptyMarkup, languageForPath, renderMarkup } from "./markdown";
 import { selectableText } from "@/ui/selectableText";
@@ -421,7 +426,9 @@ export async function hoverSource(view: EditorView, pos: number) {
       // The same documentation view as F1's popup: links open in place, ← / →, Edit Source.
       dom.classList.add("cm-lsp-hover-doc");
       const doc = hoverDoc(entry, () => view.dispatch({ effects: closeHoverTooltips }), view.themeClasses);
-      const unmountDoc = mountHoverDoc(dom.appendChild(document.createElement("div")), doc);
+      const unmountDoc = mountHoverDoc(dom.appendChild(document.createElement("div")), doc, () =>
+        repositionTooltips(view),
+      );
       tooltip.destroy = unmountDoc;
       if (source && contextAtHover) {
         const native = source;
@@ -523,13 +530,22 @@ function definitionOf(doc: number, pos: Pos): () => Promise<Location | null> {
 /** The documentation `hover` shows for `pos`, with its declaration for Edit Source. */
 function docEntry(view: EditorView, pos: number, hover: Hover): DocEntry {
   const ctx = docOf(view);
+  const { doc } = view.state;
   const construct = constructAt(view.state, pos, ctx?.language);
+  const python = (ctx?.language ?? ctx?.uiMode)?.toLowerCase() === "python";
+  const source = ctx && !construct ? definitionOf(ctx.doc, offsetToPos(doc, pos)) : undefined;
+  let statement: Promise<string | null> | undefined;
   return {
     markup: hover.contents,
     language: ctx?.uiMode ?? null,
     file: ctx?.path,
-    source: ctx && !construct ? definitionOf(ctx.doc, offsetToPos(view.state.doc, pos)) : undefined,
-    externalUrl: construct?.externalUrl,
+    source,
+    externalUrl:
+      construct?.externalUrl ?? (python ? pythonExternalDocUrl(view.state, pos, externalDocsMappings()) : undefined),
+    importStatement:
+      ctx && python && source
+        ? () => (statement ??= pythonImportStatement(ctx.path, doc.toString(), pos, source).catch(() => null))
+        : undefined,
   };
 }
 
@@ -596,6 +612,26 @@ export async function quickDocumentation(view: EditorView) {
   } catch (e) {
     if (!stale()) reportLspError(view, e, true);
   }
+}
+
+/**
+ * Shift+F1: opens the documentation URL of the symbol at the caret in the
+ * browser — Python's standard library, mapped third-party packages and user
+ * mappings, or a language construct's manual page (PHP).
+ */
+export async function externalDocumentation(view: EditorView) {
+  const ctx = docOf(view);
+  const pos = view.state.selection.main.head;
+  const construct = constructAt(view.state, pos, ctx?.language);
+  const language = ctx?.language ?? ctx?.uiMode;
+  const url =
+    construct?.externalUrl ??
+    (language?.toLowerCase() === "python" ? pythonExternalDocUrl(view.state, pos, externalDocsMappings()) : undefined);
+  if (!url) {
+    showHint(view, "No external documentation found");
+    return;
+  }
+  await openExternalUrl(url).catch(() => {});
 }
 
 const DEFINITION_CONTEXT_BEFORE = 1;

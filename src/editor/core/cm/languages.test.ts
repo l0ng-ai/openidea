@@ -346,6 +346,36 @@ describe("language modes", () => {
     ]);
   });
 
+  it("highlights the levels of .NET, Serilog and Monolog lines", async () => {
+    const support = await loadSupport(findLanguageDescription("Log", "/storage/logs/laravel.log")!);
+    const doc = [
+      "fail: Shop.Api[0]",
+      "      warn: not a header",
+      "00:50:27 dbug: Shop.Api[0] info",
+      "[00:50:27 WRN] slow",
+      "2026-12-24 00:50:27.789 +03:00 [INF] up",
+      "[2026-12-24 00:50:27] local.EMERGENCY: down",
+      "see local.ERROR: and [INF]",
+    ].join("\n");
+    const highlighter = tagHighlighter([
+      { tag: t.invalid, class: "error" },
+      { tag: logWarning, class: "warn" },
+      { tag: t.string, class: "info" },
+      { tag: t.comment, class: "dim" },
+    ]);
+    const highlighted: [string, string][] = [];
+    highlightTree(support!.language.parser.parse(doc), highlighter, (from, to, style) => {
+      highlighted.push([doc.slice(from, to), style]);
+    });
+    expect(highlighted).toEqual([
+      ["fail", "error"],
+      ["dbug", "dim"],
+      ["WRN", "warn"],
+      ["INF", "info"],
+      ["EMERGENCY", "error"],
+    ]);
+  });
+
   it("assigns highlight tags to AsciiDoc syntax", async () => {
     const support = await loadSupport(findLanguageDescription("AsciiDoc", "/docs/guide.adoc")!);
     const doc = [

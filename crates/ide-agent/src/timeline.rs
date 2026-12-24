@@ -94,8 +94,15 @@ impl Timeline {
         self.cards.insert(id, index);
     }
 
-    /// Applies one `session/update` `update` object.
+    /// Applies one `session/update` `update` object, stamping new entries with the current clock.
+    #[cfg(test)]
     pub fn apply(&mut self, update: &Value) -> Applied {
+        self.apply_at(update, Some(crate::now_ms()))
+    }
+
+    /// Applies one `session/update` `update` object, stamping new text/reasoning entries with `stamp_ms`
+    /// (`None` while adopting replayed history so old messages aren't stamped with "now").
+    pub fn apply_at(&mut self, update: &Value, stamp_ms: Option<f64>) -> Applied {
         let mut out = Applied::default();
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
         match kind {
@@ -118,7 +125,7 @@ impl Timeline {
             }
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let Some(text) = content_text(update.get("content")) else { return out };
-                out.changed.push(self.append_text(kind == "agent_thought_chunk", &text));
+                out.changed.push(self.append_text(kind == "agent_thought_chunk", &text, stamp_ms));
             }
             "tool_call" => {
                 let id = str_field(update, "toolCallId");
@@ -217,17 +224,17 @@ impl Timeline {
         self.sealed = true;
     }
 
-    fn append_text(&mut self, thought: bool, text: &str) -> usize {
+    fn append_text(&mut self, thought: bool, text: &str, stamp_ms: Option<f64>) -> usize {
         let sealed = std::mem::take(&mut self.sealed);
         match self.entries.last_mut() {
-            Some(AgentEntry::Agent { text: t }) if !thought && !sealed => t.push_str(text),
+            Some(AgentEntry::Agent { text: t, .. }) if !thought && !sealed => t.push_str(text),
             Some(AgentEntry::Thought { text: t, .. }) if thought && !sealed => t.push_str(text),
             _ => {
                 let text = text.to_owned();
                 return self.push(if thought {
-                    AgentEntry::Thought { text, started_ms: Some(crate::now_ms()) }
+                    AgentEntry::Thought { text, started_ms: stamp_ms }
                 } else {
-                    AgentEntry::Agent { text }
+                    AgentEntry::Agent { text, sent_ms: stamp_ms }
                 });
             }
         }
@@ -539,6 +546,26 @@ impl Timeline {
             return Some(index);
         }
         None
+    }
+
+    pub fn last_turn_tokens(&self) -> Option<AgentTokens> {
+        self.entries.iter().rev().find_map(|e| match e {
+            AgentEntry::User { steered: false, turn_tokens, .. } => Some(turn_tokens.clone()),
+            _ => None,
+        })?
+    }
+
+    /// Adds `used` to the counts of the turn it belongs to: the last one, also for what the
+    /// agent does on its own after it. Returns the turn's entry and its new counts.
+    pub fn add_turn_tokens(&mut self, used: &AgentTokens) -> Option<(usize, AgentTokens)> {
+        self.entries.iter_mut().enumerate().rev().find_map(|(index, e)| match e {
+            AgentEntry::User { steered: false, turn_tokens, .. } => {
+                let tokens = turn_tokens.get_or_insert_default();
+                tokens.add(used);
+                Some((index, tokens.clone()))
+            }
+            _ => None,
+        })
     }
 
     /// Settles what an ended turn left open: running tools and pending permissions (but the
@@ -1034,17 +1061,38 @@ mod tests {
         assert_eq!(t.apply(&chunk("lo")).changed, vec![0]);
         t.apply(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hmm"}}));
         t.apply(&chunk("again"));
-        // The thought's start is the clock's: it is there, and the rest compares exactly.
+        // Message and thought starts come from the clock: verify they are stamped, then compare the rest.
+        let AgentEntry::Agent { sent_ms: first_sent, .. } = &mut t.entries[0] else { panic!("{:?}", t.entries) };
+        assert!(first_sent.take().is_some());
         let AgentEntry::Thought { started_ms, .. } = &mut t.entries[1] else { panic!("{:?}", t.entries) };
         assert!(started_ms.take().is_some());
+        let AgentEntry::Agent { sent_ms: second_sent, .. } = &mut t.entries[2] else { panic!("{:?}", t.entries) };
+        assert!(second_sent.take().is_some());
         assert_eq!(
             t.entries,
             vec![
-                AgentEntry::Agent { text: "Hello".into() },
+                AgentEntry::Agent { text: "Hello".into(), sent_ms: None },
                 AgentEntry::Thought { text: "hmm".into(), started_ms: None },
-                AgentEntry::Agent { text: "again".into() },
+                AgentEntry::Agent { text: "again".into(), sent_ms: None },
             ]
         );
+    }
+
+    #[test]
+    fn agent_message_keeps_first_chunk_timestamp_and_replays_without_one() {
+        let mut t = Timeline::default();
+        let chunk = |s: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": s}});
+        t.apply_at(&chunk("Part 1"), Some(1_000.0));
+        t.apply_at(&chunk(" + Part 2"), Some(2_500.0));
+        assert_eq!(t.entries, vec![AgentEntry::Agent { text: "Part 1 + Part 2".into(), sent_ms: Some(1_000.0) }]);
+
+        let mut replayed = Timeline::default();
+        replayed.apply_at(&chunk("Old history"), None);
+        assert_eq!(replayed.entries, vec![AgentEntry::Agent { text: "Old history".into(), sent_ms: None }]);
+
+        // Persisted entries saved before `sentMs` existed still deserialize cleanly.
+        let legacy: AgentEntry = serde_json::from_value(json!({"type": "agent", "text": "legacy"})).unwrap();
+        assert_eq!(legacy, AgentEntry::Agent { text: "legacy".into(), sent_ms: None });
     }
 
     #[test]
@@ -1131,7 +1179,7 @@ mod tests {
         let plan =
             |s: &str| json!({"sessionUpdate": "plan", "entries": [{"content": "x", "priority": "high", "status": s}]});
         t.apply(&plan("pending"));
-        t.push(AgentEntry::Agent { text: "between".into() });
+        t.push(AgentEntry::Agent { text: "between".into(), sent_ms: None });
         assert_eq!(t.apply(&plan("completed")).changed, vec![0]);
         t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "Run", "status": "in_progress"}));
         let permission = |id| AgentEntry::Permission {
@@ -1194,7 +1242,7 @@ mod tests {
         };
         let mut t = Timeline::default();
         t.push(user(1.0));
-        t.push(AgentEntry::Agent { text: "a".into() });
+        t.push(AgentEntry::Agent { text: "a".into(), sent_ms: None });
         t.push(user(2.0));
         assert_eq!(t.end_turn(Some(5.0), &HashSet::new()), vec![2]);
         assert!(matches!(t.entries[0], AgentEntry::User { done_ms: None, .. }));
@@ -1220,7 +1268,7 @@ mod tests {
         };
         let mut t = Timeline::default();
         t.push(user(1.0, false));
-        t.push(AgentEntry::Agent { text: "a".into() });
+        t.push(AgentEntry::Agent { text: "a".into(), sent_ms: None });
         t.push(user(2.0, true));
         // The steered message rides along in the turn: the reply's time belongs to the
         // message that started it.
@@ -1312,6 +1360,10 @@ mod tests {
         };
         assert_eq!(tok.input, 1000);
         assert_eq!(tok.output, 300);
+        let more = AgentTokens { input: 5, cached: 1, output: 2 };
+        assert_eq!(t.add_turn_tokens(&more), Some((0, AgentTokens { input: 1005, cached: 201, output: 302 })));
+        assert_eq!(t.last_turn_tokens(), Some(AgentTokens { input: 1005, cached: 201, output: 302 }));
+        assert_eq!(Timeline::default().add_turn_tokens(&more), None);
     }
 
     #[test]

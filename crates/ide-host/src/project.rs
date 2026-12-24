@@ -1000,6 +1000,7 @@ impl Host {
                     watched_files_changed(&lsp, batch);
                     if composer_changed(&root, changed.iter().chain(&batch.removed))
                         || ts_config_changed(changed.iter().chain(&batch.removed))
+                        || cargo_manifest_changed(changed.iter().chain(&batch.removed))
                     {
                         lsp.reconfigure_soon();
                     }
@@ -1123,6 +1124,7 @@ impl Host {
                         && detected_roots.read().iter().any(|r| {
                             r.is_detected_worktree() && batch.removed.iter().any(|p| *p == root.join(&r.path))
                         });
+                    let mut roots_changed = false;
                     if build_roots_changed || git_dirs || removed_worktree {
                         if build_roots_changed {
                             ide_build::gradle::forget_build_dirs(&root);
@@ -1156,9 +1158,30 @@ impl Host {
                             drop(members);
                             // After the write: the settings hook reads the detected roots.
                             *detected_roots.write() = fresh;
+                            roots_changed = true;
                             reconfigure_on_exclusion_change(&lsp, &groovy_exclusions, key);
                             sink.emit(IdeEvent::ProjectRootsChanged { root: root.clone().into() });
                         }
+                    }
+                    let java_build_links: Vec<PathBuf> = settings.read_effective(|s| {
+                        let java = &s.languages.java;
+                        let links =
+                            java.maven.linked_projects.iter().chain(java.gradle.linked_projects.iter().flatten());
+                        links.map(|link| root.join(link)).collect()
+                    });
+                    if java_builds_changed(&root, batch, &lsp, &java_build_links) || roots_changed || git_dirs {
+                        ide_build::gradle::forget_build_dirs(&root);
+                        let effective = settings.effective();
+                        let mut excludes = project_exclude_globs(
+                            &root,
+                            &effective,
+                            &detected_roots.read(),
+                            &external_roots.read(),
+                            &member_excludes.read(),
+                        );
+                        excludes.extend(internal_excludes.iter().cloned());
+                        lsp.set_java_build_exclusions(&excludes);
+                        lsp.set_linked_build_roots(linked_java_builds(&root, &effective.languages.java, &excludes));
                     }
                     if git_dirs {
                         scan_repositories(
@@ -3484,6 +3507,47 @@ fn content_roots(
     extra_content_roots(settings, root, build_cache, trusted)
 }
 
+/// Whether `batch` can add or drop one of the [`linked_java_builds`]: a build file or a folder with
+/// one came or went, or events were dropped. Git-ignored builds count, as they do when the project
+/// opens.
+fn java_builds_changed(root: &Path, batch: &ide_vfs::FsBatch, lsp: &ide_lsp::LspManager, links: &[PathBuf]) -> bool {
+    // Links reach folders that discovery skips.
+    let linked = |path: &PathBuf| {
+        links.iter().any(|link| link.starts_with(path) || (path.parent() == Some(link) && is_java_build_file(path)))
+    };
+    let searched = |path: &&PathBuf| {
+        path.strip_prefix(root)
+            .is_ok_and(|rel| !rel.iter().any(|name| ide_core::project_roots::is_skipped_dir(&name.to_string_lossy())))
+    };
+    batch.rescan.is_some()
+        || (batch.created.iter().chain(&batch.ignored_changes.created).filter(searched))
+            .any(|path| is_java_build_file(path) || holds_java_build(path))
+        || (batch.removed.iter().chain(&batch.ignored_changes.removed).filter(searched))
+            .any(|path| is_java_build_file(path) || lsp.holds_linked_build(path))
+        // A folder that came inside an ignored one is listed only here.
+        || (batch.ignored.iter().filter(searched)).any(|path| holds_java_build(path) && !lsp.holds_linked_build(path))
+        || batch.created.iter().chain(&batch.ignored_changes.created).any(linked)
+        || batch.removed.iter().chain(&batch.ignored_changes.removed).any(linked)
+}
+
+fn is_java_build_file(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+        ide_build::maven::pom_name_ok(name)
+            || ide_build::gradle::SETTINGS_FILES.contains(&name)
+            || ide_build::gradle::BUILD_FILES.contains(&name)
+    })
+}
+
+/// Whether `path` is a folder with a build in it: macOS reports a folder moved in without its files.
+fn holds_java_build(path: &Path) -> bool {
+    let has_build = |dir: &Path| {
+        std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|entry| is_java_build_file(&entry.path())))
+    };
+    path.is_dir()
+        && !ide_core::project_roots::discover_matching(path, ide_core::project_roots::SEARCH_DEPTH, true, has_build)
+            .is_empty()
+}
+
 fn linked_java_builds(root: &Path, java: &ide_core::settings::JavaSettings, excludes: &[String]) -> Vec<PathBuf> {
     let matcher = ide_vfs::ExcludeMatcher::new(excludes);
     let mut linked = ide_build::maven::internal_build_dirs(root, &java.maven, |dir| {
@@ -3715,6 +3779,7 @@ fn content_root_watcher(
             // A workspace member's PHP language level follows its own composer.json.
             if composer_changed(&root, changed.iter().chain(&batch.removed))
                 || ts_config_changed(changed.iter().chain(&batch.removed))
+                || cargo_manifest_changed(changed.iter().chain(&batch.removed))
             {
                 lsp.reconfigure_soon();
             }
@@ -3753,6 +3818,11 @@ fn ts_config_changed<'a>(mut paths: impl Iterator<Item = &'a PathBuf>) -> bool {
             && (name.starts_with("tsconfig") || name.starts_with("jsconfig"))
             && name.ends_with(".json")
     })
+}
+
+/// A Cargo.toml changed: rust-analyzer's configuration names the features it has (`languages.rust.cargoFeatures`).
+fn cargo_manifest_changed<'a>(mut paths: impl Iterator<Item = &'a PathBuf>) -> bool {
+    paths.any(|p| p.file_name().is_some_and(|name| name == "Cargo.toml"))
 }
 
 /// Whether the `composer.json` of `root` is among `paths`: the PHP language level follows it
@@ -5547,7 +5617,7 @@ mod agent_worktree_tests {
 
 #[cfg(test)]
 mod composer_tests {
-    use super::{composer_changed, ts_config_changed};
+    use super::{cargo_manifest_changed, composer_changed, ts_config_changed};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -5559,6 +5629,13 @@ mod composer_tests {
         for no in ["/p/package.json", "/p/tsconfig.ts", "/p/node_modules/x/tsconfig.json"] {
             assert!(!changed(no), "{no}");
         }
+    }
+
+    #[test]
+    fn a_manifest_of_any_crate_counts() {
+        let changed = |p: &str| cargo_manifest_changed([PathBuf::from(p)].iter());
+        assert!(changed("/p/Cargo.toml") && changed("/p/crates/a/Cargo.toml"));
+        assert!(!changed("/p/Cargo.lock") && !changed("/p/Cargo.toml/x") && !changed("/p/rust-toolchain.toml"));
     }
 
     #[test]
@@ -6181,5 +6258,28 @@ mod internal_exclude_tests {
         let (ok, _, tsdk) = configure_vtsls(&ext_trusted_empty_pkg, None);
         assert!(ok);
         assert_eq!(tsdk, None, "external root without TypeScript must not inherit unrelated window_root node_modules");
+    }
+}
+
+#[cfg(test)]
+mod java_build_folder_tests {
+    use super::holds_java_build;
+
+    #[test]
+    fn a_folder_moved_in_counts_only_with_a_build_in_it() {
+        let temp = tempfile::tempdir().unwrap();
+        for (file, holds) in [
+            ("maven/pom.xml", true),
+            ("alternate/pom-local.xml", true),
+            ("nested/services/api/build.gradle.kts", true),
+            ("plain/src/Main.java", false),
+            ("deps/node_modules/lib/pom.xml", false),
+        ] {
+            let path = temp.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            let folder = temp.path().join(file.split('/').next().unwrap());
+            assert_eq!(holds_java_build(&folder), holds, "{file}");
+        }
     }
 }

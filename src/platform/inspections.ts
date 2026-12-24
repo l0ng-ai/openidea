@@ -254,9 +254,17 @@ export const CONFLICT_MARKERS_INSPECTION = "builtin:merge-conflict-markers";
 export const HTTP_JSON_BODY_PRODUCER = "http-json-body";
 export const HTTP_JSON_BODY_INSPECTION = "builtin:http-json-body";
 
+/** Duplicate `<dependency>` declarations in Maven POM files (`features/build-tools/pomDuplicateDependencies.ts`). */
+export const MAVEN_DUPLICATE_DEPENDENCIES_PRODUCER = "maven-duplicate-dependencies";
+export const MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION = "builtin:maven-duplicate-dependencies";
+
 /** Gherkin steps no step definition of the project matches. */
 export const CUCUMBER_UNDEFINED_STEP_PRODUCER = "cucumber-undefined-step";
 export const CUCUMBER_UNDEFINED_STEP_INSPECTION = "builtin:cucumber-undefined-step";
+
+/** `needs:` of a GitHub workflow's jobs (`features/github-workflows`). */
+export const WORKFLOW_UNDEFINED_NEEDS_PRODUCER = "github-workflow-undefined-needs";
+export const WORKFLOW_CYCLIC_NEEDS_PRODUCER = "github-workflow-cyclic-needs";
 
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
@@ -346,7 +354,7 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     name: "Unresolved template and fragment references",
     group: "Thymeleaf",
     description:
-      "Reports Thymeleaf fragment expressions under src/main/resources/templates that name a missing template, or a fragment the template does not define. Off when application.properties or .yml sets spring.thymeleaf.prefix or suffix.",
+      "Reports Thymeleaf fragment expressions under src/main/resources that name a missing template, or a fragment the template does not define. Templates are looked up where application.properties or .yml puts them with spring.thymeleaf.prefix and suffix; off when the prefix is not a classpath: folder.",
     defaultLevel: "warning",
   },
   {
@@ -384,6 +392,24 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports steps of a .feature file that no step definition of the project matches (Cucumber expressions and regular expressions, in JavaScript, TypeScript, Java and Kotlin files). Projects without step definitions in those files are not checked. Alt+Enter creates the definition.",
     defaultLevel: "warning",
+  },
+  {
+    id: "builtin:github-workflow-undefined-needs",
+    producer: WORKFLOW_UNDEFINED_NEEDS_PRODUCER,
+    name: "Undefined job dependency",
+    group: "GitHub Actions",
+    description:
+      "Reports names in the 'needs' of a GitHub workflow job that no job of the workflow has. GitHub does not run such a workflow.",
+    defaultLevel: "error",
+  },
+  {
+    id: "builtin:github-workflow-cyclic-needs",
+    producer: WORKFLOW_CYCLIC_NEEDS_PRODUCER,
+    name: "Cyclic job dependency",
+    group: "GitHub Actions",
+    description:
+      "Reports 'needs' of a GitHub workflow job that make the job wait for itself, directly or through other jobs. GitHub does not run such a workflow.",
+    defaultLevel: "error",
   },
   {
     id: PYTHON_CIRCULAR_BASES_INSPECTION,
@@ -451,6 +477,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports JSON syntax errors in HTTP Client (.http / .rest) request bodies with a JSON Content-Type or a headerless JSON-like body, while accepting {{variable}} placeholders.",
     defaultLevel: "error",
+  },
+  {
+    id: MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
+    producer: MAVEN_DUPLICATE_DEPENDENCIES_PRODUCER,
+    name: "Duplicate dependencies",
+    group: "Maven",
+    description:
+      "Reports duplicate <dependency> declarations with the same groupId, artifactId, type and classifier inside a Maven POM <dependencies> block. Alt+Enter removes the duplicate declaration.",
+    defaultLevel: "warning",
   },
   {
     id: SPELLING_INSPECTION,

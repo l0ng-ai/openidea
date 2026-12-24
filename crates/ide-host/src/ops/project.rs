@@ -169,6 +169,14 @@ pub async fn settings_project_blocked_commands(host: &Arc<Host>, window: &str) -
     host.blocking(move || project.settings.project_blocked_commands()).await
 }
 
+/// Whether the project's own settings file sets `key`, also to the value the user's settings
+/// have: the effective settings can't tell that from a project without its own.
+#[command(trust = always)]
+pub async fn settings_project_has(host: &Arc<Host>, window: &str, key: String) -> IdeResult<bool> {
+    let project = host.project(window)?;
+    host.blocking(move || project.settings.project_has(&key)).await
+}
+
 /// Read the same host-wide value for the close dialog and the idle timer: another project's
 /// daemon may have edited the file since this host loaded its settings.
 #[command(trust = always)]
@@ -648,7 +656,7 @@ fn apply_written(
         });
     }
     // File type associations re-detect open documents (off the command thread).
-    if key == "files" || key.starts_with("files.fileType") {
+    if key == "files" || key.starts_with("files.fileType") || key.starts_with("files.customFileTypes") {
         let affected = affected();
         host.runtime.spawn_blocking(move || {
             for project in affected {
@@ -1031,6 +1039,7 @@ ide_command::domain!(
     settings_get,
     settings_get_global,
     settings_project_blocked_commands,
+    settings_project_has,
     settings_removed_theme,
     settings_set,
     settings_take_warnings,

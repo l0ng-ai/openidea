@@ -278,6 +278,13 @@ describe("the .NET solution tree", () => {
       undefined,
     ]);
     expect(solution.detail).toBe("2 projects");
+    // Add New Project… of a nested folder names the folder by its whole path (#11989).
+    expect(src!.children![0]!.menuItems).toEqual([
+      expect.objectContaining({
+        action: "dotnet.solution.newProject",
+        arg: { solution: "/repo/App.sln", folder: ["src", "libs"] },
+      }),
+    ]);
   });
 
   it("sorts folders, then projects, then files by name, as Rider, case breaking a tie", async () => {

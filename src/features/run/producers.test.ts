@@ -537,6 +537,8 @@ describe("single-file producers (scratches)", () => {
     );
     expect(p.config!.kind).toBe("rustc");
     expect(p.debug!.build.command).toMatch(/rustc -g .* hihi\.rs$/);
+    expect(produceContext(scratch("hihi.rs", "#[allow(unused)] fn main() {}"), ALL)!.config).toEqual(p.config);
+    expect(produceContext(scratch("hihi.rs", "#[allow(\n    unused\n)] fn main() {}"), ALL)!.config).toEqual(p.config);
     expect(p.debug!.config).toMatchObject({ kind: "native", debugAdapter: "codelldb", args: [] });
     expect(p.debug!.config.command).toMatch(/^\/tmp\/openidea-run\/hihi-\w+$/);
     expect(produceContext(scratch("hihi.rs", "fn main() {}"), env({}))!.missing!.body).toMatch(/rustup/);
@@ -2219,6 +2221,19 @@ describe("Go test names (GoLand)", () => {
         }),
       ];
       expect(dirAt("pricing", own)!.config!.args).toEqual(["test", "-race", "./pricing/...", "-args", "-v"]);
+    });
+
+    it("replaces the packages after a two-dash boolean flag", () => {
+      const own = [
+        cfg({
+          id: "go:own",
+          kind: "go",
+          command: "go",
+          args: ["test", "--race", "./cart", "--args", "-v"],
+          isTest: true,
+        }),
+      ];
+      expect(dirAt("pricing", own)!.config!.args).toEqual(["test", "--race", "./pricing/...", "--args", "-v"]);
     });
 
     it("a Go Test form configuration gets the directory as its target", () => {

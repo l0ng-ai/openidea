@@ -42,6 +42,7 @@ import { isImeKey } from "./ime";
 import { FIELD_EDIT_EVENT, fieldEditChange } from "./fieldEdit";
 import { insertPastCmdGuard } from "./webkitCmdInput";
 import { isPageSwipe, PAGE_SWIPE_EVENT } from "./pageSwipe";
+import { featuresReady, featuresReadyNow } from "./startupReadiness";
 
 export type Keymap = Record<string, string[]>;
 
@@ -980,6 +981,8 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "navigate.methodHierarchy",
   "navigate.nextError",
   "navigate.prevError",
+  "emmet.nextEditPoint",
+  "emmet.previousEditPoint",
   "navigate.nextMethod",
   "navigate.previousMethod",
   "navigate.nextOccurrence",
@@ -1015,6 +1018,26 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
 const restrictedKeys = new WeakSet<Event>();
 /** Keydowns whose target hands the keymap only some actions (a terminal: IDEA's allowed actions). */
 const keyActionLimits = new WeakMap<Event, (id: string) => boolean>();
+/**
+ * Keydowns held for an action a still-loading feature has not registered yet. They belong to no
+ * dispatcher instance: the dispatcher is installed again once the features are in, and the keys
+ * are replayed after that. The pressed event is what gets re-dispatched, not a copy, so its key
+ * code and modifiers are the user's own; like anything dispatched from script, it is not trusted.
+ */
+const held: KeyboardEvent[] = [];
+let dispatchers = 0;
+
+/** Re-dispatches the held keydowns. None are kept without a dispatcher to take them. */
+function replayHeldKeys(): void {
+  if (dispatchers === 0) {
+    held.length = 0;
+    return;
+  }
+  for (const event of held.splice(0)) {
+    const origin = event.target;
+    (origin instanceof Node && origin.isConnected ? origin : window).dispatchEvent(event);
+  }
+}
 
 /**
  * Lets only the actions `allowed` accepts run for keydown `e`. A component that passes a
@@ -1102,6 +1125,7 @@ export function installKeyboardDispatcher(
   target: Window = window,
   now: () => number = () => performance.now(),
 ): () => void {
+  dispatchers++;
   let pending: string[] = [];
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let wheelGesture: { direction: number; at: number; binding: string | null } | null = null;
@@ -1110,6 +1134,21 @@ export function installKeyboardDispatcher(
   const reset = () => {
     pending = [];
     clearTimeout(pendingTimer);
+  };
+
+  let heldReplay = false;
+  const holdUntilReady = (e: KeyboardEvent) => {
+    held.push(e);
+    if (heldReplay) return;
+    heldReplay = true;
+    // A task later than the one the features became ready in: the dispatcher is installed again
+    // there, behind the key handlers those features registered.
+    void featuresReady()
+      .then(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+      .then(() => {
+        heldReplay = false;
+        replayHeldKeys();
+      });
   };
 
   /** A key pressed while the second press of a modifier is held: its `Alt Alt+Up` gesture. */
@@ -1266,6 +1305,17 @@ export function installKeyboardDispatcher(
     if (chord) {
       e.preventDefault();
       e.stopPropagation();
+    } else if (
+      !restricted &&
+      (e.ctrlKey || e.metaKey || /^F\d{1,2}$/.test(e.code)) &&
+      !featuresReadyNow() &&
+      bindings.some(([b, id]) => b === seq && (!limit || limit(id)) && !getAction(id))
+    ) {
+      // The keymap binds this key to an action a still-loading feature has not registered yet.
+      // Hold it until the features are in, so a shortcut pressed right after launch is not lost.
+      e.preventDefault();
+      e.stopPropagation();
+      holdUntilReady(e);
     }
     reset();
   };
@@ -1394,6 +1444,7 @@ export function installKeyboardDispatcher(
   target.addEventListener("webkitmouseforcewillbegin", onForceWillBegin, true);
   target.addEventListener("blur", onBlur);
   return () => {
+    dispatchers--;
     unsubKeymap();
     unsubPlatform();
     target.removeEventListener(PAGE_SWIPE_EVENT, onSwipe);

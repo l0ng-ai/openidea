@@ -4,6 +4,7 @@ import { formatMessage, tx } from "@/platform/i18n";
 import { occurrenceNavigator, showStatusInfo, useContributions } from "../contributions";
 import { scrollFocusedTreeToCenter } from "@/ui/Tree";
 import { isDistractionFree, setDistractionFree } from "../distractionFree";
+import { setPresentationMode } from "../presentationMode";
 import { focusEditor } from "../focus";
 import { chooseItem, promptInput } from "../inputDialogs";
 import { toggleMaximizeActiveView } from "../maximizeActiveView";
@@ -63,6 +64,7 @@ export function goToOccurrence(dir: 1 | -1): boolean {
 /** Window › Tool Window Layouts. */
 function layoutActions(): Action[] {
   const exitDistractionFree = () => {
+    void setPresentationMode(false);
     if (isDistractionFree()) setDistractionFree(false);
   };
   const pick = (title: string) =>

@@ -13,6 +13,7 @@ OpenIDEA uses `java-analyzer` by default for Java code insight. Kotlin uses JetB
 | Kotlin                 | Kotlin LSP (JetBrains, `kotlin-lsp`)      | Kotlin Language Server (fwcd, `kotlin-language-server`), `kmp-lsp` | Kotlin Debug Adapter (fwcd)                                             |
 | Groovy, Gradle scripts | `groovy-language-server` (you provide it) |                                                                    |                                                                         |
 | JSP                    | none (highlighting only)                  |                                                                    |                                                                         |
+| GSP                    | none (highlighting only)                  |                                                                    |                                                                         |
 
 A fallback starts only while the server listed before it is not installed. To pick one explicitly, open **Settings › Languages & Frameworks › Language Servers**, select either server and use **Language server for Java** (or Kotlin): **Automatic** uses the first one available, **None** turns code insight off. The choice can be global or for the current project.
 
@@ -87,6 +88,12 @@ The jdtls workspace is kept in the IDE's data directory (`lsp/jdtls/`), not in y
 
 When the project uses Lombok (in its build file, an inherited parent POM or Gradle build, or its imports), OpenIDEA adds a Lombok agent to jdtls. It uses the agent from **Language Servers**, which is the bundled one by default. If that agent is missing, the IDE falls back to the newest Lombok in your Maven or Gradle caches. A `-javaagent` you put in **JVM options** takes precedence. Your project's own Lombok dependency is not changed.
 
+## Packages in the Project tool window
+
+**⋮ › Appearance › Flatten Packages** lists every package of a source or test root as one row with its full name (`com.acme.orders.api`), next to its parent package instead of inside it. **Hide Empty Middle Packages**, in the same menu, leaves out packages that only hold other packages; turn it off to list those too. Folders whose names cannot be package names, such as `META-INF`, stay folders. A source root is flattened when it belongs to a Maven or Gradle module, or its folder is named `java`, `kotlin`, `scala` or `groovy`.
+
+Flattening applies to the **Project** pane; **Project Files** always shows the folders. A package row still stands for its folder: deleting or moving it takes its subpackages along.
+
 ## Build tools
 
 jdtls imports Maven and Gradle projects (including the Gradle wrapper) automatically. A folder without a build file is opened as a plain Java project, and jars under `lib/` are added to its classpath. OpenIDEA also shows **Maven** and **Gradle** tool windows for running goals and tasks, reloading, profiles and dependency analysis. Their settings are in **Settings › Build, Execution, Deployment › Maven** and **Gradle**:
@@ -100,9 +107,15 @@ The IDE's own Java build (without Maven delegation) is incremental even in modul
 
 To change the maximum heap for the IDE's `javac` server, open **Settings › Build, Execution, Deployment › Compiler** and enter a whole number in **Java build process heap size (MB)**, for example `4096`. The next compilation uses the project limit if set, then the global limit. Clear both to use the Maven project's `.mvn/jvm.config` heap limit or the 2048 MB default. This setting leaves the file, delegated builds, jdtls and your application's JVM unchanged.
 
+Other JVM options for that server go in **Java build process VM options** on the same page. They are added after the ones in `.mvn/jvm.config`, a heap limit or a garbage collector given there replaces the file's, and the heap size setting wins over both. `-XX:ActiveProcessorCount=4`, for example, limits how many CPU cores a build of several modules uses, at the price of a longer build. JDK 8 knows this option from update 191 on.
+
 ### Kotlin in Maven projects
 
 In a Maven project with Kotlin sources, OpenIDEA builds the Kotlin code in the background after you save. It uses the project's own Maven configuration and writes to a private output folder. The compiled Kotlin classes are then added to jdtls as libraries, so Java code can call Kotlin code from the same or another module. Errors from this build appear in **Problems** under `kotlin-bridge`. The last good build stays in use until the next build succeeds. The bridge covers compiled Kotlin APIs only. Navigating from Java into Kotlin sources, analysis of unsaved Kotlin edits and cross-language refactoring are not part of it.
+
+## Markdown documentation comments
+
+Enter after `///` above a method, constructor, record or generic type starts a Markdown documentation comment (Java 23): the caret stays on the summary line, and `@param`, `@return` and `@throws` lines follow as the declaration calls for. Turn this off with **Insert documentation comment stub** in **Settings › Editor › General › Smart Keys**. Inside the comment, Enter continues it with `///`. Tags, `[links]` and HTML are highlighted as in Javadoc.
 
 ## Run and test
 
@@ -123,6 +136,10 @@ A JUnit 5 test class or method run from the gutter of a Maven module starts on j
 Test results are read from the JUnit XML reports Maven and Gradle write, so passed tests are listed as well. The test tree supports rerunning failed tests. VM options of a Gradle run configuration are applied to the JVMs Gradle forks (`run`, `bootRun`, `test`). When a classpath is too long for the command line (common on Windows), it is moved into an argument file or a manifest-only jar.
 
 See [Run configurations](/en/guide/run) and [Testing](/en/guide/testing).
+
+### JShell Console
+
+**Tools › JShell Console** runs the `jshell` of the module's JDK in a terminal tab, with the module's runtime classpath: its compiled classes, the modules it depends on and its libraries. Import the project's classes and call them right away; `Tab` completes names and `/exit` ends the session. The module is the one of the active file, otherwise OpenIDEA asks which one to use. It is built first like an Application, and a build that fails doesn't open the console. The tab stays after `/exit`; press `Enter` there to start `jshell` again. After changing code, open a new console: it builds the module and loads the new classes. Test classes are not on the classpath, and the JDK must be version 9 or later.
 
 ### Show Bytecode
 
@@ -147,14 +164,25 @@ See [Debugging](/en/guide/debugging).
 - **Spring Boot run configurations** are created from `@SpringBootApplication` classes, and they are listed in the **Services** tool window by default.
 - **Configuration navigation**: Go to Definition on a key in `application.yml` or `.properties` opens the Java members bound to it (`@ConfigurationProperties`, `@Value`, `Environment.getProperty`). It also works the other way, from `${…}` placeholders in Java, YAML, properties or Spring XML. Keys described by `spring-configuration-metadata.json` in dependencies resolve to their source classes. **Find Usages** on a key lists configuration declarations and Java usages together.
 - **Configuration completion**: with java-analyzer as the Java server, keys in `application*.yml` and `bootstrap*.yml` (or `.yaml`) complete from the project's `@ConfigurationProperties` classes and the metadata in its dependencies, and unknown or deprecated keys are flagged.
-- **Thymeleaf templates**: `.html` files in a project with `src/main/resources/templates` highlight `th:*` and `data-th-*` values as Thymeleaf expressions and complete the attribute names after `th:`. Go to Declaration on a fragment expression (`~{fragments/nav :: menu}`, or the bare form in `th:replace` / `th:insert`) opens the template or its `th:fragment`; on a message key (`#{home.title}`) it lists the key in each `messages*.properties` of the bundles set by `spring.messages.basename`. A fragment expression that names a fragment the template does not define (no `th:fragment`, `th:ref` or element of that name; an `id` of that name is tolerated too) is underlined as a warning, and so is a missing template in a single-module project; not when `application.properties` / `.yml` sets `spring.thymeleaf.prefix` or `suffix`, or for a `~{…} ?: …` fallback.
+- **Thymeleaf templates**: `.html` files in a project with `src/main/resources/templates` highlight `th:*` and `data-th-*` values as Thymeleaf expressions and complete the attribute names after `th:`. Go to Declaration on a fragment expression (`~{fragments/nav :: menu}`, or the bare form in `th:replace` / `th:insert`) opens the template or its `th:fragment`; on a message key (`#{home.title}`) it lists the key in each `messages*.properties` of the bundles set by `spring.messages.basename`. A fragment expression that names a fragment the template does not define (no `th:fragment`, `th:ref` or element of that name; an `id` of that name is tolerated too) is underlined as a warning, and so is a missing template in a single-module project; not for a `~{…} ?: …` fallback. Templates are looked up where `spring.thymeleaf.prefix` and `suffix` in `application.properties` / `.yml` put them. With a prefix that is not a `classpath:` folder, or when a profile or a second document (`---`) may replace these settings, nothing is underlined.
 - **Event navigation** (with a java-analyzer version that provides it; jdtls and earlier versions show no icons): `publishEvent(…)` calls get a gutter icon to the listeners that receive the event, and `@EventListener` / `@TransactionalEventListener` methods and `ApplicationListener` classes one back to the calls that publish it. They are matched by event type. A single target opens directly; several open a chooser.
 - **Spring Web endpoints**: request mappings in Java and Kotlin controllers get a gutter icon, plus **Generate Request in HTTP Client** and **Generate Requests for Controller** actions that write requests to a scratch `.http` file. Search Everywhere matches request paths in its **All** tab. See [HTTP Client](/en/guide/http-client).
+- **Cron expressions** in `@Scheduled(cron = "…")` (Spring and Quarkus, Java and Kotlin) are followed by an inlay hint that puts them in words: `0 0 9 * * MON-FRI` is “At 09:00, Monday–Friday”. Turn it off with **Settings › Editor › Inlay Hints › Other hints**.
 - **Facets** in **Project Structure** (`⌘;` / `Ctrl+Alt+Shift+S`) record the frameworks a module uses (Web, Spring, JPA). A Web facet also adds its `WEB-INF/lib/*.jar` to the jdtls classpath.
+
+### Java names in XML
+
+Go to Declaration on a class name in an XML file opens the class, and on a segment of its package selects the package in the Project tool window. It works in Spring bean files, `web.xml`, CDI `beans.xml`, Logback and Log4j configurations (logger names included), `persistence.xml`, `orm.xml`, Hibernate configurations and `*.hbm.xml` mappings, `faces-config.xml`, `struts.xml` and TestNG suites. The file is recognized by its root element. Names must be written with their package: a class relative to the mapping's `package` is not resolved.
 
 ### MyBatis
 
 Navigation between MyBatis mapper interfaces and their XML statements is not part of the IDE itself; a plugin can provide it.
+
+## Resource bundles
+
+**New › Resource Bundle** in the Project tool window creates the `.properties` files of a bundle together. Enter the **Base name** (`i18n/messages` puts them in a subfolder) and the locales, for example `en, de, pt_BR`. This creates `messages.properties` for the default locale and one `messages_<locale>.properties` for each of the others. Locales that other bundles in the project use are offered below the field. **Use XML-based properties files** creates `.xml` files instead.
+
+To add locales to a bundle, enter its base name and the new locales. Files that already exist are not changed. Select the XML option for a bundle of XML files.
 
 ## Limitations
 
@@ -163,4 +191,4 @@ Navigation between MyBatis mapper interfaces and their XML statements is not par
 - Java tests run through Maven or Gradle. A project without either build tool has no test runner.
 - The jdtls compiler (ECJ) is stricter than javac in some places. Known case: a generic method call used directly as an `if`, `while`, `for` or `do` condition or a ternary condition — for example `if (getCacheObject(key))` with a `<T> T getCacheObject(String key)` method — compiles with javac but ECJ reports `Type mismatch: cannot convert from Object to boolean`. Assigning the call to a `boolean` variable first compiles on both (see [#2624](https://github.com/l0ng-ai/openidea/issues/2624)).
 - The Kotlin bridge is Maven only and exposes compiled Kotlin classes to Java. It does not give Java-to-Kotlin source navigation or refactoring.
-- Groovy needs a `groovy-language-server` you build yourself, and JSP has syntax highlighting only.
+- Groovy needs a `groovy-language-server` you build yourself, and JSP and GSP have syntax highlighting only.

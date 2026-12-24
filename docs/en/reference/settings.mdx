@@ -159,16 +159,17 @@ A file's own entry wins over `.editorconfig`. A folder's entry applies where `.e
 
 ### `[files]`
 
-| Key                      | Default                                       | Description                                                                                                        |
-| ------------------------ | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `autoSave`               | `true`                                        | **Save files when switching to a different application or a built-in terminal**.                                   |
-| `syncOnFocus`            | `true`                                        | **Synchronize external changes when switching to the IDE window**.                                                 |
-| `exclude`                | `["**/.git", "**/node_modules", "**/target"]` | **Exclude patterns** (Editor › File Types): globs hidden from the project tree and skipped by search and indexing. |
-| `ignoredNames`           | a built-in list                               | **Ignore files and folders**: names hidden everywhere, such as `.DS_Store`.                                        |
-| `trimTrailingWhitespace` | `true`                                        | Remove trailing spaces on save.                                                                                    |
-| `ensureFinalNewline`     | `true`                                        | End every saved file with a line break.                                                                            |
-| `localHistoryDays`       | `5`                                           | **Keep local history for** this many days with changes.                                                            |
-| `localHistoryMaxMb`      | `512`                                         | **Maximum local history size per project**, in MB.                                                                 |
+| Key                      | Default                                       | Description                                                                                                                                                                                   |
+| ------------------------ | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `autoSave`               | `true`                                        | **Save files when switching to a different application or a built-in terminal**.                                                                                                              |
+| `syncOnFocus`            | `true`                                        | **Synchronize external changes when switching to the IDE window**.                                                                                                                            |
+| `exclude`                | `["**/.git", "**/node_modules", "**/target"]` | **Exclude patterns** (Editor › File Types): globs hidden from the project tree and skipped by search and indexing.                                                                            |
+| `ignoredNames`           | a built-in list                               | **Ignore files and folders**: names hidden everywhere, such as `.DS_Store`.                                                                                                                   |
+| `customFileTypes`        | none                                          | File types you added in **Recognized File Types**, by id (starts with `custom-`): `name`, `lineComment`, `blockCommentStart`, `blockCommentEnd`, `keywords` (up to four lists), `ignoreCase`. |
+| `trimTrailingWhitespace` | `true`                                        | Remove trailing spaces on save.                                                                                                                                                               |
+| `ensureFinalNewline`     | `true`                                        | End every saved file with a line break.                                                                                                                                                       |
+| `localHistoryDays`       | `5`                                           | **Keep local history for** this many days with changes.                                                                                                                                       |
+| `localHistoryMaxMb`      | `512`                                         | **Maximum local history size per project**, in MB.                                                                                                                                            |
 
 ### `[notifications]`
 
@@ -192,7 +193,7 @@ Settings › Tools › Terminal.
 | `shellPath`                              | `""`               | Shell command line; empty starts your login shell.                             |
 | `startDirectory`                         | `""`               | Start directory; empty is the project root, relative paths resolve against it. |
 | `env`                                    | empty              | Extra environment variables.                                                   |
-| `tabName`                                | `"Local"`          | Name of new tabs.                                                              |
+| `tabName`                                | `""`               | Name of new tabs; empty is `Local`, or the host's name in a remote window.     |
 | `useEditorFont`                          | `true`             | Use the editor font; otherwise `fontFamily`, `fontSize`, `lineHeight`.         |
 | `overrideIdeShortcuts`                   | `true`             | Let the shell receive keys that are also IDE shortcuts.                        |
 | `escapeToEditor`                         | `false`            | Escape moves focus to the editor instead of reaching the shell.                |
@@ -221,7 +222,7 @@ Settings › Appearance & Behavior › System Settings › HTTP Proxy. Used by t
 | `[agents]`                                       | What agent task headers show (Agents › General).                                                                                   |
 | `[languages]`                                    | Interpreters, SDKs and options per language, e.g. `[languages.java]`, `[languages.python]`, `[languages.go]`.                      |
 | `[languages.ruff]`                               | Ruff `path`, `configurationDirectory`, `languages`, `prefer`, formatting `runOnSave`, and safe-fix `fixOnSave` (default `false`).  |
-| `[vcs.commit]`                                   | Before-commit checks and modifications, including `fixOnCommit` for Ruff safe lint fixes (default `false`).                        |
+| `[vcs.commit]`                                   | Before-commit checks and modifications, e.g. `fixOnCommit` (Ruff safe lint fixes) and `goFix` (`go fix`), both default `false`.    |
 | `[languageServers]`                              | Per language server, by name: launch and protocol options, or a server defined here.                                               |
 | `[tools]`                                        | Language servers and debug adapters at a location you chose, by command name.                                                      |
 | `[vcs]`, `[console]`, `[debugger]`, `[run]`      | Version Control, Console, Debugger and Run/Debug pages.                                                                            |

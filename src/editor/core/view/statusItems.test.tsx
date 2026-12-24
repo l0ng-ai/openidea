@@ -40,7 +40,7 @@ vi.mock("@/ui/filePresentation", async (original) => {
 const { useEditorStatus, useTabs } = await import("../controller");
 const { useDocMeta, useOutline } = await import("../model/document");
 const { useProject } = await import("@/platform/project");
-const { clearProjectViewLead, setProjectViewLead } = await import("@/workbench/contributions");
+const { clearProjectViewLead, setProjectViewLead, useEditorNavigation } = await import("@/workbench/contributions");
 const { Breadcrumbs, CodeBreadcrumbs } = await import("./StatusItems");
 const { NavBarPopup, openNavBarPopup, useNavBarPopup } = await import("./NavBarPopup");
 const { useContextMenuStore } = await import("@/ui");
@@ -170,6 +170,32 @@ describe("caret-driven status widgets", () => {
     expect(crumbs).toContain("script");
     expect(crumbs).toContain("size");
   });
+});
+
+it("shows the active editor's navigation path unless the Project view takes precedence", () => {
+  const run = vi.fn();
+  const input = { kind: "db-table", key: "db-table:pg:public.orders" };
+  useTabs.setState({
+    activePane: "p",
+    panes: { p: { id: "p", active: "t", mru: ["t"], tabs: [{ id: "t", input, preview: false, pinned: false }] } },
+  });
+  useProject.setState({ settings: null });
+  useEditorNavigation.setState({
+    trail: { inputKey: input.key, segments: [{ label: "orders", icon: "db-table", run }] },
+  });
+  const view = render(<Breadcrumbs inStatusBar />);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "orders" }));
+    expect(run).toHaveBeenCalledOnce();
+    act(() => setProjectViewLead({ path: "/p/file.ts", dir: false }));
+    expect(screen.queryByText("orders")).toBeNull();
+    expect(screen.getByText("file.ts")).toBeVisible();
+  } finally {
+    view.unmount();
+    clearProjectViewLead();
+    useTabs.setState({ panes: {}, activePane: "" });
+    useEditorNavigation.setState({ trail: null });
+  }
 });
 
 it("shows the member and its directories in workspace breadcrumbs", async () => {

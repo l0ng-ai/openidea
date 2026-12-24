@@ -50,6 +50,55 @@ const VOID_HTML = new Set([
 
 const VERBATIM_HTML = new Set(["script", "style", "pre", "textarea"]);
 
+/** Open elements a start tag ends when their own end tag was left out, as `<li>` ends the item before it. */
+const HTML_ENDS = new Map<string, readonly string[]>();
+const ends = (tags: string, closed: string) => {
+  for (const tag of tags.split(" ")) HTML_ENDS.set(tag, closed.split(" "));
+};
+ends(
+  "address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup main menu nav ol p pre search section summary table ul",
+  "p",
+);
+ends("hr", "p option optgroup");
+ends("li", "li p");
+ends("dt dd", "dt dd p");
+ends("option", "option");
+ends("optgroup", "option optgroup");
+ends("rt rp", "rt rp");
+ends("td th", "td th");
+ends("tr", "tr td th caption colgroup");
+ends("tbody thead tfoot", "tbody thead tfoot tr td th caption colgroup");
+ends("colgroup", "caption colgroup");
+ends("body", "head");
+
+const OPTIONAL_END_HTML = new Set([...HTML_ENDS.values()].flat());
+
+const words = (s: string) => new Set(s.split(" "));
+const TABLE_PARTS = words("caption colgroup thead tbody tfoot tr td th");
+const LIST_ITEMS = words("li dt dd");
+const HTML_ISLANDS = words("button foreignobject desc title");
+/** Elements that hide every open element around them. */
+const HTML_ROOTS = words("table template object applet marquee");
+/** Elements that hide an open element around them from a tag inside: `</li>` in a nested list leaves the outer item open. */
+const HTML_SCOPE = new Map([
+  ["p", HTML_ISLANDS],
+  ["li", words("ul ol menu foreignobject")],
+  ["option", words("select datalist")],
+  ["optgroup", words("select")],
+  ["rt", words("ruby")],
+  ["rp", words("ruby")],
+]);
+
+/** Whether a tag inside `el` cannot end an open `target` around `el`. */
+function hidesFromTag(el: string, target: string, endTag: boolean): boolean {
+  if (HTML_ROOTS.has(el)) return true;
+  if (TABLE_PARTS.has(target)) return false;
+  // `<li>` ends the item before it through an unclosed inline element, `<div>` or `<p>`, not through a `<section>`.
+  if (!endTag && LIST_ITEMS.has(target))
+    return (HTML_ENDS.has(el) || HTML_ISLANDS.has(el)) && !["address", "div", "p"].includes(el);
+  return HTML_SCOPE.get(target)?.has(el) ?? false;
+}
+
 /** Match whole attributes so a quoted example of xml:space is just text. */
 function preservesSpace(tag: string): boolean {
   if (!tag.includes("xml:space")) return false;
@@ -62,8 +111,9 @@ function preservesSpace(tag: string): boolean {
 /**
  * Re-indents XML / HTML by tag nesting. Text-only elements stay on one line;
  * `<script>` / `<style>` / `<pre>` / `<textarea>` contents and comments are kept as written.
+ * With `impliedEnds`, elements whose end tag is omitted end where an HTML parser ends them.
  */
-export function prettyMarkup(body: string, html = false, indent = "  "): string {
+export function prettyMarkup(body: string, html = false, indent = "  ", impliedEnds = html): string {
   // Split into tags / comments / text; keep whitespace-sensitive HTML elements in one token.
   const tokens: string[] = [];
   // A quoted attribute value may hold `>`; an unclosed quote falls back to the first `>`.
@@ -84,8 +134,27 @@ export function prettyMarkup(body: string, html = false, indent = "  "): string 
   }
   if (!tokens.length) return body;
   const out: string[] = [];
-  let depth = 0;
-  const pad = () => indent.repeat(Math.max(0, depth));
+  const stack: string[] = [];
+  const pad = () => indent.repeat(stack.length);
+  const nameOf = (t: string) => /^<\/?\s*([\w:.-]+)/.exec(t)?.[1]?.toLowerCase() ?? "";
+  const optional = (name: string) => impliedEnds && OPTIONAL_END_HTML.has(name);
+  /** Any heading's end tag ends the open heading: `<h1>Title</h2>`. */
+  const sameElement = (a: string, b: string) => a === b || (impliedEnds && /^h[1-6]$/.test(a) && /^h[1-6]$/.test(b));
+  /** Index in `stack` of the innermost `target` that a tag here can end, or -1. */
+  const indexOf = (target: string, endTag: boolean): number => {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      if (sameElement(stack[i]!, target)) return i;
+      if (impliedEnds && hidesFromTag(stack[i]!, target, endTag)) return -1;
+    }
+    return -1;
+  };
+  /** Index in `stack` of the outermost element that the tag `t` ends, or -1. */
+  const endedBy = (t: string): number => {
+    if (t.startsWith("</")) return indexOf(nameOf(t), true);
+    const closed = (impliedEnds && HTML_ENDS.get(nameOf(t))) || [];
+    const found = closed.map((target) => indexOf(target, false)).filter((i) => i >= 0);
+    return found.length ? Math.min(...found) : -1;
+  };
   const isTag = (t: string | undefined) => !!t && /^<[!?/\w]/.test(t);
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i]!;
@@ -99,11 +168,21 @@ export function prettyMarkup(body: string, html = false, indent = "  "): string 
       continue;
     }
     if (tok.startsWith("</")) {
-      depth--;
+      const at = endedBy(tok);
+      const name = nameOf(tok);
+      // `<a><div></a></div>`: the end tag of an inline element or a form leaves the blocks inside it open.
+      const misnested =
+        impliedEnds &&
+        (!HTML_ENDS.has(name) || name === "form") &&
+        name !== "html" &&
+        stack.slice(at + 1).some((el) => HTML_ENDS.has(el) && !optional(el));
+      if (at >= 0) stack.splice(at, misnested ? 1 : stack.length - at);
       out.push(pad() + tok);
       continue;
     }
-    const name = /^<\s*([\w:.-]+)/.exec(tok)?.[1]?.toLowerCase() ?? "";
+    const name = nameOf(tok);
+    const ended = endedBy(tok);
+    if (ended >= 0) stack.length = ended;
     const raw = html && VERBATIM_HTML.has(name);
     if (raw || tok.endsWith("/>") || (html && VOID_HTML.has(name))) {
       out.push(pad() + tok);
@@ -121,33 +200,37 @@ export function prettyMarkup(body: string, html = false, indent = "  "): string 
       out.push(pad() + tokens.slice(start, i + 1).join(""));
       continue;
     }
-    // `<a>text</a>` and `<a></a>` on one line.
+    // `<a>text</a>` and `<a></a>` on one line, and `<li>text` when its end tag is omitted.
     const next = tokens[i + 1];
-    const after = tokens[i + 2];
-    if (next !== undefined && !isTag(next) && after?.startsWith("</")) {
-      out.push(pad() + tok + next.trim() + after);
-      i += 2;
+    const text = next !== undefined && !isTag(next) ? next : "";
+    const after = text ? tokens[i + 2] : next;
+    const start = pad() + tok;
+    if (after?.startsWith("</") && sameElement(nameOf(after), name)) {
+      out.push(start + text.trim() + after);
+      i += text ? 2 : 1;
       continue;
     }
-    if (next?.startsWith("</")) {
-      out.push(pad() + tok + next);
-      i += 1;
+    stack.push(name);
+    if (optional(name) && (after === undefined || (isTag(after) && endedBy(after) >= 0))) {
+      stack.pop();
+      out.push(start + text.trim());
+      if (text) i++;
       continue;
     }
-    out.push(pad() + tok);
-    depth++;
+    out.push(start);
   }
   return out.join("\n");
 }
 
-export function prettyBody(kind: BodyKind, body: string): string {
+export function prettyBody(kind: BodyKind, body: string, contentType?: string | null): string {
   switch (kind) {
     case "json":
       return prettyJson(body);
     case "xml":
       return prettyMarkup(body, false);
     case "html":
-      return prettyMarkup(body, true);
+      // XHTML is parsed as XML, where every element has its end tag.
+      return prettyMarkup(body, true, "  ", !contentType?.toLowerCase().includes("xhtml"));
     default:
       return body;
   }

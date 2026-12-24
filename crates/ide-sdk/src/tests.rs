@@ -670,6 +670,25 @@ fn rust_analyzer_check_command_and_toolchain() {
 }
 
 #[test]
+fn rust_analyzer_gets_the_chosen_cargo_features() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("src")).unwrap();
+    std::fs::write(tmp.path().join("src/lib.rs"), "").unwrap();
+    let manifest = "[package]\nname = 'app'\nversion = '0.1.0'\nedition = '2021'\n[features]\nextra = []\n";
+    std::fs::write(tmp.path().join("Cargo.toml"), manifest).unwrap();
+    let mut s = Settings::default();
+    let configured = |s: &Settings| {
+        let mut cfg = server("rust-analyzer");
+        configure_server(&mut cfg, tmp.path(), tmp.path(), s);
+        cfg.initialization_options.map(|o| serde_json::to_value(o).unwrap())
+    };
+    assert_eq!(configured(&s), None);
+    s.languages.rust.cargo_features.insert("app".into(), vec!["extra".into()]);
+    let cargo = serde_json::json!({ "noDefaultFeatures": false, "features": ["extra"] });
+    assert_eq!(configured(&s), Some(serde_json::json!({ "cargo": cargo })));
+}
+
+#[test]
 fn typescript_workspace_version() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = tmp.path().join("node_modules/typescript/lib");
@@ -994,6 +1013,43 @@ fn maven_runner_jre_overrides_the_project_jdk() {
         let installed = crate::java::installed_jdks();
         let expected = crate::java::pick_jdk(&installed, Some(release));
         assert_eq!(crate::apply::maven_jdk(&root, &settings, Some(release)).as_ref(), expected);
+    }
+}
+
+/// #12492: a member attached to the workspace with no Maven JDK of its own runs on the primary
+/// project's; its own choices still win.
+#[test]
+fn a_workspace_member_inherits_the_maven_runner_jre() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let (primary, member) = (base.join("primary"), base.join("member"));
+    for jdk in ["primary/runner-jdk", "primary/project-jdk", "member/runner-jdk", "member/project-jdk"] {
+        fake_jdk(&base.join(jdk));
+    }
+    let settings = |runner: &str, jdk: &str| {
+        let mut s = Settings::default();
+        s.languages.java.maven.runner_jre = runner.into();
+        s.languages.java.jdk = jdk.into();
+        s
+    };
+    // (primary's runner JRE and JDK, member's runner JRE and JDK, the configuration's own, what it runs on)
+    for (p, m, own, expected) in [
+        (("runner-jdk", "project-jdk"), ("", ""), None, "primary/runner-jdk"),
+        (("", "project-jdk"), ("", ""), None, "primary/project-jdk"),
+        (("runner-jdk", ""), ("runner-jdk", ""), None, "member/runner-jdk"),
+        (("runner-jdk", ""), ("", "project-jdk"), None, "member/project-jdk"),
+        (("runner-jdk", ""), ("", ""), Some("member/explicit"), "member/explicit"),
+    ] {
+        let mut config = run("maven", "mvn", &["install"]);
+        config.id = if own.is_some() { "user-1" } else { "maven:goal:pom.xml:install" }.into();
+        config.detected = false;
+        if let Some(own) = own {
+            config.env.insert("JAVA_HOME".into(), base.join(own).to_string_lossy().into_owned());
+        }
+        let primary_settings = settings(p.0, p.1);
+        let fallback = Some((primary.as_path(), &primary_settings));
+        crate::apply::prepare_maven_run_in(&mut config, &member, fallback, &settings(m.0, m.1));
+        assert_eq!(config.env["JAVA_HOME"], base.join(expected).to_string_lossy(), "{p:?} {m:?}");
     }
 }
 

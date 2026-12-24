@@ -11,6 +11,7 @@ import { selectionValueTooltip, valueTooltip } from "./editor/valueTooltip";
 import { quickEvaluateMouse } from "./editor/quickEvaluate";
 import { registerEditorContribution } from "@/editor/api";
 import {
+  registerBookmarkGroup,
   registerEditorKind,
   registerMenuGroup,
   registerOverlay,
@@ -22,15 +23,19 @@ import { registerDebugActions } from "./actions";
 import { registerDevToolsWindows } from "./flutter/devTools";
 import { registerDebugTabActions } from "./tabActions";
 import { loadBreakpoints, moveBreakpoints } from "./breakpoints/store";
+import { breakpointsBookmarkGroup } from "./breakpoints/bookmarks";
 import { loadExceptionBreakpoints } from "./breakpoints/exceptions";
 import { loadExceptionClasses } from "./breakpoints/exceptionClasses";
 import { loadJsBreakpoints, watchPageSessions } from "./js/eventBreakpoints";
 import { watchNetworkSessions } from "./js/networkSessions";
 import { loadResponseOverrides, watchOverrideSessions } from "./js/responseOverrides";
+import { installInlineWatchEvaluation, loadInlineWatches, moveInlineWatches } from "./inlineWatches";
+import { loadPinnedFields } from "./pinnedFields";
 import { watchProfiledSessions } from "./js/profile";
 import { loadSpecialBreakpoints, moveSpecial } from "./breakpoints/special";
 import { breakpointGutter } from "./editor/breakpointGutter";
 import { executionPoint } from "./editor/execution";
+import { inlineWatches } from "./editor/inlineWatch";
 import { runToCursorInlay } from "./editor/runToCursor";
 import { installSmartStepPicking, smartStepTargets } from "./editor/smartStep";
 import { exceptionBreakpointIntention } from "./editor/exceptionBreakpointIntention";
@@ -89,6 +94,8 @@ export function activate(): () => void {
     View: lazyComponent(() => import("./ui/DebugToolWindow").then((m) => m.DebugServiceView)),
   });
   loadWatches(useProject.getState().project?.root ?? null);
+  loadPinnedFields(useProject.getState().project?.root ?? null);
+  loadInlineWatches(useProject.getState().project?.root ?? null);
   publishContext();
   loadBreakpoints(useProject.getState().project?.root ?? null);
   loadExceptionBreakpoints(useProject.getState().project?.root ?? null);
@@ -101,6 +108,8 @@ export function activate(): () => void {
     registerDebugActions(),
     registerDebugTabActions(),
     registerDevToolsWindows(),
+    // The Breakpoints group of the Bookmarks tool window.
+    registerBookmarkGroup(breakpointsBookmarkGroup),
     // Remote JVM Debug, Go Remote, …: Run/Debug Configurations › Add New Configuration.
     ...REMOTE_TYPES.map(registerRunConfigType),
     registerRunConfigType(jsBrowserType),
@@ -132,6 +141,7 @@ export function activate(): () => void {
         if (s?.status !== "paused") return [];
         return [
           { kind: "action", action: "debug.evaluate" },
+          { kind: "action", action: "debug.addInlineWatch" },
           ...(canTraceStream(s) ? [{ kind: "action" as const, action: "debug.traceStreamChain" }] : []),
         ];
       },
@@ -156,6 +166,7 @@ export function activate(): () => void {
       extensions: (ctx) => [
         breakpointGutter(ctx),
         executionPoint(ctx),
+        inlineWatches(ctx),
         runToCursorInlay(ctx),
         valueTooltip(),
         selectionValueTooltip(),
@@ -164,9 +175,10 @@ export function activate(): () => void {
         exceptionBreakpointIntention(ctx),
       ],
       // Notebook code cells: breakpoints and the execution line (Debug Cell).
-      cellExtensions: (ctx) => [breakpointGutter(ctx), executionPoint(ctx)],
+      cellExtensions: (ctx) => [breakpointGutter(ctx), executionPoint(ctx), inlineWatches(ctx)],
       findPreviewExtensions: breakpointGutter,
     }),
+    installInlineWatchEvaluation(),
     installSmartStepPicking(),
     installFlutterHotReloadOnSave(),
     installBuildHotSwap(),
@@ -174,6 +186,7 @@ export function activate(): () => void {
     onFilesMoved((moves) => {
       moveBreakpoints(moves);
       moveSpecial(moves);
+      moveInlineWatches(moves);
       moveBreakpointPopover(moves);
     }),
     onIdeEvent("debug", (e) => {
@@ -199,6 +212,8 @@ export function activate(): () => void {
         useOverlays.setState({ attach: null, markObject: null });
         resetSessions();
         loadWatches(root);
+        loadPinnedFields(root);
+        loadInlineWatches(root);
         loadBreakpoints(root);
         loadExceptionBreakpoints(root);
         loadExceptionClasses(root);

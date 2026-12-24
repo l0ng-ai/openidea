@@ -40,7 +40,7 @@ UI 构建和每次尝试都有独立于渲染器动画帧的五分钟墙钟期�
 
 延迟是从输入到显示结果的第一帧开始的时间，因此约 16.7 ms 就表示“下一帧”。
 
-响应速度场景覆盖 6 类延迟：启动到可交互（`startup`、`startupInteractive`）、输入（`typing*`、`keyRepeat`、`completion`）、切换（`tabs`、`toolWindows`、`feedback`）、弹出层（`popups`）、点击到可见反馈（`feedback`）和流式输出（`consoleOutput`、`terminalTui`）。`idle`、`tabsMemory` 和 `projectClose` 还会记录渲染进程资源（heap、DOM、listeners、活跃 timer / rAF）以及浏览器进程树 RSS / CPU。`OPENIDEA_PERF_IDLE_MS` 和 `OPENIDEA_PERF_TABS` 用于调整长时间场景的规模。
+响应速度场景覆盖 6 类延迟：启动到可交互（首次快捷键、命令面板、打开文件、仍在加载的功能的快捷键；`startup`、`startupInteractive`）、输入（`typing*`、`keyRepeat`、`completion`）、切换（`tabs`、`toolWindows`、`feedback`）、弹出层（`popups`）、点击到可见反馈（`feedback`）和流式输出（`consoleOutput`、`terminalTui`）。`idle`、`tabsMemory` 和 `projectClose` 还会记录渲染进程资源（heap、DOM、listeners、活跃 timer / rAF）以及浏览器进程树 RSS / CPU。`OPENIDEA_PERF_IDLE_MS` 和 `OPENIDEA_PERF_TABS` 用于调整长时间场景的规模。
 
 场景还可以通过 harness 采样渲染进程资源（JS heap、DOM 节点、listeners、活跃 timer / rAF）以及浏览器进程树的 RSS / CPU（`resources()`、`processSample()`、`idleSample()`）。需要统计 timer / 动画帧唤醒的场景通过 `activity: true` 显式开启；探针只计数，不改变调度。`idle` 用 `OPENIDEA_PERF_IDLE_MS`（默认 3000 ms）控制采样时长。
 
@@ -85,7 +85,7 @@ pnpm perf:rust -- --package ide-text --save-baseline
 
 预期 ID 及其所属包在 `perf/lib/rust.ts` 中独立于收集到的产物声明。选中的包必须提供全部预期 ID，包括仅观察的指标。`--package` 同时限定收集范围和必需预算，使用 `--no-run` 时也如此；未知包会在启动 Cargo 前报错。
 
-二十二个 ID 仅观察（必须提供有限测量值，但没有绝对预算）：`syntax_2mb/outline_uncached`、`syntax_2mb/folding_uncached`、`lsp/did_change_incremental_1mb`、`index_100k/find_files/zzzz`、`index_100k/find_symbols/renderView`、`index_100k/hydrate_snapshot`、`startup_20k/reopen_wait_idle`、`search_excluded_subtrees/5k_dependencies`、`search_long_line/1mb`、`5mb`、`20mb`、`jsonrpc/prepare_notify/small`、`text_1mb`、`text_5mb`、`items_10k`、`jsonrpc/roundtrip/notify_text_1mb`、`echo_items_10k`、`vfs/natural_sort/numbered_10k`、`numbered_100k`、`source_names_10k`、`unicode_10k`，以及 `vfs/read_dir/numbered_10k`。新增 ID 必须明确设置预算或归类为仅观察。
+二十九个 ID 仅观察（必须提供有限测量值，但没有绝对预算）：`syntax_2mb/outline_uncached`、`syntax_2mb/folding_uncached`、`lsp/did_change_incremental_1mb`、`index_100k/find_files/zzzz`、`index_100k/find_symbols/renderView`、`index_100k/hydrate_snapshot`、`save_snapshot`、`compact_symbols`、`class_symbols_100k/insert`、`save_snapshot`、`compact_symbols`、`reinsert`、`inheritance`、`startup_20k/reopen_wait_idle`、`search_excluded_subtrees/5k_dependencies`、`search_long_line/1mb`、`5mb`、`20mb`、`jsonrpc/prepare_notify/small`、`text_1mb`、`text_5mb`、`items_10k`、`jsonrpc/roundtrip/notify_text_1mb`、`echo_items_10k`、`vfs/natural_sort/numbered_10k`、`numbered_100k`、`source_names_10k`、`unicode_10k`，以及 `vfs/read_dir/numbered_10k`。新增 ID 必须明确设置预算或归类为仅观察。
 
 正常执行将产物隔离到 `<Criterion 根目录>/runs/run-*/criterion`，并保留 `run.json` 清单和 Cargo 日志。`CRITERION_HOME`、`CARGO_TARGET_DIR` 与 Cargo 保持一致。两个产物文件都必须处于记录的运行时间窗口内，未来时间戳会失败。`--no-run` 检查覆盖所选包的最新记录，保留原始产物时间及已有失败；清单引入前的产物明确标为旧产物检查，而非本次执行。
 

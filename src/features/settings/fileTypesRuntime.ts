@@ -4,6 +4,7 @@
  * as IDEA keeps them per project) and file icons for the user's patterns.
  */
 import { registerActions } from "@/platform/actions";
+import { customFileTypes, onCustomFileTypesChange, withCustomFileTypes } from "@/platform/customFileTypes";
 import { movedPath, onFilesMoved } from "@/platform/fileOps";
 import { call, commands, isTauri, type FileMove, type LanguageInfo_Serialize as LanguageInfo } from "@/platform/ipc";
 import {
@@ -14,7 +15,7 @@ import {
   validateFileTypes,
   type FileTypeAssociations,
 } from "@/platform/fileTypes";
-import { onLanguageListChanged } from "@/platform/languageList";
+import { languageListChanged, onLanguageListChanged } from "@/platform/languageList";
 import { isAbsolutePath } from "@/platform/paths";
 import { loadSettings, useProject } from "@/platform/project";
 import { fileIconName, setFileIconOverride, type IconName, type MenuItem } from "@/ui";
@@ -28,7 +29,9 @@ function loadLanguages(): Promise<LanguageInfo[]> {
   if (!isTauri()) return Promise.resolve([]);
   return (loading ??= commands
     .languages()
-    .then((list) => (languages = [...list].sort((a, b) => a.name.localeCompare(b.name))))
+    .then(
+      (list) => (languages = withCustomFileTypes(list, customFileTypes()).sort((a, b) => a.name.localeCompare(b.name))),
+    )
     .catch(() => {
       loading = null;
       return [];
@@ -140,6 +143,7 @@ export function activateFileTypes(): () => void {
       loading = null;
       void loadLanguages().then(syncIcons);
     }),
+    onCustomFileTypesChange(languageListChanged),
     unsub,
     onFilesMoved(followMoves),
     () => setFileIconOverride(null),

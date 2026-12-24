@@ -289,9 +289,11 @@ export function activate(): () => void {
         when: "projectOpen",
         run: async ({ arg }) => {
           const rt = await loadTerminalRuntime();
-          await rt.pluginSession(arg as Parameters<typeof rt.pluginSession>[0]);
-          toolWindowService().show(WINDOW, true);
-          focusActiveSoon();
+          const host = await rt.pluginSession(arg as Parameters<typeof rt.pluginSession>[0]);
+          if (host === "terminal") {
+            toolWindowService().show(WINDOW, true);
+            focusActiveSoon();
+          }
         },
       },
       {

@@ -311,6 +311,73 @@ describe("editor Copy Path/Reference chooser", () => {
       expect(special && "submenu" in special && special.submenu).toContainEqual({ kind: "action", action });
   });
 
+  describe("in a JSON file", () => {
+    const jsonPath = "/p/src/config.json";
+    const json = '{\n  "servers": [{ "port": 8080 }]\n}\n';
+    const special = () => {
+      vi.spyOn(ctrl.activeSlot!.view!, "posAtCoords").mockReturnValue(null);
+      ctrl.onContextMenu(ctrl.activeSlot!, new MouseEvent("contextmenu"));
+      const menu = useContextMenuStore.getState().menu!.items;
+      const item = menu.find((item) => "label" in item && item.label === "Copy / Paste Special");
+      return item && "submenu" in item ? item.submenu : [];
+    };
+    const pointerItem = { kind: "action", action: "editor.copyJsonPointer" };
+
+    beforeEach(async () => {
+      ctrl.stop();
+      ctrl = new controller.EditorController(createMemoryBackend({ [jsonPath]: json, [path]: documentText }));
+      vi.mocked(controller.editorController).mockReturnValue(ctrl);
+      await ctrl.openFile(jsonPath, { focus: false });
+      const view = ctrl.activeSlot!.mount(host);
+      ctrl.onMounted(ctrl.activeSlot!);
+      view.dispatch({ selection: { anchor: json.indexOf("port") } });
+      view.focus();
+      useContextKeys.setState({ editorLangId: "json" });
+    });
+
+    it("offers the path of the property at the caret and its JSON Pointer", async () => {
+      await executeAction("editor.copyPathReference");
+      await vi.waitFor(() => expect(popup().items.at(-1)?.disabled).toBeNull());
+      expect(popup().items.map(({ label, preview }) => [label, preview])).toEqual(
+        expect.arrayContaining([
+          ["JSON Pointer", "/servers/0/port"],
+          ["Reference", "servers[0].port"],
+        ]),
+      );
+      const pointer = popup().items.find((item) => item.id === "editor.copyJsonPointer")!;
+      ctrl.activeSlot!.view!.dispatch({ selection: { anchor: 0 } });
+      await pointer.run();
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("/servers/0/port"));
+    });
+
+    it("copies both from their own actions and the context menu", async () => {
+      await executeAction("editor.copyReference");
+      await vi.waitFor(() => expect(writeText).toHaveBeenLastCalledWith("servers[0].port"));
+      await executeAction("editor.copyJsonPointer");
+      await vi.waitFor(() => expect(writeText).toHaveBeenLastCalledWith("/servers/0/port"));
+      expect(special()).toContainEqual(pointerItem);
+    });
+
+    it("falls back to path:line and has no pointer at the root", async () => {
+      ctrl.activeSlot!.view!.dispatch({ selection: { anchor: 0 } });
+      await executeAction("editor.copyPathReference");
+      await vi.waitFor(() => expect(popup().items.at(-1)?.preview).toBe("src/config.json:1"));
+      expect(popup().items.some((item) => item.id === "editor.copyJsonPointer")).toBe(false);
+      await executeAction("editor.copyJsonPointer");
+      expect(writeText).not.toHaveBeenCalled();
+      expect(hint).toHaveBeenCalledWith({ text: "Cannot copy reference" });
+    });
+
+    it("leaves other languages without a pointer", async () => {
+      await ctrl.openFile(path, { focus: false });
+      ctrl.activeSlot!.mount(host);
+      ctrl.onMounted(ctrl.activeSlot!);
+      useContextKeys.setState({ editorLangId: "java" });
+      expect(isActionKeyEnabled(getAction("editor.copyJsonPointer")!)).toBe(false);
+      expect(special()).not.toContainEqual(pointerItem);
+    });
+  });
+
   it.each(["intellij-macos", "intellij-windows"])("routes %s shortcuts by focus", (preset) => {
     useKeymap.setState({ preset });
     disposers.push(installKeyboardDispatcher(window));
