@@ -13,6 +13,7 @@ import { isNavigation } from "@/editor/core/model/navHistory";
 import { fontZoom, resetConfiguredEditorsFontZoom, stepConfiguredEditorsFontZoom } from "@/editor/core/cm/prefs";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
+import { animateWheel } from "@/platform/smoothWheel";
 import { isMarkdownRevision } from "../fileKinds";
 import type { MarkdownEdit } from "./previewEdits";
 
@@ -245,7 +246,7 @@ export function installMarkdownSourceScroll(root: HTMLElement): () => void {
 
     const scroller = event.target.closest<HTMLElement>(".cm-scroller");
     const view = scroller && EditorView.findFromDOM(scroller);
-    if (!scroller || !view) return;
+    if (!scroller || !view || animateWheel(event, scroller)) return;
 
     const current = scroller.scrollTop;
     const height = scroller.clientHeight;

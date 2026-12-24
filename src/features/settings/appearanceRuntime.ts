@@ -12,6 +12,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
+import { setSmoothWheel } from "@/platform/smoothWheel";
 import { loadSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
 import { setDragRequiresAlt } from "@/ui";
 import { setCompactMode } from "@/ui/density";
@@ -203,8 +204,9 @@ function applyZoom(percent: number, root: HTMLElement) {
 
 let lastSmoothScrolling: boolean | undefined;
 
-/** WebKitGTK only smooth scrolling */
+/** WebKitGTK animates the wheel itself; on macOS the page does. */
 function applySmoothScrolling(enabled: boolean) {
+  setSmoothWheel(enabled);
   if (enabled === lastSmoothScrolling || !isTauri() || hasMachineRoute() || usePlatform.getState().os !== "linux")
     return;
   lastSmoothScrolling = enabled;

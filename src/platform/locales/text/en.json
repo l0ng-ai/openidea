@@ -634,6 +634,7 @@
   "Android debugging needs a local project: adb and the device are on this computer.": "Android debugging needs a local project: adb and the device are on this computer.",
   "Angle brackets and tags < >": "Angle brackets and tags < >",
   "Animates each mouse wheel step. On Wayland with WebKitGTK 2.54 and newer, WebKit animates wheel scrolling itself and ignores this setting.": "Animates each mouse wheel step. On Wayland with WebKitGTK 2.54 and newer, WebKit animates wheel scrolling itself and ignores this setting.",
+  "Animates each mouse wheel step. Trackpad and Magic Mouse scrolling doesn't change": "Animates each mouse wheel step. Trackpad and Magic Mouse scrolling doesn't change",
   "Animates each mouse wheel step. Turn it off if scrolling stutters": "Animates each mouse wheel step. Turn it off if scrolling stutters",
   "Annotations": "Annotations",
   "Annotations › Last commit": "Annotations › Last commit",

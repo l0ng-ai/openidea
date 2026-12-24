@@ -525,17 +525,21 @@ export function smoothScrollingHint(wayland: boolean, webkitVersion: string | nu
   return "Animates each mouse wheel step. Turn it off if scrolling stutters";
 }
 
-/** Linux (with desktop) only: WebKitGTK's wheel animation */
-function SmoothScrollingRow() {
-  const linux = usePlatform((s) => s.os === "linux");
+/** Linux (WebKitGTK's wheel animation) and macOS (the page's own, for a notched wheel) desktops only. */
+export function SmoothScrollingRow() {
+  const os = usePlatform((s) => s.os);
   const wayland = usePlatform((s) => s.wayland);
   const webkitVersion = usePlatform((s) => s.webkitVersion);
-  if (!isTauri() || !linux) return null;
+  if (!isTauri() || (os !== "linux" && os !== "macos")) return null;
   return (
     <BoundToggle
       k="appearance.smoothScrolling"
       label="Smooth scrolling"
-      hint={smoothScrollingHint(wayland, webkitVersion)}
+      hint={
+        os === "macos"
+          ? "Animates each mouse wheel step. Trackpad and Magic Mouse scrolling doesn't change"
+          : smoothScrollingHint(wayland, webkitVersion)
+      }
     />
   );
 }

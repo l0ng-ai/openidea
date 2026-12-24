@@ -104,6 +104,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { wheelZoomStep } from "@/platform/wheelZoom";
+import { animateWheel } from "@/platform/smoothWheel";
 import { setContext } from "@/platform/context";
 import { iconNode } from "@/ui/iconNode";
 import { create } from "zustand";
@@ -1665,6 +1666,7 @@ function MarkdownPreview({
         )
           return;
       }
+      if (animateWheel(e, root)) return;
       // WebKit decides on the first wheel event whether it can scroll ahead of paint for the entire gesture.
       e.preventDefault();
       // Set the offsets rather than scrollBy: WebKit's compositor can fall behind a run of
