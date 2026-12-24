@@ -7456,6 +7456,8 @@ export type AppearanceSettings_Deserialize = {
 	treeStickyScrollMaxRows?: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling?: boolean,
+	/**  macOS: how far a step of a notched mouse wheel scrolls, in percent (10–400) of the system's distance. */
+	mouseWheelSpeed?: number,
 	fullPathInTitle?: boolean,
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames?: boolean,
@@ -7557,6 +7559,8 @@ export type AppearanceSettings_Serialize = {
 	treeStickyScrollMaxRows: number,
 	/**  Linux: WebKit animates each mouse wheel step */
 	smoothScrolling: boolean,
+	/**  macOS: how far a step of a notched mouse wheel scrolls, in percent (10–400) of the system's distance. */
+	mouseWheelSpeed: number,
 	fullPathInTitle: boolean,
 	/**  Project tabs of a window group take the width of their names instead of sharing the row. */
 	projectTabsFitNames: boolean,

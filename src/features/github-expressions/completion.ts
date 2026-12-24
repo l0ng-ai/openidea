@@ -20,7 +20,7 @@ const REFERENCE =
   /(?:^|[^\w.\])'-])((?:[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*|\[\s*'[^']*'\s*\])*\.)?)([A-Za-z_][\w-]*)?$/;
 
 /** Where the expression that `text` ends in starts, or -1: after an open `${{`, or at the start of an `if:`. */
-function expressionStart(text: string, condition: boolean): number {
+export function expressionStart(text: string, condition: boolean): number {
   let start = -1;
   let quoted = false;
   let marked = false;
@@ -46,22 +46,34 @@ export function referenceBefore(expression: string): { object: string[]; typed: 
   return { object, typed: match[2] ?? "" };
 }
 
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+export const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 const GROUP_START = /^\s*\{(?=\s|$)/;
 /** The `}` of a group on its own line, and of one that started on this line. */
 const GROUP_END = /^\s*\}/;
 const GROUP_ON_LINE = /^\s*\{\s.*[\s;]\}\s*(?:[>|;&]|$)/;
-const WRITTEN = /(?:\b(?:echo|printf|Write-Output)\s+(?:-\w+\s+)*["']?|^\s*["'])([A-Za-z_][\w-]*)(?:=|<<)/g;
+const WRITTEN = /(?:\b(?:echo|printf|Write-Output)\s+(?:-\w+\s+)*["']?|^\s*["'])([A-Za-z_][\w-]*)(?==|<<)/g;
 
-/** The names a script writes to the file in `$variable`: on the line itself or in a `{ … } >> "$variable"`. */
-export function writtenNames(script: string, variable: "GITHUB_OUTPUT" | "GITHUB_ENV"): string[] {
-  const found: string[] = [];
+type Variable = "GITHUB_OUTPUT" | "GITHUB_ENV";
+interface Write {
+  name: string;
+  from: number;
+}
+
+/** What a script writes to the file in `$variable`: on the line itself or in a `{ … } >> "$variable"`. */
+export function writesTo(script: string, variable: Variable): Write[] {
+  const found: Write[] = [];
   const file = new RegExp(`\\b${variable}\\b`);
-  let group: string[] | null = null;
+  let group: Write[] | null = null;
+  let next = 0;
   for (const line of script.split("\n")) {
+    const start = next;
+    next += line.length + 1;
     if (/^\s*#/.test(line)) continue;
-    const written = [...line.matchAll(WRITTEN)].map((match) => match[1]!);
+    const written = [...line.matchAll(WRITTEN)].map((match) => {
+      const name = match[1]!;
+      return { name, from: start + match.index + match[0].length - name.length };
+    });
     const writes = file.test(line);
     if (GROUP_START.test(line)) group = [];
     if (group && (GROUP_END.test(line) || GROUP_ON_LINE.test(line))) {
@@ -72,6 +84,8 @@ export function writtenNames(script: string, variable: "GITHUB_OUTPUT" | "GITHUB
   }
   return found;
 }
+
+export const writtenNames = (script: string, variable: Variable) => writesTo(script, variable).map(({ name }) => name);
 
 /** What the file itself says about the contexts at one place in it. */
 class Declarations {

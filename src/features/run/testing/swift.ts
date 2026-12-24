@@ -43,14 +43,22 @@ interface StreamRecord {
     sourceLocation?: { _filePath?: string; filePath?: string; line: number; column: number };
     instant?: { absolute: number };
     issue?: { isKnown?: boolean; _expression?: SwiftExpression };
-    messages?: { text: string }[];
+    messages?: { symbol?: string; text: string }[];
   };
 }
 
 /** The event stream records in `line`, the rest of it, and whether the line ends with a record. */
-function splitRecords(line: string): { records: StreamRecord[]; text: string; recordLast: boolean } {
+function splitRecords(line: string): {
+  records: StreamRecord[];
+  /** The text before each record and after the last one. */
+  around: string[];
+  text: string;
+  recordLast: boolean;
+} {
   const records: StreamRecord[] = [];
+  const around: string[] = [];
   let recordLast = false;
+  let end = 0;
   const text = line.replace(RECORD_RE, (json, at: number) => {
     try {
       const record = JSON.parse(json) as StreamRecord;
@@ -58,13 +66,96 @@ function splitRecords(line: string): { records: StreamRecord[]; text: string; re
       // JSON the tests print can look similar.
       if (!kind || !(id || testID || instant)) return json;
       records.push(record);
-      recordLast = at + json.length === line.length;
+      around.push(line.slice(end, at));
+      end = at + json.length;
+      recordLast = end === line.length;
       return "";
     } catch {
       return json;
     }
   });
-  return { records, text, recordLast };
+  around.push(line.slice(end));
+  return { records, around, text, recordLast };
+}
+
+const EVENT_START = '{"kind":"event","payload":{';
+const EVENT_END_RE = /"testID":("(?:[^"\\]|\\.)*")\},"version":(?:\d+|"[^"]*")\}/;
+const EVENT_KIND_RE = /"kind":"(testStarted|testSkipped|issueRecorded|testEnded)"/;
+const MESSAGE_RE = /"symbol":"(\w+)","text":("(?:[^"\\\n]|\\.)*")/g;
+/** Longest broken record (with the text inside it) to wait for the end of. */
+const MAX_BROKEN = 1 << 20;
+
+/**
+ * Reads the events that other output broke in two: SwiftPM forwards the test process's stdout and stderr
+ * as they come, so the runner's own lines can land inside a long record. Where they start is not
+ * marked, so the fields are read one by one, and the one with the text inside is lost.
+ */
+function brokenEvents() {
+  /** The lines since the start of a record without an end. */
+  let open: string[] = [];
+  let length = 0;
+  const reset = () => {
+    open = [];
+    length = 0;
+  };
+  const add = (part: string): StreamRecord[] => {
+    open.push(part);
+    length += part.length;
+    const end = EVENT_END_RE.exec(part);
+    if (end) {
+      const record = brokenEvent(open.join("\n"), end[1]!);
+      reset();
+      return record ? [record] : [];
+    }
+    if (length > MAX_BROKEN) reset();
+    return [];
+  };
+  return {
+    reset,
+    feed(text: string): StreamRecord[] {
+      const [rest, ...starts] = text.split(EVENT_START);
+      const records = open.length > 0 ? add(rest!) : [];
+      for (const start of starts) {
+        reset();
+        records.push(...add(EVENT_START + start));
+      }
+      return records;
+    },
+  };
+}
+
+function brokenEvent(json: string, testID: string): StreamRecord | null {
+  // The text inside can be JSON too: the record's own fields come before a guess.
+  const kind = EVENT_KIND_RE.exec(json)?.[1] ?? (json.includes('"issue":{') ? "issueRecorded" : null);
+  const id = parseString(testID);
+  if (!kind || id === null) return null;
+  const absolute = /"instant":\{"absolute":([\d.]+),/.exec(json)?.[1];
+  const messages = [...json.matchAll(MESSAGE_RE)].flatMap((m) => {
+    const text = parseString(m[2]!);
+    return text === null ? [] : [{ symbol: m[1], text }];
+  });
+  const has = (symbol: string) => messages.some((m) => m.symbol === symbol);
+  const isKnown = !has("fail") && (has("passWithKnownIssue") || json.includes('"isKnown":true'));
+  return {
+    kind: "event",
+    version: 0,
+    payload: {
+      kind,
+      testID: id,
+      instant: absolute ? { absolute: Number(absolute) } : undefined,
+      issue: { isKnown },
+      messages,
+    },
+  };
+}
+
+/** The value of a JSON string, or null with other text inside that JSON doesn't allow. */
+function parseString(json: string): string | null {
+  try {
+    return JSON.parse(json) as string;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -83,6 +174,7 @@ export function swiftParser(): TestOutputParser {
   const locations = new Map<string, TestLocation>();
   const started = new Map<string, number>();
   const failed = new Set<string>();
+  const broken = brokenEvents();
   /** The XCTest test between its `started` line and its result. */
   let running: string | null = null;
   /** The values of the first failed equality of each unfinished test, by its path. */
@@ -178,7 +270,8 @@ export function swiftParser(): TestOutputParser {
       case "testEnded": {
         const from = started.get(id);
         const durationMs = from !== undefined && p.instant ? (p.instant.absolute - from) * 1000 : undefined;
-        const status = failed.has(id) ? "failed" : "passed";
+        // Some toolchains repeat the outcome here: the issue's own record can be lost.
+        const status = failed.has(id) || p.messages?.some((m) => m.symbol === "fail") ? "failed" : "passed";
         return [{ type: "result", path, status, durationMs, ...takeComparison(path) }];
       }
       default:
@@ -188,9 +281,16 @@ export function swiftParser(): TestOutputParser {
 
   return {
     feed(line) {
-      const { records, text } = splitRecords(line);
+      const { records, around, text } = splitRecords(line);
+      const events = around.flatMap((part, i) => {
+        const read = broken.feed(part);
+        const record = records[i];
+        if (!record) return read.flatMap(stream);
+        broken.reset();
+        return [...read, record].flatMap(stream);
+      });
       // A line of nothing but records is no part of a message.
-      return [...records.flatMap(stream), ...(records.length && !text ? [] : xctest(text))];
+      return [...events, ...(records.length && !text ? [] : xctest(text))];
     },
     end: endMessage,
   };

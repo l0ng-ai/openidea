@@ -153,6 +153,87 @@ describe("swift test", () => {
     });
   });
 
+  describe("with records broken by other output", () => {
+    const at = (test: string) => `"testID":"M.S\\/${test}\\/F.swift:3:4"},"version":0}`;
+    const issue = (test: string, isKnown = false) =>
+      `{"kind":"event","payload":{"_comments":[],"instant":{"absolute":1,"since1970":2},"issue":{"_backtrace":[{"address":4420228072}],"_expression":{"runtimeValue":"false","sourceCode":"s == \\"b\\""},"isKnown":${isKnown}},"kind":"issueRecorded","messages":[{"symbol":"${isKnown ? "passWithKnownIssue" : "fail"}","text":"Expectation failed: s == \\"b\\""},{"_indentation":1,"symbol":"details","text":"s → \\"a\\""}],${at(test)}`;
+    /** Some toolchains leave the `messages` of a test empty. */
+    const event = (kind: string, test: string, messages = "[]") =>
+      `{"kind":"event","payload":{"instant":{"absolute":1,"since1970":2},"kind":"${kind}","messages":${messages},${at(test)}`;
+    const breakAt = (record: string, before: string, text: string) => record.replace(before, () => text + before);
+    const test = (r: TestResults, name = "a()") => leaf(r, "M", "S", name);
+    const run = (...lines: string[]) =>
+      results([event("testStarted", "a()"), ...lines, event("testEnded", "a()")].join("\n"));
+
+    it.each([
+      ["a line", "✘ Test b() failed after 0.003 seconds with 1 issue.\n"],
+      ["several lines", '✘ Test b() recorded an issue: s == "c"\n↳ s → "d"\n\n'],
+      ["text without a newline", "printed"],
+    ])("reads an issue with %s inside", (_name, text) => {
+      const r = run(breakAt(issue("a()"), "20228072", text));
+      expect(test(r)?.own).toBe("failed");
+      expect(test(r)?.output).toEqual(['Expectation failed: s == "b"', 's → "a"']);
+    });
+
+    it("fails the test wherever its issue is broken", () => {
+      const record = issue("a()");
+      const from = '{"kind":"event","payload":{'.length;
+      for (let i = from; i <= record.indexOf('"testID"'); i++)
+        expect(test(run(`${record.slice(0, i)}✔ Test b() passed.\n${record.slice(i)}`))?.own, `at ${i}`).toBe("failed");
+    });
+
+    it("keeps a known issue known wherever it is broken", () => {
+      const record = issue("a()", true);
+      for (let i = 0; i <= record.length; i++)
+        expect(test(run(`${record.slice(0, i)}✔ Test b() passed.\n${record.slice(i)}`))?.own, `at ${i}`).toBe("passed");
+    });
+
+    it("drops only the message with the text inside", () => {
+      const r = run(breakAt(issue("a()"), "failed: s", "✔ Test b() passed.\n"));
+      expect(test(r)?.output).toEqual(['s → "a"']);
+    });
+
+    it.each(["a\tb", "C:\\work", "\u001b[1mbold"])("keeps the issue with %j inside a message", (text) => {
+      const r = run(breakAt(issue("a()"), "failed: s", text));
+      expect(test(r)).toMatchObject({ own: "failed", output: ['s → "a"'] });
+    });
+
+    it("does not take JSON a test prints for fields of the record", () => {
+      const printed = '{"issue":{"id":1},"isKnown":true}\n';
+      expect(test(run(breakAt(issue("a()"), "20228072", printed)))?.own).toBe("failed");
+      const passed = [event("testStarted", "a()"), event("testEnded", "a()")].map((e) => breakAt(e, "since", printed));
+      expect(test(results(passed.join("\n")))?.own).toBe("passed");
+    });
+
+    it("reads a broken end of a test", () => {
+      const r = results([event("testStarted", "a()"), breakAt(event("testEnded", "a()"), "since", "x\n")].join("\n"));
+      expect(test(r)).toMatchObject({ own: "passed", durationMs: 0 });
+    });
+
+    it("reads a record that starts on the line where a broken one ends", () => {
+      const r = run(
+        breakAt(issue("a()"), "20228072", "x\n") + breakAt(issue("b()"), "20228072", "y\n"),
+        event("testEnded", "b()"),
+      );
+      expect([test(r)?.own, test(r, "b()")?.own]).toEqual(["failed", "failed"]);
+    });
+
+    it("does not join a record that never ends with a later one", () => {
+      const cut = issue("a()").slice(0, 150);
+      expect(test(run(cut, event("testStarted", "b()"), at("a()")))?.own).toBe("passed");
+      expect(test(run(cut, breakAt(event("testStarted", "a()"), "since", "x\n")))?.own).toBe("passed");
+    });
+
+    it("takes a failure from the end of the test when the issue is lost", () => {
+      const ended = event(
+        "testEnded",
+        "a()",
+        '[{"symbol":"fail","text":"Test a() failed after 0.1 seconds with 1 issue."}]',
+      );
+      expect(test(results([event("testStarted", "a()"), ended].join("\n")))?.own).toBe("failed");
+    });
+  });
+
   it("matches gutter targets, which name no module or argument list", () => {
     expect(matchesTarget(["TallyTests", "TallySuite", "addsPrices()"], { path: ["TallySuite", "addsPrices"] })).toBe(
       true,
