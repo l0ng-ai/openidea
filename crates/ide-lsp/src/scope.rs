@@ -13,7 +13,7 @@ use crate::server::{Running, Server};
 use crate::text::DocText;
 use crate::types::{HierarchyItem, ReferencesIncomplete};
 use crate::{DocSnap, LspManager, Target};
-use futures::{StreamExt, TryFutureExt};
+use futures::StreamExt;
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
 use ide_jsonrpc::{Peer, PreparedNotify};
 use lsp_types as lsp;
@@ -139,24 +139,39 @@ impl LspManager {
     {
         let indexing = t.server.indexing();
         // gopls searches the view of the file asked about; files opened for it only get views of
-        // their own (see `go_scope`).
-        let word = search_word(snap, pos).filter(|_| t.caps().open_close && snap.language.as_str() != "go");
+        // their own (see `go_scope`). Roslyn with `--autoLoadProjects` already analyses the whole
+        // loaded solution/projects, and transiently opening hundreds of files triggers expensive
+        // FileBasedPrograms reloads and redundant references queries.
+        let roslyn_workspace =
+            t.server.name == crate::roslyn::NAME && t.run.workspace_projects.load(std::sync::atomic::Ordering::Acquire);
+        let word = search_word(snap, pos)
+            .filter(|_| t.caps().open_close && snap.language.as_str() != "go" && !roslyn_workspace);
         let tsserver_scope = self.tsserver_scope_target(t);
         let reports_scope = has_command(t, COVERED_FILES) || tsserver_scope.is_some();
         let limit = if reports_scope { MAX_SCOPE_CANDIDATES } else { MAX_CANDIDATES };
         let widening = word.is_some() && self.candidates_hook.read().is_some();
-        let initial = query().map_ok(|first| {
-            // A retry replaces the initial answer, including any virtual locations.
-            let retry = indexing && covered(&first).is_empty();
-            if widening && !retry && !cancel.is_cancelled() {
-                first_found(&first);
+        let candidates_cancel = cancel.child_token();
+        let _candidates_guard = candidates_cancel.clone().drop_guard();
+        let initial = async {
+            match query().await {
+                Ok(first) => {
+                    // A retry replaces the initial answer, including any virtual locations.
+                    let retry = indexing && covered(&first).is_empty();
+                    if widening && !retry && !cancel.is_cancelled() {
+                        first_found(&first);
+                    }
+                    Ok((first, retry))
+                }
+                Err(e) => {
+                    candidates_cancel.cancel();
+                    Err(e)
+                }
             }
-            (first, retry)
-        });
+        };
         let candidates = async {
             let w = word?;
-            let skip = if reports_scope { self.covered_roots(t, cancel).await } else { Vec::new() };
-            self.candidates(t, w, limit, skip, cancel).await
+            let skip = if reports_scope { self.covered_roots(t, &candidates_cancel).await } else { Vec::new() };
+            self.candidates(t, w, limit, skip, &candidates_cancel).await
         };
         let (first, candidates) = futures::join!(initial, candidates);
         let (mut first, retry) = first?;
