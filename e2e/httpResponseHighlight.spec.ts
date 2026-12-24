@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 const open = async (page: import("@playwright/test").Page, kind: string, theme: string) => {
   await page.goto(`/e2e/httpResponseHighlight.html?kind=${kind}&theme=${theme}`);
-  return page.getByLabel("Response body");
+  return page.getByLabel("Response body", { exact: true });
 };
 
 for (const theme of ["light", "dark"] as const) {
@@ -55,6 +55,6 @@ for (const theme of ["light", "dark"] as const) {
       .evaluate((el) => el.parentElement!.scrollHeight - el.parentElement!.clientHeight);
     expect(overflow).toBe(0);
     await page.getByRole("button", { name: "Preview" }).click();
-    await expect(page.getByLabel("Response body")).toContainText("<h1>Undefined variable $user</h1>");
+    await expect(page.getByLabel("Response body", { exact: true })).toContainText("<h1>Undefined variable $user</h1>");
   });
 }

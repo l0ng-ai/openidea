@@ -430,9 +430,41 @@ function liveTemplateOptions(
   };
 }
 
+/** Postfix templates applicable at `pos` as lookup items replacing the key after the dot. */
+function postfixLookupOptions(state: EditorState, pos: number): CompletionResult | null {
+  const found = postfixAt(state, pos);
+  if (!found || !found.templates.length) return null;
+  const { target } = found;
+  return {
+    from: target.dot + 1,
+    options: found.templates.map((t) => ({
+      label: t.key,
+      typeText: t.description,
+      type: "snippet",
+      preferExact: true,
+      boost: target.key !== "" && t.key === target.key ? 5 : -5,
+      apply: (view: EditorView) => {
+        const now = findPostfixTarget(
+          view.state,
+          view.state.selection.main.head,
+          view.state.facet(templateDoc).language,
+        );
+        applyPostfix(view, t, now ? { ...now, end: view.state.selection.main.head } : target);
+      },
+    })),
+    validFor: /^\w*$/,
+  };
+}
+
 const templateLookupSource: CompletionSource = ({ state, pos }) => {
   const word = wordBefore(state, pos);
-  const prefix = word && state.sliceDoc(word.from - 1, word.from) !== "." ? word : null;
+  const afterDot = word ? state.sliceDoc(word.from - 1, word.from) === "." : state.sliceDoc(pos - 1, pos) === ".";
+  // After a dot the postfix templates that fit the expression are the ones that apply.
+  if (afterDot) {
+    const postfix = postfixLookupOptions(state, pos);
+    if (postfix) return postfix;
+  }
+  const prefix = word && !afterDot ? word : null;
   return liveTemplateOptions(state, pos, prefix);
 };
 
@@ -743,7 +775,7 @@ function postfixAt(state: EditorState, pos: number): { target: PostfixTarget; te
   const settings = usePostfixSettings.getState();
   if (!settings.enabled || state.selection.ranges.length > 1) return null;
   const { language } = state.facet(templateDoc);
-  const templates = postfixTemplatesFor(language, new Set(settings.disabled), settings.custom);
+  const templates = postfixTemplatesFor(language, new Set(settings.disabled), settings.custom, settings.overrides);
   if (!templates.length || inCommentOrString(state, pos)) return null;
   const target = findPostfixTarget(state, pos, language);
   if (!target) return null;

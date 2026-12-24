@@ -865,6 +865,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
         act("db.newDataSource", "New Data Source…"),
         act("db.openConsole", "Open Query Console"),
         SEP,
+        act("java.generateJavadoc", "Generate Javadoc…"),
         act("java.jshellConsole", "JShell Console"),
         SEP,
         act("markdown.exportHtml", "Export Markdown File to HTML…"),

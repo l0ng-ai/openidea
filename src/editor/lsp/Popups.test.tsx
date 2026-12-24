@@ -7,7 +7,7 @@ import {
   DOCUMENTATION_SETTINGS_KEY,
   useDocumentationSettings,
 } from "@/platform/documentationSettings";
-import { useI18n } from "@/platform/i18n";
+import { tx, useI18n } from "@/platform/i18n";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import * as openUrl from "@/platform/openUrl";
 import * as clipboard from "@/platform/clipboard";
@@ -611,6 +611,44 @@ describe("documentation", () => {
     const [declaration, example] = document.querySelectorAll("[data-lsp-doc] pre code");
     expect(declaration!.textContent).toBe(`data class DeliveryOptions(\n    ${fields.join(",\n    ")}\n)`);
     expect(example!.textContent).toBe(signature);
+  });
+
+  it("renders structured Python docstrings and Sphinx links in Quick Documentation", async () => {
+    const markup = {
+      kind: "markdown" as const,
+      value: [
+        "```python",
+        "def load(path: str) -> bytes",
+        "```",
+        "",
+        "Load a file.",
+        "",
+        ":param path: read :func:`os.path.join`",
+        ":type path: str",
+        ":returns: file bytes",
+        ":rtype: bytes",
+        ":raises OSError: unreadable",
+      ].join("\n"),
+    };
+    openPopup({
+      kind: "doc",
+      anchor: { x: 0, y: 0 },
+      entries: [{ markup, language: "Python" }],
+      index: 0,
+      themeClasses: "",
+    });
+    render(<LspPopups />);
+    await vi.waitFor(() => expect(document.querySelectorAll("[data-lsp-doc] h4")).toHaveLength(3));
+    const doc = document.querySelector("[data-lsp-doc]")!;
+    expect([...doc.querySelectorAll("h4")].map((heading) => heading.textContent)).toEqual([
+      tx("Parameters"),
+      tx("Returns"),
+      tx("Raises"),
+    ]);
+    const join = doc.querySelector("li a.cm-lsp-doc-role");
+    expect(join?.textContent).toBe("os.path.join");
+    expect(join?.getAttribute("href")).toContain("docs.python.org");
+    expect(doc.querySelector("li code")?.textContent).toBe("path");
   });
 
   it("scrolls the focused documentation popup by line and page without claiming modified keys", () => {

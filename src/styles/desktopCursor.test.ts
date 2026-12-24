@@ -35,6 +35,7 @@ const POINTER_OWNERS = new Set(
       ["src/features/debugger/ui/VariablesView.module.css", ".showValue"],
       ["src/features/github/timeline/comments/comments.module.css", ".author"],
       ["src/features/github/timeline/comments/comments.module.css", ".fileName"],
+      ["src/features/django/DjangoTemplates.module.css", ".marker"],
       ["src/features/graphql/GraphQL.module.css", ".runMarker"],
       ["src/features/http-client/HttpClient.module.css", ".runMarker"],
       ["src/features/plugins/indexedMarkers.ts", ".cm-plugin-mapping-button"],

@@ -3,11 +3,15 @@ import { EditorState } from "@codemirror/state";
 import { completedSyntaxState } from "@/test/syntax";
 import { findLanguageDescription } from "@/editor/core/cm/languages";
 import {
+  POSTFIX_TEMPLATES,
   candidatesFor,
   findPostfixTarget,
   isCompound,
   postfixTemplatesFor,
   scanExpressionStart,
+  type CustomPostfixTemplate,
+  type PostfixTemplate,
+  type PostfixTemplateOverride,
 } from "../postfix/model";
 import { expandTemplate } from "../live/model";
 
@@ -344,5 +348,129 @@ describe("postfix target", () => {
     expect(postfixTemplatesFor("typescript", new Set(["custom.ts.a"]), custom).find((t) => t.key === "if")?.id).toBe(
       "ts.if",
     );
+  });
+
+  it("classifies candidate expressions locally for type filters", async () => {
+    const type = async (language: string, expression: string) =>
+      (await target(language, `${expression}.x`))?.candidates[0]?.expressionType;
+    expect(await type("typescript", "'text'")).toBe("string");
+    expect(await type("typescript", "`text`")).toBe("string");
+    expect(await type("typescript", "(42)")).toBe("number");
+    expect(await type("typescript", "true")).toBe("boolean");
+    expect(await type("typescript", "null")).toBe("null");
+    expect(await type("typescript", "[1, 2]")).toBe("array");
+    expect(await type("typescript", "({ a: 1 })")).toBe("object");
+    expect(await type("typescript", "(x => x)")).toBe("function");
+    expect(await type("typescript", "load(1)")).toBe("call");
+    expect(await type("typescript", "user.name")).toBe("member");
+    expect(await type("typescript", "user")).toBe("identifier");
+    expect(await type("python", "None")).toBe("null");
+    expect(await type("rust", "vec![1, 2]")).toBe("array");
+    expect(await type("csharp", '$@"hi"')).toBe("string");
+  });
+
+  it("widens and classifies Kotlin's infix expressions", async () => {
+    const notIs = (await target("kotlin", "fun f() {\n  x !is T.if"))!;
+    expect(notIs.candidates.map((c) => [c.text, c.expressionType])).toEqual([
+      ["T", "identifier"],
+      ["x !is T", "boolean"],
+    ]);
+    const notIn = (await target("kotlin", "fun f() {\n  x !in list.if"))!;
+    expect(notIn.candidates.map((c) => [c.text, c.expressionType])).toEqual([
+      ["list", "identifier"],
+      ["x !in list", "boolean"],
+    ]);
+    const isCheck = (await target("kotlin", "fun f() {\n  x is T.if"))!;
+    expect(isCheck.candidates.map((c) => [c.text, c.expressionType])).toEqual([
+      ["T", "identifier"],
+      ["x is T", "boolean"],
+    ]);
+    const andCheck = (await target("kotlin", "fun f() {\n  x and y.if"))!;
+    expect(andCheck.candidates.map((c) => [c.text, c.expressionType])).toEqual([
+      ["y", "identifier"],
+      ["x and y", "boolean"],
+    ]);
+
+    const ifT = postfixTemplatesFor("kotlin").find((x) => x.key === "if")!;
+    const booleanOverride: PostfixTemplateOverride = {
+      key: ifT.key,
+      description: ifT.description,
+      body: ifT.body,
+      statement: ifT.statement,
+      expressionTypes: ["boolean"],
+    };
+    const booleanIf = postfixTemplatesFor("kotlin", new Set(), [], { [ifT.id]: booleanOverride }).find(
+      (t) => t.id === ifT.id,
+    )!;
+    expect(candidatesFor(booleanIf, notIs).map((c) => c.text)).toEqual(["x !is T"]);
+    expect(candidatesFor(booleanIf, notIn).map((c) => c.text)).toEqual(["x !in list"]);
+    const parT = postfixTemplatesFor("kotlin").find((x) => x.key === "par")!;
+    const booleanPar: PostfixTemplate = { ...parT, expressionTypes: ["boolean"] };
+    expect(candidatesFor(booleanPar, notIs).map((c) => c.text)).toEqual(["x !is T"]);
+  });
+
+  it("widens C# pattern checks as boolean", async () => {
+    const pattern = (await target("csharp", "class A { void F() {\n  x is not T.if"))!;
+    expect(pattern.candidates.map((c) => [c.text, c.expressionType])).toContainEqual(["x is not T", "boolean"]);
+  });
+
+  it("keeps a duplicated built-in template's behavior fields", () => {
+    const copyOf = (id: string, group: string): CustomPostfixTemplate => {
+      const source = POSTFIX_TEMPLATES.find((t) => t.id === id)!;
+      return {
+        id: `custom.${id}`,
+        group,
+        sourceId: id,
+        key: source.key,
+        description: source.description,
+        body: source.body,
+        variables: source.variables,
+        statement: source.statement,
+      };
+    };
+    const ts = postfixTemplatesFor("typescript", new Set(), [copyOf("ts.not", "ts")]).find(
+      (t) => t.id === "custom.ts.not",
+    )!;
+    expect(ts.wrapCompound).toBe(true);
+    const go = postfixTemplatesFor("go", new Set(), [copyOf("go.rr", "go")]).find((t) => t.id === "custom.go.rr")!;
+    expect(go.values?.("err")).toEqual({ ERROR: "err", RETURN: "return err" });
+    const java = postfixTemplatesFor("java", new Set(), [copyOf("java.var", "java")]).find(
+      (t) => t.id === "custom.java.var",
+    )!;
+    expect(java.action).toBe("refactor.extractVariable");
+  });
+
+  it("filters templates by expression type and applies built-in overrides", async () => {
+    const ifT = postfixTemplatesFor("typescript").find((x) => x.key === "if")!;
+    const comparison = (await target("typescript", "name == value.if"))!;
+    expect(comparison.candidates.map((c) => [c.text, c.expressionType])).toEqual([
+      ["value", "identifier"],
+      ["name == value", "boolean"],
+    ]);
+    expect(candidatesFor(ifT, comparison).map((c) => c.text)).toEqual(["name == value"]);
+    const stringT: PostfixTemplate = { ...ifT, expressionTypes: ["string"] };
+    expect(candidatesFor(stringT, comparison)).toEqual([]);
+
+    const custom: CustomPostfixTemplate[] = [
+      {
+        id: "custom.ts.shout",
+        group: "ts",
+        key: "shout",
+        description: "Text upper case",
+        body: "$EXPR$.toUpperCase()$END$",
+        expressionTypes: ["string"],
+      },
+    ];
+    const shout = postfixTemplatesFor("typescript", new Set(), custom).find((t) => t.id === "custom.ts.shout");
+    expect(shout?.expressionTypes).toEqual(["string"]);
+    const edited = postfixTemplatesFor("typescript", new Set(), [], {
+      "ts.if": { key: "when", description: "when expr", body: "when ($EXPR$)$END$" },
+    }).find((t) => t.id === "ts.if")!;
+    expect(edited).toEqual({ ...ifT, key: "when", description: "when expr", body: "when ($EXPR$)$END$" });
+    expect(
+      postfixTemplatesFor("typescript", new Set(), [], {
+        "ts.if": { key: "bad key", description: "when expr", body: "when ($EXPR$)$END$" },
+      }).some((t) => t.id === "ts.if"),
+    ).toBe(false);
   });
 });
