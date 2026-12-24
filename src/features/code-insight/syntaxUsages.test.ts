@@ -17,7 +17,7 @@ const cmd = {
   syntaxIdentifiersInFiles: vi.fn((): R<unknown> => ok([])),
   fsReadText: vi.fn(() => ok("a\nb\nc")),
 };
-const filesMentioning = vi.fn(async (_request?: unknown, _word?: unknown, _include?: unknown, _signal?: unknown) => ({
+const filesMentioning = vi.fn(async (_request?: unknown, _word?: unknown, _exclude?: unknown, _signal?: unknown) => ({
   paths: ["/p/b.ts"],
   limitHit: false,
 }));
@@ -27,8 +27,8 @@ vi.mock("@/platform/ipc", async (orig) => {
   return { ...actual, isTauri: () => true, commands: { ...actual.commands, ...cmd } };
 });
 vi.mock("./candidates", () => ({
-  filesMentioning: (request: unknown, word: unknown, include: unknown, signal: unknown) =>
-    filesMentioning(request, word, include, signal),
+  filesMentioning: (request: unknown, word: unknown, exclude: unknown, signal: unknown) =>
+    filesMentioning(request, word, exclude, signal),
 }));
 vi.mock("@tauri-apps/api/core", async (orig) => ({
   ...(await orig<object>()),
@@ -37,7 +37,7 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
   },
 }));
 
-const { _addEditor, languageFileMasks } = await import("@/editor/api");
+const { _addEditor, dataFileMasks } = await import("@/editor/api");
 const { _resetLanguages, loadLanguageInfos } = await import("@/editor/core/cm/languages");
 const { useProject } = await import("@/platform/project");
 const { fetchUsages } = await import("./usages");
@@ -125,100 +125,25 @@ describe("Find Usages fallback", () => {
     expect(res.groups.map((g) => g.path)).toEqual(["/p/a.ts", "/p/b.ts"]);
   });
 
-  it("forwards the caller request id and language file masks to the fallback search", async () => {
+  it("forwards the caller request id and skips data files, not other languages", async () => {
+    const lang = (id: string, extensions: string[]) => ({
+      id,
+      name: id,
+      extensions,
+      uiMode: id,
+      lineComment: null,
+      blockComment: null,
+      indent: null,
+      languageServers: [],
+    });
     _resetLanguages();
     await loadLanguageInfos({
       languages: async () => [
-        {
-          id: "csharp",
-          name: "C#",
-          extensions: ["cs", "csx"],
-          uiMode: "C#",
-          lineComment: "//",
-          blockComment: ["/*", "*/"],
-          indent: null,
-          languageServers: ["roslyn-language-server", "csharp-ls"],
-        },
-        {
-          id: "razor",
-          name: "Razor",
-          extensions: ["cshtml", "razor"],
-          uiMode: "HTML",
-          lineComment: null,
-          blockComment: null,
-          indent: null,
-          languageServers: ["roslyn-language-server", "tailwindcss-language-server"],
-        },
-        {
-          id: "json",
-          name: "JSON",
-          extensions: ["json"],
-          uiMode: "JSON",
-          lineComment: null,
-          blockComment: null,
-          indent: null,
-          languageServers: ["biome"],
-        },
-        {
-          id: "html",
-          name: "HTML",
-          extensions: ["html"],
-          uiMode: "HTML",
-          lineComment: null,
-          blockComment: null,
-          indent: null,
-          languageServers: ["tailwindcss-language-server"],
-        },
-        {
-          id: "yaml",
-          name: "YAML",
-          extensions: ["yaml", "yml"],
-          uiMode: "YAML",
-          lineComment: "#",
-          blockComment: null,
-          indent: null,
-          languageServers: [],
-        },
-        {
-          id: "typescript",
-          name: "TypeScript",
-          extensions: ["ts"],
-          uiMode: "TypeScript",
-          lineComment: "//",
-          blockComment: ["/*", "*/"],
-          indent: null,
-          languageServers: [],
-        },
-        {
-          id: "typescriptreact",
-          name: "TSX",
-          extensions: ["tsx"],
-          uiMode: "TSX",
-          lineComment: "//",
-          blockComment: ["/*", "*/"],
-          indent: null,
-          languageServers: [],
-        },
-        {
-          id: "javascript",
-          name: "JavaScript",
-          extensions: ["js"],
-          uiMode: "JavaScript",
-          lineComment: "//",
-          blockComment: ["/*", "*/"],
-          indent: null,
-          languageServers: [],
-        },
-        {
-          id: "javascriptreact",
-          name: "JSX",
-          extensions: ["jsx"],
-          uiMode: "JSX",
-          lineComment: "//",
-          blockComment: ["/*", "*/"],
-          indent: null,
-          languageServers: [],
-        },
+        lang("csharp", ["cs"]),
+        lang("vue", ["vue"]),
+        lang("json", ["json"]),
+        lang("yaml", ["yaml", "yml"]),
+        lang("unity-yaml", ["asset", "prefab"]),
       ],
     } as never);
     const prevSettings = useProject.getState().settings;
@@ -226,30 +151,27 @@ describe("Find Usages fallback", () => {
       settings: {
         files: {
           fileTypes: {
-            csharp: { patterns: ["*.mycs", "!bad", "a,b", "bad\\"], removedPatterns: ["*.csx"], hashbangs: [] },
+            json: { patterns: ["*.data", "!bad", "a,b", "bad\\"], removedPatterns: [], hashbangs: [] },
+            yaml: { patterns: [], removedPatterns: ["*.yml"], hashbangs: [] },
+            vue: { patterns: ["*.yml"], removedPatterns: [], hashbangs: [] },
           },
         },
       } as never,
     });
     try {
-      const csView = new EditorView({ state: EditorState.create({ doc: "class A { void Foo() {} }" }) });
-      _addEditor({ view: csView, ctx: { doc: 9, path: "/p/A.cs", language: "csharp", uiMode: "C#", readOnly: false } });
       cmd.lspReferences.mockReturnValueOnce(err("protocol"));
       cmd.syntaxLocals.mockReturnValueOnce(
-        ok({ status: "notLocal", name: "Foo", range: r(0, 15, 18), reason: "unresolved" }),
+        ok({ status: "notLocal", name: "y", range: r(1, 4, 5), reason: "unresolved" }),
       );
-      cmd.syntaxIdentifiersInFiles.mockReturnValueOnce(
-        ok([{ path: "/p/A.cs", occurrences: [{ range: r(0, 15, 18), kind: "identifier", qualified: false }] }]),
+      await fetchUsages(caret, 77 as never);
+      expect(cmd.syntaxLocals).toHaveBeenCalledWith(caret.doc, { line: caret.line, col: caret.col }, 77);
+      const masks = ["*.meta", "*.json", "*.data", "*.yaml", "*.asset", "*.prefab"];
+      expect(filesMentioning).toHaveBeenCalledWith(77, "y", masks, undefined);
+      expect(cmd.syntaxIdentifiersInFiles).toHaveBeenCalledWith(["/p/b.ts", caret.path], "y", 77);
+      // A user's own language for `.meta` files makes them code.
+      expect(dataFileMasks({ vue: { patterns: ["*.meta"], removedPatterns: [], hashbangs: [] } })).not.toContain(
+        "*.meta",
       );
-      await fetchUsages({ doc: 9, path: "/p/A.cs", line: 0, col: 15, word: "Foo", view: csView }, 77 as never);
-      expect(cmd.syntaxLocals).toHaveBeenCalledWith(9, { line: 0, col: 15 }, 77);
-      expect(filesMentioning).toHaveBeenCalledWith(77, "Foo", ["*.cs", "*.mycs", "*.cshtml", "*.razor"], undefined);
-      expect(cmd.syntaxIdentifiersInFiles).toHaveBeenCalledWith(["/p/b.ts", "/p/A.cs"], "Foo", 77);
-      // Shared auxiliary servers (e.g. tailwindcss) must not pull unrelated asset languages into masks.
-      expect(languageFileMasks("razor")).toEqual(["*.cs", "*.csx", "*.cshtml", "*.razor"]);
-      expect(languageFileMasks("typescript")).toEqual(["*.ts", "*.tsx", "*.js", "*.jsx"]);
-      expect(languageFileMasks("typescriptreact")).toEqual(["*.ts", "*.tsx", "*.js", "*.jsx"]);
-      expect(languageFileMasks("unknown")).toEqual([]);
     } finally {
       useProject.setState({ settings: prevSettings });
       _resetLanguages();

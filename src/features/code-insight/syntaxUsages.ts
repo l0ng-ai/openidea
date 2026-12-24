@@ -7,7 +7,7 @@ import type { Location, Range, RequestId } from "@/bindings";
 import { validateFileTypes } from "@/platform/fileTypes";
 import { IpcError, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { editorsFor, languageFileMasks, whenSynced } from "@/editor/api";
+import { dataFileMasks, editorsFor, whenSynced } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { filesMentioning } from "./candidates";
 import type { CaretContext } from "./ipc";
@@ -73,7 +73,7 @@ export async function syntaxUsages(
   }
   if (!name || !IDENT.test(name)) return null;
   const assoc = validateFileTypes(useProject.getState().settings?.files?.fileTypes);
-  const { paths, limitHit } = await filesMentioning(request, name, languageFileMasks(language, assoc), signal);
+  const { paths, limitHit } = await filesMentioning(request, name, dataFileMasks(assoc), signal);
   throwIfAborted(signal);
   if (!paths.includes(c.path)) paths.push(c.path);
   const files = await structure.identifiersInFiles(paths, name, opts);

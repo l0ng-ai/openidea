@@ -11,7 +11,7 @@ export interface CandidateFiles {
 export function filesMentioning(
   request: RequestId,
   word: string,
-  include: readonly string[] = [],
+  exclude: readonly string[] = [],
   signal?: AbortSignal,
 ): Promise<CandidateFiles> {
   if (signal?.aborted) return Promise.reject(new IpcError({ kind: "cancelled", message: "cancelled" }));
@@ -41,8 +41,8 @@ export function filesMentioning(
       isRegex: false,
       caseSensitive: true,
       wholeWord: true,
-      include: [...include],
-      exclude: [],
+      include: [],
+      exclude: [...exclude],
       scope: { kind: "project" as const },
       maxMatches: 0,
       skipLargeFiles: true,

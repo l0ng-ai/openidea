@@ -64,35 +64,34 @@ export function languageInfo(id: string): LanguageInfo | undefined {
   return infos?.get(id);
 }
 
-/** Languages whose symbols regularly cross-reference each other in syntax fallback searches. */
-const SYNTAX_FAMILIES: readonly (readonly string[])[] = [
-  ["typescript", "typescriptreact", "javascript", "javascriptreact"],
-  ["c", "cpp"],
-  ["csharp", "razor"],
-];
+/**
+ * Data languages: a name in their files is a string, a key or plain text, never an identifier the
+ * syntax usages would list, however many such files a project has.
+ */
+const DATA_LANGUAGES: readonly string[] = ["json", "jsonc", "yaml", "unity-yaml", "log"];
+/** Data files no language claims: Unity keeps a `.meta` beside every asset. */
+const UNCLAIMED_DATA = ["*.meta"];
 
-/** Rejects patterns `FileMask::new` would split, negate, or reject as invalid glob syntax. */
-const isSafeIncludeMask = (pattern: string) =>
-  pattern.length > 0 && !pattern.startsWith("!") && !/[,[\]{}\\]/.test(pattern);
+/** Rejects patterns the search would split, negate or refuse as a glob. */
+const isPlainMask = (pattern: string) => pattern.length > 0 && !pattern.startsWith("!") && !/[,[\]{}\\]/.test(pattern);
 
 /**
- * Search `include` file masks covering `id` (and closely paired syntax languages such as
- * C# + Razor or TypeScript + TSX + JavaScript), respecting user File Types settings, so
- * text-based usage fallbacks only scan code files rather than project assets. Empty when
- * the language list is not loaded or defines no usable patterns.
+ * File masks of the data files (project assets), respecting the File Types settings: a search for
+ * the files that may use a name in code skips them. Other files stay in, since code of one
+ * language uses names of another (Java and Kotlin, TypeScript and Vue).
  */
-export function languageFileMasks(id: string, assoc: FileTypeAssociations = {}): string[] {
-  if (!infos?.has(id)) return [];
-  const family = SYNTAX_FAMILIES.find((group) => group.includes(id)) ?? [id];
-  const masks = new Set<string>();
-  for (const langId of family) {
-    const info = infos.get(langId);
+export function dataFileMasks(assoc: FileTypeAssociations = {}): string[] {
+  const masks = new Set(UNCLAIMED_DATA);
+  for (const id of DATA_LANGUAGES) {
+    const info = infos?.get(id);
     if (!info) continue;
     for (const { pattern } of effectivePatterns(info, assoc)) {
       const trimmed = pattern.trim();
-      if (isSafeIncludeMask(trimmed)) masks.add(trimmed);
+      if (isPlainMask(trimmed)) masks.add(trimmed);
     }
   }
+  for (const [id, { patterns }] of Object.entries(assoc))
+    if (!DATA_LANGUAGES.includes(id)) for (const pattern of patterns) masks.delete(pattern.trim());
   return [...masks];
 }
 
