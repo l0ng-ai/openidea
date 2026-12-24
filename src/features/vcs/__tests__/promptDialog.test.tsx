@@ -75,6 +75,24 @@ describe("prompt dialog with a sanitizer (branch name)", () => {
     await expect(result).resolves.toEqual({ value: "feature/限制", checked: false });
   });
 
+  it("waits for WebKit to finalize the commit before rewriting the composition", async () => {
+    render(<VcsDialogHost />);
+    act(() => void open("feature/ui"));
+    const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "New branch name:" });
+    fireEvent.compositionStart(input);
+    fireEvent.input(input, { target: { value: "feature/ui测试ce shi" }, isComposing: true });
+    // WebKit (Tauri on macOS) fires compositionend while the raw preedit is still in the value.
+    fireEvent.compositionEnd(input, { data: "测试" });
+    expect(input).toHaveValue("feature/ui测试ce shi");
+    // WebKit then finalizes the committed text in the trailing input event.
+    fireEvent.input(input, { target: { value: "feature/ui测试" }, isComposing: false });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(input).toHaveValue("feature/ui测试");
+    expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
+  });
+
   it("cleans a composition committed without a final input event and restores the caret", async () => {
     render(<VcsDialogHost />);
     act(() => void open("ab"));
@@ -84,6 +102,10 @@ describe("prompt dialog with a sanitizer (branch name)", () => {
     expect(input).toHaveValue("ax  yb");
     input.setSelectionRange(5, 5);
     fireEvent.compositionEnd(input, { data: "x  y" });
+    // The commit waits one task for WebKit to finalize the composition's text.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     expect(input).toHaveValue("ax-yb");
     expect(input.selectionStart).toBe(4);
   });
