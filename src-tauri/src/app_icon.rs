@@ -1,6 +1,7 @@
 //! Settings › Appearance › App icon: a custom icon for the app (Dock, taskbar, windows, tray). The
 //! installed app never changes. While the app is closed, a Dock tile plug-in (`dock-tile/`) shows it on
-//! macOS, this user's shortcuts and Explorer menu entries do on Windows (see `shortcuts`), and a
+//! macOS, this user's shortcuts (and a per-machine install's common ones) and Explorer menu entries do
+//! on Windows (see `shortcuts`), and a
 //! per-user copy of the launcher entry does on Linux (see `launcher`).
 //!
 //! The settings page renders the chosen SVG once; the images are stored here, so a launch shows the

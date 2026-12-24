@@ -3,7 +3,9 @@
 //! shortcut's icon even while it runs) and Explorer's "Open with OpenIDEA" menu entries. With a custom
 //! icon these name an `.ico` saved beside the stored icon; without one they name the exe again.
 //!
-//! Only this user's shortcuts and menu entries change, and only those that start this exe. An update
+//! A per-machine install puts the desktop and Start menu shortcuts in the common folders, so those are
+//! scanned too; writing them may fail without admin rights, which is logged and retried at the next
+//! start. Only shortcuts that start this exe change, and only ones this user can reach. An update
 //! writes the installed icon back, so this runs again at each start.
 
 use std::path::Path;
@@ -58,7 +60,7 @@ mod native {
         CoUninitialize, IPersistFile, STGM_READWRITE,
     };
     use windows::Win32::UI::Shell::{
-        FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED,
+        FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED,
         SHCNF_IDLIST, SHChangeNotify, SHGetKnownFolderPath, SLGP_RAWPATH, ShellLink,
     };
     use windows::core::{GUID, HSTRING, Interface};
@@ -125,11 +127,20 @@ mod native {
         Ok(())
     }
 
-    /// The `.lnk` files on the desktop, in the Start menu (one folder deep) and pinned to the taskbar.
+    /// The `.lnk` files on the desktop (this user's and the common one), in the Start menus (one
+    /// folder deep, this user's and the common one) and pinned to the taskbar.
     fn shortcuts() -> Vec<PathBuf> {
         let mut folders = Vec::new();
         folders.extend(known_folder(&FOLDERID_Desktop));
+        // A per-machine install writes the desktop and Start menu shortcuts to the common folders.
+        folders.extend(known_folder(&FOLDERID_PublicDesktop));
         if let Some(programs) = known_folder(&FOLDERID_Programs) {
+            if let Ok(entries) = std::fs::read_dir(&programs) {
+                folders.extend(entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+            }
+            folders.push(programs);
+        }
+        if let Some(programs) = known_folder(&FOLDERID_CommonPrograms) {
             if let Ok(entries) = std::fs::read_dir(&programs) {
                 folders.extend(entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
             }
