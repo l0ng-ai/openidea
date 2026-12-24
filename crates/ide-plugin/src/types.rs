@@ -993,56 +993,6 @@ pub fn websocket_capability(url: &str) -> Result<ide_extension::Capability, Stri
     net_capability(parsed.as_str())
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn the_restart_backoff_doubles_up_to_a_minute() {
-        let limits = Limits { restart_backoff: Duration::from_millis(150), ..Limits::default() };
-        let waits: Vec<u128> = (1..=4).map(|n| limits.backoff(n).as_millis()).collect();
-        assert_eq!(waits, [150, 300, 600, 1200]);
-        assert_eq!(limits.backoff(30), Duration::from_millis(150 * 64), "the factor stops growing");
-        let long = Limits { restart_backoff: Duration::from_secs(10), ..Limits::default() };
-        assert_eq!(long.backoff(5), Duration::from_secs(60));
-    }
-
-    use super::*;
-
-    #[test]
-    fn net_hosts() {
-        assert_eq!(net_host("https://API.example.com:8443/v1?x").unwrap(), "api.example.com");
-        assert_eq!(net_host("http://localhost:11434/api").unwrap(), "localhost");
-        assert_eq!(net_host("https://user:pw@h.io/").unwrap(), "h.io");
-        assert_eq!(
-            net_capability("http://example.com/").unwrap(),
-            ide_extension::Capability::NetHttp("example.com".into())
-        );
-        for (url, host) in [
-            ("https://EXAMPLE.com.:8443/", "example.com"),
-            ("https://bücher.example/", "xn--bcher-kva.example"),
-            ("https://xn--bcher-kva.example/", "xn--bcher-kva.example"),
-            ("https://127.1/", "127.0.0.1"),
-            ("https://[0:0:0:0:0:0:0:1]:8443/", "::1"),
-            ("https://sub.example.com/", "sub.example.com"),
-        ] {
-            assert_eq!(net_host(url).unwrap(), host);
-        }
-        assert_ne!(net_host("https://аpi.example/").unwrap(), net_host("https://api.example/").unwrap());
-        assert_eq!(
-            websocket_capability("wss://Collab.example.com/socket?room=1").unwrap(),
-            ide_extension::Capability::Net("collab.example.com".into())
-        );
-        assert_eq!(
-            websocket_capability("ws://localhost:9000/").unwrap(),
-            ide_extension::Capability::Net("localhost".into())
-        );
-        assert!(websocket_capability("https://example.com/").is_err());
-        assert!(net_host("file:///etc/passwd").is_err());
-        assert!(net_host("example.com").is_err());
-        assert!(net_host("https://*.example.com/").is_err());
-        assert!(net_host("https://./").is_err());
-    }
-}
-
 /// The document a provider request is about.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProviderDocument {
@@ -1942,4 +1892,54 @@ pub struct PluginDatabaseQueryResult {
 pub struct EditorTabPresentation {
     pub title: Option<String>,
     pub tooltip: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_restart_backoff_doubles_up_to_a_minute() {
+        let limits = Limits { restart_backoff: Duration::from_millis(150), ..Limits::default() };
+        let waits: Vec<u128> = (1..=4).map(|n| limits.backoff(n).as_millis()).collect();
+        assert_eq!(waits, [150, 300, 600, 1200]);
+        assert_eq!(limits.backoff(30), Duration::from_millis(150 * 64), "the factor stops growing");
+        let long = Limits { restart_backoff: Duration::from_secs(10), ..Limits::default() };
+        assert_eq!(long.backoff(5), Duration::from_secs(60));
+    }
+
+    use super::*;
+
+    #[test]
+    fn net_hosts() {
+        assert_eq!(net_host("https://API.example.com:8443/v1?x").unwrap(), "api.example.com");
+        assert_eq!(net_host("http://localhost:11434/api").unwrap(), "localhost");
+        assert_eq!(net_host("https://user:pw@h.io/").unwrap(), "h.io");
+        assert_eq!(
+            net_capability("http://example.com/").unwrap(),
+            ide_extension::Capability::NetHttp("example.com".into())
+        );
+        for (url, host) in [
+            ("https://EXAMPLE.com.:8443/", "example.com"),
+            ("https://bücher.example/", "xn--bcher-kva.example"),
+            ("https://xn--bcher-kva.example/", "xn--bcher-kva.example"),
+            ("https://127.1/", "127.0.0.1"),
+            ("https://[0:0:0:0:0:0:0:1]:8443/", "::1"),
+            ("https://sub.example.com/", "sub.example.com"),
+        ] {
+            assert_eq!(net_host(url).unwrap(), host);
+        }
+        assert_ne!(net_host("https://аpi.example/").unwrap(), net_host("https://api.example/").unwrap());
+        assert_eq!(
+            websocket_capability("wss://Collab.example.com/socket?room=1").unwrap(),
+            ide_extension::Capability::Net("collab.example.com".into())
+        );
+        assert_eq!(
+            websocket_capability("ws://localhost:9000/").unwrap(),
+            ide_extension::Capability::Net("localhost".into())
+        );
+        assert!(websocket_capability("https://example.com/").is_err());
+        assert!(net_host("file:///etc/passwd").is_err());
+        assert!(net_host("example.com").is_err());
+        assert!(net_host("https://*.example.com/").is_err());
+        assert!(net_host("https://./").is_err());
+    }
 }
