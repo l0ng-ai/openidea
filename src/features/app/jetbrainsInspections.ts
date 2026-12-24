@@ -9,6 +9,7 @@ import {
   CUCUMBER_UNDEFINED_STEP_INSPECTION,
   GRADLE_CATALOG_REFERENCE_INSPECTION,
   JAVA_SERIAL_VERSION_INSPECTION,
+  MARKDOWN_HEADER_SPACE_INSPECTION,
   MARKDOWN_OUTDATED_TOC_INSPECTION,
   MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
   PYTHON_REQUIREMENTS_INSPECTION,
@@ -30,6 +31,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["CucumberUndefinedStep", CUCUMBER_UNDEFINED_STEP_INSPECTION],
   ["MavenDuplicateDependenciesInspection", MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION],
   ["MarkdownOutdatedTableOfContents", MARKDOWN_OUTDATED_TOC_INSPECTION],
+  ["MarkdownMissingHeaderSpace", MARKDOWN_HEADER_SPACE_INSPECTION],
   // PyCharm's short names are the `# noinspection` id plus "Inspection".
   ...BUILTIN_INSPECTIONS.flatMap((b) => (b.suppressId ? [[`${b.suppressId}Inspection`, b.id] as const] : [])),
 ]);

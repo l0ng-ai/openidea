@@ -55,6 +55,7 @@ import { MediaViewer } from "./MediaViewer";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
 import { markdownAnchorLine } from "./markdown/anchors";
 import { markdownGenerateEntries } from "./markdown/generate";
+import { headerSpaceInspection } from "./markdown/headerSpace";
 import { registerMarkdownLiveSource } from "./markdown/live";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
 import { omitHeadingIntentions } from "./markdown/omitHeading";
@@ -338,6 +339,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "markdown.outdatedTableOfContents",
       extensions: (doc) => (doc.language === "markdown" ? outdatedTableInspection(doc) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.headerSpace",
+      extensions: (doc) => (doc.language === "markdown" ? headerSpaceInspection(doc) : []),
     }),
     registerEditorContribution({
       id: "markdown.tableNavigation",
