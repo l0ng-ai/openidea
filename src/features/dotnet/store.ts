@@ -157,6 +157,16 @@ async function task(work: (signal: AbortSignal) => Promise<Partial<State>>, afte
     }
   }
 }
+/** Resolves when the running task ends. */
+function taskEnd() {
+  return new Promise<void>((resolve) => {
+    const off = useDotnet.subscribe((s) => {
+      if (s.busy) return;
+      off();
+      resolve();
+    });
+  });
+}
 export function cancelDotnet() {
   controller?.abort();
 }
@@ -233,6 +243,7 @@ export async function buildDotnet(
 ) {
   const target = await contextTarget(arg);
   if (!target) return;
+  const root = useProject.getState().project?.root;
   const solution = isDotnetSolutionPath(target);
   const { configuration, framework } = useDotnet.getState();
   const own = !solution && selectedProject()?.path === target;
@@ -241,8 +252,13 @@ export async function buildDotnet(
     operation === "restore"
       ? [`-p:Configuration=${chosen}`]
       : ["--configuration", chosen, ...(own && framework ? ["--framework", framework] : [])];
-  const onDone = (success: boolean) => {
+  const onDone = async (success: boolean) => {
     if (!success || solution) return;
+    // A build doesn't make the store busy, so a package change can be running: `task` would abort it.
+    // Checked here, not in an async helper: a second finished build must see the task the first one starts.
+    // oxlint-disable-next-line no-await-in-loop -- another task can start before this one resumes
+    while (useDotnet.getState().busy) await taskEnd();
+    if (useProject.getState().project?.root !== root) return;
     const afterSuccess = operation === "restore" && afterRestore ? () => afterRestore(target) : undefined;
     return task(async (signal) => {
       const model = useDotnet.getState().model;
