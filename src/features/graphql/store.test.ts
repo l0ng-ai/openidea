@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
+import { useProject } from "@/platform/project";
 
 let onOpen: (path: string) => void = () => {};
 const openFile = vi.fn(async (path: string) => onOpen(path));
@@ -10,7 +11,13 @@ vi.mock("@/workbench/contributions", async (orig) => {
   return { ...actual, editorService: () => ({ openFile }) };
 });
 
-const { replaceFileText } = await import("./store");
+const ipc = vi.hoisted(() => ({ findFiles: vi.fn(), fsReadText: vi.fn(), fsCreateFileBytes: vi.fn() }));
+vi.mock("@/platform/ipc", async (orig) => {
+  const actual = await orig<typeof import("@/platform/ipc")>();
+  return { ...actual, commands: { ...actual.commands, ...ipc } };
+});
+
+const { addSchemaConfiguration, replaceFileText, resetGraphQL, useGraphQL } = await import("./store");
 
 function editorOf(path: string, text: string): TextEditorHandle {
   const view = new EditorView({ state: EditorState.create({ doc: text }) });
@@ -35,4 +42,29 @@ describe("replaceFileText", () => {
     onOpen = () => {};
     expect(await replaceFileText("/p/missing.graphql", "x", 50)).toBe(false);
   });
+});
+
+describe("addSchemaConfiguration", () => {
+  it.each([".graphqlrc.ts", "graphql.config.mjs"])(
+    "opens the project's %s instead of adding a second",
+    async (name) => {
+      onOpen = () => {};
+      openFile.mockClear();
+      const files = [name, "schema.graphql"].map((f) => ({ path: `/p/${f}`, relPath: f, score: 1, indices: [] }));
+      ipc.findFiles.mockResolvedValue({ status: "ok", data: files });
+      ipc.fsReadText.mockResolvedValue({ status: "ok", data: "" });
+      ipc.fsCreateFileBytes.mockResolvedValue({ status: "ok", data: null });
+      useProject.setState({ project: { root: "/p" } as never });
+      resetGraphQL();
+      try {
+        await addSchemaConfiguration();
+        expect(ipc.fsCreateFileBytes).not.toHaveBeenCalled();
+        expect(openFile.mock.calls).toEqual([[`/p/${name}`]]);
+        expect(useGraphQL.getState().projects).toMatchObject([{ configPath: `/p/${name}`, dynamic: true }]);
+      } finally {
+        resetGraphQL();
+        useProject.setState({ project: null });
+      }
+    },
+  );
 });
