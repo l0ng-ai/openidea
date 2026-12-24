@@ -3,6 +3,7 @@
  * test's captured output, for the test tree's "Show Diff" (as in IDEA's comparison failure diff).
  */
 import { tx } from "@/platform/i18n";
+import { cppComparison } from "./cppComparison";
 import { jsComparison } from "./jsComparison";
 import type { TestNode } from "./results";
 import { unittestComparison } from "./unittestComparison";
@@ -10,13 +11,13 @@ import { unittestComparison } from "./unittestComparison";
 export interface Comparison {
   expected: string;
   actual: string;
-  /** Side labels when the framework doesn't say which side is expected (Rust `left` / `right`). */
+  /** Side labels when the framework doesn't say which side is expected (Rust `left` / `right`, C++). */
   labels?: { expected: string; actual: string };
 }
 
 /** The values the runner reported with the failure, else the ones its output shows. */
 export function nodeComparison(node: TestNode): Comparison | null {
-  return node.comparison ?? parseComparison(node.output);
+  return node.comparison ?? cppComparison(node.output) ?? parseComparison(node.output);
 }
 
 /**

@@ -15,10 +15,11 @@ import type { EditorDocContext } from "@/editor/api";
 import { editorPrefs, ENCODING_CHOICES } from "@/platform/editorSettings";
 import { basename } from "@/platform/project";
 
-const FLAG = ["true", "false"];
+export const FLAG = ["true", "false"];
 const [UTF8, ...ENCODINGS] = ENCODING_CHOICES.map(([label]) => label);
 
-const PROPERTIES = new Map<string, readonly string[]>([
+/** The properties the IDE applies, with their usual values. */
+export const PROPERTIES = new Map<string, readonly string[]>([
   ["indent_style", ["space", "tab"]],
   ["indent_size", ["2", "4", "8", "tab"]],
   ["tab_width", ["2", "4", "8"]],

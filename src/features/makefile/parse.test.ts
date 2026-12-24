@@ -100,6 +100,33 @@ it("takes a tab for a recipe only after a rule", () => {
   expect(names(file.references)).toEqual(["DEBUG", "a.mk", "b", "LD"]);
 });
 
+it("takes the character .RECIPEPREFIX names for a recipe", () => {
+  const text = [
+    "a: dep",
+    "\techo tab: x",
+    ".RECIPEPREFIX = >",
+    "b:",
+    "> echo $(IN_B): y # $(NOT_A_COMMENT)",
+    "> X = 1",
+    "c: z",
+    ".RECIPEPREFIX :=",
+    "d:",
+    "\techo tab: x",
+    "> e: f",
+  ].join("\n");
+  const file = check(text);
+  expect(names(file.targets)).toEqual(["a", "b", "c", "d", ">", "e"]);
+  expect(names(file.variables)).toEqual([".RECIPEPREFIX", ".RECIPEPREFIX"]);
+  expect(refs(text, "variable")).toEqual(["IN_B", "NOT_A_COMMENT"]);
+  expect(refs(text, "target")).toEqual(["dep", "z", "f"]);
+  // The other branch of the condition keeps its tabs.
+  const branches = "ifdef GT\n.RECIPEPREFIX = >\nb:\n> echo gt: x\nelse\nb:\n\techo tab: x\nendif\nc:";
+  expect(names(check(branches).targets)).toEqual(["b", "b", "c"]);
+  // Only for the whole file, and not from the body of a macro.
+  for (const line of ["a: .RECIPEPREFIX = >", "define M\n.RECIPEPREFIX = >\nendef"])
+    expect(names(check(line + "\nb:\n\techo x: y").targets)).not.toContain("echo");
+});
+
 it("reads prerequisites up to the recipe or comment", () => {
   expect(refs("all: a ./b | dir/c ; echo d # e", "target")).toEqual(["a", "b", "dir/c"]);
   expect(refs("all: a \\\n\tb # c", "target")).toEqual(["a", "b"]);

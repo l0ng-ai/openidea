@@ -88,8 +88,60 @@ describe("Python Convert quotes intention", () => {
     expect(convert("x = f'{y=}|'\n").text).toBe('x = f"{y=}"\n');
   });
 
+  it("converts an f-string whose field the parser rejects", () => {
+    expect(convert("x = f'{y:=10}|'\n").text).toBe('x = f"{y:=10}"\n');
+    expect(convert(`x = f'{y:=5}{d["k"]}|'\n`).text).toBe(`x = f"{y:=5}{d['k']}"\n`);
+  });
+
   it("flips a raw f-string whose own text has no quote", () => {
     expect(convert(`x = rf'\\d{d["k"]}|'\n`).text).toBe(`x = rf"\\d{d['k']}"\n`);
+  });
+
+  it("converts a template string whose fields hold no quotes", () => {
+    expect(convert(`x = t'<a href="{url}">{n:>{w}}|</a>'\n`).text).toBe(`x = t"<a href=\\"{url}\\">{n:>{w}}</a>"\n`);
+    expect(convert(`x = t"it|'s {{'{y}'}}"\n`).text).toBe(`x = t'it\\'s {{\\'{y}\\'}}'\n`);
+    expect(convert("x = Rt'\\d{y}|'\n").text).toBe('x = Rt"\\d{y}"\n');
+    expect(convert("x = t'{a}|' t'b'\n").text).toBe('x = t"{a}" t"b"\n');
+  });
+
+  it("is not offered on a template string with a quote inside a field", () => {
+    expect(offered(`x = t'{d["k"]}|'\n`)).toBe(false);
+    expect(offered(`x = t'{{{d["k"]}|'\n`)).toBe(false);
+    expect(offered(`x = TR"{d['k']} |b"\n`)).toBe(false);
+    expect(offered(`x = f'{t"{d[1]}{e["k"]}"}|'\n`)).toBe(false);
+    // The parser ends these strings at the nested quote.
+    expect(offered("x = t'{d['k']}| b'\n")).toBe(false);
+    expect(offered("x = t'{|d['k']} b'\n")).toBe(false);
+    expect(offered(`x = t'{d['k']}|' "b"\n`)).toBe(false);
+    expect(offered("x = t'{', '.join(a)}| b'\n")).toBe(false);
+    expect(offered("x = t'{d['a']} \\\n {d['b']} c|'\n")).toBe(false);
+    expect(offered(`x = t'{"}".join(d['k'])}|'\n`)).toBe(false);
+    expect(convert(`f(t'{d["k"]}', 'b|')\n`).text).toBe(`f(t'{d["k"]}', "b")\n`);
+    expect(convert("x = t'{d['k']}'\ny = 'b|'\n").text).toBe(`x = t'{d['k']}'\ny = "b"\n`);
+  });
+
+  it("is not offered where the parser lost track of the quotes after other template strings", () => {
+    const fields = [
+      "x }",
+      " x}",
+      " x }",
+      "  x  }",
+      " x !r}",
+      " x :.2f}",
+      " x = }",
+      " x = !r}",
+      " x = :.2f}",
+      "x == 42 = }",
+    ];
+    const before = `        t"""V: {value =\\\n}""",\n        for a, b in (\n${fields.map((f) => `            (t"{${f}", " x "),\n`).join("")}`;
+    const line = '    def test(self):\n        t = t"Hello, |" t"world"\n';
+    expect(offered(before + line)).toBe(false);
+    expect(convert(line).text).toBe(`    def test(self):\n        t = t'Hello, ' t'world'\n`);
+  });
+
+  it("is not offered on a raw template string whose own text has the other quote", () => {
+    expect(offered(`x = rt'a"|b'\n`)).toBe(false);
+    expect(offered(`x = tr'a\\'|b'\n`)).toBe(false);
   });
 
   it("is not offered inside a replacement field", () => {

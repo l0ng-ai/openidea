@@ -17,9 +17,9 @@ pub async fn history_list_dir(host: &Host, window: &str, path: PathBuf) -> IdeRe
 
 /// Local History › Put Label…: a named point in the history of every file.
 #[command(trust = always)]
-pub fn history_put_label(host: &Host, window: &str, label: String) -> IdeResult<()> {
+pub async fn history_put_label(host: &Host, window: &str, label: String) -> IdeResult<()> {
     let project = host.project(window)?;
-    project.history.put_label(&project.root, &label)
+    host.blocking(move || project.history.put_label(&project.root, &label)).await
 }
 
 /// Revert to a snapshot: writes its content to `path` (re-creating a deleted

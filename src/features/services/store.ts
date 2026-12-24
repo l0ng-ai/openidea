@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import type {
   ComposeOp,
+  ComposeService,
   ContainerOp,
   DockerConnection,
   DockerEndpoint,
@@ -619,3 +620,8 @@ export function composeOp(connId: string, project: string, files: string[], work
     call(commands.dockerComposeOp(r, endpointOf(connId), project, files, workingDir, op, out)),
   );
 }
+
+export const scaleService = (connId: string, service: ComposeService, replicas: number) =>
+  task(connId, tx`Scaling ${service.service}…`, tx`Could not scale ${service.service}`, (r, out) =>
+    call(commands.dockerComposeScale(r, endpointOf(connId), service, replicas, out)),
+  );

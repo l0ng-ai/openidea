@@ -6,8 +6,8 @@ import { Language, LRLanguage, LanguageSupport } from "@codemirror/language";
 import { parseMixed, Parser, TreeFragment, type Input, type SyntaxNode } from "@lezer/common";
 import {
   commentInjection,
-  languageIdCompletion,
-  LANGUAGE_IDS,
+  commentLanguageData,
+  commentStart,
   quotedContent,
   type CommentHost,
   type LanguageResolver,
@@ -300,7 +300,11 @@ const PHP: CommentHost = {
 /** Leading `# language=…` comment before a YAML `Pair`, scalar value, or sequence `Item`. */
 function yamlCommentBefore(node: SyntaxNode): SyntaxNode | null {
   const prev = node.prevSibling;
-  if (!prev) return null;
+  if (!prev) {
+    // Before the first pair of a long mapping, the parser may leave the comment outside the mapping.
+    const outside = node.name === "Pair" && node.parent?.name === "BlockMapping" ? node.parent.prevSibling : null;
+    return outside?.name === "Comment" ? outside : null;
+  }
   if (prev.name === "Comment") return prev;
   if (node.name === "Item" && prev.name === "-") {
     const beforeDash = prev.prevSibling;
@@ -312,6 +316,12 @@ function yamlCommentBefore(node: SyntaxNode): SyntaxNode | null {
     return seq.prevSibling ?? (seq.parent?.name === "Document" ? seq.parent.prevSibling : null);
   }
   return null;
+}
+
+/** Before the `-` of an `Item`; a comment before the first `Pair` belongs to the mapping. */
+function yamlCommentStart(node: SyntaxNode): number | null {
+  if (node.name === "Item") return node.prevSibling?.name === "-" ? node.prevSibling.from : null;
+  return node.parent?.name === "BlockMapping" ? node.from : commentStart(node);
 }
 
 const YAML_TARGETS = new Set(["Pair", "Item", "BlockLiteral", "QuotedLiteral", "Literal", "Anchored", "Tagged"]);
@@ -449,6 +459,7 @@ const YAML: CommentHost = {
   joins: new Set(),
   opaque: new Set(["Key", "BlockMapping", "BlockSequence", "FlowMapping", "FlowSequence"]),
   commentBefore: yamlCommentBefore,
+  commentStart: yamlCommentStart,
   wrapParser: wrapYamlIncremental,
   content: yamlContent,
 };
@@ -472,8 +483,5 @@ export function withCommentInjections(support: LanguageSupport, host: CommentHos
   const language = host.wrapParser
     ? new Language(configured.data, host.wrapParser(configured.parser), [], configured.name)
     : configured;
-  return new LanguageSupport(language, [
-    support.support,
-    language.data.of({ openideaCompletion: languageIdCompletion(LANGUAGE_IDS) }),
-  ]);
+  return new LanguageSupport(language, [support.support, language.data.of(commentLanguageData(host))]);
 }

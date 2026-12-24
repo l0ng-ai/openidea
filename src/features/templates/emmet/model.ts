@@ -7,6 +7,7 @@
 import type { UserConfig } from "emmet";
 import { razorContextAt } from "@/editor/core/cm/razor/scan";
 import { scanExpressions } from "@/editor/core/cm/svelte/scan";
+import { useEmmetSettings } from "./store";
 
 type Emmet = typeof import("emmet");
 let emmet: Emmet | null = null;
@@ -104,6 +105,19 @@ function escapeSnippet(text: string): string {
   return text.replace(/[$#]\{/g, (m) => `${m[0]}\\{`);
 }
 
+/** CSS property names in Emmet's stylesheet snippets, e.g. `m` → `margin`, `c` → `color:${1:#000}`. */
+let cssPropertyNames: Set<string> | null = null;
+
+function knownCssProperties(engine: Emmet): Set<string> {
+  if (cssPropertyNames) return cssPropertyNames;
+  const names = new Set<string>();
+  for (const value of Object.values(engine.resolveConfig({ type: "stylesheet", syntax: "css" }).snippets)) {
+    const match = /^([a-z][a-z-]*)(?:\s*:|$)/.exec(value);
+    if (match) names.add(match[1]!);
+  }
+  return (cssPropertyNames = names);
+}
+
 function config(syntax: EmmetSyntax, fields: boolean): UserConfig {
   return {
     type: syntax.type,
@@ -140,11 +154,22 @@ export function expandAt(line: string, col: number, syntax: EmmetSyntax): Expans
   if (/^\d/.test(abbr) || abbr.startsWith("/")) return null;
   let snippet: string;
   try {
-    snippet = emmet.default(abbr, config(syntax, true));
+    const userConfig = config(syntax, true);
+    // Emmet's stylesheet.strictMatch drops full property names (`margin`, `color`), so reject only
+    // expansions that introduce a property the stylesheet snippets do not define.
+    if (syntax.type === "stylesheet" && !useEmmetSettings.getState().expandUnknown) {
+      const resolved = emmet.resolveConfig(userConfig);
+      const nodes = emmet.parseStylesheet(abbr, resolved);
+      const known = knownCssProperties(emmet);
+      if (nodes.some((node) => node.name !== undefined && !known.has(node.name))) return null;
+      snippet = emmet.stringifyStylesheet(nodes, resolved);
+    } else {
+      snippet = emmet.default(abbr, userConfig);
+    }
   } catch {
     return null;
   }
-  // Stylesheets: unknown words expand to themselves (`foo` → `foo: ;`) or nothing.
+  // Stylesheets: unknown words expand to themselves (`foo` → `foo: ${0};`) unless rejected above, or nothing.
   if (!snippet || (syntax.type === "stylesheet" && !/[:;]/.test(snippet))) return null;
   return { from: found.start, to: found.end, snippet };
 }

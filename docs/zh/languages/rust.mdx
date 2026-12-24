@@ -66,7 +66,8 @@ OpenIDEA 读取 `Cargo.toml`（以及 `[workspace]` 的成员），自动识别�
 
 - `src/main.rs`、`src/bin/*.rs` 和 `examples/*.rs` 中的 `fn main`；
 - 标注了 `#[test]`、`#[tokio::test]`、`#[async_std::test]`、`#[actix_rt::test]`、`#[rstest]` 或 `#[test_case]` 的函数；
-- `mod tests` 以及标注了 `#[cfg(test)]` 的模块，会运行其中所有测试。
+- 标注了 `#[bench]` 的函数，以 `cargo bench -- <path> --exact` 运行，不能调试（需要 nightly 工具链）；
+- `mod tests` 以及标注了 `#[cfg(test)]` 的模块，会运行其中所有测试（全部是基准测试时使用 `cargo bench`）。
 
 单个测试以 `cargo test -- <path> --exact` 运行。结果显示在测试树中，**重新运行失败的测试** 只重跑失败的用例。详见[运行配置](/zh/guide/run)和[测试](/zh/guide/testing)。
 

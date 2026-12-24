@@ -137,6 +137,10 @@ Test results are read from the JUnit XML reports Maven and Gradle write, so pass
 
 See [Run configurations](/en/guide/run) and [Testing](/en/guide/testing).
 
+### Generate Javadoc
+
+**Tools › Generate Javadoc…** runs the `javadoc` of the module's JDK on the sources of a Java module. Choose the module (the one of the active file at first), the output directory and the visibility level: the least visible members to document, **Protected** by default. **Include test sources** adds the module's test folders, and **Command line arguments** takes any other `javadoc` option, for example `-Xdoclint:none` for comments its checks reject or `-J-Xmx2g` for more memory. The module is built first, so that generated classes and the modules it uses are found; compile errors don't stop it. The output shows in the Run tool window, and the start page opens in the browser when `javadoc` succeeds. After adding or renaming files, generate again from the dialog: **Rerun** in the Run tool window repeats the same command. The dialog remembers the options for each project. One module is documented at a time; for a whole multi-module build, run the build tool's own task, such as Maven's `javadoc:aggregate`.
+
 ### JShell Console
 
 **Tools › JShell Console** runs the `jshell` of the module's JDK in a terminal tab, with the module's runtime classpath: its compiled classes, the modules it depends on and its libraries. Import the project's classes and call them right away; `Tab` completes names and `/exit` ends the session. The module is the one of the active file, otherwise OpenIDEA asks which one to use. It is built first like an Application, and a build that fails doesn't open the console. The tab stays after `/exit`; press `Enter` there to start `jshell` again. After changing code, open a new console: it builds the module and loads the new classes. Test classes are not on the classpath, and the JDK must be version 9 or later.

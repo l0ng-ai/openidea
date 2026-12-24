@@ -1,6 +1,7 @@
 import type { Extension } from "@codemirror/state";
 import type { EditorDocContext } from "@/editor/api";
 import type { RunConfig } from "@/platform/ipc";
+import { recipePrefix } from "@/platform/makefile";
 import { basename, dirname, relativeDir, relativePath, useProject } from "@/platform/project";
 import type { MenuItem } from "@/ui";
 import { entryGutter, entryMenuItems, type ScriptEntry } from "./npmGutter";
@@ -13,16 +14,18 @@ export function makeEntries(text: string): ScriptEntry[] {
   const entries: ScriptEntry[] = [];
   let defines = 0;
   let continued = false;
+  let prefix = "\t";
   for (const [line, raw] of text.split(/\r?\n/).entries()) {
     const skip = continued;
     continued = raw.endsWith("\\");
-    if (skip || raw.startsWith("\t")) continue;
+    if (skip || raw.startsWith(prefix) || raw.startsWith("\t")) continue;
     const rule = raw.split("#", 1)[0]!.trim();
     if (/^(?:(?:override|export|private)\s+)*define(?:\s|$)/.test(rule)) defines++;
     if (defines) {
       if (rule === "endef") defines--;
       continue;
     }
+    prefix = recipePrefix(raw, prefix);
     const colon = rule.indexOf(":");
     if (colon < 1 || /^:{1,3}=/.test(rule.slice(colon))) continue;
     // A target-specific assignment sets a variable without declaring a recipe.
