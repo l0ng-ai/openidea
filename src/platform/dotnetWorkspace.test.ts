@@ -63,6 +63,27 @@ describe(".NET workspace scan", () => {
     expect((model.errors ?? []).map((e) => e.split(":")[0])).toEqual(["/repo/server/server.csproj"]);
   });
 
+  it("skips a native solution with no .NET language project (CMake's VS generator, #13292)", async () => {
+    host.dirs.clear();
+    host.files.clear();
+    host.dirs.set("/repo", [file("/repo/Native.sln"), dir("/repo/Native")]);
+    host.dirs.set("/repo/Native", [file("/repo/Native/ALL_BUILD.vcxproj")]);
+    host.files.set(
+      "/repo/Native.sln",
+      [
+        `Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "ALL_BUILD", "Native/ALL_BUILD.vcxproj", "{1}"`,
+        "EndProject",
+      ].join("\n"),
+    );
+    host.start.mockReset();
+    host.start.mockImplementation(async () => {
+      throw new Error("nothing should be evaluated");
+    });
+    const model = await dotnetWorkspace("/repo");
+    expect(model.solutions).toEqual([]);
+    expect(model.projects).toEqual([]);
+  });
+
   it("hands over the solutions first, then evaluates projects side by side in discovery order", async () => {
     const names = ["A", "B", "C", "D", "E", "F"];
     host.dirs.set("/repo", [file("/repo/App.sln"), ...names.map((n) => dir(`/repo/${n}`))]);

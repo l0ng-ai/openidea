@@ -151,6 +151,12 @@ const LANGUAGE_PROJECT = /\.(?:cs|fs|vb)proj$/i;
  */
 const SOLUTION_PROJECT = /\.\w*proj$/i;
 
+/**
+ * Whether solution/project file text names a .NET language project: a solution listing only
+ * native projects (a CMake-generated `.sln` of `.vcxproj`, #13292) is not a .NET workspace.
+ */
+export const hasDotnetProjectReference = (text: string) => /\.(?:cs|fs|vb)proj/i.test(text);
+
 export function solutionPaths(text: string, xml: boolean, dir: string): string[] {
   const names = xml
     ? Array.from(new DOMParser().parseFromString(text, "application/xml").getElementsByTagName("Project")).map(
@@ -410,6 +416,9 @@ export async function dotnetWorkspace(
         const text = await call(commands.fsReadText(entry.path));
         const xml = /\.slnx$/i.test(entry.name);
         const projects = solutionPaths(text, xml, dirname(entry.path));
+        // A solution listing no .NET language project is a native one (CMake's VS generator
+        // writes `.vcxproj` solutions, #13292): it stays out of the .NET workspace.
+        if (!projects.some((p) => LANGUAGE_PROJECT.test(p))) continue;
         const folders = solutionFolders(text, xml, dirname(entry.path));
         solutions.push({ path: entry.path, projects, ...(folders.length && { folders }) });
         projects.filter((p) => LANGUAGE_PROJECT.test(p)).forEach((p) => paths.add(p));
