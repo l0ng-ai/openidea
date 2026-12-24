@@ -15,7 +15,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const MAX_SERIES: usize = 32;
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
@@ -185,7 +185,7 @@ impl RunMetricsHub {
             return;
         }
         *last = Some(now);
-        let at_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        let at_ms = crate::now_ms();
         let mut audiences = HashMap::new();
         let table = OnceCell::new();
         let exe = |pid| probe.exe_path(pid);
