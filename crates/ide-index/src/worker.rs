@@ -2404,7 +2404,7 @@ mod metric_tests {
         assert_removal_drops_the_snapshot(&folder.join("a.rs"), folder, remove, Job::Removed);
     }
 
-    /// Rewriting would not make such a snapshot complete.
+    /// While the folder is there, a rewritten snapshot would leave it out again.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_unreadable_folder_does_not_rewrite_the_snapshot_at_start() {
