@@ -1694,8 +1694,10 @@ impl Repo {
     pub fn enable_log_index(&self, cache_dir: &Path) {
         // All worktrees of one repository share the commit database, so the cache is keyed by
         // the common directory: for a linked worktree `git_dir` is `<main>/.git/worktrees/<name>`.
+        // Git writes its resolved path into a linked worktree, the main one is opened as given.
         let dir =
             self.gix().and_then(|repo| repo::absolute(repo.common_dir())).unwrap_or_else(|_| self.git_dir.clone());
+        let dir = ide_core::canonicalize(&dir).unwrap_or(dir);
         let key = blake3::hash(dir.to_string_lossy().as_bytes()).to_hex().to_string();
         self.log_index.lock().unwrap_or_else(|p| p.into_inner()).open(&cache_dir.join(key));
     }
