@@ -40,6 +40,7 @@ import {
   selectGroupRight,
 } from "@codemirror/commands";
 import { SearchCursor } from "@codemirror/search";
+import { lineContinuation } from "./lineContinuation";
 import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
@@ -1639,18 +1640,22 @@ function joinRange(
       });
       curTrim = state.sliceDoc(cur.from, codeTo);
     }
+    const continuation = lineContinuation(state, cur, next);
+    const codeEnd = continuation?.from ?? cur.to - trail;
+    if (continuation) curTrim = state.sliceDoc(cur.from, codeEnd);
     // Drop the comment marker of a joined line comment (`// a` + `// b` → `// a b`).
-    const marker = carry.has(n + 1) ? null : /^(\/\/+|#+|--)\s?/.exec(nextText);
+    const marker = continuation || carry.has(n + 1) ? null : /^(\/\/+|#+|--)\s?/.exec(nextText);
     const skip =
       marker && continuesLineComment(state, tree, cur, next, lead, carry.has(n), curTrim, marker[1]!)
         ? marker[0].length
         : 0;
     const sep =
-      !curTrim.trim().length || !nextText.length || /[([{]$/.test(curTrim) || /^[)\]}.,;]/.test(nextText.slice(skip))
+      continuation?.separator ??
+      (!curTrim.trim().length || !nextText.length || /[([{]$/.test(curTrim) || /^[)\]}.,;]/.test(nextText.slice(skip))
         ? ""
-        : " ";
-    changes.push({ from: cur.to - trail, to: next.from + lead + skip, insert: sep });
-    if (n === first.number) caret = cur.to - trail;
+        : " ");
+    changes.push({ from: codeEnd, to: next.from + lead + skip, insert: sep });
+    if (n === first.number) caret = codeEnd;
   }
   const at = last.to - /[ \t]*$/.exec(last.text)![0].length;
   const tail = moved.map((m) => (m.gap || " ") + m.text).join("");
