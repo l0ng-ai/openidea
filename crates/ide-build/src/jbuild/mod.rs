@@ -1213,7 +1213,8 @@ impl JavaBuild<'_> {
                     let mut offered: Option<Vec<WorkspaceOffer>> = None;
                     let mut passes = 0usize;
                     loop {
-                        let others = self.relevant_maven_reactors(top, nest);
+                        let others =
+                            self.order_maven_reactors_deps_first(self.relevant_maven_reactors(top, nest), nest);
                         if others.is_empty() {
                             break;
                         }
@@ -1594,6 +1595,53 @@ impl JavaBuild<'_> {
             }
         }
         all_tops.into_iter().filter(|r| selected.contains(&r.dir)).map(Reactor::Maven).collect()
+    }
+
+    /// Orders `reactors` dependencies-first (preserving their input order among independent
+    /// reactors and within cycles) so upstream reactors prepare before dependents in one pass.
+    fn order_maven_reactors_deps_first<'a>(
+        &'a self,
+        reactors: Vec<Reactor<'a>>,
+        nest: &mut Nesting,
+    ) -> Vec<Reactor<'a>> {
+        if reactors.len() <= 1 {
+            return reactors;
+        }
+        let Some(m) = &self.model.maven else { return reactors };
+        let index_by_dir: HashMap<String, usize> = reactors.iter().enumerate().map(|(i, r)| (r.key(), i)).collect();
+        let mut deps: Vec<Vec<usize>> = Vec::with_capacity(reactors.len());
+        for reactor in &reactors {
+            let Reactor::Maven(project) = reactor else {
+                deps.push(Vec::new());
+                continue;
+            };
+            let mut edges: Vec<usize> = self
+                .direct_static_reactors(m, project, nest)
+                .into_iter()
+                .chain(nest.extra_reactors.get(&project.dir).into_iter().flatten().cloned())
+                .filter_map(|dir| index_by_dir.get(&dir).copied())
+                .collect();
+            edges.sort_unstable();
+            edges.dedup();
+            deps.push(edges);
+        }
+        let mut state = vec![0u8; reactors.len()];
+        let mut order = Vec::with_capacity(reactors.len());
+        fn visit(idx: usize, deps: &[Vec<usize>], state: &mut [u8], order: &mut Vec<usize>) {
+            if state[idx] != 0 {
+                return;
+            }
+            state[idx] = 1;
+            for &dep in &deps[idx] {
+                visit(dep, deps, state, order);
+            }
+            state[idx] = 2;
+            order.push(idx);
+        }
+        for i in 0..reactors.len() {
+            visit(i, &deps, &mut state, &mut order);
+        }
+        order.into_iter().map(|i| reactors[i]).collect()
     }
 
     /// The linked Maven projects of other reactors that `top`'s prepare run resolves as Maven
@@ -2313,15 +2361,21 @@ fn collect_dep_refs(deps: &[maven::MavenDependency], out: &mut Vec<CoordRef>) {
     }
 }
 
-fn collect_xml_refs(el: &crate::xml::Element, is_root: bool, out: &mut Vec<CoordRef>) {
-    if el.name == "exclusion" {
+fn collect_xml_refs(el: &crate::xml::Element, is_root: bool, in_dep_mgmt: bool, out: &mut Vec<CoordRef>) {
+    if matches!(el.name.as_str(), "exclusion" | "relocation") {
+        return;
+    }
+    let in_dep_mgmt = in_dep_mgmt || el.name == "dependencyManagement";
+    // `<dependencyManagement>` only pins versions for downstream consumers; only BOM imports
+    // (`<scope>import</scope>`) are resolved when preparing this reactor.
+    if in_dep_mgmt && el.name == "dependency" && el.text_of("scope").as_deref() != Some("import") {
         return;
     }
     if !is_root && let Some(artifact_id) = el.text_of("artifactId") {
         out.push(CoordRef { group_id: el.text_of("groupId"), artifact_id, version: el.text_of("version") });
     }
     for child in &el.children {
-        collect_xml_refs(child, false, out);
+        collect_xml_refs(child, false, in_dep_mgmt, out);
     }
 }
 
@@ -2344,7 +2398,7 @@ fn reactor_coord_refs(root: &Path, m: &maven::MavenModel, top: &maven::MavenProj
         if let Some(text) = crate::xml::read_text(&subdir(root, &q.pom))
             && let Some(doc) = crate::xml::parse(&text)
         {
-            collect_xml_refs(&doc, true, &mut refs);
+            collect_xml_refs(&doc, true, false, &mut refs);
         }
     }
     refs

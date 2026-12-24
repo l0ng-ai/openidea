@@ -1,14 +1,17 @@
 /**
  * Code vision "author" hint beside the usages lens (IDEA's "Thomas +2"): the
  * author of the latest commit touching a declaration's lines, plus how many
- * other people changed them. Blame comes from `vcs_blame`, cached per file
+ * other people changed them, and whether the declaration is new or modified
+ * with uncommitted lines. Blame comes from `vcs_blame`, cached per file
  * and document text; a VCS change (commit, checkout, …) drops the cache.
  */
 import type { Text } from "@codemirror/state";
 import { call, commands, isTauri, onIdeEvent, type BlameLine } from "@/platform/ipc";
 import { dateFormatOptions, formatDay } from "@/platform/dateFormat";
+import { tx } from "@/platform/i18n";
 
 export interface AuthorSummary {
+  /** Latest author of the range; empty when every line is uncommitted. */
   author: string;
   /** Other distinct authors of the range. */
   others: number;
@@ -16,22 +19,43 @@ export interface AuthorSummary {
   authors: string[];
   /** When the leading author last changed the range (epoch ms; 0 when unknown). */
   timeMs: number;
+  /** `new`: every line is uncommitted; `modified`: only some are; `committed`: none are. */
+  status: "new" | "modified" | "committed";
 }
 
 const isUncommitted = (l: BlameLine) => /^0+$/.test(l.commit);
 
-/** Authors of 0-based lines `from..=to`; null when none of them is committed. */
+/**
+ * Authors of 0-based lines `from..=to`, plus whether the range is committed,
+ * modified or wholly new; null when the range has no blame lines, or only
+ * committed lines carry no author.
+ */
 export function authorSummary(blame: readonly BlameLine[], from: number, to: number): AuthorSummary | null {
   const latest = new Map<string, number>();
+  let lines = 0;
+  let uncommitted = 0;
   for (let i = Math.max(0, from); i <= to && i < blame.length; i++) {
+    lines++;
     const l = blame[i]!;
-    if (isUncommitted(l) || !l.author) continue;
+    if (isUncommitted(l)) {
+      uncommitted++;
+      continue;
+    }
+    if (!l.author) continue;
     const t = l.timeMs ?? 0;
     if ((latest.get(l.author) ?? -Infinity) < t) latest.set(l.author, t);
   }
-  if (!latest.size) return null;
+  if (!lines) return null;
   const authors = [...latest.entries()].sort((a, b) => b[1] - a[1]).map(([a]) => a);
-  return { author: authors[0]!, others: authors.length - 1, authors, timeMs: latest.get(authors[0]!) ?? 0 };
+  const status: AuthorSummary["status"] = uncommitted === 0 ? "committed" : uncommitted === lines ? "new" : "modified";
+  if (!authors.length && status === "committed") return null;
+  return {
+    author: authors[0] ?? "",
+    others: Math.max(0, authors.length - 1),
+    authors,
+    timeMs: authors.length ? (latest.get(authors[0]!) ?? 0) : 0,
+    status,
+  };
 }
 
 /**
@@ -44,15 +68,25 @@ function shortDate(ms: number): string {
 }
 
 export function authorLabel(s: AuthorSummary): string {
+  if (s.status === "new") return tx("new *");
   const label = s.others ? `${s.author} +${s.others}` : s.author;
-  return s.timeMs > 0 ? `${label} ${shortDate(s.timeMs)}` : label;
+  const dated = s.timeMs > 0 ? `${label} ${shortDate(s.timeMs)}` : label;
+  if (s.status !== "modified") return dated;
+  return dated ? `${dated} *` : tx("Modified");
 }
 
 export function authorTooltip(s: AuthorSummary): string {
-  const when = s.timeMs > 0 ? ` on ${formatDay(new Date(s.timeMs), dateFormatOptions())}` : "";
-  return s.others
-    ? `Last changed by ${s.author}${when}; also ${s.authors.slice(1).join(", ")}`
-    : `Last changed by ${s.author}${when}`;
+  if (s.status === "new") return tx("New in the current revision, not committed yet");
+  if (s.status === "modified" && !s.author) return tx("Modified in the current revision");
+  const date = s.timeMs > 0 ? formatDay(new Date(s.timeMs), dateFormatOptions()) : "";
+  const more = s.authors.slice(1).join(", ");
+  let text: string;
+  if (date)
+    text = s.others
+      ? tx`Last changed by ${s.author} on ${date}; also ${more}`
+      : tx`Last changed by ${s.author} on ${date}`;
+  else text = s.others ? tx`Last changed by ${s.author}; also ${more}` : tx`Last changed by ${s.author}`;
+  return s.status === "modified" ? `${text} · ${tx("Modified in the current revision")}` : text;
 }
 
 interface Entry {

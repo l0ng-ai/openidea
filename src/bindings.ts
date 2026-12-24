@@ -1134,6 +1134,8 @@ export const commands = {
 	docSyncFromDisk: () => typedError<null, IdeError>(__TAURI_INVOKE("doc_sync_from_disk")),
 	/**  `docker compose` start / stop / restart / down of a project found through labels. */
 	dockerComposeOp: (request: RequestId, endpoint: DockerEndpoint, project: string, files: string[], workingDir: string | null, op: ComposeOp, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_compose_op", { request, endpoint, project, files, workingDir, op, onOutput })),
+	/**  Runs a Compose service in `replicas` containers. */
+	dockerComposeScale: (request: RequestId, endpoint: DockerEndpoint, service: ComposeService, replicas: number, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_compose_scale", { request, endpoint, service, replicas, onOutput })),
 	dockerContainerOp: (endpoint: DockerEndpoint, ids: string[], op: ContainerOp) => typedError<null, IdeError>(__TAURI_INVOKE("docker_container_op", { endpoint, ids, op })),
 	/**  One-shot resource usage snapshot of a running container (`docker stats --no-stream`). */
 	dockerContainerStats: (endpoint: DockerEndpoint, id: string) => typedError<DockerContainerStats, IdeError>(__TAURI_INVOKE("docker_container_stats", { endpoint, id })),
@@ -1643,6 +1645,8 @@ export const commands = {
 	lspDocumentHighlights: (doc: DocId, pos: Pos) => typedError<Highlight[], IdeError>(__TAURI_INVOKE("lsp_document_highlights", { doc, pos })),
 	/**  Links in a document (`href`s, Markdown links, `#include`s…) from its language servers. */
 	lspDocumentLinks: (doc: DocId) => typedError<DocumentLink[], IdeError>(__TAURI_INVOKE("lsp_document_links", { doc })),
+	/**  URLs of the JSON schemas a JSON or YAML document is checked against. */
+	lspDocumentSchemas: (doc: DocId) => typedError<string[], IdeError>(__TAURI_INVOKE("lsp_document_schemas", { doc })),
 	lspDocumentServers: (doc: DocId) => typedError<ServerId[], IdeError>(__TAURI_INVOKE("lsp_document_servers", { doc })),
 	/**
 	 *  Sets an argument of the call at `pos`; the edit reaches the document as the server's
@@ -9356,6 +9360,16 @@ export type ComposePreviewItem = {
 	lineNumber?: number,
 };
 
+/**  A service of a Compose project, as the labels of one of its containers describe it. */
+export type ComposeService = {
+	project: string,
+	service: string,
+	files: string[],
+	/**  The `--env-file`s the project was started with; none = its `.env`. */
+	envFiles: string[],
+	workingDir: string | null,
+};
+
 /**  Why `composer install` is due in a Composer project. */
 export type ComposerInstall = 
 /**  No `vendor/autoload.php`. */
@@ -9744,6 +9758,8 @@ export type CustomFileType = {
 /**  A named profile made with Copy. */
 export type CustomInspectionProfile = {
 	name?: string,
+	/**  Free-text description shown in Settings › Editor › Inspections. */
+	description?: string,
 	overrides?: { [key in string]: InspectionOverride },
 };
 
@@ -10506,16 +10522,22 @@ export type DbTableDetails = {
 	checks?: DbCheckInfo[],
 	/**  The role owning the table (PostgreSQL); `None` where the schema owns its tables. */
 	owner?: string | null,
-	/**  The table's tablespace, the database's default one when it names none (PostgreSQL). */
+	/**
+	 *  The table's tablespace. When it names none: the database's default one (PostgreSQL), or
+	 *  empty (MySQL).
+	 */
 	tablespace?: string | null,
 	/**
-	 *  The table access method (PostgreSQL's `heap`, …); `None` for a partitioned table, and on
-	 *  the engines without one.
+	 *  The table access method (PostgreSQL's `heap`, …) or storage engine (MySQL's `InnoDB`, …);
+	 *  `None` for PostgreSQL's partitioned tables, and on the engines without one.
 	 */
 	accessMethod?: string | null,
+	/**  The storage engines the server offers for a table (MySQL). */
+	engines?: string[] | null,
 	/**
 	 *  The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
-	 *  its TOAST table's prefixed `toast.`. `None` on the engines without any.
+	 *  its TOAST table's prefixed `toast.`; MySQL's row format and create options. `None` on the
+	 *  engines without any.
 	 */
 	storageOptions?: ([string, string])[] | null,
 	/**  The partition key (`RANGE (created)`); `None` when the table isn't partitioned. */
@@ -10710,6 +10732,8 @@ export type DebugCapabilities = {
 	clipboardContext?: boolean,
 	/**  The execution point can be moved ([`DebugManager::set_next_statement`]). */
 	gotoTargets?: boolean,
+	/**  The session shows a core dump: its program can't be resumed, stepped or changed. */
+	coreDump?: boolean,
 };
 
 /**  A completion the adapter offers for an expression (DAP `completions`). */
@@ -14988,6 +15012,10 @@ export type InspectionSettings = {
 	default?: { [key in string]: InspectionOverride },
 	/**  The `Project Default` profile (stored with the project). */
 	project?: { [key in string]: InspectionOverride },
+	/**  Description of the `Default` profile. */
+	defaultDescription?: string,
+	/**  Description of the `Project Default` profile. */
+	projectDescription?: string,
 	/**  Profiles copied at IDE level (global settings), by key. */
 	ideProfiles?: { [key in string]: CustomInspectionProfile },
 	/**  Profiles copied at project level (project settings), by key. */
@@ -17823,7 +17851,14 @@ export type NotebookCellDoc = {
 	uri: string,
 };
 
-export type NotebookEdit = { type: "setSource"; cell: string; source: string } | { type: "insertCell"; after: string | null; cellType: string } | { type: "deleteCell"; cell: string } | { type: "moveCell"; cell: string; before: string | null } | { type: "setCellType"; cell: string; cellType: string } | { type: "setOutputs"; cell: string; outputs: unknown[]; executionCount: number | null };
+export type NotebookEdit = { type: "setSource"; cell: string; source: string } | { type: "insertCell"; after: string | null; cellType: string } | { type: "deleteCell"; cell: string } | { type: "moveCell"; cell: string; before: string | null } | { type: "setCellType"; cell: string; cellType: string } | 
+/**
+ *  Moves the start of a cell, `above`, into a new cell above it. The cell keeps `below`, its
+ *  identity and its outputs: a code cell shows the result of its last lines.
+ */
+{ type: "splitCell"; cell: string; above: string; below: string } | 
+/**  Removes the neighbour `with`; `cell` takes `source`, the text of both. */
+{ type: "mergeCells"; cell: string; with: string; source: string } | { type: "setOutputs"; cell: string; outputs: unknown[]; executionCount: number | null };
 
 /**  Compact reply for a source edit: enough to advance the UI without resending outputs. */
 export type NotebookEditAck = {
@@ -19098,6 +19133,12 @@ export type PomCompletionOption = {
 	/**  The text the completion inserts (`org.example.lib`, `example-lib`, `1.2.0`). */
 	label: string,
 	detail: string | null,
+	/**  Owning `<groupId>` when completing `<artifactId>`, for backfilling a missing or empty sibling. */
+	groupId?: string | null,
+	/**  Suggested `<version>` when completing `<artifactId>`, for backfilling a missing or empty sibling. */
+	version?: string | null,
+	/**  Whether `<dependencyManagement>` already manages this coordinate's version. */
+	managed?: boolean,
 };
 
 /**
@@ -22460,7 +22501,8 @@ export type StackFrame_Deserialize = {
 	sourceUrl?: string | null,
 	/**
 	 *  Why the frame has no source to show: `symbols` (none loaded for its module) or
-	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded).
+	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded), or `file`
+	 *  (a core dump's program was built from a file that isn't on disk).
 	 */
 	missingSource?: string | null,
 	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */
@@ -22485,7 +22527,8 @@ export type StackFrame_Serialize = {
 	sourceUrl?: string | null,
 	/**
 	 *  Why the frame has no source to show: `symbols` (none loaded for its module) or
-	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded).
+	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded), or `file`
+	 *  (a core dump's program was built from a file that isn't on disk).
 	 */
 	missingSource?: string | null,
 	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */

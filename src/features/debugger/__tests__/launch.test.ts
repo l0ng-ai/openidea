@@ -538,6 +538,18 @@ describe("run config → launch config", () => {
     expect(eq.args).toEqual(["-test.run", "^TestA$"]);
   });
 
+  it("passes -artifacts to the Go test binary, not to the build", () => {
+    for (const flag of ["-artifacts", "-test.artifacts", "-artifacts=true"]) {
+      const test = launchConfigFor(
+        rc({ kind: "go", command: "go", args: ["test", flag, "./calc", "-run", "^TestA$"], debugAdapter: "delve" }),
+        "/p",
+      )!;
+      expect(test.program).toBe("/p/calc");
+      expect(test.args).toEqual([flag.replace(/^-(?:test\.)?/, "-test."), "-test.run", "^TestA$"]);
+      expect(extra(test)).toMatchObject({ __goToolArgs: [], __goTargets: ["./calc"] });
+    }
+  });
+
   it("other adapters launch the command as the program", () => {
     const l = launchConfigFor(
       rc({ command: "./bin/app", args: ["a"], env: { K: "v" }, debugAdapter: "netcoredbg" }),

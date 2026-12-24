@@ -627,6 +627,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "Analyze Code",
                 vec![
                     act("analyze.inspectFile", "Inspect Current File"),
+                    act("analyze.runInspectionByName", "Run Inspection by Name…"),
                     act("analyze.locateDuplicates", "Locate Duplicates…"),
                 ],
             ),
@@ -658,6 +659,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("refactor.move", "Move…"),
             act("project.copyElement", "Copy…"),
             act("refactor.safeDelete", "Safe Delete…"),
+            act("refactor.invertBoolean", "Invert Boolean…"),
         ],
     ));
 
@@ -696,6 +698,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("run.editConfigs", "Edit Configurations…"),
             act("run.updateApplication", "Update Application"),
             act("debug.attachToProcess", "Attach to Process…"),
+            act("debug.openCoreDump", "Open Core Dump…"),
             SEP,
             act("debug.resume", "Resume Program"),
             act("debug.pause", "Pause Program"),
@@ -864,6 +867,8 @@ pub fn spec(os: Os) -> Vec<Entry> {
         SEP,
         act("java.generateJavadoc", "Generate Javadoc…"),
         act("java.jshellConsole", "JShell Console"),
+        SEP,
+        act("markdown.exportHtml", "Export Markdown File to HTML…"),
         SEP,
         act("ssh.startSession", "Start SSH Session…"),
         act("ssh.configurations", "SSH Configurations…"),

@@ -3026,3 +3026,112 @@ fn a_failed_prepare_run_says_why() {
     let Ok(Built::Unsupported(reason)) = f.try_build(target, &[]) else { panic!("the build was prepared") };
     assert!(reason.starts_with("Maven could not prepare the build: ") && reason.contains("gone-plugin"), "{reason}");
 }
+
+#[test]
+fn relevant_maven_reactors_ignores_non_import_dependency_management_but_keeps_bom_imports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let platform_pom = standalone_pom("platform", "1", &[]).replace(
+        "</project>",
+        "<dependencyManagement><dependencies>\
+         <dependency><groupId>t</groupId><artifactId>downstream-plugin</artifactId><version>1</version></dependency>\
+         <dependency><groupId>t</groupId><artifactId>shared-bom</artifactId><version>1</version>\
+         <type>pom</type><scope>import</scope></dependency>\
+         </dependencies></dependencyManagement>\
+         <distributionManagement><relocation><groupId>t</groupId><artifactId>relocated-svc</artifactId>\
+         <version>1</version></relocation></distributionManagement></project>",
+    );
+    let projects = [
+        ("app", standalone_pom("app", "1", &["platform:1"])),
+        ("downstream-plugin", standalone_pom("downstream-plugin", "1", &["downstream-svc:1"])),
+        ("downstream-svc", standalone_pom("downstream-svc", "1", &[])),
+        ("platform", platform_pom),
+        ("relocated-svc", standalone_pom("relocated-svc", "1", &[])),
+        (
+            "shared-bom",
+            standalone_pom("shared-bom", "1", &[]).replace("</project>", "<packaging>pom</packaging></project>"),
+        ),
+    ];
+    for (dir, pom) in &projects {
+        write(root, &format!("{dir}/pom.xml"), pom);
+    }
+    let cache = root.join(".cache");
+    let settings = ide_core::settings::MavenSettings {
+        linked_projects: projects.iter().map(|(dir, _)| format!("{dir}/pom.xml")).collect(),
+        ..Default::default()
+    };
+    let model = crate::load_linked(root, &cache, None, &settings, &Default::default(), &Default::default());
+    let service = JavaBuildService::default();
+    let jdk = |_: Option<u32>| None;
+    let build = JavaBuild {
+        root,
+        model: &model,
+        cache: &cache,
+        jar: Path::new(JAR),
+        jar_version: "test",
+        local_repo: None,
+        ignored_maven_compile_goals: &[],
+        javac_heap_mb: None,
+        javac_vm_options: &[],
+        service: &service,
+        jdk: &jdk,
+        fallback_encoding: None,
+    };
+    let m = model.maven.as_ref().unwrap();
+    let reactor_of = |dir: &str| Reactor::Maven(m.projects.iter().find(|p| p.dir == dir).unwrap());
+    let mut nest = Nesting::default();
+    let mut keys = |dir: &str| -> Vec<String> {
+        build.relevant_maven_reactors(reactor_of(dir), &mut nest).into_iter().map(|r| r.key()).collect()
+    };
+    assert_eq!(keys("platform"), vec!["shared-bom"]);
+    assert_eq!(keys("app"), vec!["platform", "shared-bom"]);
+}
+
+#[test]
+fn order_maven_reactors_deps_first_orders_upstream_before_dependents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let projects = [
+        ("a-mid", standalone_pom("a-mid", "1", &["z-base:1"])),
+        ("app", standalone_pom("app", "1", &["a-mid:1", "c1:1"])),
+        ("c1", standalone_pom("c1", "1", &["c2:1", "z-base:1"])),
+        ("c2", standalone_pom("c2", "1", &["c1:1", "z-base:1"])),
+        ("z-base", standalone_pom("z-base", "1", &[])),
+    ];
+    for (dir, pom) in &projects {
+        write(root, &format!("{dir}/pom.xml"), pom);
+    }
+    let cache = root.join(".cache");
+    let settings = ide_core::settings::MavenSettings {
+        linked_projects: projects.iter().map(|(dir, _)| format!("{dir}/pom.xml")).collect(),
+        ..Default::default()
+    };
+    let model = crate::load_linked(root, &cache, None, &settings, &Default::default(), &Default::default());
+    let service = JavaBuildService::default();
+    let jdk = |_: Option<u32>| None;
+    let build = JavaBuild {
+        root,
+        model: &model,
+        cache: &cache,
+        jar: Path::new(JAR),
+        jar_version: "test",
+        local_repo: None,
+        ignored_maven_compile_goals: &[],
+        javac_heap_mb: None,
+        javac_vm_options: &[],
+        service: &service,
+        jdk: &jdk,
+        fallback_encoding: None,
+    };
+    let m = model.maven.as_ref().unwrap();
+    let reactor_of = |dir: &str| Reactor::Maven(m.projects.iter().find(|p| p.dir == dir).unwrap());
+    let mut nest = Nesting::default();
+    let relevant = build.relevant_maven_reactors(reactor_of("app"), &mut nest);
+    let ordered: Vec<String> =
+        build.order_maven_reactors_deps_first(relevant, &mut nest).into_iter().map(|r| r.key()).collect();
+    let pos = |name: &str| ordered.iter().position(|k| k == name).unwrap();
+    assert_eq!(ordered.len(), 4);
+    assert_eq!(pos("z-base"), 0, "base reactor must prepare before dependents and cycles: {ordered:?}");
+    assert!(pos("z-base") < pos("a-mid"), "{ordered:?}");
+    assert!(pos("z-base") < pos("c1") && pos("z-base") < pos("c2"), "{ordered:?}");
+}

@@ -19,6 +19,7 @@ const BOOLEAN_FLAGS = new Set([
   "-failfast",
   "-benchmem",
   "-fullpath",
+  "-artifacts",
   "-buildvcs",
 ]);
 

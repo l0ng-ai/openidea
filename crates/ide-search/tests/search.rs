@@ -763,14 +763,18 @@ fn memchr_newline(bytes: &[u8], from: usize) -> usize {
 type Row = (String, u32, Vec<(u32, u32)>);
 
 fn run_context(root: &Path, context: ide_search::SearchContext) -> Vec<Row> {
+    context_rows(root, context, &|_| None)
+}
+
+fn context_rows(root: &Path, context: ide_search::SearchContext, overlay: ide_search::Overlay) -> Vec<Row> {
     let out = Mutex::new(Vec::new());
-    let q = SearchQuery { context, ..query("foo") };
+    let q = SearchQuery { context, max_matches: u32::MAX, ..query("foo") };
     ide_search::search_in_context(
         root,
         &q,
         None,
         Some(&toy_literals),
-        TextSource::detected(&|_| None),
+        TextSource::detected(overlay),
         &CancellationToken::new(),
         &|f| out.lock().unwrap().push(f),
     )
@@ -1061,4 +1065,111 @@ fn background_scans_skip_files_over_the_code_insight_limit() {
     assert_eq!(paths(&views), vec!["dump.sql", "src/a.rs"]);
     let (views, _) = run(p.path(), &SearchQuery { skip_large_files: true, ..query("TODO") });
     assert_eq!(paths(&views), vec!["src/a.rs"]);
+}
+
+/// The editor ends a line at a lone `\r` too: a closed file's results are on its lines.
+#[test]
+fn a_lone_carriage_return_ends_a_line() {
+    let found = |text: &[u8], q: SearchQuery| {
+        let p = project(&[("a.txt", text)]);
+        let (views, _) = run(p.path(), &q);
+        views
+            .into_iter()
+            .flat_map(|v| v.matches)
+            .flat_map(|m| m.ranges.into_iter().map(move |r| (m.line, r.0, r.1, m.text.clone())))
+            .collect::<Vec<_>>()
+    };
+    let at = |line: u32, from: u32, to: u32, text: &str| (line, from, to, text.to_owned());
+    // Before the match, in its `\n` line, and at the end of the file.
+    assert_eq!(found(b"head\rnone\nhit 1\n", query("hit")), [at(2, 0, 3, "hit 1")]);
+    let both = [at(1, 0, 3, "hit 1"), at(2, 1, 4, " hit")];
+    assert_eq!(found(b"head\rhit 1\r hit\r", query("hit")), both);
+    assert_eq!(found(b"head\r\nhit 1\r hit\r\n", query("hit")), both);
+    assert_eq!(found(b"\r\r\nhit\r\r\n", query("hit")), [at(2, 0, 3, "hit")]);
+    // Windows-1252, and a UTF-8 byte order mark the searcher drops.
+    assert_eq!(found(b"\xe9\rhit \xe9\n", query("hit")), [at(1, 0, 3, "hit é")]);
+    assert_eq!(found(b"\xef\xbb\xbfa\rhit\rb\nhit\n", query("hit")), [at(1, 0, 3, "hit"), at(3, 0, 3, "hit")]);
+    assert_eq!(found(&utf16("a\rhit\n", true), query("hit")), [at(1, 0, 3, "hit")]);
+    // Regexes, over several lines too.
+    assert_eq!(found(b"a\rhit\rb\n", regex("^hit$")), [at(1, 0, 3, "hit")]);
+    assert_eq!(found(b"x\ry\rhit\nend\n", regex(r"hit\nend")), [at(2, 0, 3, "hit")]);
+    assert_eq!(found(b"x\rhit\ry\n", regex(r"hit\r")), [at(1, 0, 3, "hit")]);
+}
+
+/// A search context reads the whole text: its results together are those of the open file.
+#[test]
+fn a_closed_file_has_the_lines_of_the_open_one_in_a_search_context() {
+    use ide_search::SearchContext as C;
+    let pieces = ["foo", "// foo", "\r", "\n", "\r\n"];
+    let mut texts = Vec::new();
+    for n in 0..pieces.len().pow(5) {
+        let text: String = (0..5).map(|i| pieces[n / pieces.len().pow(i) % pieces.len()]).collect();
+        texts.push(format!("\u{feff}{text}"));
+        texts.push(text);
+    }
+    texts.push(format!("\u{feff}{}foo // foo\r{}foo\r", "a\rb\n".repeat(20_000), "foo\n".repeat(20_000)));
+    let names: Vec<String> = (0..texts.len()).map(|i| format!("{i:05}.rs")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().zip(&texts).map(|(n, t)| (n.as_str(), t.as_bytes())).collect();
+    let p = project(&files);
+    let opened = |path: &Path| {
+        let i: usize = path.file_stem()?.to_str()?.parse().ok()?;
+        let text = &texts[i];
+        Some(ide_text::normalize_line_endings(text.strip_prefix('\u{feff}').unwrap_or(text)).into_owned())
+    };
+    let hits = |rows: Vec<Row>| {
+        rows.into_iter().flat_map(|(file, line, at)| at.into_iter().map(move |r| (file.clone(), line, r)))
+    };
+    let (comments, code) = (run_context(p.path(), C::InComments), run_context(p.path(), C::ExceptComments));
+    assert!(comments.len() > 1000 && code.len() > 1000);
+    let mut closed: Vec<_> = hits(comments).chain(hits(code)).collect();
+    closed.sort();
+    let open: Vec<_> = hits(context_rows(p.path(), C::Any, &opened)).collect();
+    assert!(closed == open, "{:?}", closed.iter().zip(&open).find(|(a, b)| a != b));
+
+    // Only one byte order mark is not text, and a NUL character still marks the file binary.
+    let lines = "x\n".repeat(40_000);
+    let marks = format!("\u{feff}\u{feff}{lines}foo\nfoo\n{lines}x\ry\n");
+    let nul = format!("\u{feff}foo\rbar\n{lines}\0x\n");
+    let p = project(&[("a.txt", marks.as_bytes()), ("b.txt", nul.as_bytes())]);
+    let rows = run_context(p.path(), C::ExceptComments);
+    assert_eq!(rows, [("a.txt".to_owned(), 40_000, vec![(0, 3)]), ("a.txt".to_owned(), 40_001, vec![(0, 3)])]);
+}
+
+/// Every text of a few pieces reads like the same text open in the editor, wherever reads split it.
+#[test]
+fn a_closed_file_has_the_lines_of_the_open_one() {
+    let pieces = ["hit", "\r", "\n", "\r\n", "é x"];
+    let mut texts = Vec::new();
+    for len in 1..=5 {
+        for n in 0..pieces.len().pow(len) {
+            texts.push((0..len).map(|i| pieces[n / pieces.len().pow(i) % pieces.len()]).collect());
+        }
+    }
+    // A `\r` and what follows it on both sides of the searcher's 64 KiB reads.
+    for pad in 65_530..65_540 {
+        for end in ["\r\nhit\r\n", "\rhit\r", "\r\rhit\n"] {
+            texts.push(format!("{}\n{}{end}", "a".repeat(9), "b".repeat(pad - 10)));
+            texts.push(format!("{}{end}", "hit\r\n".repeat(pad / 5) + &"b".repeat(pad % 5)));
+        }
+    }
+    // Several reads, with matches that skip some of them.
+    texts.push(("a\rb\n".repeat(20_000) + "\rhit\n").repeat(3) + "\rhit\r");
+    let names: Vec<String> = (0..texts.len()).map(|i| format!("{i:05}.txt")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().zip(&texts).map(|(n, t)| (n.as_str(), t.as_bytes())).collect();
+    let p = project(&files);
+    let opened = |path: &Path| {
+        let i: usize = path.file_stem()?.to_str()?.parse().ok()?;
+        Some(ide_text::normalize_line_endings(&texts[i]).into_owned())
+    };
+    for q in [query("hit"), regex("^hit$"), regex("(?:hit)?x?$"), regex("[^h]it|é"), regex(r"hit(?:\r\n|\r|\n)")] {
+        let q = SearchQuery { max_matches: u32::MAX, ..q };
+        let (closed, _) = run_with(p.path(), &q, &|_| None, &CancellationToken::new());
+        let (open, _) = run_with(p.path(), &q, &opened, &CancellationToken::new());
+        assert_eq!(closed.len(), open.len(), "{}", q.pattern);
+        for (closed, open) in closed.iter().zip(&open) {
+            let i: usize = open.rel_path[..5].parse().unwrap();
+            let text = &texts[i][texts[i].len().saturating_sub(40)..];
+            assert_eq!(format!("{:?}", closed.matches), format!("{:?}", open.matches), "{} in {text:?}", q.pattern);
+        }
+    }
 }

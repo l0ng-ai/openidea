@@ -1,4 +1,5 @@
 /** The targets and variables a makefile defines and the places that name them, read from its text (LF line breaks). */
+import { recipePrefix } from "@/platform/makefile";
 
 export interface Name {
   name: string;
@@ -147,10 +148,12 @@ function assignment(code: string, offset: number, file: Makefile): boolean {
 export function parseMakefile(text: string): Makefile {
   const file: Makefile = { targets: [], variables: [], references: [], prerequisites: [] };
   let defines = 0;
-  // A tab starts a recipe line only after a rule; an assignment or a directive other than a condition ends it.
+  let prefix = "\t";
+  // The prefix starts a recipe line only after a rule; an assignment or a directive other than a condition ends it.
+  // A tab still does under another prefix, which may be set in one branch of a condition only.
   let inRule = false;
   for (const { text: line, from } of logicalLines(text)) {
-    const recipe = line.startsWith("\t") && (inRule || defines > 0);
+    const recipe = (line.startsWith(prefix) || line.startsWith("\t")) && (inRule || defines > 0);
     const code = codeOf(line, recipe);
     file.references.push(...expansions(line.slice(0, code.length), from));
     if (recipe && !defines) continue;
@@ -169,6 +172,7 @@ export function parseMakefile(text: string): Makefile {
     }
     if (assignment(code, from, file)) {
       inRule = false;
+      prefix = recipePrefix(line, prefix);
       continue;
     }
     const kind: Reference["kind"] | null = INCLUDE.test(code) ? "include" : NAMING.test(code) ? "variable" : null;
