@@ -53,6 +53,19 @@ const CALLABLE = /\bstd::(function|function_ref|move_only_function|copyable_func
 /** A template given a function signature (`std::function<void(int)>`). */
 const SIGNATURE = /([\w:]+)\s*<[^<>()]*\(/g;
 
+/** Words that can't name a parameter, with the spelled-out operators (`and`, `not`). */
+const KEYWORDS = new Set(
+  (
+    "alignas alignof and and_eq asm auto bitand bitor bool break case catch char char8_t char16_t char32_t class compl " +
+    "concept const consteval constexpr constinit const_cast continue co_await co_return co_yield decltype default " +
+    "delete do double dynamic_cast else enum explicit export extern false float for friend goto if inline int long " +
+    "mutable namespace new noexcept not not_eq nullptr operator or or_eq private protected public register " +
+    "reinterpret_cast requires return short signed sizeof static static_assert static_cast struct switch template " +
+    "this thread_local throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t " +
+    "while xor xor_eq"
+  ).split(" "),
+);
+
 /** Whether `type` is or has as an argument one of the `names`, other than for a member type (`std::thread::id`). */
 function mentions(type: string, names: RegExp): boolean {
   return [...type.matchAll(names)].some((m) => {
@@ -285,6 +298,23 @@ function paramType(f: CppField): string {
   return isMoved(f) ? bareType(f).replace(/^const\s+/, "") : returnType(f);
 }
 
+/**
+ * The parameters that set `fields`: `value` for `m_value`, or the field's own name when the short one is a keyword
+ * (`class_`), stands for another of the fields too, or would hide a type named after it (`state state_, state last_`).
+ */
+function paramNames(fields: readonly CppField[]): string[] {
+  const own = new Set(fields.map((f) => f.name));
+  const used = new Set<string>();
+  return fields.map((f, i) => {
+    const base = baseName(f.name);
+    const hidesType = () =>
+      fields.slice(i + 1).some((g) => new RegExp(`(?:^|[^\\w:])${base}\\b(?!\\s*::)`).test(g.type));
+    const name = KEYWORDS.has(base) || own.has(base) || used.has(base) || hidesType() ? f.name : base;
+    used.add(name);
+    return name;
+  });
+}
+
 const passed = (f: CppField, param: string) => (isMoved(f) ? `std::move(${param})` : param);
 
 const join = (type: string, name: string) => (/[*&]$/.test(type) ? `${type}${name}` : `${type} ${name}`);
@@ -298,8 +328,9 @@ export function setterName(f: CppField): string {
 }
 
 export function constructorText(rec: CppRecord, fields: readonly CppField[], indent: string): string {
-  const params = fields.map((f) => join(paramType(f), baseName(f.name))).join(", ");
-  const init = fields.map((f) => `${f.name}(${passed(f, baseName(f.name))})`).join(", ");
+  const names = paramNames(fields);
+  const params = fields.map((f, i) => join(paramType(f), names[i]!)).join(", ");
+  const init = fields.map((f, i) => `${f.name}(${passed(f, names[i]!)})`).join(", ");
   const explicit = fields.length === 1 ? "explicit " : "";
   return `${indent}${explicit}${rec.name}(${params})${init ? ` : ${init}` : ""} {}`;
 }
@@ -309,7 +340,7 @@ export function getterText(f: CppField, indent: string, unit: string): string {
 }
 
 export function setterText(f: CppField, indent: string, unit: string): string {
-  const p = baseName(f.name);
+  const p = paramNames([f])[0]!;
   const self = p === f.name ? `this->${f.name}` : f.name;
   return `${indent}void ${setterName(f)}(${join(paramType(f), p)}) {\n${indent}${unit}${self} = ${passed(f, p)};\n${indent}}`;
 }
