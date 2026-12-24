@@ -171,7 +171,7 @@ export function compactFoldFits(state: EditorState, range: BackendFold, margin: 
   return countColumn(`${body.header.text} ${body.source}${tail}`, state.tabSize) <= margin;
 }
 
-/** Index asynchronous backend ranges by closing line once per result, including offscreen headers. */
+/** The folds' indexes by closing line, once per result: headers may be offscreen. */
 const endsByBackend = new WeakMap<BackendFold[], Map<number, number[]>>();
 export const backendFolds = StateField.define<BackendFold[]>({
   create: () => [],
@@ -197,7 +197,7 @@ export const backendFolds = StateField.define<BackendFold[]>({
       }
     }
     const ends = endsByBackend.get(folds);
-    if (ends && !linesChanged) endsByBackend.set(out, ends);
+    if (ends && !linesChanged && out.length === folds.length) endsByBackend.set(out, ends);
     return out;
   },
 });
@@ -737,10 +737,10 @@ function backendEnds(state: EditorState): Map<number, number[]> {
   let ends = endsByBackend.get(folds);
   if (!ends) {
     ends = new Map();
-    for (const fold of folds) {
-      const headers = ends.get(fold.endLine);
-      if (headers) headers.push(fold.from);
-      else ends.set(fold.endLine, [fold.from]);
+    for (const [i, fold] of folds.entries()) {
+      const closing = ends.get(fold.endLine);
+      if (closing) closing.push(i);
+      else ends.set(fold.endLine, [i]);
     }
     endsByBackend.set(folds, ends);
   }
@@ -867,6 +867,7 @@ function foldingGutter(visibility: FoldingOutlineVisibility): Extension {
         const marks: Range<GutterMarker>[] = [];
         const bottoms = new Map<number, Fold>();
         const folded = foldedRanges(state);
+        const folds = state.field(backendFolds);
         const ends = backendEnds(state);
         this.drawn.clear();
         for (const block of view.viewportLineBlocks) {
@@ -881,8 +882,8 @@ function foldingGutter(visibility: FoldingOutlineVisibility): Extension {
           visible.add(block.from);
           headers.add(block.from);
           for (const header of this.serviceHeaders.get(block.from) ?? []) headers.add(header);
-          for (const from of ends.get(state.doc.lineAt(block.from).number) ?? [])
-            headers.add(state.doc.lineAt(from).from);
+          for (const fold of ends.get(state.doc.lineAt(block.from).number) ?? [])
+            headers.add(state.doc.lineAt(folds[fold]!.from).from);
         }
         // A syntax fold ending in a visible range may start above it. Walk its ancestor
         // stack, including embedded languages, instead of scanning back to the file start.

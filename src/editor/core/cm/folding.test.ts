@@ -131,6 +131,27 @@ describe("bottom fold arrows", () => {
     }
   });
 
+  it("finds the offscreen header of a backend fold after an edit above moved it", () => {
+    const doc = ["// a long line above the import run", "import a;", "import b;", "import c;", "run();"].join("\n");
+    const view = new EditorView({ doc, extensions: [foldingExtension(true, "always")] });
+    const end = () => view.state.doc.line(4);
+    vi.spyOn(view, "viewport", "get").mockImplementation(() => ({ from: end().from, to: end().to }));
+    vi.spyOn(view, "visibleRanges", "get").mockImplementation(() => [view.viewport]);
+    vi.spyOn(view, "viewportLineBlocks", "get").mockImplementation(() => [view.lineBlockAt(end().from)]);
+    const bottom = () => view.dom.querySelector<HTMLButtonElement>(".cm-openidea-foldBottom");
+    try {
+      view.dispatch({ effects: setBackendFolds.of([{ start_line: 1, end_line: 3, kind: "imports" }]) });
+      expect(bottom()).not.toBeNull();
+      view.dispatch({ changes: { from: 3, to: 30 } });
+      expect(bottom()).not.toBeNull();
+      bottom()!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(2).to, end().to]);
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("keeps a fold's arrows when an edit above only moves it, and they fold where it is now", () => {
     const view = new EditorView({ doc: text, extensions: [braces, foldingExtension()], parent: document.body });
     const opens = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldOpen")];
