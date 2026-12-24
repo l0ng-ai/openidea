@@ -29,6 +29,8 @@ Suggestions also appear as you type. `↵` / `Enter` inserts the selected one; `
 
 Inside an ordinary Python string literal, typing a name after `{`, or invoking completion there, completes in-scope names as if the literal were an f-string. Accepting converts the literal to an f-string in one undo step, adding the `f` prefix (or `fr` / `fR` for raw strings) and the missing closing `}`; bytes literals (`b"..."`) and strings with a `.format()` call are left as they are.
 
+Pressing **Basic** again while a Python lookup is open adds top-level classes, functions and variables from the project index, with their module shown beside the name. Accepting one adds `from <module> import <name>` when the file does not already bind the name at module level. Project symbols are not added after `.`, in `import` statements, or inside strings and comments.
+
 Parameter info opens automatically after `(` and `,`; `⇥` / `⇧⇥` move between arguments. By default it lists only the parameters; turn on **Show full method signatures** in **Settings › Editor › General › Code Completion › Parameter Info** to also show the function or method name and its return type.
 
 **Cyclic Expand Word** completes the word at the caret from other words in the file and in open editors, without a language server. Press it again to cycle.
