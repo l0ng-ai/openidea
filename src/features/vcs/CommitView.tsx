@@ -1837,6 +1837,8 @@ export function CommitMessageField({
 }) {
   const git = useCommitTargetsGit();
   const message = useCommit((s) => s.message);
+  const root = useVcs((s) => s.root);
+  const messageChangelist = useCommit((s) => s.messageChangelist);
   const amend = useCommit((s) => s.amend);
   const focusTick = useCommit((s) => s.focusTick);
   const messageFocus = useCommit((s) => s.messageFocus);
@@ -1965,6 +1967,7 @@ export function CommitMessageField({
           lineHeight: editor?.lineHeight ? `${editor.lineHeight}px` : undefined,
         }}
         value={message}
+        historyKey={JSON.stringify([root, messageChangelist])}
         placeholder={tx("Commit Message")}
         ariaLabel={tx("Commit message")}
         ariaControls={completion.listboxId}

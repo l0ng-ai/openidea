@@ -67,6 +67,8 @@ export interface TextFieldProps {
   value: string;
   /** Text typed or deleted in the field; not called for the field's own echo transactions. */
   onChange: (text: string, view: EditorView, update: ViewUpdate) => void;
+  /** Whose text the field shows: when it changes, Undo no longer reaches the text shown before. */
+  historyKey?: string;
   /** A stable pseudo document path; embedded editor contributions and their events use it. */
   path: string;
   placeholder?: string;
@@ -107,6 +109,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
   {
     value,
     onChange,
+    historyKey,
     path,
     placeholder,
     ariaLabel,
@@ -131,6 +134,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
 ) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  const historyCompartment = useRef(new Compartment());
   const wrapCompartment = useRef(new Compartment());
   const readOnlyCompartment = useRef(new Compartment());
   const placeholderCompartment = useRef(new Compartment());
@@ -158,7 +162,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
         doc: valueRef.current,
         extensions: [
           FIELD_THEME,
-          history(),
+          historyCompartment.current.of(history()),
           imeSyllableSpaces,
           wrapCompartment.current.of(wrap ? EditorView.lineWrapping : []),
           readOnlyCompartment.current.of(readOnlyExtension(readOnly)),
@@ -259,6 +263,12 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
       annotations: fieldEcho.of(true),
     });
   }, [value]);
+
+  // After the value's effect: the new owner's text is where its history starts.
+  useLayoutEffect(() => {
+    for (const extension of [[], history()])
+      view.current?.dispatch({ effects: historyCompartment.current.reconfigure(extension) });
+  }, [historyKey]);
 
   // `data-autofocus` moves at runtime (the Commit window takes the activation focus
   // only when Commit… asked for the message), like the textarea attribute did. Set before
