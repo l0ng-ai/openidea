@@ -27,6 +27,7 @@ import {
   shellCommand,
 } from "./highlight";
 import type { SyntaxHighlightKind, SyntaxHighlights } from "@/platform/ipc";
+import { previewHighlights } from "./renderLineContent";
 
 const TAGS: Record<SyntaxHighlightKind, Tag> = {
   keyword: t.keyword,
@@ -94,5 +95,8 @@ export const syntaxHighlightField = StateField.define<DecorationSet>({
     for (const e of tr.effects) if (e.is(setSyntaxHighlights)) return decorations(tr.state, e.value);
     return tr.docChanged ? deco.map(tr.changes) : deco;
   },
-  provide: (f) => Prec.high(EditorView.decorations.from(f)),
+  provide: (f) => [
+    Prec.high(EditorView.decorations.from(f)),
+    Prec.low(previewHighlights.of((state) => state.field(f, false) ?? Decoration.none)),
+  ],
 });

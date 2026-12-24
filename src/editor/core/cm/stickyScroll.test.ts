@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { highlightingFor, syntaxHighlighting } from "@codemirror/language";
+import { tags as t } from "@lezer/highlight";
+import { openideaHighlightStyle } from "./highlight";
+import { setSyntaxHighlights, syntaxHighlightField } from "./syntaxHighlight";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
 import { codeFolding, foldEffect, unfoldEffect } from "@codemirror/language";
@@ -114,6 +118,56 @@ describe("semantic marks in sticky lines", () => {
     // As in the editor: the syntax span outside, the semantic mark inside it.
     expect(param.parentElement!.className).toMatch(/\S/);
     expect(param.parentElement).not.toBe(el);
+  });
+
+  it("paints backend syntaxHighlightField marks in previews when there is no Lezer mode", () => {
+    const doc = "public any function update(array items) {";
+    const fnAt = doc.indexOf("function");
+    const typeAt = doc.indexOf("array");
+    let state = EditorState.create({
+      doc,
+      extensions: [syntaxHighlighting(openideaHighlightStyle), syntaxHighlightField],
+    });
+    state = state.update({
+      effects: setSyntaxHighlights.of({
+        kinds: ["keyword", "type"],
+        data: [fnAt, fnAt + "function".length, 0, typeAt, typeAt + "array".length, 1],
+      }),
+    }).state;
+    const el = document.createElement("span");
+    renderLineContent(state, 1, el);
+    expect(el.textContent).toBe(doc);
+    const kwCls = highlightingFor(state, [t.keyword])!;
+    const typeCls = highlightingFor(state, [t.typeName])!;
+    expect(el.querySelector(`.${kwCls}`)?.textContent).toBe("function");
+    expect(el.querySelector(`.${typeCls}`)?.textContent).toBe("array");
+  });
+
+  it("keeps semantic preview marks innermost inside backend syntaxHighlightField marks", () => {
+    const doc = "def greet(name), do: name";
+    const nameAt = doc.indexOf("name");
+    const semMarks = Decoration.set([Decoration.mark({ class: "cm-sem-param" }).range(nameAt, nameAt + "name".length)]);
+    let state = EditorState.create({
+      doc,
+      extensions: [
+        syntaxHighlighting(openideaHighlightStyle),
+        syntaxHighlightField,
+        previewHighlights.of(() => semMarks),
+      ],
+    });
+    state = state.update({
+      effects: setSyntaxHighlights.of({
+        kinds: ["variable"],
+        data: [nameAt, nameAt + "name".length, 0],
+      }),
+    }).state;
+    const el = document.createElement("span");
+    renderLineContent(state, 1, el);
+    const varCls = highlightingFor(state, [t.variableName])!;
+    const sem = el.querySelector(".cm-sem-param")!;
+    expect(sem.textContent).toBe("name");
+    expect(sem.children.length).toBe(0);
+    expect(sem.parentElement?.className).toBe(varCls);
   });
 
   it("splits a token where a mark starts and ends", () => {
