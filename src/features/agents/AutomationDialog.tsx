@@ -53,8 +53,8 @@ import {
   type AutomationsBackend,
 } from "./automationsModel";
 import { useAgentSettings } from "@/platform/agentSettings";
-import { providerOptions as buildProviderOptions } from "./providerOptions";
-import { customModels, draftModelSettings, refreshModelsForProvider, useAgents } from "./store";
+import { ADD_AGENT, providerOptions as buildProviderOptions } from "./providerOptions";
+import { customModels, draftModelSettings, refreshModelsForProvider, useAgents, useVisibleProviders } from "./store";
 import styles from "./Automations.module.css";
 
 type TriggerKind = AutomationTrigger["kind"];
@@ -287,7 +287,8 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const agentSettings = useAgentSettings();
   const dialog = useAutomations((s) => s.dialog);
   const project = useProject((s) => s.project);
-  const providers = useAgents((s) => s.providers);
+  const providers = useVisibleProviders(dialog.editing?.provider);
+  const hidden = useAgents((s) => s.hiddenProviders);
   const draftProvider = useAgents((s) => s.draft.provider);
 
   const editing = dialog.editing;
@@ -320,7 +321,9 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
     editing && editing.workspace.kind === "project" ? editing.workspace.autoCleanWorktree : true,
   );
   const [continuity, setContinuity] = useState<AutomationContinuity>(() => editing?.continuity ?? "newTask");
-  const initialProviderId = editing?.provider || preSettings?.provider || fallbackProvider;
+  const initialProviderId =
+    editing?.provider ||
+    (preSettings?.provider && !hidden.includes(preSettings.provider) ? preSettings.provider : fallbackProvider);
   const [providerId, setProviderId] = useState(() => initialProviderId);
   const [configChoices, setConfigChoices] = useState<ConfigChoicesState>(() => {
     const state = useAgents.getState();
@@ -641,15 +644,15 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   };
 
   const providerSelectOptions = useMemo<SelectOption[]>(() => {
-    const built = buildProviderOptions(providers, tx).filter((o) => o.value !== "__add__");
-    if (built.length) return built;
+    const built = buildProviderOptions(providers, tx).filter((o) => o.value !== ADD_AGENT);
+    if (built.length || hidden.length) return built;
     return [
       { value: "claude", label: "Claude Code" },
       { value: "codex", label: "Codex" },
       { value: "copilot", label: "GitHub Copilot" },
       { value: "gemini", label: "Gemini CLI" },
     ];
-  }, [providers, tx]);
+  }, [providers, hidden, tx]);
 
   const workspaceProjects = project?.workspace?.projects ?? (project?.root ? [project.root] : []);
   const branchOptions = useMemo<SelectOption[]>(
@@ -772,7 +775,11 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
         {
           label: editing ? "Save Changes" : "Create Automation",
           role: "default",
-          disabled: saving || !!previewError,
+          disabled:
+            saving ||
+            !!previewError ||
+            !providerId ||
+            (providerId !== editing?.provider && hidden.includes(providerId)),
           onClick: () => void handleSave(),
         },
       ]}

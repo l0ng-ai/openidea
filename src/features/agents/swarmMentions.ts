@@ -8,6 +8,7 @@ import { loadMachines, useSwarm, useSwarms } from "./swarm";
 export function useSwarmMentions(on: boolean, swarmId?: string | null): ComposerMention[] | undefined {
   const tx = useTx();
   const providers = useAgents((s) => s.providers);
+  const hidden = useAgents((s) => s.hiddenProviders);
   const machines = useSwarms((s) => s.machines);
   const swarm = useSwarm(swarmId);
   useEffect(() => {
@@ -25,7 +26,7 @@ export function useSwarmMentions(on: boolean, swarmId?: string | null): Composer
       }));
     if (members.length) members.push({ group: "members", name: "all", detail: tx("Every member") });
     const agents: ComposerMention[] = providers
-      .filter((p) => p.installed)
+      .filter((p) => p.installed && !hidden.includes(p.id))
       .map((p) => ({ group: "agents", name: p.id, detail: p.name, icon: agentIcon(p.id, providers) }));
     const places: ComposerMention[] = machines
       .filter((m) => m.enabled && (m.id !== "local" || machines.some((o) => o.id !== "local" && o.enabled)))
@@ -40,5 +41,5 @@ export function useSwarmMentions(on: boolean, swarmId?: string | null): Composer
         icon: "toolwindow-terminal",
       }));
     return [...members, ...agents, ...places];
-  }, [on, swarm, providers, machines, tx]);
+  }, [on, swarm, providers, hidden, machines, tx]);
 }

@@ -13,6 +13,13 @@ describe("missingModule", () => {
         'Import "yaml.parser" could not be resolved from source',
       ),
     ).toBe("yaml.parser");
+    expect(
+      missingModule(
+        "missing-source-for-stubs",
+        "requests",
+        "Stubs for `requests` are bundled with Pyrefly but the source files for the package are not found.",
+      ),
+    ).toBe("requests");
     expect(missingModule("unresolved-import", "numpy", "Cannot resolve imported module `numpy`")).toBe("numpy");
     expect(missingModule("missing-import", "cv2", "Cannot find module `cv2`")).toBe("cv2");
   });
