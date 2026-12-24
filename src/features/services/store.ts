@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import type {
   ComposeOp,
+  ComposeService,
   ContainerOp,
   DockerConnection,
   DockerEndpoint,
@@ -576,9 +577,10 @@ export function cancelTask() {
   if (t) void commands.cancelRequest(t.request);
 }
 
-export const pullImage = (connId: string, reference: string) =>
+/** `platform` (`linux/amd64`) asks for that variant instead of the daemon's own. */
+export const pullImage = (connId: string, reference: string, platform: string | null = null) =>
   task(connId, `Pulling ${reference}…`, tx`Could not pull ${reference}`, (r, out) =>
-    call(commands.dockerPull(r, endpointOf(connId), reference, out)),
+    call(commands.dockerPull(r, endpointOf(connId), reference, platform, out)),
   );
 
 /** IDEA's Push Image: `source` tagged as `target` when they differ, then pushed. */
@@ -618,3 +620,8 @@ export function composeOp(connId: string, project: string, files: string[], work
     call(commands.dockerComposeOp(r, endpointOf(connId), project, files, workingDir, op, out)),
   );
 }
+
+export const scaleService = (connId: string, service: ComposeService, replicas: number) =>
+  task(connId, tx`Scaling ${service.service}…`, tx`Could not scale ${service.service}`, (r, out) =>
+    call(commands.dockerComposeScale(r, endpointOf(connId), service, replicas, out)),
+  );

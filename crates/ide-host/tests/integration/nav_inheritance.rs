@@ -144,3 +144,43 @@ async fn returns_all_python_classes_and_bases() {
     assert_eq!(names, ["Added", "Stub"]);
     assert!(of.iter().all(|c| c.path.0 == extra), "only extra.pyi: {of:#?}");
 }
+
+/// A class of an installed package is not indexed: its file and the packages beside it answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn classes_of_installed_packages_are_found_on_request() {
+    let opened = open().await;
+    let lib = opened.root.join(".venv/lib/python3.13");
+    let packages = lib.join("site-packages");
+    let write = |rel: &str, text: &str| {
+        let path = lib.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let core = write("site-packages/core/models.py", "from abc import ABC\n\nclass Chat(ABC):\n    pass\n");
+    let vendor =
+        write("site-packages/vendor/chat.py", "from core.models import Chat\n\nclass Vendor(Chat):\n    pass\n");
+    let abc = write("abc.py", "class ABC:\n    pass\n");
+    let (host, path) = (&opened.host, |p: &std::path::Path| ide_core::IpcPath::from(p.to_path_buf()));
+
+    let at = |line| ide_core::Pos::new(line, 6);
+    let found =
+        ops::nav::nav_python_library_classes(host, WINDOW, path(&core), at(2), ide_core::RequestId(1)).await.unwrap();
+    let names: Vec<_> = found.iter().map(|c| (c.name.as_str(), c.path.0.as_path(), c.line)).collect();
+    assert_eq!(names, [("Chat", core.as_path(), 2), ("Vendor", vendor.as_path(), 2)]);
+    let none = ops::nav::nav_python_library_classes(host, WINDOW, path(&core), at(0), ide_core::RequestId(2)).await;
+    assert!(none.unwrap().is_empty(), "no class on that line");
+
+    let classes = ops::nav::nav_python_file_classes(host, WINDOW, path(&vendor)).await.unwrap();
+    assert_eq!(classes[0].bases, ["Chat"]);
+
+    let module = async |name: &str, from: &std::path::Path| {
+        ops::nav::nav_python_library_module(host, WINDOW, name.into(), path(from)).await.unwrap().map(|p| p.0)
+    };
+    assert_eq!(module("core.models", &vendor).await, Some(core.clone()));
+    assert_eq!(module(".models", &packages.join("core/other.py")).await, Some(core.clone()));
+    assert_eq!(module("abc", &core).await, Some(abc), "the standard library");
+    assert_eq!(module("missing", &core).await, None);
+    let project_only = ops::nav::nav_resolve_module(host, WINDOW, "core.models".into(), path(&vendor)).await.unwrap();
+    assert!(project_only.is_none());
+}

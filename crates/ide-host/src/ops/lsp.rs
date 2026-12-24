@@ -1,4 +1,4 @@
-use super::blocking;
+use super::{Channel, blocking};
 mod nearest;
 
 use crate::Host;
@@ -63,6 +63,11 @@ async fn prepare_actions(
     .await
 }
 
+/// How long the language server may take before the plugins' items are shown without its own.
+const EARLY_COMPLETION: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// `on_early` receives the plugins' items when the language server is slower than they are; the
+/// answer that follows holds them again, merged with the server's.
 #[command(trust = trusted_file)]
 pub async fn lsp_completion(
     host: &Host,
@@ -71,8 +76,13 @@ pub async fn lsp_completion(
     doc: DocId,
     pos: Pos,
     trigger: Option<String>,
+    on_early: Channel<CompletionList>,
 ) -> IdeResult<CompletionList> {
-    let mut list = completion_answer(host, window, request, doc, pos, trigger).await?;
+    let early = |mut items: Vec<CompletionItem>| {
+        nearest::annotate(host, window, doc, pos.line, &mut items);
+        let _ = on_early.send(CompletionList { is_incomplete: true, items });
+    };
+    let mut list = completion_answer(host, window, request, doc, pos, trigger, early).await?;
     // The relevance order ranks the list client-side; it needs where each candidate is declared,
     // which only the index knows. One lookup for the whole list, not one per candidate.
     nearest::annotate(host, window, doc, pos.line, &mut list.items);
@@ -86,6 +96,7 @@ async fn completion_answer(
     doc: DocId,
     pos: Pos,
     trigger: Option<String>,
+    early: impl Fn(Vec<CompletionItem>) + Send + Sync,
 ) -> IdeResult<CompletionList> {
     let project = host.project(window)?;
     // Typing on in a word whose list only some plugins marked incomplete: ask those plugins
@@ -127,7 +138,33 @@ async fn completion_answer(
     let lsp = project.lsp.clone();
     let (target, cancel) = begin_position_request(host, window, request, doc, pos).await?;
     let resources = super::android_resources::completions(host, window, doc, pos, cancel.clone()).await;
-    let mut result = lsp.completion(target, pos, trigger.clone(), cancel).await;
+    // Ask the language server and plugin providers concurrently. A cold language server takes
+    // seconds; what the plugins already know doesn't wait for it.
+    let (mut result, answer) = if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Completion)
+    {
+        let mut server = std::pin::pin!(lsp.completion(target, pos, trigger.clone(), cancel.clone()));
+        let mut plugin = std::pin::pin!(async {
+            let ask = move || plugins.provide_completion_for_editor(&d, pos, trigger.as_deref(), None);
+            plugin_call(ask).await.unwrap_or_default()
+        });
+        let (result, answer) = tokio::select! {
+            result = &mut server => (result, plugin.await),
+            answer = &mut plugin => match tokio::time::timeout(EARLY_COMPLETION, &mut server).await {
+                Ok(result) => (result, answer),
+                Err(_) => {
+                    if !answer.items.is_empty() && !cancel.is_cancelled() {
+                        let items = answer.items.iter().cloned();
+                        let items = items.map(|(plugin, item, data)| plugin_completion(plugin, item, data));
+                        early(resources.iter().cloned().chain(items).collect());
+                    }
+                    (server.await, answer)
+                }
+            },
+        };
+        (result, Some(answer))
+    } else {
+        (lsp.completion(target, pos, trigger, cancel).await, None)
+    };
     host.end_request(request);
     if !resources.is_empty() {
         let mut list = result.unwrap_or(CompletionList { is_incomplete: false, items: Vec::new() });
@@ -135,10 +172,7 @@ async fn completion_answer(
         result = Ok(list);
     }
     // Plugin providers (`[[contributes.providers]]`) add theirs.
-    let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Completion) else { return result };
-    let answer = plugin_call(move || plugins.provide_completion_for_editor(&d, pos, trigger.as_deref(), None))
-        .await
-        .unwrap_or_default();
+    let Some(answer) = answer else { return result };
     if answer.items.is_empty() && answer.incomplete.is_empty() {
         return if answer.covered {
             Ok(result.unwrap_or(CompletionList { is_incomplete: true, items: Vec::new() }))
@@ -1320,6 +1354,25 @@ pub async fn plugin_line_markers(host: &Host, window: &str, doc: DocId) -> IdeRe
         })
         .collect();
     Ok(crate::plugins::LineMarkers { markers, late })
+}
+
+/// Optional plugin label and tooltip. The editor shows the normal title while this runs.
+#[command(trust = trusted)]
+pub async fn plugin_editor_tab_title(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<Option<ide_plugin::EditorTabPresentation>> {
+    let project = host.project(window)?;
+    let Some(plugins) = crate::plugins::editor_plugin_host() else { return Ok(None) };
+    let root = project.root.clone();
+    let invocation = ide_plugin::Invocation {
+        workspace_root: Some(root.clone()),
+        client: Some(window.to_owned()),
+        ..Default::default()
+    };
+    let cancel = ide_core::CancellationToken::new();
+    Ok(plugin_call(move || plugins.provide_editor_tab_title(&root, &path, invocation, &cancel)).await.flatten())
 }
 
 /// Alternate rendered HTML for one doc comment, from plugin `rendered-doc` providers (API 1.25).
@@ -3344,6 +3397,12 @@ pub async fn lsp_document_links(host: &Host, window: &str, doc: DocId) -> IdeRes
     Ok(out)
 }
 
+/// URLs of the JSON schemas a JSON or YAML document is checked against.
+#[command(trust = trusted_file)]
+pub async fn lsp_document_schemas(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<String>> {
+    host.project(window)?.lsp.document_schemas(doc).await
+}
+
 /// Colors in a document from its language servers (Tailwind classes, CSS values…).
 #[command(trust = trusted_file)]
 pub async fn lsp_document_colors(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<DocumentColor>> {
@@ -3394,21 +3453,37 @@ pub async fn lsp_type_hierarchy(
     pos: Pos,
     direction: HierarchyDirection,
 ) -> IdeResult<Vec<HierarchyItem>> {
-    let lsp = host.project(window)?.lsp.clone();
-    let cancel = host.begin_request(request);
-    let result = lsp.type_hierarchy(doc, pos, direction, cancel).await;
-    host.end_request(request);
-    result
+    type_hierarchy_at(host, window, request, doc, pos, direction, false).await.map(|h| h.items)
 }
 
+/// [`lsp_type_hierarchy`] with the type it is for. A command of its own: clients and servers of
+/// other builds expect the list from that one.
 #[command(trust = trusted_file)]
-pub async fn lsp_prepare_type_hierarchy(
+pub async fn lsp_rooted_type_hierarchy(
     host: &Host,
     window: &str,
+    request: RequestId,
     doc: DocId,
     pos: Pos,
-) -> IdeResult<Option<HierarchyItem>> {
-    host.project(window)?.lsp.prepare_type_hierarchy(doc, pos).await
+    direction: HierarchyDirection,
+) -> IdeResult<TypeHierarchy> {
+    type_hierarchy_at(host, window, request, doc, pos, direction, true).await
+}
+
+async fn type_hierarchy_at(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+    direction: HierarchyDirection,
+    rooted: bool,
+) -> IdeResult<TypeHierarchy> {
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = lsp.type_hierarchy(doc, pos, direction, rooted, cancel).await;
+    host.end_request(request);
+    result
 }
 
 #[command(trust = always)]
@@ -4963,6 +5038,7 @@ ide_command::domain!(
     lsp_doc_comment_stub,
     lsp_editable_arguments,
     lsp_document_links,
+    lsp_document_schemas,
     lsp_exception_class_at,
     lsp_execute_code_action,
     lsp_execute_command,
@@ -5006,7 +5082,6 @@ ide_command::domain!(
     lsp_library_sources,
     lsp_message_request_answer,
     lsp_prepare_rename,
-    lsp_prepare_type_hierarchy,
     lsp_references,
     lsp_rename,
     lsp_resend_diagnostics,
@@ -5019,6 +5094,7 @@ ide_command::domain!(
     lsp_restart,
     lsp_restart_named,
     lsp_restore_revision,
+    lsp_rooted_type_hierarchy,
     lsp_stop,
     lsp_semantic_tokens,
     lsp_semantic_tokens_range,
@@ -5035,6 +5111,7 @@ ide_command::domain!(
     plugin_gutter_actions,
     plugin_line_marker_languages,
     plugin_line_markers,
+    plugin_editor_tab_title,
     plugin_rendered_doc,
     prepare_workspace_edit,
     redo_workspace_edit,

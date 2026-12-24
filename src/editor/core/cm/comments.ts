@@ -4,15 +4,17 @@
  */
 import {
   EditorSelection,
+  EditorState,
   Facet,
+  Prec,
   countColumn,
   type ChangeSpec,
-  type EditorState,
   type SelectionRange,
 } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
 import { indentString, syntaxTree } from "@codemirror/language";
-import { toggleBlockComment, toggleComment } from "@codemirror/commands";
+import type { SyntaxNode } from "@lezer/common";
+import { toggleBlockComment, toggleBlockCommentByLine, toggleComment } from "@codemirror/commands";
 import { offsetAtVisibleColumn, visibleColumn } from "./visibleColumn";
 
 /** Code Style › <Language> › Code Generation › Comment Code. */
@@ -24,6 +26,20 @@ export interface LineCommentStyle {
 export const lineCommentStyle = Facet.define<LineCommentStyle, LineCommentStyle>({
   combine: (values) => values[0] ?? { atFirstColumn: true, addSpace: false },
 });
+
+const JS_COMMENT = [{ commentTokens: { line: "//", block: { open: "/*", close: "*/" } } }];
+
+/**
+ * JSX comments out children as `{/* … *\/}`, and CodeMirror offers those tokens at every JSX node.
+ * Inside a tag (between attributes) and inside `{…}` only JavaScript's own comments are valid.
+ */
+export const jsxCodeComments = Prec.high(
+  EditorState.languageData.of((state, pos, side) => {
+    let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side);
+    while (node && (node.from >= pos || node.to <= pos)) node = node.parent;
+    return node && /^JSX(?!Element$|Text$)/.test(node.name) ? JS_COMMENT : [];
+  }),
+);
 
 function lineToken(state: EditorState, pos: number): string | undefined {
   return state.languageDataAt<{ line?: string }>("commentTokens", pos)[0]?.line;
@@ -208,6 +224,8 @@ function minIndent(state: EditorState, startLine: number, endLine: number, token
 
 // --- Block comments ---------------------------------------------------------------
 
+type Change = { from: number; to: number; insert: string };
+
 interface CommentPair {
   open: string;
   close: string;
@@ -274,6 +292,80 @@ function findBlockComment(state: EditorState, pair: CommentPair, from: number, t
   return null;
 }
 
+const MARKUP_TOKEN = /<!--|-->|&(?:amp;)*(?:lt;!&ndash;|ndash;&gt;)/g;
+const ESCAPED_MARKUP_TOKEN = /&(?:amp;)*(?:lt;!&ndash;|ndash;&gt;)/g;
+
+/** Opens a comment again after a `*\/` in it. The second slash tells it from a comment of the user's. */
+const REOPEN = "/*/";
+/** `REOPEN` where it was put, or after the space gofmt adds between two comments. */
+const REOPENED = /^[ \t]*\/\*\//;
+
+function escapeMarkupToken(token: string): string {
+  if (token === "<!--") return "&lt;!&ndash;";
+  if (token === "-->") return "&ndash;&gt;";
+  return `&amp;${token.slice(1)}`;
+}
+
+function unescapeMarkupToken(token: string): string {
+  if (token.startsWith("&amp;")) return `&${token.slice(5)}`;
+  return token === "&lt;!&ndash;" ? "<!--" : "-->";
+}
+
+/** Whether `/* *\/` ends at the first `*\/` in the language at `pos`, whatever it opened inside. */
+function flatComments(state: EditorState, pair: CommentPair, pos: number): boolean {
+  return /^\{?\/\*$/.test(pair.open) && state.languageDataAt<boolean>("flatBlockComments", pos).includes(true);
+}
+
+/**
+ * What to change in `from..to` for `pair` to comment out all of it. A `*\/` inside, of a comment or in a
+ * string, would end the comment, so a new one opens right after it. Markup comments can't do that in
+ * XML: their tokens are escaped, as in IDEA.
+ */
+function nestComments(state: EditorState, pair: CommentPair, from: number, to: number): Change[] {
+  const text = state.sliceDoc(from, to);
+  if (pair.open === "<!--")
+    return [...text.matchAll(MARKUP_TOKEN)].map((m) => ({
+      from: from + m.index,
+      to: from + m.index + m[0].length,
+      insert: escapeMarkupToken(m[0]),
+    }));
+  if (!flatComments(state, pair, from)) return [];
+  return [...text.matchAll(/\*\//g)].map((m) => {
+    const end = from + m.index + 2;
+    return { from: end, to: end, insert: REOPEN };
+  });
+}
+
+/** Takes `nestComments` back; null when an end token in `from..to` is not its work. */
+function unnestComments(state: EditorState, pair: CommentPair, from: number, to: number): Change[] | null {
+  const text = state.sliceDoc(from, to);
+  if (pair.open === "<!--") {
+    if (text.includes("-->")) return null;
+    return [...text.matchAll(ESCAPED_MARKUP_TOKEN)].map((m) => ({
+      from: from + m.index,
+      to: from + m.index + m[0].length,
+      insert: unescapeMarkupToken(m[0]),
+    }));
+  }
+  const changes: Change[] = [];
+  let pos = 0;
+  for (let close = text.indexOf("*/"); close >= 0; close = text.indexOf("*/", pos)) {
+    const end = close + 2;
+    const reopened = REOPENED.exec(text.slice(end));
+    if (!reopened) return null;
+    pos = end + reopened[0].length;
+    changes.push({ from: from + end, to: from + pos, insert: "" });
+  }
+  return changes.length && !flatComments(state, pair, from) ? null : changes;
+}
+
+/** Whether the `{` at `pos` opens a JSX attribute's value, `icon={…}`, and so is no part of a comment. */
+function opensAttributeValue(state: EditorState, pos: number): boolean {
+  const node = syntaxTree(state).resolveInner(pos, 1);
+  const escape = node.name === "JSXEscape" ? node : node.parent;
+  return escape?.name === "JSXEscape" && escape.from === pos && escape.parent?.name === "JSXAttribute";
+}
+
 /** The lines the selection touches, from their first non-blank column to their end. */
 function selectedLines(state: EditorState): { from: number; to: number }[] {
   const ranges: { from: number; to: number }[] = [];
@@ -311,6 +403,7 @@ function uncommentBlock(view: EditorView, ranges: { from: number; to: number }[]
     let best: { pair: CommentPair; comment: BlockComment } | null = null;
     for (const pair of pairs) {
       const comment = findBlockComment(state, pair, r.from, r.to);
+      if (comment && pair.open === "{/*" && opensAttributeValue(state, comment.open - pair.open.length)) continue;
       if (comment)
         for (const pos of [
           Math.max(0, comment.open - pair.open.length - 1),
@@ -323,9 +416,12 @@ function uncommentBlock(view: EditorView, ranges: { from: number; to: number }[]
     }
     return best;
   });
+  const nested = comments.map((done) =>
+    done ? unnestComments(state, done.pair, done.comment.open, done.comment.close) : null,
+  );
   // End tokens from separate comments must not be removed across live code.
-  for (const done of comments) {
-    if (!done) continue;
+  for (const [i, done] of comments.entries()) {
+    if (!done || nested[i]?.length) continue;
     const { pair, comment } = done;
     if (!state.sliceDoc(comment.open, comment.close).includes(pair.close)) continue;
     let node = syntaxTree(state).resolveInner(comment.open, 1);
@@ -341,11 +437,17 @@ function uncommentBlock(view: EditorView, ranges: { from: number; to: number }[]
   if (comments.some((c) => !c)) return false;
 
   const changes: ChangeSpec[] = [];
-  for (const done of comments) {
+  for (const [i, done] of comments.entries()) {
     const { pair, comment } = done!;
+    const end = comment.close + pair.close.length;
+    // The end token goes, and with it the need to open the comment around this one again.
+    const reopened = flatComments(state, pair, comment.open)
+      ? REOPENED.exec(state.sliceDoc(end, doc.lineAt(end).to))
+      : null;
     changes.push(
+      ...(nested[i] ?? []),
       { from: comment.open - pair.open.length, to: comment.open + comment.openMargin },
-      { from: comment.close - comment.closeMargin, to: comment.close + pair.close.length },
+      { from: comment.close - comment.closeMargin, to: end + (reopened?.[0].length ?? 0) },
     );
   }
   view.dispatch({ changes, scrollIntoView: true, userEvent: "delete.uncomment" });
@@ -372,6 +474,13 @@ function emptyBlockComment(view: EditorView): boolean {
   return true;
 }
 
+/** Whether a JSX element that is not a child of another one, `(<b/>)` or `{<b/>}`, starts at `pos`. */
+function startsJsxExpression(state: EditorState, pos: number): boolean {
+  let node = syntaxTree(state).resolveInner(pos, 1);
+  while (node.name !== "JSXElement" && node.from === pos && node.parent) node = node.parent;
+  return node.name === "JSXElement" && node.from === pos && node.parent?.name !== "JSXElement";
+}
+
 /** ⌘⇧/: block comments the selection, or takes the block comment back out. */
 export const commentBlock: Command = (view) => {
   const { state } = view;
@@ -383,6 +492,8 @@ export const commentBlock: Command = (view) => {
   );
   const bound = multiline ? lineBound(state, state.selection.main.from) : null;
   if (!bound && emptyBlockComment(view)) return true;
+  if (!bound && ranges.some((r) => startsJsxExpression(state, r.from) || hasNested(state, r)))
+    return commentRanges(view, ranges, true);
   if (!bound) return toggleBlockComment(view);
   const { open, close } = bound.multiline;
   view.dispatch(
@@ -397,6 +508,57 @@ export const commentBlock: Command = (view) => {
   );
   return true;
 };
+
+/** `{/* … *\/}` is only a comment between JSX children; around an element used as a value it is an object. */
+function pairAt(state: EditorState, pos: number): CommentPair | undefined {
+  if (startsJsxExpression(state, pos)) return { open: "/*", close: "*/" };
+  const node = syntaxTree(state).resolveInner(pos, 1);
+  const escape = node.name === "JSXEscape" ? node : node.parent;
+  if (escape?.name === "JSXEscape" && escape.from === pos && escape.parent?.name === "JSXElement")
+    return { open: "{/*", close: "*/}" };
+  return state.languageDataAt<{ block?: CommentPair }>("commentTokens", pos, 1)[0]?.block;
+}
+
+function hasNested(state: EditorState, { from, to }: { from: number; to: number }): boolean {
+  const pair = pairAt(state, from);
+  return !!pair && nestComments(state, pair, from, to).length > 0;
+}
+
+/** Comments out those of `ranges` that aren't yet; `selected` when they are the selection. */
+function commentRanges(view: EditorView, ranges: { from: number; to: number }[], selected: boolean): boolean {
+  const { state } = view;
+  const pairs = ranges.map(({ from, to }) => {
+    const pair = pairAt(state, from);
+    const commented = [pair, ...commentPairs(state, from)].some((p) => p && findBlockComment(state, p, from, to));
+    return commented ? undefined : pair;
+  });
+  const changes: ChangeSpec[] = [];
+  let shift = 0;
+  const targets = ranges.map(({ from, to }, i) => {
+    const pair = pairs[i];
+    if (!pair) return { from: from + shift, to: to + shift };
+    const open = `${pair.open} `;
+    const close = ` ${pair.close}`;
+    const nested = nestComments(state, pair, from, to);
+    changes.push({ from, insert: open }, ...nested, { from: to, insert: close });
+    const start = from + shift + open.length;
+    shift += open.length + nested.reduce((sum, c) => sum + c.insert.length - (c.to - c.from), 0);
+    const target = { from: start, to: to + shift };
+    shift += close.length;
+    return target;
+  });
+  const selection = state.selection.ranges.map((r, i) => {
+    const { from, to } = targets[i] ?? r;
+    return r.anchor <= r.head ? EditorSelection.range(from, to) : EditorSelection.range(to, from);
+  });
+  view.dispatch({
+    changes,
+    selection: selected ? EditorSelection.create(selection, state.selection.mainIndex) : undefined,
+    scrollIntoView: true,
+    userEvent: "input.comment",
+  });
+  return true;
+}
 
 /**
  * Language data `lineBoundComments` of a language whose block comment can't span lines
@@ -500,7 +662,11 @@ function toggleMarkupLines(view: EditorView, ranges: { from: number; to: number 
       // A run of spaces after the opener is indentation, not a separator.
       const left = inner + (text[inner] === " " && text[inner + 1] !== " " ? 1 : 0);
       const right = close - (text[close - 1] === " " ? 1 : 0);
-      remove.push({ from: start, to: from + left }, { from: from + Math.max(left, right), to: end });
+      remove.push(
+        { from: start, to: from + left },
+        ...(unnestComments(state, pair, from + inner, from + close) ?? []),
+        { from: from + Math.max(left, right), to: end },
+      );
     }
   }
   if (!remove.length) return false;
@@ -528,6 +694,7 @@ function blockCommentLines(view: EditorView): boolean {
     view.dispatch({
       changes: ranges.flatMap((r) => [
         { from: r.from, insert: "{/* " },
+        ...nestComments(state, { open: "{/*", close: "*/}" }, r.from, r.to),
         { from: r.to, insert: " */}" },
       ]),
       scrollIntoView: true,
@@ -535,7 +702,9 @@ function blockCommentLines(view: EditorView): boolean {
     });
     return true;
   }
-  return toggleComment(view);
+  if (ranges.some((r) => hasNested(state, r))) return commentRanges(view, ranges, false);
+  // Each line by its own tokens; `toggleComment` goes by the main selection's alone.
+  return toggleBlockCommentByLine(view) || toggleComment(view);
 }
 
 // --- Enter in a line comment ------------------------------------------------------

@@ -1,0 +1,6 @@
+id = "gsp"
+name = "GSP"
+extensions = ["gsp"]
+block-comment = ["%{--", "--}%"]
+indent = { tab-size = 2, insert-spaces = true }
+ui-mode = "GSP"

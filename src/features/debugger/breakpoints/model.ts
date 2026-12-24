@@ -1,10 +1,11 @@
 /** Pure breakpoint list operations (0-based lines). */
 import type { ChangeDesc, Text } from "@codemirror/state";
 import type { Breakpoint } from "@/platform/ipc";
+import type { LineMark } from "@/platform/lineMark";
 
-export interface BreakpointEntry {
+/** A `lost` one is kept apart (`BreakpointState.lost`). */
+export interface BreakpointEntry extends LineMark {
   id: string;
-  line: number;
   enabled: boolean;
   condition: string | null;
   /** A DAP log template (`text {expression}`): breakpoints from older versions and the MCP tool. */

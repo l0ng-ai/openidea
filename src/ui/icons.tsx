@@ -184,6 +184,7 @@ const ICONS = {
   "file-vue": "fileTypes/vue",
   "file-svelte": "openidea/fileTypes/svelte",
   "file-jsp": "openidea/fileTypes/jsp",
+  "file-gsp": "openidea/fileTypes/gsp",
   "file-razor": "openidea/fileTypes/razor",
   "file-freemarker": "openidea/fileTypes/freemarker",
   "file-t4": "openidea/fileTypes/t4",
@@ -598,6 +599,7 @@ const ICONS = {
   warning: "status/warning",
   info: "status/info",
   success: "status/success",
+  typo: "general/inspectionsTypos",
   // Run / debug
   run: "run/run",
   "test-passed": "run/testPassed",
@@ -1505,6 +1507,7 @@ const EXT_ICONS = table({
   "file-vue": "vue",
   "file-svelte": "svelte",
   "file-jsp": "jsp jspx jspf jsph tag tagf tagx",
+  "file-gsp": "gsp",
   "file-razor": "cshtml razor",
   "file-freemarker": "ftl ftlh ftlx",
   "file-t4": "tt ttinclude",

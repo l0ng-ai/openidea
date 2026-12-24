@@ -13,6 +13,7 @@ export type RefactoringId =
   | "changeSignature"
   | "move"
   | "safeDelete"
+  | "invertBoolean"
   | "extractMethod"
   | "extractVariable"
   | "extractConstant"
@@ -133,6 +134,16 @@ export const REFACTORINGS: readonly Refactoring[] = [
     section: MOVE,
     kind: null,
     reason: () => "Caret should be on a symbol",
+  },
+  {
+    id: "invertBoolean",
+    action: "refactor.invertBoolean",
+    label: "Invert Boolean…",
+    kind: null,
+    reason: (selection) =>
+      selection
+        ? "Selected code should contain a boolean variable, parameter, attribute or method"
+        : "Caret should be on a boolean variable, parameter, attribute or method",
   },
   {
     id: "pullMembersUp",

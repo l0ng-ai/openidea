@@ -10,6 +10,20 @@ HTTP 客户端运行写在 `.http` 和 `.rest` 文件里的请求，格式与 In
 - **工具 › 新建 HTTP 请求** 会在 IDE 的草稿目录中创建草稿文件 `requests.http`（已存在时依次为 `requests_2.http` 等）。
 - 在项目工具窗口中，**新建 › HTTP 请求** 会在所选文件夹中创建 `.http` 文件。
 - 任何以 `.http` 或 `.rest` 结尾的文件都可以。
+- 在字符串字面量中，或在 JSON、YAML、TOML、`.properties`、`.env` 文件中的 `http://` 或 `https://` URL 上按 `Alt+Enter`，会提供 **在 HTTP 客户端中生成请求**：向该 URL 的 `GET` 请求会追加到草稿文件 `generated-requests.http` 并打开它。插值的名称会变成变量（`${id}` 写成 `{{id}}`）。
+
+在可以开始请求的行上，可以用[实时模板](/zh/guide/templates#实时模板)写出请求。输入缩写后按 `⇥` / `Tab`：
+
+| 缩写   | 请求                                     |
+| ------ | ---------------------------------------- |
+| `gtr`  | `GET`                                    |
+| `gtrp` | 带查询参数的 `GET`                       |
+| `ptr`  | 带 JSON 请求体的 `POST`                  |
+| `ptrp` | 带表单参数的 `POST`                      |
+| `fptr` | 从文件读取请求体的 `POST`                |
+| `mptr` | 带 `multipart/form-data` 请求体的 `POST` |
+
+在另一个请求下方，先单独输入一行 `###`：在此之前，该行属于上面的请求。
 
 ## 语法
 
@@ -40,11 +54,18 @@ Content-Type: application/json
 | 名称      | `# @name createUser` 或 `// @name createUser`（优先于分隔符后的文字）。                                                                     |
 | 注释      | 请求行之前以及请求头之间以 `#` 或 `//` 开头的行。请求体里的行会原样发送。                                                                   |
 | 请求行    | `METHOD URL [HTTP/版本]`，只写 URL 时为 `GET`。支持的方法：`GET`、`POST`、`PUT`、`DELETE`、`PATCH`、`HEAD`、`OPTIONS`、`TRACE`、`CONNECT`。 |
-| 长 URL    | 以 `?`、`&` 或 `/` 开头的缩进行会接到 URL 后面。                                                                                            |
+| 长 URL    | 以 `?`、`&` 或 `/` 开头的缩进行会接到 URL 后面；上一行以 `?` 或 `&` 结尾时，任何缩进行都会接上。                                            |
 | 相对 URL  | `GET /path` 需要 `Host:` 请求头。没有协议的 URL 会补上 `http://`。                                                                          |
 | 请求头    | 第一个空行之前的 `Name: value` 行。`Authorization: Basic user password` 会以 Base64 编码发送。                                              |
 | 请求体    | 空行之后的所有内容，但 `< {% … %}` 块除外：它不属于请求体，也不会执行。`< ./file` 按原始字节发送文件内容，路径相对于 `.http` 文件。         |
 | Multipart | `Content-Type` 为 `multipart/*` 时，请求体各行用 CRLF 连接。边界需要自己写。                                                                |
+
+要把较长的查询或表单请求体拆成多行，在其中按 <kbd>Alt</kbd>+<kbd>Enter</kbd>：
+
+- **将查询参数放在单独的行中**：用于 URL 的查询部分，各行按文件的缩进设置缩进。
+- **将 form-urlencoded 参数放在单独的行中**：用于 `Content-Type` 为 `application/x-www-form-urlencoded` 的请求体。
+
+发送的请求不变。
 
 ## 变量
 
@@ -76,6 +97,14 @@ Content-Type: application/json
 | `{{$isoTimestamp}}`                     | 当前 UTC 时间，格式 `YYYY-MM-DDTHH:MM:SSZ`                                |
 | `{{$randomInt}}`、`{{$random.integer}}` | 0 到 999 的随机整数                                                       |
 | `{{$random.integer(from, to)}}`         | 不小于 `from`、小于 `to` 的随机整数，例如 `{{$random.integer(100, 500)}}` |
+| `{{$random.float}}`                     | 不小于 0、小于 1000 的随机数                                              |
+| `{{$random.float(from, to)}}`           | 不小于 `from`、小于 `to` 的随机数，例如 `{{$random.float(10.5, 20.3)}}`   |
+| `{{$random.alphabetic(length)}}`        | `length` 个随机大小写字母                                                 |
+| `{{$random.alphanumeric(length)}}`      | `length` 个随机字母、数字或下划线                                         |
+| `{{$random.hexadecimal(length)}}`       | `length` 个随机十六进制数字（`0`–`9`、`a`–`f`）                           |
+| `{{$random.email}}`                     | `example.com`（保留给示例使用的域名）下的随机邮箱地址                     |
+
+`length` 的取值范围是 1 到 65536。
 
 ### 环境
 
@@ -125,7 +154,7 @@ OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根�
 服务工具窗口的 **HTTP 客户端** 标签页左侧按时间倒序列出历史请求，显示状态、方法、名称和耗时。选中某条后显示：
 
 - 状态码、HTTP 版本、总耗时（悬停可看收到响应头的时间）和大小。
-- **响应**：响应体。JSON、XML 和 HTML 会自动格式化，并按编辑器配色方案着色（超过 200,000 个字符的响应体保持纯文本），可用 **显示原始内容** / **显示格式化内容** 切换；**显示原始内容** 为纯文本。二进制响应只显示类型和大小。超过 16 MiB 的响应体会被截断。
+- **响应**：响应体。流式响应（如 SSE `text/event-stream` 和分块传输）在收到响应头后会实时增量展示响应头和正文分片；收到响应头后点击停止会保留已接收的内容并记入历史记录（不运行响应处理脚本）。响应接收完成后，JSON、XML 和 HTML 会自动格式化，并按编辑器配色方案着色（超过 200,000 个字符的响应体保持纯文本），可用 **显示原始内容** / **显示格式化内容** 切换；**显示原始内容** 为纯文本。二进制响应只显示类型和大小。超过 16 MiB 的响应体会被截断。
 - 对于 HTML 响应体，**预览** 会显示渲染后的页面。预览不运行脚本，也不通过网络加载任何内容，因此只显示页面自带的样式和图片。**在浏览器中打开** 会用默认浏览器打开该响应，其中的脚本可以运行（例如 Laravel `dd()` 输出中可折叠的节点）。页面以相对地址引用的样式和脚本不会加载。
 - **标头**：响应头。
 - **请求**：实际发出的请求（已替换变量）。请求体中的二进制文件显示为它的 `< ./file` 行。
@@ -146,9 +175,14 @@ OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根�
 
 - 支持 HTTP/1.1 和 HTTP/2，自动解码 gzip、deflate 和 brotli。
 - TLS 证书按系统信任库校验。
-- 自动跟随重定向（最多 50 次）：303 之后以不带请求体的 GET 继续，其余重定向保留方法与请求体，并在响应中显示跳转链。
+- 自动跟随重定向（最多 50 次）：303 之后以不带请求体的 GET 继续，其余重定向保留方法与请求体，并在响应中显示跳转链。要把重定向本身作为响应返回，在请求行之前写 `# @no-redirect`。
 - 请求之间会保留 Cookie，见 [Cookie](#cookie)。
-- 连接超时为 30 秒，没有整体请求超时。
+- 连接超时为 30 秒，没有整体请求超时。要为某个请求单独设置，在它的请求行之前写标签：
+  - `# @connection-timeout 2 m`：建立连接最多用多长时间。
+  - `# @timeout 600`：等待响应开始的最长时间（包括建立连接和发送请求体），以及之后等待响应体每一部分的最长时间。
+
+  数值以秒为单位，也可以在后面写单位：`ms`、`s` 或 `m`。`0` 表示不限制。标签也可以写在 `//` 之后，但必须在请求行之前。**转换为 cURL 并复制** 不包含这些标签。
+
 - 代理使用 **设置 › 外观与行为 › 系统设置 › HTTP 代理** 中的配置。
 
 HTTP 客户端没有单独的设置页面。
@@ -401,6 +435,16 @@ client.global.set("token", response.body.token);
 
 给智能体用的 HTTP 客户端工具会列出每条记录的 `kind`（`request` 或 `run`）。它不会运行 `run` 记录：请把 `run` 指向的请求逐个运行。
 
+## 将请求移动到其他文件
+
+在请求文件中执行 **移动…**（`F6`），或在请求上按 `⌥Enter`（`Alt+Enter`）选择 **移动 HTTP 请求…**，可以把请求移动到另一个 `.http` 或 `.rest` 文件。对话框列出文件中的请求和 `run` 块，光标处或选区内的默认勾选。在 **目标文件** 中选择项目里的请求文件，或输入路径（相对于项目，或绝对路径）；文件不存在时会创建。请求添加到目标文件末尾，整个移动是一个撤销步骤。
+
+- `@name = value` 行和 `import` 行留在原文件中。移动的请求所读取的变量也会添加到目标文件，除非其中已有定义。
+- 目标文件位于其他文件夹时，`<`、`>`、`>>` 和 `run` 后面的相对路径会被改写；脚本中的路径不变。
+- **检测到问题** 会列出受影响的内容并请你确认：目标文件中值不同的变量、一方的请求将改从另一方的 `@name` 行读取的变量、将找不到请求或找到其他请求的 `run`、以变量开头的路径、目标文件中已存在的请求名称，以及目标文件中的错误。只检查这两个文件，不检查导入它们的其他文件。
+
+环境文件从目标文件所在的文件夹开始查找，因此移动到其他文件夹的请求可能使用不同的 `http-client.env.json`。
+
 ## 暂不支持
 
 - 用 `>>` / `>>!` 保存响应，以及 `<>` 引用之前的响应（会跳过）。
@@ -408,7 +452,7 @@ client.global.set("token", response.body.token);
 - `$auth` 和 `Security` 块。
 - 在被导入文件的 `import` 里查找 `run #name`。请直接导入定义这个名字的文件。
 - 在 `.http` 文件中发送 WebSocket、gRPC 和 GraphQL 请求。GraphQL 在 `.graphql` 文件中有单独的支持。
-- 按请求配置 SSL、客户端证书和关闭重定向。
+- 按请求配置 SSL 和客户端证书。
 - XML 的 DOM API、响应处理脚本中的 Crypto API、shell `exec`，以及 ES 模块 `import`。
 - 请求前脚本中没有：`client.test`、`client.assert`、`crypto.subtle`、`jwt`、`crypto.hmac.sha3`、`client.global.headers`、`client.variables`、`request.iteration()`、`request.templateValue()`，以及传给 `request.variables.set` 的数组（`collections are not supported`）。调用其中之一会以 `… is not supported in pre-request scripts` 结束脚本（数组的错误是 `collections are not supported`），请求不会发送。
 - `sleep()`、`setTimeout()`、`clearTimeout()`，以及请求前脚本顶层的 `await`。顶层 `await` 的错误是 `await is not supported in pre-request scripts`。

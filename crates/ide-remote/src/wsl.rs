@@ -184,8 +184,10 @@ pub fn wsl_config(
         })?;
     }
     let mut env = file_env.clone();
-    if ide_run::is_python_kind(&config.kind) && !command.env.contains_key("PYTHONUNBUFFERED") {
-        env.insert("PYTHONUNBUFFERED".into(), "1".into());
+    if ide_run::is_python_kind(&config.kind) {
+        for (key, value) in ide_run::PYTHON_ENV {
+            env.entry(key.into()).or_insert_with(|| value.into());
+        }
     }
     env.extend(command.env.clone());
     // The distribution keeps its own `PATH`: a value here is this machine's, or a `.env`
@@ -303,7 +305,7 @@ mod tests {
         assert_eq!(out.env["DATA"], "/mnt/c/proj/data");
         assert_eq!(out.env["SECRET"], "s3");
         assert_eq!(out.env["PYTHONUNBUFFERED"], "1");
-        assert_eq!(out.env["WSLENV"], "USERPROFILE/p:DATA:PYTHONUNBUFFERED:SECRET");
+        assert_eq!(out.env["WSLENV"], "USERPROFILE/p:DATA:PYCHARM_HOSTED:PYTHONUNBUFFERED:SECRET");
         assert_eq!(out.cwd.as_ref().map(|p| p.to_path_buf()), Some(Path::new("/work/proj").to_path_buf()));
         assert_eq!(out.extras.target, None);
         assert!(out.extras.env_files.is_empty());
@@ -341,7 +343,7 @@ mod tests {
         c.env.insert("WSLENV".into(), "DATA/p".into());
         c.env.insert("DATA".into(), "x".into());
         let out = wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), Some("A/u")).unwrap();
-        assert_eq!(out.env["WSLENV"], "A/u:DATA/p:PYTHONUNBUFFERED");
+        assert_eq!(out.env["WSLENV"], "A/u:DATA/p:PYCHARM_HOSTED:PYTHONUNBUFFERED");
         c.env.insert("PATH".into(), "/here/bin:/usr/bin".into());
         let out = wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), None).unwrap();
         assert!(!out.env.contains_key("PATH") && !out.env["WSLENV"].contains("PATH"), "{:?}", out.env);

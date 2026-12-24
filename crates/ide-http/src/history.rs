@@ -210,4 +210,16 @@ mod tests {
         let loaded = h.get("p1").unwrap();
         assert_eq!(loaded.pre_script.unwrap().logs, vec!["signed".to_owned(), "again".to_owned()]);
     }
+
+    #[test]
+    fn legacy_history_response_without_stopped_reads_as_false_and_stopped_round_trips() {
+        let json = r#"{"entry":{"id":"e1","timeMs":1.0,"name":null,"method":"GET","url":"http://x","status":200,"totalMs":3.0,"file":null,"error":null},"request":{"name":null,"method":"GET","url":"http://x","headers":[],"body":null},"response":{"status":200,"statusText":"OK","version":"HTTP/1.1","headers":[],"contentType":"text/event-stream","redirects":[],"body":"data: 1\n\n","size":9.0,"truncated":false,"ttfbMs":1.0,"totalMs":3.0},"script":null}"#;
+        let mut ex: HttpExchange = serde_json::from_str(json).unwrap();
+        assert!(!ex.response.as_ref().unwrap().stopped);
+        assert!(!serde_json::to_string(&ex).unwrap().contains("\"stopped\""));
+
+        ex.response.as_mut().unwrap().stopped = true;
+        let round_trip: HttpExchange = serde_json::from_str(&serde_json::to_string(&ex).unwrap()).unwrap();
+        assert!(round_trip.response.as_ref().unwrap().stopped);
+    }
 }

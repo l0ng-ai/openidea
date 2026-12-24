@@ -7,6 +7,7 @@
  */
 import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
+import { useDocumentationSettings, updateDocumentationSettings } from "@/platform/documentationSettings";
 import {
   MAX_CODE_INSIGHT_FILE_SIZE_MB,
   MAX_VERTICAL_SCROLL_OFFSET,
@@ -15,8 +16,8 @@ import {
 } from "@/platform/editorSettings";
 import { commands, isTauri } from "@/platform/ipc";
 import { Checkbox, Icon, Radio, type IconName } from "@/ui";
-import { Row, SearchLabel, Select } from "../../components/Form";
-import { useLabelMatch, useSearchQuery, useSetting } from "../../components/context";
+import { Row, SearchLabel, Select, Toggle } from "../../components/Form";
+import { useLabelMatch, useLiveExternal, usePageContext, useSearchQuery, useSetting } from "../../components/context";
 import { labelMatches } from "../../model/pages";
 import { editorPage } from "./kit";
 import { InlayHintsPanel, inlayHintLabels } from "./InlayHintsPanel";
@@ -106,6 +107,16 @@ function InlineCompletionLanguages() {
   return (
     <LanguageChecks k={`${P}.inlineCompletion.disabledLanguages`} label="Show inline completion for:" disabled={!on} />
   );
+}
+
+function QuickDocPopupToggle() {
+  const page = usePageContext();
+  const openInPopup = useDocumentationSettings((s) => s.openInPopup);
+  const preference = useLiveExternal(page.pageId, "openInPopup", openInPopup, async (value) => {
+    updateDocumentationSettings({ openInPopup: value });
+    return value;
+  });
+  return <Toggle label="Open quick documentation in popup" checked={preference.value} onChange={preference.set} />;
 }
 
 const WHEEL_ZOOM_LABEL = "Change font size with Ctrl/Command+Mouse Wheel";
@@ -424,7 +435,14 @@ const APPEARANCE = editorPage({
     },
     {
       title: "Code Assistance",
-      items: [{ t: "check", key: `${P}.appearance.intentionBulb`, label: "Show intention bulb" }],
+      items: [
+        { t: "check", key: `${P}.appearance.intentionBulb`, label: "Show intention bulb" },
+        {
+          t: "check",
+          key: `${P}.appearance.agentSelectionButton`,
+          label: "Show the Send to Agent button next to selected code",
+        },
+      ],
     },
   ],
 });
@@ -1130,7 +1148,20 @@ const CODE_EDITING = editorPage({
   id: "editor.codeEditing",
   title: "Code Editing",
   order: 21,
-  keywords: ["highlight", "quick documentation", "hover", "error", "diagnostic", "source", "tooltip"],
+  keywords: [
+    "highlight",
+    "quick documentation",
+    "hover",
+    "error",
+    "diagnostic",
+    "source",
+    "tooltip",
+    "popup",
+    "tool window",
+    "pin",
+    "keep this documentation",
+    "auto-update",
+  ],
   sections: [
     {
       title: "Highlight on Caret Movement",
@@ -1157,6 +1188,12 @@ const CODE_EDITING = editorPage({
               unit: "ms",
             },
           ],
+        },
+        {
+          t: "custom",
+          label: "Open quick documentation in popup",
+          keywords: ["popup", "F1", "tool window"],
+          component: QuickDocPopupToggle,
         },
       ],
     },

@@ -273,6 +273,29 @@ describe("expansion", () => {
     expect(r.text).toBe("    if () {\n      foo();\n      if (x) {\n          bar();\n      }\n    }");
   });
 
+  it("indents every $SELECTION$ line when the template is indented with spaces", () => {
+    const env = { selection: "a = 1\n    if a:\n        b()", selectionIndent: "    " };
+    const doc = "    a = 1";
+    const surround = (body: string) => apply(doc, expandTemplate({ body }, env).snippet, 4, doc.length).text;
+    expect(surround("with lock:\n    $SELECTION$")).toBe(
+      "    with lock:\n        a = 1\n        if a:\n            b()",
+    );
+    // A tab is one indent unit (two spaces here); spaces after it are kept as they are.
+    expect(surround("try:\n\twith lock:\n\t  $SELECTION$")).toBe(
+      "    try:\n      with lock:\n        a = 1\n        if a:\n            b()",
+    );
+    // Only the indentation is repeated, not the text before the selection.
+    expect(surround("with lock:\n    x; $SELECTION$")).toBe(
+      "    with lock:\n        x; a = 1\n        if a:\n            b()",
+    );
+    // A second copy on the line is indented like the first, whatever the first one ends with.
+    expect(surround("f($SELECTION$, $SELECTION$)")).toBe(
+      "    f(a = 1\n    if a:\n        b(), a = 1\n    if a:\n        b())",
+    );
+    const { preview } = expandTemplate({ body: "with lock:\n    $SELECTION$" }, env);
+    expect(preview).toBe("with lock:\n    a = 1\n    if a:\n        b()");
+  });
+
   it("escapes braces from selections and predefined values", () => {
     const e = expandTemplate({ body: "($EXPR$)$END$" }, { predefined: { EXPR: "{a: 1}" } });
     expect(apply("", e.snippet, 0).text).toBe("({a: 1})");
@@ -772,7 +795,7 @@ describe("editor context", () => {
     expect(suggestVariableName("new ArrayList<>()", "java")).toBe("arrayList");
     expect(suggestVariableName("self.items.iter()", "rust")).toBe("items");
     expect(suggestVariableName("loadUserProfile(id)", "python")).toBe("load_user_profile");
-    expect(suggestVariableName("fetchUsers()", "typescript")).toBe("fetchUsers");
+    expect(suggestVariableName("fetchUsers()", "typescript")).toBe("fetchUsersValue");
     expect(suggestVariableName("42", "typescript")).toBe("value");
     expect(suggestVariableName("args.Object", "csharp")).toBe("objectValue");
     expect(suggestVariableName("args.object", "java")).toBe("object");
@@ -786,6 +809,83 @@ describe("editor context", () => {
     expect(suggestVariableName("static_cast<int>(x)", "cpp")).toBe("value");
     expect(suggestVariableName("std::map<int, std::vector<int>>()", "cpp")).toBe("map");
     expect(suggestVariableName("Foo::Register()", "cpp")).toBe("registerValue");
+    expect(suggestVariableName("$user->getName()", "php")).toBe("name");
+    expect(suggestVariableName("$user?->first_name", "php")).toBe("first_name");
+    expect(suggestVariableName("new \\App\\UserService($db)", "php")).toBe("userService");
+    expect(suggestVariableName("$user", "php")).toBe("userValue");
+    expect(suggestVariableName("$data['id']", "php")).toBe("dataValue");
+    expect(suggestVariableName("$node->class", "php")).toBe("class");
+    expect(suggestVariableName("$this", "php")).toBe("thisValue");
+    expect(suggestVariableName("user($id)", "php")).toBe("user");
+    expect(suggestVariableName('"Hello\\nWorld $name"', "php")).toBe("value");
+    expect(suggestVariableName('"Hello\\nWorld\\nfoo"', "typescript")).toBe("value");
+  });
+
+  it.each([
+    ["typescript", "user(id)", "userValue"],
+    ["vue", "user", "userValue"],
+    ["typescript", "api.user(user)", "userValue"],
+    ["typescript", "max(...max)", "maxValue"],
+    ["typescript", "getUser({ user })", "userValue"],
+    ["typescript", "getUser(ok ? user : guest)", "userValue"],
+    ["typescript", "getUser(ok ? guest:user)", "userValue"],
+    ["typescript", "getUser(`${user}`)", "userValue"],
+    ["typescript", "getUser(`${ok ? `x` : user}`)", "userValue"],
+    ["typescript", "getUser({id:1,user:user})", "userValue"],
+    ["typescript", "user(userValue)", "userValueValue"],
+    ["typescript", "$(id)", "$Value"],
+    ["typescript", "(value + 1)", "result"],
+    ["typescript", "(value + result)", "resultValue"],
+    ["python", "user(id)", "user_value"],
+    ["python", 'get_user(f"{user}")', "user_value"],
+    ["python", 'get_user(f"{user=}")', "user_value"],
+    ["python", "get_user(user=user)", "user_value"],
+    ["python", "get_user({user: 1})", "user_value"],
+    ["java", "repo.user(user)", "userValue"],
+    ["java", "repo.user(id->user)", "userValue"],
+    ["csharp", "user(id)", "userValue"],
+    ["csharp", "repo.user(user:user)", "userValue"],
+    ["csharp", 'clock.date($"{date:yyyy-MM-dd}")', "dateValue"],
+    ["csharp", 'repo.user($"{(ok ? "a" : user)}")', "userValue"],
+    ["zig", "user(id)", "userValue"],
+  ])("doesn't hide a name the expression uses (%s: %s)", (language, expr, name) => {
+    expect(suggestVariableName(expr, language)).toBe(name);
+  });
+
+  it.each([
+    ["typescript", "this.user", "user"],
+    ["typescript", "api?.user(id)", "user"],
+    ["typescript", "getUser(userId, $user)", "user"],
+    ["typescript", 'getUser("user")', "user"],
+    ["typescript", "getUser({ user: 1 })", "user"],
+    ["typescript", "(1 + 2)", "value"],
+    ["python", "get_user(user=1)", "user"],
+    ["java", "user(id)", "user"],
+    ["java", 'api.user("/users/{user}")', "user"],
+    ["csharp", "repo.user(user: 1)", "user"],
+    ["csharp", "User(id)", "user"],
+    ["rust", "user(id)", "user"],
+    ["go", "user(id)", "user"],
+    ["kotlin", "user(id)", "user"],
+  ])("keeps a name the expression doesn't use or may reuse (%s: %s)", (language, expr, name) => {
+    expect(suggestVariableName(expr, language)).toBe(name);
+  });
+
+  it.each([
+    ["typescript", "api.delete(id)", "deleteValue"],
+    ["javascript", "x.function", "functionValue"],
+    ["python", "msg.from", "from_value"],
+    ["python", "x.lambda", "lambda_value"],
+    ["java", "x.getInt()", "intValue"],
+    ["rust", "x.ref()", "ref_value"],
+    ["kotlin", "x.getObject()", "objectValue"],
+    ["zig", "x.error", "errorValue"],
+    ["zig", "x.f32", "f32Value"],
+    ["typescript", "msg.from", "from"],
+    ["python", "api.delete(id)", "delete"],
+    ["java", "x.ref()", "ref"],
+  ])("avoids the language's own keywords (%s: %s)", (language, expr, name) => {
+    expect(suggestVariableName(expr, language)).toBe(name);
   });
 });
 

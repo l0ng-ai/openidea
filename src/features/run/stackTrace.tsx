@@ -16,6 +16,7 @@ import { ConsoleModel } from "./console";
 import { ConsoleView } from "./ConsoleView";
 import { findOutputLinks } from "./links";
 import { useRun } from "./store";
+import type { TestResults } from "./testing";
 import styles from "./StackTrace.module.css";
 import { tx } from "@/platform/i18n";
 import { readClipboardPlainText } from "@/platform/clipboard";
@@ -30,11 +31,21 @@ export interface TraceTab {
   model: ConsoleModel;
 }
 
+/** The results of a test report file (`importedTests.ts`). */
+export interface ImportedTestsTab {
+  kind: "tests";
+  id: string;
+  title: string;
+  results: TestResults;
+  /** What the report's suites printed outside the tree's groups. */
+  output: string[];
+}
+
 /**
- * A tab of the Run tool window that is not a run session: a stack trace, a thread dump, or the
- * counters or a heap snapshot of a .NET program.
+ * A tab of the Run tool window that is not a run session: a stack trace, a thread dump, the
+ * counters or a heap snapshot of a .NET program, or imported test results.
  */
-export type StackTraceTab = TraceTab | ThreadDumpTab | DotnetCountersTab | GcHeapTab;
+export type StackTraceTab = TraceTab | ThreadDumpTab | DotnetCountersTab | GcHeapTab | ImportedTestsTab;
 
 interface StackTraceState {
   tabs: StackTraceTab[];

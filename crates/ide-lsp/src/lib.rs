@@ -77,6 +77,7 @@ pub use inspect::{CheckedServer, DocumentCheck, FileInspection, InspectHost, Ins
 pub use java_build_coordinator::JavaBuildCoordinator;
 pub use jdtls::exception_breakpoints::JdtExceptionBreakpoints;
 pub use jdtls::jvm_inspect::JdtJvmInspector;
+pub use jdtls::redefine::JdtClassRedefiner;
 pub use jdtls::stream_trace::JdtStreamTracer;
 pub use kotlin_lsp::{ANDROID_SOURCE_SET, KotlinDebugServer, KotlinDebugUnavailable};
 pub use launch::{LaunchError, Launcher, ProcessLauncher};
@@ -116,12 +117,15 @@ use text::{DocText, Encoding};
 use types::*;
 
 const DART_SERVER: &str = "dart";
+/// The server that reports a JSON document's schemas ([`LspManager::document_schemas`]).
+const JSON_SERVER: &str = "vscode-json-language-server";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const ON_TYPE_FORMAT_TIMEOUT: Duration = Duration::from_secs(3);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
 const LONG_TIMEOUT: Duration = Duration::from_secs(30);
-/// An explicit Find Usages in Java (#7376): searching a large workspace's sources takes jdtls
-/// longer than other requests, and the user cancels it from the Find tool window instead.
+/// Explicit project-wide Find/Show Usages (#7376): a large workspace (e.g. jdtls or Roslyn's
+/// first solution compilation) can take longer than `LONG_TIMEOUT`, and the user cancels it from
+/// the Find tool window or popup instead.
 const USAGES_TIMEOUT: Duration = Duration::from_secs(300);
 /// Finding out which usages write the symbol: the usages are shown already, so it has to be short.
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1916,6 +1920,8 @@ impl LspManager {
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
+            workspace_projects: Default::default(),
+            roslyn_projects_loaded: Default::default(),
         };
         if !server.set_initializing(run.clone()) {
             Self::kill_peer(&server, &peer).await;
@@ -1936,11 +1942,14 @@ impl LspManager {
         }
         if server.name == roslyn::NAME {
             let root = server.root.clone();
-            let (projects, unresolved) =
+            let startup =
                 tokio::task::spawn_blocking(move || roslyn::startup_projects(&root)).await.unwrap_or_default();
-            run.opened_projects.lock().extend(unresolved);
-            if !projects.is_empty() {
-                let projects: Vec<_> = projects.iter().map(|p| uri::path_to_uri_string(p)).collect();
+            run.opened_projects.lock().extend(startup.unresolved);
+            if startup.has_workspace_projects {
+                run.workspace_projects.store(true, Ordering::Release);
+            }
+            if !startup.outside.is_empty() {
+                let projects: Vec<_> = startup.outside.iter().map(|p| uri::path_to_uri_string(p)).collect();
                 if let Err(e) = peer.notify("project/open", json!({ "projects": projects })) {
                     tracing::debug!("{}: project/open: {e}", server.name);
                 }
@@ -1964,8 +1973,8 @@ impl LspManager {
                     for a in
                         d.servers.iter_mut().filter(|a| a.server.id == server.id && a.opened_gen != Some(generation))
                     {
-                        if open_close && let Err(e) = peer.notify("textDocument/didOpen", params.clone()) {
-                            tracing::debug!("{}: didOpen: {e}", server.name);
+                        if open_close {
+                            user_did_open(&server, &run, &d.path, &d.uri, params.clone());
                         }
                         a.opened_gen = Some(generation);
                         reopened.push(*id);
@@ -3861,11 +3870,17 @@ impl LspManager {
                 }
             }
         }
+        if project_wide && targets.iter().all(|t| t.server.roslyn_loading_workspace(&t.run)) {
+            return Err(IdeError::unavailable("C# workspace is still loading"));
+        }
         let single = targets.len() == 1;
         let java = project_wide && snap.language.as_str() == "java";
         let requests = targets.iter().map(|t| {
             let (snap, cancel) = (&snap, &cancel);
             async move {
+                if t.server.roslyn_loading_workspace(&t.run) {
+                    return (t, Ok(scope::Widened::only(Vec::new(), true, &t.server)));
+                }
                 // The Angular server searches the file's own project only: more open
                 // files don't widen it.
                 let angular = t.server.name == angular::SERVER;
@@ -3873,8 +3888,13 @@ impl LspManager {
                 let query = || async move {
                     let mut params = snap.pos_params(t, pos);
                     params["context"] = json!({ "includeDeclaration": include_declaration });
+                    let timeout = if project_wide && (java || t.server.name == roslyn::NAME) {
+                        USAGES_TIMEOUT
+                    } else {
+                        LONG_TIMEOUT
+                    };
                     let locs: Option<Vec<lsp::Location>> =
-                        self.call(t, "textDocument/references", params, Some(cancel), LONG_TIMEOUT).await?;
+                        self.call(t, "textDocument/references", params, Some(cancel), timeout).await?;
                     let conv = self.conv(t.enc());
                     Ok(locs.unwrap_or_default().iter().filter_map(|l| conv.location(l)).collect::<Vec<Location>>())
                 };
@@ -5276,6 +5296,9 @@ impl LspManager {
                     if let Err(e) = run.peer.notify("project/open", json!({ "projects": uris })) {
                         tracing::debug!("{}: project/open: {e}", s.name);
                     } else {
+                        if new.iter().any(|p| roslyn::is_roslyn_project(p)) {
+                            run.workspace_projects.store(true, Ordering::Release);
+                        }
                         opened.extend(new);
                         changes.extend(stale.iter().map(|p| (p, Change::Changed)));
                     }
@@ -5540,21 +5563,24 @@ impl LspManager {
     pub async fn inlay_hints(&self, doc: DocId, range: Range) -> IdeResult<Vec<InlayHint>> {
         let (snap, targets) = self.doc_targets(doc, "inlay hints", |c| c.has("inlayHintProvider")).await?;
         let angular = angular::serves_inlay_hints(snap.language.as_str(), snap.text.as_str());
-        let requests = targets.iter().filter(|t| angular || t.server.name != angular::SERVER).map(|t| {
-            let params = json!({ "textDocument": snap.ident(), "range": snap.range(t, range) });
-            async move {
-                (
-                    t,
-                    self.call_retrying::<_, Option<Vec<lsp::InlayHint>>>(
+        let requests = targets
+            .iter()
+            .filter(|t| (angular || t.server.name != angular::SERVER) && !t.server.roslyn_loading_workspace(&t.run))
+            .map(|t| {
+                let params = json!({ "textDocument": snap.ident(), "range": snap.range(t, range) });
+                async move {
+                    (
                         t,
-                        "textDocument/inlayHint",
-                        params,
-                        DEFAULT_TIMEOUT,
+                        self.call_retrying::<_, Option<Vec<lsp::InlayHint>>>(
+                            t,
+                            "textDocument/inlayHint",
+                            params,
+                            DEFAULT_TIMEOUT,
+                        )
+                        .await,
                     )
-                    .await,
-                )
-            }
-        });
+                }
+            });
         let mut out = Outcome::new();
         for (t, r) in join_all(requests).await {
             match r {
@@ -5587,11 +5613,14 @@ impl LspManager {
 
     pub async fn semantic_tokens(&self, doc: DocId) -> IdeResult<Option<SemanticTokens>> {
         let snap = self.snapshot(doc)?;
-        let targets = self
+        let targets: Vec<_> = self
             .doc_ready_targets(&snap, &snap.servers, |c| {
                 (c.semantic_tokens_full() || c.semantic_tokens_range()) && c.semantic_legend.is_some()
             })
-            .await;
+            .await
+            .into_iter()
+            .filter(|t| !t.server.roslyn_loading_workspace(&t.run))
+            .collect();
         let Some(t) = targets.iter().find(|t| t.caps().semantic_tokens_full()).or(targets.first()) else {
             return Ok(None);
         };
@@ -5631,9 +5660,12 @@ impl LspManager {
         cancel: CancellationToken,
     ) -> IdeResult<Option<SemanticTokens>> {
         let snap = self.snapshot(doc)?;
-        let targets = self
+        let targets: Vec<_> = self
             .doc_ready_targets(&snap, &snap.servers, |c| c.semantic_tokens_range() && c.semantic_legend.is_some())
-            .await;
+            .await
+            .into_iter()
+            .filter(|t| !t.server.roslyn_loading_workspace(&t.run))
+            .collect();
         let Some(t) = targets.first() else { return Ok(None) };
         let params = json!({ "textDocument": snap.ident(), "range": snap.range(t, range) });
         let r: Option<Value> =
@@ -5718,7 +5750,7 @@ impl LspManager {
     /// counts are left out; its reference counts always are, as Code Vision counts usages itself.
     pub async fn code_lens(&self, doc: DocId, implementations: bool) -> IdeResult<Vec<CodeLens>> {
         let (snap, targets) = self.doc_targets(doc, "code lens", |c| c.has("codeLensProvider")).await?;
-        let requests = targets.iter().map(|t| {
+        let requests = targets.iter().filter(|t| !t.server.roslyn_loading_workspace(&t.run)).map(|t| {
             let params = json!({ "textDocument": snap.ident() });
             async move {
                 let lenses = self
@@ -5807,6 +5839,36 @@ impl LspManager {
             }
         }
         out.finish(Vec::new())
+    }
+
+    /// The URLs of the schemas the JSON or YAML server checks the document against; none when no
+    /// schema applies to it.
+    pub async fn document_schemas(&self, doc: DocId) -> IdeResult<Vec<String>> {
+        let snap = self.snapshot(doc)?;
+        let servers: Vec<_> = snap
+            .servers
+            .iter()
+            .filter(|s| [JSON_SERVER, compose::SERVER].contains(&s.name.as_str()))
+            .cloned()
+            .collect();
+        let Some(t) = self.doc_ready_targets(&snap, &servers, |_| true).await.pop() else {
+            return Err(unsupported(&servers, "JSON schemas"));
+        };
+        let params = json!([snap.uri]);
+        if t.server.name == JSON_SERVER {
+            #[derive(serde::Deserialize)]
+            struct Status {
+                schemas: Vec<String>,
+            }
+            Ok(self.call::<_, Status>(&t, "json/languageStatus", params, None, DEFAULT_TIMEOUT).await?.schemas)
+        } else {
+            #[derive(serde::Deserialize)]
+            struct Schema {
+                uri: String,
+            }
+            let schemas: Vec<Schema> = self.call(&t, "yaml/get/jsonSchema", params, None, DEFAULT_TIMEOUT).await?;
+            Ok(schemas.into_iter().map(|s| s.uri).collect())
+        }
     }
 
     /// The colors the servers find in the document (`textDocument/documentColor`), each tagged with
@@ -5953,28 +6015,15 @@ impl LspManager {
         Ok(CallHierarchy { root, items: out, incomplete })
     }
 
-    /// The type at `pos` as the server's type hierarchy names it (with its `detail`, the
-    /// package for Java); `None` when there is no type there.
-    pub async fn prepare_type_hierarchy(&self, doc: DocId, pos: Pos) -> IdeResult<Option<HierarchyItem>> {
-        let (snap, targets) = self.doc_targets(doc, "type hierarchy", |c| c.has("typeHierarchyProvider")).await?;
-        let t = &targets[0];
-        let items: Option<Vec<serde_json::Value>> =
-            self.call(t, "textDocument/prepareTypeHierarchy", snap.pos_params(t, pos), None, DEFAULT_TIMEOUT).await?;
-        let conv = self.conv(t.enc());
-        Ok(items
-            .unwrap_or_default()
-            .iter()
-            .filter_map(convert::type_item_from_json)
-            .find_map(|i| convert::type_item(&conv, &i)))
-    }
-
+    /// `rooted`: also resolves the type it is for, which can take another request.
     pub async fn type_hierarchy(
         &self,
         doc: DocId,
         pos: Pos,
         direction: HierarchyDirection,
+        rooted: bool,
         cancel: CancellationToken,
-    ) -> IdeResult<Vec<HierarchyItem>> {
+    ) -> IdeResult<TypeHierarchy> {
         let (snap, targets) = self.doc_targets(doc, "type hierarchy", |c| c.has("typeHierarchyProvider")).await?;
         let t = &targets[0];
         let cancel = Some(&cancel);
@@ -5983,6 +6032,27 @@ impl LspManager {
         let items: Option<Vec<serde_json::Value>> =
             self.call(t, "textDocument/prepareTypeHierarchy", snap.pos_params(t, pos), cancel, DEFAULT_TIMEOUT).await?;
         let items = items.filter(|i| !i.is_empty()).ok_or_else(no_hierarchy_target)?;
+        // Several candidates share the list: none of them is the type it is for.
+        let mut root = match items.as_slice() {
+            [item] if rooted => {
+                convert::type_item_from_json(item).and_then(|i| convert::type_item(&self.conv(t.enc()), &i))
+            }
+            _ => None,
+        };
+        if let Some(root) = &mut root {
+            // On a constructor or method, jdtls names the type but gives the member's place.
+            if items[0]["data"]["method"].is_string() {
+                let params = json!({ "textDocument": { "uri": items[0]["uri"] } });
+                let symbols: Option<lsp::DocumentSymbolResponse> =
+                    self.call(t, "textDocument/documentSymbol", params, cancel, DEFAULT_TIMEOUT).await.ok().flatten();
+                let outline = symbols.map(|r| convert::document_symbols(&self.conv(t.enc()), &root.path, r));
+                if let Some(ty) = declaring(&outline.unwrap_or_default(), root.selection_range.start) {
+                    root.range = ty.range;
+                    root.selection_range = ty.selection_range;
+                }
+            }
+            self.use_open_jdt_source(&snap, &mut root.path, &mut root.uri);
+        }
         let method = match direction {
             HierarchyDirection::Incoming => "typeHierarchy/supertypes",
             HierarchyDirection::Outgoing => "typeHierarchy/subtypes",
@@ -6000,8 +6070,8 @@ impl LspManager {
                     .filter_map(|i| convert::type_item(&conv, &i)),
             );
         }
-        self.note_virtual(&t.server, out.iter().map(|i| i.uri.as_deref()));
-        Ok(out)
+        self.note_virtual(&t.server, out.iter().chain(&root).map(|i| i.uri.as_deref()));
+        Ok(TypeHierarchy { root, items: out })
     }
 
     // ---- virtual documents ----
@@ -6781,8 +6851,12 @@ impl LspManager {
     /// A server enabled again shadows the fallbacks attached in its place, and a
     /// fallback that took over may replace a server attached earlier: they leave the
     /// open documents, and stop once no document uses them. So do the servers of a
-    /// loose file that is no longer trusted.
+    /// loose file that is no longer trusted. A document whose project got another instance
+    /// (a build left the shared java-analyzer) leaves the former one, which keeps running
+    /// as it does when the document closes.
     async fn detach_shadowed_fallbacks(&self) {
+        // As in `attach_fallbacks`: no other pass moves a document between the choice and the move.
+        let gate = self.injections.gate.lock();
         let open: Vec<(DocId, LanguageId, PathBuf)> = self
             .docs
             .lock()
@@ -6794,14 +6868,21 @@ impl LspManager {
         for (id, language, path) in open {
             let configs = self.language_servers(&language);
             let wanted = self.servers_for(&language, &path);
+            let library = self.is_library(&path);
             let docs = self.docs.lock();
             let Some(d) = docs.get(&id) else { continue };
+            // A library source has no project of its own: it stays on the server it has.
+            let moved = |former: &Server| {
+                let attached = |s: &Arc<Server>| d.servers.iter().any(|a| a.server.id == s.id);
+                !library && wanted.iter().any(|w| w.name == former.name && attached(w))
+            };
             let gone: Vec<ide_core::ServerId> = d
                 .servers
                 .iter()
                 .filter(|a| {
                     !wanted.iter().any(|w| w.id == a.server.id)
                         && (!self.may_serve(&path)
+                            || moved(&a.server)
                             || a.server.config.dynamic_documents
                             || configs.iter().any(|c| (c.fallback || c.joins.is_some()) && c.name == a.server.name)
                             || configs.iter().any(|c| c.replaces.contains(&a.server.name))
@@ -6817,6 +6898,7 @@ impl LspManager {
             return;
         }
         let mut detached: Vec<Arc<Server>> = Vec::new();
+        let mut moved: Vec<(Arc<Server>, PathBuf)> = Vec::new();
         {
             let mut docs = self.docs.lock();
             for (id, gone) in shadowed {
@@ -6825,26 +6907,45 @@ impl LspManager {
                     d.servers.drain(..).partition(|a| gone.contains(&a.server.id));
                 d.servers = staying;
                 for a in leaving {
+                    let successor = d.servers.iter().find(|s| s.server.name == a.server.name).map(|s| s.server.clone());
                     if let Some(run) = a.server.running()
                         && a.opened_gen == Some(run.generation)
                         && (a.server.config.dynamic_documents || run.caps.read().open_close)
-                        && let Err(e) =
-                            run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } }))
                     {
-                        tracing::debug!("{}: didClose: {e}", a.server.name);
+                        if successor.is_some() {
+                            a.server.drop_late_diagnostics(&d.path, run.generation);
+                        }
+                        if let Err(e) =
+                            run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } }))
+                        {
+                            tracing::debug!("{}: didClose: {e}", a.server.name);
+                        }
                     }
+                    a.server.forget_diagnostics(&d.path);
                     self.sink.emit(ide_core::IdeEvent::Diagnostics {
                         path: d.path.clone().into(),
                         source: a.server.name.clone(),
                         items: Vec::new(),
                     });
-                    if !detached.iter().any(|s| s.id == a.server.id) {
+                    if (successor.is_none() || a.server.config.fallback)
+                        && !detached.iter().any(|s| s.id == a.server.id)
+                    {
                         detached.push(a.server);
                     }
+                    moved.extend(successor.map(|s| (s, d.path.clone())));
                 }
             }
             let in_use = |s: &Arc<Server>| docs.values().any(|d| d.servers.iter().any(|a| a.server.id == s.id));
             detached.retain(|s| !in_use(s));
+        }
+        drop(gate);
+        // Clearing what the former server showed also cleared what the new one reported by now.
+        for (server, path) in moved {
+            let items = server.diagnostics_for(&path);
+            if !items.is_empty() {
+                let encoding = server.running().map(|r| r.caps.read().encoding).unwrap_or_default();
+                self.emit_diagnostics(&server, path, items, encoding);
+            }
         }
         if detached.is_empty() {
             return;
@@ -7129,6 +7230,17 @@ fn source_actions_only(only: &[String]) -> bool {
     !only.is_empty() && only.iter().all(|k| k == "source" || k.starts_with("source."))
 }
 
+/// The symbol declaring the member named at `member`.
+fn declaring(outline: &[OutlineItem], member: Pos) -> Option<&OutlineItem> {
+    outline.iter().find_map(|i| {
+        if i.children.iter().any(|c| c.selection_range.start == member) {
+            Some(i)
+        } else {
+            declaring(&i.children, member)
+        }
+    })
+}
+
 /// Preparing a call / type hierarchy found no symbol at the position: the UI
 /// then retries at the enclosing declaration.
 fn no_hierarchy_target() -> IdeError {
@@ -7372,6 +7484,8 @@ mod jdt_origin_tests {
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
+            workspace_projects: Default::default(),
+            roslyn_projects_loaded: Default::default(),
         };
         assert!(server.mark_ready(generation, run.clone()));
         Target::new(server, run)
@@ -7582,6 +7696,8 @@ mod stale_generation_state_tests {
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
+            workspace_projects: Default::default(),
+            roslyn_projects_loaded: Default::default(),
         };
         assert!(server.mark_ready(generation, run));
         generation

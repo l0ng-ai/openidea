@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { onActionExecuted, registerAction } from "@/platform/actions";
 import { hoistRefusal } from "@/editor/refactor/introduce";
 import { activeEditor } from "@/editor/api";
@@ -18,6 +18,7 @@ import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { cursorCharRight, history, redo, standardKeymap, undo } from "@codemirror/commands";
 import { nextOccurrence, occurrenceSearch } from "@/editor/core/cm/editing";
 import { hasLinkedSnippetField } from "@/editor/core/cm/linkedSnippet";
+import { linkedTags } from "@/editor/core/cm/linkedTags";
 import { completedSyntaxState } from "@/test/syntax";
 import { languages } from "@codemirror/language-data";
 import {
@@ -41,6 +42,8 @@ import {
   templatesAt,
 } from "../editor";
 import { promptAbbreviation } from "../emmet/AbbreviationDialog";
+import { loadEmmet } from "../emmet/model";
+import { updateEmmetSettings } from "../emmet/store";
 import { userNameFromPath } from "../userName";
 import { closeChooser, useChooser } from "../popup/store";
 import { lspDoc } from "@/editor/lsp/lsp";
@@ -50,7 +53,18 @@ import { setInvokeRoute } from "@/platform/tauriCore";
 import { completionExtension } from "@/editor/lsp/completion";
 import { tabKeymap } from "@/editor/core/cm/smartKeys";
 import { liveTemplates, removeTemplate, saveTemplate } from "../live/store";
-import { updatePostfixSettings } from "../postfix/store";
+import {
+  removeCustomPostfixTemplate,
+  resetPostfixOverride,
+  saveCustomPostfixTemplate,
+  savePostfixOverride,
+  updatePostfixSettings,
+} from "../postfix/store";
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: (await import("@/test/channel")).TestChannel,
+}));
 
 const MODES: Record<string, string> = {
   typescript: "TypeScript",
@@ -63,6 +77,10 @@ const MODES: Record<string, string> = {
   cpp: "C++",
   php: "PHP",
   ruby: "Ruby",
+  html: "HTML",
+  xml: "XML",
+  typescriptreact: "TSX",
+  kotlin: "Kotlin",
 };
 
 let view: EditorView | null = null;
@@ -371,6 +389,53 @@ describe("Tab expansion", () => {
   });
 });
 
+describe("postfix templates that compare the expression", () => {
+  const BEFORE: Record<string, string> = {
+    java: "class A { void f() {\n",
+    go: "package a\nfunc f() {\n",
+    kotlin: "fun f() {\n",
+    csharp: "class A { void F() {\n",
+  };
+  /** The first line of the template expanded on the widest expression. */
+  const head = async (language: string, code: string) => {
+    const before = BEFORE[language] ?? "";
+    const v = await editor(language, before + code);
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    const req = useChooser.getState().request;
+    if (req) req.onPick(req.items.at(-1)!, "");
+    await tick();
+    return v.state.doc.toString().slice(before.length).split("\n")[0];
+  };
+
+  it.each([
+    ["typescript", "a ?? b.null", "if ((a ?? b) == null) {"],
+    ["typescript", "a || b.nn", "if ((a || b) != null) {"],
+    ["typescript", "a && b.notnull", "if ((a && b) != null) {"],
+    ["typescript", "a || b.fori", "for (let i = 0; i < (a || b); i++) {"],
+    ["typescript", "a || b.cast", "((a || b) as )"],
+    ["typescript", "a?.b.null", "if (a?.b == null) {"],
+    ["typescript", "xs.length - n.fori", "for (let i = 0; i < xs.length - n; i++) {"],
+    ["java", "c ? a : b.null", "if ((c ? a : b) == null) {"],
+    ["java", "c ? a : b.notnull", "if ((c ? a : b) != null) {"],
+    ["java", "c ? a : b.fori", "for (int i = 0; i < (c ? a : b); i++) {"],
+    ["java", "new Box<String>().nn", "if (new Box<String>() != null) {"],
+    ["python", "a or b.ifn", "if (a or b) is None:"],
+    ["python", "a if c else b.ifnn", "if (a if c else b) is not None:"],
+    ["python", "a or b.null", "if (a or b) is None:"],
+    ["python", "a or b.nn", "if (a or b) is not None:"],
+    ["python", "a + b.nn", "if a + b is not None:"],
+    ["go", "a || b.nil", "if (a || b) == nil {"],
+    ["go", "a + b.fori", "for i := 0; i < a + b; i++ {"],
+    ["kotlin", "a && b.null", "if ((a && b) == null) {"],
+    ["kotlin", "a || b.fori", "for (i in 0 until (a || b)) {"],
+    ["kotlin", "a && b.cast", "((a && b) as )"],
+    ["csharp", "a && b.null", "if ((a && b) == null)"],
+    ["csharp", "await F().null", "if (await F() == null)"],
+  ])("%s: %s", async (language, code, expected) => {
+    expect(await head(language, code)).toBe(expected);
+  });
+});
+
 describe("Go postfix templates", () => {
   const expand = async (code: string, signature = "func f() error", rest = "") => {
     const before = `package a\n\n${signature} {\n\t${code}`;
@@ -460,6 +525,25 @@ it.each([
   expect(expandPostfixAtCaret(v)).toBe(true);
   await tick();
   expect(v.state.doc.toString()).toBe(expected);
+});
+
+it("keeps the indentation of a multi-line expression in a custom postfix template indented with spaces", async () => {
+  const id = "custom.py.lock";
+  saveCustomPostfixTemplate({
+    id,
+    group: "py",
+    key: "lock",
+    description: "",
+    body: "with lock:\n    $EXPR$$END$",
+  });
+  try {
+    const v = await editor("python", "def f():\n    foo(\n        a,\n    ).lock");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("def f():\n    with lock:\n        foo(\n            a,\n        )");
+  } finally {
+    removeCustomPostfixTemplate(id);
+  }
 });
 
 describe("C# postfix templates", () => {
@@ -598,6 +682,95 @@ describe("C and C++ postfix templates", () => {
   });
 });
 
+describe("PHP postfix templates", () => {
+  /** The function body after expanding `code` on Tab, or null when nothing expands. */
+  async function expand(code: string, after = "", before = "<?php\nfunction f() {\n    ") {
+    const v = await editor("php", `${before}${code}${after}\n}\n`, before.length + code.length, [
+      indentUnit.of("    "),
+    ]);
+    if (!expandPostfixAtCaret(v)) return null;
+    await tick();
+    return v.state.doc.toString().slice(before.length, -"\n}\n".length);
+  }
+
+  it.each([
+    ["$user.if", "if ($user) {\n        \n    }"],
+    ["$user->isActive().else", "if (!$user->isActive()) {\n        \n    }"],
+    ["$user?->name.nn", "if ($user?->name !== null) {\n        \n    }"],
+    ["$row['id'].null", "if ($row['id'] === null) {\n        \n    }"],
+    ["if ($row['id'].isset", "if (isset($row['id'])"],
+    ["$user->getName().var", "$name = $user->getName();"],
+    ["new \\App\\UserService($db).var", "$userService = new \\App\\UserService($db);"],
+    ["$users.foreach", "foreach ($users as $item) {\n        \n    }"],
+    ["$users.forek", "foreach ($users as $key => $item) {\n        \n    }"],
+    ["count($users).fori", "for ($i = 0; $i < count($users); $i++) {\n        \n    }"],
+    ["\\App\\Models\\User::find($id).return", "return \\App\\Models\\User::find($id);"],
+    ["'text'.echo", "echo 'text';"],
+    ['"Hi $name".echo', 'echo "Hi $name";'],
+    [
+      "$client->send().try",
+      "try {\n        $client->send();\n    } catch (\\Exception $e) {\n        throw $e;\n    }",
+    ],
+    ["return $kind.match", "return match ($kind) {\n        \n    }"],
+  ])("%s", async (code, expanded) => {
+    expect(await expand(code)).toBe(expanded);
+  });
+
+  it("does not expand in strings, comments and HTML, or statements inside an expression", async () => {
+    expect(await expand("'$user.if", "'")).toBeNull();
+    expect(await expand('"$user.if', '"')).toBeNull();
+    expect(await expand("echo <<<EOT\n$user.par", "\nEOT;")).toBeNull();
+    expect(await expand("// $user.if")).toBeNull();
+    expect(await expand("`tar $name.count", "`;")).toBeNull();
+    expect(await expand("return $user.if")).toBeNull();
+    expect(await expand("user.if", "", "<p>")).toBeNull();
+    expect(await expand("$user . if")).toBeNull();
+  });
+
+  it("names loop variables that the expression and the loops around it don't use", async () => {
+    const inItems = "<?php\nforeach ($items as $item) {\n    ";
+    const inRows = "<?php\nfor ($i = 0; $i < 9; $i++) {\n    ";
+    expect(await expand("$item->children.foreach")).toContain("foreach ($item->children as $child)");
+    expect(await expand("$rows.foreach", "", inItems)).toContain("foreach ($rows as $child)");
+    expect(await expand("$rows.forek", "", inItems)).toContain("foreach ($rows as $key => $child)");
+    expect(await expand("count($rows[$i]).fori")).toContain("for ($j = 0; $j < count($rows[$i]); $j++)");
+    expect(await expand("count($cols).fori", "", inRows)).toContain("for ($j = 0; $j < count($cols); $j++)");
+    const nested = "<?php\nforeach ($a as $item) {\n    foreach ($item->b as $child) {\n    ";
+    expect(await expand("$child->c.foreach", "", nested)).toContain("foreach ($child->c as $child2)");
+    const taken = "<?php\nfunction f($item, $rows) {\n    ";
+    expect(await expand("$rows.foreach", "", taken)).toContain("foreach ($rows as $child)");
+    const inWhile = "<?php\nwhile ($i < 3) {\n    ";
+    expect(await expand("count($rows).fori", "", inWhile)).toContain("for ($j = 0;");
+    expect(await expand("$b.foreach", "", "<?php\nforeach ($a as $item) {\n}\n")).toContain("$b as $item");
+  });
+
+  it("completes after a key is started, not on the concatenation dot", async () => {
+    const labels = async (code: string, explicit = false) => {
+      const v = await editor("php", `<?php\n${code}`);
+      const found = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, explicit));
+      return found?.options.map((o) => o.label) ?? [];
+    };
+    expect(await labels("$name.")).toEqual([]);
+    expect(await labels("$name.i")).toContain("isset");
+    expect(await labels("$name.", true)).toContain("isset");
+  });
+
+  it("puts parentheses around a compound expression", async () => {
+    const templates = async (code: string) => {
+      const doc = `<?php\n${code}`;
+      const v = await editor("php", doc, doc.length, [indentUnit.of("    ")]);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      return v;
+    };
+    const v = await templates("$a.$b.else");
+    await tick();
+    expect(v.state.doc.toString()).toBe("<?php\nif (!($a.$b)) {\n    \n}");
+    const w = await templates("$a ?? $b.nn");
+    await tick();
+    expect(w.state.doc.toString()).toBe("<?php\nif (($a ?? $b) !== null) {\n    \n}");
+  });
+});
+
 describe("user postfix templates", () => {
   afterEach(() => updatePostfixSettings({ custom: [] }));
 
@@ -622,6 +795,55 @@ describe("user postfix templates", () => {
     expect(v.state.doc.toString()).toBe(
       "class A { void f() {\n  ModelRoutesVo modelRoutesVo = new ModelRoutesVo();\n} }",
     );
+  });
+});
+
+describe("postfix customization and expression types", () => {
+  afterEach(() => updatePostfixSettings({ custom: [], overrides: {} }));
+
+  it("expands an edited built-in template and restores it", async () => {
+    savePostfixOverride("ts.if", { key: "when", description: "when expr", body: "when ($EXPR$) {$END$}" });
+    const v = await editor("typescript", "ready.when");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("when (ready) {}");
+    v.destroy();
+
+    resetPostfixOverride("ts.if");
+    const w = await editor("typescript", "ready.if");
+    expect(expandPostfixAtCaret(w)).toBe(true);
+    await tick();
+    expect(w.state.doc.toString()).toContain("if (ready) {");
+  });
+
+  it("filters postfix templates by expression type in Tab and completion", async () => {
+    updatePostfixSettings({
+      custom: [
+        {
+          id: "custom.ts.shout",
+          group: "ts",
+          key: "shout",
+          description: "Upper case",
+          body: "$EXPR$.toUpperCase()$END$",
+          expressionTypes: ["string"],
+        },
+      ],
+    });
+    const v = await editor("typescript", '"hi".shout');
+    const matched = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, false));
+    expect(matched?.options.map((option) => option.label)).toContain("shout");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe('"hi".toUpperCase()');
+    v.destroy();
+
+    const w = await editor("typescript", "count.shout");
+    expect(expandPostfixAtCaret(w)).toBe(false);
+    const unmatched = await templateCompletionSource(new CompletionContext(w.state, w.state.doc.length, false));
+    expect(unmatched).not.toBeNull();
+    const labels = unmatched!.options.map((option) => option.label);
+    expect(labels).not.toContain("shout");
+    expect(labels).toContain("par");
   });
 });
 
@@ -1139,6 +1361,139 @@ describe("surround with emmet", () => {
   });
 });
 
+describe("surround with a tag", () => {
+  async function chooser(language: string, doc: string, selection: string, templatesOnly = false) {
+    const v = await editor(language, doc, 0, [linkedTags, history()]);
+    const from = doc.indexOf(selection);
+    v.dispatch({ selection: EditorSelection.range(from, from + selection.length) });
+    surroundWith(v, null, templatesOnly);
+    const { items, onPick } = useChooser.getState().request!;
+    return { v, tag: items.find((i) => i.label === "T"), onPick };
+  }
+
+  it.each([
+    ["html", "<p>see here now</p>", "here", '<p>see <a title="b c">here</a> now</p>'],
+    ["xml", "<r><i/></r>", "<i/>", '<r><a title="b c"><i/></a></r>'],
+    [
+      "typescriptreact",
+      "const a = <p>see here now</p>;",
+      "see here now",
+      'const a = <p><a title="b c">see here now</a></p>;',
+    ],
+    ["typescriptreact", "const a = <p>see <b/> now</p>;", "<b/>", 'const a = <p>see <a title="b c"><b/></a> now</p>;'],
+    ["typescriptreact", "f(<p/>);", "<p/>", 'f(<a title="b c"><p/></a>);'],
+  ])("types the name and attributes in %s: %s", async (language, doc, selection, expected) => {
+    const { v, tag, onPick } = await chooser(language, doc, selection);
+    onPick(tag!, "");
+    await tick();
+    for (const c of 'a title="b c"') v.dispatch({ ...v.state.replaceSelection(c), userEvent: "input.type" });
+    expect(v.state.doc.toString()).toBe(expected);
+    expect(tab(v)).toBe(true);
+    expect(v.state.sliceDoc(0, v.state.selection.main.head).endsWith("</a>")).toBe(true);
+  });
+
+  it.each([
+    ["<p>x</p>", true, true],
+    ["<p>x</p>", false, true],
+    ["f(b)", true, false],
+    ["f(b)", false, false],
+  ])("is offered in JSX without Emmet: %s, templates only %s → %s", async (selection, templatesOnly, offered) => {
+    updateEmmetSettings({ enabled: false });
+    try {
+      const doc = "const a = n < 1 ? <p>x</p> : f(b);";
+      const { tag } = await chooser("typescriptreact", doc, selection, templatesOnly);
+      expect(!!tag).toBe(offered);
+    } finally {
+      updateEmmetSettings({ enabled: true });
+    }
+  });
+});
+
+describe("Emmet expansion settings", () => {
+  beforeAll(() => loadEmmet());
+  const reset = () => updateEmmetSettings({ enabled: true, expandKey: "Tab", expandUnknown: true });
+  afterEach(() => reset());
+
+  it("expands with Tab by default, not with Enter", async () => {
+    const v = await editor("html", "  .card");
+    expect(press(v, "Enter")).toBe(false);
+    expect(v.state.doc.toString()).toBe("  .card");
+    expect(tab(v)).toBe(true);
+    expect(v.state.doc.toString()).toBe('  <div class="card"></div>');
+  });
+
+  it("uses Enter instead of Tab when chosen", async () => {
+    updateEmmetSettings({ expandKey: "Enter" });
+    const v = await editor("html", "  .card");
+    expect(tab(v)).toBe(false);
+    expect(v.state.doc.toString()).toBe("  .card");
+    expect(press(v, "Enter")).toBe(true);
+    expect(v.state.doc.toString()).toBe('  <div class="card"></div>');
+  });
+
+  it("expands with Enter again after a multi-field expansion ends", async () => {
+    updateEmmetSettings({ expandKey: "Enter" });
+    const v = await editor("html", "a");
+    expect(press(v, "Enter")).toBe(true);
+    expect(v.state.doc.toString()).toBe('<a href=""></a>');
+    // Enter moves from the href field to the label field, ending the snippet.
+    expect(press(v, "Enter")).toBe(true);
+    v.dispatch(v.state.replaceSelection(".card"));
+    expect(press(v, "Enter")).toBe(true);
+    expect(v.state.doc.toString()).toBe('<a href=""><div class="card"></div></a>');
+  });
+
+  it("expands with Enter after a multi-field live template finishes", async () => {
+    const id = "test.emmet-after-template";
+    saveTemplate({
+      id,
+      group: "Test",
+      abbrev: "ecard",
+      description: "Card",
+      body: '<span class="$CLS$">$CLS$</span>',
+      contexts: ["html"],
+    });
+    try {
+      updateEmmetSettings({ expandKey: "Enter" });
+      const v = await editor("html", "ecard");
+      expect(tab(v)).toBe(true);
+      await tick();
+      expect(v.state.doc.toString()).toBe('<span class=""></span>');
+      expect(press(v, "Enter")).toBe(true);
+      v.dispatch(v.state.replaceSelection(".card"));
+      expect(press(v, "Enter")).toBe(true);
+      expect(v.state.doc.toString()).toBe('<span class=""></span><div class="card"></div>');
+    } finally {
+      removeTemplate(id);
+    }
+  });
+
+  it("does not expand with either key while disabled", async () => {
+    updateEmmetSettings({ enabled: false, expandKey: "Tab" });
+    const v = await editor("html", "  .card");
+    expect(tab(v)).toBe(false);
+    expect(v.state.doc.toString()).toBe("  .card");
+    updateEmmetSettings({ expandKey: "Enter" });
+    expect(press(v, "Enter")).toBe(false);
+    expect(v.state.doc.toString()).toBe("  .card");
+  });
+
+  it("still expands live templates with Tab when Enter is the Emmet key", async () => {
+    updateEmmetSettings({ expandKey: "Enter" });
+    const v = await editor("typescript", "function f() {\n  log");
+    expect(tab(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("function f() {\n  console.log();");
+  });
+
+  it("omits Emmet from Surround with while disabled", () => {
+    updateEmmetSettings({ enabled: false });
+    view = new EditorView({ doc: "text", extensions: templateDoc.of({ path: "/p/a", language: "html" }) });
+    surroundWith(view, null, true);
+    expect(useChooser.getState().request!.items.map((i) => i.label)).not.toContain("Emmet");
+  });
+});
+
 describe("template fields", () => {
   const selected = (v: EditorView) => v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to);
 
@@ -1341,6 +1696,19 @@ describe("⌘J Insert Live Template", () => {
     await tick();
     expect(completionStatus(v.state)).toBeNull();
     expect(exclusive()).toBeUndefined();
+  });
+
+  it("lists and expands postfix templates after a dot in the lookup", async () => {
+    const v = await editor("typescript", "items.for", undefined, [autocompletion()]);
+    insertLiveTemplate(v);
+    const result = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, true));
+    expect(result?.from).toBe(6);
+    expect(result?.options.map((option) => option.label)).toEqual(expect.arrayContaining(["if", "for", "par"]));
+    const option = result?.options.find((candidate) => candidate.label === "for");
+    if (typeof option?.apply !== "function") throw new Error("Expected a postfix template completion");
+    option.apply(v, option, result!.from, v.state.doc.length);
+    await vi.waitFor(() => expect(v.state.doc.toString()).toContain("for (const item of items)"));
+    expect(v.state.doc.toString()).not.toMatch(/\.for/);
   });
 });
 

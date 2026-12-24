@@ -162,6 +162,70 @@ private:
     ]);
   });
 
+  it.each([
+    "void f(Options o = {}) { run(o); }",
+    "void f(Options o = {}, int n = 1) { run(o); }",
+    "void f(std::vector<int> v = {1, 2}) const;",
+    "S(T n) requires requires { n.x; } : a{n.x} {}",
+    "S(Options o = {}) : a(o.a) {}",
+    "S() : a(Options{}.a) {}",
+    "S() : a(sum({1, 2})), b{0} { run({}); }",
+    "S(int n) noexcept(noexcept(T{})) : a(n) {}",
+    "void each(std::function<void()> f = [] { run(); }) { f(); }",
+    "std::array<int, 1 << 4> table() { return {}; }",
+    "std::array<int, 1 << 4> table() const { return {}; }",
+    "void f(Options o = {}, std::bitset<1 << 4> b = {}) { run(o); }",
+  ])("lists the field after %s", (member) => {
+    const src = `struct S {\n    int a;\n    ${member}\n    int b;\n    @\n};`;
+    expect(fieldsOf(src)!.fields.map((f) => `${f.type} ${f.name}`)).toEqual(["int a", "int b"]);
+  });
+
+  it("lists a field initialized with braces in parentheses or with a shift in its type", () => {
+    const src = `struct S {
+    std::vector<int> made = make({1, 2});
+    int sum = add(Point{1, 2}, {3, 4}), other = 0;
+    std::array<int, 1 << 4> table = {};
+    std::bitset<1 << 4> bits{0};
+    unsigned mask = uint32_t{1} << pos(3) | uint32_t{1} << 4;
+    unsigned flags = 1u << bit(2) | Flags{3}.value;
+    int called = 1 << [](int x) { return x; }(3);
+    int chosen = pick(1) ? Point{1}.x : Point{2}[0];
+    int last;
+    @
+};`;
+    expect(fieldsOf(src)!.fields.map((f) => `${f.type} ${f.name}`)).toEqual([
+      "std::vector<int> made",
+      "int sum",
+      "int other",
+      "std::array<int, 1 << 4> table",
+      "std::bitset<1 << 4> bits",
+      "unsigned mask",
+      "unsigned flags",
+      "int called",
+      "int chosen",
+      "int last",
+    ]);
+  });
+
+  it.each(["::ns::T b;", "[[maybe_unused]] ::ns::T b;", "~S() {}\n::ns::T b;"])(
+    "ends a function body before %j",
+    (next) => {
+      const src = `struct S {\nint a;\nvoid f(int n) { run(n); }\n${next}\n@\n};`;
+      expect(fieldsOf(src)!.fields.map((f) => `${f.type} ${f.name}`)).toEqual(["int a", "::ns::T b"]);
+    },
+  );
+
+  it.each([
+    "void f(\nvoid g() {}",
+    "void f(\nprivate:\nvoid g() {}",
+    "void f(int x { }",
+    "void f(\nint a;\nvoid g(Options o = {}) {}",
+    "#if X\nvoid f(int a,\n#else\nvoid f(\n#endif\nint b) { run(b); }",
+  ])("lists the fields after the unclosed parenthesis in %j", (member) => {
+    const src = `struct S {\n${member}\nint c;\nint d;\n@\n};`;
+    expect(fieldsOf(src)!.fields.map((f) => f.name)).toEqual(["c", "d"]);
+  });
+
   it("strips member prefixes and suffixes from accessor names", () => {
     expect(["m_value", "mValue", "_value", "value_", "value", "m", "_"].map(baseName)).toEqual([
       "value",
@@ -225,6 +289,45 @@ describe("C++ Generate", () => {
     expect(out).toContain("    void setValue(int value) {\n        this->value = value;\n    }");
     expect(out).toContain("    void setName(const std::string &name) {\n        name_ = name;\n    }");
     expect(out).not.toContain("setId");
+  });
+
+  it("names a parameter after the field when the short name is a keyword", async () => {
+    const doc =
+      "class Token {\n    int class_;\n    std::unique_ptr<int> m_new;\n    bool mDefault;\n    bool not_;@\n};";
+    expect(await run(doc, generateCppConstructor)).toContain(
+      "    Token(int class_, std::unique_ptr<int> m_new, bool mDefault, bool not_) : " +
+        "class_(class_), m_new(std::move(m_new)), mDefault(mDefault), not_(not_) {}",
+    );
+    const setters = await run(doc, generateCppSetters);
+    expect(setters).toContain("    void setClass(int class_) {\n        this->class_ = class_;\n    }");
+    expect(setters).toContain(
+      "    void setNew(std::unique_ptr<int> m_new) {\n        this->m_new = std::move(m_new);\n    }",
+    );
+  });
+
+  it("keeps the short name of a parameter that only contains a keyword", async () => {
+    const doc = "struct S {\n    int classes_;\n    int type_;\n    int final_;@\n};";
+    expect(await run(doc, generateCppConstructor)).toContain("S(int classes, int type, int final) :");
+  });
+
+  it("gives the parameters of a constructor different names", async () => {
+    const short = "struct S {\n    int x_;\n    int m_x;\n    int y;@\n};";
+    expect(await run(short, generateCppConstructor)).toContain("S(int x, int m_x, int y) : x_(x), m_x(m_x), y(y) {}");
+    // The field that has the short name keeps it, wherever it is declared.
+    const own = "struct S {\n    int _x;\n    int x;@\n};";
+    expect(await run(own, generateCppConstructor)).toContain("S(int _x, int x) : _x(_x), x(x) {}");
+    expect(await run(own, generateCppSetters)).toContain("void setX(int x) {\n        _x = x;\n    }");
+  });
+
+  it("doesn't hide the type of a later parameter", async () => {
+    const doc =
+      "struct S {\n    state state_;\n    state last_;\n    std::string string_;\n    std::string name_;@\n};";
+    expect(await run(doc, generateCppConstructor)).toContain(
+      "S(const state &state_, const state &last, const std::string &string, const std::string &name) :",
+    );
+    // A name before `::` is not looked up among the parameters.
+    const scoped = "struct S {\n    int state_;\n    state::Kind kind_;@\n};";
+    expect(await run(scoped, generateCppConstructor)).toContain("S(int state, const state::Kind &kind) :");
   });
 
   it("passes move-only fields by value and moves them into place", async () => {

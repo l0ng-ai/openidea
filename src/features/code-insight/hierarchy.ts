@@ -8,20 +8,23 @@ import type {
   Pos,
   RequestId,
   SymbolKind,
+  TypeHierarchy,
 } from "@/bindings";
 import {
   classAt,
   classItem,
   isPythonPath,
   projectPythonHierarchy,
-  pythonAncestors,
+  librarySubtypes,
+  pythonAncestorsWithLibraries,
   pythonSubtypes,
+  type LibraryDeps,
 } from "@/editor/navigation/pythonHierarchy";
 import { incompleteNote } from "@/editor/lsp/lsp";
 import { baseName, outlineSignature, overridersInType } from "@/editor/navigation/structureNav";
 import { foreground, inForeground, onForeground } from "@/editor/lsp/foreground";
 import { rangeContains } from "@/editor/lsp/positions";
-import { IpcError, call, commands, nextRequestId } from "@/platform/ipc";
+import { IpcError, call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { toolWindowService } from "@/workbench/contributions";
 import { basename } from "@/platform/project";
 import {
@@ -30,6 +33,7 @@ import {
   hint,
   isUnavailable,
   lspRequest,
+  readManyFileLines,
   reportError,
   withDocument,
   type CaretContext,
@@ -71,15 +75,18 @@ export const openedPath = (root: HierarchyRoot) => root.openedIn ?? openedAt(roo
 export const openedAt = (root: HierarchyRoot) => root.openedAt ?? root;
 
 /** `opened` at the declaration the server resolved it to. */
-function declaredRoot(opened: HierarchyRoot, item: HierarchyItem): HierarchyRoot {
+function declaredRoot(opened: HierarchyRoot, item: HierarchyItem, mode: HierarchyMode): HierarchyRoot {
   const { line, col } = item.selectionRange.start;
+  // jdtls names a method with its signature and a nested type `Outer$Inner`: the plain name stays the title.
+  const plain = mode === "call" ? baseName(item.name) : baseName(item.name).split(/[.$]/).pop();
   return {
     ...opened,
-    // jdtls names a method with its signature: the plain name stays the title.
-    name: baseName(item.name) === opened.name ? opened.name : item.name,
+    name: plain === opened.name ? opened.name : item.name,
     path: item.path,
     line,
     col,
+    // A type shows its package, like the types below it.
+    ...(mode !== "call" && { detail: item.detail }),
     openedAt: opened,
   };
 }
@@ -289,37 +296,73 @@ function mergeItems(first: readonly HierarchyItem[], more: readonly HierarchyIte
   return [...first, ...more.filter((item) => !seen.has(itemKey(item)))];
 }
 
+/** The classes of installed packages. An older remote server lacks these commands: only the project's classes then. */
+const PYTHON_LIBRARIES: LibraryDeps = {
+  readFiles: readManyFileLines,
+  moduleFile: (module, from) => call(commands.navPythonLibraryModule(module, from)),
+  fileClasses: (path) => call(commands.navPythonFileClasses(path)),
+  relatedClasses: (path, pos) =>
+    inflightRequest((id) => call(commands.navPythonLibraryClasses(path, pos, id))).catch((e: unknown) => {
+      if (isCancelled(e)) throw e;
+      return [];
+    }),
+};
+
 /**
- * Type hierarchy items of the type at `pos`. A Python server's answer is merged with the
+ * Type hierarchy of the type at `pos`. A Python server's answer is merged with the
  * IDE's inheritance graph rather than trusted: pyrefly answers only what it resolved in
  * its own root (`object` for a class whose base lives in an attached project), so a
  * non-empty answer still misses the attached project's supertypes.
  */
-async function typeHierarchyItems(
+async function typeHierarchy(
   path: string,
   doc: number,
   pos: Pos,
   direction: HierarchyDirection,
-): Promise<HierarchyItem[]> {
+  rooted: boolean,
+): Promise<TypeHierarchy> {
   const python = isPythonPath(path);
-  let served: HierarchyItem[] = [];
+  let served: TypeHierarchy = { items: [] };
   let unavailable = false;
   try {
-    served = await inflightRequest((id) => lspRequest(() => commands.lspTypeHierarchy(id, doc, pos, direction)));
+    served = await inflightRequest(async (id) => {
+      if (rooted) {
+        try {
+          return await lspRequest(() => commands.lspRootedTypeHierarchy(id, doc, pos, direction));
+        } catch (e) {
+          // An older remote backend only lists the related types: the root stays where it was opened.
+          if (
+            !(e instanceof Error) ||
+            !e.message.includes("command lsp_rooted_type_hierarchy is not available remotely")
+          ) {
+            throw e;
+          }
+        }
+      }
+      return { items: await lspRequest(() => commands.lspTypeHierarchy(id, doc, pos, direction)) };
+    });
   } catch (e) {
     if (!python || !isUnavailable(e)) throw e;
     unavailable = true;
   }
   if (!python) return served;
+  // `Base` in `class Middle(Base)`: the class declared on this line isn't the one asked about.
+  const { root } = served;
+  if (root && (root.path !== path || root.selectionRange.start.line !== pos.line)) return served;
   const hierarchy = await projectPythonHierarchy();
   const cls = classAt(hierarchy, path, pos);
-  if (!cls) {
+  // Supertypes are the whole chain, subtypes only the direct ones: each node expands lazily.
+  const graph =
+    direction === "incoming"
+      ? await pythonAncestorsWithLibraries(hierarchy, PYTHON_LIBRARIES, path, pos)
+      : cls
+        ? await pythonSubtypes(hierarchy, cls)
+        : await librarySubtypes(hierarchy, PYTHON_LIBRARIES, path, pos);
+  if (!graph) {
     if (unavailable) throw new IpcError({ kind: "notFound", message: "No type at the caret" });
     return served;
   }
-  // Supertypes are the whole chain, subtypes only the direct ones: each node expands lazily.
-  const graph = direction === "incoming" ? await pythonAncestors(hierarchy, cls) : await pythonSubtypes(hierarchy, cls);
-  return mergeItems(served, graph.map(classItem));
+  return { ...served, items: mergeItems(served.items, graph.map(classItem)) };
 }
 
 async function request(
@@ -329,9 +372,10 @@ async function request(
   line: number,
   col: number,
   direction: HierarchyDirection,
+  rooted = false,
 ): Promise<CallHierarchy> {
   if (mode !== "call")
-    return { items: await typeHierarchyItems(path, doc, { line, col }, direction), incomplete: null };
+    return { ...(await typeHierarchy(path, doc, { line, col }, direction, rooted)), incomplete: null };
   return inflightRequest((id) => lspRequest(() => commands.lspCallHierarchy(id, doc, { line, col }, direction)));
 }
 
@@ -399,20 +443,6 @@ function setChildren(
 
 type RootResult = "loaded" | "noTarget" | "failed" | "stale";
 
-/** The root type's detail (Java: its package), like the nodes below it show theirs. */
-async function loadRootDetail(generation: number, root: HierarchyRoot) {
-  try {
-    const item = await withDocument(root.path, (doc) =>
-      call(commands.lspPrepareTypeHierarchy(doc, { line: root.line, col: root.col })),
-    );
-    const s = useHierarchy.getState();
-    if (s.generation !== generation || s.root !== root || !item?.detail) return;
-    useHierarchy.setState({ root: { ...root, detail: item.detail } });
-  } catch {
-    // Older servers (remote) and servers without type hierarchy: the name alone.
-  }
-}
-
 /** Loads the root's level. `quiet`: a position without a symbol isn't reported (the caller retries). */
 async function loadRoot(quiet = false): Promise<RootResult> {
   const s = useHierarchy.getState();
@@ -442,13 +472,12 @@ async function loadRoot(quiet = false): Promise<RootResult> {
       items,
       incomplete,
     } = await withDocument(opened.path, (doc) =>
-      request(s.mode, doc, opened.path, opened.line, opened.col, s.direction),
+      request(s.mode, doc, opened.path, opened.line, opened.col, s.direction, true),
     );
     if (useHierarchy.getState().generation !== generation) return "stale";
-    if (s.mode === "call") useHierarchy.setState({ root: called ? declaredRoot(opened, called) : opened });
+    useHierarchy.setState({ root: called ? declaredRoot(opened, called, s.mode) : opened });
     const key = called ? itemKey(called) : rootKey(opened);
     setChildren(generation, ROOT_ID, [key], items, incomplete && incompleteNote(incomplete, opened.name));
-    if (s.mode !== "call") void loadRootDetail(generation, root);
     if (s.mode === "method" && root.method) void markPresence(generation, ROOT_ID, root.method);
     return "loaded";
   } catch (e) {
@@ -879,8 +908,8 @@ export async function showHierarchy(mode: HierarchyMode) {
   // Nothing at the caret: retry at the enclosing method / class.
   const root = await enclosingRoot(c, mode);
   const now = useHierarchy.getState();
-  // By identity: another hierarchy's root can be the declaration this one was opened at.
-  if (now.mode !== mode || !now.root || openedAt(now.root) !== asked) return;
+  // By identity: another hierarchy has another root. A Refresh meanwhile may have found a symbol.
+  if (now.mode !== mode || now.root !== asked || now.children.has(ROOT_ID)) return;
   if (root && (root.line !== c.line || root.col !== c.col)) {
     useHierarchy.setState({ root });
     await loadRoot();

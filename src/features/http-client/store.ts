@@ -1,5 +1,7 @@
 /** HTTP Client state: selected environment per file, responses, history, running request. */
+import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
+import { hostSupports } from "@/platform/hostCommands";
 import {
   call,
   commands,
@@ -11,6 +13,7 @@ import {
   type HttpExchange,
   type HttpRequestBlock,
   type HttpScriptResult,
+  type HttpStreamEvent,
   type RequestId,
   type RunStep,
 } from "@/platform/ipc";
@@ -23,6 +26,7 @@ import {
   showServiceView,
   showStatusInfo,
 } from "@/workbench/contributions";
+import { liveBody } from "./liveBody";
 
 export const SERVICE_VIEW = "httpClient";
 // Same bound as ide_http::history::MAX_ENTRIES. Only recent rows keep their bodies in the UI.
@@ -75,6 +79,8 @@ interface Running {
   /** The request line as written, once parsed. */
   method?: string;
   url?: string;
+  /** Live exchange populated once response headers arrive while the body is streaming. */
+  live?: HttpExchange;
 }
 
 interface HttpClientState {
@@ -92,6 +98,8 @@ interface HttpClientState {
   exchanges: HttpExchange[];
   selected: string | null;
   running: Running | null;
+  /** Whether the response pane follows the active running/streaming request instead of a history item. */
+  viewingLive: boolean;
 }
 
 export const useHttpClient = create<HttpClientState>(() => ({
@@ -103,6 +111,7 @@ export const useHttpClient = create<HttpClientState>(() => ({
   exchanges: [],
   selected: null,
   running: null,
+  viewingLive: false,
 }));
 
 /** The active source among `sources`: the explicit choice if still present, else the nearest one. */
@@ -292,10 +301,10 @@ export async function selectEntry(id: string) {
   const { exchanges } = useHttpClient.getState();
   const cached = exchanges.find((e) => e.entry.id === id);
   if (cached) {
-    useHttpClient.setState({ selected: id, exchanges: rememberExchange(cached, exchanges) });
+    useHttpClient.setState({ selected: id, viewingLive: false, exchanges: rememberExchange(cached, exchanges) });
     return;
   }
-  useHttpClient.setState({ selected: id });
+  useHttpClient.setState({ selected: id, viewingLive: false });
   try {
     const ex = await call(commands.httpHistoryGet(id));
     useHttpClient.setState((s) => (s.selected === id ? { exchanges: rememberExchange(ex, s.exchanges) } : s));
@@ -307,6 +316,11 @@ export async function selectEntry(id: string) {
       body: e instanceof Error ? e.message : String(e),
     });
   }
+}
+
+/** Switches the response pane back to the active streaming/running request. */
+export function selectRunning() {
+  useHttpClient.setState((s) => (s.running ? { viewingLive: true } : s));
 }
 
 export async function clearHistory() {
@@ -323,6 +337,7 @@ function rememberSent(ex: HttpExchange) {
     history: [ex.entry, ...s.history.filter((h) => h.id !== ex.entry.id)].slice(0, HISTORY_LIMIT),
     exchanges: rememberExchange(ex, s.exchanges),
     selected: ex.entry.id,
+    viewingLive: false,
   }));
   notifyScriptResult(ex.script);
 }
@@ -344,8 +359,111 @@ function startLaunch(path: string | null, index: number) {
   stopLaunch();
   const mine = { stopped: false };
   launch = mine;
-  useHttpClient.setState({ running: { path, index, request: nextRequestId() } });
+  useHttpClient.setState({ running: { path, index, request: nextRequestId() }, viewingLive: true });
   return mine;
+}
+
+/** True when a remote server predates `http_execute_stream` and needs the legacy `http_execute` call. */
+function isStreamUnavailable(e: unknown): boolean {
+  // Only an answer given before the request was sent: anything else would send it a second time.
+  return (
+    (isErrorKind(e, "protocol") || isErrorKind(e, "unavailable")) &&
+    e instanceof Error &&
+    e.message.startsWith("command http_execute_stream is not available")
+  );
+}
+
+/** Applies one streamed header or body-chunk update to the active running exchange. */
+function applyStreamEvent(request: RequestId, path: string | null, startedAt: number, event: HttpStreamEvent) {
+  useHttpClient.setState((s) => {
+    if (s.running?.request !== request) return s;
+    if (event.type === "head") {
+      const live: HttpExchange = {
+        entry: {
+          id: `live-${request}`,
+          timeMs: startedAt,
+          name: event.request.name,
+          method: event.request.method,
+          url: event.request.url,
+          status: event.status,
+          totalMs: event.ttfbMs,
+          file: path,
+          error: null,
+        },
+        request: event.request,
+        response: {
+          status: event.status,
+          statusText: event.statusText,
+          version: event.version,
+          headers: event.headers,
+          contentType: event.contentType,
+          redirects: event.redirects,
+          body: event.binary ? null : "",
+          size: 0,
+          truncated: false,
+          stopped: false,
+          ttfbMs: event.ttfbMs,
+          totalMs: event.ttfbMs,
+        },
+      };
+      return { running: { ...s.running, live } };
+    }
+    const prev = s.running.live;
+    if (!prev?.response) return s;
+    const prevResponse = prev.response;
+    const nextSize = event.size ?? prevResponse.size ?? 0;
+    const nextTotalMs = event.elapsedMs ?? prevResponse.totalMs;
+    let nextBody = prevResponse.body;
+    if (event.text != null) {
+      nextBody = (prevResponse.body ?? "") + event.text;
+    } else if (prevResponse.body === "" && !event.truncated && nextSize > 0) {
+      nextBody = null;
+    }
+    const live: HttpExchange = {
+      ...prev,
+      entry: { ...prev.entry, totalMs: nextTotalMs },
+      response: {
+        ...prevResponse,
+        body: nextBody,
+        size: nextSize,
+        truncated: event.truncated,
+        totalMs: nextTotalMs,
+      },
+    };
+    return { running: { ...s.running, live } };
+  });
+}
+
+/** Sends one request, streaming when the host supports it and falling back to `httpExecute` on older remotes. */
+async function executeRequest(
+  request: RequestId,
+  path: string | null,
+  text: string,
+  index: number,
+  env: string | null,
+  envPath: string | null,
+  overrides: [string, string][],
+  envDir: string | null,
+  generation: number,
+): Promise<HttpExchange> {
+  if (!hostSupports("http_execute_stream")) {
+    return await call(commands.httpExecute(request, path, text, index, env, envPath, overrides, envDir));
+  }
+  const startedAt = Date.now();
+  const live = liveBody((event) => {
+    if (generation === projectGeneration) applyStreamEvent(request, path, startedAt, event);
+  });
+  const channel = new Channel<HttpStreamEvent>(live.push);
+  try {
+    return await call(commands.httpExecuteStream(request, path, text, index, env, envPath, overrides, envDir, channel));
+  } catch (e) {
+    if (isStreamUnavailable(e)) {
+      return await call(commands.httpExecute(request, path, text, index, env, envPath, overrides, envDir));
+    }
+    throw e;
+  } finally {
+    live.dispose();
+  }
 }
 
 /** One request. `envPath` is the file whose environment applies (`null`: this file). */
@@ -363,11 +481,12 @@ async function sendRequest(
   const request = nextRequestId();
   useHttpClient.setState({
     running: { path: running.path, index: running.index, request, method: pending?.method, url: pending?.url },
+    viewingLive: true,
   });
   showServiceView(SERVICE_VIEW, false);
   try {
     const generation = projectGeneration;
-    const ex = await call(commands.httpExecute(request, path, text, index, env, envPath, overrides, envDir));
+    const ex = await executeRequest(request, path, text, index, env, envPath, overrides, envDir, generation);
     if (generation !== projectGeneration) return false;
     rememberSent(ex);
     // A transport error is recorded on the exchange and does not stop a `run`.
@@ -485,7 +604,7 @@ async function runSelection(
     if (!mine.stopped) notifySendFailed(e);
     return false;
   } finally {
-    if (launch === mine) useHttpClient.setState({ running: null });
+    if (launch === mine) useHttpClient.setState({ running: null, viewingLive: false });
   }
 }
 
@@ -577,5 +696,6 @@ export function resetHttpClient() {
     exchanges: [],
     selected: null,
     running: null,
+    viewingLive: false,
   });
 }

@@ -625,6 +625,7 @@ export function registerLspActions(): () => void {
       runRefactoring(v, "changeSignature"),
     ),
     editorAction("refactor.safeDelete", "Safe Delete…", "Refactor", safeDelete),
+    editorAction("refactor.invertBoolean", "Invert Boolean…", "Refactor", (v) => runRefactoring(v, "invertBoolean")),
     editorAction(
       "code.generate",
       "Generate…",
@@ -632,6 +633,7 @@ export function registerLspActions(): () => void {
       (v) =>
         runKindAction(v, "", {
           predicate: isGenerateAction,
+          range: languageSemantics(docOf(v)?.language)?.generateRange,
           none: "Nothing to generate here",
           label: tx("Generate"),
           compact: true,

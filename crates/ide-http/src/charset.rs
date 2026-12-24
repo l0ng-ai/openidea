@@ -30,6 +30,39 @@ pub(crate) fn decode(content_type: Option<&str>, bytes: &[u8]) -> String {
     declared.unwrap_or(UTF_8).decode(bytes).0.into_owned()
 }
 
+/// Stateful decoder for streamed text chunks so multibyte characters split across network reads
+/// decode cleanly instead of producing replacement characters.
+pub(crate) struct StreamDecoder {
+    decoder: encoding_rs::Decoder,
+}
+
+impl StreamDecoder {
+    pub(crate) fn new(content_type: Option<&str>) -> Self {
+        let encoding = content_type.and_then(from_content_type).unwrap_or(UTF_8);
+        Self { decoder: encoding.new_decoder() }
+    }
+
+    /// Decodes the next chunk, keeping any incomplete trailing multibyte sequence buffered until
+    /// more bytes arrive.
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> String {
+        self.decode_chunk(bytes, false)
+    }
+
+    /// Flushes any trailing incomplete sequence at stream end.
+    pub(crate) fn finish(&mut self) -> String {
+        self.decode_chunk(&[], true)
+    }
+
+    fn decode_chunk(&mut self, bytes: &[u8], last: bool) -> String {
+        let Some(capacity) = self.decoder.max_utf8_buffer_length(bytes.len()) else {
+            return String::new();
+        };
+        let mut out = String::with_capacity(capacity);
+        let (_result, _read, _had_errors) = self.decoder.decode_to_string(bytes, &mut out, last);
+        out
+    }
+}
+
 fn in_document(content_type: &str, bytes: &[u8]) -> Option<&'static Encoding> {
     let essence = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
     let named = if essence == "text/html" {
@@ -179,5 +212,28 @@ mod tests {
             decode(Some("text/xml; charset=iso-8859-1"), xml),
             "<?xml version=\"1.0\" encoding=\"gbk\"?><a>caf\u{e9}</a>"
         );
+    }
+
+    #[test]
+    fn stream_decoder_handles_multibyte_chars_split_across_chunks() {
+        let mut decoder = StreamDecoder::new(Some("text/event-stream; charset=utf-8"));
+        let source = "data: 你好🚀\n\n";
+        let mut out = String::new();
+        for byte in source.as_bytes() {
+            out.push_str(&decoder.push(&[*byte]));
+        }
+        out.push_str(&decoder.finish());
+        assert_eq!(out, source);
+
+        // GBK split between lead and trail bytes.
+        let mut gbk = StreamDecoder::new(Some("text/plain; charset=gbk"));
+        assert_eq!(gbk.push(&[0xd6]), "");
+        assert_eq!(gbk.push(&[0xd0]), "\u{4e2d}");
+        assert_eq!(gbk.finish(), "");
+
+        // Incomplete trailing UTF-8 sequence flushes as replacement char on finish.
+        let mut cut = StreamDecoder::new(Some("text/plain"));
+        assert_eq!(cut.push(&[0xe4, 0xbd]), "");
+        assert_eq!(cut.finish(), "\u{fffd}");
     }
 }

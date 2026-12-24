@@ -114,6 +114,21 @@ export function literalKindAt(state: EditorState, pos: number): LiteralKind | nu
 
 /** The comment or string literal `pos` lies in, if any. */
 export function literalAt(state: EditorState, pos: number): LiteralRange | null {
+  const line = state.doc.lineAt(pos);
+  const from = Math.max(0, line.from - 1);
+  const to = Math.min(state.doc.length, line.to + 1);
+  const tree = ensureSyntaxTree(state, to, PARSE_BUDGET_MS) ?? syntaxTree(state);
+  if (tree.length === 0) return rangeAt(state.field(treeSitterLiterals, false) ?? [], pos);
+  const limit = Math.min(tree.length, to);
+  if (limit >= to) {
+    const hit = rangeAt(highlightedLiterals(tree, from, limit), pos);
+    // No literal at `pos` in a fully parsed window means plain code: a multi-line
+    // literal or comment that started earlier would have been cut at `from`.
+    if (!hit) return null;
+    // A bounded result is exact only when the literal does not touch the window edge; a
+    // multi-line literal or comment that continues into this line needs the full tree.
+    if (hit.from > from && hit.to < limit) return hit;
+  }
   return rangeAt(literalRanges(state), pos);
 }
 

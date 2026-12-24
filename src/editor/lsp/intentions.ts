@@ -29,6 +29,7 @@ import { offsetsToRange } from "./positions";
 import { showHint } from "./hint";
 import { formatLines } from "./format";
 import { languageSemantics } from "./semantic";
+import type { LanguageSemantics } from "./semantic/languages";
 import {
   caretAnchor,
   closePopup,
@@ -55,7 +56,21 @@ const codeActionBackoff = featureBackoff();
 
 const isQuickFix = (a: CodeAction) => !!a.kind && (a.kind === "quickfix" || a.kind.startsWith("quickfix."));
 
-/** The red bulb is reserved for errors; other inspections use the ordinary bulb. */
+/**
+ * The red bulb is reserved for fixes of errors. An action is judged by the problems it says it
+ * fixes, at the severity the editor shows them with; when there are none, by the caret line.
+ */
+function fixesError(view: EditorView, a: CodeAction): boolean {
+  if (!isQuickFix(a)) return false;
+  const fixed: string[] = [];
+  if (a.diagnostics?.length)
+    forEachDiagnostic(view.state, (d: EditorDiagnostic) => {
+      if (d.problem && actionsForDiagnostic([a], d.problem).length) fixed.push(d.severity);
+    });
+  return fixed.length ? fixed.includes("error") : quickFixIcon(view) === "bulb-fix";
+}
+
+/** The red bulb when the caret line has an error, else the ordinary one. */
 export function quickFixIcon(view: EditorView): "bulb" | "bulb-fix" {
   const sel = view.state.selection.main;
   const line = view.state.doc.lineAt(sel.head);
@@ -71,12 +86,14 @@ const isFixItem = (item: ListPopupItem) => item.quickFix ?? item.icon === "bulb-
 /** Local and language-server fixes share icons and are grouped separately from other actions. */
 export function listedIntentions(view: EditorView, items: ListPopupItem[]): ListPopupItem[] {
   const rank = (item: ListPopupItem) => (item.disabled ? 4 : 0) + (isFixItem(item) ? 0 : 2) + (item.emphasis ? 0 : 1);
+  const lineIcon = quickFixIcon(view);
+  const icon = (item: ListPopupItem) => (item.errorFix === undefined ? lineIcon : item.errorFix ? "bulb-fix" : "bulb");
   return items
     .map((item) => {
       const fix = isFixItem(item);
       return {
         ...item,
-        ...(fix && { quickFix: true, icon: quickFixIcon(view) }),
+        ...(fix && { quickFix: true, icon: icon(item) }),
         section: item.section ?? { id: item.disabled ? "unavailable" : fix ? "quick-fixes" : "intentions" },
       };
     })
@@ -109,15 +126,22 @@ export function actionsForDiagnostic(actions: readonly CodeAction[], problem: Di
   );
 }
 
-async function fetchActions(view: EditorView, only: string[], whole = false): Promise<CodeAction[]> {
+async function fetchActions(
+  view: EditorView,
+  only: string[],
+  whole = false,
+  rangeOf?: LanguageSemantics["generateRange"],
+): Promise<CodeAction[]> {
   const doc = docOf(view);
   if (!doc) return [];
   await whenSynced(view);
-  const sel = view.state.selection.main;
+  const target = rangeOf?.(view.state);
+  const sel = target ?? view.state.selection.main;
   const range = whole
     ? offsetsToRange(view.state.doc, 0, view.state.doc.length)
     : offsetsToRange(view.state.doc, sel.from, sel.to);
-  return lspRequest(() => commands.lspCodeActions(doc.doc, range, only));
+  const actions = await lspRequest(() => commands.lspCodeActions(doc.doc, range, only));
+  return target?.prepare ? target.prepare(view, actions) : actions;
 }
 
 interface PlacedProblem {
@@ -454,8 +478,9 @@ function actionItems(
   return listedCodeActions(actions).map((a, i) => ({
     id: `lsp:${i}`,
     label: a.title,
-    icon: actionIcon?.(a) ?? (isQuickFix(a) ? quickFixIcon(view) : "bulb"),
+    icon: actionIcon?.(a) ?? (fixesError(view, a) ? "bulb-fix" : "bulb"),
     quickFix: isQuickFix(a),
+    errorFix: fixesError(view, a),
     emphasis: a.isPreferred,
     disabled: a.disabledReason,
     // The edit the preview already resolved is applied as is.
@@ -669,6 +694,7 @@ export async function runKindAction(
     title?: RegExp;
     predicate?: (action: CodeAction) => boolean;
     whole?: boolean;
+    range?: LanguageSemantics["generateRange"];
     none: string;
     label: string;
     compact?: boolean;
@@ -685,7 +711,7 @@ export async function runKindAction(
   let actions: CodeAction[];
   try {
     // An empty kind asks for every action (filtered by title only).
-    actions = await foreground(() => fetchActions(view, kind ? [kind] : [], opts.whole));
+    actions = await foreground(() => fetchActions(view, kind ? [kind] : [], opts.whole, opts.range));
   } catch (e) {
     if (!isCancelled(e) && opts.fallback && (await opts.fallback(isUnavailable(e) ? "notReady" : "error"))) return;
     reportLspError(view, e, true);
@@ -816,7 +842,8 @@ const bulbPlugin = ViewPlugin.fromClass(
           any
             ? {
                 line,
-                quickFix: (typoFix || ownFix || actions.some(isQuickFix)) && quickFixIcon(this.view) === "bulb-fix",
+                quickFix:
+                  (ownFix && quickFixIcon(this.view) === "bulb-fix") || actions.some((a) => fixesError(this.view, a)),
               }
             : null,
         ),

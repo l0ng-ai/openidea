@@ -17,9 +17,11 @@ import {
   invalidateNavigationProviders,
   isLibraryPath,
   registerEditorContribution,
+  setJavaRuntimeMajor,
   setLibraryRoots,
   useEditorRegistry,
 } from "@/editor/api";
+import { javaMajorFromVersion } from "@/platform/javaModuleInfo";
 import { call, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { libraryClassEntry, normalizeFolder, validateProjectStructure } from "@/platform/languageSettings";
 import { relativePath, useProject } from "@/platform/project";
@@ -33,6 +35,7 @@ import {
 import { libraryArchiveRoot } from "@/platform/virtualDocs";
 import { registerProjectViewRoot, type ProjectViewRootContribution } from "@/workbench/contributions";
 import { goModNavigationExtension } from "./goModNavigation";
+import { installJavaRuntimeProvider } from "./javaRuntime";
 
 export const EXTERNAL_LIBRARIES_LABEL = "External Libraries";
 
@@ -282,6 +285,7 @@ const sdkKey = (s: ReturnType<typeof useProject.getState>) => {
 const MANIFEST_REFRESH_DELAY = 500;
 
 export function activate(): () => void {
+  const disposeRuntime = installJavaRuntimeProvider();
   let disposeRoot = () => {};
   let disposeReadOnly = () => {};
   let seq = 0;
@@ -302,6 +306,7 @@ export function activate(): () => void {
     disposeRoot();
     disposeReadOnly();
     disposeRoot = disposeReadOnly = () => {};
+    setJavaRuntimeMajor(null);
     shown = "";
     shownGroups = [];
     settled = [];
@@ -326,6 +331,8 @@ export function activate(): () => void {
     const stale =
       goModules(all) !== goModules(shownGroups) || packages.join("\n") !== packageRoots(shownGroups).join("\n");
     shownGroups = all;
+    const jdk = all.find((g) => g.kind === "jdk");
+    setJavaRuntimeMajor(jdk ? javaMajorFromVersion(jdk.detail ?? jdk.name) : null);
     const root = librariesRoot(all);
     if (root) {
       disposeReadOnly = setLibraryRoots(
@@ -450,6 +457,7 @@ export function activate(): () => void {
     unsubLsp();
     disposeActions();
     disposeGoMod();
+    disposeRuntime();
     clear();
   };
 }

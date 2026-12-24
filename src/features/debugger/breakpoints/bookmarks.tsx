@@ -17,7 +17,7 @@ import {
   type BookmarkGroupState,
 } from "@/workbench/contributions";
 import type { BreakpointEntry } from "./model";
-import { removeBreakpoint, updateBreakpoint, useBreakpoints } from "./store";
+import { removeBreakpoint, updateBreakpoint, useBreakpoints, withLost } from "./store";
 import styles from "./bookmarks.module.css";
 
 /** The condition or log text shown beside a breakpoint's line. */
@@ -40,15 +40,16 @@ function BreakpointRow({ path, breakpoint: bp, muted }: { path: string; breakpoi
   const text = breakpointText(bp);
   const look = !bp.enabled ? "disabled" : muted ? "muted" : "enabled";
   const state = look === "disabled" ? tx("Disabled") : look === "muted" ? tx("Muted") : tx("Enabled");
+  const title = `${path}:${line}`;
   return (
-    <span className={clsx(styles.row, look !== "enabled" && styles.inactive)}>
+    <span className={clsx(styles.row, look !== "enabled" && styles.inactive, bp.lost && styles.missing)}>
       <Icon
         name={look === "disabled" ? "breakpoint-disabled" : look === "muted" ? "breakpoint-muted" : "breakpoint"}
         size={16}
         className={styles.icon}
         label={state}
       />
-      <span className={styles.lineNumber} title={`${path}:${line}`}>
+      <span className={styles.lineNumber} title={bp.lost ? `${title} · ${tx("unavailable")}` : title}>
         {line}:
       </span>
       {text && (
@@ -56,6 +57,7 @@ function BreakpointRow({ path, breakpoint: bp, muted }: { path: string; breakpoi
           {text}
         </span>
       )}
+      {bp.lost && <span className={styles.srOnly}>{tx("unavailable")}</span>}
     </span>
   );
 }
@@ -83,6 +85,7 @@ export function groupBreakpoints(
           label,
           path,
           line: breakpoint.line,
+          gone: breakpoint.lost,
           breakpoint,
           render: () => <BreakpointRow path={path} breakpoint={breakpoint} muted={muted} />,
         };
@@ -118,7 +121,8 @@ function openBreakpoint(node: BookmarkGroupNode, options?: { preview?: boolean }
   const openOptions = {
     focus: !options?.preview,
     ...(options?.preview ? { preview: true } : {}),
-    ...(node.line !== undefined ? { selection: { line: node.line, col: 0 } } : {}),
+    // Without its line, the file still opens: that is what brings the breakpoint back once the line is.
+    ...(node.line !== undefined && !node.gone ? { selection: { line: node.line, col: 0 } } : {}),
   };
   void service.openFile(path, openOptions).catch((e) => {
     notifications().notify({
@@ -161,14 +165,15 @@ export const breakpointsBookmarkGroup: BookmarkGroupContribution = {
   order: 100,
   useNodes(): BookmarkGroupState {
     const byFile = useBreakpoints((s) => s.byFile);
+    const lost = useBreakpoints((s) => s.lost);
     const muted = useBreakpoints((s) => s.muted);
     const root = useProject((s) => s.project?.root ?? null);
     const tx = useTx();
     const { nodes, count } = useMemo(() => {
-      const nodes = groupBreakpoints(byFile, muted, root);
+      const nodes = groupBreakpoints(withLost({ byFile, lost }), muted, root);
       const count = nodes.reduce((n, file) => n + (file.children?.length ?? 0), 0);
       return { nodes, count };
-    }, [byFile, muted, root]);
+    }, [byFile, lost, muted, root]);
     return useMemo(
       () => ({ nodes, detail: count === 1 ? tx("1 breakpoint") : tx`${count} breakpoints` }),
       [nodes, count, tx],

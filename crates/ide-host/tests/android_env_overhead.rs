@@ -183,6 +183,7 @@ fn projects_without_android_keep_their_environment() {
                             None,
                             progress,
                             false,
+                            false,
                         )
                         .await
                         .unwrap();

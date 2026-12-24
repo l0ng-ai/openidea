@@ -15,12 +15,14 @@ import {
   notifications,
   provideHttpClientEnvironmentService,
   registerMenuGroup,
+  registerOverlay,
   registerServiceView,
   registerToolWindow,
   showServiceView,
   toolWindowService,
 } from "@/workbench/contributions";
 import { registerFileNavigation } from "./fileNavigation";
+import { urlIntentionExtension } from "./urlIntention";
 import { registerUrlNavigation } from "./urlNavigation";
 import { registerVariableNavigation } from "./variableNavigation";
 import {
@@ -31,7 +33,10 @@ import {
   runAtCaret as runHttpAtCaret,
 } from "./editor";
 import { HttpClientHeaderActions, HttpClientView } from "./HttpClientView";
+import { copyResponseBodyAction } from "./copyResponse";
 import { httpLanguageDescription } from "./language";
+import { MOVE_REQUESTS, moveRequestsExtension, startMoveRequests } from "./moveRequests";
+import { MoveRequestsDialog } from "./MoveRequestsDialog";
 import { SERVICE_VIEW, openEnvironmentFile, resetHttpClient, runAll, setEnvironment, useHttpClient } from "./store";
 import {
   GENERATE_CONTROLLER_REQUESTS,
@@ -193,8 +198,11 @@ export function activate(): () => void {
     }),
     registerLanguageMode(httpLanguageDescription),
     registerEditorContribution({ id: "http.requests", order: 56, extensions: httpEditorExtension }),
+    registerEditorContribution({ id: "http.moveRequests", order: 60, extensions: moveRequestsExtension }),
+    registerOverlay({ id: "http.moveRequests", component: MoveRequestsDialog }),
     registerEditorContribution({ id: "http.endpoints", order: 58, extensions: endpointEditorExtension }),
     registerEditorContribution({ id: "http.spring", order: 57, extensions: springEditorExtension }),
+    registerEditorContribution({ id: "http.urlRequest", order: 58, extensions: urlIntentionExtension }),
     registerEditorContribution({ id: "http.feign", order: 59, extensions: feignEditorExtension }),
     registerMenuGroup({
       id: "http.spring",
@@ -268,6 +276,15 @@ export function activate(): () => void {
         keywords: ["curl", "http client", "copy"],
         when: "editorLangId == http",
         run: () => copyAtCaret(),
+      },
+      {
+        // Move… (F6) in a request file runs it too.
+        id: MOVE_REQUESTS,
+        title: "Move HTTP Requests…",
+        category: "Refactor",
+        keywords: ["http client", "request file"],
+        when: "editorLangId == http",
+        run: startMoveRequests,
       },
       {
         id: "http.addPublicEnvironment",
@@ -389,6 +406,7 @@ export function activate(): () => void {
         when: "projectOpen",
         run: () => showServiceView(SERVICE_VIEW, true),
       },
+      copyResponseBodyAction,
     ]),
   ];
   provideHttpClientEnvironmentService({

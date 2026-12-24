@@ -68,6 +68,7 @@ it("shows reviews without an account, and asks to sign in only to write one", as
   await user.click(screen.getByRole("button", { name: "Write a Review…" }));
   expect(h.commands.accountSignIn).toHaveBeenCalledOnce();
   const publish = await screen.findByRole("button", { name: "Publish Review" });
+  expect(screen.getByRole("button", { name: "Review Rules" })).toBeVisible();
   expect(publish).toBeDisabled();
   await user.click(screen.getByRole("radio", { name: "4 of 5 stars" }));
   await user.type(screen.getByRole("textbox"), "Works well");

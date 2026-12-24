@@ -395,6 +395,10 @@ mod imp {
         wit::editor::refresh_line_markers(p, path).map_err(error)
     }
 
+    pub fn project_refresh_tab_titles(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        wit::editor::refresh_tab_titles(p, path).map_err(error)
+    }
+
     pub fn project_refresh_rendered_docs(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
         wit::editor::refresh_rendered_docs(p, path).map_err(error)
     }
@@ -846,6 +850,18 @@ mod imp {
     pub fn subscribe_paths_with_options(kind: &str, options: &crate::SubscriptionOptions) -> Result<(), Error> {
         let opts = wit::events::SubscriptionOptions { globs: options.globs.clone(), debounce_ms: options.debounce_ms };
         wit::events::subscribe_paths_with_options(kind, &opts).map_err(error)
+    }
+
+    pub fn current_input_method() -> Result<Option<InputMethodSnapshot>, Error> {
+        wit::events::current_input_method()
+            .map(|snapshot| {
+                snapshot.map(|s| InputMethodSnapshot {
+                    source_id: s.source_id,
+                    language: s.language,
+                    ime_open: s.ime_open,
+                })
+            })
+            .map_err(error)
     }
 
     pub fn subscribe(k: EventKind) -> Result<(), Error> {
@@ -1925,6 +1941,24 @@ mod imp {
             .collect())
     }
 
+    fn program_status(status: wit::process::ProgramStatus) -> ProgramState {
+        use wit::process::ProgramStatus;
+        match status {
+            ProgramStatus::Ready => ProgramState::Ready,
+            ProgramStatus::NotGranted => ProgramState::NotGranted,
+            ProgramStatus::NotApproved => ProgramState::NotApproved,
+            ProgramStatus::Changed => ProgramState::Changed,
+        }
+    }
+
+    pub fn program_state(program: &str, cwd: Option<&ProjectRes>) -> Result<ProgramState, Error> {
+        wit::process::program_state(program, cwd).map(program_status).map_err(error)
+    }
+
+    pub fn approve_program(program: &str) -> Result<ProgramState, Error> {
+        wit::process::approve_program(program).map(program_status).map_err(error)
+    }
+
     pub fn run_process(
         program: &str,
         args: &[String],
@@ -2320,6 +2354,12 @@ impl Project {
     /// declared language in this trusted project (API 1.25). Works from timers too.
     pub fn refresh_rendered_docs(&self, path: Option<&str>) -> Result<(), Error> {
         imp::project_refresh_rendered_docs(&self.inner, path)
+    }
+
+    /// Invalidate cached editor tab titles for one project-relative file, or all
+    /// matching open files in this project (API 1.26).
+    pub fn refresh_tab_titles(&self, path: Option<&str>) -> Result<(), Error> {
+        imp::project_refresh_tab_titles(&self.inner, path)
     }
 
     /// Applies versioned edits to an explicitly named open document. Returns
@@ -2781,6 +2821,19 @@ impl Child {
     }
 }
 
+/// Checks a process grant without prompting or launching it (API 1.26).
+/// As for [`run_command`], project choices override the global executable.
+pub fn program_state(program: &str, project: Option<&Project>) -> Result<ProgramState, Error> {
+    imp::program_state(program, project.map(|p| &p.inner))
+}
+
+/// From a window command or user action, ask to approve the program now
+/// on PATH for a [`ProgramState::NotApproved`] grant (API 1.26). Returns
+/// [`Error::NotFound`] if still missing and [`Error::Cancelled`] on refusal.
+pub fn approve_program(program: &str) -> Result<ProgramState, Error> {
+    imp::approve_program(program)
+}
+
 /// Runs a [`Command`] to its end (API 1.3). Its environment only adds new
 /// variables; an existing key fails with an error naming it.
 pub fn run_command(cmd: &Command, project: Option<&Project>, stdin: Option<&str>) -> Result<ProcessOutput, Error> {
@@ -3131,6 +3184,14 @@ pub fn subscribe_paths_with_options(kind: &str, options: &crate::SubscriptionOpt
     imp::subscribe_paths_with_options(kind, options)
 }
 
+/// Samples the invoking window's current native input source under `events.input` (API 1.26).
+/// Does not subscribe or switch anything. Returns `None` for startup without a window,
+/// a window without focus, and hosts that do not support the read, including a
+/// remote project's server.
+pub fn current_input_method() -> Result<Option<InputMethodSnapshot>, Error> {
+    imp::current_input_method()
+}
+
 /// Delivers `kind` events to [`crate::Plugin::handle_events`] for the rest of
 /// the session (also after the instance is reclaimed: an event activates the
 /// plugin again). Needs `events` (`events.input` for `ActionPerformed`).
@@ -3386,7 +3447,9 @@ pub fn ipc_connect(name: &str) -> Result<Connection, Error> {
 /// Executes a stable action or plugin command in the invoking window (API 1.4).
 /// Requires high-risk `ide.commands`, except for this plugin's declared commands.
 /// IDE actions return `None`; plugin commands return their result. Waiting instances
-/// cannot re-enter themselves; command nesting is bounded.
+/// cannot re-enter themselves; command nesting is bounded. A confirmed `destructive` MCP
+/// tool call may run only this plugin's own `pluginExecutor.<plugin-id>.run` and `.debug`
+/// (OpenIDEA with API 1.26).
 pub fn execute_command(id: &str, arg: Option<&str>) -> Result<Option<String>, Error> {
     imp::execute_command(id, arg)
 }

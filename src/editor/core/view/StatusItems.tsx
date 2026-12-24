@@ -34,7 +34,7 @@ import {
   untitledTitle,
   virtualName,
 } from "@/platform/virtualDocs";
-import { editorController, useEditorStatus, useGotoLine, useTabs } from "../controller";
+import { editorController, useEditorStatus, useGotoLine, useTabs, type EditorStatus } from "../controller";
 import { useBreadcrumbOverrides } from "../breadcrumbs";
 import { setLineSeparators } from "../fileAttributes";
 import { languageInfo } from "../cm/languages";
@@ -474,20 +474,37 @@ export function CodeBreadcrumbs({
   );
 }
 
-export function CaretStatus() {
-  const status = useEditorStatus((s) => s.status);
-  if (!status) return null;
+function caretText(status: EditorStatus | null): string {
+  if (!status) return "";
   let text = `${status.line + 1}:${status.col + 1}`;
   if (status.carets > 1) text = `${status.carets} carets`;
   else if (status.selectedChars)
     text += ` (${status.selectedChars} chars${status.selectedLines ? `, ${status.selectedLines} line break${status.selectedLines > 1 ? "s" : ""}` : ""})`;
+  return text;
+}
+
+/** Updates its text from the status store directly: caret moves must not re-render the widget. */
+export function CaretStatus() {
+  const visible = useEditorStatus((s) => s.status !== null);
+  const textRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const update = (status: EditorStatus | null) => {
+      const el = textRef.current;
+      const text = caretText(status);
+      if (el && el.textContent !== text) el.textContent = text;
+    };
+    update(useEditorStatus.getState().status);
+    return useEditorStatus.subscribe((s) => update(s.status));
+  }, [visible]);
+  if (!visible) return null;
   return (
     <BarButton
       tooltip="Go to Line:Column"
       shortcut={shortcutLabel("navigate.gotoLine")}
       onClick={() => useGotoLine.setState({ open: true })}
     >
-      {text}
+      <span ref={textRef} />
     </BarButton>
   );
 }

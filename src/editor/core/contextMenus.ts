@@ -91,8 +91,10 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
     text: view.state.doc.toString(),
     line: caretLine,
   });
+  const groupContext = { paths: [slot.model.path], text: view.state.doc.toString(), line: caretLine };
   const items: MenuItem[] = [
     { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
+    ...menuGroupItems("editor", groupContext, "top"),
     ...(renderedDocItems.length ? ([{ kind: "separator" }, ...renderedDocItems] as MenuItem[]) : []),
     ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
     { kind: "separator" },
@@ -215,16 +217,13 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
         { kind: "action", action: "refactor.pushMembersDown" },
         { kind: "separator" },
         { kind: "action", action: "refactor.safeDelete" },
+        { kind: "action", action: "refactor.invertBoolean" },
       ],
     },
     { kind: "action", action: "code.generate", label: "Generate…" },
     { kind: "separator" },
     // Contributed groups (Run / Debug '…', More Run/Debug).
-    ...menuGroupItems("editor", {
-      paths: [slot.model.path],
-      text: view.state.doc.toString(),
-      line: caretLine,
-    }),
+    ...menuGroupItems("editor", groupContext, "rest"),
     ...(slot.model.virtual
       ? ([
           { kind: "separator" },
@@ -276,7 +275,7 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
     run();
   };
   return [
-    { label: "Close", shortcut: shortcutLabel("editor.closeTab"), run: () => void host.closeTab(paneId, tab.id) },
+    { label: "Close", shortcutAction: "editor.closeTab", run: () => void host.closeTab(paneId, tab.id) },
     { label: "Close Other Tabs", disabled: tabs.length < 2, run: () => void host.closeOthers(paneId, tab.id) },
     { label: "Close All Tabs", run: () => void host.closeAll(paneId) },
     { label: "Close Unmodified Tabs", run: () => void host.closeUnmodified(paneId) },

@@ -15,10 +15,16 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Bodies above this are cut (the full size is still reported).
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
+
+/// Coalescing window for rapid body chunks so fast streams do not flood IPC while sparse SSE
+/// chunks still flush immediately.
+const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(25);
+/// Flush immediately once buffered streamed text reaches this size.
+const STREAM_FLUSH_BYTES: usize = 16 * 1024;
 
 /// Redirects followed per request; beyond this the redirect response itself is
 /// returned (IntelliJ's HTTP Client follows the same number).
@@ -43,6 +49,47 @@ pub struct PreparedRequest {
     pub headers: Vec<(String, String)>,
     #[specta(type = Option<String>)]
     pub body: Option<RequestBody>,
+}
+
+/// What the `# @…` tags above a request change in how it is sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestTags {
+    /// `# @no-redirect`: a redirect is the response.
+    pub no_redirect: bool,
+    /// `# @timeout`: the longest wait for the response to start, and then for more of its body.
+    pub timeout: Option<Duration>,
+    /// `# @connection-timeout`, instead of the client's 30 seconds.
+    pub connection_timeout: Option<Duration>,
+}
+
+impl RequestTags {
+    pub(crate) fn of(raw: &RawRequest) -> IdeResult<Self> {
+        let duration = |tag: &str, value: &Option<String>| match value {
+            None => Ok(None),
+            Some(value) => tag_duration(value).map(Some).ok_or_else(|| {
+                IdeError::invalid(format!("`{tag} {value}`: expected a number of seconds, or a number with ms, s or m"))
+            }),
+        };
+        Ok(Self {
+            no_redirect: raw.no_redirect,
+            timeout: duration("@timeout", &raw.timeout)?,
+            connection_timeout: duration("@connection-timeout", &raw.connection_timeout)?,
+        })
+    }
+}
+
+/// `600` (seconds), `100 ms`, `30s`, `2 m`, with a `# note` or `// note` after it. `0` is no limit.
+fn tag_duration(value: &str) -> Option<Duration> {
+    let value = value.split('#').next()?.split("//").next()?.trim_end();
+    let (number, unit) = value.split_at(value.find(|c: char| !c.is_ascii_digit()).unwrap_or(value.len()));
+    let number: u64 = number.parse().ok()?;
+    let duration = match unit.trim_start() {
+        "ms" => Duration::from_millis(number),
+        "" | "s" => Duration::from_secs(number),
+        "m" => Duration::from_secs(number.saturating_mul(60)),
+        _ => return None,
+    };
+    Some(if duration.is_zero() { Duration::MAX } else { duration })
 }
 
 /// One followed redirect: the response and the `Location` it pointed to.
@@ -71,10 +118,54 @@ pub struct HttpResponse {
     /// Size in bytes as received (after decompression).
     pub size: f64,
     pub truncated: bool,
+    /// True when the user stopped a streaming response after headers arrived; `body` holds what
+    /// had been received before stopping.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// Request start → response headers.
     pub ttfb_ms: f64,
     /// Request start → body fully read.
     pub total_ms: f64,
+}
+
+/// Live progress of a single HTTP request, emitted as response headers and body chunks arrive.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum HttpStreamEvent {
+    /// Response headers arrived (after any followed redirects).
+    #[serde(rename_all = "camelCase")]
+    Head {
+        request: Box<PreparedRequest>,
+        status: u16,
+        status_text: String,
+        version: String,
+        headers: Vec<(String, String)>,
+        content_type: Option<String>,
+        redirects: Vec<RedirectHop>,
+        ttfb_ms: f64,
+        /// True when the response `Content-Type` identifies a binary payload.
+        binary: bool,
+    },
+    /// One or more body bytes arrived.
+    #[serde(rename_all = "camelCase")]
+    Chunk {
+        /// Incrementally decoded text received since the last chunk event; `None` when the
+        /// response is binary or once `MAX_BODY` has been reached.
+        text: Option<String>,
+        /// Total decompressed bytes received so far.
+        size: f64,
+        /// True once received bytes exceed `MAX_BODY`.
+        truncated: bool,
+        /// Milliseconds elapsed since the request started.
+        elapsed_ms: f64,
+    },
+}
+
+/// Outcome of a streamed HTTP execution after headers have arrived.
+pub struct StreamedResponse {
+    pub response: HttpResponse,
+    /// Mid-body transport or timeout error after headers arrived, if the stream terminated early.
+    pub error: Option<String>,
 }
 
 /// Variable layers for one request run, including the dynamic-variable cache shared
@@ -396,23 +487,26 @@ fn form_parts(parts: &[BodyPart], budget: &crate::budget::Budget) -> IdeResult<V
     Ok(runs)
 }
 
+/// Header-only content-type classification: `Some(true)` for text, `Some(false)` for known
+/// binary, `None` when the first body bytes decide.
+fn classify_content_type(content_type: Option<&str>) -> Option<bool> {
+    let ct = content_type?.to_ascii_lowercase();
+    if ct.starts_with("text/")
+        || ["json", "xml", "html", "javascript", "x-www-form-urlencoded", "yaml", "csv", "graphql"]
+            .iter()
+            .any(|k| ct.contains(k))
+    {
+        return Some(true);
+    }
+    if ct.starts_with("image/") || ct.starts_with("audio/") || ct.starts_with("video/") || ct.contains("octet-stream") {
+        return Some(false);
+    }
+    None
+}
+
 fn looks_textual(content_type: Option<&str>, bytes: &[u8]) -> bool {
-    if let Some(ct) = content_type {
-        let ct = ct.to_ascii_lowercase();
-        if ct.starts_with("text/")
-            || ["json", "xml", "html", "javascript", "x-www-form-urlencoded", "yaml", "csv", "graphql"]
-                .iter()
-                .any(|k| ct.contains(k))
-        {
-            return true;
-        }
-        if ct.starts_with("image/")
-            || ct.starts_with("audio/")
-            || ct.starts_with("video/")
-            || ct.contains("octet-stream")
-        {
-            return false;
-        }
+    if let Some(textual) = classify_content_type(content_type) {
+        return textual;
     }
     // Valid text in the declared encoding (UTF-8 when none) up to a possibly cut last character.
     let encoding = content_type.and_then(charset::from_content_type).unwrap_or(encoding_rs::UTF_8);
@@ -490,17 +584,38 @@ pub(crate) fn check_sendable(req: &PreparedRequest) -> IdeResult<()> {
     request_to(&client, &method, req, None, &RequestCookies::default(), &url, &url).map(drop)
 }
 
-/// Sends `request`; cancelled when `cancel` fires.
-async fn send(
-    client: &reqwest::Client,
-    request: reqwest::Request,
+/// What `step` of the exchange returns; fails when it takes longer than `timeout`, cancelled when
+/// `cancel` fires.
+async fn receive<T>(
+    step: impl Future<Output = reqwest::Result<T>>,
+    timeout: Option<Duration>,
     cancel: &CancellationToken,
-) -> IdeResult<reqwest::Response> {
-    let send = client.execute(request);
+) -> IdeResult<T> {
+    let failed = |message| IdeError::new(ide_core::error::ErrorKind::Io, message);
+    let timeout = timeout.unwrap_or(Duration::MAX);
     tokio::select! {
-        r = send => r.map_err(|e| IdeError::new(ide_core::error::ErrorKind::Io, describe(&e))),
+        r = step => r.map_err(|e| failed(describe(&e))),
+        () = tokio::time::sleep(timeout) => Err(failed(format!("no data from the server for {timeout:?} (@timeout)"))),
         () = cancel.cancelled() => Err(IdeError::cancelled()),
     }
+}
+
+/// Computes the next chunk read deadline, ignoring `Duration::MAX` (no timeout).
+fn next_deadline(timeout: Option<Duration>) -> Option<tokio::time::Instant> {
+    timeout.filter(|&d| d != Duration::MAX).and_then(|d| tokio::time::Instant::now().checked_add(d))
+}
+
+async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+enum StreamBodyKind {
+    Text(charset::StreamDecoder),
+    Binary,
+    Pending,
 }
 
 /// Sends `req`, following redirects the way IntelliJ's HTTP Client does:
@@ -511,14 +626,48 @@ async fn send(
 /// re-sent across hosts. The followed hops are reported in the response.
 /// Every hop sends the `cookies` that match it and adds the ones it receives.
 /// The server's certificate goes unchecked without `verify_certificate`.
-/// Cancelled when `cancel` fires.
+/// `tags` turn the redirects off and limit the waiting. Cancelled when `cancel` fires.
 pub async fn execute(
     req: &PreparedRequest,
     cookies: &mut RequestCookies,
     verify_certificate: bool,
+    tags: &RequestTags,
     cancel: &CancellationToken,
 ) -> IdeResult<HttpResponse> {
-    let client = if verify_certificate {
+    let outcome = execute_core(req, None, cookies, verify_certificate, tags, cancel, None).await?;
+    Ok(outcome.response)
+}
+
+/// Like [`execute`], streaming [`HttpStreamEvent::Head`] once response headers arrive and
+/// [`HttpStreamEvent::Chunk`] as body bytes arrive. Cancelling or hitting a mid-body error after
+/// headers have arrived preserves the partial response received so far instead of discarding it.
+pub async fn execute_streaming<F>(
+    req: &PreparedRequest,
+    sent_request: &PreparedRequest,
+    cookies: &mut RequestCookies,
+    verify_certificate: bool,
+    tags: &RequestTags,
+    cancel: &CancellationToken,
+    on_event: F,
+) -> IdeResult<StreamedResponse>
+where
+    F: Fn(HttpStreamEvent) + Send + Sync,
+{
+    execute_core(req, Some(sent_request), cookies, verify_certificate, tags, cancel, Some(&on_event)).await
+}
+
+async fn execute_core(
+    req: &PreparedRequest,
+    sent_request: Option<&PreparedRequest>,
+    cookies: &mut RequestCookies,
+    verify_certificate: bool,
+    tags: &RequestTags,
+    cancel: &CancellationToken,
+    on_event: Option<&(dyn Fn(HttpStreamEvent) + Send + Sync)>,
+) -> IdeResult<StreamedResponse> {
+    let client = if let Some(timeout) = tags.connection_timeout {
+        crate::client::with_connect_timeout(timeout, verify_certificate)?
+    } else if verify_certificate {
         crate::client::shared_without_redirects()?
     } else {
         crate::client::shared_unverified()?
@@ -534,10 +683,10 @@ pub async fn execute(
     let mut response;
     loop {
         let request = request_to(&client, &method, req, body, cookies, &original, &url)?;
-        response = send(&client, request, cancel).await?;
+        response = receive(client.execute(request), tags.timeout, cancel).await?;
         cookies.receive(&url, response.headers());
         let status = response.status();
-        if redirects.len() >= MAX_REDIRECTS || !REDIRECT_STATUSES.contains(&status.as_u16()) {
+        if tags.no_redirect || redirects.len() >= MAX_REDIRECTS || !REDIRECT_STATUSES.contains(&status.as_u16()) {
             break;
         }
         let next = response
@@ -564,6 +713,7 @@ pub async fn execute(
     }
     let ttfb = started.elapsed();
     let status = response.status();
+    let status_text = status.canonical_reason().unwrap_or("").to_owned();
     let version = format!("{:?}", response.version());
     let headers: Vec<(String, String)> = response
         .headers()
@@ -572,34 +722,164 @@ pub async fn execute(
         .collect();
     let content_type =
         response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let initial_kind = classify_content_type(content_type.as_deref());
+    let streaming = on_event.is_some();
+    if let Some(emit) = on_event {
+        emit(HttpStreamEvent::Head {
+            request: Box::new(sent_request.unwrap_or(req).clone()),
+            status: status.as_u16(),
+            status_text: status_text.clone(),
+            version: version.clone(),
+            headers: headers.clone(),
+            content_type: content_type.clone(),
+            redirects: redirects.clone(),
+            ttfb_ms: ttfb.as_secs_f64() * 1000.0,
+            binary: initial_kind == Some(false),
+        });
+    }
+
+    let mut body_kind = match initial_kind {
+        Some(true) => StreamBodyKind::Text(charset::StreamDecoder::new(content_type.as_deref())),
+        Some(false) => StreamBodyKind::Binary,
+        None => StreamBodyKind::Pending,
+    };
     let mut bytes = Vec::new();
     let mut size = 0usize;
+    let mut pending_text = String::new();
+    let mut pending_dirty = false;
+    let mut last_emit: Option<Instant> = None;
+    let mut stopped = false;
+    let mut stream_error: Option<String> = None;
+    let mut chunk_deadline = next_deadline(tags.timeout);
+
+    let emit_chunk = |emit: &(dyn Fn(HttpStreamEvent) + Send + Sync),
+                      pending_text: &mut String,
+                      pending_dirty: &mut bool,
+                      last_emit: &mut Option<Instant>,
+                      size: usize,
+                      kept: usize| {
+        let text = (!pending_text.is_empty()).then(|| std::mem::take(pending_text));
+        *pending_dirty = false;
+        *last_emit = Some(Instant::now());
+        emit(HttpStreamEvent::Chunk {
+            text,
+            size: size as f64,
+            truncated: size > kept,
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+        });
+    };
+
     loop {
-        let chunk = tokio::select! {
-            c = response.chunk() => c.map_err(|e| IdeError::new(ide_core::error::ErrorKind::Io, describe(&e)))?,
-            () = cancel.cancelled() => return Err(IdeError::cancelled()),
+        let flush_at = if streaming && pending_dirty {
+            Some(tokio::time::Instant::from_std(last_emit.unwrap_or(started) + STREAM_FLUSH_INTERVAL))
+        } else {
+            None
         };
-        let Some(chunk) = chunk else { break };
+        let chunk_res = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                if !streaming {
+                    return Err(IdeError::cancelled());
+                }
+                stopped = true;
+                break;
+            }
+            r = response.chunk() => r,
+            () = sleep_until_opt(flush_at), if flush_at.is_some() => {
+                if let Some(emit) = on_event {
+                    emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, bytes.len());
+                }
+                continue;
+            }
+            () = sleep_until_opt(chunk_deadline), if chunk_deadline.is_some() => {
+                let message = format!("no data from the server for {:?} (@timeout)", tags.timeout.unwrap());
+                if !streaming {
+                    return Err(IdeError::new(ide_core::error::ErrorKind::Io, message));
+                }
+                stream_error = Some(message);
+                break;
+            }
+        };
+        let chunk = match chunk_res {
+            Err(e) => {
+                let message = describe(&e);
+                if !streaming {
+                    return Err(IdeError::new(ide_core::error::ErrorKind::Io, message));
+                }
+                stream_error = Some(message);
+                break;
+            }
+            Ok(None) => break,
+            Ok(Some(chunk)) => chunk,
+        };
+        chunk_deadline = next_deadline(tags.timeout);
+        if chunk.is_empty() {
+            continue;
+        }
         size += chunk.len();
-        if bytes.len() < MAX_BODY {
+        let take = if bytes.len() < MAX_BODY {
             let take = chunk.len().min(MAX_BODY - bytes.len());
             bytes.extend_from_slice(&chunk[..take]);
+            take
+        } else {
+            0
+        };
+        if let Some(emit) = on_event {
+            if take > 0 {
+                let slice = &chunk[..take];
+                if matches!(body_kind, StreamBodyKind::Pending) {
+                    let encoding =
+                        content_type.as_deref().and_then(charset::from_content_type).unwrap_or(encoding_rs::UTF_8);
+                    body_kind = if charset::starts_as_text(encoding, &slice[..slice.len().min(4096)]) {
+                        StreamBodyKind::Text(charset::StreamDecoder::new(content_type.as_deref()))
+                    } else {
+                        StreamBodyKind::Binary
+                    };
+                }
+                if let StreamBodyKind::Text(decoder) = &mut body_kind {
+                    pending_text.push_str(&decoder.push(slice));
+                }
+            }
+            pending_dirty = true;
+            let due = last_emit.is_none_or(|at| at.elapsed() >= STREAM_FLUSH_INTERVAL)
+                || pending_text.len() >= STREAM_FLUSH_BYTES;
+            if due {
+                emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, bytes.len());
+            }
         }
     }
+
+    if let Some(emit) = on_event {
+        if let StreamBodyKind::Text(decoder) = &mut body_kind {
+            let tail = decoder.finish();
+            if !tail.is_empty() {
+                pending_text.push_str(&tail);
+                pending_dirty = true;
+            }
+        }
+        if pending_dirty {
+            emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, bytes.len());
+        }
+    }
+
     let total = started.elapsed();
     let body = looks_textual(content_type.as_deref(), &bytes).then(|| charset::decode(content_type.as_deref(), &bytes));
-    Ok(HttpResponse {
-        status: status.as_u16(),
-        status_text: status.canonical_reason().unwrap_or("").to_owned(),
-        version,
-        headers,
-        content_type,
-        redirects,
-        body,
-        size: size as f64,
-        truncated: size > bytes.len(),
-        ttfb_ms: ttfb.as_secs_f64() * 1000.0,
-        total_ms: total.as_secs_f64() * 1000.0,
+    Ok(StreamedResponse {
+        response: HttpResponse {
+            status: status.as_u16(),
+            status_text,
+            version,
+            headers,
+            content_type,
+            redirects,
+            body,
+            size: size as f64,
+            truncated: size > bytes.len(),
+            stopped,
+            ttfb_ms: ttfb.as_secs_f64() * 1000.0,
+            total_ms: total.as_secs_f64() * 1000.0,
+        },
+        error: stream_error,
     })
 }
 
@@ -870,7 +1150,9 @@ mod tests {
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: Some("{}".into()),
         };
-        let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(r.status, 201);
         assert_eq!(r.status_text, "Created");
         assert_eq!(r.body.as_deref(), Some("{\"ok\":true}"));
@@ -901,7 +1183,8 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             c.cancel();
         });
-        let err = execute(&req, &mut RequestCookies::default(), true, &cancel).await.unwrap_err();
+        let err =
+            execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &cancel).await.unwrap_err();
         assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
     }
 
@@ -918,7 +1201,10 @@ mod tests {
                 headers: vec![("Content-Type".into(), "application/json".into())],
                 body: Some("{\"a\":1}".into()),
             };
-            let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
+            let r =
+                execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+                    .await
+                    .unwrap();
             let seen = server.await.unwrap();
             let (head, body) = &seen[1];
             assert_eq!(head.lines().next().unwrap(), "POST /landing HTTP/1.1", "{status_line}");
@@ -949,7 +1235,9 @@ mod tests {
             headers: vec![],
             body: Some("{\"a\":1}".into()),
         };
-        let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         let seen = server.await.unwrap();
         assert_eq!(seen[1].0.lines().next().unwrap(), "GET /after HTTP/1.1");
         assert_eq!(seen[1].1, "");
@@ -972,7 +1260,9 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer secret".into())],
             body: None,
         };
-        execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
+        execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         let seen = server.await.unwrap();
         assert!(seen[1].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen[1].0);
     }
@@ -993,7 +1283,9 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer secret".into())],
             body: Some("{\"a\":1}".into()),
         };
-        let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         let seen_a = server_a.await.unwrap();
         let seen_b = server_b.await.unwrap();
         assert!(seen_a[0].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen_a[0].0);
@@ -1017,7 +1309,9 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer secret".into())],
             body: None,
         };
-        let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         let seen_a = server_a.await.unwrap();
         let seen_b = server_b.await.unwrap();
         assert!(seen_a[0].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen_a[0].0);
@@ -1045,7 +1339,9 @@ mod tests {
             headers: vec![],
             body: None,
         };
-        let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         let seen = server.await.unwrap();
         assert_eq!(r.status, 301);
         assert_eq!(r.status_text, "Moved Permanently");
@@ -1068,7 +1364,9 @@ mod tests {
             headers: vec![],
             body: None,
         };
-        let r = execute(&req, &mut RequestCookies::default(), true, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         let seen = server.await.unwrap();
         assert_eq!(r.status, 200);
         assert_eq!(r.body.as_deref(), Some("end"));

@@ -37,13 +37,17 @@ pub struct PointDecl {
     pub fields: BTreeMap<String, FieldType>,
 }
 
+/// Whether `id` is `<plugin id>.<name>`, the form of what a plugin declares for others.
+pub(crate) fn owns_id(plugin_id: &str, id: &str) -> bool {
+    let name = id.strip_prefix(plugin_id).and_then(|rest| rest.strip_prefix('.')).unwrap_or("");
+    id.len() <= MAX_ID
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
+}
+
 impl PointDecl {
     pub fn validate(&self, plugin_id: &str) -> Result<(), String> {
-        let prefix = format!("{plugin_id}.");
-        let name = self.id.strip_prefix(&prefix).unwrap_or("");
-        let name_ok = name.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'));
-        if !name_ok || self.id.len() > MAX_ID {
+        if !owns_id(plugin_id, &self.id) {
             return Err(format!(
                 "invalid extension point {:?}: use \"{plugin_id}.<name>\" with a-z, 0-9, '.', '-', '_' in the name",
                 self.id

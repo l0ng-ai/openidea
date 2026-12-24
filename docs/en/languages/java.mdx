@@ -13,6 +13,7 @@ OpenIDEA uses `java-analyzer` by default for Java code insight. Kotlin uses JetB
 | Kotlin                 | Kotlin LSP (JetBrains, `kotlin-lsp`)      | Kotlin Language Server (fwcd, `kotlin-language-server`), `kmp-lsp` | Kotlin Debug Adapter (fwcd)                                             |
 | Groovy, Gradle scripts | `groovy-language-server` (you provide it) |                                                                    |                                                                         |
 | JSP                    | none (highlighting only)                  |                                                                    |                                                                         |
+| GSP                    | none (highlighting only)                  |                                                                    |                                                                         |
 
 A fallback starts only while the server listed before it is not installed. To pick one explicitly, open **Settings › Languages & Frameworks › Language Servers**, select either server and use **Language server for Java** (or Kotlin): **Automatic** uses the first one available, **None** turns code insight off. The choice can be global or for the current project.
 
@@ -97,12 +98,14 @@ Flattening applies to the **Project** pane; **Project Files** always shows the f
 
 jdtls imports Maven and Gradle projects (including the Gradle wrapper) automatically. A folder without a build file is opened as a plain Java project, and jars under `lib/` are added to its classpath. OpenIDEA also shows **Maven** and **Gradle** tool windows for running goals and tasks, reloading, profiles and dependency analysis. Their settings are in **Settings › Build, Execution, Deployment › Maven** and **Gradle**:
 
-- Maven: **Delegate IDE build/run actions to Maven** (Run and Debug build with Maven's `javac` instead of jdtls), **JRE**, **Maven home path** (default: the project's `mvnw`, else `mvn` on `PATH`), **User settings file**, **Toolchains file**, **Local repository**, **Active profiles**, **Thread count** and **Use Maven Daemon (mvnd)**. The profiles you choose in the Maven tool window are passed to jdtls too, so the editor sees the same profile-specific dependencies.
+- Maven: **Delegate IDE build/run actions to Maven** (Run, Debug and HotSwap build with Maven instead of the IDE's Java build), **JRE**, **Maven home path** (default: the project's `mvnw`, else `mvn` on `PATH`), **User settings file**, **Toolchains file**, **Local repository**, **Active profiles**, **Thread count** and **Use Maven Daemon (mvnd)**. The profiles you choose in the Maven tool window are passed to jdtls too, so the editor sees the same profile-specific dependencies.
 - Gradle: **Build and run using** (Gradle or OpenIDEA), **Gradle JVM**, **Distribution** (wrapper or local installation), **Gradle home** and **Gradle user home**.
 
 The IDE passes its proxy settings to jdtls, so dependency resolution works behind a proxy. See [Build tools](/en/guide/build-tools) for the tool windows.
 
 The IDE's own Java build (without Maven delegation) is incremental even in modules with annotation processors: when javac names the originating source of a generated source (JDK 18+), the generated files are recompiled together with that source. A processor that writes output without naming an originating source (an aggregating processor) makes that module rebuild from scratch, as others do after a compiler option or classpath change. Spring Boot's configuration processor is the exception: it merges its metadata with the previous build's, so its modules stay incremental.
+
+It writes Maven modules to Maven's own output folders (`target/classes`, `target/test-classes`), so tools that read them, such as Spring Boot DevTools or an external Tomcat, see what you build in the IDE. It writes there only when you build, run or debug. After `mvn clean` or another build changed the folders, the next build in the IDE compiles only what is no longer the same.
 
 To change the maximum heap for the IDE's `javac` server, open **Settings › Build, Execution, Deployment › Compiler** and enter a whole number in **Java build process heap size (MB)**, for example `4096`. The next compilation uses the project limit if set, then the global limit. Clear both to use the Maven project's `.mvn/jvm.config` heap limit or the 2048 MB default. This setting leaves the file, delegated builds, jdtls and your application's JVM unchanged.
 
@@ -136,6 +139,10 @@ Test results are read from the JUnit XML reports Maven and Gradle write, so pass
 
 See [Run configurations](/en/guide/run) and [Testing](/en/guide/testing).
 
+### Generate Javadoc
+
+**Tools › Generate Javadoc…** runs the `javadoc` of the module's JDK on the sources of a Java module. Choose the module (the one of the active file at first), the output directory and the visibility level: the least visible members to document, **Protected** by default. **Include test sources** adds the module's test folders, and **Command line arguments** takes any other `javadoc` option, for example `-Xdoclint:none` for comments its checks reject or `-J-Xmx2g` for more memory. The module is built first, so that generated classes and the modules it uses are found; compile errors don't stop it. The output shows in the Run tool window, and the start page opens in the browser when `javadoc` succeeds. After adding or renaming files, generate again from the dialog: **Rerun** in the Run tool window repeats the same command. The dialog remembers the options for each project. One module is documented at a time; for a whole multi-module build, run the build tool's own task, such as Maven's `javadoc:aggregate`.
+
 ### JShell Console
 
 **Tools › JShell Console** runs the `jshell` of the module's JDK in a terminal tab, with the module's runtime classpath: its compiled classes, the modules it depends on and its libraries. Import the project's classes and call them right away; `Tab` completes names and `/exit` ends the session. The module is the one of the active file, otherwise OpenIDEA asks which one to use. It is built first like an Application, and a build that fails doesn't open the console. The tab stays after `/exit`; press `Enter` there to start `jshell` again. After changing code, open a new console: it builds the module and loads the new classes. Test classes are not on the classpath, and the JDK must be version 9 or later.
@@ -152,7 +159,7 @@ Java debugging uses Microsoft java-debug inside jdtls, and Kotlin debugging uses
 - Maven and Gradle configurations that start a JVM (tests, `spring-boot:run`, `bootRun`, `run`): the IDE adds a JDWP agent and attaches when the JVM is ready, while output and the test tree stay in the Run tool window.
 - Any process started elsewhere, with a **Remote JVM Debug** configuration.
 
-**Run › Debugging Actions › Reload Changed Classes** (HotSwap) compiles your edits and reloads them into the running session. It works with the java-analyzer debugger too: saving a Java file offers the reload, and the module is built with the IDE's Java build only when you accept; the class files that build reports it wrote are reloaded. Spring Boot and Tomcat configurations also offer **Run › Update Application** (`⌘F10` / `Ctrl+F10`) with the **On 'Update' action** choices.
+**Run › Debugging Actions › Reload Changed Classes** (HotSwap) compiles your edits and reloads them into the running session. Saving a Java file offers the reload, and the module is built only when you accept, the same way as when the session started: with the IDE's Java build, or with Maven or Gradle when they build your launches. Only classes whose contents changed are reloaded. Spring Boot and Tomcat configurations also offer **Run › Update Application** (`⌘F10` / `Ctrl+F10`) with the **On 'Update' action** choices.
 
 See [Debugging](/en/guide/debugging).
 
@@ -190,4 +197,4 @@ To add locales to a bundle, enter its base name and the new locales. Files that 
 - Java tests run through Maven or Gradle. A project without either build tool has no test runner.
 - The jdtls compiler (ECJ) is stricter than javac in some places. Known case: a generic method call used directly as an `if`, `while`, `for` or `do` condition or a ternary condition — for example `if (getCacheObject(key))` with a `<T> T getCacheObject(String key)` method — compiles with javac but ECJ reports `Type mismatch: cannot convert from Object to boolean`. Assigning the call to a `boolean` variable first compiles on both (see [#2624](https://github.com/l0ng-ai/openidea/issues/2624)).
 - The Kotlin bridge is Maven only and exposes compiled Kotlin classes to Java. It does not give Java-to-Kotlin source navigation or refactoring.
-- Groovy needs a `groovy-language-server` you build yourself, and JSP has syntax highlighting only.
+- Groovy needs a `groovy-language-server` you build yourself, and JSP and GSP have syntax highlighting only.

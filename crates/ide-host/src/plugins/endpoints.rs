@@ -10,7 +10,6 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 pub(super) const POINT: &str = "endpoints";
@@ -99,8 +98,12 @@ impl PluginHost {
             state.epoch
         };
         let invocation = Invocation { workspace_root: Some(root.to_path_buf()), ..Default::default() };
+        // Discovering routes can read the whole project. Use the host's normal plugin call budget.
+        let timeout = self.limits.timeout;
         let result = self
-            .code_call(plugin, invocation, "endpoints", |rt, ctx| rt.endpoints(ctx, Duration::from_secs(2)))
+            .code_call(plugin, invocation, "endpoints", move |runtime, invocation| {
+                runtime.endpoints(invocation, timeout)
+            })
             .and_then(|items| {
                 validate(root, items, &*workspace).map_err(|e| ide_core::IdeError::invalid(e.to_string()))
             });

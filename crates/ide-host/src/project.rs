@@ -445,7 +445,7 @@ impl Host {
                 // resolve imports into them. A container target already supplies its own
                 // `extraPaths` (the site-packages snapshot); don't mix local sources into it.
                 if !container_python {
-                    let mut paths = python_dependency_roots(&effective, root);
+                    let mut paths = if is_trusted { python_dependency_roots(&effective, root) } else { Vec::new() };
                     // The folders added to the paths of the interpreter this server analyses with.
                     if let Some(python) = ide_sdk::apply::python_server_interpreter(root, server_root, &effective) {
                         paths.extend(ide_sdk::apply::interpreter_user_paths(&python, &effective));
@@ -465,7 +465,7 @@ impl Host {
                     };
                     let profiles = ide_build::maven_profiles(&cache);
                     ide_sdk::maven_profiles::configure_jdtls(cfg, root, &effective, &profiles, &cache);
-                    ide_sdk::maven_profiles::configure_java_analyzer(cfg, &effective, &profiles);
+                    ide_sdk::maven_profiles::configure_java_analyzer(cfg, root, &effective, &profiles);
                     ide_sdk::maven_profiles::configure_offline(cfg, ide_build::maven_offline(&cache));
                 }
                 ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());
@@ -1000,6 +1000,7 @@ impl Host {
                     watched_files_changed(&lsp, batch);
                     if composer_changed(&root, changed.iter().chain(&batch.removed))
                         || ts_config_changed(changed.iter().chain(&batch.removed))
+                        || cargo_manifest_changed(changed.iter().chain(&batch.removed))
                     {
                         lsp.reconfigure_soon();
                     }
@@ -3494,9 +3495,9 @@ pub(crate) fn workspace_member_roots(root: &Path) -> Vec<PathBuf> {
 
 /// Workspace members in manifest order, or the attached projects outside the project and
 /// those inside it that its walk skips as ignored (a git worktree under an ignored folder),
-/// extra Project Structure directories, Gradle project folders outside the project, and
-/// directories of Maven POMs linked from outside it and, when `trusted`, of the Maven reactor's
-/// modules there (`build_cache` holds the Gradle and Maven sync results).
+/// when `trusted`, the folders outside it that its settings and builds name: extra Project
+/// Structure directories, Gradle and sbt projects, linked Maven POMs and the Maven reactor's modules
+/// (`build_cache` holds the Gradle and Maven sync results).
 fn content_roots(
     settings: &ide_core::settings::Settings,
     root: &Path,
@@ -3644,7 +3645,9 @@ fn navigation_roots_uncached(project: &Project, from: &Path) -> Vec<PathBuf> {
         .unwrap_or_else(|| project.root.clone());
     let mut roots = vec![own.clone()];
     let own_key = ide_core::ipc_path::to_ipc(&own);
-    if let Some(deps) = member_dependencies_for(&settings.project_structure.member_dependencies, &own_key) {
+    if project.is_trusted()
+        && let Some(deps) = member_dependencies_for(&settings.project_structure.member_dependencies, &own_key)
+    {
         for dep in deps {
             let dep = PathBuf::from(dep.trim());
             if dep.is_absolute() && dep.is_dir() && !roots.contains(&dep) {
@@ -3703,6 +3706,10 @@ fn extra_content_roots(
     trusted: bool,
 ) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
+    // Restricted Mode reads nothing outside the project because a file in it says so.
+    if !trusted {
+        return out;
+    }
     let user = settings
         .project_structure
         .content_roots
@@ -3798,6 +3805,7 @@ fn content_root_watcher(
             // A workspace member's PHP language level follows its own composer.json.
             if composer_changed(&root, changed.iter().chain(&batch.removed))
                 || ts_config_changed(changed.iter().chain(&batch.removed))
+                || cargo_manifest_changed(changed.iter().chain(&batch.removed))
             {
                 lsp.reconfigure_soon();
             }
@@ -3837,6 +3845,11 @@ fn ts_config_changed<'a>(mut paths: impl Iterator<Item = &'a PathBuf>) -> bool {
             && (name.starts_with("tsconfig") || name.starts_with("jsconfig"))
             && name.ends_with(".json")
     })
+}
+
+/// A Cargo.toml changed: rust-analyzer's configuration names the features it has (`languages.rust.cargoFeatures`).
+fn cargo_manifest_changed<'a>(mut paths: impl Iterator<Item = &'a PathBuf>) -> bool {
+    paths.any(|p| p.file_name().is_some_and(|name| name == "Cargo.toml"))
 }
 
 /// Whether the `composer.json` of `root` is among `paths`: the PHP language level follows it
@@ -4167,7 +4180,10 @@ fn attached_in_root(root: &Path, settings: &ide_core::settings::Settings) -> Vec
         }
         let p = Path::new(trimmed);
         let abs = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
-        push(&ide_core::canonicalize(&abs).unwrap_or(abs));
+        // Looking at a path on another share would contact its server.
+        if ide_vfs::content_path_allowed(&abs, &[root]) {
+            push(&ide_core::canonicalize(&abs).unwrap_or(abs));
+        }
     }
     out
 }
@@ -4903,11 +4919,11 @@ mod maven_linkage_tests {
         }
         let mut settings = ide_core::settings::Settings::default();
         settings.languages.java.maven.linked_projects = vec!["../B/pom.xml".into()];
-        assert_eq!(super::content_roots(&settings, &a, &base.join("cache"), false), vec![b]);
+        assert_eq!(super::content_roots(&settings, &a, &base.join("cache"), true), vec![b]);
         // External links must not replace jdtls's scan of the opened root with a build-file list.
         assert_eq!(super::jdtls_maven_import(&a, &settings), (Vec::new(), None));
         settings.languages.java.maven.linked_projects.clear();
-        assert!(super::content_roots(&settings, &a, &base.join("cache"), false).is_empty());
+        assert!(super::content_roots(&settings, &a, &base.join("cache"), true).is_empty());
     }
 
     #[test]
@@ -5631,7 +5647,7 @@ mod agent_worktree_tests {
 
 #[cfg(test)]
 mod composer_tests {
-    use super::{composer_changed, ts_config_changed};
+    use super::{cargo_manifest_changed, composer_changed, ts_config_changed};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -5643,6 +5659,13 @@ mod composer_tests {
         for no in ["/p/package.json", "/p/tsconfig.ts", "/p/node_modules/x/tsconfig.json"] {
             assert!(!changed(no), "{no}");
         }
+    }
+
+    #[test]
+    fn a_manifest_of_any_crate_counts() {
+        let changed = |p: &str| cargo_manifest_changed([PathBuf::from(p)].iter());
+        assert!(changed("/p/Cargo.toml") && changed("/p/crates/a/Cargo.toml"));
+        assert!(!changed("/p/Cargo.lock") && !changed("/p/Cargo.toml/x") && !changed("/p/rust-toolchain.toml"));
     }
 
     #[test]
@@ -5685,7 +5708,7 @@ mod content_roots_tests {
         settings.project_structure.content_roots = vec![shared.to_string_lossy().into_owned()];
         settings.project_structure.dependencies =
             vec![dep.to_string_lossy().into_owned(), root.to_string_lossy().into_owned()];
-        let roots = content_roots(&settings, &root, &tmp.path().join("build"), false);
+        let roots = content_roots(&settings, &root, &tmp.path().join("build"), true);
         assert_eq!(roots, vec![shared, dep]);
     }
 

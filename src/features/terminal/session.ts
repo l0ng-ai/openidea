@@ -1235,6 +1235,8 @@ export class TerminalSession {
     void (this.desktopPty ? callDesktop("term_write", { id: pty, data }) : call(commands.termWrite(pty, data)))
       .catch((error) => {
         notifications().notify({
+          // Every further keystroke fails too: replace this terminal's error instead of stacking them.
+          key: `terminal-write-${this.key}`,
           level: "error",
           title: tx("Cannot write to terminal"),
           body: error instanceof Error ? tx(error.message) : String(error),

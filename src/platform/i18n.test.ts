@@ -322,6 +322,8 @@ describe("catalogs", () => {
   const SAME_AS_ENGLISH = new Set([
     // The product name (Open In › OpenIDEA).
     "OpenIDEA",
+    // The Emmet abbreviation engine, whose name its settings page keeps.
+    "Emmet",
     // The feature name, as the agents call it.
     "Swarm",
     // Java's term: IDEA's Lambda gutter icon option keeps it untranslated.
@@ -330,8 +332,10 @@ describe("catalogs", () => {
     "camelCase",
     // Microsoft's product name, the .NET project menu's EF Core submenu.
     "Entity Framework Core",
-    // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
+    // PostgreSQL storage parameters and MySQL table options, the placeholders of Modify Table's Storage options field.
     "fillfactor=70, autovacuum_enabled=false",
+    "key_block_size=8, stats_persistent=1",
+    "pctfree=10, initrans=2",
     // The placeholder of an Xcode run configuration's project or workspace field.
     "App.xcodeproj",
     // An AVD's Android API level in the run device chooser, as Android Studio shows it in every locale.
@@ -347,6 +351,7 @@ describe("catalogs", () => {
     "macOS",
     // GitHub's product name, the title of its tool window.
     "GitHub Actions",
+    "EditorConfig",
     "Visual Studio",
     // The version control system's name, and a property name as a field's placeholder.
     "Subversion",
@@ -426,8 +431,9 @@ describe("catalogs", () => {
     "cProfile",
     "py-spy",
     "yappi",
-    // Python unittest: the runner's name and a dotted module placeholder.
+    // Python test frameworks: the runners' names and a dotted module placeholder.
     "unittest",
+    "pytest",
     "tests.test_models",
     "calc.py",
     "Pinia",
@@ -436,6 +442,8 @@ describe("catalogs", () => {
     "HTML",
     "CSS",
     "JSON",
+    "JSON Schema",
+    "JSON Schema URL",
     "YAML",
     "XML",
     "Maven",

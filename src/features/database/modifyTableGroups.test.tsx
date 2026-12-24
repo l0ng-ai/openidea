@@ -157,6 +157,121 @@ describe("Modify Table's list (DataGrip)", () => {
     expect(screen.getByLabelText("Preview SQL").textContent).toContain("owner to loader;");
   });
 
+  it("shows a MySQL table's engine and options and changes them in one statement", () => {
+    useDatabase.setState({
+      sources: [{ id: "my", name: "my", driver: "mysql" }],
+      details: {
+        [detailsKey("my", "shop", "orders")]: {
+          status: "ok",
+          value: {
+            columns: [column("id", "int")],
+            indexes: [],
+            foreignKeys: [],
+            triggers: [],
+            accessMethod: "InnoDB",
+            engines: ["Aria", "InnoDB", "MyISAM"],
+            tablespace: "",
+            storageOptions: [["row_format", "dynamic"]],
+          },
+        },
+      },
+    } as never);
+    openDialog({ kind: "modifyTable", id: "my", schema: "shop", table: "orders" });
+    render(<ObjectDialogs />);
+    fireEvent.click(screen.getByRole("tab", { name: "Properties" }));
+    expect(screen.queryByLabelText("Owner")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Persistence" })).toBeNull();
+    expect(screen.queryByLabelText("Access method")).toBeNull();
+    expect(screen.getByLabelText("Tablespace")).toHaveProperty("value", "");
+
+    const choose = (field: string, option: string) => {
+      fireEvent.click(screen.getByRole("button", { name: field }));
+      fireEvent.click(within(screen.getByRole("listbox")).getByText(option));
+    };
+    choose("Engine", "MyISAM");
+    choose("Row format", "fixed");
+    fireEvent.change(screen.getByLabelText("Storage options"), { target: { value: "max_rows=10" } });
+    expect(screen.getByLabelText("Preview SQL").textContent).toBe(
+      "alter table shop.orders engine = MyISAM, row_format = fixed, max_rows = 10;",
+    );
+  });
+
+  it("shows a SQL Server table's filegroup and partition scheme read-only and changes its data compression", () => {
+    const table = (properties: object) => ({
+      status: "ok",
+      value: { columns: [column("id", "int")], indexes: [], foreignKeys: [], triggers: [], ...properties },
+    });
+    useDatabase.setState({
+      sources: [{ id: "ms", name: "ms", driver: "sqlServer" }],
+      details: {
+        [detailsKey("ms", "shop", "orders")]: table({
+          tablespace: "PRIMARY",
+          storageOptions: [["data_compression", "none"]],
+        }),
+        [detailsKey("ms", "shop", "events")]: table({
+          partitioning: "by_year (created)",
+          storageOptions: [["data_compression", "mixed"]],
+        }),
+      },
+    } as never);
+    openDialog({ kind: "modifyTable", id: "ms", schema: "shop", table: "orders" });
+    const view = render(<ObjectDialogs />);
+    fireEvent.click(screen.getByRole("tab", { name: "Properties" }));
+    expect(screen.getByLabelText("Filegroup")).toHaveProperty("value", "PRIMARY");
+    expect(screen.getByLabelText("Filegroup")).toHaveProperty("disabled", true);
+    for (const absent of ["Tablespace", "Storage options", "Partitioning"])
+      expect(screen.queryByLabelText(absent)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Data compression" }));
+    fireEvent.click(within(screen.getByRole("listbox")).getByText("page"));
+    expect(screen.getByLabelText("Preview SQL").textContent).toBe(
+      "alter table shop.orders rebuild with (data_compression = page);",
+    );
+
+    view.unmount();
+    openDialog({ kind: "modifyTable", id: "ms", schema: "shop", table: "events" });
+    render(<ObjectDialogs />);
+    fireEvent.click(screen.getByRole("tab", { name: "Properties" }));
+    expect(screen.queryByLabelText("Filegroup")).toBeNull();
+    expect(screen.getByLabelText("Partitioning")).toHaveProperty("value", "by_year (created)");
+    expect(screen.getByRole("button", { name: "Data compression" }).textContent).toContain("mixed");
+  });
+
+  it("chooses an Oracle table's tablespace and compression from lists and moves it in one statement", () => {
+    useDatabase.setState({
+      sources: [{ id: "ora", name: "ora", driver: "oracle" }],
+      details: {
+        [detailsKey("ora", "SHOP", "ORDERS")]: {
+          status: "ok",
+          value: {
+            columns: [column("ID", "NUMBER")],
+            indexes: [],
+            foreignKeys: [],
+            triggers: [],
+            tablespace: "USERS",
+            tablespaces: ["FAST", "USERS"],
+            storageOptions: [
+              ["pctfree", "10"],
+              ["data_compression", "none"],
+            ],
+          },
+        },
+      },
+    } as never);
+    openDialog({ kind: "modifyTable", id: "ora", schema: "SHOP", table: "ORDERS" });
+    render(<ObjectDialogs />);
+    fireEvent.click(screen.getByRole("tab", { name: "Properties" }));
+    expect(screen.getByLabelText("Storage options")).toHaveProperty("value", "pctfree=10");
+    const choose = (field: string, option: string) => {
+      fireEvent.click(screen.getByRole("button", { name: field }));
+      fireEvent.click(within(screen.getByRole("listbox")).getByText(option));
+    };
+    choose("Tablespace", "FAST");
+    choose("Data compression", "basic");
+    expect(screen.getByLabelText("Preview SQL").textContent).toBe(
+      "alter table SHOP.ORDERS move tablespace FAST pctfree 10 row store compress basic update indexes;",
+    );
+  });
+
   it("has no Properties tab where the engine reports none", () => {
     open();
     expect(screen.queryByRole("tab", { name: "Properties" })).toBeNull();

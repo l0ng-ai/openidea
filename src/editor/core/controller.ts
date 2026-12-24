@@ -2955,21 +2955,26 @@ export class EditorController implements SlotHost {
     return { doc: slot.model.doc, path: slot.model.path, ...slot.caret() };
   }
 
-  private async saveCustomDocuments(auto = false): Promise<void> {
+  private async saveCustomDocuments(auto = false, written?: Set<string>): Promise<void> {
     const documents = customDocuments(useTabs.getState(), useContributions.getState().editorKinds);
     const results = await Promise.allSettled(
       [...documents.values()]
         .filter((d) => (!auto || !this.preparedDocuments.has(d.input.key)) && documentDirty(d))
-        .map((d) => Promise.resolve().then(() => d.lifecycle.save(d.input))),
+        .map(async (d) => {
+          await d.lifecycle.save(d.input);
+          // The document saved what its input points at; report it so a Git operation
+          // started around this save knows what Commit wrote itself.
+          if (written && d.input.path) written.add(d.input.path);
+        }),
     );
     const errors = failures(results);
     if (errors.length) throw combinedError(errors);
   }
 
-  async saveAll(opts?: { skipUntitled?: boolean }): Promise<void> {
+  async saveAll(opts?: { skipUntitled?: boolean; written?: Set<string> }): Promise<void> {
     const results = await Promise.allSettled([
-      this.manager.saveAll("explicit", opts?.skipUntitled),
-      this.saveCustomDocuments(),
+      this.manager.saveAll("explicit", opts?.skipUntitled, undefined, opts?.written),
+      this.saveCustomDocuments(false, opts?.written),
     ]);
     const errors = failures(results);
     if (errors.length) throw combinedError(errors);

@@ -1,11 +1,26 @@
 import { CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
 import { languages } from "@codemirror/language-data";
 import type { LanguageSupport } from "@codemirror/language";
-import { EditorState } from "@codemirror/state";
-import { beforeAll, describe, expect, it } from "vitest";
-import type { EditorDocContext } from "@/editor/api";
-import { writtenNames } from "./completion";
-import { expressionsExtension } from "./index";
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { type EditorDocContext, type TextEditorHandle, useEditorRegistry } from "@/editor/api";
+import { useProject } from "@/platform/project";
+
+/** The files of the repository, by path. */
+const files = vi.hoisted(() => new Map<string, string>());
+vi.mock("@/platform/ipc", async (orig) => {
+  const real = await orig<typeof import("@/platform/ipc")>();
+  const missing = { status: "error" as const, error: { kind: "notFound", message: "no such file" } };
+  const fsEntryKind = async (path: string) =>
+    files.has(path) ? { status: "ok" as const, data: path.endsWith("/.git") ? "dir" : "file" } : missing;
+  const fsReadText = async (path: string) =>
+    files.has(path) ? { status: "ok" as const, data: files.get(path)! } : missing;
+  return { ...real, isTauri: () => true, commands: { ...real.commands, fsEntryKind, fsReadText } };
+});
+
+const { writtenNames } = await import("./completion");
+const { expressionsExtension } = await import("./index");
 
 const WORKFLOW = "/dev/acme-api/.github/workflows/release.yml";
 const ACTION = "/dev/acme-api/.github/actions/setup/action.yml";
@@ -24,6 +39,7 @@ function complete(marked: string, { path = WORKFLOW, explicit = false } = {}) {
   const result = source?.(new CompletionContext(state, pos, explicit));
   if (!result || result instanceof Promise) return null;
   return {
+    options: result.options,
     labels: result.options.map((option) => option.label),
     typed: doc.slice(result.from, pos),
     to: result.to,
@@ -32,6 +48,36 @@ function complete(marked: string, { path = WORKFLOW, explicit = false } = {}) {
 
 const offered = (marked: string, options?: { path?: string; explicit?: boolean }) =>
   complete(marked, options)?.labels ?? null;
+
+/** The contexts offered, without the functions. */
+const contexts = (marked: string) =>
+  complete(marked)?.options.flatMap((option) => (option.type === "function" ? [] : option.label)) ?? null;
+
+const functions = (marked: string, path?: string) =>
+  complete(marked, { path })?.options.flatMap((option) => (option.type === "function" ? option.label : [])) ?? null;
+
+/** The text after the function `name` is chosen at the last `|>`, with every caret as `|>`. */
+function accept(marked: string, name: string) {
+  const parts = marked.split("|>");
+  const doc = parts.join("");
+  const carets = parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("").length);
+  const pos = carets.at(-1)!;
+  const { options, typed } = complete(`${doc.slice(0, pos)}|>${doc.slice(pos)}`)!;
+  const selection = EditorSelection.create(
+    carets.map((caret) => EditorSelection.cursor(caret)),
+    carets.length - 1,
+  );
+  const extensions = EditorState.allowMultipleSelections.of(true);
+  const view = new EditorView({ state: EditorState.create({ doc, selection, extensions }) });
+  const option = options.find(({ label }) => label === name)!;
+  if (typeof option.apply === "function") option.apply(view, option, pos - typed.length, pos);
+  const { state } = view;
+  view.destroy();
+  return state.selection.ranges.reduceRight(
+    (text, { head }) => `${text.slice(0, head)}|>${text.slice(head)}`,
+    state.doc.toString(),
+  );
+}
 
 const release = (expression: string) => `
 on:
@@ -167,15 +213,15 @@ describe("properties", () => {
 
 describe("contexts", () => {
   it("offers the ones GitHub allows at the place", () => {
-    expect(offered("run-name: ${{ g|> }}")).toEqual(["github", "inputs", "vars"]);
-    expect(offered("env:\n  A: ${{ s|> }}")).toEqual(["github", "inputs", "vars", "secrets"]);
-    expect(offered("jobs:\n  j:\n    if: n|>")).toEqual(["github", "inputs", "vars", "needs"]);
+    expect(contexts("run-name: ${{ g|> }}")).toEqual(["github", "inputs", "vars"]);
+    expect(contexts("env:\n  A: ${{ s|> }}")).toEqual(["github", "inputs", "vars", "secrets"]);
+    expect(contexts("jobs:\n  j:\n    if: n|>")).toEqual(["github", "inputs", "vars", "needs"]);
     const step = (key: string) => offered(`jobs:\n  j:\n    steps:\n      - ${key}: \${{ s|> }}`);
     expect(step("if")).not.toContain("secrets");
     expect(step("if")).toContain("steps");
     expect(step("name")).toContain("secrets");
     expect(step("uses")).toBeNull();
-    expect(offered("jobs:\n  j:\n    runs-on: ${{ s|> }}")).toEqual([
+    expect(contexts("jobs:\n  j:\n    runs-on: ${{ s|> }}")).toEqual([
       "github",
       "inputs",
       "vars",
@@ -233,6 +279,85 @@ describe("contexts", () => {
   });
 });
 
+describe("functions", () => {
+  const ANYWHERE = ["case", "contains", "endsWith", "format", "fromJSON", "join", "startsWith", "toJSON"];
+  const STATUS = ["always", "cancelled", "failure", "success"];
+  const inStep = (key: string) => functions(`jobs:\n  j:\n    steps:\n      - ${key}: \${{ s|> }}`);
+
+  it("offers the status checks only in an if:", () => {
+    expect(functions("jobs:\n  j:\n    if: s|>")).toEqual([...ANYWHERE, ...STATUS]);
+    expect(inStep("if")).toEqual([...ANYWHERE, "hashFiles", ...STATUS]);
+    expect(functions("runs:\n  steps:\n    - if: s|>", ACTION)).toEqual([...ANYWHERE, "hashFiles", ...STATUS]);
+  });
+
+  it("offers hashFiles only where the runner has the files", () => {
+    for (const key of ["name", "run", "continue-on-error", "timeout-minutes", "working-directory"])
+      expect(inStep(key), key).toEqual([...ANYWHERE, "hashFiles"]);
+    for (const key of ["with", "env"]) {
+      const step = `jobs:\n  j:\n    steps:\n      - ${key}:\n          if: \${{ s|> }}`;
+      expect(functions(step), key).toEqual([...ANYWHERE, "hashFiles"]);
+    }
+    for (const text of [
+      "run-name: ${{ s|> }}",
+      "jobs:\n  j:\n    runs-on: ${{ s|> }}",
+      "jobs:\n  j:\n    env:\n      A: ${{ s|> }}",
+      "jobs:\n  j:\n    outputs:\n      a: ${{ s|> }}",
+    ])
+      expect(functions(text), text).toEqual(ANYWHERE);
+    expect(functions("inputs:\n  a:\n    default: ${{ s|> }}", ACTION)).toEqual([...ANYWHERE, "hashFiles"]);
+    expect(functions("outputs:\n  a:\n    value: ${{ s|> }}", ACTION)).toEqual(ANYWHERE);
+  });
+
+  it("offers them in arguments and after operators, not as properties", () => {
+    const condition = (value: string) => functions(`jobs:\n  j:\n    if: ${value}`);
+    for (const value of ["github.ref == f|>", "github.ref && !c|>", "contains(f|>", "contains(github.ref, f|>)"])
+      expect(condition(value), value).toContain("format");
+    for (const value of ["github.f|>", "contains('f|>')", "needs.f|>"])
+      expect(condition(value) ?? [], value).toEqual([]);
+    expect(inStep("uses")).toBeNull();
+  });
+
+  it("puts the caret between the parentheses, or after them when there are no parameters", () => {
+    const at = (value: string) => `jobs:\n  j:\n    if: ${value}`;
+    expect(accept(at("cont|> && true"), "contains")).toBe(at("contains(|>) && true"));
+    expect(accept(at("${{ !canc|> }}"), "cancelled")).toBe(at("${{ !cancelled()|> }}"));
+  });
+
+  it("completes at every caret after the same text", () => {
+    const jobs = (a: string, b: string, c: string) =>
+      `jobs:\n  a:\n    name: x${a}\n  b:\n    if: ${b}\n  c:\n    if: ${c}`;
+    expect(accept(jobs("|>", "cont|>", "cont|>"), "contains")).toBe(jobs("|>", "contains(|>)", "contains(|>)"));
+    expect(accept(jobs("", "cont|>(a, b)", "cont|>"), "contains")).toBe(jobs("", "contains|>(a, b)", "contains(|>)"));
+  });
+
+  it("replaces the selected text", () => {
+    const doc = "jobs:\n  j:\n    if: github.ref == foo";
+    const from = doc.indexOf("foo");
+    const option = complete(doc.replace("foo", "|>foo"), { explicit: true })!.options.find(
+      ({ label }) => label === "format",
+    )!;
+    const view = new EditorView({ state: EditorState.create({ doc, selection: { anchor: from, head: doc.length } }) });
+    if (typeof option.apply === "function") option.apply(view, option, from, from);
+    expect(view.state.doc.toString()).toBe(doc.replace("foo", "format()"));
+    expect(view.state.selection.main.head).toBe(from + "format(".length);
+    view.destroy();
+  });
+
+  it("adds no parentheses when Settings turn them off", () => {
+    const { settings } = useProject.getState();
+    onTestFinished(() => useProject.setState({ settings }));
+    useProject.setState({ settings: { editor: { completion: { insertParentheses: false } } } as never });
+    expect(accept("jobs:\n  j:\n    if: cont|>", "contains")).toBe("jobs:\n  j:\n    if: contains|>");
+  });
+
+  it("adds no parentheses before a call or the rest of a name", () => {
+    const at = (value: string) => `jobs:\n  j:\n    if: ${value}`;
+    expect(accept(at("starts|>(github.ref, 'v')"), "endsWith")).toBe(at("endsWith|>(github.ref, 'v')"));
+    expect(accept(at("starts|> (github.ref, 'v')"), "endsWith")).toBe(at("endsWith|> (github.ref, 'v')"));
+    expect(accept(at("al|>ways()"), "always")).toBe(at("always|>ways()"));
+  });
+});
+
 describe("files", () => {
   const action = (expression: string) => `
 inputs:
@@ -270,6 +395,88 @@ runs:
 
   it("reads an unfinished file", () => {
     expect(offered("jobs:\n  j:\n    steps:\n      - id: a\n      - run: ${{ steps.|>\n      - \n  k")).toEqual(["a"]);
+  });
+});
+
+describe("outputs of local actions and reusable workflows", () => {
+  const SETUP = "outputs:\n  cache-hit:\n    value: x\n  'version':\n    description: The version\n";
+  beforeEach(() => files.clear());
+
+  /** The labels offered at `|>`, read from other files. */
+  async function used(marked: string, path = WORKFLOW) {
+    const pos = marked.indexOf("|>");
+    const doc = marked.replace("|>", "");
+    const extensions = [yaml, expressionsExtension({ path, virtual: false } as EditorDocContext)];
+    const state = EditorState.create({ doc, extensions });
+    const [source] = state.languageDataAt<CompletionSource>("openideaCompletion", pos);
+    const result = await source!(new CompletionContext(state, pos, false));
+    return result?.options.map((option) => option.label) ?? null;
+  }
+  const step = (uses: string, reference = "steps.setup.outputs.") =>
+    `jobs:\n  j:\n    steps:\n      - id: setup\n        uses: ${uses}\n      - run: echo \${{ ${reference}|> }}\n`;
+
+  it.each(["action.yml", "action.yaml"])("offers what the %s of a step's action declares", async (name) => {
+    files.set(`/dev/acme-api/.github/actions/setup/${name}`, SETUP);
+    expect(await used(step("./.github/actions/setup"))).toEqual(["cache-hit", "version"]);
+    expect(await used(step("'./.github/actions/setup/' # local"))).toEqual(["cache-hit", "version"]);
+    expect(await used(step("./.github/actions/setup", "steps['SETUP'].Outputs.ver"))).toEqual(["cache-hit", "version"]);
+  });
+
+  it("reads an action next to the workflows", async () => {
+    files.set("/dev/acme-api/.github/workflows/action.yml", SETUP);
+    expect(await used(step("./.github/workflows"))).toEqual(["cache-hit", "version"]);
+  });
+
+  it("reads a file with Windows line endings", async () => {
+    files.set("/dev/acme-api/setup/action.yml", SETUP.replaceAll("\n", "\r\n"));
+    expect(await used(step("./setup"))).toEqual(["cache-hit", "version"]);
+  });
+
+  it("reads what is typed in an open editor", async () => {
+    const path = "/dev/acme-api/setup/action.yml";
+    files.set(path, SETUP);
+    const view = new EditorView({ doc: "outputs:\n  typed:\n    value: x\n" });
+    useEditorRegistry.setState({ editors: new Set([{ view, ctx: { path } } as TextEditorHandle]) });
+    onTestFinished(() => {
+      useEditorRegistry.setState({ editors: new Set() });
+      view.destroy();
+    });
+    expect(await used(step("./setup"))).toEqual(["typed"]);
+  });
+
+  it("finds the action from another action's file", async () => {
+    files.set("/dev/acme-api/.git", "").set("/dev/acme-api/setup/action.yml", SETUP);
+    const text =
+      "outputs:\n  v:\n    value: ${{ steps.s.outputs.|> }}\nruns:\n  steps:\n    - id: s\n      uses: ./setup\n";
+    expect(await used(text, ACTION)).toEqual(["cache-hit", "version"]);
+  });
+
+  it("offers what a reusable workflow declares, not the outputs of its jobs", async () => {
+    files.set(
+      "/dev/acme-api/.github/workflows/build.yml",
+      "on:\n  workflow_call:\n    outputs:\n      image: { value: x }\njobs:\n  b:\n    outputs:\n      inner: 1\n",
+    );
+    const jobs = "jobs:\n  build:\n    uses: ./.github/workflows/build.yml\n";
+    expect(await used(`${jobs}  j:\n    needs: build\n    if: needs.build.outputs.|>`)).toEqual(["image"]);
+    expect(
+      await used(
+        `on:\n  workflow_call:\n    outputs:\n      v:\n        value: \${{ jobs.build.outputs.|> }}\n${jobs}`,
+      ),
+    ).toEqual(["image"]);
+  });
+
+  it("offers nothing without a file, without outputs and for actions of other repositories", async () => {
+    files.set("/dev/acme-api/setup/action.yml", "name: Setup\nruns:\n  using: composite\n");
+    files.set("/dev/acme-api/image/Dockerfile", "FROM scratch\n");
+    files.set("/dev/acme-api/actions/cache@v4/action.yml", SETUP);
+    const uses = ["./gone", "./setup", "./image", "actions/cache@v4", "docker://alpine:3"];
+    expect(await Promise.all(uses.map((value) => used(step(value))))).toEqual(uses.map(() => null));
+  });
+
+  it("keeps the other properties of the step", async () => {
+    files.set("/dev/acme-api/setup/action.yml", SETUP);
+    expect(await used(step("./setup", "steps.setup."))).toEqual(["conclusion", "outcome", "outputs"]);
+    expect(await used(step("./setup", "steps.setup.outputs.version."))).toBeNull();
   });
 });
 

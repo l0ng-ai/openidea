@@ -45,6 +45,7 @@ on:
       - "src/editor/core/cm/indentGuides.ts"
       - "src/editor/core/cm/inlineBg.ts"
       - "src/editor/core/cm/lineInset.ts"
+      - "src/editor/core/cm/lineMarks.ts"
       - "src/editor/core/cm/localAppearance.ts"
       - "src/editor/core/cm/lineNumberOptions.ts"
       - "src/editor/core/cm/rainbowBrackets.ts"
@@ -142,7 +143,7 @@ jobs:
           # runs in the default English locale).
           unused='^(crates/(ide-agent|ide-analysis|ide-cli|ide-clipboard|ide-coverage|ide-db|ide-docker|ide-fonts|ide-github|ide-mcp|ide-profiler|ide-scaffold|ide-spell|ide-ssh|ide-vcs|ide-web)/|src/platform/locales/text/)'
           # The workflow's paths, less those handled per language below.
-          smoke='^(crates/|Cargo\.(toml|lock)$|src/features/(run|debugger|build|build-tools)/|src/platform/|src/workbench/|src/ui/|src/editor/(api|gradleCatalogGate|navigationProviders|refactorProviders|relatedProviders|sqlEditorLanguage|core/cm/(baseKeymap|cornerInset|iconArea|imeCommit|indentGuides|inlineBg|lineInset|lineNumberOptions|localAppearance|rainbowBrackets|spaceWidth|stickySelection|theme|verticalMotion|visibleColumn)|core/sync/diff|lsp/(availability|diagnostics|docLinks/symbols|files|hint|lsp|positions|snippet|unresolvedTypes))\.ts$|src/editor/TextField\.tsx$|src/bindings\.ts$|src/styles/tokens\.css$|src/test/setup\.ts$|src/assets/openidea-logo\.svg$|smoke/|vite\.config\.ts$|tsconfig\.json$|package\.json$|pnpm-(lock|workspace)\.yaml$|patches/|\.github/workflows/language-smoke\.yml$|\.github/tool-versions\.env$)'
+          smoke='^(crates/|Cargo\.(toml|lock)$|src/features/(run|debugger|build|build-tools)/|src/platform/|src/workbench/|src/ui/|src/editor/(api|gradleCatalogGate|navigationProviders|refactorProviders|relatedProviders|sqlEditorLanguage|core/cm/(baseKeymap|cornerInset|iconArea|imeCommit|indentGuides|inlineBg|lineInset|lineMarks|lineNumberOptions|localAppearance|rainbowBrackets|spaceWidth|stickySelection|theme|verticalMotion|visibleColumn)|core/sync/diff|lsp/(availability|diagnostics|docLinks/symbols|files|hint|lsp|positions|snippet|unresolvedTypes))\.ts$|src/editor/TextField\.tsx$|src/bindings\.ts$|src/styles/tokens\.css$|src/test/setup\.ts$|src/assets/openidea-logo\.svg$|smoke/|vite\.config\.ts$|tsconfig\.json$|package\.json$|pnpm-(lock|workspace)\.yaml$|patches/|\.github/workflows/language-smoke\.yml$|\.github/tool-versions\.env$)'
           langs=""
           while read -r f; do
             case "$f" in

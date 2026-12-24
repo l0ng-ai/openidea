@@ -146,7 +146,11 @@ With the caret on `and` or `or`, `⌥⏎` / `Alt+Enter` offers **Replace 'and' w
 
 ### Flip comparison
 
-With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '<' to '>'** turns `a < b` into `b > a`, and **Flip '=='** turns `None == x` into `x == None`. It works for `==`, `!=`, `<`, `>`, `<=` and `>=`, but not for a chain such as `a < b < c`, or when one side uses a name the other assigns with `:=`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '\<' to '>'** turns `a < b` into `b > a`, and **Flip '=='** turns `None == x` into `x == None`. It works for `==`, `!=`, `<`, `>`, `<=` and `>=`, but not for a chain such as `a < b < c`, or when one side uses a name the other assigns with `:=`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
+
+### Negate comparison
+
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to write it with the opposite operator: **Negate '\<' to '>='** turns `a < b` into `not a >= b`, and `not a >= b` back into `a < b`. It works for the same operators as flipping, but not for a chain such as `a < b < c`. The result can differ for sets and NaN, where neither `a < b` nor `a >= b` may be true, and for NumPy arrays and pandas Series, which `not` does not accept.
 
 ### Split and join if statements
 
@@ -157,6 +161,18 @@ When an `if` holds nothing but another `if`, and neither has an `elif` or `else`
 ### Convert a lambda to a function
 
 With the caret in a `lambda`, `⌥⏎` / `Alt+Enter` offers **Convert lambda to function**. `f = lambda x: x + 1` becomes `def f(x):` with `return x + 1`. A lambda anywhere else, such as `sorted(users, key=lambda u: u.age)`, moves to a `def` above the statement, and its new name is selected in both places so that you can type another. The action is not offered when the function would not work there, for example when the lambda uses the variable of a comprehension around it or has a default value such as `q[0]` or `[]`, or when the statement does not start its line.
+
+### Yield from
+
+With the caret in a simple `for` loop, `⌥⏎` / `Alt+Enter` offers **Transform explicit iterations with 'yield' into 'yield from' expressions**: a loop over `items` whose body is just `yield x` becomes `yield from items`. The action is offered only when the loop has a single target, no `else` part, and a body that is exactly one plain `yield x` of the same name. It is not offered when the loop contains comments, has a tuple target, or yields an attribute, call or parenthesized value.
+
+### Copy string literal
+
+With the caret inside a string literal, `⌥⏎` / `Alt+Enter` offers **Copy string literal content to clipboard**. It copies the string's value: escape sequences such as `\n`, `\t`, `\xHH`, `\uXXXX` and octal escapes are decoded, while raw strings keep their backslashes. Triple-quoted, bytes and implicitly concatenated literals are supported, and concatenated parts are copied as one joined string. In an f-string, each `{...}` replacement field becomes `?` and doubled braces become single braces. The action works in read-only files and does not change the document.
+
+### Triple-quoted strings
+
+With the caret inside a triple-quoted string that is not a docstring, `⌥⏎` / `Alt+Enter` offers **Convert triple-quoted string to single-quoted string**. A single-line `"""abc"""` becomes `"abc"`. A multi-line string splits into adjacent quoted strings with `\n` escapes inside parentheses: `"""a\nb"""` becomes `("a\n"\n"b")`. Raw strings split into chunks that alternate the quote character and join the lines with non-raw `'\n'` separators; a raw line ending with an odd number of backslashes is left alone. Implicit concatenations convert all their parts. Docstrings and template strings are not converted, and neither are raw f-strings with replacement fields.
 
 ## Run and test
 
@@ -179,7 +195,9 @@ In the editor, gutter icons run or debug:
 - pytest functions `test_*` and classes `Test*`,
 - `unittest.TestCase` subclasses and their test methods.
 
-A test file runs with pytest even when the project declares no test setup (`python -m pytest` with the project interpreter, so pytest must be installed there). In a Django project, `TestCase` tests can also run with `manage.py test`. Results of pytest and of Django's unittest runner appear in the test tree, where **Rerun Failed Tests** runs only the failures.
+A script run from the editor starts in its own folder, so it finds the files next to it by relative path, and still imports from the project root and the source folders. To start it elsewhere, set **Working directory** in its run configuration.
+
+A test file runs with pytest even when the project declares no test setup (`python -m pytest` with the project interpreter, so pytest must be installed there). In a Django project, `TestCase` tests can also run with `manage.py test`. Results of pytest and of Django's unittest runner appear in the test tree, where **Rerun Failed Tests** runs only the failures. For a failed `assertEqual`, **Show Diff** opens its two values side by side, labelled **First** and **Second**.
 
 You can also create **Python** (a script or module), **pytest** and **Django tests** configurations in **Run › Edit Configurations…**. See [Run configurations](/en/guide/run) and [Testing](/en/guide/testing).
 
@@ -221,7 +239,7 @@ See [Debugging](/en/guide/debugging) for breakpoints, stepping and the debugger 
 
 ## Framework support
 
-Django has the `manage.py runserver` and `manage.py test` configurations, the **Django tests** configuration type (target, settings module, options), running single `TestCase` tests from the gutter, and Django mode in the debugger. In a query such as `Product.objects.filter(`, the keywords complete with the model's fields, relations (`brand__name`) and lookups, read from each app's `models.py` or `models` package. Other frameworks run as ordinary scripts or console scripts, except Flask and FastAPI below.
+Django has the `manage.py runserver` and `manage.py test` configurations, the **Django tests** configuration type (target, settings module, options), running single `TestCase` tests from the gutter, and Django mode in the debugger. In a query such as `Product.objects.filter(`, the keywords complete with the model's fields, relations (`brand__name`) and lookups, read from each app's `models.py` or `models` package. When `settings` is imported from `django.conf` (through `from django.conf import settings`, `from django import conf`, or `import django.conf`, aliases included), typing `settings.` completes the module-level constants assigned in the project's `settings.py` files and `settings` packages, and **Go to Declaration** on `settings.NAME` opens the assignment (several declarations show a chooser). Other frameworks run as ordinary scripts or console scripts, except Flask and FastAPI below.
 
 ### Flask and FastAPI
 
@@ -237,6 +255,8 @@ The HTML and text files in a `templates` folder of a Django project (one with a 
 
 With **Django Template LSP** (`djlsp`, installed from **Settings › Languages & Frameworks › Language Servers**), the template tags, filters, template names (`{% extends %}`, `{% include %}`), static files and URL names of the project complete, show their documentation on hover, and **Go to Declaration** opens the template or the tag's Python source. It reads them by running Django with the project interpreter, so Django has to be installed there.
 
+Template navigation in the gutter and **Go to Declaration** work without `djlsp`: a gutter icon on a Python `render(request, …)`, `render_to_string`, `TemplateResponse` or `template_name = …` line opens the template it names, and one on `{% extends %}` or `{% include %}` opens the referenced template. A template's first line has an icon that opens the views rendering it (a chooser when several do), and a `{% block name %}` block's icon jumps to the matching block in the nearest base template, while a base template's block icon jumps to the blocks overriding it. Template names resolve in the project's `templates` folder first, then in the apps' `templates` folders inside the project; names held in variables are not followed.
+
 An HTML file elsewhere with Django tags shows a banner that switches it to Django Template or keeps it as HTML; either choice is the file's **Override File Type**.
 
 ### Jinja2 templates
@@ -245,7 +265,7 @@ An HTML file elsewhere with Django tags shows a banner that switches it to Djang
 
 `.html` files under a `templates` folder open as Jinja2 HTML too when the project declares `flask`, `quart`, `fastapi`, `starlette` or `jinja2` in `pyproject.toml`, `requirements*.txt`, `Pipfile`, `setup.cfg` or `setup.py` in the nearest folder above it that says (a folder declaring `django`, or a `package.json` or `.git`, ends the search). A Django project (`manage.py`) keeps them as Django templates, and **Override File Type** wins over both.
 
-In Jinja2 templates, the template names of `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}` complete and ⌘-click / **Go to Declaration** opens the file. So do the names in Python's `render_template`, `stream_template`, `get_template`, `select_template` and `TemplateResponse` calls, and in Django's `render(request, …)`, `render_to_string`, `@register.inclusion_tag(…)`, `template_name` (also `email_template_name`, `html_email_template_name` and `subject_template_name`) and the template attributes of `ModelAdmin` and `AdminSite`, such as `change_list_template`. A name resolves against the file's own `templates` folder, then the closest ones; a custom `template_folder` is not read.
+In Jinja2 templates, the template names of `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}` complete and ⌘-click / **Go to Declaration** opens the file. So do the names in Python's `render_template`, `stream_template`, `get_template`, `select_template` and `TemplateResponse` calls, and in Django's `render(request, …)`, `render_to_string`, `@register.inclusion_tag(…)`, `template_name` (also `email_template_name`, `html_email_template_name` and `subject_template_name`) and the template attributes of `ModelAdmin` and `AdminSite`, such as `change_list_template`. Jinja2 tag names resolve against the file's own `templates` folder, then the closest ones; names in Python calls resolve in the project's `templates` folder first, then the closest `templates` folders. A custom `template_folder` is not read.
 
 ### Celery
 

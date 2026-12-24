@@ -30,6 +30,7 @@ import {
   type RequestId,
 } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
+import { documentationSettings } from "@/platform/documentationSettings";
 import { externalDocsMappings } from "@/platform/externalDocsSettings";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
@@ -46,7 +47,14 @@ import { showHint } from "./hint";
 import { caretAnchor, focusPopup, openPopup, useLspPopup, type DefinitionTarget, type DocEntry } from "./popupStore";
 import { selectedLookupDoc, showLookupDocs } from "./completion";
 import { readFileLines, targetLabel, withDocument } from "./files";
-import { docWindowVisible, hoverDoc, moveDocPopupToWindow, showInDocWindow } from "./docs";
+import {
+  docWindowPinned,
+  docWindowVisible,
+  hoverDoc,
+  moveDocPopupToWindow,
+  showInDocWindow,
+  useDocWindow,
+} from "./docs";
 import { appendHoverDocumentation } from "./hoverAppend";
 import { mountHoverDoc } from "./DocView";
 import { structure } from "@/editor/structure";
@@ -54,7 +62,17 @@ import { basename } from "@/platform/project";
 import { iconNode } from "@/ui/iconNode";
 import { applyCodeAction, quickFixesAt } from "./intentions";
 import { editorPrefs } from "@/platform/editorSettings";
-import { CONTRIBUTED_HOVER, contributedAtAll, contributedProblemsAt, type ContributedHover } from "@/editor/api";
+import {
+  activeEditor,
+  CONTRIBUTED_HOVER,
+  contributedAtAll,
+  contributedProblemsAt,
+  editorsFor,
+  onEditorEvent,
+  type ContributedHover,
+  type EditorEvent,
+  type TextEditorHandle,
+} from "@/editor/api";
 import { navigationModifierHeld, onNavigationModifier, pointerTarget } from "@/platform/navigationModifier";
 import { languageSemantics } from "./semantic";
 import { cssVariableHover } from "./cssVariables";
@@ -294,11 +312,12 @@ function renderDiagnostics(view: EditorView, diags: HoverProblem[]): HTMLElement
   const box = document.createElement("div");
   box.className = "cm-lsp-hover-diagnostics";
   for (const { diagnostic: d, from, to, contributed } of diags) {
+    const typo = d.markClass?.includes("cm-lsp-typo");
     const row = document.createElement("div");
     row.className = `cm-lsp-diag cm-lsp-diag-${d.severity}`;
     row.appendChild(
       iconNode(
-        d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "info",
+        typo ? "typo" : d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "info",
         16,
         "cm-lsp-diag-icon",
       ),
@@ -537,7 +556,7 @@ function docEntry(view: EditorView, pos: number, hover: Hover): DocEntry {
   let statement: Promise<string | null> | undefined;
   return {
     markup: hover.contents,
-    language: ctx?.uiMode ?? null,
+    language: ctx?.uiMode ?? ctx?.language ?? null,
     file: ctx?.path,
     source,
     externalUrl:
@@ -549,8 +568,13 @@ function docEntry(view: EditorView, pos: number, hover: Hover): DocEntry {
   };
 }
 
+/** Whether Quick Documentation uses the Documentation tool window rather than a popup. */
+function docsInWindow(): boolean {
+  return !documentationSettings().openInPopup && docWindowVisible() && !docWindowPinned();
+}
+
 function showDoc(view: EditorView, entry: DocEntry, at: number) {
-  if (docWindowVisible()) {
+  if (docsInWindow()) {
     showInDocWindow(entry, view.themeClasses);
     return;
   }
@@ -588,9 +612,9 @@ export async function quickDocumentation(view: EditorView) {
   }
   const pos = view.state.selection.main.head;
   // The Documentation tool window needs no anchor in the editor, so a tab left meanwhile still feeds it.
-  const gone = () => !view.dom.isConnected && !docWindowVisible();
+  const gone = () => !view.dom.isConnected && !docsInWindow();
   // Only the popup needs the caret offset inside the text; a save trimming lines above can leave it past the end.
-  const stale = () => gone() || (pos > view.state.doc.length && !docWindowVisible());
+  const stale = () => gone() || (pos > view.state.doc.length && !docsInWindow());
   const lookup = showLookupDocs(view);
   if (lookup === "shown") return;
   if (lookup === "showing") {
@@ -612,6 +636,68 @@ export async function quickDocumentation(view: EditorView) {
   } catch (e) {
     if (!stale()) reportLspError(view, e, true);
   }
+}
+
+type DocAutoUpdateEvent = Extract<EditorEvent, { type: "caretMoved" | "activeEditorChanged" }>;
+
+function editorForDocEvent(event: DocAutoUpdateEvent): TextEditorHandle | null {
+  if (event.type === "activeEditorChanged" && event.path === null) return null;
+  const active = activeEditor();
+  const { doc } = event;
+  if (active && (doc === null || active.ctx.doc === doc)) return active;
+  const editors = event.path ? editorsFor(event.path) : [];
+  return (doc === null ? (editors[0] ?? active) : editors.find((e) => e.ctx.doc === doc)) ?? null;
+}
+
+/**
+ * Auto-Update: refreshes the Documentation tool window as the caret or active
+ * editor changes while the window is visible, Auto-Update is on and the content
+ * is not pinned. Late answers for a previous position, a closed editor, a pin,
+ * a hidden window, a disabled toggle or explicit navigation of the window are
+ * dropped, as F1 Quick Documentation does; failures stay silent like any
+ * background request.
+ */
+export function installDocumentationAutoUpdate(): () => void {
+  let seq = 0;
+  let disposed = false;
+
+  const refresh = (event: DocAutoUpdateEvent) => {
+    const mine = ++seq;
+    if (!documentationSettings().autoUpdate || docWindowPinned() || !docWindowVisible()) return;
+    const view = editorForDocEvent(event)?.view;
+    if (!view || !view.dom.isConnected) return;
+    const pos = event.type === "caretMoved" ? event.offset : view.state.selection.main.head;
+    if (pos < 0 || pos > view.state.doc.length) return;
+    // Explicit navigation (Back/Forward, a followed link, F1) replaces the window's state; drop this late answer.
+    const shown = useDocWindow.getState();
+    const stale = () =>
+      disposed ||
+      mine !== seq ||
+      useDocWindow.getState() !== shown ||
+      !view.dom.isConnected ||
+      !documentationSettings().autoUpdate ||
+      docWindowPinned() ||
+      !docWindowVisible() ||
+      pos > view.state.doc.length;
+    void (async () => {
+      try {
+        const hover = await requestHoverWithCommentDocs(view, pos);
+        if (stale() || !hover) return;
+        showInDocWindow(docEntry(view, pos, hover), view.themeClasses);
+      } catch (e) {
+        if (!stale()) reportLspError(view, e, false);
+      }
+    })();
+  };
+
+  const off = onEditorEvent((event) => {
+    if (event.type === "caretMoved" || event.type === "activeEditorChanged") refresh(event);
+  });
+  return () => {
+    disposed = true;
+    seq++;
+    off();
+  };
 }
 
 /**

@@ -6,6 +6,7 @@ import { addThreadDump, updateThreadDump, useStackTraces } from "../../stackTrac
 import { ThreadDumpPanel } from "../ThreadDumpPanel";
 import { withDumpText, type ThreadDumpTab, type VirtualSource } from "../store";
 import jdk17Juc from "../__fixtures__/jdk17-juc.txt?raw";
+import jdk25Clinit from "../__fixtures__/jdk25-clinit.txt?raw";
 import jdk25Sync from "../__fixtures__/jdk25-sync.txt?raw";
 import jdk25None from "../__fixtures__/jdk25-none.txt?raw";
 import jdk21Mixed from "../__fixtures__/jdk21-mixed.txt?raw";
@@ -138,6 +139,17 @@ describe("ThreadDumpPanel", () => {
     open(jdk25Sync);
     const marked = rows().filter((r) => within(r).queryByLabelText("Deadlocked"));
     expect(marked.map((r) => r.textContent)).toEqual(["sync-1", "sync-2"]);
+  });
+
+  it("names a static-initializer deadlock in the banner and says which class each thread waits for", () => {
+    open(jdk25Clinit);
+    const banner = screen.getByRole("alert");
+    expect(banner.textContent).toContain("init-config → init-registry → init-config");
+    expect(within(banner).getByRole("button", { name: "init-registry" }).title).toBe(
+      "Waits for Class initialization monitor for ClassInit$Config, held by init-config",
+    );
+    const marked = rows().filter((r) => within(r).queryByLabelText("Deadlocked"));
+    expect(marked.map((r) => r.textContent)).toEqual(["init-config", "init-registry"]);
   });
 
   it("filters the list by thread name", () => {
