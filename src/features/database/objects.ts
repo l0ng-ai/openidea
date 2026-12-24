@@ -74,6 +74,8 @@ export interface DbObjectRef {
   name: string;
   /** Column name (kind `column`). */
   column?: string;
+  /** The constraint holding the column's default, which SQL Server drops with the column. */
+  defaultConstraint?: string;
   /** Table of an index or trigger (MySQL drops an index `ON` its table, PostgreSQL a trigger). */
   table?: string;
   /** Argument types of a PostgreSQL routine (tells overloads apart). */
@@ -165,6 +167,8 @@ export function dropSql(driver: DbDriver, o: DbObjectRef, opts: DropOptions): st
   const cascade = opts.cascade && driver === "postgres" ? " cascade" : "";
   switch (o.kind) {
     case "column":
+      if (driver === "sqlServer" && o.defaultConstraint)
+        return `alter table ${qualifiedName(driver, o.schema, o.name)} drop constraint ${ident(driver, o.defaultConstraint)}, column ${ident(driver, o.column ?? "")};`;
       return `alter table ${qualifiedName(driver, o.schema, o.name)} drop column ${ifExists && driver === "postgres" ? ifExists : ""}${ident(driver, o.column ?? "")}${cascade};`;
     case "index":
       if (driver === "mysql")

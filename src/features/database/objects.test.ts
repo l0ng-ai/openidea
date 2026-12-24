@@ -47,6 +47,7 @@ import {
   quoteIdent,
   type ColumnDraft,
 } from "./objects";
+import { objectOf, type DbNode } from "./nodes";
 
 const col = (name: string, dataType: string, extra: Partial<DbColumnInfo> = {}): DbColumnInfo => ({
   name,
@@ -875,6 +876,23 @@ describe("SQL Server columns in Modify Table", () => {
       "alter table dbo.orders add constraint DF__orders__state default 'open' for state;",
     ]);
     expect(change(1, { default: "" })).toEqual(["alter table dbo.orders drop constraint DF__orders__state;"]);
+  });
+
+  it("drops a column from the tree together with its default", () => {
+    const node = (column: DbColumnInfo): DbNode => ({
+      kind: "column",
+      id: "ms",
+      schema: "dbo",
+      table: "orders",
+      key: "k",
+      column,
+      foreignKey: false,
+    });
+    const drop = (column: DbColumnInfo) =>
+      dropSql("sqlServer", objectOf(node(column))!, { ifExists: false, cascade: false });
+    expect(drop(orders[2]!)).toBe("alter table dbo.orders drop column note;");
+    // One statement: the default stays when the column can't be dropped.
+    expect(drop(orders[1]!)).toBe("alter table dbo.orders drop constraint DF__orders__state, column state;");
   });
 
   it("escapes odd names in sp_rename", () => {
