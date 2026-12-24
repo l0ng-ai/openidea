@@ -228,6 +228,42 @@ describe("templates", () => {
     expect(replacesBareStatement("ruby", "call")).toBe(false);
   });
 
+  it("types C integer literals so the value survives", () => {
+    const type = (text: string) => literalType("c", text.startsWith("-") ? "unary_expression" : "number_literal", text);
+    for (const text of ["0", "42", "-1", "2147483647", "0x7FFFFFFF", "0b101", "0777", "017777777777"])
+      expect(type(text), text).toBe("int");
+    for (const text of ["0x80000000", "0xFFFFFFFF", "037777777777", "0b11111111111111111111111111111111"])
+      expect(type(text), text).toBe("unsigned int");
+    for (const text of ["10L", "-10l", "0x7FFFFFFFL", "017L"]) expect(type(text), text).toBe("long");
+    for (const text of [
+      "2147483648",
+      "3000000000",
+      "-3000000000",
+      "9223372036854775807",
+      "0x100000000",
+      "3000000000L",
+      "0xFFFFFFFFL",
+      "1LL",
+      "1ll",
+    ])
+      expect(type(text), text).toBe("long long");
+    for (const text of ["0x8000000000000000", "0xFFFFFFFFFFFFFFFFLL", "01777777777777777777777"])
+      expect(type(text), text).toBe("unsigned long long");
+    for (const text of ["9223372036854775808", "0x10000000000000000", "3U", "3UL", "3LU", "089"])
+      expect(type(text), text).toBeNull();
+    expect(type("1e3")).toBe("double");
+    expect(type("1.5f")).toBe("float");
+  });
+
+  it("types C character and string literals by their prefix and length", () => {
+    const char = (text: string) => literalType("c", "char_literal", text);
+    for (const text of ["'c'", "'\\n'", "'\\''", "'\"'", "'\\x41'", "'\\101'"]) expect(char(text), text).toBe("char");
+    for (const text of ["'ab'", "'RIFF'", "'\\0a'", "'é'"]) expect(char(text), text).toBe("int");
+    for (const text of ["L'c'", "u'c'", "U'c'", "u8'c'"]) expect(char(text), text).toBeNull();
+    expect(literalType("c", "string_literal", 'u8"x"')).toBe("const char *");
+    for (const text of ['L"x"', 'u"x"', 'U"x"']) expect(literalType("c", "string_literal", text), text).toBeNull();
+  });
+
   it("types literals and plain constructions", () => {
     expect(literalType("java", "string_literal", '"x"')).toBe("String");
     expect(literalType("java", "decimal_integer_literal", "10L")).toBe("long");
