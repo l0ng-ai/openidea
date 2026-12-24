@@ -31,6 +31,7 @@ import { pomCompletionExtension } from "./pomCompletion";
 import { pomDuplicateDependenciesExtension } from "./pomDuplicateDependencies";
 import { pomNavigationExtension } from "./pomNavigation";
 import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
+import { unresolvedCatalogReferences } from "./unresolvedCatalogReferences";
 import { versionCatalogExtension } from "./versionCatalog";
 import { registerBuildReloadBanner } from "./reloadBanner";
 import { registerUnlinkedPom } from "./unlinkedPom";
@@ -322,6 +323,10 @@ export function activate(): () => void {
     }),
     registerOverlay({ id: "build-tools.execute", component: ExecutePopupHost }),
     registerEditorContribution({ id: "build-tools.versionCatalog", extensions: versionCatalogExtension }),
+    registerEditorContribution({
+      id: "build-tools.unresolvedCatalogReferences",
+      extensions: unresolvedCatalogReferences,
+    }),
     registerEditorContribution({ id: "build-tools.pomNavigation", extensions: pomNavigationExtension }),
     registerEditorContribution({ id: "build-tools.pomCompletion", extensions: pomCompletionExtension }),
     registerEditorContribution({

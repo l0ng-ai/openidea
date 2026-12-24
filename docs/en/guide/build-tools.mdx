@@ -93,7 +93,7 @@ Builds linked in IntelliJ IDEA (`.idea/gradle.xml`) are imported too, also when 
 
 When a build script changes, the tool window shows **Build files changed since the last reload** with a **Load Gradle Changes** button.
 
-In build scripts, **Navigate › Declaration or Usages** on a version catalog alias (`libs.spring.boot.starter`) opens its entry in `gradle/libs.versions.toml`, and hover shows its coordinates, resolved version and declaration. It also works for `libs.versions.*`, `libs.bundles.*`, `libs.plugins.*` and catalogs declared in the settings file. In the catalog, `version.ref` and bundle members link to their entries.
+In build scripts, **Navigate › Declaration or Usages** on a version catalog alias (`libs.spring.boot.starter`) opens its entry in `gradle/libs.versions.toml`, and hover shows its coordinates, resolved version and declaration. It also works for `libs.versions.*`, `libs.bundles.*`, `libs.plugins.*` and catalogs declared in the settings file. In the catalog, `version.ref` and bundle members link to their entries, and one that names no entry gets a warning (the **Unresolved reference in version catalog** [inspection](/en/guide/inspections)).
 
 Convention plugins look entries up by name instead: `libs.findLibrary("spring-core")`, `findVersion`, `findBundle` and `findPlugin`. Navigation, hover and completion of the alias work there too, in Gradle scripts and in the Kotlin, Java and Groovy sources of `buildSrc` and included builds. For those sources, OpenIDEA reads the catalogs of the build that includes them, as Gradle does when the plugin is applied there.
 
