@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import { mathExtension } from "./markdownMath";
+import { markdownToSafeHtml } from "./markdownParser";
 import { renderMath } from "./renderMarkdownMath";
 
 const marked = new Marked({ gfm: true, breaks: false }).use(mathExtension());
@@ -109,6 +110,23 @@ describe("markdown LaTeX math", () => {
     expect(root.querySelector("img")).toBeNull();
     expect(root.querySelector("div[style]")).toBeNull();
     expect(root.querySelectorAll(".katex")).toHaveLength(2);
+  });
+
+  it("keeps LaTeX math and Sphinx roles in Python docstrings", () => {
+    const root = document.createElement("div");
+    root.innerHTML = markdownToSafeHtml(
+      "Energy $E = mc^2$ and :math:`a^2 + b^2`, see :class:`pathlib.Path`.",
+      true,
+      "Python",
+    );
+    expect(root.querySelectorAll(".katex")).toHaveLength(2);
+    const link = root.querySelector("a.cm-lsp-doc-role");
+    expect(link?.textContent).toBe("pathlib.Path");
+    expect(link?.getAttribute("href")).toContain("pathlib.html");
+    const escaped = document.createElement("div");
+    escaped.innerHTML = markdownToSafeHtml("Call \\(x\\) with $y$.", true, "Python");
+    expect(escaped.querySelectorAll(".katex")).toHaveLength(1);
+    expect(escaped.textContent).toContain("(x)");
   });
 
   describe("escaped brackets from LSP hovers", () => {

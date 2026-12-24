@@ -167,7 +167,7 @@ The startup project, DbContext and target framework are asked for only when ther
 
 Projects that reference `Microsoft.NET.Test.Sdk`, MSTest, NUnit or xUnit, or set `IsTestProject`, are test projects. Each gets a `dotnet test (<Project>)` configuration.
 
-- In the editor, test methods marked `[Fact]`, `[Theory]`, `[Test]`, `[TestCase]`, `[TestCaseSource]`, `[TestMethod]` or `[DataTestMethod]` get gutter run icons.
+- In the editor, test methods marked `[Fact]`, `[Theory]`, `[Test]`, `[TestCase]`, `[TestCaseSource]`, `[TestMethod]` or `[DataTestMethod]` get gutter run icons. So do methods whose attribute name ends in `Fact` or `Theory`, such as `[SkippableFact]`, `[WpfTheory]` or your own `[DockerFact]`.
 - **Discover .NET Tests** lists the tests (`dotnet test --list-tests`), and **Run .NET Tests** runs them. Both are in **Find Action…** and use the same project as the build actions above.
 
 Results appear in the test tree of the Run tool window. The IDE asks VSTest for a TRX report and reads it. Projects on Microsoft.Testing.Platform need the `Microsoft.Testing.Extensions.TrxReport` package for that; **Install TRX reporting** adds it in the version matching the project's testing platform.

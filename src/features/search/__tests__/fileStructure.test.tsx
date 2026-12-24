@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { OutlineItem } from "@/platform/ipc";
+import { setFileDecorations } from "@/workbench/contributions";
 
 const openLocation = vi.hoisted(() => vi.fn());
 vi.mock("../common/open", async (orig) => ({
@@ -78,6 +79,7 @@ beforeEach(() => {
     showNonPublic: true,
     showInherited: false,
     sortByVisibility: false,
+    methodsByDefiningType: false,
     showOnlyWidgets: false,
   });
   useOutline.setState({ inheritedSupported: false, inherited: null, flutter: null });
@@ -85,6 +87,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => useFileStructurePopup.setState({ open: false }));
+  act(() => setFileDecorations("vcs", new Map()));
   useTracking.setState({ caret: null });
   openLocation.mockClear();
 });
@@ -377,5 +380,77 @@ describe("File Structure popup", () => {
       useStructureOptions.setState({ showInherited: false });
       useOutline.setState({ inheritedSupported: false, inherited: null });
     });
+  });
+
+  it("groups inherited members under their defining type and remembers the option", async () => {
+    useStructureOptions.setState({ showInherited: true, methodsByDefiningType: false });
+    open([item("Dog", "class", 0, [item("bark", "method", 2)])], "/p/Dog.kt");
+    const base = {
+      path: "/p/Animal.kt",
+      owner: "Animal",
+      ownerKind: "class" as const,
+      ownerSelection: { line: 0, col: 6 },
+    };
+    act(() =>
+      useOutline.setState({
+        inheritedSupported: true,
+        inherited: new Map([
+          [
+            "0:4",
+            [
+              { ...base, item: item("eat", "method", 40) },
+              { ...base, item: item("sleep", "method", 41) },
+            ],
+          ],
+        ]),
+      }),
+    );
+    expect(rows()).toEqual(["Dog", "bark", "eat↑Animal", "sleep↑Animal"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Methods by Defining Type" }));
+    expect(useStructureOptions.getState().methodsByDefiningType).toBe(true);
+    expect(JSON.parse(localStorage.getItem("openidea.structure.options.v1") ?? "{}")).toMatchObject({
+      methodsByDefiningType: true,
+    });
+    expect(rows()).toEqual(["Dog", "bark", "Animal", "eat↑Animal", "sleep↑Animal"]);
+    fireEvent.doubleClick(screen.getByRole("treeitem", { name: "Animal" }));
+    await waitFor(() =>
+      expect(openLocation).toHaveBeenCalledWith("/p/Animal.kt", { line: 0, col: 6 }, { focus: true }),
+    );
+  });
+
+  it("colours rows by the file's VCS status without overriding dim or inherited styling", () => {
+    const path = "/p/Order.kt";
+    setFileDecorations(
+      "vcs",
+      new Map([
+        [path, { color: "var(--vcs-modified)" }],
+        ["/p/Base.kt", { color: "var(--vcs-added)" }],
+      ]),
+    );
+    useStructureOptions.setState({ showInherited: true, methodsByDefiningType: false });
+    const input = open(
+      [item("OrderController", "class", 0, [item("list", "method", 2)]), item("helper", "function", 22)],
+      path,
+    );
+    act(() =>
+      useOutline.setState({
+        inheritedSupported: true,
+        inherited: new Map([
+          ["0:4", [{ item: item("age", "field", 40), path: "/p/Base.kt", owner: "Base", ownerKind: "class" }]],
+        ]),
+      }),
+    );
+    const colorOf = (name: string) => {
+      const row = screen.getByRole("treeitem", { name: new RegExp(`^${name}`) });
+      return row.querySelector<HTMLElement>("span[style]")?.style.color ?? "";
+    };
+    expect(colorOf("list")).toBe("var(--vcs-modified)");
+    expect(colorOf("age")).toBe("");
+    disableNarrowing();
+    fireEvent.change(input, { target: { value: "list" } });
+    expect(colorOf("list")).toBe("var(--vcs-modified)");
+    expect(colorOf("helper")).toBe("");
   });
 });

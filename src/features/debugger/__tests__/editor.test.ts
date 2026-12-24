@@ -23,19 +23,21 @@ import {
   type DebugSession,
 } from "../state";
 import { clearObjectMarks, markObject, unmarkObject } from "../objectMarks";
+import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
 import { getContext } from "@/platform/context";
 import { completedSyntaxState } from "@/test/syntax";
 import styles from "../editor/editor.module.css";
 
 const ctx = { doc: 1, path: "/proj/a.py", language: "python", uiMode: null, readOnly: false };
 const views: EditorView[] = [];
+const IDS: Record<string, string> = { "C#": "csharp", Shell: "shellscript" };
 
-function makeView(doc: string, language: Extension = []) {
+function makeView(doc: string, language: Extension = [], context = ctx) {
   const view = new EditorView({
     state: completedSyntaxState(
       EditorState.create({
         doc,
-        extensions: [language, lineNumbers(), breakpointGutter(ctx), executionPoint(ctx)],
+        extensions: [language, lineNumbers(), breakpointGutter(context), executionPoint(context)],
       }),
     ),
     parent: document.body,
@@ -543,6 +545,45 @@ describe("execution point", () => {
     const parser = await languages.find((l) => l.name === language)!.load();
     const view = makeView(`${head}\n${code}`, parser);
     const values = { name: "1", c: "2", größe: "3", e: "4", gr: "5" };
+    useExecutionPoint.setState({ path: ctx.path, line: 1, top: true, values });
+    await flush();
+    expect(view.dom.querySelector(`.${styles.inlineValue}`)?.textContent ?? null).toBe(expected);
+  });
+
+  it.each([
+    ["JavaScript", "function f() {", "log(`c ${name}: ${e.c}`, 'name');", "name: 1, e: 4"],
+    ["JavaScript", "function f() {", "log(`c ${'name'} ${`e ${name}`}`);", "name: 1"],
+    ["JavaScript", "function f() {", "log(`${list.map((name) => name)}`);", null],
+    ["JavaScript", "function f() {", "log(`name $name {name} \\${name}`);", null],
+    ["JavaScript", "function f() {", "log('${name}');", null],
+    ["TSX", "function f() {", "x = <p title={`c ${name}`}>name</p>;", "name: 1"],
+    ["JavaScript", "function f() { log(`c", "name ${name} e`);", "name: 1"],
+    ["Python", "def f():", "    print(f'c {name} {e!r:>{größe}} {{c}}')", "name: 1, e: 4, größe: 3"],
+    ["Python", "def f():", '    print(f"c {d["name"]} {e}")', "e: 4"],
+    ["Python", "def f():", "    print('{name}', rf'\\d {e}')", "e: 4"],
+    ["PHP", "<?php function f() {", "echo \"c $name {$e} \\$c\", '$c';", "$name: 1, $e: 4"],
+    ["Kotlin", "fun f() {", "log(\"c $name ${e + 1} \\$c\", 'c')", "name: 1, e: 4"],
+    ["Kotlin", "fun f() {", 'log("""c $name', "name: 1"],
+    ["Groovy", "def f() {", "log(\"c $name ${e}\", '$c')", "name: 1, e: 4"],
+    ["Scala", "def f() = {", 'log(s"c $name ${e}", "$c")', "name: 1, e: 4"],
+    ["Dart", "f() {", "log('c $name ${e}', r'$c');", "name: 1, e: 4"],
+    ["C#", "void f() {", 'log($"c {name} {{c}}", "{e}");', "name: 1"],
+    ["C#", "void f() {", 'log($"{name:c} {Max(e, 1):c} {F(x: name)}");', "name: 1, e: 4"],
+    ["C#", "void f() {", 'log($"{name}{e[0]:c}{F(G(1)):c}{(e ? $"{e}" : größe)}");', "name: 1, e: 4, größe: 3"],
+    ["Kotlin", "fun f() {", 'log("${e::name}")', "e: 4"],
+    ["Shell", "f() {", 'echo "$(( name * 2 + e )) ${x:-${x}c}"', "name: 1, e: 4"],
+    ["Kotlin", "fun f() {", 'log("${e.name} ${e?.c} ${1..name}")', "e: 4, name: 1"],
+    ["Groovy", "def f() {", 'log("$e.name")', "e: 4"],
+    ["Shell", "f() {", 'echo "c $name ${x:-c} ${x/c/c} ${#e}"', "name: 1, e: 4"],
+    ["Ruby", "def f", "  log(\"c #{name}\", '#{e}')", "name: 1"],
+    ["Swift", "func f() {", 'log("c \\(name)", "e")', "name: 1"],
+    ["Rust", "fn f() {", 'log("c {name}", e);', "e: 4"],
+    ["Vue", "<script>", "log(`c ${name}`)</script>", "name: 1"],
+  ])("shows variables embedded in %s strings: %s %s", async (language, head, code, expected) => {
+    const parser = await loadSupport(findLanguageDescription(language, "")!);
+    const view = makeView(`${head}\n${code}`, parser!, { ...ctx, language: IDS[language] ?? "" });
+    const values: Record<string, string> =
+      language === "PHP" ? { $name: "1", $c: "2", $e: "4" } : { name: "1", c: "2", größe: "3", e: "4" };
     useExecutionPoint.setState({ path: ctx.path, line: 1, top: true, values });
     await flush();
     expect(view.dom.querySelector(`.${styles.inlineValue}`)?.textContent ?? null).toBe(expected);

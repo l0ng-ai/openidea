@@ -581,6 +581,27 @@ function pythonCommand(input: ContextInput, env: ToolEnv, s: FileSite): { comman
   return t ? { command: t.command, prefix: [] } : null;
 }
 
+/** `command` for a run in another directory: a venv-relative interpreter is relative to the project root. */
+function fromProjectRoot(command: string, root: string | null): string {
+  return root && /[\\/]/.test(command) && !isAbsolutePath(command) ? `${root}/${command}` : command;
+}
+
+/** A Python script runs in its own directory, where it finds the files next to it. */
+function pythonScript(input: ContextInput, s: FileSite, py: { command: string; prefix: string[] }): RunConfig {
+  const dir = dirName(input.path);
+  const atRoot = dir === input.root;
+  return {
+    ...fileConfig(
+      s,
+      "python",
+      atRoot ? py.command : fromProjectRoot(py.command, input.root),
+      [...py.prefix, s.file],
+      "debugpy",
+    ),
+    cwd: atRoot ? null : relTo(dir, input.root),
+  };
+}
+
 /** The preferred runtime is not installed: say so rather than run the file with another one. */
 function preferredMissing(file: string, runtime: string, command: string, site: string): Missing {
   return {
@@ -1047,11 +1068,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       if (!py) return { name: s.file, scope: "file", missing: missing("python", s.file, ["python3", "python"]) };
       const module = pythonModule(input);
       if (module) {
-        // It runs in another directory: a venv-relative interpreter is relative to the project root.
-        const command =
-          input.root && /[\\/]/.test(py.command) && !isAbsolutePath(py.command)
-            ? `${input.root}/${py.command}`
-            : py.command;
+        const command = fromProjectRoot(py.command, input.root);
         return {
           name: s.file,
           scope: "file",
@@ -1064,7 +1081,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       return {
         name: s.file,
         scope: "file",
-        config: fileConfig(s, "python", py.command, [...py.prefix, s.arg], "debugpy"),
+        config: pythonScript(input, s, py),
       };
     }
     case "shell":
@@ -1079,7 +1096,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
             return {
               name: s.file,
               scope: "file",
-              config: fileConfig(s, "python", py.command, [...py.prefix, s.arg], "debugpy"),
+              config: pythonScript(input, s, py),
             };
         }
         if (interp === "php" && env.php)

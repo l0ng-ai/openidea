@@ -26,6 +26,7 @@ function open(render: (close: () => void) => ReactNode): void {
   const close = () => useDialogs.setState((s) => ({ stack: s.stack.filter((e) => e.id !== id) }));
   useDialogs.setState((s) => ({ stack: [...s.stack, { id, node: render(close) }] }));
 }
+export { open as openServicesDialog };
 
 export function ServicesDialogHost() {
   const stack = useDialogs((s) => s.stack);

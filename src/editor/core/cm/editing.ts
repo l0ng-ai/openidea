@@ -44,6 +44,7 @@ import { lineContinuation } from "./lineContinuation";
 import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
+import { stringSeam } from "./joinStrings";
 import { isYamlEntry, planYamlMove } from "./yamlMove";
 import { charAround } from "@/platform/codePoints";
 import type { WordMoveStops } from "@/platform/editorSettings";
@@ -1684,6 +1685,12 @@ function joinRange(
     const cur = state.doc.line(n);
     const next = state.doc.line(n + 1);
     const trail = /[ \t]*$/.exec(cur.text)![0].length;
+    const seam = comments.has(n) ? null : stringSeam(state, cur, next);
+    if (seam) {
+      changes.push(seam);
+      if (n === first.number) caret = seam.from;
+      continue;
+    }
     const lead = /^[ \t]*/.exec(next.text)![0].length;
     const nextText = next.text.slice(lead);
     let curTrim = cur.text.slice(0, cur.length - trail);
@@ -1759,6 +1766,7 @@ function misread(state: EditorState, joined: JoinedRange): number[] {
  * ⌃⇧J: Join Lines — the next line (or the selected lines) joined with single spaces. A line
  * comment that code would follow becomes a block comment, as in IDEA, or moves to the end of
  * the joined line where the language has no block comment the parser reads back as one there.
+ * The halves of a string split over the lines become one literal (`stringSeam`).
  */
 export const joinLines: Command = (view) => {
   const { state } = view;

@@ -15,6 +15,10 @@ export interface InheritedMember {
   path: string;
   /** Name of the supertype declaring it. */
   owner: string;
+  /** Kind of the supertype declaring it. */
+  ownerKind?: OutlineItem["kind"];
+  /** Where the supertype is declared, for navigating a Methods by Defining Type group. */
+  ownerSelection?: Pos;
 }
 
 export interface InheritedDeps {
@@ -128,7 +132,13 @@ export async function inheritedMembers(
         const k = key(m);
         if (SKIPPED.has(m.kind) || isTypeKind(m.kind) || own.has(k) || (fromInterface && accessors.has(k))) continue;
         declared.push(k);
-        out.push({ item: m, path: s.path, owner: baseName(s.name) });
+        out.push({
+          item: m,
+          path: s.path,
+          owner: baseName(s.name),
+          ownerKind: decl?.kind,
+          ownerSelection: decl?.selection_range.start,
+        });
       }
       declared.forEach((n) => own.add(n));
     });

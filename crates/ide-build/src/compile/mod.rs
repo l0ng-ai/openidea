@@ -19,8 +19,8 @@ pub use launch_resources::process_launch_resources;
 pub use modules::record_module_build;
 pub use single::{
     SingleFileTarget, compile_file_plan, compile_file_plan_cancellable, find_javac, gradle_compile_file_plan,
-    has_gradle_file_target, javac_step, maven_system_classpath, module_classpath, module_classpath_without_build,
-    module_classpaths, single_file_classpath, single_file_target,
+    gradle_source_set, has_gradle_file_target, javac_step, maven_system_classpath, module_classpath,
+    module_classpath_without_build, module_classpaths, single_file_classpath, single_file_target,
 };
 pub use structure::{
     StructureBuildContext, StructureJdk, StructureRoots, artifact_file, artifact_output, language_release,

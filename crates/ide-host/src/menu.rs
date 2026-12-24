@@ -659,6 +659,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("refactor.move", "Move…"),
             act("project.copyElement", "Copy…"),
             act("refactor.safeDelete", "Safe Delete…"),
+            act("refactor.invertBoolean", "Invert Boolean…"),
         ],
     ));
 
@@ -864,6 +865,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
         act("db.newDataSource", "New Data Source…"),
         act("db.openConsole", "Open Query Console"),
         SEP,
+        act("java.generateJavadoc", "Generate Javadoc…"),
         act("java.jshellConsole", "JShell Console"),
         SEP,
         act("markdown.exportHtml", "Export Markdown File to HTML…"),
