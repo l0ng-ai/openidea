@@ -31,7 +31,7 @@ function nodeBefore(state: EditorState, caret: number): SyntaxNode | null {
 const column = (state: EditorState, pos: number) => pos - state.doc.lineAt(pos).from;
 
 /** Whether `value` is a finished scalar, alias or flow collection. */
-function isComplete(state: EditorState, value: SyntaxNode | null): boolean {
+export function isComplete(state: EditorState, value: SyntaxNode | null): boolean {
   switch (value?.name) {
     case "Anchored":
     case "Tagged":
@@ -67,7 +67,7 @@ function nextItem(state: EditorState, caret: number): Edit | null {
 }
 
 /** The `-` of the empty item the caret is in, after the space that follows the marker. */
-function emptyItem(state: EditorState, caret: number): SyntaxNode | null {
+export function emptyItem(state: EditorState, caret: number): SyntaxNode | null {
   const dash = nodeBefore(state, caret);
   if (dash?.name !== "-" || dash.parent?.name !== "BlockSequence") return null;
   // Right after the space: not after a comment, nor right after the `-`.

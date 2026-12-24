@@ -44,10 +44,25 @@ export function pythonBodyLine(lines: readonly string[], from: number): number {
   return -1;
 }
 
+/** The arguments of a class header, split at the commas outside brackets. */
+function classBases(args: string): string[] {
+  const bases = [""];
+  let depth = 0;
+  for (const c of args) {
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+    if (c === "," && depth === 0) bases.push("");
+    else bases[bases.length - 1] += c;
+  }
+  return bases.map((base) => base.trim());
+}
+
 /** Test declarations and script entry points shared by file runs and the gutter. */
 export function pythonTargets(lines: string[], strings = inTripleQuotes(lines)): RunTarget[] {
   const out: RunTarget[] = [];
   const classes: Array<{ indent: number; suite: RunTarget; start: number }> = [];
+  // Whether the class last declared at a dotted path is a TestCase, for later classes that extend it.
+  const testCases = new Map<string, boolean>();
   // A TestCase may inherit tests. A plain Test* class needs a test method or nested suite.
   function closeClasses(indent: number) {
     while (classes.length && classes.at(-1)!.indent >= indent) {
@@ -81,12 +96,17 @@ export function pythonTargets(lines: string[], strings = inTripleQuotes(lines)):
     const cls = /^\s*class\s+([\p{XID_Start}_]\p{XID_Continue}*)\s*(?:\(([^)]*))?/u.exec(header);
     if (cls) {
       const name = cls[1]!;
-      const unittest = /TestCase\b/.test(cls[2] ?? "");
+      const bases = cls[2] ?? "";
+      const scope = parent?.suite.path ?? [];
+      const unittest =
+        /TestCase\b/.test(bases) ||
+        classBases(bases).some((base) => testCases.get([...scope, base].join(".")) ?? testCases.get(base));
+      const path = [...scope, name];
+      testCases.set(path.join("."), unittest);
       if (!unittest && !name.startsWith("Test")) {
         skipBody = indent;
         continue;
       }
-      const path = [...(parent?.suite.path ?? []), name];
       const suite: RunTarget = { line: declaration, kind: "suite", name, path, ...(unittest ? { unittest } : {}) };
       classes.push({ indent, suite, start: out.length });
       out.push(suite);

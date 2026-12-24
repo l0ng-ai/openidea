@@ -95,6 +95,21 @@ describe("testResultsXml", () => {
     expect(testResultsXml(r, info)).toContain("<diff actual=\"'ground'&#10;'fee'\" expected=\"'ground'&#10;'rate'\"/>");
   });
 
+  it("writes no diff when the output doesn't say which value is expected", () => {
+    for (const line of ["AssertionError: 500 != 200", "  left: 3\n right: 4"]) {
+      const r = new TestResults();
+      const path = ["StatusTest", "test_ok"];
+      r.apply([
+        { type: "result", path, status: "failed" },
+        ...line.split("\n").map((l) => ({ type: "output" as const, path, line: l })),
+      ]);
+      r.finish(1);
+      const xml = testResultsXml(r, info);
+      expect(xml).toContain(line);
+      expect(xml).not.toContain("<diff");
+    }
+  });
+
   it("rounds durations to whole milliseconds", () => {
     const r = new TestResults();
     r.apply([

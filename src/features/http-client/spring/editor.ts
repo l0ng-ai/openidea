@@ -24,6 +24,7 @@ import {
 } from "@/editor/api";
 import { appendGeneratedRequests } from "../generatedRequests";
 import { applyHostVariable } from "../hostVariable";
+import { requestUrlAt } from "../urlIntention";
 import { executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
@@ -533,7 +534,8 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
         icon: "web",
         run: () => urlActionsAtCaret(),
       });
-    if (endpoint)
+    // On a URL in the method's body the same action makes a request to that URL.
+    if (endpoint && !requestUrlAt(view.state, view.state.selection.main.head, ctx.language))
       out.push({
         id: GENERATE_REQUEST,
         label: "Generate Request in HTTP Client",

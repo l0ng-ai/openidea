@@ -344,7 +344,7 @@ describe("Ruby test reporting", () => {
       "test",
       "TESTOPTS=--name=Foo#test_a -v",
     ]);
-    // RSpec has no parser yet: untouched.
+    // RSpec reports through the IDE's reporter: untouched.
     expect(withTestReporting(cfg("rspec", "rspec", ["spec"])).args).toEqual(["spec"]);
   });
 
@@ -446,5 +446,103 @@ describe("the IDE's Minitest reporter", () => {
       { type: "location", path: ["MixedTest", "test_pass"], location: { path: F, line: 4, resolve: "path" } },
     ]);
     expect(results.get(id)!.location).toEqual({ path: F, line: 4, resolve: "path" });
+  });
+});
+
+// Captured from `rspec --order defined` (RSpec 3.13, Ruby 3.4) with the IDE's reporter; paths shortened. The
+// progress formatter prints its dot after the reporter's record.
+const S = "/p/spec/user_spec.rb";
+const RSPEC_STREAM = [
+  `${M}{"t":"group","p":["User"],"f":"${S}","l":5}`,
+  `${M}{"t":"start","p":["User","is valid"],"f":"${S}","l":6}`,
+  "\u001b[32mhello from test\u001b[0m",
+  `partial${M}{"t":"printed"}`,
+  `${M}{"t":"result","p":["User","is valid"],"s":"passed","d":0.000286,"f":"${S}","l":6,"m":""}`,
+  `.${M}{"t":"start","p":["User","example at ./spec/user_spec.rb:17"],"f":"${S}","l":17}`,
+  `${M}{"t":"printed"}`,
+  `${M}{"t":"result","p":["User","is expected to eq 4"],"from":["User","example at ./spec/user_spec.rb:17"],"s":"failed","d":0.000038,"f":"${S}","l":17,"m":"Failure/Error: it { expect(3).to eq 4 }\\n\\n  expected: 4\\n       got: 3\\n\\n  (compared using ==)\\n# ./spec/user_spec.rb:17:in 'block (2 levels) in <top (required)>'"}`,
+  `F${M}{"t":"start","p":["User","todo"],"f":"${S}","l":18}`,
+  `${M}{"t":"printed"}`,
+  `${M}{"t":"result","p":["User","todo"],"s":"skipped","d":0.000005,"f":"${S}","l":18,"m":"Not yet implemented"}`,
+  `*${M}{"t":"group","p":["User","#name"],"f":"${S}","l":22}`,
+  `${M}{"t":"start","p":["User","#name","has name Zoë"],"f":"${S}","l":3}`,
+  `${M}{"t":"printed"}`,
+  `${M}{"t":"result","p":["User","#name","has name Zoë"],"s":"passed","d":0.000041,"f":"${S}","l":3,"m":""}`,
+  `.${M}{"t":"result","p":["An error occurred in an \`after(:context)\` hook."],"s":"failed","f":"${S}","l":27,"m":"RuntimeError:\\nctx"}`,
+  "An error occurred in an `after(:context)` hook.",
+  "",
+  `${M}{"t":"summary","runs":5,"failures":1,"errors":1,"skips":1,"d":0.032}`,
+  "Finished in 0.032 seconds (files took 0.05 seconds to load)",
+  "",
+].join("\n");
+
+describe("the IDE's RSpec reporter", () => {
+  const collect = (chunks: string[]) => {
+    const lines: string[] = [];
+    const out = new RubyTestOutput((line) => lines.push(line));
+    const shown = chunks.map((c) =>
+      out
+        .feed(c)
+        .map((o) => (o as { text: string }).text)
+        .join(""),
+    );
+    const rest = out.end().map((o) => (o as { text: string }).text);
+    return { text: [...shown, ...rest].join(""), shown, lines };
+  };
+  const results = new TestResults();
+  const parser = rubyParser();
+  for (const l of collect([RSPEC_STREAM]).lines) results.apply(parser.feed(l));
+  const node = (...path: string[]) => results.get(path.join("\u0000"))!;
+
+  it("nests the examples in their groups, with statuses, places and failure text", () => {
+    expect(results.roots.map((n) => n.name)).toEqual(["User", "An error occurred in an `after(:context)` hook."]);
+    expect(node("User").children.map((n) => [n.name, nodeStatus(n)])).toEqual([
+      ["is valid", "passed"],
+      ["is expected to eq 4", "failed"],
+      ["todo", "skipped"],
+      ["#name", "passed"],
+    ]);
+    expect(node("User", "#name").location).toEqual({ path: S, line: 22, resolve: "path" });
+    expect(node("User", "#name", "has name Zoë").location).toEqual({ path: S, line: 3, resolve: "path" });
+    expect(node("User", "is expected to eq 4").output).toEqual([
+      "Failure/Error: it { expect(3).to eq 4 }",
+      "  expected: 4",
+      "       got: 3",
+      "  (compared using ==)",
+      "# ./spec/user_spec.rb:17:in 'block (2 levels) in <top (required)>'",
+    ]);
+    expect(results.summary).toEqual({ passed: 2, failed: 2, skipped: 1, durationMs: 32 });
+    expect(results.counts()).toEqual({ passed: 2, failed: 2, skipped: 1, running: 0, total: 5 });
+  });
+
+  it("gives an example what it printed, not the formatter's progress", () => {
+    expect(node("User", "is valid").output).toEqual(["hello from test", "partial"]);
+    expect(node("User", "#name", "has name Zoë").output).toEqual([]);
+    expect(node("User", "todo").output).toEqual(["Not yet implemented"]);
+  });
+
+  it("leaves the console as RSpec prints it, however the output is cut", () => {
+    const text =
+      "\u001b[32mhello from test\u001b[0m\npartial.F*.An error occurred in an `after(:context)` hook.\n\n" +
+      "Finished in 0.032 seconds (files took 0.05 seconds to load)\n";
+    for (const cut of [[RSPEC_STREAM], RSPEC_STREAM.split(""), RSPEC_STREAM.match(/[\s\S]{1,7}/g)!]) {
+      const got = collect(cut);
+      expect(got.text).toBe(text);
+      expect(got.lines).toEqual(collect([RSPEC_STREAM]).lines);
+    }
+  });
+
+  it("shows an unfinished line at once: progress without the reporter, a debugger's prompt", () => {
+    expect(collect([".", ".F", "\n", "[1] pry(main)> ", "exit\n"]).shown).toEqual([
+      ".",
+      ".F",
+      "\n",
+      "[1] pry(main)> ",
+      "exit\n",
+    ]);
+    // What may begin a record waits.
+    expect(collect(["a@@OPEN", "x\r", "\nb@", "@OPENIDEA@@{}", "\nc"]).shown).toEqual(["a", "@@OPENx", "\nb", "", "c"]);
+    expect(collect(["mail@", "example.com"]).text).toBe("mail@example.com\n");
+    expect(collect(["mail@"]).text).toBe("mail@\n");
   });
 });

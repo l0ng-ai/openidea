@@ -1961,6 +1961,9 @@ Mode. Every `destructive = true` call asks the project's window for confirmation
 through the same UI as built-in run tools; rejection, cancellation or a missing
 window fails closed. A tool has the project's invocation context, but is not a
 user command/event: APIs explicitly reserved to commands/events remain invalid.
+The exception (API 1.26): a tool with `destructive = true` and `readOnly = false` may run
+the plugin's own `pluginExecutor.<plugin id>.run` / `.debug` through `command-runner.execute`
+in an open project window, with `ide.commands`.
 The built-in server currently serves local projects; remote project tool calls
 retain its documented “not supported for remote projects yet” response.
 
@@ -4584,7 +4587,7 @@ jdk = "jetbrains"                          # optional: only those VM options on 
   run target is refused the same way.
   A plugin's own command can start a configuration through its executor with
   `commands.execute("pluginExecutor.<plugin id>.run", <configuration id>)` (`.debug` to
-  debug; needs `ide.commands`). A `services.context` or `services.toolbar` command can
+  debug; needs `ide.commands`), and so can its confirmed `destructive` MCP tool (API 1.26). A `services.context` or `services.toolbar` command can
   pass its own argument as it came: the first selected service's configuration runs.
 
   ```toml

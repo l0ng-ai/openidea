@@ -147,6 +147,20 @@ fn regex_templates() {
         // `$` that starts no reference is text.
         ("a", "(a)", "US$ $", "US$ $"),
         ("a", "(a)", "${ ${} ${x.y} ${1", "${ ${} ${x.y} ${1"),
+        // Case changes; Unicode letters may change the length.
+        ("foo_bar", r"_(\w)", r"\u$1", "fooBar"),
+        ("FooBar", r"^(\w+)", r"\l$1", "fooBar"),
+        ("max size", r"(\w+) (\w+)", r"\U$1_$2\E = $1", "MAX_SIZE = max"),
+        ("MAX SIZE", r"(\w+) (\w+)", r"\L$1\U-$2", "max-SIZE"),
+        ("nAME", r"(\w+)", r"\u\L$1", "Name"),
+        ("nAME", r"(\w+)", r"\L\u$1", "Name"),
+        ("nAME", r"(\w+)", r"\U\l$1", "nAME"),
+        ("ab", "(a)(x)?(b)", r"\u$2$3$1", "Ba"),
+        ("a", "(a)", r"\ubc \Ubc\E \u\E$1\u", "Bc BC a"),
+        ("a", "(a)", r"\l\u$1 \U\n$1", "A \nA"),
+        ("a", "(a)", r"\\u$1 \\U$1", r"\ua \Ua"),
+        ("straße éa ǆ", r"(\S+) (\S+) (\S+)", r"\U$1\E \u$2 \u$3", "STRASSE Éa Ǆ"),
+        ("𐐨𐐨", "(.+)", r"\u$1", "𐐀𐐨"),
     ];
     for (text, pattern, template, expected) in cases {
         assert_eq!(replace_everywhere(text, pattern, template).unwrap(), expected, "s/{pattern}/{template}/");
@@ -202,6 +216,9 @@ fn literal_replacements_are_written_as_is() {
 fn preserve_case_applies_to_the_expanded_groups() {
     let p = preview("getName GETNAME", &regex("get(name)"), "fetch$1Value", true, None).unwrap();
     assert_eq!(p.after, "fetchNameValue FETCHNAMEVALUE");
+    // A template that changes the case decides it.
+    let p = preview("foo_bar", &regex(r"_(\w)"), r"\u$1", true, None).unwrap();
+    assert_eq!(p.after, "fooBar");
 }
 
 #[test]

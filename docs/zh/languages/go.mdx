@@ -84,7 +84,7 @@ GOROOT 和模块缓存会出现在项目视图的 **外部库** 下。
 | 调试上下文配置 | `⌃⇧D` | 无               |
 | 构建项目       | `⌘F9` | `Ctrl+F9`        |
 
-**构建项目** 会在每个模块（`go.work` 中的每个模块）里执行 `go build ./...`，**重新构建项目** 会加上 `-a`。编译错误显示在构建工具窗口和编辑器中。对 `go test` 使用 **使用覆盖率运行** 时，采用 Go 自带的 `-coverprofile`，见[覆盖率](/zh/guide/coverage)。
+**构建项目** 会在每个模块（`go.work` 中的每个模块）里执行 `go build ./...`，**重新构建项目** 会加上 `-a`。编译错误显示在构建工具窗口和编辑器中。对 `go test` 使用 **使用覆盖率运行** 时，采用 Go 自带的 `-coverprofile`；对程序使用时，以 `-cover` 构建（Go 1.20 及以上），见[覆盖率](/zh/guide/coverage)。
 
 **HTTP 端点**：`net/http`、Gin、Chi 和 Gorilla mux 的路由会列在 **端点** 工具窗口和随处搜索中，在 `.http` 文件里参与补全，并在编辑器边栏提供 **在 HTTP 客户端中打开** 图标。详见 [HTTP 客户端](/zh/guide/http-client#go)。
 
@@ -103,6 +103,7 @@ Go 会按对齐要求填充结构体字段，因此字段顺序可能让结构�
 Go 调试使用 Delve（`dlv dap`）。开始调试时如果缺少 Delve，OpenIDEA 会提示通过 `go install github.com/go-delve/delve/cmd/dlv@latest` 把它装进工具文件夹。自动识别的 `go run`、`go test` 配置和左侧栏图标都可以直接调试。
 
 - **附加到进程…**（`⌥⇧F5` / `Ctrl+Alt+F5`）会在 **Go (Delve)** 分组下列出本机的 Go 进程。
+- **运行 › 打开核心转储…** 根据可执行文件和核心转储查看崩溃的 Go 程序，见[打开核心转储](/zh/guide/debugging#打开核心转储)。
 - **Go 远程** 配置可以附加到本机或其他机器上的 Delve 服务器（`dlv --headless`，Delve 1.7.3 及以上），并支持本地与远程根目录映射。表单中会给出启动远程端的命令。
 - **运行于** 设为 SSH 主机或 Docker、Compose 目标的 `go run`、`go test` 配置会在目标上调试：程序在 `dlv debug` / `dlv test` 下启动，无头服务器监听转发或发布的端口，调试器连上后按项目文件夹映射路径。`go test` 需要指定一个包（不能是 `./...`）。主机或镜像里没有 `dlv` 时，会先用 `go install` 在那里安装。
 

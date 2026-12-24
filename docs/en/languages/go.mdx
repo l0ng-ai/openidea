@@ -84,7 +84,7 @@ The **Go Build** and **Go Test** configuration types in **Run › Edit Configura
 | Debug Context Configuration | `⌃⇧D` | none             |
 | Build Project               | `⌘F9` | `Ctrl+F9`        |
 
-**Build Project** runs `go build ./...` in each module (each module of a `go.work`); **Rebuild Project** adds `-a`. Compiler errors go to the Build tool window and the editor. **Run with Coverage** on `go test` uses Go's own `-coverprofile`; see [Coverage](/en/guide/coverage).
+**Build Project** runs `go build ./...` in each module (each module of a `go.work`); **Rebuild Project** adds `-a`. Compiler errors go to the Build tool window and the editor. **Run with Coverage** on `go test` uses Go's own `-coverprofile`, and on a program it builds with `-cover` (Go 1.20 or later); see [Coverage](/en/guide/coverage).
 
 **HTTP endpoints**: routes of `net/http`, Gin, Chi and Gorilla mux are listed in the **Endpoints** tool window and Search Everywhere, complete in `.http` files, and have an **Open in HTTP Client** gutter icon. See [HTTP Client](/en/guide/http-client#go).
 
@@ -103,6 +103,7 @@ Sizes are those of 64-bit platforms. The action is offered when all field types 
 Go debugging uses Delve (`dlv dap`). If it is missing when you start a debug session, OpenIDEA offers to install it with `go install github.com/go-delve/delve/cmd/dlv@latest` into its tools folder. The detected `go run` and `go test` configurations and the gutter icons can all be debugged.
 
 - **Attach to Process…** (`⌥⇧F5` / `Ctrl+Alt+F5`) lists local Go processes under **Go (Delve)**.
+- **Run › Open Core Dump…** shows a Go program that crashed from its executable and core file. See [Open a core dump](/en/guide/debugging#open-a-core-dump).
 - The **Go Remote** configuration attaches to a Delve server (`dlv --headless`, Delve 1.7.3 or later) on this or another machine, with local and remote root mapping. The form shows the command to start the remote side.
 - A `go run` or `go test` configuration whose **Run on** is an SSH host or a Docker or Compose target is debugged there: the program starts under `dlv debug` / `dlv test` with a headless server on a forwarded or published port, and the debugger attaches with the project folder mapped. `go test` needs one package (not `./...`). If the host or image has no `dlv`, it is installed there with `go install` first.
 

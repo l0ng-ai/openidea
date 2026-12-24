@@ -1119,9 +1119,19 @@
   border-radius: var(--radius-small);
   overflow: hidden;
 }
-.modifyBody > .previewBlock {
+/* An error takes its room from the preview, not from the fields above. */
+.modifyPreview {
   flex: 0 0 38%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   min-height: 0;
+}
+.modifyPreview > .previewBlock {
+  flex: 1 0 56px;
+}
+.modifyPreview > .sqlFailure {
+  flex: 0 1 auto;
 }
 .modifyBody .sqlPreview {
   flex: 1;

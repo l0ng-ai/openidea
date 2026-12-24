@@ -41,7 +41,7 @@ for (const [link, line] of [
     await expect(page.locator(".cm-content")).toBeFocused();
     await expect(active).toHaveText("1");
 
-    await page.keyboard.press("ControlOrMeta+b");
+    await page.keyboard.press("Meta+b");
     await expect(active).toHaveText(String(line));
     await expect(page.locator(".cm-content")).toBeFocused();
   });

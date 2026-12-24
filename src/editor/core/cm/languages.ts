@@ -187,6 +187,14 @@ const OWN_MODES = [
     load: async () => new LanguageSupport((await import("./cmake")).cmakeLanguage),
   }),
   LanguageDescription.of({
+    name: "Dockerfile",
+    load: () => import("./dockerfile").then((m) => new LanguageSupport(m.dockerfileLanguage)),
+  }),
+  LanguageDescription.of({
+    name: "R",
+    load: async () => new LanguageSupport(StreamLanguage.define((await import("./r")).rParser)),
+  }),
+  LanguageDescription.of({
     name: "AsciiDoc",
     extensions: ["adoc", "asciidoc"],
     load: () => import("./asciidoc").then((m) => new LanguageSupport(m.asciidocLanguage)),
@@ -195,6 +203,10 @@ const OWN_MODES = [
     name: "reStructuredText",
     extensions: ["rst"],
     load: () => import("./restructuredtext").then((m) => new LanguageSupport(m.restructuredtextLanguage)),
+  }),
+  LanguageDescription.of({
+    name: "LaTeX",
+    load: () => import("./latex").then((m) => new LanguageSupport(m.latexLanguage)),
   }),
   LanguageDescription.of({
     name: "Typst",
@@ -238,6 +250,22 @@ const OWN_MODES = [
     name: "Swift",
     load: () => import("./swift").then((m) => new LanguageSupport(m.swiftLanguage)),
   }),
+  LanguageDescription.of({
+    name: "Perl",
+    load: async () => {
+      const { perl } = await import("@codemirror/legacy-modes/mode/perl");
+      const { perlParser } = await import("./perl");
+      return new LanguageSupport(StreamLanguage.define(perlParser(perl)));
+    },
+  }),
+  LanguageDescription.of({
+    name: "Ruby",
+    load: async () => {
+      const { ruby } = await import("@codemirror/legacy-modes/mode/ruby");
+      const { rubyParser } = await import("./ruby");
+      return new LanguageSupport(StreamLanguage.define(rubyParser(ruby)));
+    },
+  }),
   ...(["Kotlin", "Scala", "Dart", "Groovy", "C#"] as const).map((name) =>
     LanguageDescription.of({
       name,
@@ -249,6 +277,16 @@ const OWN_MODES = [
             ? (await import("@codemirror/legacy-modes/mode/groovy")).groovy
             : modes[name === "C#" ? "csharp" : (name.toLowerCase() as "kotlin" | "scala" | "dart")];
         return new LanguageSupport(StreamLanguage.define(interpolationParser(base, name)));
+      },
+    }),
+  ),
+  ...(["OCaml", "F#"] as const).map((name) =>
+    LanguageDescription.of({
+      name,
+      load: async () => {
+        const { mlLiterals } = await import("./mlLiterals");
+        const { fSharp, oCaml } = await import("@codemirror/legacy-modes/mode/mllike");
+        return new LanguageSupport(StreamLanguage.define(mlLiterals(name === "F#" ? fSharp : oCaml, name)));
       },
     }),
   ),
@@ -313,6 +351,7 @@ const OWN_MODES = [
     load: () => import("./freemarker").then((m) => m.freemarker()),
   }),
   LanguageDescription.of({ name: "JSP", load: () => import("./jsp").then((m) => m.jsp()) }),
+  LanguageDescription.of({ name: "GSP", load: () => import("./gsp").then((m) => m.gsp()) }),
   LanguageDescription.of({
     name: "Razor",
     alias: ["razor", "cshtml", "aspnetcorerazor"],
@@ -380,6 +419,10 @@ const OWN_MODES = [
   LanguageDescription.of({
     name: "TOML",
     load: async () => new LanguageSupport(StreamLanguage.define((await import("./toml")).tomlParser)),
+  }),
+  LanguageDescription.of({
+    name: "PowerShell",
+    load: () => import("./powershell").then((m) => new LanguageSupport(m.powershellLanguage)),
   }),
   LanguageDescription.of({
     name: "Properties files",

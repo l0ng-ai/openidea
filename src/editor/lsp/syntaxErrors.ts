@@ -11,7 +11,7 @@ import { structure } from "@/editor/structure";
 import { tx } from "@/platform/i18n";
 import { SYNTAX_ERRORS_PRODUCER } from "@/platform/inspections";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
-import { setFileDiagnostics } from "./diagnostics";
+import { holdFileDiagnostics, setFileDiagnostics } from "./diagnostics";
 import { docOf } from "./lsp";
 import { rangeToOffsets } from "./positions";
 
@@ -109,6 +109,7 @@ export function syntaxErrorsExtension(): Extension {
   return ViewPlugin.define((view: EditorView) => {
     const doc = docOf(view);
     if (!doc || doc.virtual || SKIPPED.has(doc.language) || !isTauri()) return {};
+    const release = holdFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let seq = 0;
     const run = async () => {
@@ -142,7 +143,7 @@ export function syntaxErrorsExtension(): Extension {
         clearTimeout(timer);
         listeners.delete(schedule);
         seq++;
-        setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, []);
+        release();
       },
     };
   });
