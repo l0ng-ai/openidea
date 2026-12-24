@@ -20,6 +20,12 @@ use std::time::{Duration, Instant};
 /// Bodies above this are cut (the full size is still reported).
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
 
+/// Coalescing window for rapid body chunks so fast streams do not flood IPC while sparse SSE
+/// chunks still flush immediately.
+const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(25);
+/// Flush immediately once buffered streamed text reaches this size.
+const STREAM_FLUSH_BYTES: usize = 16 * 1024;
+
 /// Redirects followed per request; beyond this the redirect response itself is
 /// returned (IntelliJ's HTTP Client follows the same number).
 pub const MAX_REDIRECTS: usize = 50;
@@ -112,10 +118,54 @@ pub struct HttpResponse {
     /// Size in bytes as received (after decompression).
     pub size: f64,
     pub truncated: bool,
+    /// True when the user stopped a streaming response after headers arrived; `body` holds what
+    /// had been received before stopping.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// Request start → response headers.
     pub ttfb_ms: f64,
     /// Request start → body fully read.
     pub total_ms: f64,
+}
+
+/// Live progress of a single HTTP request, emitted as response headers and body chunks arrive.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum HttpStreamEvent {
+    /// Response headers arrived (after any followed redirects).
+    #[serde(rename_all = "camelCase")]
+    Head {
+        request: Box<PreparedRequest>,
+        status: u16,
+        status_text: String,
+        version: String,
+        headers: Vec<(String, String)>,
+        content_type: Option<String>,
+        redirects: Vec<RedirectHop>,
+        ttfb_ms: f64,
+        /// True when the response `Content-Type` identifies a binary payload.
+        binary: bool,
+    },
+    /// One or more body bytes arrived.
+    #[serde(rename_all = "camelCase")]
+    Chunk {
+        /// Incrementally decoded text received since the last chunk event; `None` when the
+        /// response is binary or once `MAX_BODY` has been reached.
+        text: Option<String>,
+        /// Total decompressed bytes received so far.
+        size: f64,
+        /// True once received bytes exceed `MAX_BODY`.
+        truncated: bool,
+        /// Milliseconds elapsed since the request started.
+        elapsed_ms: f64,
+    },
+}
+
+/// Outcome of a streamed HTTP execution after headers have arrived.
+pub struct StreamedResponse {
+    pub response: HttpResponse,
+    /// Mid-body transport or timeout error after headers arrived, if the stream terminated early.
+    pub error: Option<String>,
 }
 
 /// Variable layers for one request run, including the dynamic-variable cache shared
@@ -437,23 +487,26 @@ fn form_parts(parts: &[BodyPart], budget: &crate::budget::Budget) -> IdeResult<V
     Ok(runs)
 }
 
+/// Header-only content-type classification: `Some(true)` for text, `Some(false)` for known
+/// binary, `None` when the first body bytes decide.
+fn classify_content_type(content_type: Option<&str>) -> Option<bool> {
+    let ct = content_type?.to_ascii_lowercase();
+    if ct.starts_with("text/")
+        || ["json", "xml", "html", "javascript", "x-www-form-urlencoded", "yaml", "csv", "graphql"]
+            .iter()
+            .any(|k| ct.contains(k))
+    {
+        return Some(true);
+    }
+    if ct.starts_with("image/") || ct.starts_with("audio/") || ct.starts_with("video/") || ct.contains("octet-stream") {
+        return Some(false);
+    }
+    None
+}
+
 fn looks_textual(content_type: Option<&str>, bytes: &[u8]) -> bool {
-    if let Some(ct) = content_type {
-        let ct = ct.to_ascii_lowercase();
-        if ct.starts_with("text/")
-            || ["json", "xml", "html", "javascript", "x-www-form-urlencoded", "yaml", "csv", "graphql"]
-                .iter()
-                .any(|k| ct.contains(k))
-        {
-            return true;
-        }
-        if ct.starts_with("image/")
-            || ct.starts_with("audio/")
-            || ct.starts_with("video/")
-            || ct.contains("octet-stream")
-        {
-            return false;
-        }
+    if let Some(textual) = classify_content_type(content_type) {
+        return textual;
     }
     // Valid text in the declared encoding (UTF-8 when none) up to a possibly cut last character.
     let encoding = content_type.and_then(charset::from_content_type).unwrap_or(encoding_rs::UTF_8);
@@ -547,6 +600,24 @@ async fn receive<T>(
     }
 }
 
+/// Computes the next chunk read deadline, ignoring `Duration::MAX` (no timeout).
+fn next_deadline(timeout: Option<Duration>) -> Option<tokio::time::Instant> {
+    timeout.filter(|&d| d != Duration::MAX).and_then(|d| tokio::time::Instant::now().checked_add(d))
+}
+
+async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+enum StreamBodyKind {
+    Text(charset::StreamDecoder),
+    Binary,
+    Pending,
+}
+
 /// Sends `req`, following redirects the way IntelliJ's HTTP Client does:
 /// 301, 302, 303, 307 and 308 up to [`MAX_REDIRECTS`] times, `303` continuing
 /// as `GET` without the body, the other statuses keeping the method and body —
@@ -563,6 +634,37 @@ pub async fn execute(
     tags: &RequestTags,
     cancel: &CancellationToken,
 ) -> IdeResult<HttpResponse> {
+    let outcome = execute_core(req, None, cookies, verify_certificate, tags, cancel, None).await?;
+    Ok(outcome.response)
+}
+
+/// Like [`execute`], streaming [`HttpStreamEvent::Head`] once response headers arrive and
+/// [`HttpStreamEvent::Chunk`] as body bytes arrive. Cancelling or hitting a mid-body error after
+/// headers have arrived preserves the partial response received so far instead of discarding it.
+pub async fn execute_streaming<F>(
+    req: &PreparedRequest,
+    sent_request: &PreparedRequest,
+    cookies: &mut RequestCookies,
+    verify_certificate: bool,
+    tags: &RequestTags,
+    cancel: &CancellationToken,
+    on_event: F,
+) -> IdeResult<StreamedResponse>
+where
+    F: Fn(HttpStreamEvent) + Send + Sync,
+{
+    execute_core(req, Some(sent_request), cookies, verify_certificate, tags, cancel, Some(&on_event)).await
+}
+
+async fn execute_core(
+    req: &PreparedRequest,
+    sent_request: Option<&PreparedRequest>,
+    cookies: &mut RequestCookies,
+    verify_certificate: bool,
+    tags: &RequestTags,
+    cancel: &CancellationToken,
+    on_event: Option<&(dyn Fn(HttpStreamEvent) + Send + Sync)>,
+) -> IdeResult<StreamedResponse> {
     let client = if let Some(timeout) = tags.connection_timeout {
         crate::client::with_connect_timeout(timeout, verify_certificate)?
     } else if verify_certificate {
@@ -611,6 +713,7 @@ pub async fn execute(
     }
     let ttfb = started.elapsed();
     let status = response.status();
+    let status_text = status.canonical_reason().unwrap_or("").to_owned();
     let version = format!("{:?}", response.version());
     let headers: Vec<(String, String)> = response
         .headers()
@@ -619,30 +722,164 @@ pub async fn execute(
         .collect();
     let content_type =
         response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let initial_kind = classify_content_type(content_type.as_deref());
+    let streaming = on_event.is_some();
+    if let Some(emit) = on_event {
+        emit(HttpStreamEvent::Head {
+            request: Box::new(sent_request.unwrap_or(req).clone()),
+            status: status.as_u16(),
+            status_text: status_text.clone(),
+            version: version.clone(),
+            headers: headers.clone(),
+            content_type: content_type.clone(),
+            redirects: redirects.clone(),
+            ttfb_ms: ttfb.as_secs_f64() * 1000.0,
+            binary: initial_kind == Some(false),
+        });
+    }
+
+    let mut body_kind = match initial_kind {
+        Some(true) => StreamBodyKind::Text(charset::StreamDecoder::new(content_type.as_deref())),
+        Some(false) => StreamBodyKind::Binary,
+        None => StreamBodyKind::Pending,
+    };
     let mut bytes = Vec::new();
     let mut size = 0usize;
+    let mut pending_text = String::new();
+    let mut pending_dirty = false;
+    let mut last_emit: Option<Instant> = None;
+    let mut stopped = false;
+    let mut stream_error: Option<String> = None;
+    let mut chunk_deadline = next_deadline(tags.timeout);
+
+    let emit_chunk = |emit: &(dyn Fn(HttpStreamEvent) + Send + Sync),
+                      pending_text: &mut String,
+                      pending_dirty: &mut bool,
+                      last_emit: &mut Option<Instant>,
+                      size: usize,
+                      kept: usize| {
+        let text = (!pending_text.is_empty()).then(|| std::mem::take(pending_text));
+        *pending_dirty = false;
+        *last_emit = Some(Instant::now());
+        emit(HttpStreamEvent::Chunk {
+            text,
+            size: size as f64,
+            truncated: size > kept,
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+        });
+    };
+
     loop {
-        let Some(chunk) = receive(response.chunk(), tags.timeout, cancel).await? else { break };
+        let flush_at = if streaming && pending_dirty {
+            Some(tokio::time::Instant::from_std(last_emit.unwrap_or(started) + STREAM_FLUSH_INTERVAL))
+        } else {
+            None
+        };
+        let chunk_res = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                if !streaming {
+                    return Err(IdeError::cancelled());
+                }
+                stopped = true;
+                break;
+            }
+            r = response.chunk() => r,
+            () = sleep_until_opt(flush_at), if flush_at.is_some() => {
+                if let Some(emit) = on_event {
+                    emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, bytes.len());
+                }
+                continue;
+            }
+            () = sleep_until_opt(chunk_deadline), if chunk_deadline.is_some() => {
+                let message = format!("no data from the server for {:?} (@timeout)", tags.timeout.unwrap());
+                if !streaming {
+                    return Err(IdeError::new(ide_core::error::ErrorKind::Io, message));
+                }
+                stream_error = Some(message);
+                break;
+            }
+        };
+        let chunk = match chunk_res {
+            Err(e) => {
+                let message = describe(&e);
+                if !streaming {
+                    return Err(IdeError::new(ide_core::error::ErrorKind::Io, message));
+                }
+                stream_error = Some(message);
+                break;
+            }
+            Ok(None) => break,
+            Ok(Some(chunk)) => chunk,
+        };
+        chunk_deadline = next_deadline(tags.timeout);
+        if chunk.is_empty() {
+            continue;
+        }
         size += chunk.len();
-        if bytes.len() < MAX_BODY {
+        let take = if bytes.len() < MAX_BODY {
             let take = chunk.len().min(MAX_BODY - bytes.len());
             bytes.extend_from_slice(&chunk[..take]);
+            take
+        } else {
+            0
+        };
+        if let Some(emit) = on_event {
+            if take > 0 {
+                let slice = &chunk[..take];
+                if matches!(body_kind, StreamBodyKind::Pending) {
+                    let encoding =
+                        content_type.as_deref().and_then(charset::from_content_type).unwrap_or(encoding_rs::UTF_8);
+                    body_kind = if charset::starts_as_text(encoding, &slice[..slice.len().min(4096)]) {
+                        StreamBodyKind::Text(charset::StreamDecoder::new(content_type.as_deref()))
+                    } else {
+                        StreamBodyKind::Binary
+                    };
+                }
+                if let StreamBodyKind::Text(decoder) = &mut body_kind {
+                    pending_text.push_str(&decoder.push(slice));
+                }
+            }
+            pending_dirty = true;
+            let due = last_emit.is_none_or(|at| at.elapsed() >= STREAM_FLUSH_INTERVAL)
+                || pending_text.len() >= STREAM_FLUSH_BYTES;
+            if due {
+                emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, bytes.len());
+            }
         }
     }
+
+    if let Some(emit) = on_event {
+        if let StreamBodyKind::Text(decoder) = &mut body_kind {
+            let tail = decoder.finish();
+            if !tail.is_empty() {
+                pending_text.push_str(&tail);
+                pending_dirty = true;
+            }
+        }
+        if pending_dirty {
+            emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, bytes.len());
+        }
+    }
+
     let total = started.elapsed();
     let body = looks_textual(content_type.as_deref(), &bytes).then(|| charset::decode(content_type.as_deref(), &bytes));
-    Ok(HttpResponse {
-        status: status.as_u16(),
-        status_text: status.canonical_reason().unwrap_or("").to_owned(),
-        version,
-        headers,
-        content_type,
-        redirects,
-        body,
-        size: size as f64,
-        truncated: size > bytes.len(),
-        ttfb_ms: ttfb.as_secs_f64() * 1000.0,
-        total_ms: total.as_secs_f64() * 1000.0,
+    Ok(StreamedResponse {
+        response: HttpResponse {
+            status: status.as_u16(),
+            status_text,
+            version,
+            headers,
+            content_type,
+            redirects,
+            body,
+            size: size as f64,
+            truncated: size > bytes.len(),
+            stopped,
+            ttfb_ms: ttfb.as_secs_f64() * 1000.0,
+            total_ms: total.as_secs_f64() * 1000.0,
+        },
+        error: stream_error,
     })
 }
 

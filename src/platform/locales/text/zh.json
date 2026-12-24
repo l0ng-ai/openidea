@@ -15977,5 +15977,7 @@
   "A generated constructor may take this attribute as an argument": "自动生成的构造函数可能将此属性作为参数",
   "Transform explicit iterations with 'yield' into 'yield from' expressions": "将显式的 'yield' 迭代转换为 'yield from' 表达式",
   "pytest": "pytest",
+  "Incomplete": "未完成",
+  "Receiving binary response": "正在接收二进制响应",
   "Convert triple-quoted string to single-quoted string": "将三引号字符串转换为单引号字符串"
 }
