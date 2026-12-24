@@ -707,6 +707,27 @@ mod tests {
     }
 
     #[test]
+    fn linked_worktrees_share_the_persistent_commit_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main");
+        let linked = tmp.path().join("linked");
+        std::fs::create_dir(&main).unwrap();
+        git(&main, &["init", "-q"]);
+        commit(&main, "a.txt", "initial");
+        git(&main, &["worktree", "add", "-q", "-b", "linked", linked.to_str().unwrap()]);
+
+        let main_repo = crate::Repo::discover(&main).unwrap().unwrap();
+        let linked_repo = crate::Repo::discover(&linked).unwrap().unwrap();
+        let cache = tmp.path().join("cache");
+        main_repo.enable_log_index(&cache);
+        linked_repo.enable_log_index(&cache);
+
+        let main_index = main_repo.log_index.lock().unwrap();
+        let linked_index = linked_repo.log_index.lock().unwrap();
+        assert!(Arc::ptr_eq(main_index.db().unwrap(), linked_index.db().unwrap()));
+    }
+
+    #[test]
     fn a_commit_list_leaves_the_log_index_and_its_mailmap_change_alone() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("repo");

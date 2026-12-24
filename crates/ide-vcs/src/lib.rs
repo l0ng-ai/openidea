@@ -1692,7 +1692,11 @@ impl Repo {
     }
     /// Enables the disposable, content-addressed log cache outside the worktree.
     pub fn enable_log_index(&self, cache_dir: &Path) {
-        let key = blake3::hash(self.git_dir.to_string_lossy().as_bytes()).to_hex().to_string();
+        // Linked worktrees share their object database and raw commit metadata. Keep the
+        // persistent cache per common Git directory; per-worktree reachability and views
+        // remain in each LogIndex.
+        let common_dir = self.gix().ok().and_then(|repo| repo::absolute(repo.common_dir()).ok()).unwrap_or_else(|| self.git_dir.clone());
+        let key = blake3::hash(common_dir.to_string_lossy().as_bytes()).to_hex().to_string();
         self.log_index.lock().unwrap_or_else(|p| p.into_inner()).open(&cache_dir.join(key));
     }
     /// Reference names and peeled commit ids, including tags and detached HEAD.
