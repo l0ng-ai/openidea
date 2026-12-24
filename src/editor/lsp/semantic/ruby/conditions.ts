@@ -1,7 +1,8 @@
 /**
- * RubyMine's fixes for a condition that reads better with the opposite keyword: `if !a` as
- * `unless a`, `while !a` as `until a`, and `unless … else` as `if … else`. The editor has no Ruby
- * parse tree of its own, so the backend finds them (`ruby_conditions.rs`).
+ * RubyMine's fixes for a condition that reads better with the opposite keyword (`if !a` as
+ * `unless a`, `while !a` as `until a`, and `unless … else` as `if … else`), and its conversion
+ * between `{ … }` and `do … end` blocks. The editor has no Ruby parse tree of its own, so the
+ * backend finds them (`ruby_conditions.rs`, `ruby_blocks.rs`).
  */
 import type { EditorView } from "@codemirror/view";
 import { whenSynced, type ContributedIntention } from "@/editor/api";
@@ -30,5 +31,5 @@ export async function conditionIntentions(view: EditorView, signal: AbortSignal)
     if (view.state.doc !== state.doc) return;
     view.dispatch({ changes: textEditsToChanges(state.doc, edits), userEvent: "input", scrollIntoView: true });
   };
-  return [{ id: "ruby.oppositeCondition", label: tx`Replace '${from}' with '${to}'`, icon: "bulb", run }];
+  return [{ id: "ruby.rewrite", label: tx`Replace '${from}' with '${to}'`, icon: "bulb", run }];
 }

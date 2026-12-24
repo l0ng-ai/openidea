@@ -22,6 +22,7 @@ import {
   hasTableProperties,
   mysqlRowFormats,
   propertySupport,
+  sqlServerCompressions,
   tablePropertiesOf,
   type TableProperties,
   alterTableSql,
@@ -1133,6 +1134,7 @@ describe("table properties in Modify Table", () => {
       owner: "loader",
       tablespace: "pg_default",
       rowFormat: "",
+      compression: "",
       storageOptions: "fillfactor=70, toast.autovacuum_enabled=false",
       persistence: "unlogged",
     });
@@ -1261,6 +1263,38 @@ describe("table properties in Modify Table", () => {
         },
       );
       expect(sql.map((s) => /engine|old|new/.exec(s)?.[0])).toEqual(["old", "engine", "new"]);
+    });
+  });
+
+  describe("SQL Server", () => {
+    const stored = (compression: string) =>
+      tablePropertiesOf(details({ tablespace: "PRIMARY", storageOptions: [["data_compression", compression]] }));
+    const change = (from: string, value: Partial<TableProperties>, name = "orders") =>
+      alterTableSql("sqlServer", "shop", "orders", name, users.map(draftOf), undefined, undefined, {
+        original: stored(from),
+        value: { ...stored(from), ...value },
+      });
+
+    it("rebuilds the table with another data compression, before a rename", () => {
+      expect(stored("none")).toMatchObject({ compression: "none", storageOptions: "" });
+      expect(change("none", {})).toEqual([]);
+      expect(change("none", { tablespace: "ARCHIVE" })).toEqual([]);
+      const [rebuild, rename, ...rest] = change("none", { compression: "page" }, "sales");
+      expect(rebuild).toBe("alter table shop.orders rebuild with (data_compression = page);");
+      expect(rename).toContain("sp_rename");
+      expect(rest).toEqual([]);
+    });
+
+    it("offers the compressions the table's storage takes", () => {
+      expect(sqlServerCompressions("page")).toEqual(["none", "row", "page"]);
+      expect(sqlServerCompressions("mixed")).toEqual(["mixed", "none", "row", "page"]);
+      expect(sqlServerCompressions("columnstore")).toEqual(["columnstore", "columnstore_archive"]);
+      expect(sqlServerCompressions("mixed columnstore")).toEqual([
+        "mixed columnstore",
+        "columnstore",
+        "columnstore_archive",
+      ]);
+      expect(change("mixed", {})).toEqual([]);
     });
   });
 
