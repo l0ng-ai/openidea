@@ -46,6 +46,7 @@ impl Plugin for MyPlugin {
 | `watched-files-changed`                               | `events`       | 用 `host::watch_paths` 监听的项目外路径有变化（API 1.18）                                                  |
 | `project-tree-expanded`                               | `events`       | 项目视图中展开的文件夹，以及插件订阅时已展开的文件夹（API 1.21）                                           |
 | `editor-focused`                                      | `events`       | 焦点编辑器变化                                                                                             |
+| `window-focused`                                      | `events`       | 焦点切换到另一个窗口、窗口打开或切换项目时，以及插件订阅时发送一次（API 1.26）                             |
 | `vcs-changed`                                         | `events`       | 仓库状态变化（提交、检出、fetch 等）                                                                       |
 | `settings-changed`                                    | `events`       | 本插件的某些设置变化（API 1.4）                                                                            |
 | `action-performed`                                    | `events.input` | 执行了某个 IDE 操作：id、标题、来源（键盘、菜单、工具栏等）、快捷键                                        |
