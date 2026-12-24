@@ -907,8 +907,14 @@ describe("oracle object SQL", () => {
       "drop user APP cascade;",
     );
     expect(renameSql("oracle", { kind: "view", schema: "HR", name: "V_EMP" }, "V_STAFF")).toBe(
-      "rename HR.V_EMP to V_STAFF;",
+      "rename V_EMP to V_STAFF;",
     );
+    const view = (schema: string) => ({ kind: "view", schema, name: "V_EMP" }) as const;
+    expect(canRename("oracle", view("HR"), "hr")).toBe(true);
+    expect(canRename("oracle", view("hr"), '"hr"')).toBe(true);
+    // Without its schema, the statement would rename the user's own V_EMP.
+    for (const user of ["scott", '"hr"', undefined]) expect(canRename("oracle", view("HR"), user)).toBe(false);
+    expect(canRename("oracle", { ...view("HR"), kind: "table" }, "scott")).toBe(true);
     expect(createTableSql("oracle", "HR", "T", d)).toContain("primary key (ID)");
   });
 

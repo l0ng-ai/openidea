@@ -323,7 +323,9 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
   const newConsole = act("db.newConsole", n, { label: "Query Console", icon: "db-console" });
   const refresh = act("db.refresh", n);
   const quickDoc = act("db.quickDoc", n);
-  const rename = act("db.rename", n, { disabled: !(n.kind === "source" || (o && canRename(driver, o))) });
+  const rename = act("db.rename", n, {
+    disabled: !(n.kind === "source" || (o && canRename(driver, o, sourceById(id)?.user))),
+  });
   const copyRef = act("db.copyReference", n);
   const readOnly = !!sourceById(id)?.readOnly;
   const drop = act("db.drop", n, { disabled: !o || !canDrop(driver, o) || readOnly });
