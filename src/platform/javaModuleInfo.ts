@@ -3,9 +3,9 @@
 const MODULE_NAME = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 
 /**
- * The module name declared by a `module-info.class`: the `CONSTANT_Module` entry's
- * `name_index` points at a `CONSTANT_Utf8` in the constant pool. Null for other class files
- * or truncated bytes.
+ * The module name declared by a `module-info.class`: its `Module` attribute points at the
+ * `CONSTANT_Module` entry, one of several (the required modules have theirs). Null for other class
+ * files or truncated bytes.
  */
 export function moduleNameFromClass(bytes: Uint8Array): string | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -27,7 +27,7 @@ export function moduleNameFromClass(bytes: Uint8Array): string | null {
   const count = u2();
   if (!Number.isFinite(count) || count < 1) return null;
   const utf8: (string | null)[] = new Array(count).fill(null);
-  let moduleIndex = 0;
+  const modules = new Map<number, number>();
   for (let i = 1; i < count; i++) {
     const tag = u1();
     if (!Number.isFinite(tag)) return null;
@@ -55,8 +55,7 @@ export function moduleNameFromClass(bytes: Uint8Array): string | null {
         u2();
         break;
       case 19: {
-        const nameIndex = u2();
-        if (!moduleIndex) moduleIndex = nameIndex;
+        modules.set(i, u2());
         break;
       }
       case 9:
@@ -74,8 +73,19 @@ export function moduleNameFromClass(bytes: Uint8Array): string | null {
         return null;
     }
   }
-  const name = utf8[moduleIndex];
-  return name && MODULE_NAME.test(name) ? name : null;
+  at += 6; // access_flags, this_class, super_class
+  // A module descriptor has no interfaces, fields or methods.
+  if (u2() !== 0 || u2() !== 0 || u2() !== 0) return null;
+  for (let left = u2(); left > 0; left--) {
+    const attribute = utf8[u2()];
+    const length = u4();
+    if (attribute === "Module") {
+      const name = utf8[modules.get(u2()) ?? 0];
+      return name && MODULE_NAME.test(name) ? name : null;
+    }
+    at += length;
+  }
+  return null;
 }
 
 /** The `Automatic-Module-Name` header of a JAR manifest, with its 0-based line for navigation. */
@@ -114,7 +124,7 @@ export function isMultiReleaseManifest(manifest: string): boolean {
  */
 export function automaticModuleNameFromJarName(jarPath: string): string | null {
   const file = jarPath.replace(/\\/g, "/").split("/").pop() ?? "";
-  const stem = file.replace(/\.jar$/i, "").replace(/-\d.*$/, "");
+  const stem = file.replace(/\.jar$/i, "").replace(/-\d+(?:\..*)?$/, "");
   const name = stem.replace(/[^A-Za-z0-9]+/g, ".").replace(/^\.+|\.+$/g, "");
   return MODULE_NAME.test(name) ? name : null;
 }

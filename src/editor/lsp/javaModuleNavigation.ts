@@ -204,11 +204,12 @@ async function libraryModule(
 ): Promise<{ name: string; target: ModuleTarget } | null> {
   const manifestPath = `${root}/META-INF/MANIFEST.MF`;
   const manifest = await call(commands.fsReadText(manifestPath)).catch(() => null);
-  const automatic = manifest && automaticModuleNameFromManifest(manifest);
-  if (automatic) return { name: automatic.name, target: { path: manifestPath, line: automatic.line } };
-
+  // A JAR with a descriptor is no automatic module, whatever its manifest says.
   const named = await namedModuleTarget(root, manifest, runtime);
   if (named) return named;
+
+  const automatic = manifest && automaticModuleNameFromManifest(manifest);
+  if (automatic) return { name: automatic.name, target: { path: manifestPath, line: automatic.line } };
 
   const derived = automaticModuleNameFromJarName(root);
   return derived ? { name: derived, target: { path: root, select: true } } : null;

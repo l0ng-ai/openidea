@@ -7,12 +7,19 @@ import {
   moduleNameFromClass,
 } from "./javaModuleInfo";
 
-/** Minimal class file header plus constant pool entries (index 1..n). */
-function classBytes(entries: { tag: number; data: number[] }[]): Uint8Array {
+/**
+ * Minimal `module-info.class`: the header, the constant pool entries (index 1..n), a `Module`
+ * attribute's name behind them, and that attribute naming the module at index `module`.
+ */
+function classBytes(own: { tag: number; data: number[] }[], module: number): Uint8Array {
+  const entries = [...own, utf8("Module")];
   const bytes: number[] = [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65];
   const count = 1 + entries.reduce((n, e) => n + (e.tag === 5 || e.tag === 6 ? 2 : 1), 0);
   bytes.push(count >> 8, count & 0xff);
   for (const entry of entries) bytes.push(entry.tag, ...entry.data);
+  // access_flags, this_class, super_class, no interfaces / fields / methods, one attribute.
+  bytes.push(0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+  bytes.push((count - 1) >> 8, (count - 1) & 0xff, 0, 0, 0, 2, 0, module);
   return new Uint8Array(bytes);
 }
 const utf8 = (text: string) => {
@@ -21,28 +28,34 @@ const utf8 = (text: string) => {
 };
 
 describe("moduleNameFromClass", () => {
-  it("reads the CONSTANT_Module name from module-info.class", () => {
-    const bytes = classBytes([
-      utf8("com.google.guava"),
-      { tag: 19, data: [0, 1] },
-      utf8("com/google/common"),
-      { tag: 20, data: [0, 3] },
-    ]);
+  it("reads the declared module, not a required one that comes first", () => {
+    const bytes = classBytes(
+      [
+        utf8("java.base"),
+        { tag: 19, data: [0, 1] },
+        utf8("com.google.guava"),
+        { tag: 19, data: [0, 3] },
+        utf8("com/google/common"),
+        { tag: 20, data: [0, 5] },
+      ],
+      4,
+    );
     expect(moduleNameFromClass(bytes)).toBe("com.google.guava");
   });
 
   it("accounts for two-slot Long / Double entries", () => {
-    const bytes = classBytes([
-      utf8("java.annotation"),
-      { tag: 5, data: [0, 0, 0, 0, 0, 0, 0, 1] },
-      { tag: 19, data: [0, 1] },
-    ]);
+    const bytes = classBytes(
+      [utf8("java.annotation"), { tag: 5, data: [0, 0, 0, 0, 0, 0, 0, 1] }, { tag: 19, data: [0, 1] }],
+      4,
+    );
     expect(moduleNameFromClass(bytes)).toBe("java.annotation");
   });
 
   it("returns null for non-class or truncated bytes", () => {
     expect(moduleNameFromClass(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]))).toBeNull();
-    expect(moduleNameFromClass(classBytes([utf8("com.acme"), { tag: 19, data: [0, 1] }]).subarray(0, 12))).toBeNull();
+    expect(
+      moduleNameFromClass(classBytes([utf8("com.acme"), { tag: 19, data: [0, 1] }], 2).subarray(0, 12)),
+    ).toBeNull();
   });
 });
 

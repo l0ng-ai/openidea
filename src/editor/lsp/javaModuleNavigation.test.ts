@@ -72,7 +72,10 @@ const TEXT = [
 /** A `module-info.class` declaring `module` in its constant pool. */
 const classWithModule = (module: string) => {
   const name = [...new TextEncoder().encode(module)];
-  const bytes = [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65, 0, 3, 1, name.length >> 8, name.length & 0xff, ...name, 19, 0, 1];
+  const bytes = [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65, 0, 4, 1, name.length >> 8, name.length & 0xff, ...name, 19, 0, 1];
+  bytes.push(1, 0, 6, ...new TextEncoder().encode("Module"));
+  // Flags, this and super class, no interfaces / fields / methods, then the Module attribute.
+  bytes.push(0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 3, 0, 0, 0, 2, 0, 2);
   return btoa(String.fromCharCode(...bytes));
 };
 const GUAVA_CLASS = classWithModule("com.google.guava");
