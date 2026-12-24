@@ -215,3 +215,26 @@ describe("renderDoc", () => {
     expect(renderDoc("/** Just prose. */", "block", markdown)?.description).toBe("<p>Just prose.</p>");
   });
 });
+
+describe("inline link tags", () => {
+  it("marks a {@link} target for navigation", () => {
+    const { html } = extractInlineTags("{@link baseColor}");
+    expect(html[0]).toBe('<code class="cm-openidea-docLink" data-doc-link-target="baseColor">baseColor</code>');
+  });
+
+  it("keeps the label on the element and the target in the attribute", () => {
+    const { html } = extractInlineTags("{@link baseColor default color}");
+    expect(html[0]).toContain('data-doc-link-target="baseColor"');
+    expect(html[0]).toContain(">default color</code>");
+  });
+
+  it("carries a qualified or member target verbatim", () => {
+    const { html } = extractInlineTags("{@link com.x.Bar#baz(int)}");
+    expect(html[0]).toContain('data-doc-link-target="com.x.Bar#baz(int)"');
+  });
+
+  it("leaves {@code} and {@value} unlinked", () => {
+    const { html } = extractInlineTags("{@code a_b}{@value MAX}");
+    expect(html.join("")).not.toContain("data-doc-link-target");
+  });
+});

@@ -61,7 +61,15 @@ import { tx, useI18n } from "@/platform/i18n";
 import { loadMarkdown, markupToHtml, openDocLink } from "@/editor/lsp/markdown";
 import type { RenderedDocMenuContext } from "@/workbench/contributions";
 import { clipboardDocumentPath } from "./clipboard";
-import { hasContent, renderDoc, type DocComment, type DocStyle, type RenderedDoc } from "./docRender";
+import { openRenderedDocLink } from "./docLinkNav";
+import {
+  DOC_LINK_TARGET_ATTRIBUTE,
+  hasContent,
+  renderDoc,
+  type DocComment,
+  type DocStyle,
+  type RenderedDoc,
+} from "./docRender";
 import { LINE_INSET } from "./lineInset";
 import { peekRenderedDoc, watchRenderedDoc, type RenderedDocQuery } from "./renderedDocPlugins";
 import { SPACE, spaceWidth } from "./spaceWidth";
@@ -430,11 +438,19 @@ class DocWidget extends WidgetType {
       );
     }
     dom.addEventListener("click", (e) => {
-      const a = (e.target as Element | null)?.closest?.("a[href]");
-      if (!a) return;
-      e.preventDefault();
-      const href = a.getAttribute("href") ?? "";
-      if (href) openDocLink(href);
+      const target = e.target as Element | null;
+      const a = target?.closest?.("a[href]");
+      if (a) {
+        e.preventDefault();
+        const href = a.getAttribute("href") ?? "";
+        if (href) openDocLink(href);
+        return;
+      }
+      const link = target?.closest?.(`code.cm-openidea-docLink[${DOC_LINK_TARGET_ATTRIBUTE}]`);
+      if (link) {
+        e.preventDefault();
+        void openRenderedDocLink(link.getAttribute(DOC_LINK_TARGET_ATTRIBUTE) ?? "");
+      }
     });
     return dom;
   }
