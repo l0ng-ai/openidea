@@ -50,6 +50,7 @@ export const RUST_BENCHMARKS: Readonly<Record<string, readonly string[]>> = {
     "class_symbols_100k/reinsert",
     "class_symbols_100k/inheritance",
     "startup_20k/reopen_wait_idle",
+    "startup_20k/open_cold_wait_idle",
   ],
   "ide-search": [
     "search_5k/literal",
@@ -98,6 +99,7 @@ const OBSERVE_ONLY: Readonly<Record<string, true>> = {
   "class_symbols_100k/reinsert": true,
   "class_symbols_100k/inheritance": true,
   "startup_20k/reopen_wait_idle": true,
+  "startup_20k/open_cold_wait_idle": true,
   "search_excluded_subtrees/5k_dependencies": true,
   "search_long_line/1mb": true,
   "search_long_line/5mb": true,

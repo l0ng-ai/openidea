@@ -264,8 +264,9 @@ impl Shared {
                 // A snapshot rejected as stale stays so when nothing indexed changed (a file created
                 // and deleted while the project was closed): replaced after start-up, off its
                 // critical path. "index scope changed" is left alone: an extra content root never starts
-                // warm, and a changed filter is not handled here.
-                if matches!(reason, "directory changed" | "ignore files changed")
+                // warm, and a changed filter is not handled here. "files left out" is one too: the files
+                // may be gone, and while one is still there the scan reads it and writes anyway.
+                if matches!(reason, "directory changed" | "ignore files changed" | "files left out")
                     && *self.snapshot_saved.lock() == saved
                     && !self.is_cancelled()
                 {
@@ -353,10 +354,14 @@ impl Shared {
         if filter.has_extra_roots() || snapshot.filter() != filter.stamp() {
             return Err("index scope changed");
         }
+        if snapshot.files_left_out() {
+            return Err("files left out");
+        }
+        // Its own reason, which keeps the fallback from rewriting such a snapshot at every start.
+        if snapshot.folders_left_out() {
+            return Err("names not valid UTF-8");
+        }
         let root = filter.root();
-        // A name that was not valid UTF-8 is treated as failing every warm start; telling it apart
-        // keeps the fallback from rewriting such a snapshot at every start.
-        let stale = |reason| if snapshot.has_lossy_names() { "names not valid UTF-8" } else { reason };
         let validation_started = Instant::now();
         // In parallel: on a network share each stat is a round trip.
         let cancelled = &self.cancelled;
@@ -375,7 +380,7 @@ impl Shared {
             return Err("cancelled");
         }
         if !dirs_valid {
-            return Err(stale("directory changed"));
+            return Err("directory changed");
         }
         let external = crate::store::external_ignore_candidates(root);
         let saved_external: Vec<&str> = (0..snapshot.ignore_len())
@@ -385,19 +390,25 @@ impl Shared {
         if external.len() != saved_external.len()
             || external.iter().zip(&saved_external).any(|(path, saved)| path.to_string_lossy() != **saved)
         {
-            return Err(stale("ignore files changed"));
+            return Err("ignore files changed");
         }
+        // External entries are in `external`'s order, and read by its real paths.
+        let mut real = external.iter();
         for i in 0..snapshot.ignore_len() {
-            let path = Path::new(snapshot.ignore_path(i));
+            let path = if snapshot.ignore_external(i) {
+                real.next().cloned().unwrap_or_default()
+            } else {
+                root.join(snapshot.ignore_path(i))
+            };
             let meta = std::fs::metadata(path).ok();
             let present = meta.is_some();
             if present != snapshot.ignore_present(i) {
-                return Err(stale("ignore files changed"));
+                return Err("ignore files changed");
             }
             if let Some(meta) = meta
                 && (mtime_of(&meta) != snapshot.ignore_mtime(i) || meta.len() != snapshot.ignore_size(i))
             {
-                return Err(stale("ignore files changed"));
+                return Err("ignore files changed");
             }
         }
         let validation_elapsed = validation_started.elapsed();
@@ -1299,6 +1310,7 @@ impl Shared {
                 continue;
             }
             if self.data.write().remove(&path).is_some() {
+                touched = true;
                 deletes.extend(filter.store_key(&path));
             } else {
                 gone_dirs.insert(path);
@@ -1330,6 +1342,7 @@ impl Shared {
             }
             if meta.is_dir() {
                 if self.data.write().remove(&path).is_some() {
+                    touched = true;
                     deletes.extend(filter.store_key(&path));
                 }
                 let start = files.len();
@@ -1344,10 +1357,10 @@ impl Shared {
         }
         if !gone_dirs.is_empty() {
             let gone = self.data.write().remove_trees(&gone_dirs);
+            touched |= !gone.is_empty();
             deletes.extend(gone.iter().filter_map(|p| filter.store_key(p)));
         }
         if !deletes.is_empty() {
-            touched = true;
             self.persist(&[], &deletes, false);
         }
 
@@ -1663,6 +1676,7 @@ struct ScanCounts {
 #[cfg(test)]
 mod metric_tests {
     use super::*;
+    use crate::tests::{symbol_names, write_at};
     use std::sync::Arc;
 
     fn index_files<'a>(index: &Shared, files: impl Iterator<Item = &'a Found>, force: bool) -> ExtractionCounts {
@@ -2072,6 +2086,335 @@ mod metric_tests {
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
         assert_eq!(index.try_fast_start(), Err("names not valid UTF-8"));
+    }
+
+    /// U+FFFD in a name is valid UTF-8, so such a snapshot is checked like any other and the
+    /// fallback scan replaces it once a folder changed.
+    #[test]
+    fn a_change_in_a_folder_named_with_u_fffd_is_reported_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join("a\u{fffd}")).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("a\u{fffd}/new.rs"), "fn new() {}\n").unwrap();
+        assert_eq!(index.try_fast_start(), Err("directory changed"));
+    }
+
+    #[test]
+    fn a_file_of_an_outside_content_root_does_not_count_as_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        let outside = project_at(dir.path().join("outside"), &["lib.rs"]);
+        let mut index = shared(&root);
+        index.replace_filter(Arc::new(PathFilter::new(&root, &crate::IndexRoots::from(vec![outside]), &[])));
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!(index.data.read().file_count, 2);
+        let snapshot = index.store.as_ref().unwrap().load_snapshot().unwrap();
+        assert_eq!((snapshot.len(), snapshot.files_left_out()), (1, false));
+    }
+
+    /// Paths below the root are what is saved, so the root's own name does not matter.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_project_with_an_unreadable_name_starts_warm() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let name = std::ffi::OsStr::from_bytes(b"project\xff");
+        let root = project_at(dir.path().join(name), &["main.rs", ".gitignore"]);
+        let open = scanned(root, dir.path().join("cache"));
+        assert_eq!(open().try_fast_start(), Ok(()));
+    }
+
+    /// A project at `root` holding the empty `files`, with their folders.
+    fn project_at(root: PathBuf, files: &[&str]) -> PathBuf {
+        std::fs::create_dir_all(&root).unwrap();
+        for file in files {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        ide_core::canonicalize(root).unwrap()
+    }
+
+    /// Scans the project at `root` into the cache at `cache`. Returns a way to reopen it.
+    fn scanned(root: PathBuf, cache: PathBuf) -> impl Fn() -> Shared {
+        let open = move || {
+            let mut index = shared(&root);
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index
+        };
+        open().scan(None, &[], None, SystemTime::now()).unwrap();
+        open
+    }
+
+    /// Writes `text` late enough for the modification times to differ from the scan's.
+    fn write_while_closed(path: PathBuf, text: &str) {
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// On Unix `x\y` is one folder name, not `x/y`.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_in_a_folder_with_a_backslash_in_its_name_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &[]);
+        std::fs::create_dir_all(root.join("x/y")).unwrap();
+        std::fs::create_dir(root.join(r"x\y")).unwrap();
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        write_while_closed(root.join(r"x\y").join("new.rs"), "fn new() {}\n");
+        assert_eq!(open().try_fast_start(), Err("directory changed"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ignore_file_in_a_folder_with_a_backslash_in_its_name_is_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &[r"x\y/.gitignore"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        assert_eq!(open().try_fast_start(), Ok(()));
+        write_while_closed(root.join(r"x\y/.gitignore"), "*.tmp\n");
+        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+    }
+
+    /// A folder above the project whose name is not UTF-8.
+    #[cfg(target_os = "linux")]
+    fn unreadable_parent(dir: &Path) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        dir.join(std::ffi::OsStr::from_bytes(b"par\xff"))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_ignore_file_beside_an_unreadable_folders_twin_is_not_read_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        project_at(dir.path().join("par\u{fffd}"), &[".ignore"]);
+        let root = project_at(unreadable_parent(dir.path()).join("proj"), &["main.rs"]);
+        let open = scanned(root, dir.path().join("cache"));
+        assert_eq!(open().try_fast_start(), Ok(()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_ignore_file_created_in_an_unreadable_folder_above_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = unreadable_parent(dir.path());
+        let root = project_at(parent.join("proj"), &["main.rs"]);
+        let open = scanned(root, dir.path().join("cache"));
+        write_while_closed(parent.join(".ignore"), "*.tmp\n");
+        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_ignore_file_with_an_unreadable_path_above_the_project_keeps_it_warm() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = unreadable_parent(dir.path());
+        let root = project_at(parent.join("proj"), &["main.rs", "sub/.gitignore"]);
+        std::fs::write(parent.join(".ignore"), "").unwrap();
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        assert_eq!(open().try_fast_start(), Ok(()));
+        write_while_closed(root.join("sub/.gitignore"), "*.tmp\n");
+        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+    }
+
+    /// What `run` does when the warm start is refused.
+    fn fallback_start(index: &Shared) -> ScanCounts {
+        let found = index.walk_roots(None);
+        index.load_persisted(&found);
+        index.scan(None, &[], Some(found), SystemTime::now()).unwrap()
+    }
+
+    /// The two share one cache folder, which is named from the lossy text.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn projects_whose_names_read_alike_do_not_share_saved_symbols() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let first = project_at(dir.path().join(std::ffi::OsStr::from_bytes(b"p\xff")), &[]);
+        let second = project_at(dir.path().join("p\u{fffd}"), &[]);
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        write_at(&first.join("main.rs"), "fn one() {}\n", time);
+        write_at(&second.join("main.rs"), "fn two() {}\n", time);
+        let cache = dir.path().join("cache");
+        let _ = scanned(first, cache.clone());
+        let mut index = shared(&second);
+        index.store = Some(Store::open(&cache, &second, "metrics-test").unwrap());
+        fallback_start(&index);
+        assert_eq!(symbol_names(&index.data.read(), &second.join("main.rs")), ["two"]);
+    }
+
+    /// An indexed container `w` whose members `api` and `group/api` are both shown as `api/`,
+    /// each with an `x.rs` of equal size and time. `group/api/x.rs` is written after the first
+    /// scan, so it comes second in the snapshot. Returns both files and a way to reopen.
+    fn scanned_members(dir: &Path) -> (PathBuf, PathBuf, impl Fn() -> Shared) {
+        let root = dir.join("w");
+        std::fs::create_dir_all(root.join("api")).unwrap();
+        std::fs::create_dir_all(root.join("group/api")).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
+        let (first, second) = (root.join("api/x.rs"), root.join("group/api/x.rs"));
+        let cache = dir.join("cache");
+        let open = move || {
+            let mut index = shared(&root);
+            let folders = vec![root.join("api"), root.join("group/api")];
+            let roots = crate::IndexRoots { include_root: false, folders, ..Default::default() };
+            index.replace_filter(Arc::new(PathFilter::new(&root, &roots, &[])));
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index
+        };
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let index = open();
+        write_at(&first, "fn one() {}\n", time);
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        write_at(&second, "fn two() {}\n", time);
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert!(index.store.as_ref().unwrap().snapshot_exists());
+        (first, second, open)
+    }
+
+    #[test]
+    fn members_sharing_a_folder_name_keep_their_own_symbols() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second, open) = scanned_members(dir.path());
+        let index = open();
+        fallback_start(&index);
+        let data = index.data.read();
+        assert_eq!(symbol_names(&data, &first), ["one"]);
+        assert_eq!(symbol_names(&data, &second), ["two"]);
+    }
+
+    /// The member shown by its path below the container still loads from the snapshot.
+    #[test]
+    fn a_member_below_the_container_is_the_only_file_parsed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, open) = scanned_members(dir.path());
+        assert_eq!(fallback_start(&open()).scheduled, 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_file_refuses_the_warm_start_and_is_still_found() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
+        let file = root.join(std::ffi::OsStr::from_bytes(b"bad\xff.rs"));
+        std::fs::write(&file, "fn lossy() {}\n").unwrap();
+        let cache = dir.path().join("cache");
+        let open = || {
+            let mut index = shared(&root);
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index
+        };
+        open().scan(None, &[], None, SystemTime::now()).unwrap();
+        let index = open();
+        assert_eq!(index.try_fast_start(), Err("files left out"));
+        fallback_start(&index);
+        assert!(index.data.read().get(&file).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unreadable_name() -> &'static std::ffi::OsStr {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(b"bad\xff")
+    }
+
+    /// Runs the worker on `index` and gives its delayed snapshot write `wait` to happen.
+    #[cfg(target_os = "linux")]
+    fn run_and_wait(index: &Shared, wait: Duration) {
+        std::thread::scope(|s| {
+            s.spawn(|| index.run(true));
+            let idle = index.wait_idle(Duration::from_secs(30));
+            let deadline = Instant::now() + wait;
+            while index.snapshot_saved.lock().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            index.cancel();
+            assert!(idle);
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_snapshot_is_complete_again_once_the_file_left_out_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        let file = root.join(unreadable_name());
+        std::fs::write(&file, "").unwrap();
+        let open = scanned(root, dir.path().join("cache"));
+        std::fs::remove_file(file).unwrap();
+        run_and_wait(&open(), Duration::from_secs(10));
+        assert_eq!(open().try_fast_start(), Ok(()));
+    }
+
+    /// Scans a project holding `file`, which the snapshot leaves out, applies `change` to
+    /// `reported`, hands the worker `job` for it and checks that the old snapshot went with the file.
+    #[cfg(target_os = "linux")]
+    fn assert_removal_drops_the_snapshot(
+        file: &Path,
+        reported: &Path,
+        change: impl FnOnce(&Path),
+        job: fn(Vec<PathBuf>) -> Job,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        let (file, reported) = (root.join(file), root.join(reported));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert!(index.store.as_ref().unwrap().snapshot_exists());
+        assert!(index.data.read().get(&file).is_some());
+        change(&reported);
+        index.process(vec![job(vec![reported])]);
+        assert!(index.data.read().get(&file).is_none());
+        assert!(!index.store.as_ref().unwrap().snapshot_exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn deleting_a_left_out_file_drops_the_snapshot() {
+        let file = Path::new(unreadable_name());
+        assert_removal_drops_the_snapshot(file, file, |p| std::fs::remove_file(p).unwrap(), Job::Removed);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn replacing_a_left_out_file_with_a_folder_drops_the_snapshot() {
+        let file = Path::new(unreadable_name());
+        let replace = |p: &Path| {
+            std::fs::remove_file(p).unwrap();
+            std::fs::create_dir(p).unwrap();
+        };
+        assert_removal_drops_the_snapshot(file, file, replace, Job::Changed);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn deleting_a_folder_with_a_left_out_file_drops_the_snapshot() {
+        let folder = Path::new(unreadable_name());
+        let remove = |p: &Path| std::fs::remove_dir_all(p).unwrap();
+        assert_removal_drops_the_snapshot(&folder.join("a.rs"), folder, remove, Job::Removed);
+    }
+
+    /// While the folder is there, a rewritten snapshot would leave it out again.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_folder_does_not_rewrite_the_snapshot_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        std::fs::create_dir(root.join(unreadable_name())).unwrap();
+        let open = scanned(root, dir.path().join("cache"));
+        let index = open();
+        run_and_wait(&index, SNAPSHOT_DELAY * 20);
+        assert!(index.snapshot_saved.lock().is_none());
     }
 
     /// A snapshot the warm start rejects is stale even when nothing indexed changed: the fallback
@@ -2666,10 +3009,9 @@ mod metric_tests {
         for (rel, mtime) in &dirs {
             assert_eq!(*mtime, mtime_of(&std::fs::symlink_metadata(root.join(rel)).unwrap()), "{rel}");
         }
-        let ignores: Vec<_> = ignores.iter().map(|p| Path::new(p).strip_prefix(&root).unwrap().to_owned()).collect();
         let expected =
             [".gitignore", "out/g2/d2/.gitignore", "out/g3/d3/.ignore", "out/g4/d4/.gitignore", "out/g4/d4/.ignore"];
-        assert_eq!(ignores, expected.map(PathBuf::from));
+        assert_eq!(ignores, expected);
     }
 
     /// #8927: a dangling `.ignore` symlink whose target appears after the scan, before the write,
@@ -2722,7 +3064,8 @@ mod metric_tests {
             out.push((rel, std::fs::symlink_metadata(&path).map_or(0, |m| mtime_of(&m))));
             for name in [".gitignore", ".ignore"] {
                 if path.join(name).is_file() {
-                    ignores.insert(path.join(name).to_string_lossy().into_owned());
+                    let ignore = path.join(name);
+                    ignores.insert(ignore.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
                 }
             }
         }

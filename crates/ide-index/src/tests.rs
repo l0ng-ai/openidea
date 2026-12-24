@@ -414,6 +414,70 @@ fn recent_files_keep_files_outside_the_project() {
     assert_eq!(idx.recent_files(), vec![app]);
 }
 
+/// Writes `text` with a set modification time, so two files can match in size and time.
+pub(crate) fn write_at(path: &Path, text: &str, modified: std::time::SystemTime) {
+    std::fs::write(path, text).unwrap();
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+}
+
+/// The names of the symbols indexed for `path`.
+pub(crate) fn symbol_names(data: &crate::data::IndexData, path: &Path) -> Vec<String> {
+    data.get(path).map_or_else(Vec::new, |e| data.symbols_of(e).map(|s| s.name.to_owned()).collect())
+}
+
+/// A file whose name is not UTF-8 and one really named with U+FFFD, which both are shown as,
+/// of equal size and time. Only the first line can tell the language of an unreadable name.
+#[cfg(target_os = "linux")]
+fn unreadable_twins() -> (Fixture, PathBuf, PathBuf) {
+    use std::os::unix::ffi::OsStrExt;
+    let fx = Fixture::new(&[]);
+    let unreadable = fx.root.join(OsStr::from_bytes(b"bad-\xff.py"));
+    let readable = fx.root.join("bad-\u{fffd}.py");
+    let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    write_at(&unreadable, "#!/usr/bin/env python3\ndef lossy(): pass\n", time);
+    write_at(&readable, "#!/usr/bin/env python3\ndef plain(): pass\n", time);
+    (fx, unreadable, readable)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unreadable_twins_keep_their_own_symbols_across_starts() {
+    let (fx, unreadable, readable) = unreadable_twins();
+    for start in ["first", "second", "database only"] {
+        if start == "database only" {
+            std::fs::remove_file(fx.cache.join("index.snapshot")).unwrap();
+        }
+        let idx = fx.open();
+        let data = idx.shared.data.read();
+        assert_eq!(symbol_names(&data, &unreadable), ["lossy"], "{start} start");
+        assert_eq!(symbol_names(&data, &readable), ["plain"], "{start} start");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn deleting_an_unreadable_twin_keeps_the_other_files_record() {
+    let (fx, unreadable, _) = unreadable_twins();
+    let idx = fx.open();
+    std::fs::remove_file(&unreadable).unwrap();
+    idx.update(&[], &[unreadable]);
+    assert!(idx.wait_idle(WAIT));
+    let records = idx.shared.store.as_ref().unwrap().load().unwrap();
+    let kept: Vec<_> = records.iter().map(|(key, rec)| (key.as_str(), rec.symbols[0].name.as_str())).collect();
+    assert_eq!(kept, [("bad-\u{fffd}.py", "plain")]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recent_files_never_show_an_unreadable_file_as_its_twin() {
+    let (fx, unreadable, _) = unreadable_twins();
+    let idx = fx.open();
+    idx.mark_recent(&unreadable);
+    assert!(idx.wait_idle(WAIT));
+    drop(idx);
+    assert!(fx.open().recent_files().is_empty());
+}
+
 #[test]
 fn persistence_skips_unchanged_files_on_reopen() {
     let fx = sample();
