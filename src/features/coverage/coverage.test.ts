@@ -92,6 +92,11 @@ describe("coverageSupports", () => {
     expect(coverageSupports(cfg("mvn", ["package"]))).toBe(false);
     expect(coverageSupports(cfg("pnpm", ["run", "test"], { isTest: true }))).toBe(true);
     expect(coverageSupports(cfg("pnpm", ["run", "dev"]))).toBe(false);
+    expect(coverageSupports(cfg("deno", ["task", "test"], { kind: "deno" }))).toBe(true);
+    expect(coverageSupports(cfg("/opt/bin/deno", ["run", "main.ts"]))).toBe(true);
+    expect(coverageSupports(cfg("deno.exe", ["test", "-A"]))).toBe(true);
+    expect(coverageSupports(cfg("deno", ["fmt"]))).toBe(false);
+    expect(coverageSupports(cfg("deno", []))).toBe(false);
     expect(coverageSupports(cfg("/v/bin/python3", ["-m", "pytest"]))).toBe(true);
     expect(coverageSupports(cfg("uv", ["run", "pytest"]))).toBe(true);
     expect(coverageSupports(cfg("/v/bin/ruby", ["-Ilib", "test/a_test.rb"]))).toBe(true);

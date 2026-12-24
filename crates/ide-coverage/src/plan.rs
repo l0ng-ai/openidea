@@ -123,7 +123,7 @@ pub fn prepare(root: &Path, config: &RunConfig, out: &Path) -> CoveragePrepared 
         "npm" | "pnpm" | "yarn" | "bun" => npm(root, config, &dir, out),
         "node" | "npx" | "tsx" | "ts-node" => c8(root, config, &dir, out),
         "ruby" | "bundle" | "rake" | "rspec" | "rails" => ruby(root, config, &dir, out),
-        "deno" => unsupported("Coverage of Deno tasks is not supported yet."),
+        "deno" => crate::deno::prepare(root, config, &dir, out),
         "java" => unsupported(
             "Coverage runs Java Application and Spring Boot configurations, and Maven or Gradle configurations that run tests.",
         ),

@@ -9,6 +9,7 @@
 //! | Rust (`cargo test` / `run` / `nextest`) | `cargo llvm-cov` | lcov |
 //! | JS / TS (vitest, jest scripts) | the runner's `--coverage` | lcov |
 //! | Node.js scripts | `c8` | lcov |
+//! | Deno (`deno test` / `run` / `task`) | `DENO_COVERAGE_DIR`, then `deno coverage --lcov` | lcov |
 //! | PHP (PHPUnit, Pest) | Xdebug or PCOV | Cobertura XML |
 //! | Python (pytest, scripts) | coverage.py (`coverage run`, then `coverage lcov`) | lcov |
 //! | Ruby (rspec, minitest, rake, scripts) | SimpleCov (`coverage/.resultset.json`) | SimpleCov resultset |
@@ -23,6 +24,7 @@
 
 mod cobertura;
 mod coveragepy;
+mod deno;
 mod dotnet;
 mod goprofile;
 mod import;
@@ -257,7 +259,7 @@ impl Accumulator {
     }
 }
 
-/// Reads the report described by `spec` (running coverage.py's lcov or Go's covdata export first).
+/// Reads the report described by `spec` (running the export of coverage.py, Deno or Go first).
 /// Blocking: call from a blocking thread.
 pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
     match spec {
@@ -284,7 +286,7 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
                     "the program left no coverage data. Go writes it when main returns or the program calls os.Exit, not when a panic or a signal ends it. If you pass -coverpkg, it must include the main package.",
                 ));
             }
-            export(argv, cwd, env)?;
+            export(argv, cwd, env, profile)?;
             let text = read_report(profile)?;
             Ok(goprofile::parse_modules(&text, modules)
                 .map_err(|e| IdeError::invalid(format!("{}: {}", profile.display(), e.message)))?
@@ -321,7 +323,7 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
             Ok(acc.finish(runner))
         }
         CoverageReportSpec::Exported { runner, argv, cwd, env, lcov } => {
-            export(argv, cwd, env)?;
+            export(argv, cwd, env, lcov)?;
             let text = read_report(lcov)?;
             Ok(lcov::parse(&text, cwd).finish(runner))
         }
@@ -338,21 +340,25 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
     }
 }
 
-/// Runs the command that converts a tool's raw data into a report.
-fn export(argv: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> IdeResult<()> {
+/// Runs the command that converts a tool's raw data into `report`.
+fn export(argv: &[String], cwd: &Path, env: &BTreeMap<String, String>, report: &Path) -> IdeResult<()> {
     let (program, args) = argv.split_first().ok_or_else(|| IdeError::invalid("empty coverage export command"))?;
     let out = ide_core::process::prepare_tool(Command::new(program).current_dir(cwd).envs(env), None)
         .args(args)
         .output()
         .map_err(|e| IdeError::unavailable(format!("cannot run {program}: {e}")))?;
-    if !out.status.success() {
+    // Deno also fails after writing the report when the project's thresholds are missed;
+    // it leaves an empty file when it could not write one.
+    if !out.status.success() && !std::fs::metadata(report).is_ok_and(|m| m.len() > 0) {
         let text = ide_core::output_encoding::decode_tool_output(&out.stderr).trim().to_owned();
         let text = if text.is_empty() {
             ide_core::output_encoding::decode_tool_output(&out.stdout).trim().to_owned()
         } else {
             text
         };
-        return Err(IdeError::not_found(format!("exporting the coverage data failed: {text}")));
+        let hint =
+            if text.ends_with("No coverage files found") { format!(". {}", deno::NO_DATA) } else { String::new() };
+        return Err(IdeError::not_found(format!("exporting the coverage data failed: {text}{hint}")));
     }
     Ok(())
 }
