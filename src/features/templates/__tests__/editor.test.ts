@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { onActionExecuted, registerAction } from "@/platform/actions";
 import { hoistRefusal } from "@/editor/refactor/introduce";
 import { activeEditor } from "@/editor/api";
@@ -41,6 +41,8 @@ import {
   templatesAt,
 } from "../editor";
 import { promptAbbreviation } from "../emmet/AbbreviationDialog";
+import { loadEmmet } from "../emmet/model";
+import { updateEmmetSettings } from "../emmet/store";
 import { userNameFromPath } from "../userName";
 import { closeChooser, useChooser } from "../popup/store";
 import { lspDoc } from "@/editor/lsp/lsp";
@@ -50,7 +52,13 @@ import { setInvokeRoute } from "@/platform/tauriCore";
 import { completionExtension } from "@/editor/lsp/completion";
 import { tabKeymap } from "@/editor/core/cm/smartKeys";
 import { liveTemplates, removeTemplate, saveTemplate } from "../live/store";
-import { updatePostfixSettings } from "../postfix/store";
+import {
+  removeCustomPostfixTemplate,
+  resetPostfixOverride,
+  saveCustomPostfixTemplate,
+  savePostfixOverride,
+  updatePostfixSettings,
+} from "../postfix/store";
 
 const MODES: Record<string, string> = {
   typescript: "TypeScript",
@@ -63,6 +71,7 @@ const MODES: Record<string, string> = {
   cpp: "C++",
   php: "PHP",
   ruby: "Ruby",
+  html: "HTML",
 };
 
 let view: EditorView | null = null;
@@ -462,6 +471,25 @@ it.each([
   expect(v.state.doc.toString()).toBe(expected);
 });
 
+it("keeps the indentation of a multi-line expression in a custom postfix template indented with spaces", async () => {
+  const id = "custom.py.lock";
+  saveCustomPostfixTemplate({
+    id,
+    group: "py",
+    key: "lock",
+    description: "",
+    body: "with lock:\n    $EXPR$$END$",
+  });
+  try {
+    const v = await editor("python", "def f():\n    foo(\n        a,\n    ).lock");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("def f():\n    with lock:\n        foo(\n            a,\n        )");
+  } finally {
+    removeCustomPostfixTemplate(id);
+  }
+});
+
 describe("C# postfix templates", () => {
   const expand = async (code: string, rest = "") => {
     const before = `class A\n{\n    void F()\n    {\n        ${code}`;
@@ -622,6 +650,55 @@ describe("user postfix templates", () => {
     expect(v.state.doc.toString()).toBe(
       "class A { void f() {\n  ModelRoutesVo modelRoutesVo = new ModelRoutesVo();\n} }",
     );
+  });
+});
+
+describe("postfix customization and expression types", () => {
+  afterEach(() => updatePostfixSettings({ custom: [], overrides: {} }));
+
+  it("expands an edited built-in template and restores it", async () => {
+    savePostfixOverride("ts.if", { key: "when", description: "when expr", body: "when ($EXPR$) {$END$}" });
+    const v = await editor("typescript", "ready.when");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("when (ready) {}");
+    v.destroy();
+
+    resetPostfixOverride("ts.if");
+    const w = await editor("typescript", "ready.if");
+    expect(expandPostfixAtCaret(w)).toBe(true);
+    await tick();
+    expect(w.state.doc.toString()).toContain("if (ready) {");
+  });
+
+  it("filters postfix templates by expression type in Tab and completion", async () => {
+    updatePostfixSettings({
+      custom: [
+        {
+          id: "custom.ts.shout",
+          group: "ts",
+          key: "shout",
+          description: "Upper case",
+          body: "$EXPR$.toUpperCase()$END$",
+          expressionTypes: ["string"],
+        },
+      ],
+    });
+    const v = await editor("typescript", '"hi".shout');
+    const matched = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, false));
+    expect(matched?.options.map((option) => option.label)).toContain("shout");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe('"hi".toUpperCase()');
+    v.destroy();
+
+    const w = await editor("typescript", "count.shout");
+    expect(expandPostfixAtCaret(w)).toBe(false);
+    const unmatched = await templateCompletionSource(new CompletionContext(w.state, w.state.doc.length, false));
+    expect(unmatched).not.toBeNull();
+    const labels = unmatched!.options.map((option) => option.label);
+    expect(labels).not.toContain("shout");
+    expect(labels).toContain("par");
   });
 });
 
@@ -1139,6 +1216,91 @@ describe("surround with emmet", () => {
   });
 });
 
+describe("Emmet expansion settings", () => {
+  beforeAll(() => loadEmmet());
+  const reset = () => updateEmmetSettings({ enabled: true, expandKey: "Tab", expandUnknown: true });
+  afterEach(() => reset());
+
+  it("expands with Tab by default, not with Enter", async () => {
+    const v = await editor("html", "  .card");
+    expect(press(v, "Enter")).toBe(false);
+    expect(v.state.doc.toString()).toBe("  .card");
+    expect(tab(v)).toBe(true);
+    expect(v.state.doc.toString()).toBe('  <div class="card"></div>');
+  });
+
+  it("uses Enter instead of Tab when chosen", async () => {
+    updateEmmetSettings({ expandKey: "Enter" });
+    const v = await editor("html", "  .card");
+    expect(tab(v)).toBe(false);
+    expect(v.state.doc.toString()).toBe("  .card");
+    expect(press(v, "Enter")).toBe(true);
+    expect(v.state.doc.toString()).toBe('  <div class="card"></div>');
+  });
+
+  it("expands with Enter again after a multi-field expansion ends", async () => {
+    updateEmmetSettings({ expandKey: "Enter" });
+    const v = await editor("html", "a");
+    expect(press(v, "Enter")).toBe(true);
+    expect(v.state.doc.toString()).toBe('<a href=""></a>');
+    // Enter moves from the href field to the label field, ending the snippet.
+    expect(press(v, "Enter")).toBe(true);
+    v.dispatch(v.state.replaceSelection(".card"));
+    expect(press(v, "Enter")).toBe(true);
+    expect(v.state.doc.toString()).toBe('<a href=""><div class="card"></div></a>');
+  });
+
+  it("expands with Enter after a multi-field live template finishes", async () => {
+    const id = "test.emmet-after-template";
+    saveTemplate({
+      id,
+      group: "Test",
+      abbrev: "ecard",
+      description: "Card",
+      body: '<span class="$CLS$">$CLS$</span>',
+      contexts: ["html"],
+    });
+    try {
+      updateEmmetSettings({ expandKey: "Enter" });
+      const v = await editor("html", "ecard");
+      expect(tab(v)).toBe(true);
+      await tick();
+      expect(v.state.doc.toString()).toBe('<span class=""></span>');
+      expect(press(v, "Enter")).toBe(true);
+      v.dispatch(v.state.replaceSelection(".card"));
+      expect(press(v, "Enter")).toBe(true);
+      expect(v.state.doc.toString()).toBe('<span class=""></span><div class="card"></div>');
+    } finally {
+      removeTemplate(id);
+    }
+  });
+
+  it("does not expand with either key while disabled", async () => {
+    updateEmmetSettings({ enabled: false, expandKey: "Tab" });
+    const v = await editor("html", "  .card");
+    expect(tab(v)).toBe(false);
+    expect(v.state.doc.toString()).toBe("  .card");
+    updateEmmetSettings({ expandKey: "Enter" });
+    expect(press(v, "Enter")).toBe(false);
+    expect(v.state.doc.toString()).toBe("  .card");
+  });
+
+  it("still expands live templates with Tab when Enter is the Emmet key", async () => {
+    updateEmmetSettings({ expandKey: "Enter" });
+    const v = await editor("typescript", "function f() {\n  log");
+    expect(tab(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("function f() {\n  console.log();");
+  });
+
+  it("omits Emmet from Surround with while disabled", () => {
+    updateEmmetSettings({ enabled: false });
+    view = new EditorView({ doc: "text", extensions: templateDoc.of({ path: "/p/a", language: "html" }) });
+    surroundWith(view, null, true);
+    expect(useChooser.getState().request!.items.map((i) => i.label)).not.toContain("Emmet");
+  });
+});
+
 describe("template fields", () => {
   const selected = (v: EditorView) => v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to);
 
@@ -1341,6 +1503,19 @@ describe("⌘J Insert Live Template", () => {
     await tick();
     expect(completionStatus(v.state)).toBeNull();
     expect(exclusive()).toBeUndefined();
+  });
+
+  it("lists and expands postfix templates after a dot in the lookup", async () => {
+    const v = await editor("typescript", "items.for", undefined, [autocompletion()]);
+    insertLiveTemplate(v);
+    const result = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, true));
+    expect(result?.from).toBe(6);
+    expect(result?.options.map((option) => option.label)).toEqual(expect.arrayContaining(["if", "for", "par"]));
+    const option = result?.options.find((candidate) => candidate.label === "for");
+    if (typeof option?.apply !== "function") throw new Error("Expected a postfix template completion");
+    option.apply(v, option, result!.from, v.state.doc.length);
+    await vi.waitFor(() => expect(v.state.doc.toString()).toContain("for (const item of items)"));
+    expect(v.state.doc.toString()).not.toMatch(/\.for/);
   });
 });
 

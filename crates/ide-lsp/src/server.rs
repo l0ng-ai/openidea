@@ -17,8 +17,8 @@ use tokio::sync::{Notify, watch};
 const STABLE_UPTIME: Duration = Duration::from_secs(180);
 const MAX_RESTARTS: usize = 3;
 const STDERR_LINES: usize = 50;
-/// Diagnostics a server publishes for a transiently opened file shortly after
-/// its `didClose` (analysis that was already running) are dropped too.
+/// Diagnostics a server publishes for a transiently opened file, or one that moved to another
+/// instance, shortly after its `didClose` (analysis that was already running) are dropped too.
 const TRANSIENT_GRACE: Duration = Duration::from_secs(3);
 
 /// A live, initialized instance.
@@ -1175,6 +1175,13 @@ impl Server {
         close
     }
 
+    /// The user's `path` closes on instance `generation` because another instance serves it now.
+    pub fn drop_late_diagnostics(&self, path: &Path, generation: u64) {
+        let closed_at = Some(Instant::now());
+        let closed = Transient { holders: 0, generation, taken: false, closed_at, diagnostics: None };
+        self.transient.lock().insert(path.to_owned(), closed);
+    }
+
     /// The user opens `path` on instance `generation`: true when a transient
     /// copy is open there and must be closed before the user's `didOpen`.
     pub fn take_transient(&self, path: &Path, generation: u64) -> bool {
@@ -1359,6 +1366,15 @@ impl Server {
     /// The current diagnostics of each file that has some.
     pub fn diagnostics_by_path(&self) -> Vec<(PathBuf, Vec<lsp::Diagnostic>)> {
         self.diagnostics.lock().iter().map(|(p, d)| (p.clone(), d.clone())).collect()
+    }
+
+    /// Forgets what was reported for a file that left this server, with no new report in its place.
+    pub fn forget_diagnostics(&self, path: &Path) {
+        self.published.lock().remove(path);
+        self.pushed.lock().remove(path);
+        self.pulled.lock().remove(path);
+        self.pulls.lock().remove(path);
+        self.diagnostics.lock().remove(path);
     }
 
     pub fn take_diagnostic_paths(&self) -> Vec<PathBuf> {

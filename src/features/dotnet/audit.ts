@@ -116,12 +116,13 @@ export function parseDeprecated(data: ListJson): Audit["deprecated"] {
   return result;
 }
 
-/** The range of the `<tag … Include|Update="id"` element start in `text`, or null. */
+/** The range of the `<tag … Include|Update="id"` element start in `text`, outside comments and CDATA, or null. */
 export function findReference(text: string, id: string | null, tags: string[]): Range | null {
   const escaped = id?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const value = escaped === undefined ? `(?:"[^"]+"|'[^']+')` : `(?:"${escaped}"|'${escaped}')`;
   const re = new RegExp(`<(?:${tags.join("|")})\\b[^>]*?\\s(?:Include|Update)\\s*=\\s*${value}`, "i");
-  const m = re.exec(text);
+  const markup = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g, (hidden) => " ".repeat(hidden.length));
+  const m = re.exec(markup);
   if (!m) return null;
   const position = (offset: number) => {
     const before = text.slice(0, offset);

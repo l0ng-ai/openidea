@@ -943,6 +943,17 @@ describe("Built-in executable overrides", () => {
     expect(commands.savedEnv.at(-1)).toEqual(["claude", {}]);
   });
 
+  it("keeps the other variables whole when one is edited", async () => {
+    const commands = new FakeCommands();
+    const env = { NODE_PATH: "C:\\a;B=c", CERT: "-----BEGIN-----\nabc\n-----END-----\n" };
+    commands.list = [{ ...claudeProvider("claude"), env: { ...env, LEVEL: "1" } }];
+    await openCommands(commands);
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Environment variables" });
+    fireEvent.change(field, { target: { value: field.value.replace("LEVEL=1", "LEVEL=2") } });
+    await act(async () => fireEvent.click(apply()));
+    expect(commands.savedEnv).toEqual([["claude", { ...env, LEVEL: "2" }]]);
+  });
+
   it("writes a Copilot GitHub account from the dropdown without storing a token or exposing the control variable", async () => {
     const commands = new FakeCommands();
     commands.copilotAuthStatus = vi.fn(async () => ({

@@ -3,7 +3,7 @@ import { Text } from "@codemirror/state";
 import type { ClassInheritance, HierarchyItem, OutlineItem, Pos } from "@/platform/ipc";
 import { pythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
 import { inheritedMembers, javaRecordComponents, typeKey, typesIn } from "../structure/inherited";
-import { keyOutline, symbolPathAt, withInherited } from "../structure/outline";
+import { groupByDefiningType, keyOutline, symbolPathAt, withInherited } from "../structure/outline";
 
 const item = (
   name: string,
@@ -84,6 +84,30 @@ describe("Show Inherited", () => {
     const bare = withInherited(keyOutline([empty]), new Map([[typeKey(empty), members]]));
     expect(bare[0]!.children).toHaveLength(4);
     expect(symbolPathAt(bare, { line: 3, col: 0 })).toEqual([bare[0]!.key]);
+  });
+
+  it("records each supertype's kind and declaration and groups members by it", async () => {
+    const members = await inheritedMembers("/p/Dog.java", dog, deps, true);
+    expect(members[0]).toMatchObject({
+      owner: "Animal",
+      ownerKind: "class",
+      ownerSelection: { line: 0, col: 6 },
+    });
+    expect(members.at(-1)).toMatchObject({
+      owner: "Living",
+      ownerKind: "interface",
+      ownerSelection: { line: 0, col: 6 },
+    });
+
+    const nodes = groupByDefiningType(withInherited(keyOutline([dog]), new Map([[typeKey(dog), members]])));
+    expect(nodes[0]!.children.map((c) => c.item.name)).toEqual(["bark", "eat()", "Animal", "Living"]);
+    const animal = nodes[0]!.children[2]!;
+    expect(animal.item.kind).toBe("class");
+    expect(animal.group).toMatchObject({ owner: "Animal", path: "/p/Animal.java", selection: { line: 0, col: 6 } });
+    expect(animal.children.map((c) => c.item.name)).toEqual(["eat(String)", "sleep()", "sleep(int)"]);
+    const living = nodes[0]!.children[3]!;
+    expect(living.item.kind).toBe("interface");
+    expect(living.children.map((c) => c.item.name)).toEqual(["age"]);
   });
 });
 

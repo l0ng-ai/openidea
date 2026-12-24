@@ -346,7 +346,7 @@ public class CartSteps {
 
 describe("Gherkin languages", () => {
   it("reads the steps of a feature in its # language", async () => {
-    const { GHERKIN_DIALECTS } = await import("./gherkinDialects");
+    const { GHERKIN_DIALECTS } = await import("@/platform/gherkinDialects");
     const zh = `# language: zh-CN
 功能: 购物车
 

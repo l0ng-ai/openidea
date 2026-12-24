@@ -20,6 +20,7 @@ import {
   grantMatrix,
   grantsSupported,
   hasTableProperties,
+  mysqlRowFormats,
   propertySupport,
   tablePropertiesOf,
   type TableProperties,
@@ -239,6 +240,56 @@ describe("database object SQL", () => {
     ]);
     expect(alterTableSql("mysql", "app", "users", "users", p)).toEqual([
       "alter table app.users change column name name varchar(40) default '' not null;",
+    ]);
+  });
+
+  it("alters and renames SQL Server tables in T-SQL", () => {
+    // SQL Server's INFORMATION_SCHEMA reports a column's type without its size.
+    const orders = [col("id", "int", { primaryKey: true, nullable: false }), col("state", "varchar")];
+    expect(renameSql("sqlServer", { kind: "table", schema: "shop", name: "orders" }, "sales")).toBe(
+      "exec sp_rename N'shop.orders', N'sales';",
+    );
+    expect(renameSql("sqlServer", { kind: "column", schema: "shop", name: "orders", column: "state" }, "status")).toBe(
+      "exec sp_rename N'shop.orders.state', N'status', N'COLUMN';",
+    );
+    expect(renameSql("sqlServer", { kind: "view", schema: "my shop", name: "open" }, "open orders")).toBe(
+      "exec sp_rename N'[my shop].open', N'open orders';",
+    );
+    const d = orders.map(draftOf);
+    d[1] = { ...d[1]!, name: "status", dataType: "varchar(40)", notNull: true };
+    d.push({
+      key: 9,
+      original: null,
+      name: "note",
+      dataType: "varchar(20)",
+      notNull: false,
+      default: "",
+      primaryKey: false,
+      comment: "",
+      dropped: false,
+    });
+    expect(alterTableSql("sqlServer", "shop", "orders", "sales", d)).toEqual([
+      "exec sp_rename N'shop.orders.state', N'status', N'COLUMN';",
+      "alter table shop.orders alter column status varchar(40) not null;",
+      "alter table shop.orders add note varchar(20);",
+      "exec sp_rename N'shop.orders', N'sales';",
+    ]);
+    // A nullable column keeps its NULL: T-SQL's ALTER COLUMN drops NOT NULL when it is left out.
+    const t = orders.map(draftOf);
+    t[1] = { ...t[1]!, dataType: "varchar(40)" };
+    expect(alterTableSql("sqlServer", "shop", "orders", "orders", t)).toEqual([
+      "alter table shop.orders alter column state varchar(40) null;",
+    ]);
+    // Not null alone has no type to restate: nothing is generated rather than a statement that
+    // would shorten the column to `varchar(1)`. Modify Table's OK stays disabled with no statement.
+    const n = orders.map(draftOf);
+    n[1] = { ...n[1]!, notNull: true };
+    expect(alterTableSql("sqlServer", "shop", "orders", "orders", n)).toEqual([]);
+    // A default is a named constraint of its own; one the column has cannot be dropped by name.
+    const f = orders.map(draftOf);
+    f[1] = { ...f[1]!, default: "'new'" };
+    expect(alterTableSql("sqlServer", "shop", "orders", "orders", f)).toEqual([
+      "alter table shop.orders add default 'new' for state;",
     ]);
   });
 });
@@ -1016,8 +1067,10 @@ describe("table properties in Modify Table", () => {
 
   it("shows the properties the catalog reports", () => {
     expect(original).toEqual({
+      accessMethod: "heap",
       owner: "loader",
       tablespace: "pg_default",
+      rowFormat: "",
       storageOptions: "fillfactor=70, toast.autovacuum_enabled=false",
       persistence: "unlogged",
     });
@@ -1074,12 +1127,98 @@ describe("table properties in Modify Table", () => {
     ).toEqual([]);
   });
 
-  it.each<DbDriver>(["mysql", "sqlite", "oracle", "sqlServer", "snowflake", "clickhouse"])(
+  describe("on MySQL", () => {
+    const packed = tablePropertiesOf(
+      details({
+        accessMethod: "InnoDB",
+        tablespace: "",
+        storageOptions: [
+          ["row_format", "compressed"],
+          ["key_block_size", "8"],
+          ["stats_persistent", "1"],
+        ],
+      }),
+    );
+    const change = (value: Partial<TableProperties>, keys?: Parameters<typeof alterTableSql>[6]) =>
+      alterTableSql("mysql", "shop", "orders", "orders", users.map(draftOf), undefined, keys, {
+        original: packed,
+        value: { ...packed, ...value },
+      });
+
+    it.each<[string, Partial<TableProperties>, string[]]>([
+      ["nothing changed", {}, []],
+      ["the engine", { accessMethod: "MyISAM" }, ["alter table shop.orders engine = MyISAM;"]],
+      ["the tablespace", { tablespace: "fast" }, ["alter table shop.orders tablespace fast;"]],
+      ["the row format", { rowFormat: "default" }, ["alter table shop.orders row_format = default;"]],
+      [
+        "an option, whatever its case",
+        { storageOptions: "Key_Block_Size=4, STATS_PERSISTENT=1" },
+        ["alter table shop.orders key_block_size = 4;"],
+      ],
+      // MySQL has no `reset`, and `key_block_size = default` is a syntax error.
+      [
+        "removed options",
+        { storageOptions: "" },
+        ["alter table shop.orders key_block_size = 0, stats_persistent = default;"],
+      ],
+      [
+        "string options",
+        {
+          storageOptions: "key_block_size=8, stats_persistent=1, compression=zlib, encryption=Y",
+        },
+        ["alter table shop.orders compression = 'zlib', encryption = 'Y';"],
+      ],
+      [
+        "everything in one statement",
+        { accessMethod: "InnoDB2", tablespace: "fast", rowFormat: "dynamic", storageOptions: "stats_persistent=1" },
+        ["alter table shop.orders engine = InnoDB2, row_format = dynamic, key_block_size = 0, tablespace fast;"],
+      ],
+      ["cleared engine and tablespace", { accessMethod: " ", tablespace: "" }, []],
+    ])("changes %s", (_, value, sql) => {
+      expect(change(value)).toEqual(sql);
+    });
+
+    it("offers the row formats the engine takes, and always the current one", () => {
+      expect(packed.rowFormat).toBe("compressed");
+      expect(packed.storageOptions).toBe("key_block_size=8, stats_persistent=1");
+      expect(mysqlRowFormats("MyISAM", "fixed")).toEqual(["fixed", "default", "dynamic", "compressed"]);
+      expect(mysqlRowFormats("InnoDB", "page")).toContain("page");
+      expect(mysqlRowFormats("CSV", "")).toEqual(["default"]);
+    });
+
+    it("changes the engine between the dropped and the added keys", () => {
+      const old = indexDraftOf({ name: "old", unique: false, columns: ["id"] }, 1)!;
+      const sql = change(
+        { accessMethod: "MyISAM" },
+        {
+          indexes: [
+            { ...old, dropped: true },
+            { ...old, key: 2, name: "new", original: null },
+          ],
+          foreignKeys: [],
+        },
+      );
+      expect(sql.map((s) => /engine|old|new/.exec(s)?.[0])).toEqual(["old", "engine", "new"]);
+    });
+  });
+
+  it.each<DbDriver>(["sqlite", "oracle", "sqlServer", "snowflake", "clickhouse"])(
     "changes no property on %s",
     (driver) => {
       expect(Object.values(propertySupport(driver)).some(Boolean)).toBe(false);
       expect(
-        alter({ owner: "x", tablespace: "y", storageOptions: "", persistence: "permanent" }, "bulk", driver),
+        alter(
+          {
+            accessMethod: "z",
+            owner: "x",
+            tablespace: "y",
+            rowFormat: "w",
+            storageOptions: "",
+            persistence: "permanent",
+          },
+          "bulk",
+          driver,
+        ),
       ).toEqual([]);
     },
   );

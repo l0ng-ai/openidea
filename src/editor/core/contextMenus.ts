@@ -215,6 +215,7 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
         { kind: "action", action: "refactor.pushMembersDown" },
         { kind: "separator" },
         { kind: "action", action: "refactor.safeDelete" },
+        { kind: "action", action: "refactor.invertBoolean" },
       ],
     },
     { kind: "action", action: "code.generate", label: "Generate…" },

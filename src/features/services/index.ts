@@ -47,6 +47,7 @@ import {
   canRemove,
   canStart,
   canStop,
+  execPrompt,
   execShell,
   pullPrompt,
   prunePrompt,
@@ -361,6 +362,15 @@ export function activate(): () => void {
         keywords: ["exec", "shell", "attach", "sudo"],
         when: PROJECT,
         run: () => execShell(selectedTarget(), true),
+      },
+      {
+        id: "docker.exec",
+        title: "Run Command in Container…",
+        category: "Docker",
+        icon: "terminal",
+        keywords: ["exec"],
+        when: PROJECT,
+        run: () => execPrompt(selectedTarget()),
       },
       {
         id: "docker.createContainer",

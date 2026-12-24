@@ -10,6 +10,7 @@
  */
 import type { IBuffer, IBufferLine, IDecoration, IDisposable, ILink, IMarker, Terminal } from "@xterm/xterm";
 import { workflowSettings } from "@/platform/workflowSettings";
+import { findGroupedLink } from "./groupedLinks";
 import { findTerminalLinks, findUrlLinks, type TerminalLink } from "./links";
 
 export const LINK_DECORATION_CLASS = "openidea-terminal-link";
@@ -105,6 +106,29 @@ function linksOf(wrapped: WrappedLine, links: readonly TerminalLink[]): WrappedL
     .filter((l) => l.segments.length > 0);
 }
 
+/** The location at the start of `wrapped`, a row of results grouped under their file. */
+function groupedLink(buf: IBuffer, wrapped: WrappedLine): TerminalLink | null {
+  let row = wrapped.first;
+  // Cut by MAX_WRAPPED_ROWS: its start is further up.
+  if (buf.getLine(row)?.isWrapped) return null;
+  return findGroupedLink(wrapped.text, () => {
+    if (row === 0) return null;
+    do row--;
+    while (row > 0 && buf.getLine(row)?.isWrapped);
+    // The scrollback has dropped the start of its first line.
+    if (buf.getLine(row)?.isWrapped) return null;
+    return wrappedLine(buf, row)?.text ?? null;
+  });
+}
+
+/** Whether the cell at `col` of buffer row `y` (0-based) is in such a location. */
+export function isGroupedLinkCell(buf: IBuffer, y: number, col: number): boolean {
+  const wrapped = wrappedLine(buf, y);
+  const link = wrapped && groupedLink(buf, wrapped);
+  if (!link) return false;
+  return linksOf(wrapped, [link])[0]?.segments.some((s) => s.row === y && col >= s.start && col < s.end) ?? false;
+}
+
 /**
  * Links of the soft-wrapped line holding buffer row `y` (0-based) that cover a cell of that row:
  * a URL the terminal wrapped onto the next row is one link, not its first row's part.
@@ -112,7 +136,10 @@ function linksOf(wrapped: WrappedLine, links: readonly TerminalLink[]): WrappedL
 function wrappedLinksAt(buf: IBuffer, y: number): WrappedLink[] {
   const wrapped = wrappedLine(buf, y);
   if (!wrapped) return [];
-  return linksOf(wrapped, findTerminalLinks(wrapped.text)).filter((l) => l.segments.some((s) => s.row === y));
+  const links = findTerminalLinks(wrapped.text);
+  const grouped = groupedLink(buf, wrapped);
+  if (grouped && !links.some((l) => l.start < grouped.end)) links.unshift(grouped);
+  return linksOf(wrapped, links).filter((l) => l.segments.some((s) => s.row === y));
 }
 
 /** The xterm link for `found`, for a link provider: its range runs over every row it covers. */

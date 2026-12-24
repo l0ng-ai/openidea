@@ -1049,7 +1049,7 @@ fn a_workspace_member_inherits_the_maven_runner_jre() {
         let primary_settings = settings(p.0, p.1);
         let fallback = Some((primary.as_path(), &primary_settings));
         crate::apply::prepare_maven_run_in(&mut config, &member, fallback, &settings(m.0, m.1));
-        assert_eq!(config.env["JAVA_HOME"], base.join(expected).to_string_lossy(), "{p:?} {m:?}");
+        assert_eq!(Path::new(&config.env["JAVA_HOME"]), base.join(expected), "{p:?} {m:?}");
     }
 }
 

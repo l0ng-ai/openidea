@@ -8,7 +8,7 @@ import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { cargoTargetsForFile, invalidateCargoTargets, loadCargoTargets, watchCargoTargets } from "./cargoTargets";
 import { activate } from "./index";
-import { gutterTestState, runGutter } from "./runGutter";
+import { gutterTestState, runGutter, targetMenuItems } from "./runGutter";
 import { useRun } from "./store";
 import { detectRunTargets, zigTargets } from "./targets";
 import { phpunitParser, rubyParser, zigParser, jsParser, type TestOutputParser } from "./testing";
@@ -237,6 +237,35 @@ describe("runGutter", () => {
     await loadCargoTargets(path);
     expect(cargoTargetsForFile(path)).toEqual([]);
     expect(runCargoTargets).toHaveBeenCalledTimes(4);
+  });
+
+  it("titles a benchmark as one, without Debug, once only its attribute changed", async () => {
+    isTauri.mockReturnValue(true);
+    const target: CargoTarget = {
+      kind: "bench",
+      name: "parse",
+      packageName: "app",
+      manifestPath: `${ROOT}/Cargo.toml`,
+    };
+    runCargoTargets.mockResolvedValue({ status: "ok", data: { targets: [target], complete: true } });
+    const path = `${ROOT}/benches/parse.rs`;
+    const view = new EditorView({
+      doc: "#[test]\nfn sum() {}\n",
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "rust", uiMode: null, readOnly: false })],
+    });
+    const title = () => view.dom.querySelector('[role="button"][aria-label^="Run"]')?.getAttribute("aria-label");
+    try {
+      await expect.poll(title).toBe("Run test 'sum'");
+      view.dispatch({ changes: { from: 2, to: 6, insert: "bench" } });
+      await expect.poll(title).toBe("Run benchmark 'sum'");
+      const content = view.state.doc.toString();
+      const items = targetMenuItems({ line: 1, kind: "test", name: "sum", path: ["sum"], bench: true }, path, content);
+      const labels = items.flatMap((item) => ("label" in item ? [String(item.label)] : []));
+      expect(labels.filter((label) => /^(Run|Debug) /.test(label))).toEqual(["Run 'sum'"]);
+    } finally {
+      view.destroy();
+    }
   });
 
   it("matches the results of a C++ test by its new macro when only that changed", async () => {

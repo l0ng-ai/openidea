@@ -251,9 +251,11 @@ pub fn table_comment(driver: DbDriver, schema: &str, table: &str) -> Option<Stri
     }
 }
 
-/// One row: `owner, tablespace, access method, storage options (name=value per line),
-/// partition key, persistence (p/u/t)` of a table. `None` for the engines whose tables have none
-/// of these the IDE reads (all but PostgreSQL).
+/// One row of a table's properties and, last, its comment; no row for a view. `None` for the
+/// engines whose tables have none the IDE reads.
+/// PostgreSQL: `owner, tablespace, access method, storage options (name=value per line),
+/// partition key, persistence (p/u/t)`. MySQL: `engine, the engines to choose from, row
+/// format, create options, 1 where a tablespace can be named`; [`mysql_ddl_properties`] has the rest.
 pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
@@ -270,8 +272,63 @@ pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<S
              LEFT JOIN pg_tablespace ts ON ts.oid = c.reltablespace LEFT JOIN pg_am am ON am.oid = c.relam \
              WHERE n.nspname = {s} AND c.relname = {t} AND c.relkind IN ('r', 'p')"
         )),
+        // MariaDB parses `tablespace` and ignores it. `BLACKHOLE` and
+        // `MRG_MYISAM` would discard the table's rows; the other two engines left out take no user tables.
+        DbDriver::Mysql => Some(format!(
+            "SELECT engine, (SELECT GROUP_CONCAT(e.engine ORDER BY e.engine) FROM information_schema.engines e \
+             WHERE e.support IN ('YES', 'DEFAULT') \
+             AND e.engine NOT IN ('BLACKHOLE', 'MRG_MYISAM', 'PERFORMANCE_SCHEMA', 'SEQUENCE')), row_format, create_options, \
+             CASE WHEN engine = 'InnoDB' AND version() NOT LIKE '%MariaDB%' THEN 1 END, table_comment \
+             FROM information_schema.tables \
+             WHERE table_schema = {s} AND table_name = {t} AND table_type <> 'VIEW'"
+        )),
         _ => None,
     }
+}
+
+/// MySQL's `create_options` (`max_rows=10 COMPRESSION="zlib" partitioned`, MariaDB's
+/// `` `page_compressed`='1' ``) as `(name, value)`: names in lower case, values without quotes,
+/// words that aren't options left out.
+pub fn mysql_create_options(text: &str) -> Vec<(String, String)> {
+    let (mut words, mut word, mut quote) = (Vec::new(), String::new(), None);
+    for c in text.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if matches!(c, '"' | '\'' | '`') => quote = Some(c),
+            None if c == ' ' => words.push(std::mem::take(&mut word)),
+            _ => word.push(c),
+        }
+    }
+    words.push(word);
+    words
+        .iter()
+        .filter_map(|w| w.split_once('='))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
+        .collect()
+}
+
+/// The tablespace a MySQL table names and its partition key (`RANGE (year(`at`))`), from its
+/// `SHOW CREATE TABLE`: `information_schema` has the first only for users with `PROCESS`.
+pub fn mysql_ddl_properties(ddl: &str) -> (Option<String>, Option<String>) {
+    // Columns and keys are indented, so the first line starting with `)` has the table's options.
+    let mut lines = ddl.lines().skip_while(|l| !l.starts_with(')'));
+    let tablespace = lines
+        .next()
+        .and_then(|l| l[1..].trim_start().strip_prefix("/*!50100 TABLESPACE `"))
+        .and_then(|rest| rest.split_once("` */"))
+        .map(|(name, _)| name.replace("``", "`"));
+    let clause = |line: &str, keyword: &str| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("/*!50100 ").or_else(|| line.strip_prefix("/*!50500 ")).unwrap_or(line);
+        line.strip_prefix(keyword).map(|key| key.trim_end().trim_end_matches("*/").trim_end().to_owned())
+    };
+    let partitioning = lines.next().and_then(|l| clause(l, "PARTITION BY ")).map(|key| {
+        match lines.next().and_then(|l| clause(l, "SUBPARTITION BY ")) {
+            Some(sub) => format!("{key} SUBPARTITION BY {sub}"),
+            None => key,
+        }
+    });
+    (tablespace, partitioning)
 }
 
 /// Rows: `index name, unique (0/1), column, key` (one row per indexed column, in order); `key` is
@@ -1344,6 +1401,51 @@ pub fn postgres_table_ddl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mysql_create_options_split_outside_quotes() {
+        let options = |text: &str| {
+            mysql_create_options(text).into_iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            options("row_format=COMPRESSED KEY_BLOCK_SIZE=8 stats_persistent=1 partitioned"),
+            ["row_format=COMPRESSED", "key_block_size=8", "stats_persistent=1"]
+        );
+        assert_eq!(options("COMPRESSION=\"zlib\" max_rows=10"), ["compression=zlib", "max_rows=10"]);
+        // MariaDB quotes the options its engines define.
+        assert_eq!(
+            options("transactional=1 `page_compressed`='1' `x`='a b'"),
+            ["transactional=1", "page_compressed=1", "x=a b"]
+        );
+        assert!(options("").is_empty());
+    }
+
+    #[test]
+    fn mysql_ddl_has_the_tablespace_and_partition_key() {
+        let some = |v: &str| Some(v.to_owned());
+        assert_eq!(
+            mysql_ddl_properties(
+                "CREATE TABLE `t` (\n  `id` int COMMENT ') /*!50100 TABLESPACE `no` */'\n) \
+                 /*!50100 TABLESPACE `fast``1` */ ENGINE=InnoDB"
+            ),
+            (some("fast`1"), None)
+        );
+        assert_eq!(
+            mysql_ddl_properties(
+                "CREATE TABLE `t` (\n  `id` int\n) ENGINE=InnoDB\n/*!50100 PARTITION BY RANGE (year(`at`))\n\
+                 SUBPARTITION BY HASH (`id`)\nSUBPARTITIONS 2\n(PARTITION p0 VALUES LESS THAN MAXVALUE) */"
+            ),
+            (None, some("RANGE (year(`at`)) SUBPARTITION BY HASH (`id`)"))
+        );
+        // MariaDB indents the clause and has no version comment.
+        assert_eq!(
+            mysql_ddl_properties(
+                "CREATE TABLE `t` (\n  `id` int\n) ENGINE=InnoDB COMMENT='x'\n PARTITION BY KEY (`id`)\nPARTITIONS 3"
+            ),
+            (None, some("KEY (`id`)"))
+        );
+        assert_eq!(mysql_ddl_properties("CREATE TABLE `t` (\n  `id` int\n) ENGINE=MyISAM"), (None, None));
+    }
 
     #[test]
     fn mysql_completion_limits_columns_and_both_sides_of_foreign_keys() {

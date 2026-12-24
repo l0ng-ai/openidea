@@ -151,7 +151,7 @@ describe("Go program entry point", () => {
     const lenses = view.state.facet(codeLenses);
     expect(lenses.find((l) => l.kind === "usages")).toBeUndefined();
     expect(lenses.find((l) => l.kind === "author")?.title).toBe(
-      authorLabel({ author: "Test", authors: ["Test"], others: 0, timeMs }),
+      authorLabel({ author: "Test", authors: ["Test"], others: 0, timeMs, status: "committed" }),
     );
   });
 
@@ -216,6 +216,8 @@ describe("usages lens targets", () => {
 });
 
 describe("author hint", () => {
+  const uncommitted = { commit: "0".repeat(40), author: "Not Committed Yet", timeMs: 1, summary: "" };
+
   it("toggles the blame annotations on every click", async () => {
     ipc.vcsBlame.mockResolvedValue(ok([{ commit: "c1", author: "Ann", timeMs: 1, summary: "init" }]));
     useProject.setState({
@@ -228,6 +230,43 @@ describe("author hint", () => {
     author.run!(view, new MouseEvent("click"));
     author.run!(view, new MouseEvent("click"));
     expect(executeAction.mock.calls).toEqual([["vcs.annotate"], ["vcs.annotate"]]);
+  });
+
+  it("shows a new hint for a declaration whose lines are all uncommitted", async () => {
+    ipc.vcsBlame.mockResolvedValue(ok([uncommitted]));
+    useProject.setState({
+      settings: { editor: { inlay: { codeVisionUsages: false, codeVisionAuthor: true } } } as never,
+    });
+    const view = editor();
+    await settle();
+    expect(view.state.facet(codeLenses)).toEqual([
+      {
+        pos: 0,
+        title: "new *",
+        tooltip: "New in the current revision, not committed yet",
+        icon: "user",
+        order: 20,
+        kind: "author",
+        run: expect.any(Function),
+      },
+    ]);
+  });
+
+  it("marks a declaration with committed and uncommitted lines as modified", async () => {
+    const target = item("f0", "function", 0);
+    ipc.docOutline.mockResolvedValue(
+      ok([{ ...target, range: { start: { line: 0, col: 0 }, end: { line: 1, col: 0 } } }]),
+    );
+    ipc.vcsBlame.mockResolvedValue(ok([{ commit: "c1", author: "Ann", timeMs: 1, summary: "init" }, uncommitted]));
+    useProject.setState({
+      settings: { editor: { inlay: { codeVisionUsages: false, codeVisionAuthor: true } } } as never,
+    });
+    const view = editor(2);
+    await settle();
+    const author = view.state.facet(codeLenses).find((l) => l.kind === "author")!;
+    expect(author.title).toContain("Ann");
+    expect(author.title).toMatch(/ \*$/);
+    expect(author.tooltip).toContain("Modified in the current revision");
   });
 });
 

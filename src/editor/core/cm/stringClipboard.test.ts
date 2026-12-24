@@ -25,6 +25,8 @@ const modes = [
   ["Go", "go"],
   ["C", "c"],
   ["C++", "cpp"],
+  ["C#", "csharp"],
+  ["Swift", "swift"],
 ] as const;
 
 async function make(mode: string, language: string, marked: string, settings: unknown = {}) {
@@ -317,6 +319,75 @@ describe("string clipboard", () => {
     expect(validateEditorExtras({}).smartKeys.escapeOnPaste).toBe(true);
   });
 
+  describe("C# and Swift", () => {
+    const text = 'say "hi" \\path\\new\t$a {b}';
+    const pasted = async (mode: string, language: string, source: string, clip = text) => {
+      const view = await make(mode, language, source);
+      dispatchPaste(view, clip);
+      return view.state.doc.toString();
+    };
+
+    it.each([
+      ["C#", "csharp", 'var a = "|";', 'say \\"hi\\" \\\\path\\\\new\\t$a {b}'],
+      ["Swift", "swift", 'let a = "|"', 'say \\"hi\\" \\\\path\\\\new\\t$a {b}'],
+    ])("%s escapes a paste and copies the text back: %s %s", async (mode, language, source, escaped) => {
+      const view = await make(mode, language, source);
+      dispatchPaste(view, text);
+      expect(view.state.doc.toString()).toBe(source.replace("|", () => escaped));
+      const anchor = source.indexOf("|");
+      view.dispatch({ selection: { anchor, head: anchor + escaped.length } });
+      expect(copiedText(view.state)).toBe(text);
+    });
+
+    it.each(['f("#", "|")', 'f("a /b", "|")', 'f(a / b, "|")', 'f(/* c */ "|")'])(
+      "escapes a paste into a Swift string after %s",
+      async (source) => {
+        expect(await pasted("Swift", "swift", source, '"')).toBe(source.replace("|", () => '\\"'));
+      },
+    );
+
+    it("writes control characters and line separators as escapes", async () => {
+      const clip = "\0\x1b\x85\u2028";
+      expect(await pasted("C#", "csharp", 'var a = "|";', clip)).toBe('var a = "\\u0000\\u001b\\u0085\\u2028";');
+      expect(await pasted("Swift", "swift", 'let a = "|"', clip)).toBe('let a = "\\u{0}\\u{1b}\x85\u2028"');
+    });
+
+    it.each([
+      ["C#", "csharp", 'var a = "«\\x41\\u0042\\U00000043\\0\\a\\e\\q»";', "ABC\0\x07\x1b\\q"],
+      ["Swift", "swift", 'let a = "«\\u{41}\\0\\\'\\x41\\b»"', "A\0'\\x41\\b"],
+    ])("%s reads only its own escapes on copy: %s %s", async (mode, language, source, expected) => {
+      expect(copiedText((await make(mode, language, source)).state)).toBe(expected);
+    });
+
+    it.each([
+      ["C#", "csharp", 'var a = @"|";'],
+      ["C#", "csharp", 'var a = $"|";'],
+      ["C#", "csharp", 'var a = """|""";'],
+      ["C#", "csharp", 'var a = """\n"|"\n""";'],
+      ["C#", "csharp", 'var a = """\n  "|"\n  """;'],
+      ["C#", "csharp", 'var a = $"""\n  {b}"|"\n  """;'],
+      ["C#", "csharp", '#line 1 "|"'],
+      ["C#", "csharp", "var a = '|';"],
+      ["C#", "csharp", '// "|"'],
+      ["Swift", "swift", 'let a = #"|"#'],
+      ["Swift", "swift", 'let a = """\n"|"\n"""'],
+      ["Swift", "swift", 'let a = """\n  "|"\n  """'],
+      ["Swift", "swift", 'let a = """\n  \\(b)"|"\n  """'],
+      ["Swift", "swift", 'let a = "|\\(b)"'],
+      ["Swift", "swift", '// "|"'],
+      ["Swift", "swift", 'let a = #"say "hi" there "|" end"#'],
+      ["Swift", "swift", 'let a = ##"say "hi" "|""##'],
+      ["Swift", "swift", 'let r = /"|"/'],
+      ["Swift", "swift", 'let r = /a"b"c"|"/'],
+      ["Swift", "swift", 'f(#/"|"/#)'],
+      ["Swift", "swift", 's.first{/"|"/}'],
+    ])("%s leaves other literals and code alone: %s %s", async (mode, language, source) => {
+      const view = await make(mode, language, source, { smartKeys: { reformatOnPaste: "none" } });
+      dispatchPaste(view, '"\\');
+      expect(view.state.doc.toString()).toBe(source.replace("|", () => '"\\'));
+    });
+  });
+
   it("escapes Kotlin dollars and unescapes them on copy", async () => {
     const view = await make("Kotlin", "kotlin", 'val s = "|"');
     dispatchPaste(view, "$name ${call()}");
@@ -441,6 +512,51 @@ describe("string clipboard", () => {
     ["Rust", "rust", "\\xFF\\u{d800}", "\\xFF\\u{d800}"],
   ])("%s decodes supported escapes and preserves invalid escapes", async (mode, language, text, expected) => {
     const view = await make(mode, language, `value = "«${text}»"`);
+    expect(copiedText(view.state)).toBe(expected);
+  });
+
+  it.each([
+    ["two-byte hex", "\\xC3\\xA9t\\xC3\\xA9", "été"],
+    ["two-byte octal", "\\303\\251", "é"],
+    ["hex and octal mixed", "\\xC3\\251", "é"],
+    ["three and four bytes", "\\xE4\\xBD\\xA0\\xF0\\x9F\\x98\\x80", "你😀"],
+    ["ASCII", "\\x21\\101", "!A"],
+    ["a byte order mark", "\\xEF\\xBB\\xBFz", "\ufeffz"],
+    ["a universal name between bytes", "\\xC3\\xA9\\u00e9\\xC3\\xA9", "ééé"],
+    ["a lone lead byte", "\\xE9!", "\\xE9!"],
+    ["a lone continuation byte", "\\xA9\\x21", "\\xA9!"],
+    ["a sequence cut short", "\\xE4\\xBD\\x21", "\\xE4\\xBD!"],
+    ["an overlong form", "\\xC0\\x80", "\\xC0\\x80"],
+    ["a surrogate", "\\xED\\xA0\\x80", "\\xED\\xA0\\x80"],
+    ["a universal name after a lead byte", "\\xC3\\u00a9", "\\xC3©"],
+    ["an escaped backslash", "\\\\xC3\\\\xA9", "\\xC3\\xA9"],
+  ])("C, C++ and Go read byte escapes as UTF-8: %s", async (_, text, expected) => {
+    const copied = [
+      ["C", "c"],
+      ["C++", "cpp"],
+      ["Go", "go"],
+    ].map(async ([mode, language]) => {
+      const view = await make(mode!, language!, `value = "«${text}»"`);
+      return copiedText(view.state);
+    });
+    expect(await Promise.all(copied)).toEqual([expected, expected, expected]);
+  });
+
+  it.each([
+    ["half of a character", "C", "c", 'value = "«\\xC3»\\xA9"', "\\xC3"],
+    ["a C hex escape takes every digit", "C", "c", 'value = "«\\xC3\\xA9b»"', "\\xC3\\xA9b"],
+    ["a C hex escape larger than a byte", "C", "c", 'value = "«\\x1F600»"', "\\x1F600"],
+    ["a Go octal escape larger than a byte", "Go", "go", 'value = "«\\400\\x5c»"', "\\400\\"],
+    ["a Go hex escape takes two digits", "Go", "go", 'value = "«\\xC3\\xA9b»"', "éb"],
+    ["a part of a wide C++ string", "C++", "cpp", 'value = L"a" "«\\xE9\\x20AC»";', "é€"],
+    ["a part before a wide raw one", "C++", "cpp", 'value = "«\\xE9»" uR"(a)";', "é"],
+    ["a part of a u8 string", "C++", "cpp", 'value = u8"a" "«\\xC3\\xA9»";', "é"],
+    ["a part of a plain C string", "C", "c", 'value = "a" "«\\xC3\\xA9»";', "é"],
+    ["Python escapes are code points", "Python", "python", 'value = "«\\xC3\\xA9»"', "Ã©"],
+    ["JavaScript escapes are code points", "JavaScript", "javascript", 'value = "«\\xC3\\xA9»"', "Ã©"],
+    ["Java octal escapes are code points", "Java", "java", 'value = "«\\303\\251»"', "Ã©"],
+  ])("copies byte escapes: %s", async (_, mode, language, source, expected) => {
+    const view = await make(mode, language, source);
     expect(copiedText(view.state)).toBe(expected);
   });
 
