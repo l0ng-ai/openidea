@@ -1018,11 +1018,14 @@ it("streams response headers and chunks live into state and lets the user toggle
 
   channel.onmessage({ type: "chunk", text: "data: one\n\n", size: 11, truncated: false, elapsedMs: 25 });
   channel.onmessage({ type: "chunk", text: "data: two\n\n", size: 22, truncated: false, elapsedMs: 50 });
-  expect(useHttpClient.getState().running?.live?.response).toMatchObject({
-    body: "data: one\n\ndata: two\n\n",
-    size: 22,
-    totalMs: 50,
-  });
+  expect(useHttpClient.getState().running?.live?.response).toMatchObject({ body: "data: one\n\n", size: 11 });
+  await vi.waitFor(() =>
+    expect(useHttpClient.getState().running?.live?.response).toMatchObject({
+      body: "data: one\n\ndata: two\n\n",
+      size: 22,
+      totalMs: 50,
+    }),
+  );
 
   // Peeking at an earlier history row does not stop the stream; selectRunning switches back.
   await selectEntry("old");
@@ -1061,7 +1064,6 @@ it("streams response headers and chunks live into state and lets the user toggle
 it.each([
   { kind: "protocol" as const, message: "command http_execute_stream is not available remotely" },
   { kind: "unavailable" as const, message: "command http_execute_stream is not available" },
-  { kind: "notFound" as const, message: "unknown command http_execute_stream" },
 ])("falls back to httpExecute when remote server lacks http_execute_stream ($kind)", async (error) => {
   backend.httpExecuteStream.mockResolvedValueOnce({ status: "error", error });
   backend.httpExecute.mockResolvedValueOnce(ok(response("legacy")));
@@ -1069,4 +1071,11 @@ it.each([
   expect(backend.httpExecute).toHaveBeenCalledTimes(1);
   expect(useHttpClient.getState().selected).toBe("legacy");
   expect(notify).not.toHaveBeenCalled();
+});
+
+it("does not send the request again when streaming fails for another reason", async () => {
+  const error = { kind: "notFound" as const, message: "body.json not found" };
+  backend.httpExecuteStream.mockResolvedValueOnce({ status: "error", error });
+  await runRequest(path, text, 0);
+  expect(backend.httpExecute).not.toHaveBeenCalled();
 });

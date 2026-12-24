@@ -26,6 +26,7 @@ import {
   showServiceView,
   showStatusInfo,
 } from "@/workbench/contributions";
+import { liveBody } from "./liveBody";
 
 export const SERVICE_VIEW = "httpClient";
 // Same bound as ide_http::history::MAX_ENTRIES. Only recent rows keep their bodies in the UI.
@@ -364,12 +365,11 @@ function startLaunch(path: string | null, index: number) {
 
 /** True when a remote server predates `http_execute_stream` and needs the legacy `http_execute` call. */
 function isStreamUnavailable(e: unknown): boolean {
+  // Only an answer given before the request was sent: anything else would send it a second time.
   return (
-    isErrorKind(e, "notFound") ||
-    ((isErrorKind(e, "protocol") || isErrorKind(e, "unavailable")) &&
-      e instanceof Error &&
-      (e.message.includes("is not available remotely") ||
-        e.message.includes("command http_execute_stream is not available")))
+    (isErrorKind(e, "protocol") || isErrorKind(e, "unavailable")) &&
+    e instanceof Error &&
+    e.message.startsWith("command http_execute_stream is not available")
   );
 }
 
@@ -450,11 +450,10 @@ async function executeRequest(
     return await call(commands.httpExecute(request, path, text, index, env, envPath, overrides, envDir));
   }
   const startedAt = Date.now();
-  let settled = false;
-  const channel = new Channel<HttpStreamEvent>((event) => {
-    if (settled || generation !== projectGeneration) return;
-    applyStreamEvent(request, path, startedAt, event);
+  const live = liveBody((event) => {
+    if (generation === projectGeneration) applyStreamEvent(request, path, startedAt, event);
   });
+  const channel = new Channel<HttpStreamEvent>(live.push);
   try {
     return await call(commands.httpExecuteStream(request, path, text, index, env, envPath, overrides, envDir, channel));
   } catch (e) {
@@ -463,7 +462,7 @@ async function executeRequest(
     }
     throw e;
   } finally {
-    settled = true;
+    live.dispose();
   }
 }
 
