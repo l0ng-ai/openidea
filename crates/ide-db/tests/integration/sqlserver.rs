@@ -449,6 +449,8 @@ async fn sqlserver_columns_are_read_with_their_full_type_and_changed() {
         &format!("alter table oi_columns.orders drop constraint {qty_default};"),
         "alter table oi_columns.orders drop column qty;",
         "alter table oi_columns.orders add note varchar(20) default 'x' not null;",
+        "alter table oi_columns.orders add extra int constraint [extra]]df] default 0;",
+        "alter table oi_columns.orders drop constraint [extra]]df], column extra;",
         "exec sp_rename N'oi_columns.orders', N'sales';",
     ])
     .await;
