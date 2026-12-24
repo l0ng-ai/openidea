@@ -38,14 +38,17 @@ import javax.tools.StandardLocation;
  * The {@code inspect} request fingerprints packages so the IDE can compare the two.
  */
 final class Libraries {
-    /** Stands for the annotation processors javac discovers on the class path. */
+    /** Stands for the annotation processors and plugins javac discovers on the class path. */
     static final String PROCESSORS = "META-INF/services";
 
     private static final String PROCESSOR_SERVICE = "META-INF/services/javax.annotation.processing.Processor";
     private static final String VERSIONS = "META-INF/versions/";
-    /** Discovered processors, and the services that change what they do. */
+    /** javac 10 and later start the plugins that ask for it without an option. */
+    private static final String PLUGIN_SERVICE = "META-INF/services/com.sun.source.util.Plugin";
+    /** Discovered processors and plugins, and the services that change what they do. */
     private static final String[] SERVICES = {
         PROCESSOR_SERVICE,
+        PLUGIN_SERVICE,
         "META-INF/services/lombok.javac.JavacAnnotationHandler",
         "META-INF/services/lombok.javac.JavacASTVisitor",
     };
@@ -124,6 +127,7 @@ final class Libraries {
             for (String option : new String[] {"-target", "--target", "--release"}) {
                 int at = options.lastIndexOf(option);
                 if (at >= 0 && at + 1 < options.size()) release = options.get(at + 1);
+                for (String each : options) if (each.startsWith(option + "=")) release = each.substring(option.length() + 1);
             }
             return Integer.parseInt(release.trim().replaceFirst("^1\\.", ""));
         }
@@ -236,7 +240,7 @@ final class Libraries {
                     ZipEntry entry = zip.getEntry(service);
                     if (entry == null) continue;
                     extended = true;
-                    if (service.equals(PROCESSOR_SERVICE)) providers(zip, entry);
+                    if (service.equals(PROCESSOR_SERVICE) || service.equals(PLUGIN_SERVICE)) providers(zip, entry);
                 }
             }
         }

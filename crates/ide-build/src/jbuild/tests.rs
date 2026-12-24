@@ -1187,6 +1187,9 @@ fn a_multi_release_library_counts_by_the_classes_of_the_target_release() {
     assert_eq!(f.compile(&[&jar("3", "9")], &release), 1, "javac read the class for 9");
     assert_eq!(f.compile(&[&jar("1", "17")], &release), 1, "back to the plain class");
     assert_eq!(f.compile(&[&jar("2", "17")], &release), 0, "11 never sees a class for 17");
+    let release = ["--release=11"];
+    assert_eq!(f.compile(&[&jar("2", "17")], &release), 1, "other options");
+    assert_eq!(f.compile(&[&jar("3", "17")], &release), 0, "the same release, written the other way");
 }
 
 #[test]
@@ -1210,6 +1213,20 @@ fn an_unknown_processor_on_the_class_path_recompiles_for_any_library() {
     assert_eq!(f.compile(&[&own, &t1], &full), 0);
     assert_eq!(f.compile(&[&t1], &full), 1);
     assert_eq!(f.compile(&[&own, &t1], &full), 1);
+}
+
+#[test]
+fn a_compiler_plugin_on_the_class_path_recompiles_for_any_library() {
+    let Some(f) = LibraryFixture::new() else { return };
+    // javac 10 and later start such a plugin without an `-Xplugin` option.
+    let plugin = "package p;\npublic class P implements com.sun.source.util.Plugin {\n  public String getName() { return \"P\"; }\n  public boolean autoStart() { return true; }\n  public void init(com.sun.source.util.JavacTask task, String... args) {}\n}\n";
+    let p = f.jar("p.jar", &[("p/P.java", plugin), ("META-INF/services/com.sun.source.util.Plugin", "p.P\n")]);
+    let [t1, t2] = ["1", "2"]
+        .map(|n| f.jar(&format!("t{n}.jar"), &[(&format!("t/T{n}.java"), &lib_class("t", &format!("T{n}"), ""))]));
+    write(&f.root, "src/a/A.java", &main_class("", "1"));
+    f.compile(&[&t1], &[]);
+    assert_eq!(f.compile(&[&p, &t1], &[]), 1, "the plugin came");
+    assert_eq!(f.compile(&[&p, &t2], &[]), 1, "p.P may load classes of t2");
 }
 
 #[test]
