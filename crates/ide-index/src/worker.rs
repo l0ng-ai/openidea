@@ -2206,6 +2206,7 @@ mod metric_tests {
     }
 
     /// Writes `text` late enough for the modification times to differ from the scan's.
+    #[cfg(unix)]
     fn write_while_closed(path: PathBuf, text: &str) {
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(path, text).unwrap();
