@@ -120,4 +120,20 @@ describe("isReadOnlyQuery", () => {
     // Stage listings are Snowflake's alone.
     expect(isReadOnlyQuery("LIST @my_stage", "postgres")).toBe(false);
   });
+
+  it("accepts DuckDB's FROM-first queries and still refuses writes", () => {
+    for (const text of [
+      "from orders select total",
+      "from orders",
+      "from orders limit 3",
+      "from orders select total order by total",
+    ])
+      expect(isReadOnlyQuery(text, "duckdb"), text).toBe(true);
+    for (const text of ["from orders; delete from orders", "from orders select nextval('s')"])
+      expect(isReadOnlyQuery(text, "duckdb"), text).toBe(false);
+    // FROM-first is DuckDB's alone: other drivers do not have it, and a jdbc source whose
+    // dialect is not resolved to DuckDB keeps the conservative answer.
+    expect(isReadOnlyQuery("from orders select total", "postgres")).toBe(false);
+    expect(isReadOnlyQuery("from orders select total", "jdbc")).toBe(false);
+  });
 });
