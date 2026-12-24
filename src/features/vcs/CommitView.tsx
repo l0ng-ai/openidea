@@ -779,6 +779,7 @@ function StageButton({ node, leadSelected }: { node: ChangeNode; leadSelected: b
       size="small"
       className={clsx(styles.stageButton, leadSelected && styles.stageButtonLead)}
       data-row-action=""
+      data-tooltip-delay="full"
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
