@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { languages } from "@codemirror/language-data";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -11,6 +11,11 @@ import { useProjectRoots } from "@/platform/projectRoots";
 import { clearBackoffs } from "./availability";
 import { lspDoc } from "./lsp";
 import { basicCompletion, completionExtension, smartTypeCompletion } from "./completion";
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: (await import("@/test/channel")).TestChannel,
+}));
 
 const python = await languages.find((language) => language.name === "Python")!.load();
 
