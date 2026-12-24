@@ -6489,6 +6489,11 @@ async fn a_failed_history_load_is_reported_and_tried_again() {
     let id = mgr.import_session("claude", NATIVE_SOURCE).unwrap().id;
     let error = mgr.load_history(&id).await.unwrap_err();
     assert!(error.message.contains("database is locked"), "{error}");
+    // The failure clears the conversation, which makes the UI read it again: no loop of agents.
+    let error = mgr.load_history(&id).await.unwrap_err();
+    assert!(error.message.contains("database is locked"), "{error}");
+    assert_eq!(session_calls(&agent), ["session/load"]);
+    tokio::time::sleep(HISTORY_RETRY_AFTER).await;
     mgr.load_history(&id).await.unwrap();
     assert!(!mgr.entries(&id, None).unwrap().is_empty());
 }

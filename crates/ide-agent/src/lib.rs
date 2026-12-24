@@ -1343,6 +1343,8 @@ impl History {
 const MAX_LOADED_IDLE_HISTORIES: usize = 8;
 /// Below the time the UI gives a conversation to load.
 const HISTORY_LOAD_WAIT: Duration = Duration::from_secs(15);
+/// Reads this soon after a failed load get its error instead of starting the agent again.
+const HISTORY_RETRY_AFTER: Duration = Duration::from_secs(1);
 
 static NEXT_HISTORY_ACCESS: AtomicU64 = AtomicU64::new(1);
 
@@ -10109,7 +10111,7 @@ impl Task {
                 }
                 Err(e) => {
                     tracing::warn!("agent task {}: loading its recorded session failed: {e}", task.id);
-                    RecordedLoad::Failed(e)
+                    RecordedLoad::Failed(e, std::time::Instant::now())
                 }
             };
             drop(slot);
@@ -10118,14 +10120,15 @@ impl Task {
     }
 
     /// Loads the history of a task that holds a recorded session without it, or joins the load
-    /// under way, and waits for it up to `wait`. An earlier failure is tried again.
+    /// under way, and waits for it up to `wait`. An earlier failure is tried again, but not the one
+    /// that just happened: clearing what it replayed makes the UI read the conversation again.
     async fn load_missing_history(self: &Arc<Self>, epoch: u64, wait: Duration) -> Result<(), String> {
         if !self.adopts_replay() {
             return Ok(());
         }
         if self.lacks_recorded_history() {
             self.recorded_load.send_if_modified(|load| {
-                if matches!(load, RecordedLoad::Failed(_)) {
+                if matches!(load, RecordedLoad::Failed(_, at) if at.elapsed() >= HISTORY_RETRY_AFTER) {
                     *load = RecordedLoad::NotStarted;
                 }
                 false
@@ -10143,7 +10146,7 @@ impl Task {
         }
         let end = load.borrow().clone();
         match end {
-            RecordedLoad::Failed(e) if self.lacks_recorded_history() => Err(e),
+            RecordedLoad::Failed(e, _) if self.lacks_recorded_history() => Err(e),
             _ => Ok(()),
         }
     }
@@ -14392,7 +14395,7 @@ enum RecordedLoad {
     NotStarted,
     Running,
     Done,
-    Failed(String),
+    Failed(String, std::time::Instant),
 }
 
 /// Why a session opens: for a message, whose failure the user sees, or to show the recorded history.
