@@ -419,45 +419,24 @@
   overflow-wrap: anywhere;
 }
 
-/* Run Inspection by Name: filter + single-select list. */
-.inspectionFilter {
-  width: 100%;
-}
+/* Run Inspection by Name. */
 .inspectionList {
-  display: flex;
-  flex-direction: column;
-  max-height: 280px;
-  overflow: auto;
+  height: 220px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-small);
+  border-radius: var(--radius-control);
 }
 .inspectionRow {
   display: flex;
-  align-items: center;
   gap: var(--space-2);
-  padding: 4px 8px;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  font-size: var(--fs-ui);
-  text-align: left;
-  cursor: pointer;
+  width: 100%;
+  min-width: 0;
 }
-.inspectionRow:last-child {
-  border-bottom: 0;
-}
-.inspectionRow:hover {
-  background: var(--bg-hover);
-}
-.inspectionRowActive {
-  background: var(--bg-selected);
-  color: var(--fg-strong);
-}
-.inspectionRowDetail {
-  margin-left: auto;
-  color: var(--fg-subtle);
-  font-size: var(--fs-small);
+.inspectionRow > :first-child {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+.inspectionDetail {
+  color: var(--fg-subtle);
 }

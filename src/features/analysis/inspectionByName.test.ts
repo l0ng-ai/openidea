@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Diagnostic } from "@/platform/ipc";
-import { applyProfileSeverity, type ProfileOverrides } from "@/platform/inspections";
+import {
+  applyProfileSeverity,
+  CONFLICT_MARKERS_PRODUCER,
+  noteDiagnosticCodes,
+  type ProfileOverrides,
+} from "@/platform/inspections";
+import { inspectionChoices } from "./AnalysisDialogs";
 import { filterInspectionFiles, type InspectedFileResult } from "./inspect";
 
 function diag(server: string, code: string | null, severity: Diagnostic["severity"] = "warning"): Diagnostic {
@@ -80,5 +86,20 @@ describe("applyProfileSeverity", () => {
   it("returns the input untouched when nothing changes", () => {
     const items = [diag("eslint", "x", "warning")];
     expect(applyProfileSeverity({}, "eslint", items)).toBe(items);
+  });
+});
+
+describe("inspectionChoices", () => {
+  afterEach(() => localStorage.clear());
+
+  it("lists each language server and its codes, not the checks of the IDE or of plugins", () => {
+    noteDiagnosticCodes("eslint", [diag("eslint", "no-unused-vars"), diag("eslint", "no-console")]);
+    noteDiagnosticCodes(CONFLICT_MARKERS_PRODUCER, [diag(CONFLICT_MARKERS_PRODUCER, "conflict")]);
+    noteDiagnosticCodes("plugin:todo", [diag("plugin:todo", "todo")]);
+    expect(inspectionChoices().map((c) => [c.label, c.target])).toEqual([
+      ["eslint", { producer: "eslint" }],
+      ["no-console", { producer: "eslint", code: "no-console" }],
+      ["no-unused-vars", { producer: "eslint", code: "no-unused-vars" }],
+    ]);
   });
 });

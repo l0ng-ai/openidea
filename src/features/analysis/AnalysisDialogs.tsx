@@ -1,5 +1,5 @@
 /** Inspect Code, Locate Duplicates and Search / Replace Structurally dialogs. */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import clsx from "clsx";
 import {
   call,
@@ -22,7 +22,7 @@ import {
   type ProfileId,
 } from "@/platform/inspections";
 import { basename, relativePath, useProject } from "@/platform/project";
-import { Button, Checkbox, Dialog, Input, Select, Spinner, T } from "@/ui";
+import { Button, Checkbox, Dialog, Input, List, listNavigate, Select, Spinner, T } from "@/ui";
 import { ScopeFields, openDialog } from "./dialogs";
 import { locateDuplicates, loadDuplicateOptions } from "./duplicates";
 import { runInspection, type InspectionTarget } from "./inspect";
@@ -44,9 +44,7 @@ import { tx } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
 import { reformatChangedTextOnly, setReformatChangedTextOnly } from "@/editor/lsp/reformatScope";
 
-function InspectCodeDialog({ onClose }: { onClose: () => void }) {
-  const [scope, setScope] = useState<ScopeChoice>(() => defaultScope());
-  const [profile, setProfile] = useState<ProfileId>(activeProfileId);
+function ProfileField({ value, onChange }: { value: ProfileId; onChange: (id: ProfileId) => void }) {
   const hasProject = useProject((s) => !!s.project);
   const settings = useProject((s) => s.settings);
   const profiles = useMemo(
@@ -58,6 +56,31 @@ function InspectCodeDialog({ onClose }: { onClose: () => void }) {
       })),
     [hasProject, settings],
   );
+  return (
+    <div className={styles.fieldRow}>
+      <span>
+        <T>Inspection profile:</T>
+      </span>
+      <Select
+        className={styles.grow}
+        aria-label="Inspection profile"
+        value={value}
+        options={profiles}
+        onChange={onChange}
+      />
+      <Button
+        aria-label="Configure inspections"
+        onClick={() => void executeAction("file.settings", "editor.inspections")}
+      >
+        …
+      </Button>
+    </div>
+  );
+}
+
+function InspectCodeDialog({ onClose }: { onClose: () => void }) {
+  const [scope, setScope] = useState<ScopeChoice>(() => defaultScope());
+  const [profile, setProfile] = useState<ProfileId>(activeProfileId);
   const ok = () => {
     onClose();
     void runInspection(scope, profile);
@@ -75,24 +98,7 @@ function InspectCodeDialog({ onClose }: { onClose: () => void }) {
     >
       <div className={styles.form}>
         <ScopeFields name="inspect-scope" value={scope} onChange={setScope} />
-        <div className={styles.fieldRow}>
-          <span>
-            <T>Inspection profile:</T>
-          </span>
-          <Select
-            className={styles.grow}
-            aria-label="Inspection profile"
-            value={profile}
-            options={profiles}
-            onChange={setProfile}
-          />
-          <Button
-            aria-label="Configure inspections"
-            onClick={() => void executeAction("file.settings", "editor.inspections")}
-          >
-            …
-          </Button>
-        </div>
+        <ProfileField value={profile} onChange={setProfile} />
         <div className={styles.hint}>
           <T>Files are checked by their language servers; files without one are skipped.</T>
         </div>
@@ -102,57 +108,41 @@ function InspectCodeDialog({ onClose }: { onClose: () => void }) {
 }
 
 interface InspectionChoice {
+  target: InspectionTarget;
   label: string;
   detail: string;
-  target: InspectionTarget;
 }
 
-/** The inspections to offer: the built-in checks, and each diagnostic code reported so far. */
-function inspectionChoices(): InspectionChoice[] {
-  const seen = new Map<string, InspectionChoice>();
-  for (const b of BUILTIN_INSPECTIONS) {
-    if (b.byCode) continue;
-    seen.set(b.producer, { label: b.name, detail: b.group, target: { producer: b.producer } });
-  }
-  for (const c of seenDiagnosticCodes()) {
-    const key = `${c.producer}\u0000${c.code}`;
-    if (!seen.has(key)) {
-      seen.set(key, {
-        label: `${c.producer}: ${c.code}`,
-        detail: c.source || c.producer,
-        target: { producer: c.producer, code: c.code },
-      });
-    }
-  }
-  return [...seen.values()].sort((a, b) => a.label.localeCompare(b.label));
+/** The language servers that have reported something, each followed by its codes: Inspect Code runs no other inspections. */
+export function inspectionChoices(): InspectionChoice[] {
+  const own = new Set(BUILTIN_INSPECTIONS.flatMap((b) => [b.producer, b.id]));
+  const codes = seenDiagnosticCodes().filter(
+    ({ producer, code }) => !own.has(producer) && !own.has(code) && !producer.startsWith("plugin:"),
+  );
+  return [...new Set(codes.map((c) => c.producer))]
+    .sort((a, b) => a.localeCompare(b))
+    .flatMap((producer) => [
+      { target: { producer }, label: producer, detail: tx("All problems") },
+      ...codes
+        .filter((c) => c.producer === producer)
+        .sort((a, b) => a.code.localeCompare(b.code))
+        .map(({ code }) => ({ target: { producer, code }, label: code, detail: producer })),
+    ]);
 }
 
 function RunInspectionByNameDialog({ onClose }: { onClose: () => void }) {
   const [scope, setScope] = useState<ScopeChoice>(() => defaultScope());
   const [profile, setProfile] = useState<ProfileId>(activeProfileId);
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<InspectionChoice | null>(null);
-  const hasProject = useProject((s) => !!s.project);
-  const settings = useProject((s) => s.settings);
-  const profiles = useMemo(
-    () =>
-      listProfiles(validateInspections(settings?.inspections), hasProject).map((p) => ({
-        value: p.id,
-        label: p.label,
-        detail: p.level === "project" ? "Project" : "IDE",
-      })),
-    [hasProject, settings],
-  );
+  const [active, setActive] = useState(0);
+  const listId = useId();
   const choices = useMemo(() => inspectionChoices(), []);
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return choices;
-    return choices.filter((c) => `${c.label} ${c.detail}`.toLowerCase().includes(q));
-  }, [choices, query]);
-  const ok = () => {
-    if (!selected) return;
+  const q = query.trim().toLowerCase();
+  const shown = choices.filter((c) => `${c.label} ${c.detail}`.toLowerCase().includes(q));
+  const run = (choice: InspectionChoice | undefined) => {
+    if (!choice) return;
     onClose();
-    void runInspection(scope, profile, selected.target);
+    void runInspection(scope, profile, choice.target);
   };
   return (
     <Dialog
@@ -161,55 +151,60 @@ function RunInspectionByNameDialog({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       width={460}
       buttons={[
-        { label: "Run", role: "default", disabled: !selected, onClick: ok },
+        { label: "Run", role: "default", disabled: !shown[active], onClick: () => run(shown[active]) },
         { label: "Cancel", role: "cancel" },
       ]}
     >
       <div className={styles.form}>
-        <ScopeFields name="inspection-by-name-scope" value={scope} onChange={setScope} />
-        <div className={styles.fieldRow}>
-          <span>
-            <T>Inspection profile:</T>
-          </span>
-          <Select
-            className={styles.grow}
-            aria-label="Inspection profile"
-            value={profile}
-            options={profiles}
-            onChange={setProfile}
-          />
-          <Button
-            aria-label="Configure inspections"
-            onClick={() => void executeAction("file.settings", "editor.inspections")}
-          >
-            …
-          </Button>
-        </div>
         <Input
-          className={styles.inspectionFilter}
+          autoFocus
           value={query}
-          placeholder="Filter inspections"
-          aria-label="Filter inspections"
-          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Inspection"
+          aria-label="Inspection"
+          aria-controls={listId}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActive(0);
+          }}
+          onKeyDown={(e) => {
+            const next = listNavigate(e.key === "ArrowUp" || e.key === "ArrowDown" ? e.key : "", {
+              items: shown,
+              active,
+            });
+            if (next === null) return;
+            e.preventDefault();
+            setActive(next);
+          }}
         />
-        <div className={styles.inspectionList} role="listbox" aria-label="Inspection">
-          {shown.map((c) => (
-            <button
-              key={`${c.target.producer}\u0000${c.target.code ?? ""}`}
-              type="button"
-              role="option"
-              aria-selected={selected === c}
-              className={clsx(styles.inspectionRow, selected === c && styles.inspectionRowActive)}
-              onClick={() => setSelected(c)}
-            >
-              <span>{c.label}</span>
-              <span className={styles.inspectionRowDetail}>{c.detail}</span>
-            </button>
-          ))}
-          {!shown.length && <div className={styles.hint}>No inspection matches.</div>}
-        </div>
+        <List
+          id={listId}
+          className={styles.inspectionList}
+          aria-label="Inspections"
+          items={shown}
+          getKey={({ target }) => `${target.producer}\u0000${target.code ?? ""}`}
+          activeIndex={active}
+          onActiveChange={setActive}
+          onActivate={run}
+          renderItem={({ label, detail }) => (
+            <span className={styles.inspectionRow}>
+              <span>{label}</span>
+              <span className={styles.inspectionDetail}>{detail}</span>
+            </span>
+          )}
+          empty={
+            <div className={styles.hint}>
+              {choices.length ? (
+                <T>No matching inspections</T>
+              ) : (
+                <T>Inspections are listed once a language server has reported a problem.</T>
+              )}
+            </div>
+          }
+        />
+        <ScopeFields name="inspection-by-name-scope" value={scope} onChange={setScope} />
+        <ProfileField value={profile} onChange={setProfile} />
         <div className={styles.hint}>
-          <T>Only the chosen inspection runs; a severity the profile sets for it still applies.</T>
+          <T>An inspection that the profile turns off runs too. The profile sets its severity.</T>
         </div>
       </div>
     </Dialog>

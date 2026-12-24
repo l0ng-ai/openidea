@@ -8938,5 +8938,13 @@
   "Cannot generate a DTD": "Cannot generate a DTD",
   "The file already has a DOCTYPE.": "The file already has a DOCTYPE.",
   "The file is not well-formed XML. Fix its errors first.": "The file is not well-formed XML. Fix its errors first.",
-  "Shows a chooser of the targets given as its argument (e.g. the classes a console link can mean).": "Shows a chooser of the targets given as its argument (e.g. the classes a console link can mean)."
+  "Shows a chooser of the targets given as its argument (e.g. the classes a console link can mean).": "Shows a chooser of the targets given as its argument (e.g. the classes a console link can mean).",
+  "Run Inspection by Name…": "Run Inspection by Name…",
+  "Run Inspection by Name": "Run Inspection by Name",
+  "All problems": "All problems",
+  "Inspections": "Inspections",
+  "No matching inspections": "No matching inspections",
+  "Inspections are listed once a language server has reported a problem.": "Inspections are listed once a language server has reported a problem.",
+  "An inspection that the profile turns off runs too. The profile sets its severity.": "An inspection that the profile turns off runs too. The profile sets its severity.",
+  "Inspection": "Inspection"
 }

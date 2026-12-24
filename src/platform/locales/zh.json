@@ -590,6 +590,7 @@
   "menu.code.expandDocComments": "展开文档注释",
   "menu.code.collapseDocComments": "折叠文档注释",
   "menu.analyze.inspectFile": "检查当前文件",
+  "menu.analyze.runInspectionByName": "按名称运行检查…",
   "menu.project.copyElement": "复制…",
   "menu.run.chooseDebugConfig": "调试…",
   "menu.debug.quickEvaluate": "快速计算表达式",
