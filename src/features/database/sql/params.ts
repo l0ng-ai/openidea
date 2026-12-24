@@ -41,6 +41,9 @@ export function findParams(text: string, driver: DbDriver, numbered = 0): SqlPar
       if (driver === "sqlServer" && t.text.startsWith("@")) return;
       // Snowflake `@stage` references, `$1` columns, `$name` session variables and `file://` locations.
       if (driver === "snowflake" && /^[@$]|^\w+:\/\//.test(t.text)) return;
+      // PostgreSQL's only `@` is the absolute-value operator; Oracle's `@` names a
+      // database link. Neither dialect has `@name` parameters.
+      if ((driver === "postgres" || driver === "oracle") && t.text.startsWith("@")) return;
       if (toks[i - 1]?.text === "@") return;
       out.push({ name: t.text, from: t.from, to: t.to });
     } else if (t.kind === "punct" && t.text === "?" && driver !== "postgres") {

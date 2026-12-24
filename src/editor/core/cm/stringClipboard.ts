@@ -7,12 +7,16 @@ import type { SyntaxNode } from "@lezer/common";
 const JSX = new Set(["javascriptreact", "typescriptreact"]);
 const JS = new Set([...JSX, "javascript", "typescript"]);
 const LANGUAGES = new Set([...JS, "java", "kotlin", "python", "rust", "go", "c", "cpp", "csharp", "swift"]);
+const BYTE_LANGUAGES = new Set(["go", "c", "cpp"]);
+const BYTE_ESCAPE = /^\\[x0-7]/;
 
 interface PlainString {
   quote: string;
   language: string;
   /** `\/` is an escape: a JavaScript string, not one of a language embedded in a template literal. */
   slash: boolean;
+  /** `\xC3` and `\303` are bytes of UTF-8 text, not code points. */
+  bytes: boolean;
   /** Indentation of the following lines when a multi-line paste becomes a `+` concatenation, else null. */
   splitIndent: string | null;
 }
@@ -126,6 +130,38 @@ function readEscape(text: string, at: number, language: string, slash = false): 
   return { end, value: text.slice(at, end) };
 }
 
+/** The character whose UTF-8 bytes are written as escapes from `at`; bytes that form none stay as written. */
+function readBytes(text: string, at: number, language: string): { end: number; value: string } {
+  const bytes: number[] = [];
+  let end = at;
+  let length = 1;
+  while (bytes.length < length && BYTE_ESCAPE.test(text.slice(end, end + 2))) {
+    const escape = readEscape(text, end, language);
+    // An invalid escape comes back as its source text, longer than one character.
+    if (escape.value.length > 1 || escape.value > "\xff") break;
+    const byte = escape.value.charCodeAt(0);
+    if (!bytes.length) length = byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+    bytes.push(byte);
+    end = escape.end;
+  }
+  try {
+    if (bytes.length)
+      return { end, value: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new Uint8Array(bytes)) };
+  } catch {
+    // Not UTF-8.
+  }
+  end = readEscape(text, at, language).end;
+  return { end, value: text.slice(at, end) };
+}
+
+/** Whether an `L`, `u` or `U` prefix on another part of a C concatenation makes this part wide too. */
+function wideConcatenation(state: EditorState, { parent }: SyntaxNode): boolean {
+  if (parent?.name !== "ConcatenatedString") return false;
+  for (let part = parent.firstChild; part; part = part.nextSibling)
+    if (/^[LuU]R?"/.test(state.sliceDoc(part.from, part.from + 3))) return true;
+  return false;
+}
+
 /** Whether a C# or Swift token that looks like a plain string is a part of another literal or of a directive. */
 function partOfOtherLiteral(state: EditorState, node: SyntaxNode, language: string): boolean {
   const line = state.doc.lineAt(node.from);
@@ -185,7 +221,8 @@ function plainStringAt(state: EditorState, from: number, to: number, language: s
         js && concatenable(state, node)
           ? /^\s*/.exec(state.doc.lineAt(from).text)![0] + indentString(state, getIndentUnit(state))
           : null;
-      return { quote, language, slash: js, splitIndent };
+      const bytes = BYTE_LANGUAGES.has(language) && !wideConcatenation(state, node);
+      return { quote, language, slash: js, bytes, splitIndent };
     }
     if (!node.parent) return null;
     node = node.parent;
@@ -226,7 +263,9 @@ function unescapeText(text: string, literal: PlainString): string {
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== "\\") out += text[i];
     else {
-      const escape = readEscape(text, i, literal.language, literal.slash);
+      const { language, slash } = literal;
+      const isByte = literal.bytes && BYTE_ESCAPE.test(text.slice(i, i + 2));
+      const escape = isByte ? readBytes(text, i, language) : readEscape(text, i, language, slash);
       out += escape.value;
       i = escape.end - 1;
     }

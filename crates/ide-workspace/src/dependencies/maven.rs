@@ -20,6 +20,19 @@ struct SearchDocs {
 struct SearchDoc {
     g: String,
     a: String,
+    #[serde(rename = "latestVersion", default)]
+    latest_version: Option<String>,
+    #[serde(rename = "versionCount", default)]
+    version_count: u32,
+}
+
+/// One coordinate returned by Maven Central's search endpoint (`g`, `a`, and
+/// optional `latestVersion`), used for `<artifactId>` completion + backfill.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchArtifact {
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: Option<String>,
 }
 
 /// Percent-encodes a query value; repository coordinates are ASCII words with
@@ -58,6 +71,13 @@ pub fn artifacts_url(group: &str, prefix: &str) -> Option<String> {
         let tail = if prefix.is_empty() { String::new() } else { format!("%20AND%20a:{}*", encoded(prefix)) };
         format!("https://search.maven.org/solrsearch/select?q=g:%22{}%22{tail}&rows=30&wt=json", encoded(group))
     })
+}
+
+/// The search endpoint querying artifacts across all groups matching a typed
+/// `artifactId` prefix (`a:lombok*`), used when `<groupId>` is not filled yet.
+pub fn artifacts_by_prefix_url(prefix: &str) -> Option<String> {
+    part(prefix, 100)
+        .then(|| format!("https://search.maven.org/solrsearch/select?q=a:{}*&rows=40&wt=json", encoded(prefix)))
 }
 
 /// Repository bases the IDE reads version metadata from.
@@ -150,6 +170,98 @@ pub fn parse_search_artifacts(text: &str) -> Option<Vec<String>> {
         }
     }
     Some(out)
+}
+
+fn clean_version(version: Option<String>) -> Option<String> {
+    version.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty() && v.len() <= 100 && !v.contains('\t'))
+}
+
+/// Distinct `(artifactId, latestVersion)` pairs from a group-scoped search response,
+/// in response order.
+pub fn parse_search_artifacts_with_versions(text: &str) -> Option<Vec<(String, Option<String>)>> {
+    let docs: SearchResponse = serde_json::from_str(text).ok()?;
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    for doc in docs.docs.docs {
+        if doc.a.is_empty() || doc.a.len() > 100 || doc.a.contains('\t') {
+            continue;
+        }
+        let version = clean_version(doc.latest_version);
+        if let Some((_, existing)) = out.iter_mut().find(|(a, _)| a == &doc.a) {
+            if existing.is_none() {
+                *existing = version;
+            }
+        } else {
+            out.push((doc.a, version));
+        }
+    }
+    Some(out)
+}
+
+/// Distinct `(groupId, artifactId, latestVersion)` coordinates from a cross-group
+/// `a:<prefix>*` search response, ranking exact `artifactId == prefix` matches and
+/// more widely released artifacts (`versionCount`) first.
+pub fn parse_search_artifact_entries(text: &str, prefix: &str) -> Option<Vec<SearchArtifact>> {
+    let docs: SearchResponse = serde_json::from_str(text).ok()?;
+    let mut entries: Vec<(bool, u32, usize, SearchArtifact)> = Vec::new();
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    for (idx, doc) in docs.docs.docs.into_iter().enumerate() {
+        if doc.g.is_empty()
+            || doc.g.len() > 200
+            || doc.g.contains('\t')
+            || doc.a.is_empty()
+            || doc.a.len() > 100
+            || doc.a.contains('\t')
+        {
+            continue;
+        }
+        if !seen.insert((doc.g.clone(), doc.a.clone())) {
+            continue;
+        }
+        let exact = doc.a == prefix;
+        entries.push((
+            exact,
+            doc.version_count,
+            idx,
+            SearchArtifact { group_id: doc.g, artifact_id: doc.a, version: clean_version(doc.latest_version) },
+        ));
+    }
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
+    Some(entries.into_iter().map(|(_, _, _, item)| item).collect())
+}
+
+/// Encodes `(artifactId, latestVersion)` into one `VersionCache` string entry
+/// (plain `artifactId` remains valid when decoded).
+pub fn encode_artifact_version(artifact: &str, version: Option<&str>) -> String {
+    match version {
+        Some(v) if !v.is_empty() => format!("{artifact}\t{v}"),
+        _ => artifact.to_owned(),
+    }
+}
+
+/// Decodes a `VersionCache` string written by [`encode_artifact_version`] (or legacy plain `artifactId`).
+pub fn decode_artifact_version(entry: &str) -> (&str, Option<&str>) {
+    match entry.split_once('\t') {
+        Some((artifact, version)) if !version.is_empty() => (artifact, Some(version)),
+        Some((artifact, _)) => (artifact, None),
+        None => (entry, None),
+    }
+}
+
+/// Encodes a [`SearchArtifact`] into one `VersionCache` string entry.
+pub fn encode_artifact_entry(item: &SearchArtifact) -> String {
+    match item.version.as_deref() {
+        Some(v) if !v.is_empty() => format!("{}\t{}\t{v}", item.group_id, item.artifact_id),
+        _ => format!("{}\t{}", item.group_id, item.artifact_id),
+    }
+}
+
+/// Decodes a `VersionCache` string written by [`encode_artifact_entry`].
+pub fn decode_artifact_entry(entry: &str) -> Option<SearchArtifact> {
+    let mut parts = entry.split('\t');
+    let group_id = parts.next().filter(|s| !s.is_empty())?.to_owned();
+    let artifact_id = parts.next().filter(|s| !s.is_empty())?.to_owned();
+    let version = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+    Some(SearchArtifact { group_id, artifact_id, version })
 }
 
 /// The `<versions>` of an artifact's `maven-metadata.xml`, newest first (the
@@ -286,7 +398,52 @@ mod tests {
             {"g":"org.example","a":"lib-other"}]}}"#;
         assert_eq!(parse_search_groups(doc).unwrap(), ["org.example"]);
         assert_eq!(parse_search_artifacts(doc).unwrap(), ["lib", "lib-other"]);
+        assert_eq!(
+            parse_search_artifacts_with_versions(doc).unwrap(),
+            [("lib".to_owned(), Some("2.0".to_owned())), ("lib-other".to_owned(), None)]
+        );
         assert_eq!(parse_search_groups("not json"), None);
+    }
+
+    #[test]
+    fn artifact_prefix_search_ranks_exact_and_popular_coordinates_first() {
+        assert_eq!(
+            artifacts_by_prefix_url("lombok").as_deref(),
+            Some("https://search.maven.org/solrsearch/select?q=a:lombok*&rows=40&wt=json")
+        );
+        assert_eq!(artifacts_by_prefix_url(""), None);
+        assert_eq!(artifacts_by_prefix_url("lom bok"), None);
+
+        let doc = r#"{"response":{"numFound":4,"docs":[
+            {"g":"io.freefair.gradle","a":"lombok-plugin","latestVersion":"8.14","versionCount":33},
+            {"g":"org.openrewrite.tools","a":"lombok","latestVersion":"1.18.37","versionCount":1},
+            {"g":"org.projectlombok","a":"lombok","latestVersion":"1.18.38","versionCount":55},
+            {"g":"org.projectlombok","a":"lombok","latestVersion":"1.18.38","versionCount":55}]}}"#;
+        let entries = parse_search_artifact_entries(doc, "lombok").unwrap();
+        assert_eq!(
+            entries,
+            vec![
+                SearchArtifact {
+                    group_id: "org.projectlombok".into(),
+                    artifact_id: "lombok".into(),
+                    version: Some("1.18.38".into()),
+                },
+                SearchArtifact {
+                    group_id: "org.openrewrite.tools".into(),
+                    artifact_id: "lombok".into(),
+                    version: Some("1.18.37".into()),
+                },
+                SearchArtifact {
+                    group_id: "io.freefair.gradle".into(),
+                    artifact_id: "lombok-plugin".into(),
+                    version: Some("8.14".into()),
+                },
+            ]
+        );
+        let encoded = encode_artifact_entry(&entries[0]);
+        assert_eq!(decode_artifact_entry(&encoded), Some(entries[0].clone()));
+        assert_eq!(decode_artifact_version(&encode_artifact_version("lib", Some("2.0"))), ("lib", Some("2.0")));
+        assert_eq!(decode_artifact_version("legacy-plain"), ("legacy-plain", None));
     }
 
     #[test]

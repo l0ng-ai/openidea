@@ -111,6 +111,10 @@
                 "pages": ["en/guide/settings", "en/guide/keymap", "en/guide/themes", "en/guide/locale"]
               },
               {
+                "group": "Account",
+                "pages": ["en/guide/account", "en/policies/privacy", "en/policies/reviews"]
+              },
+              {
                 "group": "Reference",
                 "pages": [
                   "en/reference/cli",
@@ -345,6 +349,10 @@
               {
                 "group": "定制",
                 "pages": ["zh/guide/settings", "zh/guide/keymap", "zh/guide/themes", "zh/guide/locale"]
+              },
+              {
+                "group": "账户",
+                "pages": ["zh/guide/account", "zh/policies/privacy", "zh/policies/reviews"]
               },
               {
                 "group": "参考",

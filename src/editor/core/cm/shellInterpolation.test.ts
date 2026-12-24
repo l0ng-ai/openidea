@@ -82,6 +82,42 @@ describe("shell interpolation", () => {
       expect(codeAfter(script), script).toBe(true);
   });
 
+  it("reads << in the subscript of an assigned array element as a shift", () => {
+    const result = tokens("flags[1<<2]=x");
+    expect(result).toContainEqual(token("<<", tags.operator));
+    expect(result).toContainEqual(token("2", tags.number));
+    for (const script of [
+      "a[1 << 2]+=5",
+      "  a[b[0]<<2]=5",
+      'a["$i"<<1]=5',
+      "a[$((i + 1))<<1]=5",
+      "a[$i<<1]=5",
+      "a[$(id -u)<<1]=5",
+      "if true; then a[i<<1]=5; fi",
+      "x=$(a[1<<2]=5; id)",
+    ])
+      expect(codeAfter(script), script).toBe(true);
+  });
+
+  it("still reads a heredoc after an array element or a bracket", () => {
+    for (const script of [
+      "a[0]=1; cat <<E",
+      "echo a[1<<E]=5",
+      "echo do a[1<<E]",
+      'x "; a[" <<E',
+      "a[0]=$(cat <<E",
+      "a[$(wc -l <<E) + ${b[0]}]=5",
+      "a[`wc -l <<E` + 1]=5",
+    ]) {
+      expect(tokens(script), script).not.toContainEqual(token("<<", tags.operator));
+      expect(codeAfter(script), script).toBe(false);
+    }
+  });
+
+  it("keeps a here-string in a subscript whole", () => {
+    expect(tokens('a[$(wc -c <<<"$x")]=5')).toContainEqual(token("<<<", tags.operator));
+  });
+
   it("still reads a heredoc in nested subshells and next to arithmetic", () => {
     for (const script of [
       "((cat <<E); (id))",

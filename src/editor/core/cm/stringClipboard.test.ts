@@ -515,6 +515,51 @@ describe("string clipboard", () => {
     expect(copiedText(view.state)).toBe(expected);
   });
 
+  it.each([
+    ["two-byte hex", "\\xC3\\xA9t\\xC3\\xA9", "été"],
+    ["two-byte octal", "\\303\\251", "é"],
+    ["hex and octal mixed", "\\xC3\\251", "é"],
+    ["three and four bytes", "\\xE4\\xBD\\xA0\\xF0\\x9F\\x98\\x80", "你😀"],
+    ["ASCII", "\\x21\\101", "!A"],
+    ["a byte order mark", "\\xEF\\xBB\\xBFz", "\ufeffz"],
+    ["a universal name between bytes", "\\xC3\\xA9\\u00e9\\xC3\\xA9", "ééé"],
+    ["a lone lead byte", "\\xE9!", "\\xE9!"],
+    ["a lone continuation byte", "\\xA9\\x21", "\\xA9!"],
+    ["a sequence cut short", "\\xE4\\xBD\\x21", "\\xE4\\xBD!"],
+    ["an overlong form", "\\xC0\\x80", "\\xC0\\x80"],
+    ["a surrogate", "\\xED\\xA0\\x80", "\\xED\\xA0\\x80"],
+    ["a universal name after a lead byte", "\\xC3\\u00a9", "\\xC3©"],
+    ["an escaped backslash", "\\\\xC3\\\\xA9", "\\xC3\\xA9"],
+  ])("C, C++ and Go read byte escapes as UTF-8: %s", async (_, text, expected) => {
+    const copied = [
+      ["C", "c"],
+      ["C++", "cpp"],
+      ["Go", "go"],
+    ].map(async ([mode, language]) => {
+      const view = await make(mode!, language!, `value = "«${text}»"`);
+      return copiedText(view.state);
+    });
+    expect(await Promise.all(copied)).toEqual([expected, expected, expected]);
+  });
+
+  it.each([
+    ["half of a character", "C", "c", 'value = "«\\xC3»\\xA9"', "\\xC3"],
+    ["a C hex escape takes every digit", "C", "c", 'value = "«\\xC3\\xA9b»"', "\\xC3\\xA9b"],
+    ["a C hex escape larger than a byte", "C", "c", 'value = "«\\x1F600»"', "\\x1F600"],
+    ["a Go octal escape larger than a byte", "Go", "go", 'value = "«\\400\\x5c»"', "\\400\\"],
+    ["a Go hex escape takes two digits", "Go", "go", 'value = "«\\xC3\\xA9b»"', "éb"],
+    ["a part of a wide C++ string", "C++", "cpp", 'value = L"a" "«\\xE9\\x20AC»";', "é€"],
+    ["a part before a wide raw one", "C++", "cpp", 'value = "«\\xE9»" uR"(a)";', "é"],
+    ["a part of a u8 string", "C++", "cpp", 'value = u8"a" "«\\xC3\\xA9»";', "é"],
+    ["a part of a plain C string", "C", "c", 'value = "a" "«\\xC3\\xA9»";', "é"],
+    ["Python escapes are code points", "Python", "python", 'value = "«\\xC3\\xA9»"', "Ã©"],
+    ["JavaScript escapes are code points", "JavaScript", "javascript", 'value = "«\\xC3\\xA9»"', "Ã©"],
+    ["Java octal escapes are code points", "Java", "java", 'value = "«\\303\\251»"', "Ã©"],
+  ])("copies byte escapes: %s", async (_, mode, language, source, expected) => {
+    const view = await make(mode, language, source);
+    expect(copiedText(view.state)).toBe(expected);
+  });
+
   it("handles native paste, copy, cut and rich copy consistently", async () => {
     const view = await make("JavaScript", "javascript", 'value = "|"');
     const paste = new Event("paste", { bubbles: true, cancelable: true });

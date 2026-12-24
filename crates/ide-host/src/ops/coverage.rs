@@ -157,10 +157,7 @@ pub async fn coverage_write_report(
 ) -> IdeResult<IpcPath> {
     let project = host.project(window)?;
     blocking(move || {
-        let dir = match dir.strip_prefix("~") {
-            Ok(rest) => std::env::home_dir().ok_or_else(|| IdeError::not_found("no home directory"))?.join(rest),
-            Err(_) => project.root.join(&dir),
-        };
+        let dir = output_dir(&project.root, &dir)?;
         let roots: Vec<PathBuf> = std::iter::once(project.root.clone())
             .chain(project.content_roots())
             .filter_map(|root| ide_core::canonicalize(root).ok())
@@ -170,12 +167,24 @@ pub async fn coverage_write_report(
             super::fs::inside_any_root(&real, &roots).then(|| project.text_of(path).ok())?.filter(|t| !t.is_empty())
         };
         let index = ide_coverage::write_report(&suite, &name, &project.root, &dir, text)?;
-        // Without `..` and links, which the built-in web server refuses, and under the root as the UI knows it.
-        let real = ide_core::canonicalize(&index)?;
-        let root = ide_core::canonicalize(&project.root)?;
-        Ok(real.strip_prefix(&root).map_or_else(|_| real.clone(), |rest| project.root.join(rest)).into())
+        Ok(browsable(&project.root, &index)?.into())
     })
     .await
+}
+
+/// The folder typed as `dir`: under the home folder after `~`, else relative to the project.
+pub(super) fn output_dir(root: &Path, dir: &Path) -> IdeResult<PathBuf> {
+    Ok(match dir.strip_prefix("~") {
+        Ok(rest) => std::env::home_dir().ok_or_else(|| IdeError::not_found("no home directory"))?.join(rest),
+        Err(_) => root.join(dir),
+    })
+}
+
+/// `path` without `..` and links, which the built-in web server refuses, and under the root as the UI knows it.
+pub(super) fn browsable(root: &Path, path: &Path) -> IdeResult<PathBuf> {
+    let real = ide_core::canonicalize(path)?;
+    let canonical_root = ide_core::canonicalize(root)?;
+    Ok(real.strip_prefix(&canonical_root).map_or_else(|_| real.clone(), |rest| root.join(rest)))
 }
 
 ide_command::domain!(coverage: coverage_collect, coverage_import, coverage_prepare, coverage_write_report);
