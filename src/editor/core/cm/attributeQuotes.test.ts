@@ -12,6 +12,7 @@ import { angular } from "./angular";
 import { django } from "./django";
 import { freemarker } from "./freemarker";
 import { goHtml } from "./gohtml";
+import { gsp } from "./gsp";
 import { jinjaHtml } from "./jinja";
 import { jsp } from "./jsp";
 import { prefsExtension } from "./prefs";
@@ -38,6 +39,7 @@ const GRAMMARS: Record<string, Extension> = {
   twig: twig(),
   freemarker: freemarker(),
   jsp: jsp(),
+  gsp: gsp(),
   razor: razor(),
 };
 
@@ -122,6 +124,7 @@ describe("= after an attribute name", () => {
     for (const name of ["[class.on]", "(click)", "[(ngModel)]", "*ngIf"])
       expect(typed(`<app ${name}|></app>`, "=", "html", { grammar: angular() }), name).toBe(`<app ${name}="|"></app>`);
     expect(typed("<p th:text|></p>", "=", "html", { grammar: thymeleafSupport() })).toBe('<p th:text="|"></p>');
+    expect(typed("<g:link action| />", "=", "gsp")).toBe('<g:link action="|" />');
   });
 
   it("types a plain = elsewhere", () => {
@@ -144,6 +147,7 @@ describe("= after an attribute name", () => {
     ])
       expect(typed(text, "="), text).toBe(text.replace("|", "=|"));
     expect(typed("<div <?php $a| ?>>", "=", "php")).toBe("<div <?php $a=| ?>>");
+    expect(typed("<p><% def a| %></p>", "=", "gsp")).toBe("<p><% def a=| %></p>");
     expect(typed("<#assign x|>", "=", "freemarker")).toBe("<#assign x=|>");
     expect(typed("<@card title| />", "=", "freemarker")).toBe("<@card title=| />");
     expect(typed('<div class="{% if a| %}">', "=", "django-html")).toBe('<div class="{% if a=| %}">');

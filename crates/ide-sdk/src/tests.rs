@@ -670,6 +670,25 @@ fn rust_analyzer_check_command_and_toolchain() {
 }
 
 #[test]
+fn rust_analyzer_gets_the_chosen_cargo_features() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("src")).unwrap();
+    std::fs::write(tmp.path().join("src/lib.rs"), "").unwrap();
+    let manifest = "[package]\nname = 'app'\nversion = '0.1.0'\nedition = '2021'\n[features]\nextra = []\n";
+    std::fs::write(tmp.path().join("Cargo.toml"), manifest).unwrap();
+    let mut s = Settings::default();
+    let configured = |s: &Settings| {
+        let mut cfg = server("rust-analyzer");
+        configure_server(&mut cfg, tmp.path(), tmp.path(), s);
+        cfg.initialization_options.map(|o| serde_json::to_value(o).unwrap())
+    };
+    assert_eq!(configured(&s), None);
+    s.languages.rust.cargo_features.insert("app".into(), vec!["extra".into()]);
+    let cargo = serde_json::json!({ "noDefaultFeatures": false, "features": ["extra"] });
+    assert_eq!(configured(&s), Some(serde_json::json!({ "cargo": cargo })));
+}
+
+#[test]
 fn typescript_workspace_version() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = tmp.path().join("node_modules/typescript/lib");
