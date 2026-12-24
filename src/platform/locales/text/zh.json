@@ -15866,5 +15866,8 @@
   "Select Schema File…": "选择 Schema 文件…",
   "Set by $schema in the file": "由文件中的 $schema 指定",
   "The file is outside the project": "该文件在项目之外",
-  "Select JSON Schema": "选择 JSON Schema"
+  "Select JSON Schema": "选择 JSON Schema",
+  "Copy Response Body": "复制响应正文",
+  "Copied the response body": "已复制响应正文",
+  "Copied the response body (truncated)": "已复制响应正文（已截断）"
 }

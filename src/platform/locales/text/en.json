@@ -9088,5 +9088,9 @@
   "Select Schema File…": "Select Schema File…",
   "Set by $schema in the file": "Set by $schema in the file",
   "The file is outside the project": "The file is outside the project",
-  "Select JSON Schema": "Select JSON Schema"
+  "Select JSON Schema": "Select JSON Schema",
+  "Cannot access the clipboard": "Cannot access the clipboard",
+  "Copy Response Body": "Copy Response Body",
+  "Copied the response body": "Copied the response body",
+  "Copied the response body (truncated)": "Copied the response body (truncated)"
 }
