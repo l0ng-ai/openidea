@@ -1966,8 +1966,8 @@ impl LspManager {
                     for a in
                         d.servers.iter_mut().filter(|a| a.server.id == server.id && a.opened_gen != Some(generation))
                     {
-                        if open_close && let Err(e) = peer.notify("textDocument/didOpen", params.clone()) {
-                            tracing::debug!("{}: didOpen: {e}", server.name);
+                        if open_close {
+                            user_did_open(&server, &run, &d.path, &d.uri, params.clone());
                         }
                         a.opened_gen = Some(generation);
                         reopened.push(*id);
@@ -6813,8 +6813,12 @@ impl LspManager {
     /// A server enabled again shadows the fallbacks attached in its place, and a
     /// fallback that took over may replace a server attached earlier: they leave the
     /// open documents, and stop once no document uses them. So do the servers of a
-    /// loose file that is no longer trusted.
+    /// loose file that is no longer trusted. A document whose project got another instance
+    /// (a build left the shared java-analyzer) leaves the former one, which keeps running
+    /// as it does when the document closes.
     async fn detach_shadowed_fallbacks(&self) {
+        // As in `attach_fallbacks`: no other pass moves a document between the choice and the move.
+        let gate = self.injections.gate.lock();
         let open: Vec<(DocId, LanguageId, PathBuf)> = self
             .docs
             .lock()
@@ -6826,14 +6830,21 @@ impl LspManager {
         for (id, language, path) in open {
             let configs = self.language_servers(&language);
             let wanted = self.servers_for(&language, &path);
+            let library = self.is_library(&path);
             let docs = self.docs.lock();
             let Some(d) = docs.get(&id) else { continue };
+            // A library source has no project of its own: it stays on the server it has.
+            let moved = |former: &Server| {
+                let attached = |s: &Arc<Server>| d.servers.iter().any(|a| a.server.id == s.id);
+                !library && wanted.iter().any(|w| w.name == former.name && attached(w))
+            };
             let gone: Vec<ide_core::ServerId> = d
                 .servers
                 .iter()
                 .filter(|a| {
                     !wanted.iter().any(|w| w.id == a.server.id)
                         && (!self.may_serve(&path)
+                            || moved(&a.server)
                             || a.server.config.dynamic_documents
                             || configs.iter().any(|c| (c.fallback || c.joins.is_some()) && c.name == a.server.name)
                             || configs.iter().any(|c| c.replaces.contains(&a.server.name))
@@ -6849,6 +6860,7 @@ impl LspManager {
             return;
         }
         let mut detached: Vec<Arc<Server>> = Vec::new();
+        let mut moved: Vec<(Arc<Server>, PathBuf)> = Vec::new();
         {
             let mut docs = self.docs.lock();
             for (id, gone) in shadowed {
@@ -6857,26 +6869,45 @@ impl LspManager {
                     d.servers.drain(..).partition(|a| gone.contains(&a.server.id));
                 d.servers = staying;
                 for a in leaving {
+                    let successor = d.servers.iter().find(|s| s.server.name == a.server.name).map(|s| s.server.clone());
                     if let Some(run) = a.server.running()
                         && a.opened_gen == Some(run.generation)
                         && (a.server.config.dynamic_documents || run.caps.read().open_close)
-                        && let Err(e) =
-                            run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } }))
                     {
-                        tracing::debug!("{}: didClose: {e}", a.server.name);
+                        if successor.is_some() {
+                            a.server.drop_late_diagnostics(&d.path, run.generation);
+                        }
+                        if let Err(e) =
+                            run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } }))
+                        {
+                            tracing::debug!("{}: didClose: {e}", a.server.name);
+                        }
                     }
+                    a.server.forget_diagnostics(&d.path);
                     self.sink.emit(ide_core::IdeEvent::Diagnostics {
                         path: d.path.clone().into(),
                         source: a.server.name.clone(),
                         items: Vec::new(),
                     });
-                    if !detached.iter().any(|s| s.id == a.server.id) {
+                    if (successor.is_none() || a.server.config.fallback)
+                        && !detached.iter().any(|s| s.id == a.server.id)
+                    {
                         detached.push(a.server);
                     }
+                    moved.extend(successor.map(|s| (s, d.path.clone())));
                 }
             }
             let in_use = |s: &Arc<Server>| docs.values().any(|d| d.servers.iter().any(|a| a.server.id == s.id));
             detached.retain(|s| !in_use(s));
+        }
+        drop(gate);
+        // Clearing what the former server showed also cleared what the new one reported by now.
+        for (server, path) in moved {
+            let items = server.diagnostics_for(&path);
+            if !items.is_empty() {
+                let encoding = server.running().map(|r| r.caps.read().encoding).unwrap_or_default();
+                self.emit_diagnostics(&server, path, items, encoding);
+            }
         }
         if detached.is_empty() {
             return;

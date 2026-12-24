@@ -354,8 +354,14 @@ describe("single-file producers (scratches)", () => {
     const venv = [cfg({ id: "python:module:app", kind: "python", command: ".venv/bin/python", args: ["-m", "app"] })];
     expect(run({ ...scratch("hi.py"), configs: venv })).toMatchObject({ command: "/work/app/.venv/bin/python" });
     expect(run({ path: `${ROOT}/tools/gen.py`, root: ROOT, configs: venv })).toMatchObject({
+      command: "/work/app/.venv/bin/python",
+      args: ["gen.py"],
+      cwd: "tools",
+    });
+    // At the project root the interpreter stays relative.
+    expect(run({ path: `${ROOT}/gen.py`, root: ROOT, configs: venv })).toMatchObject({
       command: ".venv/bin/python",
-      args: ["tools/gen.py"],
+      args: ["gen.py"],
       cwd: null,
     });
     expect(produceContext(scratch("hi.py"), ALL)!.config).toMatchObject({
@@ -384,9 +390,9 @@ describe("single-file producers (scratches)", () => {
     expect(at(`${ROOT}/scripts/gen.py`, relative)).toMatchObject({ args: ["-m", "scripts.gen"], cwd: null });
     // Without relative imports, the file runs as a script.
     expect(at(`${ROOT}/src/tasks/cli.py`, "import argparse\n")).toMatchObject({
-      command: ".venv/bin/python",
-      args: ["src/tasks/cli.py"],
-      cwd: null,
+      command: `${ROOT}/.venv/bin/python`,
+      args: ["cli.py"],
+      cwd: "src/tasks",
     });
   });
 
@@ -410,8 +416,8 @@ describe("single-file producers (scratches)", () => {
       });
       expect(run({ ...input, content: "import argparse\n" }, tools)).toMatchObject({
         command,
-        args: ["pkg/cli.py"],
-        cwd: "backend",
+        args: ["cli.py"],
+        cwd: "backend/pkg",
       });
     }
   });

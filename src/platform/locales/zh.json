@@ -355,6 +355,7 @@
   "menu.refactor.extractParameter": "引入参数…",
   "menu.refactor.extractVariable": "引入变量…",
   "menu.refactor.inline": "内联…",
+  "menu.refactor.invertBoolean": "反转布尔值…",
   "menu.refactor.move": "移动…",
   "menu.refactor.pullMembersUp": "上拉成员…",
   "menu.refactor.pushMembersDown": "下推成员…",

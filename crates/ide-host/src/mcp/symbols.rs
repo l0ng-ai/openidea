@@ -239,7 +239,7 @@ pub fn find_references() -> Tool {
         if let serde_json::Value::Object(map) = &mut value {
             let mut list = |key: &str| match map.remove(key) { Some(serde_json::Value::Array(items)) => items, _ => Vec::new() };
             let (mut locations, mut classified) = (list("locations"), list("classified"));
-            if !paths.is_all() {
+            if !paths.is_unset() {
                 let inside = |l: &serde_json::Value| l["path"].as_str().is_some_and(|p| paths.matches_path(std::path::Path::new(p)));
                 locations.retain(inside);
                 classified.retain(|c| inside(&c["location"]));
@@ -359,7 +359,7 @@ async fn implementations(call: Call) -> IdeResult<Output> {
         .host
         .clone()
         .blocking(move || {
-            let in_scope = |l: &Location| paths.is_all() || (l.uri.is_none() && paths.matches_path(&l.path.0));
+            let in_scope = |l: &Location| paths.is_unset() || (l.uri.is_none() && paths.matches_path(&l.path.0));
             let places = implementation_items(found, in_scope, |p| call.display(p), &call.cancel)?;
             let mut out = serde_json::Map::new();
             Ok((call, page.take(places, &mut out), out))
@@ -476,7 +476,7 @@ async fn type_hierarchy(call: Call) -> IdeResult<Output> {
     call.host
         .clone()
         .blocking(move || {
-            let in_scope = |i: &HierarchyItem| paths.is_all() || (i.uri.is_none() && paths.matches_path(&i.path.0));
+            let in_scope = |i: &HierarchyItem| paths.is_unset() || (i.uri.is_none() && paths.matches_path(&i.path.0));
             let items = type_items(found, in_scope, |p| call.display(p), &call.cancel)?;
             let mut out = serde_json::Map::new();
             let items = page.take(items, &mut out);
@@ -575,7 +575,7 @@ async fn call_hierarchy(call: Call) -> IdeResult<Output> {
         }
         result => result?,
     };
-    if !paths.is_all() {
+    if !paths.is_unset() {
         found.items.retain(|i| i.uri.is_none() && paths.matches_path(&i.path.0));
     }
     let incomplete = found.incomplete;

@@ -5299,6 +5299,7 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "ide-core",
+ "ide-text",
  "ide-vfs",
  "ignore",
  "insta",
