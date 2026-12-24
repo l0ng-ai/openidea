@@ -167,4 +167,51 @@ describe("rails conventions", () => {
     expect(targets.map((t) => t.path)).toEqual(["/app/app/models/base.rb", "/app/app/models/basis.rb"]);
     expect(await railsTargets(path, "", 0, { list: async () => null, read: async () => null })).toEqual([]);
   });
+
+  describe("in a namespace", () => {
+    const app = (...paths: string[]): RailsFs => ({
+      list: async (dir) => {
+        const names = paths.filter((p) => p.slice(0, p.lastIndexOf("/")) === dir).map((p) => p.slice(dir.length + 1));
+        return names.length ? names : null;
+      },
+      read: async (path) => (paths.includes(path) ? "" : null),
+    });
+    const targets = async (path: string, ...paths: string[]) =>
+      (await railsTargets(`/app/${path}`, "", 0, app(...paths.map((p) => `/app/${p}`)))).map((t) =>
+        t.path.slice("/app/".length),
+      );
+
+    it("goes from a controller to the models of its namespace and the ones around it, the closest first", async () => {
+      const path = "app/controllers/shop/admin/users_controller.rb";
+      const own = "app/models/shop/admin/user.rb";
+      const outer = "app/models/shop/user.rb";
+      const top = "app/models/user.rb";
+      expect(await targets(path, top, outer, own)).toEqual([own, outer, top]);
+      expect(await targets(path, own)).toEqual([own]);
+      expect(await targets(path, top)).toEqual([top]);
+      expect(await targets(path, "app/models/admin/user.rb", "app/models/shop/admin/post.rb")).toEqual([]);
+      expect(await targets("app/controllers/users_controller.rb", outer)).toEqual([]);
+    });
+
+    it("goes from a model to the controllers of its namespace and the ones around it, the closest first", async () => {
+      const path = "app/models/shop/admin/user.rb";
+      const own = "app/controllers/shop/admin/users_controller.rb";
+      const outer = "app/controllers/shop/users_controller.rb";
+      const top = "app/controllers/users_controller.rb";
+      expect(await targets(path, top, outer, own)).toEqual([own, outer, top]);
+      expect(await targets(path, top)).toEqual([top]);
+      expect(await targets(path, "app/controllers/admin/users_controller.rb")).toEqual([]);
+    });
+
+    it("goes from a model to the migrations of its table with and without the modules' prefix", async () => {
+      const path = "app/models/shop/admin/user.rb";
+      const own = ["db/migrate/1_create_shop_admin_users.rb", "db/migrate/2_add_a_to_shop_admin_users.rb"];
+      const outer = "db/migrate/3_create_shop_users.rb";
+      const top = "db/migrate/4_create_users.rb";
+      expect(await targets(path, top, outer, ...own)).toEqual([...own, outer, top]);
+      expect(await targets(path, "db/migrate/5_create_admin_users.rb")).toEqual([]);
+      expect(await targets(path, top)).toEqual([top]);
+      expect(await targets("app/models/user.rb", outer, ...own)).toEqual([]);
+    });
+  });
 });

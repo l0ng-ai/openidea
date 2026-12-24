@@ -712,8 +712,9 @@ export function SessionComposer({
   const mentions = useSwarmMentions(coordinates || swarmOn, task.swarm?.swarmId);
   const { recipient: replyProvider, handoff: changingAgent, choices } = replySettings(task, composer);
   const provider = providers.find((p) => p.id === replyProvider);
+  const hidden = useAgents((s) => s.hiddenProviders);
   const agentOptions = providers
-    .filter((p) => p.installed || p.id === task.provider)
+    .filter((p) => p.id === task.provider || (p.installed && !hidden.includes(p.id)))
     .map((p) => ({
       value: p.id,
       label: p.name,

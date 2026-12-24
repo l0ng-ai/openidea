@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { CustomPostfixTemplate } from "./model";
+import type { CustomPostfixTemplate, PostfixTemplateOverride } from "./model";
 import { loadJson, saveJson } from "../storage";
 
 export const POSTFIX_KEY = "openidea.postfix.v1";
@@ -15,6 +15,8 @@ export interface PostfixSettings {
   disabled: string[];
   /** Templates the user added. */
   custom: CustomPostfixTemplate[];
+  /** Edited built-in templates, by id. */
+  overrides: Record<string, PostfixTemplateOverride>;
 }
 
 const DEFAULTS: PostfixSettings = {
@@ -23,19 +25,27 @@ const DEFAULTS: PostfixSettings = {
   showInCompletion: true,
   disabled: [],
   custom: [],
+  overrides: {},
 };
 
 function load(): PostfixSettings {
   const loaded = loadJson(KEY, DEFAULTS);
-  return { ...loaded, custom: Array.isArray(loaded.custom) ? loaded.custom : [] };
+  return {
+    ...loaded,
+    custom: Array.isArray(loaded.custom) ? loaded.custom : [],
+    overrides:
+      loaded.overrides && typeof loaded.overrides === "object" && !Array.isArray(loaded.overrides)
+        ? loaded.overrides
+        : {},
+  };
 }
 
 export const usePostfixSettings = create<PostfixSettings>(() => load());
 
 export function updatePostfixSettings(patch: Partial<PostfixSettings>) {
   usePostfixSettings.setState(patch);
-  const { enabled, expandWithTab, showInCompletion, disabled, custom } = usePostfixSettings.getState();
-  saveJson(KEY, { enabled, expandWithTab, showInCompletion, disabled, custom });
+  const { enabled, expandWithTab, showInCompletion, disabled, custom, overrides } = usePostfixSettings.getState();
+  saveJson(KEY, { enabled, expandWithTab, showInCompletion, disabled, custom, overrides });
 }
 
 export function setPostfixTemplateEnabled(id: string, on: boolean) {
@@ -62,4 +72,19 @@ export function saveCustomPostfixTemplate(template: CustomPostfixTemplate) {
 export function removeCustomPostfixTemplate(id: string) {
   const { custom, disabled } = usePostfixSettings.getState();
   updatePostfixSettings({ custom: custom.filter((t) => t.id !== id), disabled: disabled.filter((d) => d !== id) });
+}
+
+/** Adds or replaces the user's edits of the built-in template with `id`. */
+export function savePostfixOverride(id: string, override: PostfixTemplateOverride) {
+  updatePostfixSettings({ overrides: { ...usePostfixSettings.getState().overrides, [id]: override } });
+}
+
+export function resetPostfixOverride(id: string) {
+  const overrides = { ...usePostfixSettings.getState().overrides };
+  delete overrides[id];
+  updatePostfixSettings({ overrides });
+}
+
+export function isModifiedPostfixTemplate(id: string): boolean {
+  return id in usePostfixSettings.getState().overrides;
 }

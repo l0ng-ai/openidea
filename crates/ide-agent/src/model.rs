@@ -190,6 +190,10 @@ pub struct AgentTask {
     /// Model the task runs on (its `model` setting), when known.
     pub model: Option<String>,
     pub status: AgentStatus,
+    /// Only a subagent is waiting for input; the task's own turn has ended.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub turn_ended: bool,
     pub isolation: Isolation,
     /// Directory the agent works in (the worktree, or the project root).
     pub cwd: IpcPath,
@@ -313,9 +317,30 @@ pub struct AgentSessionStats {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTokens {
+    /// Everything the model read, the cached part included.
     pub input: u32,
     pub cached: u32,
     pub output: u32,
+}
+
+impl AgentTokens {
+    /// `[input, cached, output]`, as agents count them.
+    pub(crate) fn of(counts: [u64; 3]) -> Self {
+        let [input, cached, output] = counts.map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+        Self { input, cached, output }
+    }
+
+    /// What the running `total` grew by since it was `seen`; `None` when it started over.
+    pub(crate) fn since(total: [u64; 3], seen: [u64; 3]) -> Option<Self> {
+        let grown = |i: usize| total[i].checked_sub(seen[i]);
+        Some(Self::of([grown(0)?, grown(1)?, grown(2)?]))
+    }
+
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.input = self.input.saturating_add(other.input);
+        self.cached = self.cached.saturating_add(other.cached);
+        self.output = self.output.saturating_add(other.output);
+    }
 }
 
 /// One `usage_update` the agent published: its standard fields plus the token counters
@@ -975,6 +1000,9 @@ pub enum AgentEntry {
     },
     Agent {
         text: String,
+        /// When the agent started this message (ms since the epoch); `None` in tasks saved before or replayed history.
+        #[serde(default)]
+        sent_ms: Option<f64>,
     },
     /// A question that can be answered while the agent keeps working, or after the turn ends.
     Question {
@@ -1056,10 +1084,7 @@ pub enum AgentEntry {
         cancellable: bool,
     },
     /// A message between sessions in a subagent's conversation: its task (`incoming`) or its report.
-    Message {
-        incoming: bool,
-        text: String,
-    },
+    Message { incoming: bool, text: String },
     Permission {
         id: u32,
         title: String,
@@ -2127,6 +2152,9 @@ pub struct AgentPluginCapabilities {
     /// Language server commands (`.lsp.json`, `lsp.json`, a manifest's `lspServers`) the agent starts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lsp_commands: Vec<String>,
+    /// Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub monitor_commands: Vec<String>,
     #[serde(default)]
     pub has_lsp: bool,
     #[serde(default)]
@@ -2134,7 +2162,7 @@ pub struct AgentPluginCapabilities {
     /// Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub native_harnesses: Vec<String>,
-    /// Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands` and `hook_files` contents).
+    /// Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub capability_hash: Option<String>,

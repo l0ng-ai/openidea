@@ -5,6 +5,15 @@ declare module "emmet" {
     type?: SyntaxType;
     syntax?: string;
     options?: Record<string, unknown>;
+    /** Text to wrap with the abbreviation; the items go to a `*` without a count. */
+    text?: string[];
+  }
+  export interface Config extends UserConfig {
+    options: Record<string, unknown>;
+    snippets: Record<string, string>;
+  }
+  export interface StylesheetAbbreviationNode {
+    name?: string;
   }
   export interface ExtractedAbbreviation {
     abbreviation: string;
@@ -13,6 +22,9 @@ declare module "emmet" {
     end: number;
   }
   export default function expandAbbreviation(abbr: string, config?: UserConfig): string;
+  export function resolveConfig(config?: UserConfig): Config;
+  export function parseStylesheet(abbr: string, config: Config): StylesheetAbbreviationNode[];
+  export function stringifyStylesheet(abbr: StylesheetAbbreviationNode[], config: Config): string;
   export function extract(
     line: string,
     pos?: number,

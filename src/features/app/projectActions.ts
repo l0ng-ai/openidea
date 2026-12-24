@@ -16,6 +16,7 @@ import { showNewModule } from "./NewModule";
 
 /** localStorage prefixes of IDE-level state exported with the settings (templates, macros, layouts). */
 export const EXPORTED_STORAGE = [
+  "openidea.emmet.",
   "openidea.liveTemplates.",
   "openidea.fileTemplates.",
   "openidea.postfix.",

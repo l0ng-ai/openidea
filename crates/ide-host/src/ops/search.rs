@@ -2,10 +2,94 @@ use super::Channel;
 use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, RequestId};
-use ide_search::{FileMatches, ProjectFileSet, SearchQuery, SearchSummary};
+use ide_index::FilesMatch;
+use ide_search::{FileMask, FileMatches, ProjectFileSet, SearchPriority, SearchQuery, SearchSummary};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+
+/// Built-in language IDs for data, serialized assets, documentation, config, and logs.
+/// Files of these languages remain fully searchable after source-code files stream.
+const NON_CODE_LANGUAGES: &[&str] = &[
+    "asciidoc",
+    "diff",
+    "dotenv",
+    "gitattributes",
+    "godot-resource",
+    "ignore",
+    "ini",
+    "json",
+    "jsonc",
+    "latex",
+    "log",
+    "markdown",
+    "mdx",
+    "plaintext",
+    "properties",
+    "restructuredtext",
+    "strings",
+    "textproto",
+    "toml",
+    "typst",
+    "unity-yaml",
+    "xml",
+    "xcconfig",
+    "yaml",
+];
+
+/// Classifies source-code filenames using [`ide_language::NameClassifier`] (respecting user
+/// File Types and plugin languages without cloning definitions).
+struct CodeFileClassifier(ide_language::NameClassifier);
+
+impl CodeFileClassifier {
+    fn new(registry: &ide_language::LanguageRegistry) -> Self {
+        Self(registry.name_classifier())
+    }
+
+    fn matches_name(&self, name: &str) -> bool {
+        self.0.detect_name(name).is_some_and(|id| !NON_CODE_LANGUAGES.contains(&id.as_str()))
+    }
+
+    fn matches_path(&self, path: &Path) -> bool {
+        path.file_name().and_then(|n| n.to_str()).is_some_and(|n| self.matches_name(n))
+    }
+}
+
+/// Prefix check that matches filesystem case-insensitivity on Windows and macOS.
+fn path_starts_with(path: &Path, base: &Path) -> bool {
+    if path.starts_with(base) {
+        return true;
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let mut p = path.components();
+        for bc in base.components() {
+            let Some(pc) = p.next() else { return false };
+            if pc == bc {
+                continue;
+            }
+            let same_kind = matches!(
+                (pc, bc),
+                (Component::Normal(_), Component::Normal(_)) | (Component::Prefix(_), Component::Prefix(_))
+            );
+            if !same_kind {
+                return false;
+            }
+            let (Some(a), Some(b)) = (pc.as_os_str().to_str(), bc.as_os_str().to_str()) else {
+                return false;
+            };
+            if !a.eq_ignore_ascii_case(b) && a.to_lowercase() != b.to_lowercase() {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = Component::CurDir;
+        false
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -110,14 +194,26 @@ pub(crate) fn search_project(
     let literals = |path: &Path, text: &str| literals_of(project, syntax, path, text);
     // Search's UTF-8 fast path does not need to resolve the configured encoding.
     let fallback = |path: &Path| project.documents.configured_encoding_for(path);
+    let prioritize = !matches!(query.scope, ide_search::SearchScope::Files { .. });
+    let code_files = prioritize.then(|| CodeFileClassifier::new(&project.languages));
+    let open_files: Vec<PathBuf> = if prioritize {
+        project
+            .documents
+            .open_documents()
+            .into_iter()
+            .filter_map(|doc| project.documents.identity(doc).ok().map(|(path, _)| path))
+            .filter(|path| {
+                !ide_vfs::is_archive_path(path) && !path.to_str().is_some_and(ide_core::text::is_virtual_uri)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let index_scanning = prioritize && project.index.status().scan.is_some();
     let mut total = SearchSummary::default();
     for dir in std::iter::once(root).filter(|_| include_root).chain(&content_roots) {
         let mut remaining = query.clone();
-        // A root inside the project (one its walk skips) goes by its path there.
-        let prefix = (dir != root).then(|| match dir.strip_prefix(root) {
-            Ok(rel) if !workspace => rel.to_string_lossy().replace('\\', "/"),
-            _ => dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        });
+        let prefix = (dir != root).then(|| content_root_prefix(root, dir, workspace));
         if let Some(prefix) = &prefix {
             remaining.include = rebase_masks(&query.include, prefix);
             remaining.exclude = rebase_masks(&query.exclude, prefix);
@@ -132,12 +228,64 @@ pub(crate) fn search_project(
         }
         let max = if query.max_matches == 0 { 10_000 } else { query.max_matches };
         remaining.max_matches = max.saturating_sub(total.matches).max(1);
-        let summary = ide_search::search_in_context(
+
+        let scope_dir = match &remaining.scope {
+            ide_search::SearchScope::Directory { path } => dir.join(&path.0),
+            _ => dir.to_path_buf(),
+        };
+        let nested_roots: Vec<&Path> =
+            content_roots.iter().map(PathBuf::as_path).filter(|r| *r != dir && r.starts_with(dir)).collect();
+        let dir_open_files: Vec<PathBuf> = if prioritize {
+            open_files
+                .iter()
+                .filter(|p| path_starts_with(p, &scope_dir) && !nested_roots.iter().any(|nr| path_starts_with(p, nr)))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let has_include = FileMask::has_include_entries(&remaining.include, &remaining.exclude);
+        let indexed_files: Vec<PathBuf> = if let Some(classifier) = &code_files
+            && !remaining.pattern.is_empty()
+            && !remaining.include_excluded
+            && !has_include
+            && !(matches!(remaining.scope, ide_search::SearchScope::Directory { .. })
+                && ide_index::walk_skips(dir, &scope_dir))
+        {
+            let nested_rels: Vec<&Path> =
+                nested_roots.iter().filter_map(|nr| nr.strip_prefix(&scope_dir).ok()).collect();
+            match project.index.files_matching_until(
+                &scope_dir,
+                |name| classifier.matches_name(name),
+                |rel| !nested_rels.iter().any(|nr| rel.starts_with(nr)),
+                usize::MAX,
+                &|| cancel.is_cancelled(),
+            ) {
+                FilesMatch::Found(paths) => paths,
+                FilesMatch::Empty | FilesMatch::Interrupted => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        let is_code = |path: &Path| code_files.as_ref().is_some_and(|c| c.matches_path(path));
+        // Defer non-code files during the walk only when not searching excluded trees and when
+        // the pre-discovered index list is absent or still being populated.
+        let defer_non_priority =
+            (!remaining.include_excluded && !has_include && (indexed_files.is_empty() || index_scanning))
+                .then_some(&is_code as &(dyn Fn(&Path) -> bool + Sync));
+        let priority = prioritize.then_some(SearchPriority {
+            open_files: &dir_open_files,
+            indexed_priority_files: &indexed_files,
+            defer_non_priority,
+        });
+
+        let summary = ide_search::search_prioritized(
             dir,
             &remaining,
             Some(&filter),
             Some(&literals),
             ide_search::TextSource { overlay: &|p| project.documents.search_text_of(p), fallback: &fallback },
+            priority,
             cancel,
             &|mut file| {
                 if let Some(prefix) = &prefix {
@@ -156,6 +304,23 @@ pub(crate) fn search_project(
         }
     }
     Ok(total)
+}
+
+/// What the files of the content root `dir` are shown below in a search of the project at
+/// `root`: its folder name, or its path for one inside the project (one its walk skips), unless
+/// the project is a `workspace` that only groups others.
+fn content_root_prefix(root: &Path, dir: &Path, workspace: bool) -> String {
+    match dir.strip_prefix(root) {
+        Ok(rel) if !workspace => rel.to_string_lossy().replace('\\', "/"),
+        _ => dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+    }
+}
+
+/// [`content_root_prefix`] of the project at `dir` attached to the one at `root`.
+pub(crate) fn shown_as(root: &Path, dir: &Path) -> String {
+    let workspace =
+        ide_workspace::workspace::Workspace::load(root).ok().flatten().is_some_and(|w| w.is_container(root));
+    content_root_prefix(root, dir, workspace)
 }
 
 /// Project-relative `masks` (each a comma-separated list) for a search from the content root
@@ -193,6 +358,67 @@ mod tests {
     #[test]
     fn search_leaves_unread_the_texts_the_parser_does_not_take() {
         assert_eq!(ide_search::MAX_LITERALS_TEXT_BYTES, ide_language::MAX_PARSE_BYTES);
+    }
+
+    #[test]
+    fn code_file_classifier_separates_code_from_data_and_assets() {
+        let registry = ide_language::LanguageRegistry::load(None).unwrap();
+        let classifier = super::CodeFileClassifier::new(&registry);
+        for name in [
+            "Player.cs",
+            "PLAYER.CS",
+            "main.rs",
+            "app.ts",
+            "App.tsx",
+            "Main.kt",
+            "script.py",
+            "Lit.shader",
+            "Common.hlsl",
+            "Makefile",
+            "Dockerfile",
+            "Dockerfile.prod",
+            "CMakeLists.txt",
+        ] {
+            assert!(classifier.matches_name(name), "expected code file: {name}");
+        }
+        for name in [
+            "locale.json",
+            "config.xml",
+            "ci.yaml",
+            "Cargo.toml",
+            "README.md",
+            "notes.txt",
+            "app.log",
+            "Player.cs.meta",
+            "Enemy.prefab",
+            "Data.asset",
+            "Mat.mat",
+            "Main.unity",
+            "Level.tscn",
+            "hero.png",
+        ] {
+            assert!(!classifier.matches_name(name), "expected non-code file: {name}");
+        }
+
+        // Respects user File Types and matches compound extensions without leaking their suffix.
+        let mut types = ide_language::FileTypes::default();
+        types.associations.insert(
+            "rust".into(),
+            ide_core::settings::FileTypeAssociation {
+                patterns: vec!["*.mycode".into(), "*.schema.json".into()],
+                ..Default::default()
+            },
+        );
+        types.associations.insert(
+            "csharp".into(),
+            ide_core::settings::FileTypeAssociation { removed_patterns: vec!["*.cs".into()], ..Default::default() },
+        );
+        registry.set_file_types(types);
+        let updated = super::CodeFileClassifier::new(&registry);
+        assert!(updated.matches_name("foo.mycode"));
+        assert!(updated.matches_name("api.schema.json"));
+        assert!(!updated.matches_name("locale.json"), "compound extension must not classify plain .json as code");
+        assert!(!updated.matches_name("Player.cs"), "removed user pattern must take effect");
     }
 
     #[test]

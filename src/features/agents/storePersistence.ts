@@ -90,6 +90,13 @@ export const MAX_STASHES = 50;
 export const HISTORY_KEY = "openidea.agents.history.v1";
 export const HISTORY_SIZE = 50;
 export const SESSION_LOCATION_KEY = "openidea.agents.sessionLocation.v1";
+export const HIDDEN_PROVIDERS_KEY = "openidea.agents.hiddenProviders.v1";
+
+export function loadHiddenProviders(): string[] {
+  const ids = load<unknown>(HIDDEN_PROVIDERS_KEY, []);
+  return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
+}
+
 export const PINNED_MODELS_KEY = "openidea.agents.pinnedModels.v1";
 
 // Phone projects can have identical paths and task ids on different machines.

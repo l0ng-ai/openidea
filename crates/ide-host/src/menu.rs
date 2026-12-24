@@ -310,7 +310,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             vec![act("file.newProjectsSettings", "Settings for New Projects…")],
         ),
         SEP,
-        act("file.togglePowerSave", "Power Save Mode"),
+        toggle("file.togglePowerSave", "Power Save Mode"),
     ];
     if !mac {
         // macOS keeps Settings… and Quit in the application menu.
@@ -430,6 +430,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "appearance",
                 "Appearance",
                 vec![
+                    act("view.togglePresentationMode", "Enter Presentation Mode"),
                     act("editor.toggleZen", "Enter Distraction Free Mode"),
                     act("view.toggleZenMode", "Enter Zen Mode"),
                     act("window.toggleFullScreen", "Toggle Full Screen"),
@@ -548,6 +549,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             ),
             act("code.parameterInfo", "Parameter Info"),
             act("code.quickDocumentation", "Quick Documentation"),
+            act("code.externalDocumentation", "External Documentation"),
             act("code.expressionTypeInfo", "Expression Type Info"),
             act("code.showErrorDescription", "Error Description"),
             act("editor.contextInfo", "Context Info"),
@@ -625,6 +627,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "Analyze Code",
                 vec![
                     act("analyze.inspectFile", "Inspect Current File"),
+                    act("analyze.runInspectionByName", "Run Inspection by Name…"),
                     act("analyze.locateDuplicates", "Locate Duplicates…"),
                 ],
             ),
@@ -656,6 +659,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("refactor.move", "Move…"),
             act("project.copyElement", "Copy…"),
             act("refactor.safeDelete", "Safe Delete…"),
+            act("refactor.invertBoolean", "Invert Boolean…"),
         ],
     ));
 
@@ -694,6 +698,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("run.editConfigs", "Edit Configurations…"),
             act("run.updateApplication", "Update Application"),
             act("debug.attachToProcess", "Attach to Process…"),
+            act("debug.openCoreDump", "Open Core Dump…"),
             SEP,
             act("debug.resume", "Resume Program"),
             act("debug.pause", "Pause Program"),
@@ -716,6 +721,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 vec![act("debug.reloadChangedClasses", "Reload Changed Classes")],
             ),
             SEP,
+            act("coverage.generateReport", "Generate Coverage Report…"),
             act("coverage.hide", "Hide Coverage"),
             SEP,
             act("debug.toggleBreakpoint", "Toggle Line Breakpoint"),
@@ -859,6 +865,11 @@ pub fn spec(os: Os) -> Vec<Entry> {
         act("db.newDataSource", "New Data Source…"),
         act("db.openConsole", "Open Query Console"),
         SEP,
+        act("java.generateJavadoc", "Generate Javadoc…"),
+        act("java.jshellConsole", "JShell Console"),
+        SEP,
+        act("markdown.exportHtml", "Export Markdown File to HTML…"),
+        SEP,
         act("ssh.startSession", "Start SSH Session…"),
         act("ssh.configurations", "SSH Configurations…"),
         sub(
@@ -880,6 +891,8 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("deployment.configure", "Configuration…"),
             ],
         ),
+        SEP,
+        sub("xmlActions", "XML Actions", vec![act("xml.generateDtd", "Generate DTD from XML File")]),
         SEP,
         act("vim.toggle", "Vim"),
         Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS),

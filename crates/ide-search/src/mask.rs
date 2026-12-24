@@ -121,6 +121,29 @@ impl FileMask {
         })
     }
 
+    /// Whether `include` / `exclude` contain at least one positive inclusion mask, without
+    /// compiling the globs.
+    pub fn has_include_entries(include: &[String], exclude: &[String]) -> bool {
+        for (entries, is_include_list) in [(include, true), (exclude, false)] {
+            for mask in entries.iter().flat_map(|e| e.split(',')) {
+                let mask = mask.trim();
+                let (negated, mask) = match mask.strip_prefix('!') {
+                    Some(rest) => (true, rest.trim()),
+                    None => (false, mask),
+                };
+                if !mask.is_empty() && is_include_list != negated {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether at least one positive include mask was configured.
+    pub fn has_include(&self) -> bool {
+        self.has_include
+    }
+
     pub(crate) fn has_directory_exclusions(&self) -> bool {
         !self.exclude_dirs.is_empty()
     }

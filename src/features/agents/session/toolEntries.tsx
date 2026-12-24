@@ -1,7 +1,7 @@
 import type { AgentEntry, AgentPlanItem, AgentToolDiff } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
-import { Icon, IconButton, Spinner, T, copyText, fileIconName } from "@/ui";
+import { Icon, IconButton, Spinner, T, copyText, fileIconName, tooltipAttrs } from "@/ui";
 import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
 import { memo, useEffect, useLayoutEffect, useRef } from "react";
@@ -9,7 +9,7 @@ import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { formatTokensShort } from "../compareModel";
-import { formatDuration } from "../conversation";
+import { formatClockTooltip, formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
 import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
 import { referenceHover } from "../ReferenceChip";
@@ -20,10 +20,16 @@ import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
 import { EditPreview } from "./EditPreview";
 import { Fold } from "./Folds";
 import { liveTool, type ToolEntryData } from "./conversationRows";
-import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
-
-/** A location as the agent reported it: absolute on any platform, or relative to the task's folder. */
-const isAbsolute = (path: string) => path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+import {
+  claudeWorktreeLabel,
+  commandTitle,
+  parseClaudeWorktreePath,
+  resolveToolPath,
+  type RowTask,
+  sameFolder,
+  shortTitle,
+  useNow,
+} from "./shared";
 
 const TOOL_ICONS: Record<string, string> = {
   read: "file",
@@ -51,6 +57,7 @@ export const ThoughtEntry = memo(function ThoughtEntry({
   sessionKey,
   entryIndex,
   text,
+  startedMs,
   took,
   working,
   onDiagramDrawn,
@@ -59,6 +66,8 @@ export const ThoughtEntry = memo(function ThoughtEntry({
   sessionKey?: string;
   entryIndex?: number;
   text: string;
+  /** When the reasoning started (epoch ms), when known. */
+  startedMs?: number | null;
   /** How long the finished thought took, when its times are known. */
   took: number | null;
   working: boolean;
@@ -68,6 +77,8 @@ export const ThoughtEntry = memo(function ThoughtEntry({
   const open = thinking === "expanded" || (thinking === "auto" && working);
   // Streaming reasoning in view is revealed at the reply's pace; folded, nothing is painted.
   const shown = useRevealedText(text, working && smoothText && open);
+  const clockTooltip =
+    startedMs != null ? formatClockTooltip(startedMs, took != null ? startedMs + took : null) : undefined;
   useLayoutEffect(() => {
     if (working && open) onDiagramDrawn();
   }, [shown, working, open, onDiagramDrawn]);
@@ -87,7 +98,9 @@ export const ThoughtEntry = memo(function ThoughtEntry({
               <span className={styles.thoughtPreview}>{thoughtPreview(text) || <T>Reasoning</T>}</span>
             )}
             {!working && took != null && took >= 1000 && (
-              <span className={styles.thoughtTook}>{formatDuration(took)}</span>
+              <span className={styles.thoughtTook} {...tooltipAttrs(clockTooltip, undefined, true)}>
+                {formatDuration(took)}
+              </span>
             )}
           </summary>
         }
@@ -115,14 +128,17 @@ export const ThoughtEntry = memo(function ThoughtEntry({
  */
 export function pathInTitle(title: string, path: string): { from: number; to: number } | null {
   const name = basename(path);
-  if (!name) return null;
-  const at = title.lastIndexOf(name);
+  const wtLabel = claudeWorktreeLabel(path);
+  const needle =
+    name && title.lastIndexOf(name) >= 0 ? name : wtLabel && title.lastIndexOf(wtLabel) >= 0 ? wtLabel : "";
+  if (!needle) return null;
+  const at = title.lastIndexOf(needle);
   if (at < 0) return null;
   const before = title.slice(0, at);
   const from = Math.max(before.lastIndexOf(" "), before.lastIndexOf("\t")) + 1;
-  const rest = title.slice(at + name.length);
+  const rest = title.slice(at + needle.length);
   const end = rest.search(/\s/);
-  return { from, to: at + name.length + (end < 0 ? rest.length : end) };
+  return { from, to: at + needle.length + (end < 0 ? rest.length : end) };
 }
 
 function ToolOutput({ text }: { text: string }) {
@@ -196,11 +212,11 @@ export function InlineDiffOutput({ text, onOpenLine }: { text: string; onOpenLin
 }
 
 /** Parses `path:line:snippet` search output lines into clickable IDE jump rows when structured. */
-function SearchOutput({ text, cwd }: { text: string; cwd: string }) {
+function SearchOutput({ text, task, scopeDir }: { text: string; task: RowTask; scopeDir?: string | null }) {
   const rawLines = text.split("\n").filter((l) => l.trim().length > 0);
   const parsed: Array<{ path: string; line: number; snippet: string }> = [];
   for (const raw of rawLines.slice(0, 200)) {
-    const m = /^([^\s:][^:\n]*):(\d+):(.*)$/.exec(raw);
+    const m = /^((?:[A-Za-z]:)?[^\s:][^:\n]*):(\d+):(.*)$/.exec(raw);
     if (!m) break;
     parsed.push({ path: m[1]!, line: Number(m[2]), snippet: m[3]!.trim() });
   }
@@ -216,18 +232,18 @@ function SearchOutput({ text, cwd }: { text: string; cwd: string }) {
   return (
     <div className={styles.searchMatches}>
       {parsed.map((item, i) => {
-        const full = isAbsolute(item.path) ? item.path : `${cwd}/${item.path}`;
+        const full = resolveToolPath(task, item.path, scopeDir);
         return (
           <button
             // oxlint-disable-next-line react/no-array-index-key -- search results follow output order.
             key={`${item.path}:${item.line}:${i}`}
             type="button"
             className={styles.searchMatchRow}
-            title={`${item.path}:${item.line}`}
+            title={`${full}:${item.line}`}
             onClick={() => openPathLink({ path: full, line: item.line })}
           >
             <span className={styles.searchMatchLoc}>
-              {basename(item.path)}:{item.line}
+              {basename(full)}:{item.line}
             </span>
             <span className={styles.searchMatchText}>{item.snippet}</span>
           </button>
@@ -262,27 +278,30 @@ export function EditCards({
   const liveChanges = useAgents((s) => s.changes.get(task.id));
   const openLocation = (path: string, line?: number) =>
     openPathLink({
-      path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
+      path: resolveToolPath(task, path),
       line,
     });
 
   const renderEdit = (diff: AgentToolDiff, index: number) => {
     const foldId = entry ? `edit:${entry.id}:${index}:${diff.path}` : `observed:${entryIndex}:${diff.path}`;
     const output = index === diffs.length - 1 ? entry?.output : null;
-    const fileName = basename(diff.path);
-    const fullPath = isAbsolute(diff.path) ? diff.path : `${task.cwd}/${diff.path}`;
+    const fullPath = resolveToolPath(task, diff.path);
+    const fileName = basename(fullPath);
     const openDiff = () => {
       void openChangeDiff(task, fullPath);
     };
     const relFull = shortTitle(task, diff.path);
-    const slash = relFull.lastIndexOf("/");
-    const relDir = slash > 0 ? relFull.slice(0, slash) : "";
-    const liveChange = liveChanges?.find((c) => c.path === diff.path || c.path === fullPath || c.relPath === relFull);
+    const normRel = relFull.replace(/\\/g, "/");
+    const slash = normRel.lastIndexOf("/");
+    const relDir = slash > 0 ? normRel.slice(0, slash) : "";
+    const liveChange = liveChanges?.find(
+      (c) => c.path === diff.path || c.path === fullPath || sameFolder(c.path, fullPath) || c.relPath === normRel,
+    );
     const deleted = entry?.kind === "delete" || liveChange?.kind === "deleted";
     const canQuickReview = !!entry && diffs.length === 1 && !live && !isFailed && !!liveChange;
     const cardHead = (
       <>
-        <Icon name={fileIconName(fileName, diff.path)} size={14} className={styles.toolKindIcon} />
+        <Icon name={fileIconName(fileName, fullPath)} size={14} className={styles.toolKindIcon} />
         <button
           type="button"
           className={styles.toolCardFile}
@@ -432,7 +451,12 @@ function CompactionEntry({ entry, entryIndex }: { entry: ToolEntryData; entryInd
       )}
       {took != null && took >= 1000 && (
         <span className={styles.toolEnd}>
-          <span className={styles.muted}>{formatDuration(took)}</span>
+          <span
+            className={styles.muted}
+            title={entry.startedMs != null ? formatClockTooltip(entry.startedMs, entry.endedMs) : undefined}
+          >
+            {formatDuration(took)}
+          </span>
         </span>
       )}
     </>
@@ -499,7 +523,7 @@ export const ToolEntry = memo(function ToolEntry({
   );
   const openLocation = (path: string, line?: number) =>
     openPathLink({
-      path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
+      path: resolveToolPath(task, path),
       line,
     });
 
@@ -526,7 +550,7 @@ export const ToolEntry = memo(function ToolEntry({
         {dir && !entry.description && (
           <span className={styles.toolDir} title={dir}>
             <Icon name="folder" size={11} className={styles.toolDirIcon} />
-            {basename(dir)}
+            {claudeWorktreeLabel(dir) ?? basename(dir)}
           </span>
         )}
         <span
@@ -541,7 +565,14 @@ export const ToolEntry = memo(function ToolEntry({
           </span>
         )}
         <span className={styles.toolEnd}>
-          {took != null && took >= 1000 && <span className={styles.muted}>{formatDuration(took)}</span>}
+          {took != null && took >= 1000 && (
+            <span
+              className={styles.muted}
+              title={entry.startedMs != null ? formatClockTooltip(entry.startedMs, entry.endedMs) : undefined}
+            >
+              {formatDuration(took)}
+            </span>
+          )}
           {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
           {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
           {(!entry.description || commandText) && (
@@ -610,19 +641,23 @@ export const ToolEntry = memo(function ToolEntry({
   // Weight 1: Quiet single-line tool (read, search, fetch, think, other).
   // No completed checkmark, duration tucked into tooltip, hover-only chevron.
   const locations = entry.locations.slice(0, 3);
-  const named = locations.map((path) => ({ path, span: pathInTitle(title, path) }));
+  const resolveAbs = (path: string) => resolveToolPath(task, path);
+  const named = locations.map((path) => ({ path, span: pathInTitle(title, resolveAbs(path)) }));
   const inTitle = named.find((n) => n.span);
   const links = named.filter((n) => !n.span).map((n) => n.path);
-  const rowTooltip = took != null ? `${fullTitle} (${formatDuration(took)})` : fullTitle;
-  const resolveAbs = (path: string) => (isAbsolute(path) ? path : `${task.cwd}/${path}`);
+  const clock = entry.startedMs != null ? formatClockTooltip(entry.startedMs, entry.endedMs) : null;
+  const timingMeta = [took != null ? formatDuration(took) : null, clock].filter(Boolean).join(" · ");
+  const rowTooltip = timingMeta ? `${fullTitle} (${timingMeta})` : fullTitle;
   const resolveRel = (path: string) => {
     const abs = resolveAbs(path);
-    const normCwd = task.cwd.replace(/[\\/]+$/, "");
-    if (normCwd && (abs.startsWith(`${normCwd}/`) || abs.startsWith(`${normCwd}\\`))) {
-      return abs.slice(normCwd.length + 1);
-    }
-    return basename(path.replace(/[\\/]+$/, "")) || path;
+    const short = shortTitle(task, abs);
+    if (short !== abs) return short;
+    return basename(abs.replace(/[\\/]+$/, "")) || path;
   };
+  const searchScopeDir =
+    entry.kind === "search" && locations[0] && parseClaudeWorktreePath(locations[0])
+      ? resolveToolPath(task, locations[0])
+      : null;
   const quietIcon = (() => {
     const primaryLoc = locations[0];
     if (
@@ -630,7 +665,7 @@ export const ToolEntry = memo(function ToolEntry({
       (entry.kind === "read" || entry.kind === "edit" || entry.kind === "delete" || entry.kind === "move")
     ) {
       const isDir = primaryLoc.endsWith("/") || primaryLoc.endsWith("\\");
-      const clean = primaryLoc.replace(/[\\/]+$/, "");
+      const clean = resolveAbs(primaryLoc).replace(/[\\/]+$/, "");
       return isDir ? "folder" : fileIconName(basename(clean), clean);
     }
     return TOOL_ICONS[entry.kind] ?? "run";
@@ -674,7 +709,7 @@ export const ToolEntry = memo(function ToolEntry({
             openLocation(path);
           }}
         >
-          {basename(path)}
+          {basename(resolveAbs(path))}
         </button>
       ))}
       <span className={styles.toolEnd}>
@@ -706,7 +741,7 @@ export const ToolEntry = memo(function ToolEntry({
         }
       >
         {entry.kind === "search" ? (
-          <SearchOutput text={entry.output} cwd={task.cwd} />
+          <SearchOutput text={entry.output} task={task} scopeDir={searchScopeDir} />
         ) : (
           <pre className={styles.output}>
             <ToolOutput text={entry.output} />
@@ -931,10 +966,13 @@ export function WorkingSubagents({ entries, onOpen }: { entries: AgentEntry[] | 
           type="button"
           className={styles.subagentChip}
           onClick={() => onOpen(e.id)}
-          title={e.activity ?? undefined}
+          title={[e.description, e.activity].filter(Boolean).join("\n") || undefined}
         >
           <SubagentStatusIcon status={e.status} />
-          <span className={styles.subagentChipTitle}>{subagentTitle(e)}</span>
+          <span className={styles.subagentChipTitle}>{e.description || subagentTitle(e)}</span>
+          {e.description && e.title && e.title !== e.description && (
+            <span className={styles.subagentChipType}>{e.title}</span>
+          )}
         </button>
       ))}
     </div>

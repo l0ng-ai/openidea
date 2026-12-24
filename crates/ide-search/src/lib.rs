@@ -7,6 +7,7 @@
 //! unsaved editor buffers (the overlay) take precedence over disk content,
 //! and all columns are UTF-16.
 
+mod binary;
 mod engine;
 mod files;
 mod iter;
@@ -18,12 +19,13 @@ mod replace;
 mod template;
 mod words;
 
+pub use binary::is_known_binary_file;
 pub use files::{ScopeFile, scope_files};
 pub use mask::FileMask;
 pub use pattern::ScopePattern;
 pub use replace::{
     ReplaceEvent, ReplaceHost, ReplacePreview, ReplaceSummary, ReplaceTarget, apply_edits, preserve_case, preview,
-    replace_files, replace_files_in_context, replacement_edits,
+    replace_files, replace_files_in_context, replacement_edits, still_found,
 };
 pub use words::{WordFiles, WordQuery, files_with_word};
 
@@ -31,7 +33,7 @@ use grep_matcher::{Captures, Matcher};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use template::Template;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -184,7 +186,7 @@ pub enum ProjectFileSet {
 /// Keeps a file (by `/`-separated project-relative path) in the search.
 pub type PathFilter<'a> = &'a (dyn Fn(&str) -> bool + Sync);
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LineMatch {
     /// 0-based line.
@@ -196,6 +198,10 @@ pub struct LineMatch {
     pub ranges: Vec<(u32, u32)>,
     /// Column offset of `text` in the real line (non-zero when truncated).
     pub text_offset: u32,
+    /// When the last match goes on after `text`: a checksum of what it has there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub rest: Option<u32>,
 }
 
 /// All matches in one file; streamed to the UI as they are found.
@@ -266,6 +272,26 @@ pub fn search_filtered(
     search_in_context(root, query, filter, None, TextSource::detected(overlay), cancel, on_file)
 }
 
+/// Optional multi-wave ordering hints for [`search_prioritized`].
+///
+/// Results from earlier waves stream to `on_file` first without dropping or duplicating any file
+/// in the scope.
+pub struct SearchPriority<'a> {
+    /// Files to search first before walking the tree (e.g. currently open editor buffers).
+    /// Each path is validated against the scope, symlinks, masks, ignore rules, and path filter.
+    pub open_files: &'a [PathBuf],
+    /// Pre-discovered high-priority files (e.g. source-code files from the project index),
+    /// searched in parallel before the directory walk. Each path is validated against the scope,
+    /// symlinks, masks, ignore rules, and path filter.
+    pub indexed_priority_files: &'a [PathBuf],
+    /// When `Some(is_priority)` and no positive `include` mask is set, files accepted by
+    /// `is_priority` are searched immediately during the disk walk while other text files are
+    /// deferred (up to a bounded memory budget) to a final parallel pass after the walk finishes.
+    /// Set to `None` when [`Self::indexed_priority_files`] already covers the priority files or
+    /// when walking excluded trees.
+    pub defer_non_priority: Option<&'a (dyn Fn(&Path) -> bool + Sync)>,
+}
+
 /// [`search_filtered`] honouring [`SearchQuery::context`] with the comments and
 /// string literals `literals` finds; without it every match is plain code.
 pub fn search_in_context(
@@ -274,6 +300,23 @@ pub fn search_in_context(
     filter: Option<PathFilter<'_>>,
     literals: Option<Literals<'_>>,
     text: TextSource<'_>,
+    cancel: &CancellationToken,
+    on_file: &(dyn Fn(FileMatches) + Sync),
+) -> IdeResult<SearchSummary> {
+    search_prioritized(root, query, filter, literals, text, None, cancel, on_file)
+}
+
+/// [`search_in_context`] with optional multi-wave prioritization: open files and source code
+/// stream before other text files (data, localization, serialized assets) while keeping full
+/// search completeness and deduplication.
+#[allow(clippy::too_many_arguments)]
+pub fn search_prioritized(
+    root: &Path,
+    query: &SearchQuery,
+    filter: Option<PathFilter<'_>>,
+    literals: Option<Literals<'_>>,
+    text: TextSource<'_>,
+    priority: Option<SearchPriority<'_>>,
     cancel: &CancellationToken,
     on_file: &(dyn Fn(FileMatches) + Sync),
 ) -> IdeResult<SearchSummary> {
@@ -294,6 +337,7 @@ pub fn search_in_context(
         ignore_rules: !query.include_excluded,
         max_file_bytes: query.skip_large_files.then_some(MAX_CODE_INSIGHT_FILE_BYTES),
         text,
+        priority,
         cancel,
         on_file,
     })
@@ -337,7 +381,8 @@ pub fn match_ranges(text: &str, query: &SearchQuery) -> IdeResult<Vec<(usize, us
 ///
 /// Matching is identical to [`search`] (same case, whole-word and multi-line
 /// rules). For regex queries the replacement supports `$1`, `${1}`, `$name`,
-/// `${name}` and `$$`, plus IDEA's escapes `\n`, `\t`, `\r`, `\$` and `\\`.
+/// `${name}` and `$$`, plus IDEA's escapes `\n`, `\t`, `\r`, `\$` and `\\`
+/// and its case changes `\u`, `\l`, `\U`, `\L` and `\E`.
 /// `$1` takes further digits only while the pattern has that group, `$name` every
 /// letter, digit and `_`; a group the pattern lacks is an invalid replacement.
 /// Literal queries insert `replacement` verbatim.

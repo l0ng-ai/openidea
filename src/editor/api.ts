@@ -45,11 +45,13 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { cornerInset } from "@/editor/core/cm/cornerInset";
 export { iconAreaSource, mapLineStart, type IconAreaSource } from "@/editor/core/cm/iconArea";
 export { lineNumberOption, setLineNumberOptions, type LineNumberOptions } from "@/editor/core/cm/lineNumberOptions";
+export { lineMarks } from "@/editor/core/cm/lineMarks";
 export { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 export {
   invalidateNavigationProviders,
   navigationEpoch,
   onNavigationProvidersChanged,
+  registerAnchorProvider,
   registerNavigationProvider,
   type NavigationMatch,
 } from "@/editor/navigationProviders";
@@ -1017,6 +1019,29 @@ export function _provideOpenEditorPaths(provider: () => string[]) {
 
 const libraryRoots = new Map<string, { roots: readonly string[]; packages: readonly string[] }>();
 const libraryRootListeners = new Set<() => void>();
+let javaRuntimeMajor: number | null = null;
+let javaRuntimeForPath: ((path: string) => number | null) | null = null;
+
+/** The feature version of the JDK the project runs on, if External Libraries reports one. */
+export function javaRuntimeMajorVersion(): number | null {
+  return javaRuntimeMajor;
+}
+
+export function setJavaRuntimeMajor(version: number | null): void {
+  if (javaRuntimeMajor === version) return;
+  javaRuntimeMajor = version;
+  notifyEach(libraryRootListeners, (l) => l(), "Java runtime version");
+}
+
+/** Override the runtime JDK feature version per file path (e.g. per IDE module). */
+export function setJavaRuntimeForPath(fn: ((path: string) => number | null) | null): void {
+  javaRuntimeForPath = fn;
+}
+
+/** Feature version of the JDK the file's module runs on, falling back to the project's JDK. */
+export function javaRuntimeMajorForPath(path: string): number | null {
+  return javaRuntimeForPath?.(path) ?? javaRuntimeMajor;
+}
 
 export function onLibraryRootsChanged(listener: () => void): () => void {
   libraryRootListeners.add(listener);
@@ -1262,6 +1287,22 @@ let codePreviewProvider: ((path: string, editable?: boolean) => Promise<Extensio
  */
 export function codePreviewExtensions(path: string, editable = false): Promise<Extension> {
   return codePreviewProvider ? codePreviewProvider(path, editable) : Promise.resolve([]);
+}
+
+let fieldLanguageProvider: ((path: string) => Promise<Extension>) | null = null;
+
+/**
+ * The colours of the language `path` is written in, for a text field whose text is code of that
+ * file (`TextField`'s `languagePath`). Only colours: the keys do what they do in a plain field.
+ * Empty when the language is unknown, and before editor/core starts.
+ */
+export function fieldLanguageExtensions(path: string): Promise<Extension> {
+  return fieldLanguageProvider ? fieldLanguageProvider(path) : Promise.resolve([]);
+}
+
+/** @internal editor/core only. */
+export function _provideFieldLanguage(provider: typeof fieldLanguageProvider) {
+  fieldLanguageProvider = provider;
 }
 
 /** @internal editor/core only. */

@@ -8,7 +8,9 @@ import { angular } from "@/editor/core/cm/angular";
 import { astro } from "@/editor/core/cm/astro";
 import { django } from "@/editor/core/cm/django";
 import { freemarker } from "@/editor/core/cm/freemarker";
+import { goHtml } from "@/editor/core/cm/gohtml";
 import { jinjaHtml } from "@/editor/core/cm/jinja";
+import { gsp } from "@/editor/core/cm/gsp";
 import { jsp } from "@/editor/core/cm/jsp";
 import { razor } from "@/editor/core/cm/razor";
 import { svelte } from "@/editor/core/cm/svelte";
@@ -112,6 +114,8 @@ describe("emmet edit points", () => {
     ["Astro", astro],
     ["Django", django],
     ["FreeMarker", freemarker],
+    ["Go", goHtml],
+    ["GSP", gsp],
     ["Jinja", jinjaHtml],
     ["JSP", jsp],
     ["Razor", razor],
@@ -123,9 +127,11 @@ describe("emmet edit points", () => {
 
   it.each<[string, () => Extension, string]>([
     ["JSP", jsp, `<%\n  String a = "";\n\n  int b = 2;\n%>\n`],
+    ["GSP", gsp, `<%\n  def a = ""\n\n  def b = 2\n%>\${""}\n`],
     ["Twig", twig, `{% if x == "" %}{{ "" }}\n`],
     ["Django", django, `{% if x == "" %}{{ "" }}\n`],
     ["Jinja", jinjaHtml, `{% if x == "" %}{{ "" }}\n`],
+    ["Go", goHtml, `{{ if eq .X "" }}{{ "" }}\n`],
     ["FreeMarker", freemarker, `<#if x == "">\${""}\n`],
   ])("are found after %s code with empty strings or blank lines", (_name, language, code) => {
     expect(marked(`${code}<p class="">a</p>\n<script>\n\nlet b = "";\n</script>`, language())).toBe(

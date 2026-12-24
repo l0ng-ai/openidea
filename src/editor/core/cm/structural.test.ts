@@ -229,6 +229,68 @@ describe("planMoveStatement", () => {
     expect(planMoveStatement(s, r, false, null).kind).toBe("fallback");
   });
 
+  describe("block comments above a statement", () => {
+    const swapped = (doc: string, prev: string, cur: string) => {
+      const s = state(doc.replace(cur, `${cur}|`), comments("//", ["/*", "*/"]));
+      const plan = planMoveStatement(s, ranges({ statement: node(s, cur), prevStatement: node(s, prev) }), true);
+      return apply(s, plan.kind === "move" ? plan.spec : null).text;
+    };
+    const inFunction = (body: string) => `/* License */\n\n/** Doc. */\nfun f() {\n${body}}\n`;
+
+    it("leaves a comment that ends a line of code where it is", () => {
+      expect(swapped(inFunction("  val a = 1 /* one */\n  val b = 2\n  val c = 3\n"), "val b = 2", "val c = 3")).toBe(
+        inFunction("  val a = 1 /* one */\n  val c = 3\n  val b = 2\n"),
+      );
+      expect(
+        swapped(inFunction("  val a = 1 /* one\n    more */\n  val b = 2\n  val c = 3\n"), "val b = 2", "val c = 3"),
+      ).toBe(inFunction("  val a = 1 /* one\n    more */\n  val c = 3\n  val b = 2\n"));
+      expect(
+        swapped(inFunction("  /* x */ val a = 1 /* one */\n  val b = 2\n  val c = 3\n"), "val b = 2", "val c = 3"),
+      ).toBe(inFunction("  /* x */ val a = 1 /* one */\n  val c = 3\n  val b = 2\n"));
+    });
+
+    it("leaves such a comment where it is when the statement below it moves down", () => {
+      const s = state(inFunction("  val a = 1 /* one */\n  val b| = 2\n  val c = 3\n"), comments("//", ["/*", "*/"]));
+      const plan = planMoveStatement(
+        s,
+        ranges({ statement: node(s, "val b = 2"), nextStatement: node(s, "val c = 3") }),
+        false,
+      );
+      expect(withCaret(s, plan.kind === "move" ? plan.spec : null)).toBe(
+        inFunction("  val a = 1 /* one */\n  val c = 3\n  val b| = 2\n"),
+      );
+    });
+
+    it.each([
+      ["on one line", "  /* b */\n"],
+      ["on several lines", "  /**\n   * b\n   */\n"],
+      ["with an opening token in its text", "  /**\n   * src/**b\n   */\n"],
+      ["with nested comments", "  /* b /* inner */ */\n"],
+      ["with a nested comment on a line of its own", "  /* b\n    x /* inner */\n  */\n"],
+      ["with a nested comment starting a line", "  /* b\n  /* inner */\n  */\n"],
+      ["two on a line", "  /* b */ /* more */\n"],
+      ["after a line comment", "  // b\n  /* more */\n"],
+    ])("moves a comment of its own along: %s", (_name, comment) => {
+      expect(swapped(inFunction(`  val a = 1\n${comment}  val b = 2\n  val c = 3\n`), "val b = 2", "val c = 3")).toBe(
+        inFunction(`  val a = 1\n  val c = 3\n${comment}  val b = 2\n`),
+      );
+    });
+  });
+
+  it("keeps a Lua statement whose comment goes on below in place", () => {
+    const lua = (doc: string, prev: string) => {
+      const s = state(doc.replace("local b", "local b|"), comments("--", ["--[[", "]]"]));
+      return {
+        s,
+        up: planMoveStatement(s, ranges({ statement: node(s, "local b = 2"), prevStatement: node(s, prev) }), true),
+      };
+    };
+    const header = "--[[ License ]]\n\n";
+    expect(lua(`${header}local a = 1 --[[ one\n more ]]\nlocal b = 2`, "local a = 1").up).toEqual({ kind: "noop" });
+    const { s, up } = lua(`${header}local a = 1 --[[ one ]]\nlocal b = 2`, "local a = 1");
+    expect(withCaret(s, up.kind === "move" ? up.spec : null)).toBe(`${header}local b| = 2\nlocal a = 1 --[[ one ]]`);
+  });
+
   it("does nothing when the sibling shares its lines with other code", () => {
     const s = state("  let a = 1\n      b = a|\n  in b\n", comments("--"));
     const r = ranges({ statement: node(s, "b = a"), prevStatement: node(s, "a = 1") });
@@ -379,6 +441,64 @@ describe("completeStatementSpec: TypeScript and Python", () => {
   });
 });
 
+describe("completeStatementSpec: Python method headers and collections", () => {
+  const py = [comments("#"), indentUnit.of("    ")];
+  const ts = [comments("//", ["/*", "*/"]), indentUnit.of("  ")];
+  const complete = (text: string, language: string, ext: Extension) => {
+    const s = state(text, ext);
+    return withCaret(s, completeStatementSpec(s, language));
+  };
+
+  it("gives a Python function header `()` and a class method `(self)`", () => {
+    expect(complete("def foo|", "python", py)).toBe("def foo():\n    |");
+    expect(complete("def foo(|", "python", py)).toBe("def foo():\n    |");
+    expect(complete("class A:\n    def paint|", "python", py)).toBe("class A:\n    def paint(self):\n        |");
+    expect(complete("class A:\n    def paint(|", "python", py)).toBe("class A:\n    def paint(self):\n        |");
+    expect(complete("class A:\n    def paint()|", "python", py)).toBe("class A:\n    def paint(self):\n        |");
+    expect(complete("class A:\n    def paint|  # note", "python", py)).toBe(
+      "class A:\n    def paint(self):  # note\n        |",
+    );
+  });
+
+  it("leaves existing parameters, `@staticmethod` and nested functions without `self`", () => {
+    expect(complete("class A:\n    def paint(x|", "python", py)).toBe("class A:\n    def paint(x):\n        |");
+    expect(complete("class A:\n    def paint(self)|", "python", py)).toBe("class A:\n    def paint(self):\n        |");
+    expect(complete("class A:\n    @staticmethod\n    def paint|", "python", py)).toBe(
+      "class A:\n    @staticmethod\n    def paint():\n        |",
+    );
+    expect(complete("class A:\n    @staticmethod\n    def paint(|", "python", py)).toBe(
+      "class A:\n    @staticmethod\n    def paint():\n        |",
+    );
+    expect(complete("class A:\n    def run(self):\n        def helper|", "python", py)).toBe(
+      "class A:\n    def run(self):\n        def helper():\n            |",
+    );
+  });
+
+  it("finishes a dict or object key with `: ` and keeps the caret on the line", () => {
+    expect(complete('d = {\n    "key"|\n}', "python", py)).toBe('d = {\n    "key": |\n}');
+    expect(complete("d = {\n    key|\n}", "python", py)).toBe("d = {\n    key: |\n}");
+    expect(complete('d = {\n    "key"|  # note\n}', "python", py)).toBe('d = {\n    "key": |  # note\n}');
+    expect(complete("s = {\n    a,\n    b|\n}", "python", py)).toBe("s = {\n    a,\n    b,\n    |\n}");
+    expect(complete("const o = {\n  key|\n};", "typescript", ts)).toBe("const o = {\n  key,\n  |\n};");
+    expect(complete('const o = {\n  "a b"|\n};', "typescript", ts)).toBe('const o = {\n  "a b": |\n};');
+  });
+
+  it("adds a trailing comma and moves to the next element line", () => {
+    expect(complete("xs = [\n    1|\n    2,\n]", "python", py)).toBe("xs = [\n    1,\n    |\n    2,\n]");
+    expect(complete("xs = [\n    1|\n]", "python", py)).toBe("xs = [\n    1,\n    |\n]");
+    expect(complete("t = (\n    1|\n    2,\n)", "python", py)).toBe("t = (\n    1,\n    |\n    2,\n)");
+    expect(complete("t = (\n    1|\n)", "python", py)).toBe("t = (\n    1\n    |\n)");
+    expect(complete('d = {\n    "a": 1|\n}', "python", py)).toBe('d = {\n    "a": 1,\n    |\n}');
+    expect(complete("xs = [\n    1|  # one\n]", "python", py)).toBe("xs = [\n    1,  # one\n    |\n]");
+    expect(complete("const xs = [\n  1|\n];", "typescript", ts)).toBe("const xs = [\n  1,\n  |\n];");
+    expect(complete("const o = {\n  a: 1|\n};", "typescript", ts)).toBe("const o = {\n  a: 1,\n  |\n};");
+  });
+
+  it("leaves JS/TS blocks that look like brace collections alone", () => {
+    expect(complete("if (x) {\n  foo|\n}", "typescript", ts)).toBe("if (x) {\n  foo;\n  |\n}");
+  });
+});
+
 describe("completeStatementSpec: function names without a parameter list", () => {
   const ext = [comments("//"), indentUnit.of("    ")];
   it("adds the parameter list before the body", () => {
@@ -455,6 +575,20 @@ describe("planCompleteStatement", () => {
   it("indents the body after a complete keyword-block head", () => {
     const s = state("def f(x)|\n  x\nend\n", indentUnit.of("  "));
     expect(withCaret(s, planCompleteStatement(s, "ruby", null, errs()))).toBe("def f(x)\n  |\n  x\nend\n");
+  });
+
+  it("finishes Python method headers and collection entries before tree-sitter token inserts", () => {
+    const py = [comments("#"), indentUnit.of("    ")];
+    const method = state("class A:\n    def paint|\n", py);
+    const methodAt = method.doc.line(2).to;
+    expect(withCaret(method, planCompleteStatement(method, "python", null, errs(missing(method, methodAt, ")"))))).toBe(
+      "class A:\n    def paint(self):\n        |\n",
+    );
+    const list = state("xs = [\n    1|\n]\n", py);
+    const listAt = list.doc.line(2).to;
+    expect(withCaret(list, planCompleteStatement(list, "python", null, errs(missing(list, listAt, "]"))))).toBe(
+      "xs = [\n    1,\n    |\n]\n",
+    );
   });
 
   it("gives a Java block head a body even when tree-sitter asks for a `;`", () => {

@@ -46,24 +46,29 @@ export function isHumpBoundary(text: string, i: number): boolean {
   return kindOf(text, next) === "lower";
 }
 
-/** Next caret stop to the right of `pos` within a line (end of the next hump, macOS style). */
-export function humpRight(text: string, pos: number): number {
-  let i = pos;
-  while (i < text.length && kindOf(text, i) === "space") i++;
-  if (i >= text.length) return text.length;
-  i++;
-  while (i < text.length && !isHumpBoundary(text, i)) i++;
-  return i;
+/** The edges of a word a move by word stops at. */
+export interface WordEdges {
+  start: boolean;
+  end: boolean;
 }
 
-/** Next caret stop to the left of `pos` within a line (start of the previous hump). */
-export function humpLeft(text: string, pos: number): number {
-  let i = pos;
-  while (i > 0 && kindOf(text, i - 1) === "space") i--;
-  if (i <= 0) return 0;
-  i--;
-  while (i > 0 && !isHumpBoundary(text, i)) i--;
-  return i;
+/** Next caret stop to the right of `pos` within a line: by default the end of the next hump, macOS style. */
+export function humpRight(text: string, pos: number, stops: WordEdges = { start: false, end: true }): number {
+  let i = pos + 1;
+  while (i < text.length && !isHumpStop(text, i, stops)) i++;
+  return Math.min(i, text.length);
+}
+
+/** Next caret stop to the left of `pos` within a line: by default the start of the previous hump. */
+export function humpLeft(text: string, pos: number, stops: WordEdges = { start: true, end: false }): number {
+  let i = pos - 1;
+  while (i > 0 && !isHumpStop(text, i, stops)) i--;
+  return Math.max(i, 0);
+}
+
+function isHumpStop(text: string, i: number, { start, end }: WordEdges): boolean {
+  if (!isHumpBoundary(text, i)) return false;
+  return (start && kindOf(text, i) !== "space") || (end && kindOf(text, i - 1) !== "space");
 }
 
 /**

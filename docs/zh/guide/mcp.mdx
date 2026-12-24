@@ -103,12 +103,13 @@ stdio 配置大致如下（路径以你机器上的为准）：
 
 几点说明：
 
-- `get_workspace_roots` 列出项目和附加到它的受信任项目，在其中一个项目里工作的 agent 也能知道工作区里的其他项目。
+- `get_workspace_roots` 列出项目和附加到它的受信任项目，在其中一个项目里工作的 agent 也能知道工作区里的其他项目。把附加项目的目录作为 `projectPath` 传入时，调用就在该项目里进行：相对路径、搜索、Git 和命令都以它的目录为准，运行标签页和编辑器仍在它所附加的窗口中。它自己的数据库连接要在单独的窗口中打开它才能使用，否则只能用全局连接。
 - `read_file` 还能读取依赖的源代码，以及 jar 和 zip 压缩包中的文件。
 - `search_symbol` 和 `find_references` 使用 IDE 的索引和语言服务器；`get_symbol_info` 返回的内容与快速文档相同。
-- `find_implementations` 使用“转到实现”查找 `filePath`、`line` 和 `column` 指定位置的类型或方法的实现。行列从 1 开始，列按 UTF-16 代码单元计算。每一项保留提供方返回的范围，起点可能是关键字。IDE 能读取源文件时，`lineText` 显示起始行的片段。虚拟文档以 URI 作为 `filePath`，仅在没有 `paths` 过滤条件时显示。未找到实现时返回空列表，不支持此操作时返回错误。索引期间翻页时，结果可能会变化。
+- `find_references`、`find_implementations`、`get_call_hierarchy`、`get_type_hierarchy`、`get_symbol_info` 和 `rename_refactoring` 会在需要时启动语言服务器，并等它加载完项目，最多等 `timeout` 毫秒（默认 60000）。到时间仍未就绪，调用会失败，并建议改用文本搜索加手动修改。返回空列表表示没有找到，而不是还在加载。
+- `find_implementations` 使用“转到实现”查找 `filePath`、`line` 和 `column` 指定位置的类型或方法的实现。行列从 1 开始，列按 UTF-16 代码单元计算。每一项保留提供方返回的范围，起点可能是关键字。IDE 能读取源文件时，`lineText` 显示起始行的片段。虚拟文档以 URI 作为 `filePath`，仅在没有 `paths` 过滤条件时显示。未找到实现时返回空列表，不支持此操作时返回错误。
 - `get_call_hierarchy` 列出某个位置上函数或方法的调用方，`direction` 为 `outgoing` 时列出它调用的函数，每次一层。位置在函数体内时，指的就是这个函数。要再深入一层，用某一项的 `filePath`、`startLine` 和 `startColumn` 再调用一次。库中的项以 URI 作为 `filePath`，不能继续展开。
-- `get_type_hierarchy` 默认列出 `filePath`、`line` 和 `column` 指定位置上类型的直接子类型（`subtypes`）。将 `direction` 设为 `supertypes` 可查询直接父类型。每一项包含类型名称、种类、可选的 `detail` 和名称范围（行列从 1 开始，列按 UTF-16 代码单元计算，不含结束位置）。如果文件可读，用该项的 `filePath`、`startLine` 和 `startColumn` 再调用一次即可继续查询一层。虚拟 URI 仅在没有 `paths` 过滤条件时显示，不能继续展开。没有相关类型时返回空列表。指定位置没有类型或语言服务器不支持类型层次结构时返回错误。索引期间结果可能会变化。
+- `get_type_hierarchy` 默认列出 `filePath`、`line` 和 `column` 指定位置上类型的直接子类型（`subtypes`）。将 `direction` 设为 `supertypes` 可查询直接父类型。每一项包含类型名称、种类、可选的 `detail` 和名称范围（行列从 1 开始，列按 UTF-16 代码单元计算，不含结束位置）。如果文件可读，用该项的 `filePath`、`startLine` 和 `startColumn` 再调用一次即可继续查询一层。虚拟 URI 仅在没有 `paths` 过滤条件时显示，不能继续展开。没有相关类型时返回空列表。指定位置没有类型或语言服务器不支持类型层次结构时返回错误。
 - 列表类工具每次返回一页：从 `offset` 开始的 `limit` 项（默认 100；`search_symbol` 为 50，`list_runs` 为 10）。`total`（计数代价低的工具才有）、`more` 和 `nextOffset` 说明后面还有多少。`list_runs` 可按 `state` 过滤（`running`、`idle`、`error` 或某个具体状态），`get_run_configurations` 可按 `query` 过滤，`get_project_problems` 默认只列错误，`errorsOnly` 传 false 时也列警告。
 - 查询类工具（各搜索工具、`find_references`、`find_implementations`、`get_call_hierarchy`、`get_type_hierarchy`、`get_project_problems`、`git_status`、`get_all_open_file_paths`、`get_run_configurations`、`list_runs`）接受 `paths`：相对项目根目录的通配符（`src/**`、`!**/test/**`、`*.rs`），项目外的附加项目用绝对路径，只返回匹配的结果。搜索工具只遍历这些通配符所在的目录。
 - 项目有多个窗口时，编辑器工具回答你最近使用的那个窗口，即使此时焦点在其他项目的窗口或其他应用上。`get_current_file` 会返回 `visible`：该文件的标签页正在显示时为 `true`；显示的是其他标签页（例如智能体对话）、该文件是你最近使用的文本标签页时为 `false`。
@@ -202,7 +203,7 @@ stdio 配置大致如下（路径以你机器上的为准）：
 
 后台项目没有窗口，所以有些工具不同：
 
-- `run_command`、`devcontainer_exec`、`open_file_in_editor`、`xdebug_start_debugger_session` 和断点工具（`xdebug_set_breakpoint`、`xdebug_remove_breakpoint`、`xdebug_list_breakpoints`）需要窗口，它们会在询问之前直接拒绝。
+- `run_command`、`devcontainer_exec`、`open_file_in_editor`、`xdebug_start_debugger_session` 和断点工具（`xdebug_set_breakpoint`、`xdebug_remove_breakpoint`、`xdebug_list_breakpoints`）需要窗口，它们会在询问之前直接拒绝，并在错误中让智能体请你打开该项目。
 - `get_file_problems` 和 `get_project_problems` 报告的是窗口中显示的内容。在后台项目中，它们会返回一个错误，指向 `check_files`。
 - `get_current_file` 和 `get_all_open_file_paths` 描述的同样是窗口。在后台项目中，它们会返回一个错误，说明该项目需要窗口。
 - `execute_run_configuration`、`build_project`、`http_run_request` 和带破坏性标记的插件工具会在你最后使用的项目窗口中询问。对话框中有一行 `后台项目 <文件夹名>`，下面是完整路径，请求在这里排队。对话框不会获得键盘焦点：用鼠标点击它，或先点进对话框再用键盘操作。该窗口关闭或失去信任时，请求会转到另一个打开的项目窗口。没有打开任何项目窗口时，调用会失败，返回 `no project window is available`。勇敢模式下，这些工具无需询问即可运行，有没有窗口都一样。带有请求前脚本的 HTTP 请求除外，需要在窗口中确认两次。

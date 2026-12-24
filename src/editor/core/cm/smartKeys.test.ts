@@ -1,19 +1,23 @@
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
-import { EditorView, runScopeHandlers } from "@codemirror/view";
+import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { indentService, indentUnit, LanguageSupport, StreamLanguage } from "@codemirror/language";
 import { closeBrackets, insertBracket } from "@codemirror/autocomplete";
 import { history, isolateHistory, undo } from "@codemirror/commands";
+import { html } from "@codemirror/lang-html";
 import { java } from "@codemirror/lang-java";
 import { javascript } from "@codemirror/lang-javascript";
 import { languages as cmLanguages } from "@codemirror/language-data";
 import { kotlin, csharp } from "@codemirror/legacy-modes/mode/clike";
 import { python } from "@codemirror/legacy-modes/mode/python";
+import { groovy } from "@codemirror/legacy-modes/mode/groovy";
 import { rust } from "@codemirror/legacy-modes/mode/rust";
 import { go } from "@codemirror/legacy-modes/mode/go";
 import { validateEditorExtras } from "@/platform/editorSettings";
+import { useProject } from "@/platform/project";
 import {
   autoIndentBackspace,
+  cursorLineEnd,
   skipClosingBracket,
   enterInStringLiteral,
   insertTab,
@@ -23,7 +27,9 @@ import {
   tabOutOfScope,
 } from "./smartKeys";
 import { prefsExtension } from "./prefs";
-import { loadLanguageInfos } from "./languages";
+import { findLanguageDescription, languageDescriptionFor, loadLanguageInfos, loadSupport } from "./languages";
+import { javascriptWithTemplates } from "./templateLanguages";
+import { stickySelectionField, toggleStickySelection } from "./stickySelection";
 import { hungryBackspace } from "./lineDeletion";
 import { baseExtensions, type SetupOptions } from "./setup";
 import type { EditorSettings } from "@/platform/ipc";
@@ -99,6 +105,125 @@ function show(view: EditorView): string {
   return out;
 }
 
+describe("End on a blank line", () => {
+  const initial = useProject.getState().settings;
+  const enable = (endOnBlankLine: boolean) =>
+    useProject.setState({ settings: { ...initial, editor: { smartKeys: { endOnBlankLine } } } });
+  beforeEach(() => enable(true));
+  afterEach(() => useProject.setState({ settings: initial }));
+  const end = (text: string, ext: Extension = java(), unit = "    ") => {
+    const v = make(text, ext, unit);
+    cursorLineEnd(v);
+    return show(v);
+  };
+
+  it("moves the caret to the indent the language computes", () => {
+    expect(end("class A {\n|\n}")).toBe("class A {\n    |\n}");
+    expect(end("class A {\n  |\n}")).toBe("class A {\n    |\n}");
+    expect(end("class A {\n    void f() {\n|\n    }\n}", java(), "\t")).toBe(
+      "class A {\n    void f() {\n\t\t|\n    }\n}",
+    );
+  });
+
+  it("moves to the end of a line that is not blank, already indented, or has no indent", () => {
+    expect(end("class A {\n|    int a;\n}")).toBe("class A {\n    int a;|\n}");
+    expect(end("class A {\n  |    \n}")).toBe("class A {\n      |\n}");
+    expect(end("class A {\n}\n|\n")).toBe("class A {\n}\n|\n");
+    expect(end("  text\n|\n", [])).toBe("  text\n|\n");
+  });
+
+  it("does not change a multi-line string", () => {
+    const js = javascript();
+    expect(end("function f() {\n  return `a\n|\nb`;\n}", js, "  ")).toBe("function f() {\n  return `a\n|\nb`;\n}");
+    expect(end('class A {\n    String s = """\n|\n        """;\n}')).toBe(
+      'class A {\n    String s = """\n|\n        """;\n}',
+    );
+  });
+
+  it("does not change a PHP heredoc", async () => {
+    const php = (await cmLanguages.find((l) => l.name === "PHP")!.load()) as LanguageSupport;
+    const doc = "<?php\nfunction f() {\n    $a = <<<X\nfoo\n|\nX;\n}\n";
+    expect(end(doc, php)).toBe(doc);
+  });
+
+  it("goes by the code above in Python, where only that line tells the indent", async () => {
+    const py = (await cmLanguages.find((l) => l.name === "Python")!.load()) as LanguageSupport;
+    expect(end("def f():\n|", py)).toBe("def f():\n    |");
+    expect(end("def f():\n    x = 1\n\n|", py)).toBe("def f():\n    x = 1\n\n    |");
+    expect(end("x = 1\n|\n", py)).toBe("x = 1\n|\n");
+    const nested = (blank: string) =>
+      `class A:\n    def f(self):\n        x = 1\n${blank}\n    def g(self):\n        pass`;
+    expect(end(nested("|"), py)).toBe(nested("        |"));
+    expect(end(nested("\n|"), py)).toBe(nested("\n    |"));
+    const separated = "def f():\n    x = 1\n\n|\ndef g():\n    pass";
+    expect(end(separated, py)).toBe(separated);
+  });
+
+  it("stays at the level of a Java annotation above", async () => {
+    const support = await loadSupport((await languageDescriptionFor("A.java", undefined, null))!);
+    expect(end("@Foo\n|\nclass A {\n}", support!)).toBe("@Foo\n|\nclass A {\n}");
+    expect(end("class A {\n    @Foo\n|\n    int a;\n}", support!)).toBe("class A {\n    @Foo\n    |\n    int a;\n}");
+  });
+
+  it("only moves the caret in Vim's Normal and Visual modes", () => {
+    const press = (mode: string, vim = true) => {
+      const v = make("class A {\n|\n}", java(), "    ");
+      v.dom.toggleAttribute("data-openidea-vim", vim);
+      v.dom.setAttribute("data-vim-mode", mode);
+      cursorLineEnd(v);
+      return show(v);
+    };
+    expect(press("normal")).toBe("class A {\n|\n}");
+    expect(press("visual")).toBe("class A {\n|\n}");
+    expect(press("insert")).toBe("class A {\n    |\n}");
+    // The mode stays on an editor whose Vim was turned off.
+    expect(press("normal", false)).toBe("class A {\n    |\n}");
+  });
+
+  it("keeps the selection of sticky selection mode", () => {
+    const v = make("class A {\n    |int a;\n\n}", [java(), stickySelectionField], "    ");
+    toggleStickySelection(v);
+    v.dispatch({ selection: EditorSelection.range(14, 21) });
+    cursorLineEnd(v);
+    expect(v.state.doc.toString()).toBe("class A {\n    int a;\n\n}");
+    expect(v.state.selection.main).toMatchObject({ anchor: 14, head: 21 });
+  });
+
+  it("handles every caret, and undoes in one step", () => {
+    const v = make("class A {\n|\n    i|nt a;\n|\n}", [java(), history()], "    ");
+    cursorLineEnd(v);
+    expect(show(v)).toBe("class A {\n    |\n    int a;|\n    |\n}");
+    undo(v);
+    expect(v.state.doc.toString()).toBe("class A {\n\n    int a;\n\n}");
+  });
+
+  it("leaves the text alone when off or read-only", () => {
+    expect(end("class A {\n|\n}", [java(), EditorState.readOnly.of(true)])).toBe("class A {\n|\n}");
+    enable(false);
+    expect(end("class A {\n|\n}")).toBe("class A {\n|\n}");
+  });
+
+  it("is what the End key runs, while Shift+End only selects", () => {
+    const press = (text: string, endOnBlankLine: boolean, shiftKey = false) => {
+      enable(endOnBlankLine);
+      const prefs = prefsExtension({
+        prefs: validateEditorExtras({ smartKeys: { endOnBlankLine } }),
+        path: "",
+        showWhitespace: false,
+        hardWrapAt: 120,
+        readOnly: false,
+        language: "java",
+      });
+      const v = make(text, [java(), prefs, keymap.of([{ key: "End", run: () => true }])], "    ");
+      runScopeHandlers(v, new KeyboardEvent("keydown", { key: "End", keyCode: 35, shiftKey }), "editor");
+      return show(v);
+    };
+    expect(press("class A {\n|\n}", true)).toBe("class A {\n    |\n}");
+    expect(press("class A {\n|\n}", false)).toBe("class A {\n|\n}");
+    expect(press("class A {\n|\n}", true, true)).toBe("class A {\n|\n}");
+  });
+});
+
 describe("Enter in a string literal", () => {
   const enter = (text: string, language: string, ext: Extension) => {
     const v = make(text, ext, "    ");
@@ -116,6 +241,132 @@ describe("Enter in a string literal", () => {
     expect(enter("const t = 'ab|cd';", "javascript", javascript())).toBe("const t = 'ab' +\n    '|cd';");
   });
 
+  it("does not split a JavaScript string where only a literal may stand", () => {
+    for (const text of [
+      'import x from "./a|b";',
+      'import "./a|b";',
+      'await import("./a|b");',
+      'type M = typeof import("./a|b");',
+      'import { "a|b" as x } from "m";',
+      'export * from "./a|b";',
+      'export { x } from "./a|b";',
+      '"use |strict";',
+      'let t: "a|b" | "c";',
+      'type T = Pick<X, "a|b">;',
+      'interface I { "a|b": string }',
+      'const o = { "a|b": 1 };',
+      'const { "a|b": c } = o;',
+      'class A { "a|b" = 1 }',
+      'declare module "a|b" {}',
+    ])
+      expect(enter(text, "typescript", javascript({ typescript: true })), text).toBeNull();
+    const tsx = javascript({ typescript: true, jsx: true });
+    expect(enter('const a = <a title="ab|cd" />;', "typescriptreact", tsx)).toBeNull();
+    expect(enter('const a = <a title="ab|cd"', "typescriptreact", tsx)).toBeNull();
+    expect(enter('const a = <a title="ab|cd" />;', "javascript", javascript({ jsx: true }))).toBeNull();
+    expect(enter('const a = <a title={"ab|cd"} />;', "typescriptreact", tsx)).toBe(
+      'const a = <a title={"ab" +\n    "|cd"} />;',
+    );
+  });
+
+  it("still splits JavaScript strings that are values", () => {
+    for (const text of [
+      'f("a|b");',
+      'const o = { "k": "a|b" };',
+      'const { a = "a|b" } = o;',
+      'enum E { A = "a|b" }',
+      'for (const c of "a|b") {}',
+      'x = y + "a|b";',
+      'x = y === "a|b" ? 1 : 2;',
+      'export default "a|b";',
+      'export = "a|b";',
+      'export default /* c */ "a|b";',
+      'const o = { k: /* c */ "a|b" };',
+      'class A { x = /* c */ "a|b" }',
+      'const x = a "a|b";',
+      'foo(a "a|b");',
+    ])
+      expect(enter(text, "typescript", javascript({ typescript: true })), text).toBe(
+        text.replace("a|b", 'a" +\n    "|b'),
+      );
+  });
+
+  it("does not split a quoted value of the HTML in a template literal", () => {
+    const js = javascriptWithTemplates({ typescript: true }, () => html().language);
+    expect(enter('const t = html`<script>const a = "ab|cd";</script>`;', "typescript", js)).toBe(
+      'const t = html`<script>const a = "ab" +\n    "|cd";</script>`;',
+    );
+    expect(enter('const t = html`<a title="ab|cd"></a>`;', "typescript", js)).toBeNull();
+    expect(enter('const t = html`<a title=${"ab|cd"}></a>`;', "typescript", js)).toBe(
+      'const t = html`<a title=${"ab" +\n    "|cd"}></a>`;',
+    );
+  });
+
+  it("does not take the text between two interpolations for a string", () => {
+    const ts = javascript({ typescript: true });
+    expect(enter('t = String.raw`<a href="${url}" ti|tle="${title}">`;', "typescript", ts)).toBeNull();
+    const kt = StreamLanguage.define(interpolationParser(kotlin, "Kotlin"));
+    expect(enter('val t = """<a href="$u">x|</a>""".trimIndent()', "kotlin", kt)).toBeNull();
+    expect(enter('val t = """<a href="${u}" ti|tle="${v}">"""', "kotlin", kt)).toBeNull();
+  });
+
+  it("splits computed names and strings right after = in a JSX file", () => {
+    const v = make('const o = { "abcd": 1 };', javascript({ typescript: true }), "    ");
+    v.dispatch({
+      changes: [
+        { from: 12, insert: "[" },
+        { from: 18, insert: "]" },
+      ],
+      selection: { anchor: 16 },
+    });
+    enterInStringLiteral("typescript")(v);
+    expect(show(v)).toBe('const o = { ["ab" +\n    "|cd"]: 1 };');
+    const tsx = javascript({ typescript: true, jsx: true });
+    expect(enter('el.title="ab|cd";', "typescriptreact", tsx)).toBe('el.title="ab" +\n    "|cd";');
+    expect(enter('const a = <Foo<T> title="ab|cd"', "typescriptreact", tsx)).toBeNull();
+    expect(enter('const x="ab|cd";', "typescriptreact", tsx)).toBe('const x="ab" +\n    "|cd";');
+    expect(enter('function f(x="ab|cd") {}', "typescriptreact", tsx)).toBe('function f(x="ab" +\n    "|cd") {}');
+  });
+
+  it("puts the split string in parentheses where the code around it binds tighter than +", () => {
+    const ts = javascript({ typescript: true });
+    expect(enter('x = "ab|cd".length;', "typescript", ts)).toBe('x = ("ab" +\n    "|cd").length;');
+    expect(enter('x = y + "ab|cd"\n  .trim();', "typescript", ts)).toBe('x = y + ("ab" +\n    "|cd")\n  .trim();');
+    expect(enter('x = typeof "ab|cd";', "typescript", ts)).toBe('x = typeof ("ab" +\n    "|cd");');
+    expect(enter('x = "1|2" * 2;', "typescript", ts)).toBe('x = ("1" +\n    "|2") * 2;');
+    expect(enter('x = ("ab|cd").length;', "typescript", ts)).toBe('x = ("ab" +\n    "|cd").length;');
+    // `(` after a line without `;` would call it.
+    expect(enter('foo();\n"ab|cd".trim()', "typescript", ts)).toBe('foo();\n("ab" +\n    "|cd").trim()');
+    expect(enter('foo();\n// note\n"ab|cd".trim()', "typescript", ts)).toBe(
+      'foo();\n// note\n("ab" +\n    "|cd").trim()',
+    );
+    expect(enter('function f() {}\n"ab|cd".trim()', "typescript", ts)).toBe(
+      'function f() {}\n("ab" +\n    "|cd").trim()',
+    );
+    expect(enter('if (a) "ab|cd".trim()', "typescript", ts)).toBe('if (a) ("ab" +\n    "|cd").trim()');
+    expect(enter('foo()\n"ab|cd".trim()', "typescript", ts)).toBeNull();
+    expect(enter('int n = "ab|cd".length();', "java", java())).toBe('int n = ("ab" +\n        "|cd").length();');
+    expect(enter('f("ab|cd", x.y);', "java", java())).toBe('f("ab" +\n        "|cd", x.y);');
+    // `make` reads brackets as a selection.
+    const cs = make('var c = "abcd"', StreamLanguage.define(csharp), "    ");
+    cs.dispatch({ changes: { from: 14, insert: "[1];" }, selection: { anchor: 11 } });
+    enterInStringLiteral("csharp")(cs);
+    expect(show(cs)).toBe('var c = ("ab" +\n        "|cd")[1];');
+    const kt = StreamLanguage.define(kotlin);
+    expect(enter('val r = "a|b".."c"', "kotlin", kt)).toBe('val r = "a" +\n        "|b".."c"');
+    expect(enter('val n = "ab|cd"?.length', "kotlin", kt)).toBe('val n = ("ab" +\n        "|cd")?.length');
+  });
+
+  it("splits Groovy strings, but not the name of a Spock method", () => {
+    const gr = StreamLanguage.define(groovy);
+    expect(enter('def "adds| numbers"() {', "groovy", gr)).toBeNull();
+    expect(enter('def s = "ab|cd"', "groovy", gr)).toBe('def s = "ab" +\n        "|cd"');
+    expect(enter('s = "-|=" * 20', "groovy", gr)).toBe('s = ("-" +\n        "|=") * 20');
+    // println would take the parentheses as its whole argument list.
+    expect(enter('println "-|=" * 20', "groovy", gr)).toBeNull();
+    expect(enter('return "-|=" * 20', "groovy", gr)).toBe('return ("-" +\n        "|=") * 20');
+  });
+
   it("leaves text blocks, escapes, other languages and positions outside the literal alone", () => {
     expect(enter('String t = """\n  a|b\n  """;', "java", java())).toBeNull();
     expect(enter('String t = "a\\|nb";', "java", java())).toBeNull();
@@ -130,6 +381,14 @@ describe("Enter in a string literal", () => {
       'fun f() {\n    val t = "hello" +\n            "|world"\n}',
     );
     expect(enter('val t = """\n  a|b\n  """', "kotlin", kt)).toBeNull();
+    // Nor a piece of a raw string between substitutions.
+    expect(enter('val t = """$x"hi|""""', "kotlin", kt)).toBeNull();
+    expect(enter('val t = """{"id":"$id",|"name":"$name"}"""', "kotlin", kt)).toBeNull();
+    const gr = StreamLanguage.define(interpolationParser(groovy, "Groovy"));
+    expect(enter('def t = """{"id":"$id",|"name":"$name"}"""', "groovy", gr)).toBeNull();
+    // A `$$` prefix is repeated: `$id` stays text in the second half.
+    expect(enter('val t = $$"cost |$id"', "kotlin", kt)).toBe('val t = $$"cost " +\n        $$"|$id"');
+    expect(enter('val t = $$"ab|cd".length', "kotlin", kt)).toBe('val t = ($$"ab" +\n        $$"|cd").length');
   });
 
   it("breaks a Rust or Go string without copying the line's indentation into the value (#9214)", () => {
@@ -139,6 +398,15 @@ describe("Enter in a string literal", () => {
     // After a line continuation the next line's leading whitespace is dropped: indenting is fine.
     expect(enter('    let s = "ab\\|";', "rust", rs)).toBeNull();
     expect(enter("    s := `ab|cd`", "go", StreamLanguage.define(go))).toBe("    s := `ab\n|cd`");
+  });
+
+  it("breaks F# interpolated and verbatim strings without copying the indentation", async () => {
+    const fs = (await loadSupport(findLanguageDescription("F#", "/p/a.fs")!))!;
+    for (const open of ['"', '$"', '@"', '$@"', '@$"']) {
+      expect(enter(`    let a = ${open}b|c"`, "fsharp", fs)).toBe(`    let a = ${open}b\n|c"`);
+    }
+    expect(enter('    let a = $"b\\|c"', "fsharp", fs)).toBeNull();
+    expect(enter('    let a = $"""b|c"""', "fsharp", fs)).toBeNull();
   });
 
   it("breaks a Rust string right before an escape, but not inside it", async () => {
@@ -152,6 +420,91 @@ describe("Enter in a string literal", () => {
     expect(enter('def f():\n    """Doc|"""', "python", py)).toBeNull();
     expect(enter("fn main() {|}", "rust", StreamLanguage.define(rust))).toBeNull();
     expect(enter('let s = |"ab";', "rust", StreamLanguage.define(rust))).toBeNull();
+  });
+
+  describe("C#", () => {
+    const cs = StreamLanguage.define(interpolationParser(csharp, "C#"));
+    const press = (text: string) => enter(text, "csharp", cs);
+
+    it("splits an interpolated string into two interpolated strings", () => {
+      expect(press('    var s = $"ab|cd";')).toBe('    var s = $"ab" +\n            $"|cd";');
+      expect(press('    var s = $"ab{x}|cd";')).toBe('    var s = $"ab{x}" +\n            $"|cd";');
+      expect(press('    var s = $"ab|{x:N2}";')).toBe('    var s = $"ab" +\n            $"|{x:N2}";');
+      expect(press('var s = $"{F("k")} a|b";')).toBe('var s = $"{F("k")} a" +\n        $"|b";');
+      expect(press('F($"a", $"b|c");')).toBe('F($"a", $"b" +\n        $"|c");');
+    });
+
+    it("puts the parts in parentheses before a member access", () => {
+      expect(press('var n = $"ab{x}|cd".Length;')).toBe('var n = ($"ab{x}" +\n        $"|cd").Length;');
+      expect(press('var n = $"a|b" /* c */ .Length;')).toBe('var n = ($"a" +\n        $"|b") /* c */ .Length;');
+      expect(press('var n = $"a|b" switch { _ => 1 };')).toBe('var n = ($"a" +\n        $"|b") switch { _ => 1 };');
+    });
+
+    it("puts the parts in parentheses after a cast", () => {
+      expect(press('var k = (Key)$"a{x}|b";')).toBe('var k = (Key)($"a{x}" +\n        $"|b");');
+    });
+
+    it("does not read a comment after the string as code", () => {
+      expect(press('F($"a|b" // done! see A.B\n);')).toBe('F($"a" +\n        $"|b" // done! see A.B\n);');
+      expect(press('F($"a|b" /* c */ + d /* e */ .G);')).toBe('F($"a" +\n        $"|b" /* c */ + d /* e */ .G);');
+      const divider = "/".repeat(80);
+      expect(press(`F($"a|b" ${divider}\n);`)).toBe(`F($"a" +\n        $"|b" ${divider}\n);`);
+    });
+
+    it("reads a hole that spans lines, and ends an unfinished one with its line", () => {
+      expect(press('var s = $"{F(\n  x)} a|b";')).toBe('var s = $"{F(\n  x)} a" +\n          $"|b";');
+      expect(press('var s = $"{x";\nvar t = $"a|b";')).toBe('var s = $"{x";\nvar t = $"a" +\n        $"|b";');
+    });
+
+    it("reads holes with braces, strings and character literals of their own", () => {
+      expect(press('var s = $"{x switch { 1 => "a", _ => "b" }} c|d";')).toBe(
+        'var s = $"{x switch { 1 => "a", _ => "b" }} c" +\n        $"|d";',
+      );
+      expect(press('var s = $"{t.Trim(\'"\')} a|b";')).toBe('var s = $"{t.Trim(\'"\')} a" +\n        $"|b";');
+      expect(press("var s = $\"{d:h'h'} a|b\";")).toBe('var s = $"{d:h\'h\'} a" +\n        $"|b";');
+    });
+
+    it("splits the inner string when the caret is in a hole's own string", () => {
+      expect(press('var s = $"ab{F($"c|d")}";')).toBe('var s = $"ab{F($"c" +\n        $"|d")}";');
+    });
+
+    it("does not take a $ before the closing quote for a new string", () => {
+      expect(press('Log($"{price}$",| "b");')).toBeNull();
+      expect(press('var s = $"""{x}$"a|b" """;')).toBeNull();
+      expect(press('var s = $"""\n$"a|b"\n""";')).toBeNull();
+    });
+
+    it("does not split a hole, an escape or a doubled brace", () => {
+      expect(press('var s = $"ab{x|y}cd";')).toBeNull();
+      expect(press('var s = $"ab\\|ncd";')).toBeNull();
+      expect(press('var s = $"ab\\u00|e9";')).toBeNull();
+      expect(press('var s = $"a\\U0001|F600b";')).toBeNull();
+      expect(press('var s = $"ab{|{cd";')).toBeNull();
+      expect(press('var s = $"ab}|}cd";')).toBeNull();
+    });
+
+    it("leaves raw strings, comments and positions outside the literal alone", () => {
+      expect(press('var s = $"""ab|cd""";')).toBeNull();
+      expect(press('// $"ab|cd"')).toBeNull();
+      expect(press('var s = $|"ab";')).toBeNull();
+      expect(press('var s = $"ab"|;')).toBeNull();
+      expect(press('var s = @|"ab";')).toBeNull();
+      expect(press('var s = $@|"ab";')).toBeNull();
+    });
+
+    it("breaks a verbatim string without copying the line's indentation into the value", () => {
+      expect(press('    var s = @"ab|cd";')).toBe('    var s = @"ab\n|cd";');
+      expect(press('    var s = $@"ab|cd{x}";')).toBe('    var s = $@"ab\n|cd{x}";');
+      expect(press('    var s = $@"ab{x}c|d";')).toBe('    var s = $@"ab{x}c\n|d";');
+      expect(press('var s = @"a\n    b|c";')).toBe('var s = @"a\n    b\n|c";');
+      expect(press('    var s = @"a"|"b";')).toBeNull();
+      expect(press('    var s = @$"ab|cd";')).toBe('    var s = @$"ab\n|cd";');
+      expect(press('    var s = @"C:\\|cd";')).toBe('    var s = @"C:\\\n|cd";');
+    });
+
+    it("still splits a plain string", () => {
+      expect(press('var s = "ab|cd";')).toBe('var s = "ab" +\n        "|cd";');
+    });
   });
 
   it("splits after an escaped backslash", () => {
@@ -390,6 +743,98 @@ describe("Rust lifetimes", () => {
   it("still pairs a char literal", () => {
     expect(typed("let c = |;", "'")).toBe("let c = '|';");
     expect(typed("f('a', |)", "'")).toBe("f('a', '|')");
+  });
+});
+
+describe("changing quotes by typing over them", () => {
+  const TS = javascript({ typescript: true, jsx: true });
+
+  /** Types `ch` over the selections marked `[…]` in `text`; the result marks selections the same way, carets as `|`. */
+  const over = (
+    text: string,
+    ch: string,
+    { language = "typescriptreact", support = TS as Extension, smartKeys = {} as Record<string, unknown> } = {},
+  ) => {
+    const ranges: { anchor: number; head: number }[] = [];
+    let doc = "";
+    let start = 0;
+    for (const c of text) {
+      if (c === "[") start = doc.length;
+      else if (c === "]") ranges.push({ anchor: start, head: doc.length });
+      else doc += c;
+    }
+    const v = make(doc, [
+      support,
+      EditorState.allowMultipleSelections.of(true),
+      closeBrackets(),
+      prefsExtension({
+        prefs: validateEditorExtras({ smartKeys }),
+        path: "",
+        showWhitespace: false,
+        hardWrapAt: 120,
+        readOnly: false,
+        language,
+      }),
+    ]);
+    v.dispatch({ selection: EditorSelection.create(ranges.map((r) => EditorSelection.range(r.anchor, r.head))) });
+    const { from, to } = v.state.selection.main;
+    const insert = () => v.state.update(v.state.replaceSelection(ch), { userEvent: "input.type" });
+    if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, from, to, ch, insert))) v.dispatch(insert());
+    let out = v.state.doc.toString();
+    for (const r of [...v.state.selection.ranges].reverse())
+      out = r.empty
+        ? `${out.slice(0, r.head)}|${out.slice(r.head)}`
+        : `${out.slice(0, r.from)}[${out.slice(r.from, r.to)}]${out.slice(r.to)}`;
+    return out;
+  };
+
+  it("changes both quotes when one of them is selected", () => {
+    expect(over("x = [']test';", "`")).toBe("x = `|test`;");
+    expect(over("x = 'test['];", "`")).toBe("x = `test`|;");
+    expect(over("x = [`]a ${b} c`;", '"')).toBe('x = "|a ${b} c";');
+    expect(over("x = ['][']", '"')).toBe('x = "|"|');
+    expect(over("f([']a', 'b')", '"')).toBe("f(\"|a\", 'b')");
+  });
+
+  it("changes the quotes of a selected string and keeps its text selected", () => {
+    expect(over("x = ['test'];", '"')).toBe('x = "[test]";');
+    expect(over("x = ['test'];", "'")).toBe("x = '[test]';");
+    expect(over("// ['test'] it", "`")).toBe("// `[test]` it");
+  });
+
+  it("escapes and unescapes the quotes inside a string", () => {
+    expect(over(`x = [']say "hi"';`, '"')).toBe(String.raw`x = "|say \"hi\"";`);
+    expect(over(String.raw`x = 'it\'s['];`, '"')).toBe(`x = "it's"|;`);
+    expect(over(`x = ['"a"'];`, '"')).toBe(String.raw`x = "[\"a\"]";`);
+  });
+
+  it("still wraps a selection that is not one quoted text", () => {
+    expect(over("x = ['a' + 'b'];", "`")).toBe("x = `['a' + 'b']`;");
+    expect(over("x = [test];", "'")).toBe("x = '[test]';");
+    expect(over("// don[']t", '"')).toBe('// don"[\']"t');
+    expect(over('x = [`]a ${b.c} "`;', '"')).toBe('x = "[`]"a ${b.c} "`;');
+  });
+
+  it("changes attribute quotes, but not around a quote it cannot escape", () => {
+    expect(over("x = <a b=[']c' />;", '"')).toBe('x = <a b="|c" />;');
+    expect(over(`x = <a b=[']c "d"' />;`, '"')).toBe(`x = <a b="[']"c "d"' />;`);
+  });
+
+  it("changes every selected string, once when both its quotes are selected", () => {
+    expect(over("f([']a', [']b')", '"')).toBe('f("|a", "|b")');
+    expect(over("f([']a['])", '"')).toBe('f("|a"|)');
+  });
+
+  it("works in modes without a Lezer grammar, and with a string prefix", () => {
+    const opts = { language: "python", support: StreamLanguage.define(python) };
+    expect(over("x = [']test'", '"', opts)).toBe('x = "|test"');
+    expect(over("x = b[']test'", '"', opts)).toBe('x = b"|test"');
+  });
+
+  it("follows the Insert pair quote and Surround selection options", () => {
+    expect(over("x = [']a';", '"', { smartKeys: { pairQuotes: false, surroundSelection: false } })).toBe(`x = "|a';`);
+    expect(over("x = [']a';", '"', { smartKeys: { surroundSelection: false } })).toBe('x = "|a";');
+    expect(over("x = ['a'];", '"', { smartKeys: { surroundSelection: false } })).toBe('x = "|;');
   });
 });
 

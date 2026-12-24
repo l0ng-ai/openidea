@@ -1,0 +1,15 @@
+id = "test.editor-tab-title"
+name = "Editor tab title fixture"
+version = "0.1.0"
+engines.openidea = "^1.26"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+optional = ["project.read"]
+
+[[contributes.editorTabTitles]]
+patterns = ["module.yaml", "*.catalog"]
+
+[[contributes.commands]]
+id = "refresh"
+title = "Refresh Tab Titles"

@@ -142,3 +142,59 @@ test("Sticky Lines follows editor text, line numbers and the viewport below Find
   });
   expect(disabled).toContain("typescript");
 });
+
+test("Sticky Lines keep the syntax colours the backend gives a language without an editor mode (#13281)", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.setViewportSize({ width: 1200, height: 760 });
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicesPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    const { editorService } = await import(/* @vite-ignore */ servicesPath);
+    const source = [
+      "defmodule Acme.Ledger do",
+      "  def summarize(entries, currency) do",
+      ...Array.from({ length: 60 }, (_, i) => `    total_${i} = Enum.count(entries) + ${i}`),
+      "  end",
+      "end",
+    ].join("\n");
+    const kinds = ["keyword", "type", "function", "parameter", "number"];
+    const token = /\b(?:(defmodule|def|do|end)|([A-Z][\w.]*)|(summarize)|(entries|currency)|(\d+))\b/g;
+    const data = [...source.matchAll(token)].flatMap((m) => [
+      m.index,
+      m.index + m[0].length,
+      m.slice(1).findIndex((group) => group !== undefined),
+    ]);
+    const backend = docBackend();
+    backend.highlights = async () => ({ kinds, data });
+    backend.folding = async () => [
+      { start_line: 0, end_line: 63, kind: "region" },
+      { start_line: 1, end_line: 62, kind: "region" },
+    ];
+    backend.files.set("/dev/acme-api/ledger.ex", source);
+    await editorService().openFile("/dev/acme-api/ledger.ex");
+  });
+
+  const editor = page.locator(".cm-editor", {
+    has: page.getByRole("textbox", { name: "Editor for /dev/acme-api/ledger.ex" }),
+  });
+  const colours = (line: Locator) =>
+    line.evaluate((el) =>
+      [...el.querySelectorAll("span")]
+        .filter((span) => !span.children.length)
+        .map((span) => [span.textContent, getComputedStyle(span).color]),
+    );
+  const headers = editor.locator(".cm-content .cm-line");
+  await expect(headers.first().locator("span").first()).toBeVisible();
+  const expected = [await colours(headers.nth(0)), await colours(headers.nth(1))];
+  await editor.locator(".cm-scroller").evaluate((el) => el.scrollTo(0, 600));
+
+  const sticky = editor.locator(".cm-openidea-stickyLine");
+  await expect(sticky).toHaveCount(2);
+  expect([
+    await colours(sticky.nth(0).locator(".cm-openidea-stickyInner")),
+    await colours(sticky.nth(1).locator(".cm-openidea-stickyInner")),
+  ]).toEqual(expected);
+});

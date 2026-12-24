@@ -23,7 +23,7 @@ import { dotnetFilter } from "./dotnet";
 import { xcodeOnlyTesting } from "./xcode";
 import { pytestNodeId, pytestSelection } from "./pytest";
 import { cypressSelection } from "./cypress";
-import { playwrightProject, playwrightTitles } from "./playwright";
+import { playwrightProject, playwrightTitles, splitPlaywrightTags } from "./playwright";
 import { withNodeTestNamePattern } from "./nodeTest";
 import { doctestRerunArgs } from "./pythonDoctest";
 import { unittestRerunArgs } from "./pythonUnittest";
@@ -113,6 +113,17 @@ function jsArgs(config: RunConfig, paths: string[][]): string[] | null {
 }
 
 /**
+ * Matches a test in Playwright's grep text, where tags follow the title of the describe block or test
+ * that declares them; the results have them all after the last title.
+ */
+function playwrightTitlePattern(titles: string[]): string {
+  if (!titles.length) return "";
+  const { title, tags } = splitPlaywrightTags(titles.at(-1)!);
+  const tagged = tags.map((tag) => `(?=.* ${escapeRegExp(tag)}(?: |$))`).join("");
+  return tagged + [...titles.slice(0, -1), title].map(escapeRegExp).join("(?: @\\S+)* ");
+}
+
+/**
  * Playwright: the files, `--grep` on the describe chain and title (its grep text is the project,
  * the file relative to the test directory, the titles and the tags, space separated), and the
  * project when the run named one (`testsConfigs` splits a selection by project).
@@ -120,9 +131,9 @@ function jsArgs(config: RunConfig, paths: string[][]): string[] | null {
 function playwrightArgs(config: RunConfig, paths: string[][]): string[] | null {
   const files = unique(paths.map((p) => p[0]!).filter(Boolean));
   if (!files.length) return null;
-  const titles = unique(paths.map((p) => playwrightTitles(p).join(" ")).filter(Boolean));
+  const titles = unique(paths.map((p) => playwrightTitlePattern(playwrightTitles(p))).filter(Boolean));
   const project = playwrightProject(paths[0]!);
-  const grep = titles.length ? ["--grep", `(?:^| )(?:${titles.map(escapeRegExp).join("|")})(?: @\\S+)*$`] : [];
+  const grep = titles.length ? ["--grep", `(?:^| )(?:${titles.join("|")})(?: @\\S+)*$`] : [];
   const { before, after } = splitDashDash(config.args);
   const flags = ["-g", "--grep", ...(project === null ? [] : ["--project"])];
   const args = after === null ? dropFlag(before, flags) : [...before, "--", ...dropFlag(after, flags)];
@@ -359,7 +370,7 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
       args = doctestRerunArgs(config.args, paths);
       break;
     case "phpunit":
-      args = phpunitArgs(config.args, { filter: phpunitFilter(paths, "leaf") });
+      args = phpunitArgs(config.command, config.args, { filter: phpunitFilter(paths, "leaf") });
       break;
     case "go":
       args = goArgs(config.args, paths, config.params?.scope === "file" ? config.params.target : undefined);

@@ -1644,6 +1644,24 @@ describe("an asynchronous Codex question", () => {
     );
   });
 
+  it("keeps line breaks and Markdown in a typed answer", async () => {
+    const answerKey = freeQuestion();
+    const card = await screen.findByRole("form", { name: "What deadline?" });
+    const field = within(card).getByPlaceholderText("Type your answer");
+    expect(field.tagName).toBe("TEXTAREA");
+    fireEvent.change(field, { target: { value: "**Friday**\n- after review" } });
+    // Shift+Enter and an input method's Enter are left to the field: nothing is sent.
+    expect(fireEvent.keyDown(field, { key: "Enter", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(field, { key: "Enter", isComposing: true })).toBe(true);
+    expect(backend.questionAnswers).toEqual([]);
+    expect(fireEvent.keyDown(field, { key: "Enter" })).toBe(false);
+    await waitFor(() =>
+      expect(backend.questionAnswers).toEqual([
+        ["A", "free", JSON.stringify({ [answerKey]: ["**Friday**\n- after review"] })],
+      ]),
+    );
+  });
+
   it("waits above the composer at its width, while a blocking question sits in the conversation", async () => {
     freeQuestion();
     const card = await screen.findByRole("form", { name: "What deadline?" });
@@ -3524,6 +3542,7 @@ describe("batch import", () => {
     createdMs: null,
     inUse: false,
     forkable: true,
+    worktree: null,
   });
   const a = session("a", "First");
   const b = session("b", "Second");
@@ -3660,6 +3679,7 @@ describe("import sessions dialog", () => {
     createdMs: null,
     inUse: false,
     forkable: true,
+    worktree: null,
   };
   const open = () => {
     render(<ImportSessionsOverlay />);
@@ -4015,6 +4035,82 @@ describe("import sessions dialog", () => {
     // A session of the open project keeps the folder it always had.
     expect(within(row(/Login fix/)).queryByText("app")).toBeNull();
     expect(useAgents.getState().externalScope).toBe("all");
+  });
+
+  describe("in a Git repository", () => {
+    const inWorktree = (id: string, title: string, path: string, branch: string | null, missing = false) => ({
+      ...third,
+      sessionId: id,
+      title,
+      cwd: path,
+      worktree: { path, branch, missing },
+    });
+    const openRepository = async () => {
+      useProject.setState({ project: { root: "/work/app", isGit: true } as never });
+      open();
+      fireEvent.click(await screen.findByRole("radio", { name: "This repository" }));
+      await waitFor(() => expect(backend.externalScopes.at(-1)).toBe("repository"));
+    };
+
+    it("lists the sessions of every worktree with its folder and branch", async () => {
+      backend.external = [
+        inWorktree("w1", "Main work", "/work/app", "main"),
+        { ...inWorktree("w2", "Login form", "/work/app-login", "feature/login"), cwd: "/work/app-login/web" },
+        inWorktree("w3", "Bisect", "/work/app-bisect", null),
+        { ...inWorktree("w4", "Windows", "C:/work/app-win", "win"), cwd: "C:\\work\\app-win\\web" },
+      ];
+      await openRepository();
+      await listed("Login form");
+      expect(within(row(/Main work/)).getByText("main")).toBeInTheDocument();
+      expect(within(row(/Main work/)).queryByText("app")).toBeNull();
+      expect(within(row(/Login form/)).getByText("feature/login")).toBeInTheDocument();
+      expect(within(row(/Login form/)).getByText("app-login/web")).toBeInTheDocument();
+      expect(within(row(/Bisect/)).getByText("app-bisect")).toBeInTheDocument();
+      expect(within(row(/Windows/)).getByText("app-win/web")).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "FEATURE/" } });
+      expect(screen.getAllByRole("option")).toHaveLength(1);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Import" }));
+      });
+      expect(backend.imported).toEqual([["claude", "w2"]]);
+    });
+
+    it("neither imports nor forks a session whose worktree folder is missing", async () => {
+      backend.external = [
+        inWorktree("w1", "Deleted tree", "/work/app-old", "old", true),
+        inWorktree("w2", "Login form", "/work/app-login", "feature/login"),
+        inWorktree("w3", "Signup form", "/work/app-login", "feature/login"),
+      ];
+      await openRepository();
+      await listed("Deleted tree");
+      fireEvent.click(row(/Deleted tree/));
+      expect(within(row(/Deleted tree/)).getByText("Missing")).toBeInTheDocument();
+      expect(screen.getByText(/folder this session ran in is missing/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Import" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Fork" })).toBeDisabled();
+      await act(async () => {
+        fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+      });
+      expect(backend.imported).toEqual([]);
+
+      // Select All takes the ones that can continue.
+      fireEvent.click(screen.getByRole("button", { name: "Select All" }));
+      expect(screen.queryByText(/folder this session ran in is missing/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Import 2" })).toBeEnabled();
+    });
+
+    it("falls back to the project where there is no repository, and keeps the choice", async () => {
+      act(() => useSessionListOptions.setState({ scope: "repository" }));
+      useProject.setState({ project: { root: "/work/notes", isGit: false } as never });
+      backend.external = sessions;
+      open();
+      await listed("Login fix");
+      expect(backend.externalScopes).toEqual(["project"]);
+      expect(screen.queryByRole("radio", { name: "This repository" })).toBeNull();
+      expect(screen.getByRole("radio", { name: "This project" })).toBeChecked();
+      expect(useSessionListOptions.getState().scope).toBe("repository");
+    });
   });
 
   it("orders the sessions by the chosen sort", async () => {

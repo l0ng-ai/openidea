@@ -52,15 +52,21 @@ Under each connection:
 - Compose projects first (`Docker-compose: <project>`, with how many services are running), then **Dev Containers**, **Containers**, **Images**, **Networks** and **Volumes**.
 - **View Options** hides or shows **Stopped Containers** and **Untagged Images** (both shown by default).
 
-| Item            | Context menu                                                                                                                                                                                                                                               |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Container       | **Start**, **Stop**, **Restart**, **Pause** / **Unpause**, **Dashboard**, **Show Log**, **Open Log in Editor**, **Show Processes**, **Inspect**, **Create Terminal**, **Create Terminal as Root**, **Copy Container ID**, **Copy Image Name**, **Delete…** |
-| Compose project | **Start**, **Stop**, **Restart**, **Compose Down**                                                                                                                                                                                                         |
-| Image           | **Dashboard**, **Show Layers**, **Inspect**, **Pull Again**, **Copy Image ID**, **Delete…**                                                                                                                                                                |
-| Volume, network | **Dashboard**, **Inspect**, **Delete…**                                                                                                                                                                                                                    |
-| Connection      | **Refresh**, **Pull Image…**, **View Options**, **Prune**                                                                                                                                                                                                  |
+| Item            | Context menu                                                                                                                                                                                                                                                                                         |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Container       | **Start**, **Stop**, **Restart**, **Scale…** (Compose services), **Pause** / **Unpause**, **Dashboard**, **Show Log**, **Open Log in Editor**, **Show Processes**, **Inspect**, **Create Terminal**, **Create Terminal as Root**, **Exec…**, **Copy Container ID**, **Copy Image Name**, **Delete…** |
+| Compose project | **Start**, **Stop**, **Restart**, **Compose Down**                                                                                                                                                                                                                                                   |
+| Image           | **Create Container…**, **Dashboard**, **Show Layers**, **Inspect**, **Pull Again**, **Copy Image ID**, **Delete…**                                                                                                                                                                                   |
+| Volume, network | **Dashboard**, **Inspect**, **Delete…**                                                                                                                                                                                                                                                              |
+| Connection      | **Refresh**, **Pull Image…**, **View Options**, **Prune**                                                                                                                                                                                                                                            |
 
 **Create Terminal** opens a [terminal](/en/guide/terminal) tab inside a running container (`bash` if present, otherwise `sh`). **Create Terminal as Root** does the same as the root user, whatever user the container runs as.
+
+**Scale…** on a container of a Compose service sets how many containers the service runs in. New ones are created from the project's Compose files and environment files as they are now; the ones that stay are not recreated, and no other service is started. A service with a fixed `container_name` or host port cannot run in more than one container. Dev containers don't have this action.
+
+**Exec…** runs one command in a running container, such as `ls -la /tmp`, in a terminal tab that stays open when the command ends. `↓` in the command field lists the commands you ran before, in any container; they are saved on this computer as typed, passwords included. Start a command with a space to leave it out. The command runs without a shell: for pipes and `$VARIABLES`, use `sh -c '…'`.
+
+**Create Container…** on an image, also on its **Dashboard**, asks for the container name, ports, mounts, environment, command and `docker run` options, then starts the container in the background and selects it in the tree. The suggested name is one no container has yet, and a name already in use is refused. If the container doesn't start, the dialog comes back with what you entered. No run configuration is added; to redeploy a container from one, use the **Docker Image** [type](#docker-run-configurations).
 
 **Prune** removes, after confirmation, **Stopped Containers**, **Dangling Images**, **Unused Images**, **Unused Volumes**, **Unused Networks** or **Everything Unused (System Prune)**. Each group node also has its own prune entry.
 
@@ -88,6 +94,8 @@ The gutter shows run icons:
 - **Modify Run Configuration…** opens the generated configuration so you can save and change it.
 
 The image tag is derived from the folder name (`My App` becomes `my-app:latest`). Gutter runs use the first Docker connection. The **Compose Up** action does the same from the caret.
+
+With the caret on an image name, **Show Context Actions** (`⌥↵` / `Alt+Enter`) offers **Pull Docker image**: on a `FROM` line or a `COPY --from=` option of a Dockerfile, and on the `image` of a Compose service. The image is pulled through the connection selected in **Services**, or the first one, for the `--platform` or `platform` written next to it. Default values of `ARG` are filled in; when the name depends on a value the file does not settle, such as a Compose variable, OpenIDEA asks for the name first.
 
 ## Docker run configurations
 

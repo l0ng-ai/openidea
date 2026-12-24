@@ -36,6 +36,28 @@ pub(crate) async fn load_configs(call: &Call) -> IdeResult<Vec<RunConfig>> {
     host.blocking(move || crate::ops::run::configs(&h, &window)).await
 }
 
+/// The configurations of the window that belong to the project the call names: all of them for
+/// the window's own project, those that run in it (or come from it) for an attached one.
+pub(crate) fn own_configs(call: &Call, configs: &[RunConfig]) -> Vec<RunConfig> {
+    let from = format!("workspace:{}:", crate::project::project_key(call.root()));
+    let own =
+        |c: &&RunConfig| !call.is_attached() || c.id.starts_with(&from) || config_dir(call, c).starts_with(call.root());
+    configs.iter().filter(own).cloned().collect()
+}
+
+/// Where `config` runs: its directory goes by the window's project.
+fn config_dir(call: &Call, config: &RunConfig) -> std::path::PathBuf {
+    config.cwd.as_deref().map_or_else(|| call.window_root().to_path_buf(), |d| call.window_root().join(d))
+}
+
+/// Where `config` is about to run; without a directory of its own, the project the call names.
+pub(crate) fn launch_dir(call: &Call, config: &mut RunConfig) -> std::path::PathBuf {
+    if call.is_attached() && config.cwd.is_none() {
+        config.cwd = Some(call.root().to_path_buf().into());
+    }
+    config_dir(call, config)
+}
+
 pub(crate) fn supports_overrides(config: &RunConfig) -> bool {
     config.extras.compound.is_empty() && !config.command.trim().is_empty()
 }
@@ -52,8 +74,8 @@ fn describe_config(call: &Call, c: &RunConfig) -> Value {
     });
     if supports_overrides(c) {
         v["commandLine"] = command_line(c).into();
-        if let Some(cwd) = c.cwd.as_deref() {
-            v["workingDirectory"] = call.display(&call.root().join(cwd)).into();
+        if c.cwd.is_some() {
+            v["workingDirectory"] = call.display(&config_dir(call, c)).into();
         }
         // A detected configuration's environment is the IDE's own (its tools on `PATH`).
         if !c.env.is_empty() && !c.detected {
@@ -63,14 +85,14 @@ fn describe_config(call: &Call, c: &RunConfig) -> Value {
     v
 }
 
-/// A file of the project to look for run points in: its `/`-separated project-relative path
-/// and current text (unsaved edits included).
-fn read_file(project: &Project, path: &Path, file: &str) -> IdeResult<(String, String)> {
+/// A file of the project at `root` to look for run points in: its `/`-separated
+/// project-relative path and current text (unsaved edits included).
+fn read_file(project: &Project, root: &Path, path: &Path, file: &str) -> IdeResult<(String, String)> {
     let meta = std::fs::metadata(path).map_err(|_| IdeError::not_found(format!("File not found: {file}")))?;
     if !meta.is_file() {
         return Err(IdeError::invalid(format!("Not a file: {file}")));
     }
-    let rel = path.strip_prefix(&project.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+    let rel = crate::mcp::tool::shown(root, path);
     let text = match project.documents.text_of(path) {
         Some(text) => text,
         None => std::fs::read_to_string(path).map_err(|e| IdeError::invalid(format!("Cannot read {file}: {e}")))?,
@@ -87,11 +109,12 @@ async fn scan_file<T: Send + 'static>(
 ) -> IdeResult<T> {
     let path = call.resolve_inside(file)?;
     let project = call.project().clone();
+    let root = call.root().to_path_buf();
     let file = file.to_owned();
     call.host()
         .blocking(move || {
-            let (rel, text) = read_file(&project, &path, &file)?;
-            scan(&project.root, &rel, &text)
+            let (rel, text) = read_file(&project, &root, &path, &file)?;
+            scan(&root, &rel, &text)
         })
         .await
 }
@@ -116,7 +139,7 @@ In OpenIDEA the configurations are the saved ones and those detected from the bu
 Cargo targets, Gradle/Maven tasks, Go, Python, Makefile…); `description` is the configuration type and `commandLine` \
 the whole command. Run points are found in Rust, JavaScript/TypeScript, Python, Go and PHP (PHPUnit and Pest) files.",
         |call| async move {
-            let configs = load_configs(&call).await?;
+            let configs = own_configs(&call, &load_configs(&call).await?);
             if let Some(file) = call.opt_str("filePath")? {
                 let points = scan_file(&call, &file, move |root, rel, text| {
                     let mut points: Vec<Value> = Vec::new();
@@ -145,11 +168,7 @@ the whole command. Run points are found in Rust, JavaScript/TypeScript, Python, 
             let list: Vec<Value> = configs
                 .iter()
                 // A configuration belongs where it runs.
-                .filter(|c| {
-                    paths.matches_dir(
-                        &c.cwd.as_deref().map_or_else(|| call.root().to_path_buf(), |d| call.root().join(d)),
-                    )
-                })
+                .filter(|c| paths.is_unset() || paths.matches_dir(&config_dir(&call, c)))
                 .filter(|c| {
                     query.as_ref().is_none_or(|q| {
                         [c.name.as_str(), c.kind.as_str(), command_line(c).as_str()]
@@ -600,6 +619,9 @@ async fn find_java_module(call: &Call, main: &str) -> IdeResult<Option<String>> 
     for name in names {
         for path in crate::ops::nav::find_files_named(&call.host(), call.window(), name).await? {
             let path = std::path::PathBuf::from(path);
+            if call.is_attached() && !path.starts_with(call.root()) {
+                continue;
+            }
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             let declared = text
                 .lines()
@@ -610,7 +632,7 @@ async fn find_java_module(call: &Call, main: &str) -> IdeResult<Option<String>> 
             if declared != pkg {
                 continue;
             }
-            let rel = path.strip_prefix(call.root()).unwrap_or(&path).to_string_lossy().into_owned();
+            let rel = path.strip_prefix(call.window_root()).unwrap_or(&path).to_string_lossy().into_owned();
             modules.insert(jvm_module_of(&rel).unwrap_or_default());
         }
     }
@@ -648,7 +670,6 @@ pub(crate) async fn resolve_jvm_application(
         call.window(),
         std::path::PathBuf::from(&module),
         test == Some(true),
-        false,
         policy,
         config.kind == "spring-boot" && test == Some(false),
         &cancel,
@@ -702,7 +723,8 @@ pub(crate) async fn before_launch(
             "build" => {
                 let console = Arc::new(Mutex::new(String::new()));
                 let deadline = Instant::now() + BEFORE_LAUNCH_BUILD_TIMEOUT;
-                let failure = match build_once(call, BuildKind::Build, None, deadline, &console).await {
+                let target = super::build::whole_project(call);
+                let failure = match build_once(call, BuildKind::Build, target, deadline, &console).await {
                     Ok(Some(r)) => {
                         for m in r.messages.iter().filter(|m| m.severity == Severity::Error) {
                             errors.errors.push(match (&m.path, m.range) {
@@ -901,14 +923,15 @@ which `stop_run` stops; output files are private and deleted after a day.",
             let limit = if wait { Some(timeout(&call, DEFAULT_TIMEOUT_MS)?) } else { None };
             let envs = call.args.get("envs").filter(|v| !v.is_null()).map(|_| call.str_map("envs")).transpose()?;
             let configs = load_configs(&call).await?;
+            let own = own_configs(&call, &configs);
             let mut config = match &target {
-                ExecutionTarget::ByName(name) => configs
+                ExecutionTarget::ByName(name) => own
                     .iter()
                     .find(|c| c.name == *name)
                     .cloned()
                     .ok_or_else(|| IdeError::not_found(format!("Run configuration with name '{name}' not found.")))?,
                 ExecutionTarget::ByContext(file, line) => {
-                    config_from_code_location(&call, configs.clone(), file, *line).await?
+                    config_from_code_location(&call, own.clone(), file, *line).await?
                 }
             };
             let stored_env = config.env.clone();
@@ -928,10 +951,7 @@ one by one",
                     config.extras.compound.join(", ")
                 )));
             }
-            let cwd = match config.cwd.as_deref() {
-                Some(p) => call.root().join(p),
-                None => call.root().to_path_buf(),
-            };
+            let cwd = launch_dir(&call, &mut config);
             let detail = confirmation_detail(&config, &call.display(&cwd), &stored_env, &overrides, &configs);
             call.confirm(&config.name, Some(detail)).await?;
 

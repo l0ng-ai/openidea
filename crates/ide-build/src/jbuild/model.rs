@@ -95,6 +95,13 @@ pub struct CompilerConfig {
     pub processor_path_error: Option<String>,
 }
 
+impl ReactorModel {
+    /// The output folders of every project's classes and test classes.
+    pub fn outputs(&self) -> impl Iterator<Item = &Path> {
+        self.projects.iter().flat_map(|p| [p.main.output.as_path(), p.test.output.as_path()])
+    }
+}
+
 impl ProjectModel {
     pub fn key(&self) -> String {
         format!("{}:{}", self.group_id, self.artifact_id)
@@ -155,8 +162,8 @@ pub(super) fn reactor_dir(cache: &Path, top_dir: &str) -> PathBuf {
     if top_dir.is_empty() { base.join("_root") } else { base.join(top_dir) }
 }
 
-/// The outputs of every project, `<out>/<groupId>.<artifactId>/classes`, as the extension
-/// redirects them (`-Dopenidea.build.output=<out>`).
+/// The outputs of the projects that don't compile into the build tool's own folders,
+/// `<out>/<groupId>.<artifactId>/classes` (`-Dopenidea.build.output=<out>`).
 pub(super) fn output_root(cache: &Path, top_dir: &str) -> PathBuf {
     reactor_dir(cache, top_dir).join("out")
 }
@@ -185,6 +192,8 @@ pub(super) fn prepare_fingerprint(
     let Some(mut inputs) = maven::model_inputs(root, reactor, local_repo) else { return Ok(None) };
     inputs.extend(linked);
     for project in reactor {
+        // Decides whether the project compiles into Maven's own output folders.
+        inputs.push(subdir(root, &project.dir).join(".project"));
         let src = subdir(root, &project.dir).join("src");
         for set in fs::read_dir(&src).into_iter().flatten().flatten() {
             for dir in fs::read_dir(set.path()).into_iter().flatten().flatten() {
@@ -232,7 +241,12 @@ pub(super) fn write_json(path: &Path, value: &impl Serialize) -> IdeResult<()> {
     let parent = path.parent().ok_or_else(|| IdeError::internal("no parent folder"))?;
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(file.as_file_mut(), value).map_err(|e| IdeError::internal(e.to_string()))?;
+    {
+        use std::io::Write as _;
+        let mut writer = std::io::BufWriter::new(file.as_file_mut());
+        serde_json::to_writer(&mut writer, value).map_err(|e| IdeError::internal(e.to_string()))?;
+        writer.flush()?;
+    }
     ide_core::replace::persist(file, path).map_err(|e| {
         let mut error = IdeError::from(e);
         error.message = format!("Cannot save the build state {}: {}", path.display(), error.message);

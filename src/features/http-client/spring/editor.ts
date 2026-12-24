@@ -24,6 +24,7 @@ import {
 } from "@/editor/api";
 import { appendGeneratedRequests } from "../generatedRequests";
 import { applyHostVariable } from "../hostVariable";
+import { requestUrlAt } from "../urlIntention";
 import { executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
@@ -38,6 +39,12 @@ import {
   jaxrsControllersSync,
   mayHaveJaxrsControllers,
 } from "../jaxrs/routeIndex";
+import {
+  invalidateMicronautEditorMemo,
+  mayHaveMicronautControllers,
+  micronautControllersForEditor,
+  micronautControllersSync,
+} from "../micronaut/routeIndex";
 import { constantPool } from "./constants";
 import { springAt, springControllers, type Controller, type Endpoint } from "./endpoints";
 import { findClientItems } from "./feignNavigation";
@@ -69,11 +76,20 @@ function controllersIn(text: string): Controller[] {
   return springControllers(text, (file) => constantPool().resolverFor(file));
 }
 
+/** JAX-RS and Micronaut controllers: `jaxrs` below, since both get the same icons and actions. */
+const jaxrsAndMicronautSync = (root: string | null, path: string, text: string): Controller[] => [
+  ...jaxrsControllersSync(root, path, text),
+  ...micronautControllersSync(root, path, text),
+];
+
+const mayHaveJaxrsOrMicronaut = (root: string | null, path: string, text: string): boolean =>
+  mayHaveJaxrsControllers(root, path, text) || mayHaveMicronautControllers(text);
+
 function allControllersIn(sourcePath: string, text: string): { spring: Controller[]; jaxrs: Controller[] } {
   const root = useProject.getState().project?.root ?? null;
   return {
     spring: controllersIn(text),
-    jaxrs: jaxrsControllersSync(root, sourcePath, text),
+    jaxrs: jaxrsAndMicronautSync(root, sourcePath, text),
   };
 }
 
@@ -143,7 +159,7 @@ function controllerItems(sourcePath: string, text: string, c: Controller): MenuI
     : [];
 }
 
-/** Innermost controller and endpoint across Spring and JAX-RS at `offset` (Spring wins range ties). */
+/** Innermost controller and endpoint across Spring, JAX-RS and Micronaut at `offset` (Spring wins range ties). */
 function controllerAt(
   spring: Controller[],
   jaxrs: Controller[],
@@ -154,7 +170,9 @@ function controllerAt(
   if (s.controller && j.controller) {
     const sSpan = s.controller.range.to - s.controller.range.from;
     const jSpan = j.controller.range.to - j.controller.range.from;
-    return jSpan < sSpan ? { ...j, framework: "jaxrs" } : { ...s, framework: "spring" };
+    // Micronaut's `@Controller` reads as a Spring one without mappings.
+    const springIsEmpty = jSpan === sSpan && !s.controller.endpoints.length;
+    return jSpan < sSpan || springIsEmpty ? { ...j, framework: "jaxrs" } : { ...s, framework: "spring" };
   }
   return s.controller ? { ...s, framework: "spring" } : { ...j, framework: "jaxrs" };
 }
@@ -425,8 +443,8 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
         this.unsubscribeEndpoints = onEndpointsChanged(() => {
           const text = this.view.state.doc.toString();
           const root = useProject.getState().project?.root ?? null;
-          // Both frameworks can take a path from a dependency, even with the editor text unchanged.
-          if (this.view.state.field(marksField).length || mayHaveJaxrsControllers(root, path, text)) this.schedule(0);
+          // Every framework can take a path from a dependency, even with the editor text unchanged.
+          if (this.view.state.field(marksField).length || mayHaveJaxrsOrMicronaut(root, path, text)) this.schedule(0);
         });
         this.unsubscribeProject = useProject.subscribe((state, previous) => {
           if (state.project?.root !== previous.project?.root) this.schedule(0);
@@ -438,7 +456,7 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
       }
       schedule(delay: number) {
         clearTimeout(this.timer);
-        // Bump seq immediately so an in-flight async JAX-RS resolution cannot apply stale offsets after a new edit.
+        // Bump seq immediately so an in-flight async resolution cannot apply stale offsets after a new edit.
         const seq = ++this.seq;
         this.timer = setTimeout(() => {
           const doc = this.view.state.doc;
@@ -463,21 +481,25 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
               );
             if (!same) this.view.dispatch({ effects: setMarks.of(found) });
             // Paths built from other classes' constants: load those classes, then mark again.
-            if (found.length || urls.size > 0 || text.includes("jakarta.ws.rs") || text.includes("javax.ws.rs")) {
+            if (found.length || urls.size > 0 || mayHaveJaxrsOrMicronaut(root, path, text)) {
               const pool = constantPool();
               void pool.load([parseSource(text)]).then((loaded) => {
                 if (loaded && pool === constantPool() && !this.destroyed) {
                   invalidateJaxrsEditorMemo();
+                  invalidateMicronautEditorMemo();
                   this.schedule(0);
                 }
               });
             }
           };
           const hadJaxrs = this.view.state.field(marksField).some((m) => m.framework === "jaxrs");
-          apply(jaxrsControllersSync(root, path, text));
-          if (root && (hadJaxrs || mayHaveJaxrsControllers(root, path, text))) {
-            void jaxrsControllersForEditor(root, path, text)
-              .then(apply)
+          apply(jaxrsAndMicronautSync(root, path, text));
+          if (root && (hadJaxrs || mayHaveJaxrsOrMicronaut(root, path, text))) {
+            void Promise.all([
+              jaxrsControllersForEditor(root, path, text),
+              micronautControllersForEditor(root, path, text),
+            ])
+              .then((found) => apply(found.flat()))
               .catch(() => undefined);
           }
         }, delay);
@@ -512,7 +534,8 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
         icon: "web",
         run: () => urlActionsAtCaret(),
       });
-    if (endpoint)
+    // On a URL in the method's body the same action makes a request to that URL.
+    if (endpoint && !requestUrlAt(view.state, view.state.selection.main.head, ctx.language))
       out.push({
         id: GENERATE_REQUEST,
         label: "Generate Request in HTTP Client",

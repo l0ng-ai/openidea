@@ -26,7 +26,8 @@ function isMacroArg(v: unknown): v is MacroArg {
 /** An editor key replayed as a CodeMirror command (see `editorKeys.ts`). */
 export type MacroStep =
   | { kind: "action"; id: string; arg?: MacroArg }
-  | { kind: "text"; text: string }
+  /** `whole`: entered in one piece (dictation, an input method), so replayed in one. */
+  | { kind: "text"; text: string; whole?: boolean }
   | { kind: "key"; key: string };
 
 export interface Macro {
@@ -50,7 +51,7 @@ function isStep(v: unknown): v is MacroStep {
   if (!v || typeof v !== "object") return false;
   const s = v as Record<string, unknown>;
   if (s.kind === "action") return typeof s.id === "string" && (s.arg === undefined || isMacroArg(s.arg));
-  if (s.kind === "text") return typeof s.text === "string";
+  if (s.kind === "text") return typeof s.text === "string" && (s.whole === undefined || typeof s.whole === "boolean");
   return s.kind === "key" && typeof s.key === "string";
 }
 
@@ -108,8 +109,8 @@ export function recordStep(step: MacroStep) {
   if (!rec || useMacros.getState().playing) return;
   const prev = rec[rec.length - 1];
   const next =
-    step.kind === "text" && prev?.kind === "text"
-      ? [...rec.slice(0, -1), { kind: "text" as const, text: prev.text + step.text }]
+    step.kind === "text" && prev?.kind === "text" && prev.whole === step.whole
+      ? [...rec.slice(0, -1), { ...prev, text: prev.text + step.text }]
       : [...rec, step];
   useMacros.setState({ recording: next });
 }
@@ -188,7 +189,11 @@ export function describeStep(step: MacroStep, title: (id: string) => string): st
 /** Runs `macroSteps` one after another; stops at the first step that cannot run. */
 export async function playSteps(
   macroSteps: readonly MacroStep[],
-  run: { action(id: string, arg?: unknown): Promise<boolean>; text(text: string): boolean; key(key: string): boolean },
+  run: {
+    action(id: string, arg?: unknown): Promise<boolean>;
+    text(text: string, whole?: boolean): boolean;
+    key(key: string): boolean;
+  },
 ): Promise<boolean> {
   if (useMacros.getState().playing) return false;
   useMacros.setState({ playing: true });
@@ -199,7 +204,7 @@ export async function playSteps(
           ? // oxlint-disable-next-line no-await-in-loop -- steps run one after another and stop at the first failure.
             await run.action(step.id, step.arg)
           : step.kind === "text"
-            ? run.text(step.text)
+            ? run.text(step.text, step.whole)
             : run.key(step.key);
       if (!ok) return false;
       // Let the UI settle (popups open, editors mount) before the next step.

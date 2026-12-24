@@ -8,7 +8,9 @@
  *   subsystem:com.apple  the tag's "(subsystem:category)" part on iOS Simulator lines
  *   message:boom         the message contains "boom"
  *   pid:4242             the process (or thread) id is 4242
- *   level:error          the level is error (or `level:warn,error`, names or letters)
+ *   level:error          the level is error or above; a list is exact (`level:warn,error`, names or
+ *                        letters), as is one level with a comma (`level:error,`)
+ *   age:5m               logged in the last 5 minutes (s, m, h or d)
  *   is:crash             lines of an app crash, Java or native
  *   is:stacktrace        lines of a Java stack trace, whatever their level
  *   -tag:chatty          "not": drops matching lines
@@ -23,8 +25,19 @@
  * A bare word matches the tag, the message, the process name, or `#pid`.
  */
 import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
+import { LEVELS } from "./model";
 
-export type QueryField = "tag" | "package" | "process" | "subsystem" | "message" | "pid" | "level" | "is" | "text";
+export type QueryField =
+  | "tag"
+  | "package"
+  | "process"
+  | "subsystem"
+  | "message"
+  | "pid"
+  | "level"
+  | "age"
+  | "is"
+  | "text";
 
 export interface QueryTerm {
   field: QueryField;
@@ -39,9 +52,11 @@ type QueryNode =
   | { kind: "and"; nodes: QueryNode[] }
   | { kind: "or"; nodes: QueryNode[] };
 
+type Matcher = (line: LogcatLine, at: number) => boolean;
+
 export interface LogFilter {
-  /** Whether a line passes. Every line passes when the query is empty or invalid. */
-  test: (line: LogcatLine) => boolean;
+  /** Whether a line passes, `age:` counting back from `at`. Every line passes when the query is empty or invalid. */
+  test: Matcher;
   /** Why an invalid query was ignored, or `null`. */
   error: string | null;
 }
@@ -58,6 +73,7 @@ const FIELD_ALIASES: Record<string, QueryField> = {
   msg: MESSAGE_FIELD,
   pid: "pid",
   level: "level",
+  age: "age",
   is: "is",
 };
 
@@ -79,6 +95,8 @@ const LEVEL_NAMES: Record<string, LogcatLevel> = {
   f: "fatal",
   unknown: "unknown",
 };
+
+const AGE_UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 
 /** Lines `is:` selects. Every line of a crash or a trace is a log line of its own, so each is judged alone. */
 const LINE_KINDS: Record<string, (line: LogcatLine) => boolean> = {
@@ -212,15 +230,41 @@ class Parser {
   }
 }
 
+/** The levels a term accepts: the one it names and those above it, or exactly those of a list. */
 function levels(value: string): Set<LogcatLevel> {
-  const names = value.split(",").map((part) => part.trim().toLowerCase());
+  const names = value
+    .replace(/,\s*$/, "")
+    .split(",")
+    .map((part) => part.trim().toLowerCase());
   const chosen = new Set<LogcatLevel>();
   for (const name of names) {
     const level = LEVEL_NAMES[name];
     if (!level) throw new QueryError(`Unknown level “${name}”`);
     chosen.add(level);
   }
-  return chosen;
+  if (value.includes(",")) return chosen;
+  const [least] = chosen;
+  return new Set(LEVELS.slice(LEVELS.indexOf(least!)).filter((level) => level !== "unknown"));
+}
+
+/** "5m" → milliseconds. */
+function ageMs(value: string): number {
+  const [, count, unit] = /^(\d+)([smhd])$/.exec(value) ?? [];
+  if (!count || !unit) throw new QueryError("age: takes a number and s, m, h or d, such as age:5m");
+  return Number(count) * AGE_UNITS[unit]!;
+}
+
+/**
+ * When a line was logged; `NaN` without a time. Logcat prints no year, so it is the last one that
+ * does not put the line in the future, give or take a day for a device whose clock is ahead.
+ */
+function loggedAt(line: LogcatLine): number {
+  if (!line.time) return NaN;
+  const inYear = (year: number) => new Date(`${year}-${line.time.replace(" ", "T")}`).getTime();
+  const latest = Date.now() + AGE_UNITS.d!;
+  const year = new Date(latest).getFullYear();
+  const time = inYear(year);
+  return time <= latest ? time : inYear(year - 1);
 }
 
 /** "MyApp (com.example:net)" → ["MyApp", "com.example:net"]; a plain tag has no subsystem. */
@@ -237,10 +281,10 @@ function packageOf(line: LogcatLine): string | null {
   return colon < 0 ? name : name.slice(0, colon);
 }
 
-function termMatcher(term: QueryTerm, mine: readonly string[]): (line: LogcatLine) => boolean {
+function termMatcher(term: QueryTerm, mine: readonly string[]): Matcher {
   const value = term.value.toLowerCase();
   const named = term.field === "level" ? levels(term.value) : null;
-  const pattern = term.regex && term.field !== "level" && term.field !== "is" ? new RegExp(term.value, "i") : null;
+  const pattern = term.regex && !["level", "age", "is"].includes(term.field) ? new RegExp(term.value, "i") : null;
 
   const hit = (text: string): boolean => {
     if (!term.regex) return value.length === 0 ? text.length === 0 : text.toLowerCase().includes(value);
@@ -271,6 +315,10 @@ function termMatcher(term: QueryTerm, mine: readonly string[]): (line: LogcatLin
       return (line) => line.pid === Number(term.value) || line.tid === Number(term.value);
     case "level":
       return (line) => named!.has(line.level);
+    case "age": {
+      const age = ageMs(value);
+      return (line, at) => at - loggedAt(line) <= age;
+    }
     case "is": {
       const kind = Object.hasOwn(LINE_KINDS, value) ? LINE_KINDS[value] : undefined;
       if (!kind) throw new QueryError(`Unknown value “${term.value}” for is:`);
@@ -287,21 +335,21 @@ function termMatcher(term: QueryTerm, mine: readonly string[]): (line: LogcatLin
   }
 }
 
-function compile(node: QueryNode, mine: readonly string[]): (line: LogcatLine) => boolean {
+function compile(node: QueryNode, mine: readonly string[]): Matcher {
   switch (node.kind) {
     case "term":
       return termMatcher(node.term, mine);
     case "not": {
       const inner = compile(node.node, mine);
-      return (line) => !inner(line);
+      return (line, at) => !inner(line, at);
     }
     case "and": {
       const parts = node.nodes.map((n) => compile(n, mine));
-      return (line) => parts.every((part) => part(line));
+      return (line, at) => parts.every((part) => part(line, at));
     }
     case "or": {
       const parts = node.nodes.map((n) => compile(n, mine));
-      return (line) => parts.some((part) => part(line));
+      return (line, at) => parts.some((part) => part(line, at));
     }
   }
 }

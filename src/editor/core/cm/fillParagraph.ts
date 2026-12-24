@@ -57,6 +57,9 @@ function contentOf(state: EditorState, line: Line, marker: string): string | nul
   return text && !text.includes("*/") ? text : null;
 }
 
+/** Whitespace between words. Only no-break spaces (`10\u00A0km`) don't separate: they belong to the word. */
+const GAP = /\s*[^\S\u00A0\u2007\u202F\uFEFF]\s*/;
+
 const solid = (s: string) => s.replace(/\s/g, "").length;
 
 export function fillParagraph(view: EditorView, width: number): boolean {
@@ -87,7 +90,7 @@ export function fillParagraph(view: EditorView, width: number): boolean {
       const offset = head - line.from - marker.length;
       before += offset > 0 ? solid(line.text.slice(marker.length, marker.length + offset)) : 0;
     }
-    for (const word of text.split(/\s+/)) {
+    for (const word of text.split(GAP)) {
       const next = current ? `${current} ${word}` : word;
       if (current && countColumn(prefix + next, state.tabSize) > width) {
         lines.push(current);

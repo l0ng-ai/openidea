@@ -32,7 +32,7 @@ import { lineRangeSelection } from "./gutterDrag";
 import { matchBraceTarget } from "./caretCommands";
 import { overwriteField, toggleOverwrite } from "./overwrite";
 import { validateEditorExtras } from "@/platform/editorSettings";
-import { commentTokens } from "./languages";
+import { commentTokens, findLanguageDescription, loadSupport } from "./languages";
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((v) => v.destroy()));
@@ -75,6 +75,8 @@ const typescript = await languages.find((l) => l.name === "TypeScript")!.load();
 const java = await languages.find((l) => l.name === "Java")!.load();
 const rust = await languages.find((l) => l.name === "Rust")!.load();
 const yaml = await languages.find((l) => l.name === "YAML")!.load();
+/** With the app's own Enter rules, which `yaml` lacks. */
+const appYaml = (await loadSupport(findLanguageDescription("YAML", "test.yaml")!))!;
 const goLang = await languages.find((l) => l.name === "Go")!.load();
 const json = await languages.find((l) => l.name === "JSON")!.load();
 
@@ -442,7 +444,7 @@ describe("Delete to Word Start", () => {
 describe('in Different "CamelHumps" Mode', () => {
   function run(text: string, op: Parameters<typeof inDifferentHumpsMode>[0], camelHumps: boolean, times = 1) {
     const v = make(text);
-    for (let i = 0; i < times; i++) inDifferentHumpsMode(op, camelHumps)(v);
+    for (let i = 0; i < times; i++) inDifferentHumpsMode(op, { camelHumps, stops: "current" })(v);
     return show(v);
   }
 
@@ -483,8 +485,8 @@ describe('in Different "CamelHumps" Mode', () => {
   it("does not delete in a read-only editor", () => {
     for (const camelHumps of [false, true]) {
       const v = make("foo|Bar", EditorState.readOnly.of(true));
-      expect(inDifferentHumpsMode("deleteToStart", camelHumps)(v)).toBe(false);
-      expect(inDifferentHumpsMode("deleteToEnd", camelHumps)(v)).toBe(false);
+      expect(inDifferentHumpsMode("deleteToStart", { camelHumps, stops: "current" })(v)).toBe(false);
+      expect(inDifferentHumpsMode("deleteToEnd", { camelHumps, stops: "current" })(v)).toBe(false);
       expect(show(v)).toBe("foo|Bar");
     }
   });
@@ -583,6 +585,69 @@ describe("paste reformatting", () => {
     insertNewlineAndIndent(single);
     paste(single, "test4: yyy");
     expect(single.state.doc.toString()).toBe(`${block}\n    test4: yyy`);
+  });
+
+  describe.each(["indentEachLine", "indentBlock"] as const)("YAML nesting (%s)", (mode) => {
+    /** Pastes at `^`: `make` reads the `|` of a block scalar as a caret. */
+    const pasteYaml = (text: string, clip: string, enter = false) => {
+      const at = text.indexOf("^");
+      const v = make("", [appYaml, pasteReindentFilter(mode)]);
+      v.dispatch({ changes: { from: 0, insert: text.replace("^", "") }, selection: { anchor: at } });
+      if (enter) insertNewlineAndIndent(v);
+      paste(v, clip);
+      return v.state.doc.toString();
+    };
+
+    it("keeps a paste inside an empty key that has a sibling below", () => {
+      expect(pasteYaml("a:\n  b:^\n  c: 1", "p: 1", true)).toBe("a:\n  b:\n    p: 1\n  c: 1");
+      expect(pasteYaml("a:\n  b:\n    ^\n  c: 1", "p:\n  q: 1\nr: 2")).toBe(
+        "a:\n  b:\n    p:\n      q: 1\n    r: 2\n  c: 1",
+      );
+    });
+
+    it.each([
+      ["a script", "run: |\n  c\n  d", "run: |\n      c\n      d"],
+      ["a script in a list item", "- run: |\n    c\n    d", "- run: |\n        c\n        d"],
+      ["a script that starts with a dash", "- run: >-\n    - c", "- run: >-\n        - c"],
+      ["a script and the keys after it", "- run: |\n      c\n    env: 1", "- run: |\n        c\n      env: 1"],
+      ["a script and the items after it", "- run: |\n      c\n  - d: 1", "- run: |\n        c\n    - d: 1"],
+      ["a script and the key after its list", "run: |\n      c\n    d: 1", "run: |\n      c\n    d: 1"],
+    ])("keeps the nesting of %s", (_name, clip, expected) => {
+      expect(pasteYaml("a:\n  b:\n    ^", clip)).toBe(`a:\n  b:\n    ${expected}`);
+    });
+
+    it("keeps the keys of a pasted list item in the item", () => {
+      const doc = "a:\n  - b: 1\n  ^";
+      expect(pasteYaml(doc, "- p: 1\n  q: 2")).toBe("a:\n  - b: 1\n  - p: 1\n    q: 2");
+      expect(pasteYaml(doc, "- p: 1\n  q:\n  - 2")).toBe("a:\n  - b: 1\n  - p: 1\n    q:\n    - 2");
+      expect(pasteYaml(doc, "- p: 1\n    q: 2\n  - r: 3")).toBe("a:\n  - b: 1\n  - p: 1\n    q: 2\n  - r: 3");
+    });
+
+    it("pastes a list item or a key after a block scalar, not into it", () => {
+      const doc = "a:\n  - run: |\n      b\n";
+      const step = "- run: |\n    c\n    d";
+      for (const tail of ["", "\nz: 1"]) {
+        expect(pasteYaml(`${doc}  ^${tail}`, step)).toBe(`${doc}  - run: |\n      c\n      d${tail}`);
+        expect(pasteYaml(`${doc}    ^${tail}`, "env: 1")).toBe(`${doc}    env: 1${tail}`);
+      }
+    });
+
+    it("treats # and dashes as text inside a block scalar", () => {
+      expect(pasteYaml("run: |\n  a\n  ^\n  b", "    c\n  # d")).toBe("run: |\n  a\n  c\n  # d\n  b");
+      expect(pasteYaml("- |\n  ^", "c <<E\n- d: 1\nE")).toBe("- |\n  c <<E\n  - d: 1\n  E");
+    });
+
+    it.each([
+      ["a:\n  - b: ^", "x\n    c: y\n  - b: z", "a:\n  - b: x\n    c: y\n  - b: z"],
+      ["a:\n    - x^", "\n    - y\n    - z", "a:\n    - x\n    - y\n    - z"],
+      ["a:\n  b: 1\n    ^\n  d: 1", "c: 2", "a:\n  b: 1\n  c: 2\n  d: 1"],
+      ["a:\n  b:\n      ^\n    c: 1", "d: 1", "a:\n  b:\n    d: 1\n    c: 1"],
+      ["a:\n  b:\n    ^\n  c: 1", "- d: 1", "a:\n  b:\n  - d: 1\n  c: 1"],
+      ["a:\n  b: |\n    c\n  ^\n    d", "e", "a:\n  b: |\n    c\n    e\n    d"],
+      ["a:\n  b: 1\n^c: 2", "  d: 3\n", "a:\n  b: 1\n  d: 3\nc: 2"],
+    ])("leaves a paste into %j that already fits", (text, clip, expected) => {
+      expect(pasteYaml(text, clip)).toBe(expected);
+    });
   });
 });
 

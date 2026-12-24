@@ -45,9 +45,19 @@ import {
   refreshSinceStartChanges,
   rollbackChanges,
   scheduleChanges,
+  sendAgentDiffComments,
   unacceptChanges,
   useAgents,
 } from "../store";
+import { AgentDiffReviewActions } from "../AgentDiffReview";
+import {
+  agentChangeReviewContextData,
+  clearAgentDiffComments,
+  matchesDiffScope,
+  useAgentDiffComments,
+  type AgentDiffBaseScope,
+  type AgentDiffComment,
+} from "../diffReviewComments";
 
 /**
  * Current branch of the project's repository for a local-checkout task (`status` is
@@ -130,6 +140,8 @@ export function openTaskChanges(task: string) {
 const NO_ITEMS: readonly CombinedDiffItem[] = [];
 
 const NO_SELECTION: ReadonlySet<string> = new Set();
+
+const NO_COMMENTS: readonly AgentDiffComment[] = [];
 
 /** A row of the Changes pane: a group, a commit, a repository, or a file. */
 type ChangeRow =
@@ -507,6 +519,13 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     () => ({ id: taskId, base, isolation, branch, cwd }),
     [taskId, base, isolation, branch, cwd],
   );
+  const taskComments = useAgentDiffComments((s) => s.comments.get(taskId) ?? NO_COMMENTS);
+  const workingBaseScope: AgentDiffBaseScope = scope === "turn" ? "lastTurn" : grouped ? "head" : "sinceStart";
+  const countComments = useCallback(
+    (path: string, commit: string | null, baseScope: AgentDiffBaseScope | null) =>
+      taskComments.filter((c) => matchesDiffScope(c, path, commit, baseScope)).length,
+    [taskComments],
+  );
   const items = useDiffItems(diffTask, rows, grouped, scope);
   const diff = useRef<CombinedDiffHandle>(null);
   const treeWrapRef = useRef<HTMLDivElement>(null);
@@ -757,11 +776,25 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
             renderNode={(n) => {
               if (n.type === "recorded") {
                 const dir = relativeDir(diffTask.cwd, n.recorded.path);
+                const commentsOnFile = countComments(n.recorded.path, null, "beforeTask");
                 return (
                   <span className={styles.change} title={n.recorded.relPath}>
                     <Icon name={fileIconName(basename(n.recorded.path), n.recorded.path)} size={16} />
                     <span className={styles.changeName}>{basename(n.recorded.path)}</span>
                     <span className={styles.changeDir}>{dir}</span>
+                    {commentsOnFile > 0 && (
+                      <span
+                        className={styles.changeComments}
+                        title={
+                          commentsOnFile === 1
+                            ? tx("1 comment")
+                            : tx("{count} comments").replace("{count}", String(commentsOnFile))
+                        }
+                      >
+                        <Icon name="review-comment" size={12} />
+                        {commentsOnFile}
+                      </span>
+                    )}
                     <span className={styles.changeStat}>
                       {n.recorded.added > 0 && <span className={styles.added}>+{n.recorded.added}</span>}{" "}
                       {n.recorded.removed > 0 && <span className={styles.removed}>−{n.recorded.removed}</span>}
@@ -827,6 +860,11 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                   </span>
                 );
               }
+              const commentsOnFile = countComments(
+                n.change.path,
+                n.commit?.id ?? null,
+                n.commit ? null : workingBaseScope,
+              );
               return (
                 <span className={styles.change} title={n.change.relPath}>
                   <Icon name={fileIconName(basename(n.change.path), n.change.path)} size={16} />
@@ -834,6 +872,19 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                     {basename(n.change.path)}
                   </span>
                   <span className={styles.changeDir}>{changeDir(diffTask, n.change)}</span>
+                  {commentsOnFile > 0 && (
+                    <span
+                      className={styles.changeComments}
+                      title={
+                        commentsOnFile === 1
+                          ? tx("1 comment")
+                          : tx("{count} comments").replace("{count}", String(commentsOnFile))
+                      }
+                    >
+                      <Icon name="review-comment" size={12} />
+                      {commentsOnFile}
+                    </span>
+                  )}
                   <span className={styles.changeStat}>
                     {n.change.added > 0 && <span className={styles.added}>+{n.change.added}</span>}{" "}
                     {n.change.removed > 0 && <span className={styles.removed}>−{n.change.removed}</span>}
@@ -844,7 +895,19 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
           />
         </div>
       ),
-    [loading, view, rows, rowByKey, grouped, extraRecorded.length, selected, diffTask, openFileRowDiff],
+    [
+      loading,
+      view,
+      rows,
+      rowByKey,
+      grouped,
+      extraRecorded.length,
+      selected,
+      diffTask,
+      openFileRowDiff,
+      countComments,
+      workingBaseScope,
+    ],
   );
   const changeScope = (id: string) => {
     if (id === scope) return;
@@ -917,6 +980,41 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     label: "Refresh",
     run: () => void refreshChanges(task.id),
   };
+  const commentCount = taskComments.length;
+  const canSendComments = commentCount > 0 && task.status !== "archived";
+  const sendCommentsLabel =
+    commentCount === 1 ? tx("Send 1 comment") : tx("Send {count} comments").replace("{count}", String(commentCount));
+  const discardComments = async () => {
+    const ok = await confirm({
+      title: "Discard Comments",
+      message:
+        commentCount === 1
+          ? tx("Discard the queued comment?")
+          : tx("Discard all {count} queued comments?").replace("{count}", String(commentCount)),
+      ok: "Discard",
+      icon: "warning",
+    });
+    if (ok) clearAgentDiffComments(task.id, { keepDrafts: true });
+  };
+  const phoneCommentActions: MenuItem[] = canSendComments
+    ? [
+        {
+          id: "send-review-comments",
+          icon: "send",
+          label: sendCommentsLabel,
+          verbatim: true,
+          run: () => sendAgentDiffComments(task.id),
+        },
+        {
+          id: "discard-review-comments",
+          icon: "trash",
+          label: "Discard Comments",
+          danger: true,
+          run: () => void discardComments(),
+        },
+        { kind: "separator" },
+      ]
+    : [];
   const grouping: MenuItem[] =
     task.isolation === "worktree" && scope === "task"
       ? [
@@ -997,11 +1095,19 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
         }
         phoneActions={
           phone
-            ? [refreshAction, ...actions, ...grouping, { kind: "separator" }, { ...rollbackAction, danger: true }]
+            ? [
+                ...phoneCommentActions,
+                refreshAction,
+                ...actions,
+                ...grouping,
+                { kind: "separator" },
+                { ...rollbackAction, danger: true },
+              ]
             : undefined
         }
         toolbarEnd={
           <>
+            <AgentDiffReviewActions taskId={task.id} />
             {[...actions, rollbackAction, refreshAction].map((action) => (
               <IconButton
                 key={action.icon}
@@ -1147,6 +1253,10 @@ async function changeDiffData(
         ? { type: "text", text: "", label: right, absent: true }
         : { type: "file", path, label: right },
     title: `${basename(path)} (${baseLabel} ↔ ${right})`,
+    context: agentChangeReviewContextData(task.id, {
+      baseScope: scope === "turn" ? "lastTurn" : "sinceStart",
+      deleted: kind === "deleted",
+    }),
   };
 }
 
@@ -1159,6 +1269,7 @@ function recordedChangeDiffData(task: Pick<AgentTask, "id">, path: string): Diff
     left: { type: "agentBase", task: task.id, label: baseLabel, beforeTask: true },
     right: { type: "file", path, label: right },
     title: `${basename(path)} (${baseLabel} ↔ ${right})`,
+    context: agentChangeReviewContextData(task.id, { baseScope: "beforeTask" }),
   };
 }
 
@@ -1290,7 +1401,12 @@ function uncommittedDiffData(task: DiffTask, change: AgentChange): DiffData {
           type: "worktree",
           label: task.isolation === "worktree" ? branchLabel(task.branch) : "Working tree",
         };
-  return { path: change.path, left, right };
+  return {
+    path: change.path,
+    left,
+    right,
+    context: agentChangeReviewContextData(task.id, { baseScope: "head", deleted: change.kind === "deleted" }),
+  };
 }
 
 /** Registration needed before a diff reads revisions inside the task's own worktree. */
@@ -1302,15 +1418,18 @@ async function ensureTaskRepo(task: DiffTask) {
 
 /** Diff of a file of one of the task's commits: `parent ↔ commit`. */
 function commitFileDiff(task: DiffTask, commit: AgentCommit, file: AgentChange): DiffData {
-  return commitFileDiffData(
-    {
-      id: commit.id,
-      shortId: commit.shortId,
-      parents: commit.parent ? [commit.parent] : [],
-      repo: task.cwd,
-    },
-    { path: file.relPath, kind: file.kind, oldPath: file.oldPath },
-  );
+  return {
+    ...commitFileDiffData(
+      {
+        id: commit.id,
+        shortId: commit.shortId,
+        parents: commit.parent ? [commit.parent] : [],
+        repo: task.cwd,
+      },
+      { path: file.relPath, kind: file.kind, oldPath: file.oldPath },
+    ),
+    context: agentChangeReviewContextData(task.id, { commit: commit.id, deleted: file.kind === "deleted" }),
+  };
 }
 
 interface MatrixRow {
@@ -1451,6 +1570,16 @@ export function ComparisonChangesView({
     };
   }, [mode, activeAttempt, leftAttempt, rightAttempt, attempts, changesMap]);
 
+  const activeAttemptComments = useAgentDiffComments((s) =>
+    activeAttempt ? (s.comments.get(activeAttempt.id) ?? NO_COMMENTS) : NO_COMMENTS,
+  );
+  const activeAttemptCommentCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of activeAttemptComments) {
+      if (matchesDiffScope(c, c.path, null, "sinceStart")) counts.set(c.path, (counts.get(c.path) ?? 0) + 1);
+    }
+    return counts;
+  }, [activeAttemptComments]);
   const attemptOptions = attempts.map((a, idx) => ({
     value: a.id,
     label: `#${idx + 1} · ${attemptDisplayLabel(a)}`,
@@ -1575,6 +1704,19 @@ export function ComparisonChangesView({
               <span className={compareStyles.matrixFileName} title={row.relPath}>
                 {basename(row.relPath)}
               </span>
+              {(() => {
+                const targetPath = mode === "base" && activeAttempt ? matrixRowTarget(row).path : null;
+                const count = targetPath ? (activeAttemptCommentCounts.get(targetPath) ?? 0) : 0;
+                return count > 0 ? (
+                  <span
+                    className={styles.changeComments}
+                    title={count === 1 ? tx("1 comment") : tx("{count} comments").replace("{count}", String(count))}
+                  >
+                    <Icon name="review-comment" size={12} />
+                    {count}
+                  </span>
+                ) : null;
+              })()}
               {row.diverges && (
                 <span className={compareStyles.matrixDiffers}>
                   <T>differs</T>
@@ -1651,6 +1793,7 @@ export function ComparisonChangesView({
         }
         toolbarEnd={
           <>
+            {mode === "base" && activeAttempt && <AgentDiffReviewActions taskId={activeAttempt.id} />}
             {targetForAccept && targetForAccept.isolation === "worktree" && (
               <>
                 {targetForAccept.applied ? (

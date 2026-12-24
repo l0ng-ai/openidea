@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { HierarchyItem } from "@/bindings";
+import type { CallHierarchy, HierarchyItem } from "@/bindings";
 import type { HierarchyRoot } from "./hierarchy";
 
 // The tree mounts the rows of its virtual window only: here the first ten.
@@ -16,9 +16,19 @@ vi.mock("@tanstack/react-virtual", () => ({
 }));
 
 const lspTypeHierarchy = vi.fn(async (): Promise<HierarchyItem[]> => []);
+const lspCallHierarchy = vi.fn(
+  async (_request: number, _doc: number, _pos: { line: number; col: number }): Promise<CallHierarchy> => ({
+    items: [],
+    incomplete: null,
+  }),
+);
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
-  return { ...real, call: async <T,>(p: Promise<T>) => p, commands: { ...real.commands, lspTypeHierarchy } };
+  return {
+    ...real,
+    call: async <T,>(p: Promise<T>) => p,
+    commands: { ...real.commands, lspTypeHierarchy, lspCallHierarchy },
+  };
 });
 vi.mock("./ipc", async (orig) => ({
   ...(await orig<typeof import("./ipc")>()),
@@ -222,6 +232,11 @@ it("filters Call Hierarchy callers by Scope (Production, Tests, Project Files, C
     expect(screen.getByText("checkout")).toBeInTheDocument();
     expect(screen.queryByText("saveBatch")).not.toBeInTheDocument();
     openedIn();
+    // A called method's hierarchy asks at its declaration.
+    act(() => useHierarchy.setState((s) => ({ root: { ...s.root!, openedIn: prodApi.path } })));
+    expect(screen.getByText("checkout")).toBeInTheDocument();
+    expect(screen.queryByText("saveBatch")).not.toBeInTheDocument();
+    act(() => useHierarchy.setState((s) => ({ root: { ...s.root!, openedIn: undefined } })));
 
     // Custom scope from Settings › Scopes matches by pattern.
     chooseScope(/^API/);
@@ -315,4 +330,108 @@ it("shows a scope-specific empty label when all callers are filtered out and ski
     useProject.setState(prevProject, true);
     useProjectRoots.setState(prevRoots, true);
   }
+});
+
+it("disables Expand All and Collapse All when the hierarchy is empty", () => {
+  useHierarchy.setState((s) => ({
+    mode: "call",
+    direction: "incoming",
+    root: { name: "saveOrder", path: "/p/OrderService.java", line: 1, col: 7 },
+    children: new Map([[ROOT_ID, []]]),
+    failed: new Set(),
+    notes: new Map(),
+    presence: new Map(),
+    loading: false,
+    expanded: [ROOT_ID],
+    expandingAll: false,
+    generation: s.generation + 1,
+  }));
+  render(<HierarchyView />);
+  expect(screen.getByRole("button", { name: "Expand All" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Collapse All" })).toBeDisabled();
+});
+
+it("expands and collapses every level from the toolbar", async () => {
+  const rootPath = "/p/OrderService.java";
+  const checkout = callItem("checkout", "/p/Checkout.java", 20);
+  const saveBatch = callItem("saveBatch", rootPath, 30);
+  const nested = callItem("testCheckout", "/p/CheckoutTest.java", 40);
+  const checkoutNode = { id: childId(ROOT_ID, checkout), item: checkout };
+  const saveBatchNode = { id: childId(ROOT_ID, saveBatch), item: saveBatch };
+  lspCallHierarchy.mockReset();
+  lspCallHierarchy.mockImplementation(async (_id, _doc, pos) => ({
+    items: pos.line === 20 ? [nested] : [],
+    incomplete: null,
+  }));
+  useHierarchy.setState((s) => ({
+    mode: "call",
+    direction: "incoming",
+    root: { name: "saveOrder", path: rootPath, line: 1, col: 7 },
+    children: new Map([[ROOT_ID, [checkoutNode, saveBatchNode]]]),
+    failed: new Set(),
+    notes: new Map(),
+    presence: new Map(),
+    loading: false,
+    expanded: [ROOT_ID],
+    expandingAll: false,
+    generation: s.generation + 1,
+  }));
+  render(<HierarchyView />);
+  expect(screen.getByText("checkout")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+  expect(useHierarchy.getState().expanded).toEqual([]);
+  expect(screen.queryByText("checkout")).not.toBeInTheDocument();
+  expect(screen.getByText("saveOrder")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+  await vi.waitFor(() => expect(screen.getByText("testCheckout")).toBeInTheDocument());
+  await vi.waitFor(() => expect(useHierarchy.getState().expandingAll).toBe(false));
+  expect(useHierarchy.getState().expanded).toEqual(expect.arrayContaining([ROOT_ID, checkoutNode.id]));
+  expect(useHierarchy.getState().expanded).not.toContain(saveBatchNode.id);
+  expect(screen.getByText("checkout")).toBeInTheDocument();
+  expect(screen.getByText("saveBatch")).toBeInTheDocument();
+  // checkout, saveBatch and the nested caller each asked once; the two empty levels stay closed.
+  expect(lspCallHierarchy).toHaveBeenCalledTimes(3);
+});
+
+it("disables Expand All while levels load and ignores another click", async () => {
+  const checkout = callItem("checkout", "/p/Checkout.java", 20);
+  const checkoutNode = { id: childId(ROOT_ID, checkout), item: checkout };
+  const held: Array<() => void> = [];
+  lspCallHierarchy.mockReset();
+  lspCallHierarchy.mockImplementation((_id, _doc, pos) =>
+    pos.line === 20
+      ? (new Promise<CallHierarchy>((resolve) =>
+          held.push(() => resolve({ items: [callItem("nested", "/p/Nested.java", 40)], incomplete: null })),
+        ) as never)
+      : Promise.resolve({ items: [], incomplete: null }),
+  );
+  useHierarchy.setState((s) => ({
+    mode: "call",
+    direction: "incoming",
+    root: { name: "saveOrder", path: "/p/OrderService.java", line: 1, col: 7 },
+    children: new Map([[ROOT_ID, [checkoutNode]]]),
+    failed: new Set(),
+    notes: new Map(),
+    presence: new Map(),
+    loading: false,
+    expanded: [ROOT_ID],
+    expandingAll: false,
+    generation: s.generation + 1,
+  }));
+  render(<HierarchyView />);
+  const expandButton = () => screen.getByRole("button", { name: "Expand All" });
+  fireEvent.click(expandButton());
+  expect(useHierarchy.getState().expandingAll).toBe(true);
+  expect(expandButton()).toBeDisabled();
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+
+  fireEvent.click(expandButton());
+  expect(lspCallHierarchy).toHaveBeenCalledTimes(1);
+
+  held.splice(0).forEach((answer) => answer());
+  await vi.waitFor(() => expect(useHierarchy.getState().expandingAll).toBe(false));
+  expect(expandButton()).toBeEnabled();
+  expect(useHierarchy.getState().expanded).toEqual(expect.arrayContaining([ROOT_ID, checkoutNode.id]));
 });

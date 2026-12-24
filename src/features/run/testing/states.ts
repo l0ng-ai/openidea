@@ -13,12 +13,17 @@ export type TestState = "passed" | "failed";
 interface Entry {
   path: string[];
   state: TestState;
+  /** The recording it is from, counted up. */
+  run: number;
+  /** Where the test is, for results that say it. */
+  file?: string;
 }
 
 const SEP = "\u0000";
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
 let version = 0;
+let lastRun = 0;
 
 export function testStatesVersion(): number {
   return version;
@@ -33,19 +38,41 @@ function toState(s: TestStatus | null): TestState | null {
   return s === "passed" || s === "failed" ? s : null;
 }
 
+/**
+ * The test a title belongs to when several may have it: the one whose printed tags the others all have too.
+ * Undefined when there is none: of `adds @a` and `adds @b`, either may be titled `adds`.
+ */
+function closestToTitle(candidates: readonly TestNode[]): TestNode | undefined {
+  const within = (a: string, b: string) => {
+    const words = b.split(" ");
+    return a.split(" ").every((word) => words.includes(word));
+  };
+  return candidates.find((n) => candidates.every((other) => other === n || within(n.name, other.name)));
+}
+
 /** Records the outcome of every finished test and suite of a run (newer runs win). */
 export function recordTestStates(results: Pick<TestResults, "roots">) {
   let changed = false;
-  const visit = (n: TestNode) => {
-    const state = toState(nodeStatus(n));
-    if (state) {
-      const key = n.path.join(SEP);
-      if (entries.get(key)?.state !== state) changed = true;
-      entries.set(key, { path: n.path, state });
+  const run = ++lastRun;
+  const visit = (nodes: readonly TestNode[]) => {
+    const titled = new Map<string, TestNode[]>();
+    for (const node of nodes)
+      for (const title of [node.name, ...(node.titles ?? [])]) titled.set(title, [...(titled.get(title) ?? []), node]);
+    for (const [title, candidates] of titled) {
+      const node = closestToTitle(candidates);
+      const state = node && toState(nodeStatus(node));
+      if (!state) continue;
+      const path = [...node.path.slice(0, -1), title];
+      const key = path.join(SEP);
+      const old = entries.get(key);
+      // With other results recorded since, it may be the newest of its target again.
+      if (old?.state !== state || old.run < run - 1) changed = true;
+      const file = node.location?.resolve === "path" ? node.location.path : undefined;
+      entries.set(key, { path, state, run, file });
     }
-    n.children.forEach(visit);
+    for (const node of nodes) visit(node.children);
   };
-  results.roots.forEach(visit);
+  visit(results.roots);
   if (!changed) return;
   version++;
   for (const l of listeners) l();
@@ -64,6 +91,26 @@ export function clearTestStates() {
  */
 const norm = (s: string, jvm: boolean) =>
   (jvm ? jvmMethodName(s).replace(/\s*\[.*\]$/, "") : s.replace(/\s*(\(.*\)|\[.*\])$/, "")).trim();
+
+/** What Vitest prints after a name: `2ms (retry x1)`, `(repeat x2)`, and the test count of a suite, `(3)`. */
+const REPORTED_RE = /(?: \d+(?:\.\d+)?m?s)?(?: \((?:(?:retry|repeat) x)?\d+\))+$/;
+/** CTest's `TEST_SUFFIX`: `adds [asan]`. */
+const SUFFIX_RE = /\s*(?:\([^()]*\)|\[[^[\]]*\])$/;
+/** The end of a title that reads as the duration Jest prints after it: `waits (500 ms)`. */
+const DURATION_RE = /\s+\(\d+(?:\.\d+)?\s?m?s\)$/;
+/** Filled in per run: `adds (%i)`, `adds ($a)`, `adds ($#)` in a table; `adds (${a})`, Ruby's `adds (#{a})` in a string. */
+const PLACEHOLDER_RE = /%[sdifjoOp#$%]|\$[\w{#]|#\{/;
+
+/** Whether a result has the title as its name, which CTest's `TEST_PREFIX` may qualify (`unit.adds`) when it has no file. */
+const sameTitle = (name: string, title: string, rooted: boolean) =>
+  name === title || (!rooted && name.endsWith(`.${title}`));
+
+/** Whether a result that isn't named exactly like the title can still be its test: `parse (a)` is not `parse (b)`. */
+function titleMatches(a: string, b: string, rooted: boolean): boolean {
+  if (sameTitle(a, b, rooted) || a.replace(REPORTED_RE, "") === b || a === b.replace(DURATION_RE, "")) return true;
+  if (PLACEHOLDER_RE.test(b) && norm(a, false) === norm(b, false)) return true;
+  return !rooted && sameTitle(a.replace(SUFFIX_RE, ""), b, rooted);
+}
 
 function segmentMatches(result: string, target: string, jvm: boolean): boolean {
   const a = norm(result, jvm);
@@ -100,13 +147,35 @@ export interface StateQuery {
   file?: string;
   /** A test in a JVM language (Java, Kotlin, Groovy, Scala). */
   jvm?: boolean;
+  /** Tests are named by text (`test("parse (a)")`) rather than by an identifier that results add parameters to. */
+  titles?: boolean;
+  /**
+   * Ruby: matches the `Class#method` results of a Minitest `describe` group or `it` example, or of a Rails
+   * `test "…"`, in place of `path`. Other files have groups of the same name, so a result located outside
+   * `file` is not theirs. Without `file` it is one test, whose number changes with the tests above it: only
+   * its newest result counts, unless it is `several` tests, of one interpolated title.
+   */
+  spec?: { names: RegExp; file?: string; several?: boolean };
+  /** C++: matches the full names of the tests a parameterized, typed or template test registers, in place of `path`. */
+  instances?: RegExp;
 }
 
-/** Whether a result's test path is the gutter target's. */
-export function matchesTarget(result: string[], { path, file, jvm = false }: StateQuery): boolean {
+/** Whether a result's test path is the gutter target's; `exact`: with the very titles of the source. */
+export function matchesTarget(
+  result: string[],
+  { path, file, jvm = false, titles, spec, instances }: StateQuery,
+  exact = false,
+): boolean {
+  if (spec) return result.length === 2 && spec.names.test(result.join("#"));
+  // GoogleTest results are `[Suite, Name]`; Catch2 and doctest put the name last, under the executable or suite.
+  if (instances) return result.length >= path.length && instances.test(result.slice(-path.length).join("."));
   if (!path.length || result.length < path.length) return false;
   const offset = result.length - path.length;
-  if (!path.every((p, i) => segmentMatches(result[offset + i]!, p, jvm))) return false;
+  const matches = (r: string, p: string) => {
+    if (!titles) return segmentMatches(r, p, jvm);
+    return (exact ? sameTitle : titleMatches)(r.trim(), p.trim(), file !== undefined);
+  };
+  if (!path.every((p, i) => matches(result[offset + i]!, p))) return false;
   return file === undefined || (offset > 0 && sameFile(result[0]!, file));
 }
 
@@ -116,11 +185,22 @@ export function matchesTarget(result: string[], { path, file, jvm = false }: Sta
  */
 export function testState(query: StateQuery): TestState | null {
   if (!query.path.length) return null;
-  let passed = false;
-  for (const e of entries.values()) {
-    if (!matchesTarget(e.path, query)) continue;
-    if (e.state === "failed") return "failed";
-    passed = true;
-  }
-  return passed ? "passed" : null;
+  const { spec } = query;
+  const stateOf = (exact: boolean): TestState | null => {
+    let passed = false;
+    let newest: Entry | null = null;
+    for (const e of entries.values()) {
+      if (!matchesTarget(e.path, query, exact)) continue;
+      if (spec?.file && e.file && !sameFile(e.file, spec.file)) continue;
+      if (spec && !spec.file && !spec.several) {
+        if (!newest || e.run > newest.run || (e.run === newest.run && e.state === "failed")) newest = e;
+        continue;
+      }
+      if (e.state === "failed") return "failed";
+      passed = true;
+    }
+    return newest?.state ?? (passed ? "passed" : null);
+  };
+  // `sizes (big)` may be `sizes` with a suffix, unless there is a result for `sizes` itself.
+  return (query.titles ? stateOf(true) : null) ?? stateOf(false);
 }

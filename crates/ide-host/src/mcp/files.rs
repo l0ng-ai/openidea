@@ -41,7 +41,7 @@ project by its root as `projectPath`.",
         |call| async move {
             let root = call.root().to_path_buf();
             let mut roots = vec![root.clone()];
-            roots.extend(crate::mcp::tool::trusted_attachments(&call.host.trust, &root));
+            roots.extend(crate::mcp::tool::trusted_neighbours(&call.host.trust, call.window_root(), &root));
             Output::json(json!({ "projectRoot": root, "roots": roots }))
         },
     )

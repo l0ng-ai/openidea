@@ -1121,6 +1121,19 @@ describe("complete current statement", () => {
     completeStatement("java")(v);
     expect(show(v)).toBe('class A {\n  void f() {\n    String a = "1";\n    |\n    g();\n  }\n}\n');
   });
+
+  it("completes a Python method header and a collection entry in one undo step", () => {
+    const v = make("class A:\n  def paint|", history());
+    completeStatement("python")(v);
+    expect(show(v)).toBe("class A:\n  def paint(self):\n    |");
+    undo(v);
+    expect(show(v)).toBe("class A:\n  def paint|");
+    const w = make("d = {\n  key|\n}", history());
+    completeStatement("python")(w);
+    expect(show(w)).toBe("d = {\n  key: |\n}");
+    undo(w);
+    expect(show(w)).toBe("d = {\n  key|\n}");
+  });
 });
 
 describe("fallback indentation boundaries", () => {
@@ -1321,6 +1334,48 @@ describe("toggle comment where the tokens depend on the syntax context", () => {
     expect(v.state.doc.toString()).toContain("{/* <b>x</b>\n    <i>y</i> */}");
     commentBlock(v);
     expect(v.state.doc.toString()).toBe("const a = (\n  <div>\n    <b>x</b>\n    <i>y</i>\n  </div>\n);");
+  });
+});
+
+describe("block comment around a JSX element used as a value", () => {
+  it.each([
+    ["in parentheses", "const a = ([<b>x</b>]);", "const a = (/* <b>x</b> */);"],
+    ["on lines of its own", "return (\n  [<b>\n    x\n  </b>]\n);", "return (\n  /* <b>\n    x\n  </b> */\n);"],
+    ["a fragment", "const a = ([<><b/></>]);", "const a = (/* <><b/></> */);"],
+    ["an argument", "render([<App/>], root);", "render(/* <App/> */, root);"],
+    ["after &&", "const a = <p>{on && [<b/>]}</p>;", "const a = <p>{on && /* <b/> */}</p>;"],
+    ["an attribute value", "const a = <Foo icon={[<b/>]} />;", "const a = <Foo icon={/* <b/> */} />;"],
+    ["two branches", "const a = on ? [<b/>] : [<i/>];", "const a = on ? /* <b/> */ : /* <i/> */;"],
+    ["a value and a child", "const a = [<b/>], c = <p>[<i/>]</p>;", "const a = /* <b/> */, c = <p>{/* <i/> */}</p>;"],
+    ["a child", "const a = (<p>[<b/>]</p>);", "const a = (<p>{/* <b/> */}</p>);"],
+    ["a child of a fragment", "const a = (<>[<b/>]</>);", "const a = (<>{/* <b/> */}</>);"],
+  ])("comments and uncomments %s", async (_, text, commented) => {
+    const tsx = await languages.find((l) => l.name === "TSX")!.load();
+    const v = make(text, tsx);
+    const original = v.state.doc.toString();
+    commentBlock(v);
+    expect(v.state.doc.toString()).toBe(commented);
+    ensureSyntaxTree(v.state, v.state.doc.length, 5000);
+    commentBlock(v);
+    expect(v.state.doc.toString()).toBe(original);
+  });
+
+  it.each([
+    ["const a = on ? /* [<b/>] */ : [<i/>];", "const a = on ? /* <b/> */ : /* <i/> */;"],
+    ["const a = <p>{/* [<b/>] */}</p>, c = [<i/>];", "const a = <p>{/* <b/> */}</p>, c = /* <i/> */;"],
+    ["const a = <p>[{/* <b/> */}]</p>, c = [<i/>];", "const a = <p>{/* <b/> */}</p>, c = /* <i/> */;"],
+  ])("leaves a selection that is a comment already: %s", async (text, commented) => {
+    const tsx = await languages.find((l) => l.name === "TSX")!.load();
+    const v = make(text, tsx);
+    commentBlock(v);
+    expect(v.state.doc.toString()).toBe(commented);
+  });
+
+  it("puts an empty comment before the element at the caret", async () => {
+    const tsx = await languages.find((l) => l.name === "TSX")!.load();
+    const v = make("const a = (|<b/>);", tsx);
+    commentBlock(v);
+    expect(show(v)).toBe("const a = (/* | */<b/>);");
   });
 });
 

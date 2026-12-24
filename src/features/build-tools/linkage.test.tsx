@@ -188,6 +188,66 @@ it.each([false, true])("offers a Maven reload after a POM save (watcher event: %
   }
 });
 
+/** The model with project a read from `pom`, a file with another name than `pom.xml`. */
+const alternateModel = (pom: string, stale: boolean): BuildModel => ({
+  ...model,
+  maven: { ...model.maven!, stale, projects: [{ ...model.maven!.projects[0]!, pom }] },
+});
+
+// `<module>a/build-a.xml</module>` can name any file, so only the model knows that one.
+it.each([
+  ["a/pom-xc.xml", false],
+  ["a/pom-xc.xml", true],
+  ["a/build-a.xml", false],
+  ["a/build-a.xml", true],
+])("offers a Maven reload after saving the alternate POM %s (watcher event: %s)", async (pom, watched) => {
+  mocks.model.mockResolvedValue(alternateModel(pom, false));
+  await act(() => loadModel());
+  const path = `/p/${pom}`;
+  const { useBanner } = useEditorBanners.getState().banners.get("buildTools.loadChanges")!;
+  const { result } = renderHook(() => useBanner(path));
+  expect(result.current).toBeNull();
+  mocks.model.mockClear().mockResolvedValue(alternateModel(pom, true));
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      _emitEditorEvent({ type: "docSaved", doc: 1, path });
+      if (watched) emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [path], removed: [] });
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(mocks.model).toHaveBeenCalledTimes(1);
+    expect(result.current?.actions?.[0]?.label).toBe("Load Maven Changes");
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["modified", "/p/a/build-a.xml", 1],
+  ["removed", "/p/a/build-a.xml", 1],
+  // Back after a branch switch: the model no longer lists it, only its name tells.
+  ["created", "/p/b/pom-xc.xml", 1],
+  ["modified", "/p/a/logback.xml", 0],
+  ["modified", "/p/a/mypom-xc.xml", 0],
+] as const)("reloads Maven after an outside change of an alternate POM: %s %s", async (kind, path, reloads) => {
+  mocks.model.mockResolvedValue(alternateModel("a/build-a.xml", false));
+  await act(() => loadModel());
+  mocks.model.mockClear().mockResolvedValue(alternateModel("a/build-a.xml", true));
+  if (reloads) mocks.sync.mockResolvedValueOnce(model);
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [], [kind]: [path] });
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(mocks.model).toHaveBeenCalledTimes(reloads);
+    expect(mocks.sync).toHaveBeenCalledTimes(reloads);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("re-reads the build model when an applied Groovy or Kotlin script changes", async () => {
   vi.useFakeTimers();
   try {
@@ -892,6 +952,7 @@ it("routes Reload to the chosen independent build", async () => {
       "second",
       expect.anything(),
       false,
+      false,
     ),
   );
 });
@@ -1023,7 +1084,16 @@ it("offers builds found only in subfolders instead of syncing them on open", asy
   ]);
   offers[0]!.actions[0]!.run();
   await vi.waitFor(() =>
-    expect(mocks.sync).toHaveBeenCalledWith("maven", expect.any(Number), false, [], null, expect.anything(), false),
+    expect(mocks.sync).toHaveBeenCalledWith(
+      "maven",
+      expect.any(Number),
+      false,
+      [],
+      null,
+      expect.anything(),
+      false,
+      false,
+    ),
   );
 });
 

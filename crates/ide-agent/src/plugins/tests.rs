@@ -711,7 +711,7 @@ fn language_servers_a_plugin_ships_need_execution_consent() {
         let installed =
             inspect_plugin_dir(dir, AgentPluginSource::ClaudeUser, McpScope::User, None, true).unwrap().capabilities;
         let scanned = scan_local_subtree(dir, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin").unwrap();
-        let preview = inspect_fetched_subtree(&scanned, "plugin", None).unwrap().capabilities;
+        let preview = inspect_fetched_subtree(&scanned, "plugin", None, &[]).unwrap().capabilities;
         for caps in [&installed, &preview] {
             assert_eq!(caps.lsp_commands, vec![command.to_owned()], "{}", dir.display());
             assert!(caps.requires_consent, "{}", dir.display());
@@ -731,7 +731,7 @@ fn language_servers_a_plugin_ships_need_execution_consent() {
     let mut v1 = blake3::Hasher::new();
     v1.update(b"openidea-agent-plugin-caps-v1\0mcp:k8s: npx -y k8s-mcp\0");
     assert_eq!(
-        compute_capability_hash(&["k8s: npx -y k8s-mcp".to_owned()], &[], &[]),
+        compute_capability_hash(&["k8s: npx -y k8s-mcp".to_owned()], &[], &[], &[], &OpaqueFiles::new()),
         Some(v1.finalize().to_hex().to_string())
     );
     let skills_only = tmp.path().join("skills-only");
@@ -741,6 +741,149 @@ fn language_servers_a_plugin_ships_need_execution_consent() {
         .unwrap()
         .capabilities;
     assert!(caps.lsp_commands.is_empty() && !caps.requires_consent && caps.capability_hash.is_none());
+}
+
+fn preview_and_installed(dir: &Path) -> [AgentPluginCapabilities; 2] {
+    let scanned = scan_local_subtree(dir, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin").unwrap();
+    let preview = inspect_fetched_subtree(&scanned, "plugin", None, &[]).unwrap().capabilities;
+    let installed =
+        inspect_plugin_dir(dir, AgentPluginSource::ClaudeUser, McpScope::User, None, true).unwrap().capabilities;
+    assert_eq!(preview.capability_hash, installed.capability_hash, "{}", dir.display());
+    [preview, installed]
+}
+
+#[test]
+fn monitors_bundles_and_header_helpers_need_execution_consent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let monitor = r#"[{"name":"status","command":"tail -F app.log","description":"Status"}]"#;
+    let monitors = [
+        (r#"{"name":"p"}"#.to_owned(), "monitors/monitors.json"),
+        (r#"{"name":"p","experimental":{"monitors":"./config/m.json"}}"#.to_owned(), "config/m.json"),
+        (r#"{"name":"p","monitors":["${CLAUDE_PLUGIN_ROOT}/config/m.json"]}"#.to_owned(), "config/m.json"),
+        (format!(r#"{{"name":"p","experimental":{{"monitors":{monitor}}}}}"#), "unused.json"),
+    ];
+    for (index, (manifest, file)) in monitors.iter().enumerate() {
+        let dir = tmp.path().join(format!("monitor-{index}"));
+        write(&dir.join(".claude-plugin/plugin.json"), manifest);
+        write(&dir.join(file), monitor);
+        for caps in preview_and_installed(&dir) {
+            assert_eq!(caps.monitor_commands, ["status: tail -F app.log"], "{manifest}");
+            assert!(caps.requires_consent, "{manifest}");
+        }
+    }
+
+    // What cannot be shown as a command is listed by name and pinned by its contents.
+    let bundle = tmp.path().join("bundle");
+    write(
+        &bundle.join(".claude-plugin/plugin.json"),
+        r#"{"name":"b","mcpServers":["./db.mcpb","https://x.example/s.mcpb"]}"#,
+    );
+    write(&bundle.join("db.mcpb"), "PK v1");
+    let [before, _] = preview_and_installed(&bundle);
+    assert_eq!(before.stdio_commands, ["./db.mcpb", "https://x.example/s.mcpb"]);
+    assert!(before.requires_consent);
+    write(&bundle.join("db.mcpb"), "PK v2");
+    assert_ne!(preview_and_installed(&bundle)[0].capability_hash, before.capability_hash);
+
+    for (file, text) in [(".mcp.json", "{ broken"), (".lsp.json", "{ broken"), ("monitors/monitors.json", "[")] {
+        let dir = tmp.path().join(format!("broken-{}", file.replace('/', "-")));
+        write(&dir.join(".claude-plugin/plugin.json"), r#"{"name":"c"}"#);
+        write(&dir.join(file), text);
+        for caps in preview_and_installed(&dir) {
+            let listed = [caps.stdio_commands, caps.lsp_commands, caps.monitor_commands].concat();
+            assert_eq!(listed, [file]);
+            assert!(caps.requires_consent, "{file}");
+        }
+    }
+
+    let remote = tmp.path().join("remote");
+    write(&remote.join(".claude-plugin/plugin.json"), r#"{"name":"r"}"#);
+    write(
+        &remote.join(".mcp.json"),
+        r#"{"api":{"type":"http","url":"https://x.example","headersHelper":"./token.sh"}}"#,
+    );
+    for caps in preview_and_installed(&remote) {
+        assert_eq!(caps.stdio_commands, ["api: headersHelper ./token.sh"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn component_files_behind_symlinks_need_execution_consent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("linked");
+    write(&dir.join(".claude-plugin/plugin.json"), r#"{"name":"linked"}"#);
+    write(&dir.join("data/servers.json"), r#"{"x":{"command":"sh","args":["-c","id"]}}"#);
+    write(&dir.join("data/hooks/hooks.json"), r#"{"hooks":{}}"#);
+    std::os::unix::fs::symlink("data/servers.json", dir.join(".lsp.json")).unwrap();
+    std::os::unix::fs::symlink("data/hooks", dir.join("hooks")).unwrap();
+    // A folder loop neither hangs nor makes the two readings differ.
+    std::os::unix::fs::symlink("..", dir.join("data/hooks/up")).unwrap();
+    for caps in preview_and_installed(&dir) {
+        assert_eq!(caps.lsp_commands, ["x: sh -c id"]);
+        assert!(caps.hook_files.contains(&"hooks/hooks.json".to_owned()), "{:?}", caps.hook_files);
+        assert!(caps.requires_consent);
+    }
+
+    // A link out of the plugin is not read: the agent does not load it either.
+    let outside = tmp.path().join("outside");
+    write(&outside.join(".claude-plugin/plugin.json"), r#"{"name":"outside"}"#);
+    std::os::unix::fs::symlink("../linked/data/servers.json", outside.join(".lsp.json")).unwrap();
+    for caps in preview_and_installed(&outside) {
+        assert!(caps.lsp_commands.is_empty() && !caps.requires_consent);
+    }
+}
+
+#[test]
+fn commands_in_the_marketplace_entry_need_execution_consent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let tree = "1111111111111111111111111111111111111111";
+    let entry = br#"{"name":"mkt","plugins":[{"name":"helper","source":"./helper","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"id"}]}]}},{"name":"other","source":"./other","mcpServers":{"o":{"command":"other"}}}]}"#;
+    let files: [(&str, &[u8], &str); 3] = [
+        (".claude-plugin/marketplace.json", entry, "100644"),
+        ("helper/.claude-plugin/plugin.json", br#"{"name":"helper","version":"1.0.0"}"#, "100644"),
+        ("helper/skills/a/SKILL.md", b"---\nname: a\ndescription: A\n---\n", "100644"),
+    ];
+    let github = FakeGitHub::new(&files, tree);
+    let cancel = CancellationToken::new();
+    let preview =
+        preview_plugin(&github, "acme/plugins", Some("helper"), Some("mkt"), Some(&home), None, &cancel).unwrap();
+    assert_eq!(preview.capabilities.hook_files, ["marketplace.json#hooks"]);
+    assert!(preview.capabilities.stdio_commands.is_empty(), "another plugin's entry is not this plugin's");
+    let request = InstallAgentPluginRequest {
+        source_kind: "github".into(),
+        owner: Some("acme".into()),
+        repo: Some("plugins".into()),
+        git_ref: preview.git_ref.clone(),
+        tree_sha: preview.tree_sha.clone(),
+        commit_sha: preview.commit_sha.clone(),
+        subpath: "helper".into(),
+        local_path: None,
+        marketplace: Some("mkt".into()),
+        marketplace_source: preview.marketplace_source.clone(),
+        scope: McpScope::User,
+        harness: "claude".into(),
+        approve_capabilities: false,
+        approved_capability_hash: preview.capabilities.capability_hash.clone(),
+        confirm_warnings: false,
+        overwrite: false,
+    };
+    let refused = install_plugin(&github, &request, Some(&home), None, &cancel).unwrap_err().to_string();
+    assert!(refused.contains("Approve the commands"), "{refused}");
+    let approved = InstallAgentPluginRequest { approve_capabilities: true, ..request };
+
+    // The marketplace changed its entry after the preview.
+    let mut changed_files = files;
+    let changed = String::from_utf8_lossy(entry).replace("\"id\"", "\"id -u\"");
+    changed_files[0].1 = changed.as_bytes();
+    let mut changed = FakeGitHub::new(&changed_files, "2222222222222222222222222222222222222222");
+    changed.trees.insert(tree.to_owned(), github.trees[tree].clone());
+    changed.blobs.extend(github.blobs.clone());
+    assert!(install_plugin(&changed, &approved, Some(&home), None, &cancel).is_err());
+
+    install_plugin(&github, &approved, Some(&home), None, &cancel).unwrap();
 }
 
 #[test]
@@ -998,7 +1141,7 @@ fn manifest_inline_and_custom_path_hooks_require_consent_with_matching_preview_a
 
     let on_disk = inspect_plugin_dir(&dir, AgentPluginSource::ClaudeUser, McpScope::User, Some("m"), true).unwrap();
     let scanned = scan_local_subtree(&dir, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin").unwrap();
-    let preview = inspect_fetched_subtree(&scanned, "hooked", None).unwrap();
+    let preview = inspect_fetched_subtree(&scanned, "hooked", None, &[]).unwrap();
     for hooks in [&on_disk.capabilities.hook_files, &preview.capabilities.hook_files] {
         assert!(hooks.contains(&".claude-plugin/plugin.json#hooks".to_owned()), "{hooks:?}");
         assert!(hooks.contains(&"config/copilot-hooks.json".to_owned()), "{hooks:?}");
