@@ -1800,9 +1800,7 @@ async fn rust_references_and_rename_through_mcp() {
         .unwrap();
         if let Ok(result) = result {
             let refs: Value = serde_json::from_str(&result).unwrap();
-            if refs["locations"].as_array().is_some_and(|locations| {
-                locations.iter().any(|l| l["path"].as_str().is_some_and(|p| p.ends_with("main.rs")))
-            }) {
+            if refs["items"].as_array().unwrap().iter().any(|i| i["filePath"] == "src/main.rs") {
                 break;
             }
         }
@@ -2401,6 +2399,7 @@ async fn call_hierarchy_rejects_an_unknown_direction() {
 const LIB_RS: &str = "pub fn price(cents: u64) -> u64 {\n    double(cents)\n}\nfn double(v: u64) -> u64 { v * 2 }\n";
 const MAIN_RS: &str = "fn main() {\n    let a = price(1);\n    show(a);\n}\nfn show(v: u64) {}\n";
 const C_RS: &str = "fn helper() {\n    price(2);\n}\n";
+const PORT_GO: &str = "package a\n\nvar port = 1\n\nfunc f() { port = port }\n";
 const LIBRARY_URI: &str = "jar:file:///lib.jar!/Caller.class";
 
 /// A language server for Rust navigation and hierarchy requests.
@@ -2462,6 +2461,20 @@ impl CallServer {
             .collect();
         json!({key: self.item(name), "fromRanges": sites})
     }
+    /// The usages of `port` in `src/port.go`, of `price` elsewhere.
+    fn references(&self, p: &Value) -> Value {
+        let at = |uri: String, line: u32, from: u32, to: u32| json!({"uri":uri,"range":{"start":{"line":line,"character":from},"end":{"line":line,"character":to}}});
+        let go = self.uri("src/port.go");
+        if p["textDocument"]["uri"] == go {
+            return json!([at(go.clone(), 4, 18, 22), at(go.clone(), 4, 11, 15), at(LIBRARY_URI.into(), 2, 8, 12)]);
+        }
+        json!([
+            at(self.uri("src/main.rs"), 1, 12, 17),
+            at(LIBRARY_URI.into(), 2, 8, 13),
+            at(self.uri("src/lib.rs"), 0, 7, 12),
+            at(self.uri("other/c.rs"), 1, 4, 9),
+        ])
+    }
     /// The item named at `p`: on a declaration's name or on a call.
     fn prepare(&self, p: &Value) -> Value {
         let uri = p["textDocument"]["uri"].as_str().unwrap();
@@ -2494,6 +2507,7 @@ impl ide_jsonrpc::Handler for CallServer {
                 "typeHierarchyProvider": self.type_hierarchy,
                 "implementationProvider": true,
                 "referencesProvider": true,
+                "documentHighlightProvider": true,
                 "renameProvider": true,
                 "hoverProvider": true,
                 "documentSymbolProvider": true,
@@ -2533,6 +2547,11 @@ impl ide_jsonrpc::Handler for CallServer {
                 Value::Array(locations)
             }
             "textDocument/implementation" if p["position"] == json!({"line":0,"character":2}) => self.wait_for_cancel(),
+            "textDocument/references" => self.references(&p),
+            "textDocument/documentHighlight" if p["textDocument"]["uri"] == self.uri("src/port.go") => {
+                let at = |from: u32, kind: u32| json!({"kind":kind,"range":{"start":{"line":4,"character":from},"end":{"line":4,"character":from + 4}}});
+                json!([at(11, 3), at(18, 2)])
+            }
             "textDocument/prepareTypeHierarchy" => {
                 if p["textDocument"]["uri"] == self.uri("src/lib.rs") {
                     if p["position"]["line"] != 0 {
@@ -2663,9 +2682,54 @@ async fn navigation_harness(type_hierarchy: bool) -> (Harness, tokio::task::Join
     let cfg: ide_language::LanguageServerConfig =
         toml::from_str(&format!("name='calls'\ncommand='no-process-required'\nconnect='127.0.0.1:{port}'")).unwrap();
     h.host.project("main").unwrap().lsp.set_servers_hook(Box::new(move |language, _| {
-        if language.as_str() == "rust" { vec![cfg.clone()] } else { Vec::new() }
+        if matches!(language.as_str(), "rust" | "go") { vec![cfg.clone()] } else { Vec::new() }
     }));
     (h, accept, calls)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn references_are_items_with_relative_paths_and_their_lines() {
+    let (h, _server) = call_hierarchy_harness().await;
+    let mut args = json!({"filePath":"src/lib.rs","line":1,"column":8});
+    let library = json!({"filePath":LIBRARY_URI,"startLine":3,"startColumn":9,"endLine":3,"endColumn":14});
+    let helper = json!({"filePath":"other/c.rs","startLine":2,"startColumn":5,"endLine":2,"endColumn":10,
+        "lineText":"    price(2);"});
+    let declaration = json!({"filePath":"src/lib.rs","startLine":1,"startColumn":8,"endLine":1,"endColumn":13,
+        "lineText":"pub fn price(cents: u64) -> u64 {"});
+    let main = json!({"filePath":"src/main.rs","startLine":2,"startColumn":13,"endLine":2,"endColumn":18,
+        "lineText":"    let a = price(1);"});
+    assert_eq!(
+        h.json("find_references", args.clone()).await,
+        json!({"total":4,"items":[library, helper, declaration, main]})
+    );
+    args["paths"] = json!(["!other/"]);
+    assert_eq!(h.json("find_references", args.clone()).await, json!({"total":3,"items":[library, declaration, main]}));
+    args["paths"] = json!(["src/"]);
+    args["limit"] = json!(1);
+    assert_eq!(
+        h.json("find_references", args.clone()).await,
+        json!({"total":2,"more":true,"nextOffset":1,"items":[declaration]})
+    );
+    args["offset"] = json!(1);
+    assert_eq!(h.json("find_references", args).await, json!({"total":2,"items":[main]}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn references_say_which_usages_read_and_which_write() {
+    let (h, _server) = call_hierarchy_harness().await;
+    std::fs::write(h.root.join("src/port.go"), PORT_GO).unwrap();
+    let found = h.json("find_references", json!({"filePath":"src/port.go","line":3,"column":5})).await;
+    let line = "func f() { port = port }";
+    assert_eq!(
+        found,
+        json!({"total":3,"items":[
+            {"filePath":LIBRARY_URI,"startLine":3,"startColumn":9,"endLine":3,"endColumn":13},
+            {"filePath":"src/port.go","startLine":5,"startColumn":12,"endLine":5,"endColumn":16,
+                "lineText":line,"access":"write"},
+            {"filePath":"src/port.go","startLine":5,"startColumn":19,"endLine":5,"endColumn":23,
+                "lineText":line,"access":"read"},
+        ]})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
