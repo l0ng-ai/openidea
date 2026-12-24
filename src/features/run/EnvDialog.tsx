@@ -30,6 +30,37 @@ export function envFromRows(rows: readonly EnvRow[]): { env: RunConfig["env"]; e
 /** Rows as `NAME=value` lines (what Copy puts on the clipboard). */
 export const rowsText = (rows: readonly EnvRow[]) => rows.map((r) => envLine(r.key, r.value)).join("\n");
 
+/** Next selection after a row click: Ctrl/Cmd toggles the row, Shift selects the range from the anchor. */
+export function clickedSelection(
+  prev: ReadonlySet<number>,
+  clicked: number,
+  anchor: number,
+  { ctrl, shift }: { ctrl?: boolean; shift?: boolean },
+): Set<number> {
+  if (shift) {
+    const [from, to] = anchor <= clicked ? [anchor, clicked] : [clicked, anchor];
+    const next = new Set(prev);
+    for (let i = from; i <= to; i++) next.add(i);
+    return next;
+  }
+  if (ctrl) {
+    const next = new Set(prev);
+    if (next.has(clicked)) next.delete(clicked);
+    else next.add(clicked);
+    return next;
+  }
+  return new Set([clicked]);
+}
+
+/** The rows Copy puts on the clipboard: the selected ones in table order, else every row. */
+export const copiedRows = (rows: readonly EnvRow[], selected: ReadonlySet<number>): EnvRow[] => {
+  if (!selected.size) return [...rows];
+  return [...selected]
+    .sort((a, b) => a - b)
+    .map((i) => rows[i])
+    .filter((r): r is EnvRow => !!r);
+};
+
 /** Pasted variables replace rows with the same name and are appended otherwise. */
 export function pasteRows(rows: readonly EnvRow[], text: string): EnvRow[] {
   const out = rows.filter((r) => r.key || r.value).map((r) => ({ ...r }));
@@ -62,7 +93,10 @@ export function EnvDialog({
   onClose: () => void;
 }) {
   const [rows, setRows] = useState<EnvRow[]>(() => envRows(env));
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const anchorRef = useRef(0);
+  // A row mousedown decides the selection; the input focus it causes must not collapse it back to one row.
+  const mouseSelectingRef = useRef(false);
   const [include, setInclude] = useState(includeSystemEnv);
   const [system, setSystem] = useState<Array<[string, string]> | null>(() => (isTauri() ? null : []));
   const lastName = useRef<HTMLInputElement>(null);
@@ -96,9 +130,10 @@ export function EnvDialog({
     setRows((r) => [...r, { key: "", value: "" }]);
   };
   const remove = () => {
-    if (selected === null) return;
-    setRows((r) => r.filter((_, j) => j !== selected));
-    setSelected(null);
+    if (!selected.size) return;
+    setRows((r) => r.filter((_, j) => !selected.has(j)));
+    setSelected(new Set());
+    anchorRef.current = 0;
   };
   const paste = async () => {
     try {
@@ -145,7 +180,7 @@ export function EnvDialog({
               size="small"
               iconSize={14}
               title="Remove"
-              disabled={selected === null}
+              disabled={!selected.size}
               onClick={remove}
             />
             <IconButton
@@ -154,9 +189,7 @@ export function EnvDialog({
               iconSize={13}
               title="Copy"
               disabled={!rows.length}
-              onClick={() =>
-                void writeClipboard(rowsText(selected === null ? rows : rows.slice(selected, selected + 1)))
-              }
+              onClick={() => void writeClipboard(rowsText(copiedRows(rows, selected)))}
             />
             <IconButton icon="paste" size="small" iconSize={13} title="Paste" onClick={() => void paste()} />
           </div>
@@ -174,8 +207,24 @@ export function EnvDialog({
                 // oxlint-disable-next-line react/no-array-index-key -- row fields are edited in place; position is the identity
                 key={i}
                 role="row"
-                className={clsx(styles.envGridRow, selected === i && styles.editItemSelected)}
-                onFocus={() => setSelected(i)}
+                className={clsx(styles.envGridRow, selected.has(i) && styles.editItemSelected)}
+                onMouseDown={(e) => {
+                  if (e.button !== 0) return;
+                  mouseSelectingRef.current = true;
+                  setSelected((s) =>
+                    clickedSelection(s, i, anchorRef.current, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }),
+                  );
+                  if (!e.shiftKey) anchorRef.current = i;
+                }}
+                onFocus={() => {
+                  if (mouseSelectingRef.current) {
+                    mouseSelectingRef.current = false;
+                    return;
+                  }
+                  // Keyboard navigation (Tab, ArrowUp/Down) selects just the row it lands on.
+                  setSelected(new Set([i]));
+                  anchorRef.current = i;
+                }}
               >
                 <div role="cell">
                   <Input
