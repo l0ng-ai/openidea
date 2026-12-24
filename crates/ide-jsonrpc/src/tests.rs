@@ -38,6 +38,28 @@ async fn a_blocked_writer_disconnects_even_while_input_is_open() {
 }
 
 #[tokio::test]
+async fn a_bounded_queue_has_write_room_until_half_full() {
+    let (_client, server) = duplex(1);
+    let (reader, writer) = tokio::io::split(server);
+    let peer = Peer::connect_bounded(reader, writer, Arc::new(NoopHandler), Duration::from_secs(60));
+    assert!(peer.has_write_room());
+    for _ in 0..WRITE_SLOTS / 2 {
+        peer.notify("event", ()).unwrap();
+    }
+    assert!(!peer.has_write_room());
+    peer.kill();
+    assert!(peer.has_write_room());
+
+    let (_client, server) = duplex(1);
+    let (reader, writer) = tokio::io::split(server);
+    let unbounded = Peer::connect(reader, writer, Arc::new(NoopHandler));
+    for _ in 0..WRITE_SLOTS {
+        unbounded.notify("event", ()).unwrap();
+    }
+    assert!(unbounded.has_write_room());
+}
+
+#[tokio::test]
 async fn a_full_queue_disconnects_without_blocking_the_event_producer() {
     let (_client, server) = duplex(1);
     let (reader, writer) = tokio::io::split(server);
