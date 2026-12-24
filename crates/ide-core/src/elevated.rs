@@ -373,7 +373,7 @@ impl ElevatedProcess {
         #[cfg(not(windows))]
         {
             let _ = (exe, request);
-            return Err(IdeError::unavailable("elevated launches are not supported on this platform"));
+            Err(IdeError::unavailable("elevated launches are not supported on this platform"))
         }
         #[cfg(windows)]
         {
@@ -657,8 +657,8 @@ fn helper_main(port: u16, secret_path: &Path) -> i32 {
         Some(stream) => stream,
         None => return 1,
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_read_timeout(Some(AUTH_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(AUTH_TIMEOUT));
     if authenticate_as_helper(&mut stream, &secret).is_err() {
         return 1;
     }
