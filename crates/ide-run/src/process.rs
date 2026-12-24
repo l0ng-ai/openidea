@@ -1712,6 +1712,7 @@ fn spawn_elevated(
         clear_env: true,
         raw_args: inv.raw_args,
         stdin_file,
+        tcp_target: None,
     };
     let exe = std::env::current_exe()
         .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))?;

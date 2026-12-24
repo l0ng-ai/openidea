@@ -1079,7 +1079,11 @@ impl AsyncWrite for RelayWriter {
     }
 }
 
-fn relay_writer(mut writer: ide_core::elevated::ElevatedStdin) -> BoxWriter {
+fn relay_writer<W, F>(mut writer: W, finish: F) -> BoxWriter
+where
+    W: Write + Send + 'static,
+    F: FnOnce(&mut W) + Send + 'static,
+{
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     let _ = std::thread::Builder::new().name("openidea-adapter-relay-write".into()).spawn(move || {
         while let Some(chunk) = rx.blocking_recv() {
@@ -1087,7 +1091,7 @@ fn relay_writer(mut writer: ide_core::elevated::ElevatedStdin) -> BoxWriter {
                 break;
             }
         }
-        writer.close();
+        finish(&mut writer);
     });
     Box::new(RelayWriter { tx: Some(tx) })
 }
@@ -1096,6 +1100,7 @@ async fn elevated_adapter_process(
     spec: &AdapterSpec,
     binary: &Path,
     args: &[String],
+    tcp_target: Option<u16>,
 ) -> IdeResult<Arc<ide_core::elevated::ElevatedProcess>> {
     let exe = std::env::current_exe()
         .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))?;
@@ -1107,6 +1112,7 @@ async fn elevated_adapter_process(
         clear_env: true,
         raw_args: false,
         stdin_file: None,
+        tcp_target,
     };
     tokio::task::spawn_blocking(move || ide_core::elevated::ElevatedProcess::spawn(&exe, request))
         .await
@@ -1122,7 +1128,11 @@ async fn spawn_elevated_adapter(
     start_timeout: Duration,
     stderr: Arc<parking_lot::Mutex<Vec<String>>>,
 ) -> IdeResult<AdapterIo> {
-    let helper = elevated_adapter_process(spec, binary, args).await?;
+    #[cfg(unix)]
+    let tcp_target = port;
+    #[cfg(not(unix))]
+    let tcp_target: Option<u16> = None;
+    let helper = elevated_adapter_process(spec, binary, args, tcp_target).await?;
     let (program_sink, program_output) = if SHARES_STDIO.contains(&spec.adapter.as_str()) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         (Some(tx), Some(rx))
@@ -1144,7 +1154,7 @@ async fn spawn_elevated_adapter(
             Ok(AdapterIo {
                 launch_after_configuration: false,
                 reader: relay_reader(stdout),
-                writer: relay_writer(stdin),
+                writer: relay_writer(stdin, |writer| writer.close()),
                 child: None,
                 port: None,
                 stderr,
@@ -1161,6 +1171,24 @@ async fn spawn_elevated_adapter(
                     stderr.clone(),
                     program_sink.map(|tx| (tx, "stdout")),
                 );
+            }
+            #[cfg(unix)]
+            if tcp_target.is_some() {
+                // Delve's DAP server only accepts loopback clients with the same UNIX uid.
+                // The elevated helper owns the connection as the child's user and relays it.
+                let reader =
+                    helper.tcp_reader().ok_or_else(|| IdeError::internal("adapter tcp stream unavailable"))?;
+                let writer = helper.tcp_writer();
+                return Ok(AdapterIo {
+                    launch_after_configuration: false,
+                    reader: relay_reader(reader),
+                    writer: relay_writer(writer, |_| {}),
+                    child: None,
+                    port: Some(port),
+                    stderr,
+                    program_output,
+                    elevated: Some(helper),
+                });
             }
             let stream = match connect_with_retries(LOOPBACK, port, None, Some(&helper), start_timeout).await {
                 Ok(s) => s,
