@@ -248,7 +248,7 @@ impl Launcher for Cargo {
 struct Npm;
 impl Launcher for Npm {
     fn commands(&self) -> &'static [&'static str] {
-        &["npm", "pnpm", "yarn"]
+        crate::NODE_PACKAGE_MANAGERS
     }
 
     fn program(&self, view: &ProcessView<'_>, root: u32, _: &RunLaunch, state: &mut WalkState) -> LaunchedTarget {
@@ -259,7 +259,7 @@ impl Launcher for Npm {
                 return Pending;
             };
             node
-        } else if view.named(root, &["node", "npm", "pnpm", "yarn"]) {
+        } else if view.named(root, &["node"]) || view.named(root, crate::NODE_PACKAGE_MANAGERS) {
             root
         } else {
             return Pending;
@@ -413,6 +413,19 @@ mod tests {
     #[test]
     fn a_run_without_a_launcher_is_its_own_program() {
         assert_eq!(target(&launch("python"), &[(1, 0, "python"), (2, 1, "other")]), Process(1));
+    }
+
+    #[test]
+    fn package_managers_are_the_node_managers_plus_bun() {
+        assert_eq!(crate::PACKAGE_MANAGERS, [crate::NODE_PACKAGE_MANAGERS, &["bun"]].concat());
+    }
+
+    #[test]
+    fn bun_run_measures_bun_even_with_a_script_child() {
+        let mut cfg = config("bun");
+        cfg.args = vec!["run".into(), "dev".into()];
+        let launch = pick(&cfg, false, "/work", "/work");
+        assert_eq!(target(&launch, &[(1, 0, "bun"), (2, 1, "vite")]), Process(1));
     }
 
     #[test]

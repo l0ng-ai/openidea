@@ -46,6 +46,10 @@ use specta::Type;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub(crate) const PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
+/// Bun is a native runtime that can run a script in its own process.
+pub(crate) const NODE_PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn"];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RunConfig {
