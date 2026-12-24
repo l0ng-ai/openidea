@@ -679,6 +679,95 @@ describe("C and C++ postfix templates", () => {
   });
 });
 
+describe("PHP postfix templates", () => {
+  /** The function body after expanding `code` on Tab, or null when nothing expands. */
+  async function expand(code: string, after = "", before = "<?php\nfunction f() {\n    ") {
+    const v = await editor("php", `${before}${code}${after}\n}\n`, before.length + code.length, [
+      indentUnit.of("    "),
+    ]);
+    if (!expandPostfixAtCaret(v)) return null;
+    await tick();
+    return v.state.doc.toString().slice(before.length, -"\n}\n".length);
+  }
+
+  it.each([
+    ["$user.if", "if ($user) {\n        \n    }"],
+    ["$user->isActive().else", "if (!$user->isActive()) {\n        \n    }"],
+    ["$user?->name.nn", "if ($user?->name !== null) {\n        \n    }"],
+    ["$row['id'].null", "if ($row['id'] === null) {\n        \n    }"],
+    ["if ($row['id'].isset", "if (isset($row['id'])"],
+    ["$user->getName().var", "$name = $user->getName();"],
+    ["new \\App\\UserService($db).var", "$userService = new \\App\\UserService($db);"],
+    ["$users.foreach", "foreach ($users as $item) {\n        \n    }"],
+    ["$users.forek", "foreach ($users as $key => $item) {\n        \n    }"],
+    ["count($users).fori", "for ($i = 0; $i < count($users); $i++) {\n        \n    }"],
+    ["\\App\\Models\\User::find($id).return", "return \\App\\Models\\User::find($id);"],
+    ["'text'.echo", "echo 'text';"],
+    ['"Hi $name".echo', 'echo "Hi $name";'],
+    [
+      "$client->send().try",
+      "try {\n        $client->send();\n    } catch (\\Exception $e) {\n        throw $e;\n    }",
+    ],
+    ["return $kind.match", "return match ($kind) {\n        \n    }"],
+  ])("%s", async (code, expanded) => {
+    expect(await expand(code)).toBe(expanded);
+  });
+
+  it("does not expand in strings, comments and HTML, or statements inside an expression", async () => {
+    expect(await expand("'$user.if", "'")).toBeNull();
+    expect(await expand('"$user.if', '"')).toBeNull();
+    expect(await expand("echo <<<EOT\n$user.par", "\nEOT;")).toBeNull();
+    expect(await expand("// $user.if")).toBeNull();
+    expect(await expand("`tar $name.count", "`;")).toBeNull();
+    expect(await expand("return $user.if")).toBeNull();
+    expect(await expand("user.if", "", "<p>")).toBeNull();
+    expect(await expand("$user . if")).toBeNull();
+  });
+
+  it("names loop variables that the expression and the loops around it don't use", async () => {
+    const inItems = "<?php\nforeach ($items as $item) {\n    ";
+    const inRows = "<?php\nfor ($i = 0; $i < 9; $i++) {\n    ";
+    expect(await expand("$item->children.foreach")).toContain("foreach ($item->children as $child)");
+    expect(await expand("$rows.foreach", "", inItems)).toContain("foreach ($rows as $child)");
+    expect(await expand("$rows.forek", "", inItems)).toContain("foreach ($rows as $key => $child)");
+    expect(await expand("count($rows[$i]).fori")).toContain("for ($j = 0; $j < count($rows[$i]); $j++)");
+    expect(await expand("count($cols).fori", "", inRows)).toContain("for ($j = 0; $j < count($cols); $j++)");
+    const nested = "<?php\nforeach ($a as $item) {\n    foreach ($item->b as $child) {\n    ";
+    expect(await expand("$child->c.foreach", "", nested)).toContain("foreach ($child->c as $child2)");
+    const taken = "<?php\nfunction f($item, $rows) {\n    ";
+    expect(await expand("$rows.foreach", "", taken)).toContain("foreach ($rows as $child)");
+    const inWhile = "<?php\nwhile ($i < 3) {\n    ";
+    expect(await expand("count($rows).fori", "", inWhile)).toContain("for ($j = 0;");
+    expect(await expand("$b.foreach", "", "<?php\nforeach ($a as $item) {\n}\n")).toContain("$b as $item");
+  });
+
+  it("completes after a key is started, not on the concatenation dot", async () => {
+    const labels = async (code: string, explicit = false) => {
+      const v = await editor("php", `<?php\n${code}`);
+      const found = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, explicit));
+      return found?.options.map((o) => o.label) ?? [];
+    };
+    expect(await labels("$name.")).toEqual([]);
+    expect(await labels("$name.i")).toContain("isset");
+    expect(await labels("$name.", true)).toContain("isset");
+  });
+
+  it("puts parentheses around a compound expression", async () => {
+    const templates = async (code: string) => {
+      const doc = `<?php\n${code}`;
+      const v = await editor("php", doc, doc.length, [indentUnit.of("    ")]);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      return v;
+    };
+    const v = await templates("$a.$b.else");
+    await tick();
+    expect(v.state.doc.toString()).toBe("<?php\nif (!($a.$b)) {\n    \n}");
+    const w = await templates("$a ?? $b.nn");
+    await tick();
+    expect(w.state.doc.toString()).toBe("<?php\nif (($a ?? $b) !== null) {\n    \n}");
+  });
+});
+
 describe("user postfix templates", () => {
   afterEach(() => updatePostfixSettings({ custom: [] }));
 

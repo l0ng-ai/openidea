@@ -809,6 +809,16 @@ describe("editor context", () => {
     expect(suggestVariableName("static_cast<int>(x)", "cpp")).toBe("value");
     expect(suggestVariableName("std::map<int, std::vector<int>>()", "cpp")).toBe("map");
     expect(suggestVariableName("Foo::Register()", "cpp")).toBe("registerValue");
+    expect(suggestVariableName("$user->getName()", "php")).toBe("name");
+    expect(suggestVariableName("$user?->first_name", "php")).toBe("first_name");
+    expect(suggestVariableName("new \\App\\UserService($db)", "php")).toBe("userService");
+    expect(suggestVariableName("$user", "php")).toBe("userValue");
+    expect(suggestVariableName("$data['id']", "php")).toBe("dataValue");
+    expect(suggestVariableName("$node->class", "php")).toBe("class");
+    expect(suggestVariableName("$this", "php")).toBe("thisValue");
+    expect(suggestVariableName("user($id)", "php")).toBe("user");
+    expect(suggestVariableName('"Hello\\nWorld $name"', "php")).toBe("value");
+    expect(suggestVariableName('"Hello\\nWorld\\nfoo"', "typescript")).toBe("value");
   });
 
   it.each([
