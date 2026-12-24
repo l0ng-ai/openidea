@@ -409,10 +409,12 @@ describe("copies within the project", () => {
       .spyOn(fs, "copyAll")
       .mockResolvedValue([{ kind: "permissionDenied", message: "denied" }, null, null]);
     expect(await transfer(["/p/a", "/p/b.txt", "/p/c.txt"], "/p/target", "copy")).toBe("/p/target/b.txt");
-    expect(copyAll).toHaveBeenCalledExactlyOnceWith([
-      { from: "/p/a", to: "/p/target/a" },
-      { from: "/p/b.txt", to: "/p/target/b.txt" },
-      { from: "/p/c.txt", to: "/p/target/c copy.txt" },
+    expect(copyAll.mock.calls.map(([copies]) => copies)).toEqual([
+      [
+        { from: "/p/a", to: "/p/target/a" },
+        { from: "/p/b.txt", to: "/p/target/b.txt" },
+        { from: "/p/c.txt", to: "/p/target/c copy.txt" },
+      ],
     ]);
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "a: denied" }));
   });

@@ -5,7 +5,8 @@ use ide_command::command;
 
 use ide_core::event::NotifyLevel;
 use ide_core::{
-    FileEdit, IdeError, IdeEvent, IdeResult, IpcPath, Range, RequestId, SharedSink, TextEdit, WorkspaceEdit,
+    CancellationToken, FileEdit, IdeError, IdeEvent, IdeResult, IpcPath, Range, RequestId, SharedSink, TextEdit,
+    WorkspaceEdit,
 };
 use ide_language::Syntax;
 use ide_lsp::types::FileRenameEdits;
@@ -19,7 +20,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::blocking;
+use super::fs::CopyProgress;
+use super::{Channel, blocking};
 
 fn pairs(moves: &[FileMove]) -> Vec<(PathBuf, PathBuf)> {
     moves.iter().map(|m| (m.from.to_path_buf(), m.to.to_path_buf())).collect()
@@ -479,9 +481,29 @@ fn edited(copy: &Path, mut edits: Vec<TextEdit>, expected: &str, encoding: &str)
 
 /// Copies files and folders. Java files among them get the package of their new folder and the
 /// imports it takes, as a move would; the originals and every other file stay as they are.
-/// Returns why each one could not be copied, in order.
+/// Returns why each one could not be copied, in order. Cancelling `request` removes the one being
+/// copied and leaves out the rest.
 #[command(trust = always)]
-pub async fn refactor_copy_files(host: &Host, window: &str, copies: Vec<FileMove>) -> IdeResult<Vec<Option<IdeError>>> {
+pub async fn refactor_copy_files(
+    host: &Host,
+    window: &str,
+    copies: Vec<FileMove>,
+    request: RequestId,
+    on_progress: Channel<CopyProgress>,
+) -> IdeResult<Vec<Option<IdeError>>> {
+    let cancel = host.begin_request(request);
+    let result = copy_files(host, window, copies, cancel, on_progress).await;
+    host.end_request(request);
+    result
+}
+
+async fn copy_files(
+    host: &Host,
+    window: &str,
+    copies: Vec<FileMove>,
+    cancel: CancellationToken,
+    on_progress: Channel<CopyProgress>,
+) -> IdeResult<Vec<Option<IdeError>>> {
     let project = host.project(window).ok();
     let edit = match &project {
         Some(project) => copy_edits(project, &copies, None).await,
@@ -489,7 +511,7 @@ pub async fn refactor_copy_files(host: &Host, window: &str, copies: Vec<FileMove
     };
     let sink = host.window_sink(window);
     blocking(move || {
-        let failed: Vec<_> = copies.iter().map(|c| ide_workspace::file_ops::copy(&c.from, &c.to).err()).collect();
+        let failed = super::fs::copy_items(&copies, &cancel, &on_progress);
         let Some(project) = project else { return Ok(failed) };
         // The edits expect all of them in the new place.
         if failed.iter().all(Option::is_none) {

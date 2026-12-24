@@ -20,7 +20,7 @@ import { hostTrash, type TrashSupport } from "@/platform/trash";
 import { osClipboard } from "./clipboard";
 import { lastFileRefactoring, nextFileOperation, runFileRefactoring, undoFileRefactoring } from "./fileRefactor";
 import { openFileRefactorDialog, rememberedOptions } from "./FileRefactorDialogs";
-import { beginLocalImport, projectFs } from "./fs";
+import { beginCopy, beginDelete, beginLocalImport, projectFs } from "./fs";
 import { renameCopiedJavaType } from "./javaCopy";
 import { javaPackageAt, pastedJavaClass, withJavaPackage } from "./javaPaste";
 import { currentRoots } from "@/platform/projectRoots";
@@ -560,7 +560,15 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
   const rows = visibleNodes();
   const fs = projectFs(root);
   // Snapshots and errors keep path order for Undo.
-  const result = await deleteToTrash(paths, (p, permanent) => fs.delete(p, permanent), permanently);
+  const task = beginDelete(paths.length);
+  const result = await deleteToTrash(
+    paths,
+    (p, permanent) => {
+      task.start(p);
+      return fs.delete(p, permanent);
+    },
+    permanently,
+  ).finally(() => task.finish());
   const deleted = result.deleted.map(({ path, value }) => ({ path, restore: value }));
   const parents = new Set(deleted.map(({ path }) => parentOf(path)));
   const errors = result.failed.map(({ path, error }) => `${nameOf(path)}: ${errorMessage(error)}`);
@@ -980,7 +988,7 @@ export async function transfer(
   let first: string | null = null;
   const newName = name;
   const local = source !== "project";
-  const upload = local && isRemoteWindow() ? beginLocalImport() : undefined;
+  const upload = local && isRemoteWindow();
   const ask = local && !(paths.length === 1 && newName);
   const conflicts = ask ? paths.filter((p) => isTaken(nameOf(p))) : [];
   const own = new Set<string>();
@@ -1006,9 +1014,10 @@ export async function transfer(
   const trash: TrashSupport = conflictsLeft > 0 ? await hostTrash() : "trash";
   let forAll: ConflictChoice | null = null;
   const copies: { from: string; to: string; dir: boolean }[] = [];
+  const task = upload ? beginLocalImport() : beginCopy(paths.length);
   try {
     for (const src of paths) {
-      if (upload?.cancelled) break;
+      if (task.cancelled) break;
       const name = nameOf(src);
       if (!upload && isSameOrInside(target, src) && target !== parentOf(src) && src !== target) {
         errors.push(`${name}: cannot copy a folder into itself`);
@@ -1037,7 +1046,7 @@ export async function transfer(
       const to = joinPath(target, finalName);
       try {
         if (local) {
-          const write = () => fs.importLocal(src, to, upload);
+          const write = () => fs.importLocal(src, to, task);
           // oxlint-disable-next-line no-await-in-loop -- cancellation is checked per source; each import feeds the taken-name set
           const skipped = await (replace ? replaceFile(to, write, trash) : write());
           // Kept when asked to delete it permanently.
@@ -1054,25 +1063,26 @@ export async function transfer(
         errors.push(`${name}: ${errorMessage(e)}`);
       }
     }
-  } finally {
-    upload?.finish();
-  }
-  if (copies.length) {
-    try {
-      const failed = await fs.copyAll(copies.map(({ from, to }) => ({ from, to })));
+    if (copies.length && !task.cancelled) {
+      const failed = await fs.copyAll(
+        copies.map(({ from, to }) => ({ from, to })),
+        task,
+      );
       for (const [i, { from, to, dir }] of copies.entries()) {
         const error = failed[i];
         if (error) {
-          errors.push(`${nameOf(from)}: ${error.message}`);
+          if (error.kind !== "cancelled") errors.push(`${nameOf(from)}: ${error.message}`);
           continue;
         }
         // oxlint-disable-next-line no-await-in-loop -- one copied type is renamed at a time
         if (!dir) await renameCopiedJavaType(from, to).catch(() => undefined);
         first ??= to;
       }
-    } catch (e) {
-      errors.push(errorMessage(e));
     }
+  } catch (e) {
+    if (!isCancelled(e)) errors.push(errorMessage(e));
+  } finally {
+    task.finish();
   }
   if (errors.length)
     notifications().notify({ level: "error", title: "Some items could not be copied", body: errors.join("\n") });
