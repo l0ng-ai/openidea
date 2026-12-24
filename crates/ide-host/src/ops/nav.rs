@@ -375,34 +375,127 @@ pub async fn nav_resolve_module(host: &Host, window: &str, name: String, from: I
     // root) nor the definition index resolves a package segment, so ⌘B on the `a.b` of
     // `from a.b import x` needs this.
     let project = host.project(window)?;
+    blocking(move || Ok(python_module_file(&name, &from, || crate::project::navigation_roots(&project, &from)))).await
+}
+
+/// The file module `name` (`a.b`, or `.x` relative to `from`) is in below the first of `bases` having it.
+fn python_module_file(name: &str, from: &Path, bases: impl FnOnce() -> Vec<PathBuf>) -> Option<IpcPath> {
+    let dots = name.len() - name.trim_start_matches('.').len();
+    let parts: Vec<&str> = name.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let rel = parts.iter().collect::<PathBuf>();
+    let bases = if dots > 0 { vec![from.ancestors().nth(dots).unwrap_or(from).to_path_buf()] } else { bases() };
+    bases.iter().find_map(|base| {
+        let dir = base.join(&rel);
+        [dir.with_extension("py"), dir.with_extension("pyi"), dir.join("__init__.py"), dir.join("__init__.pyi")]
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .map(IpcPath::from)
+    })
+}
+
+/// The `site-packages` folders the Python file `path` sees: the one holding it, else its interpreter's.
+fn python_libraries_of(config_dir: &Path, project: &Project, path: &Path) -> Vec<PathBuf> {
+    let holding = path
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "site-packages" || name == "dist-packages"));
+    if let Some(dir) = holding {
+        return vec![dir.to_path_buf()];
+    }
+    super::sdk::effective_python(config_dir, project, Some(path))
+        .map(|python| interpreter_site_packages(&python))
+        .unwrap_or_default()
+}
+
+/// Like [`nav_resolve_module`], also in the installed packages and the standard library.
+#[command(trust = always)]
+pub async fn nav_python_library_module(
+    host: &Host,
+    window: &str,
+    name: String,
+    from: IpcPath,
+) -> IdeResult<Option<IpcPath>> {
+    let project = host.project(window)?;
+    let config_dir = host.config_dir.clone();
     blocking(move || {
-        let dots = name.len() - name.trim_start_matches('.').len();
-        let parts: Vec<&str> = name.split('.').filter(|s| !s.is_empty()).collect();
-        if parts.is_empty() {
-            return Ok(None);
-        }
-        let rel = parts.iter().collect::<PathBuf>();
-        let bases: Vec<PathBuf> = if dots > 0 {
-            let dir = PathBuf::from(from);
-            let dir = dir.parent().map(Path::to_path_buf).unwrap_or(dir);
-            let base = (0..dots.saturating_sub(1)).fold(dir, |p, _| p.parent().map(Path::to_path_buf).unwrap_or(p));
-            vec![base]
-        } else {
-            crate::project::navigation_roots(&project, &from)
-        };
-        for base in bases {
-            let dir = base.join(&rel);
-            for candidate in
-                [dir.with_extension("py"), dir.with_extension("pyi"), dir.join("__init__.py"), dir.join("__init__.pyi")]
-            {
-                if candidate.is_file() {
-                    return Ok(Some(IpcPath::from(candidate)));
-                }
-            }
-        }
-        Ok(None)
+        Ok(python_module_file(&name, &from, || {
+            let mut bases = crate::project::navigation_roots(&project, &from);
+            let libraries = python_libraries_of(&config_dir, &project, &from);
+            // `lib/python3.13/site-packages` sits in the standard library's folder.
+            let standard: Vec<PathBuf> =
+                libraries.iter().filter_map(|dir| dir.parent()).map(Path::to_path_buf).collect();
+            bases.extend(libraries);
+            bases.extend(standard);
+            bases
+        }))
     })
     .await
+}
+
+/// For the subclasses of the Python class at `pos` in `path`, a file outside the project (an
+/// installed package, the standard library): the classes of that file, and the classes of the
+/// installed packages that have the same name or write it as a base. [`nav_inheritance`] knows
+/// the project's own classes only. Cancellable.
+#[command(trust = always)]
+pub async fn nav_python_library_classes(
+    host: &Host,
+    window: &str,
+    path: IpcPath,
+    pos: Pos,
+    request: RequestId,
+) -> IdeResult<Vec<ClassInheritance>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    let config_dir = host.config_dir.clone();
+    let token = host.begin_request(request);
+    let result = blocking(move || {
+        let path = PathBuf::from(path);
+        let mut out = file_classes(&project, &syntax, &path);
+        let Some(name) = out.iter().find(|c| c.line == pos.line).map(|c| c.name.clone()) else {
+            return Ok(Vec::new());
+        };
+        let libraries = python_libraries_of(&config_dir, &project, &path);
+        let related = ide_index::python_library::classes_related_to(&libraries, &name, &syntax, &token);
+        if token.is_cancelled() {
+            return Err(ide_core::IdeError::cancelled());
+        }
+        out.extend(
+            related.into_iter().filter(|(file, _)| *file != path).map(|(file, class)| inheritance(&file, class)),
+        );
+        Ok(out)
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// The classes of one Python file, which need not be indexed (an installed package's).
+#[command(trust = always)]
+pub async fn nav_python_file_classes(host: &Host, window: &str, path: IpcPath) -> IdeResult<Vec<ClassInheritance>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || Ok(file_classes(&project, &syntax, &path))).await
+}
+
+/// The classes of a Python file: an open buffer's by its text, else the ones on disk.
+fn file_classes(project: &Project, syntax: &ide_language::Syntax, path: &Path) -> Vec<ClassInheritance> {
+    if let Some(classes) = live_classes(project, syntax, path) {
+        return classes;
+    }
+    let text = ide_vfs::load_text(path).map(|t| t.text).unwrap_or_default();
+    syntax.class_bases(&LanguageId::new("python"), &text).into_iter().map(|c| inheritance(path, c)).collect()
+}
+
+fn inheritance(path: &Path, class: ide_language::ClassBases) -> ClassInheritance {
+    ClassInheritance {
+        path: IpcPath::from(path.to_path_buf()),
+        line: class.line,
+        col: class.col,
+        name: class.name,
+        bases: class.bases,
+    }
 }
 
 /// The dotted name the project imports the Python file `path` by; None for a file outside the
@@ -554,18 +647,7 @@ fn live_classes(project: &Project, syntax: &ide_language::Syntax, path: &Path) -
         Some((cached, classes)) if *cached == stamp => classes,
         _ => &cache.entry(path.to_path_buf()).insert_entry((stamp, syntax.class_bases(&python, &text))).into_mut().1,
     };
-    Some(
-        classes
-            .iter()
-            .map(|class| ClassInheritance {
-                path: IpcPath::from(path.to_path_buf()),
-                line: class.line,
-                col: class.col,
-                name: class.name.clone(),
-                bases: class.bases.clone(),
-            })
-            .collect(),
-    )
+    Some(classes.iter().map(|class| inheritance(path, class.clone())).collect())
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -891,7 +973,10 @@ ide_command::domain!(
     nav_pytest_fixture_target,
     nav_pytest_fixture_usages,
     nav_pytest_fixtures,
+    nav_python_file_classes,
+    nav_python_library_classes,
     nav_python_library_imports,
+    nav_python_library_module,
     nav_python_module,
     nav_python_stubs,
     nav_resolve_module,

@@ -18,6 +18,7 @@
 use crate::Host;
 use crate::catalogue::TrustClass;
 use crate::clients::{ClientKind, Clients};
+use crate::coalesce::{Room, WindowSinks};
 use crate::ops::{self, Emit};
 use ide_core::{IdeError, IdeEvent, IdeResult};
 use ide_jsonrpc::{Handler, Peer, codes};
@@ -570,6 +571,17 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
     }
 }
 
+/// [`event_sink`] for every window of a server's client, with diagnostics that wait while the
+/// client's queue is busy (see [`crate::coalesce`]).
+pub fn window_sinks<P: PeerHandle>(peer: Arc<P>, runtime: tokio::runtime::Handle) -> WindowSinks {
+    WindowSinks::new(runtime, move |window| {
+        let sink = event_sink(peer.clone(), Some(window.to_owned()));
+        let peer = peer.clone();
+        let room: Room = Box::new(move || peer.current().is_none_or(|p| p.has_write_room()));
+        (sink, room)
+    })
+}
+
 struct PeerSink {
     peer: Arc<dyn PeerHandle>,
     window: Option<String>,
@@ -1098,5 +1110,60 @@ mod tests {
         let body = ide_jsonrpc::framing::read_message(&mut stream).await.unwrap().unwrap();
         assert!(body.iter().filter(|byte| **byte == b'x').count() >= payload.len());
         assert!(!peer.is_closed(), "large frame that kept making progress was cut by the write timeout");
+    }
+
+    /// The sink a `--stdio` server gives a window.
+    fn sink_under_test(peer: Arc<OnceLock<Peer>>) -> ide_core::SharedSink {
+        window_sinks(peer, tokio::runtime::Handle::current()).sink("main")
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_diagnostics_does_not_disconnect_a_slow_stdio_client() {
+        use std::time::Duration;
+        use tokio::io::BufReader;
+
+        const FILES: usize = 5_000;
+        let tmp = tempfile::tempdir().unwrap();
+        let peer_slot = Arc::new(OnceLock::new());
+        let host = Arc::new(Host::new(crate::HostConfig::for_test(tmp.path())));
+        let (client_io, server) = tokio::io::duplex(64 * 1024);
+        let (server_read, server_write) = tokio::io::split(server);
+        tokio::spawn(serve(host, Dispatcher::default(), peer_slot.clone(), server_read, server_write));
+
+        let mut client = BufReader::new(client_io);
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":null}"#;
+        ide_jsonrpc::framing::write_message(&mut client, request).await.unwrap();
+        let response = ide_jsonrpc::framing::read_message(&mut client).await.unwrap().unwrap();
+        assert!(serde_json::from_slice::<Value>(&response).unwrap()["id"] == 1);
+        let peer = peer_slot.get().unwrap().clone();
+
+        let sink = sink_under_test(peer_slot.clone());
+        for file in 0..FILES {
+            sink.emit(IdeEvent::Diagnostics {
+                path: format!("/p/{file}.rs").as_str().into(),
+                source: "rust-analyzer".into(),
+                items: Vec::new(),
+            });
+        }
+        // An overflow only cancels the connection; a background task closes it.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!peer.is_closed(), "a client that is only slow was disconnected");
+
+        let mut received = std::collections::HashSet::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while received.len() < FILES {
+                let body = ide_jsonrpc::framing::read_message(&mut client).await.unwrap().expect("connection closed");
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                if message["method"] != "event" {
+                    continue;
+                }
+                let message: EventMessage = serde_json::from_value(message["params"].clone()).unwrap();
+                if let IdeEvent::Diagnostics { path, .. } = message.event {
+                    received.insert(path);
+                }
+            }
+        })
+        .await
+        .expect("diagnostics of every file");
     }
 }

@@ -507,9 +507,9 @@ export function Stream({
   const scrollbarDragging = useRef(false);
   const touchY = useRef<number | null>(null);
   const stopFollowing = useCallback(
-    (target: EventTarget | null) => {
+    (target: EventTarget | null, rootOnly = false) => {
       const el = ref.current;
-      if (!el || el.scrollHeight <= el.clientHeight || scrollsUpInside(target, el)) return;
+      if (!el || el.scrollHeight <= el.clientHeight || (!rootOnly && scrollsUpInside(target, el))) return;
       follow.release(el.scrollTop);
     },
     [follow],
@@ -528,9 +528,10 @@ export function Stream({
    * take it back without moving anything.
    */
   const slack = useRef(0);
-  // The bottom padding is fixed by the design tokens; reading it through getComputedStyle on
-  // every scroll event forced style recalc, so remember it for this stream element.
+  // The paddings are fixed by the design tokens; reading them through getComputedStyle on
+  // every scroll event forced style recalc, so remember them for this stream element.
   const paddingBottom = useRef<number | null>(null);
+  const paddingTop = useRef<number | null>(null);
   const updateJumpVisibility = useCallback(
     (el: HTMLElement) => {
       // An upward gesture releases following before anything moves. Only offer a jump
@@ -717,7 +718,7 @@ export function Stream({
           el.scrollTop >= preTrimMaxScroll - 1;
         if (force || el.scrollTop === held.scrollTop || clamped) {
           const box = held.row.getBoundingClientRect();
-          const padTop = parseFloat(getComputedStyle(el).paddingTop) || 0;
+          const padTop = paddingTop.current ?? (paddingTop.current = parseFloat(getComputedStyle(el).paddingTop) || 0);
           const collapsedPastTop = held.top < 0 && box.height < held.height - 0.5 && held.top + box.height <= padTop;
           const desiredTop = collapsedPastTop ? padTop : held.top;
           const moved = box.top - el.getBoundingClientRect().top - desiredTop;
@@ -995,7 +996,13 @@ export function Stream({
         }
         return;
       }
-      if (e.deltaY < 0) stopFollowing(owner);
+      wheelScrolling.current = true;
+      if (wheelIdleTimer.current !== null) window.clearTimeout(wheelIdleTimer.current);
+      wheelIdleTimer.current = window.setTimeout(() => {
+        wheelIdleTimer.current = null;
+        wheelScrolling.current = false;
+      }, 150);
+      if (e.deltaY < 0) stopFollowing(owner, owner === el);
       else if (e.deltaY > 0) scrollTowardEnd(owner, e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : 0);
       else follow.resetInput(true);
     };
@@ -1161,6 +1168,16 @@ export function Stream({
       userTurns.length * 2 > BACKGROUND_LOAD_MAX_ROWS ? (userTurns.at(-PRELOAD_TURNS)?.rowIndex ?? 0) - offset : 0;
   }, [userTurns, offset]);
   const pendingTurnJump = useRef<number | null>(null);
+  const wheelScrolling = useRef(false);
+  const wheelIdleTimer = useRef<number | null>(null);
+  const turnSyncTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (wheelIdleTimer.current !== null) window.clearTimeout(wheelIdleTimer.current);
+      if (turnSyncTimer.current !== null) window.clearTimeout(turnSyncTimer.current);
+    },
+    [],
+  );
   const effectiveActiveTurn =
     activeTurnRow !== null && userTurns.some((t) => t.rowIndex === activeTurnRow)
       ? activeTurnRow
@@ -1422,7 +1439,19 @@ export function Stream({
                 pinEnd(el);
               else follow.save(el.scrollTop, stick);
               updateJumpVisibility(el);
-              syncActiveTurn(el);
+              if (wheelScrolling.current) {
+                if (turnSyncTimer.current !== null) window.clearTimeout(turnSyncTimer.current);
+                turnSyncTimer.current = window.setTimeout(() => {
+                  turnSyncTimer.current = null;
+                  if (ref.current) syncActiveTurn(ref.current);
+                }, 100);
+              } else {
+                if (turnSyncTimer.current !== null) {
+                  window.clearTimeout(turnSyncTimer.current);
+                  turnSyncTimer.current = null;
+                }
+                syncActiveTurn(el);
+              }
               // Reached the top of what is painted: fetch the earlier entries, but only
               // once the drag has settled.
               if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
