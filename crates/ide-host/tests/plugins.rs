@@ -165,7 +165,7 @@ impl PluginWorkspace for TestWorkspace {
         Ok(ide_plugin::TextSearch { matches, limit_hit: summary.limit_hit })
     }
     fn buffer_text(&self, path: &Path) -> Option<String> {
-        if path.ends_with("event-barrier.txt") {
+        if path.ends_with("event-barrier.txt") || path.ends_with("routes.txt") {
             let gate = self.event_read_gate.lock().take();
             if let Some((entered, release)) = gate {
                 entered.send(()).unwrap();
@@ -6207,6 +6207,27 @@ fn invalid_plugin_icons_refuse_the_package() {
         let err = f.host.preview_install(&pkg).map(|_| ()).unwrap_err().message;
         assert!(err.contains(expected), "{id}: {err}");
     }
+}
+
+#[test]
+fn endpoint_scan_can_outlast_two_seconds_within_the_host_budget() {
+    let f = fixture(Limits::default());
+    std::fs::write(f.project.join("routes.txt"), "/slow\n").unwrap();
+    f.install(&sample("endpoints"));
+    let (entered, reading) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    *f.workspace.event_read_gate.lock() = Some((entered, released));
+
+    std::thread::scope(|scope| {
+        let scan = scope.spawn(|| f.host.endpoints("test.endpoints", &f.project).unwrap());
+        // Hold the plugin's project read past the old deadline, before the host validates the list.
+        reading.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::thread::sleep(Duration::from_millis(2200));
+        release.send(()).unwrap();
+        let routes = scan.join().unwrap();
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].path, "/slow");
+    });
 }
 
 #[test]
