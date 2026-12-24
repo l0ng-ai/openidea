@@ -111,16 +111,11 @@ export function headingToOmit(doc: Text, caret: number): number | null {
   return null;
 }
 
-/**
- * The edit that brings the tables of contents of `doc` up to date, or inserts one at `caret` when it
- * has none. Null when it has no heading to list.
- */
-export function tableOfContentsChange(doc: Text, caret: number): ChangeSpec[] | null {
-  const text = doc.toString();
-  const lineAt = (line: number) => doc.line(line + 1);
-  const front = frontMatter(text)?.lines ?? 0;
-  const at = Math.max(caret, front < doc.lines ? lineAt(front).from : doc.length);
-  const caretLine = doc.lineAt(at).number - 1;
+/** Bullets and blank lines aside, which a formatter may change in a table that still fits. */
+const listed = (list: string) => list.replace(/^\s*\n/gm, "").replace(/^([ \t]*)[-+*][ \t]+/gm, "$1* ");
+
+/** The headings and tables of `doc`, and what an edit at `caretLine` has to know. */
+function survey(doc: Text, text: string, caretLine: number) {
   /** First and last line of the block at the caret; a blank line between blocks is its own. */
   let block = { first: caretLine, last: caretLine };
   const headings: { line: number; depth: number; link: string }[] = [];
@@ -166,12 +161,37 @@ export function tableOfContentsChange(doc: Text, caret: number): ChangeSpec[] | 
     })
     .join("");
   // A title without a list would not be known as a table again.
-  const untitled = ({ from, start }: Table) => from === lineAt(start + 1).from;
-  const stale = items ? tables : omitted ? tables.filter(untitled) : [];
-  if (stale.length)
-    return stale
-      .filter(({ from, to }) => doc.sliceString(from, to) !== items)
-      .map(({ from, to }) => ({ from, to, insert: items }));
+  const untitled = ({ from, start }: Table) => from === doc.line(start + 2).from;
+  const updated = (items ? tables : omitted ? tables.filter(untitled) : []).map((t) => ({ ...t, insert: items }));
+  return { block, markers, htmlEnds, items, updated };
+}
+
+/** A table that does not list the headings as they are now, with the list it should have. */
+export interface OutdatedTable extends Table {
+  insert: string;
+}
+
+/** The tables of contents of `doc` whose entries differ from its headings. */
+export function outdatedTables(doc: Text): OutdatedTable[] {
+  return survey(doc, doc.toString(), 0).updated.filter(
+    ({ from, to, insert }) => listed(doc.sliceString(from, to)) !== insert,
+  );
+}
+
+/**
+ * The edit that brings the tables of contents of `doc` up to date, or inserts one at `caret` when it
+ * has none. Null when it has no heading to list.
+ */
+export function tableOfContentsChange(doc: Text, caret: number): ChangeSpec[] | null {
+  const text = doc.toString();
+  const lineAt = (line: number) => doc.line(line + 1);
+  const front = frontMatter(text)?.lines ?? 0;
+  const at = Math.max(caret, front < doc.lines ? lineAt(front).from : doc.length);
+  const { block, markers, htmlEnds, items, updated } = survey(doc, text, doc.lineAt(at).number - 1);
+  if (updated.length)
+    return updated
+      .filter(({ from, to, insert }) => doc.sliceString(from, to) !== insert)
+      .map(({ from, to, insert }) => ({ from, to, insert }));
   if (!items) return null;
   const toc = `${MARKER}\n${items}${MARKER}`;
   if (markers.length) {
