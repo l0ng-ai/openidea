@@ -2104,6 +2104,20 @@ mod metric_tests {
         assert_eq!(index.try_fast_start(), Err("directory changed"));
     }
 
+    #[test]
+    fn a_file_of_an_outside_content_root_does_not_count_as_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        let outside = project_at(dir.path().join("outside"), &["lib.rs"]);
+        let mut index = shared(&root);
+        index.replace_filter(Arc::new(PathFilter::new(&root, &crate::IndexRoots::from(vec![outside]), &[])));
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!(index.data.read().file_count, 2);
+        let snapshot = index.store.as_ref().unwrap().load_snapshot().unwrap();
+        assert_eq!((snapshot.len(), snapshot.files_left_out()), (1, false));
+    }
+
     /// A project whose own folder name is not UTF-8, holding `files`, scanned once.
     #[cfg(target_os = "linux")]
     fn scanned_unreadable_project(dir: &Path, files: &[&str]) -> Shared {

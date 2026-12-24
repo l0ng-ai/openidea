@@ -342,6 +342,24 @@ impl PathFilter {
         (!rel.is_empty()).then_some(rel)
     }
 
+    /// [`Self::saved_name`]'s answer to whether it is `name`, without building it: the rule is
+    /// stated once, there.
+    pub(crate) fn is_saved_as(&self, path: &Path, name: &str) -> bool {
+        // The common case: the root, one separator, then `name` with the platform's separators.
+        let below = path.as_os_str().as_encoded_bytes().strip_prefix(self.root.as_os_str().as_encoded_bytes());
+        if let Some((&separator, rest)) = below.and_then(<[u8]>::split_first)
+            && std::path::is_separator(char::from(separator))
+            && rest.len() == name.len()
+            && rest
+                .iter()
+                .zip(name.bytes())
+                .all(|(&p, n)| p == n || n == b'/' && std::path::is_separator(char::from(p)))
+        {
+            return true;
+        }
+        self.saved_name(path).as_deref() == Some(name)
+    }
+
     /// Recent Files' stored form: the store key for a project file, the absolute
     /// path for one outside it (a scratch file). Loading joins it to the root,
     /// which leaves an absolute path as it is.
@@ -827,6 +845,34 @@ tmp/
         assert!(!filter.is_excluded(&shared.join("out/y.rs")));
         assert!(filter.same_config(&vec![shared.clone(), root.join("src")].into(), &["target".into()]));
         assert!(!filter.same_config(&vec![shared].into(), &["target".into()]));
+    }
+
+    #[test]
+    fn a_path_is_saved_as_its_saved_name_and_nothing_else() {
+        let mut rows = vec![
+            ("/proj", "/proj/src/a.rs", "src/a.rs", true),
+            ("/proj", "/proj/src/a.rs", "a.rs", false),
+            ("/proj", "/proj/src/a.rsx", "src/a.rs", false),
+            ("/proj", "/proj/src/a.r", "src/a.rs", false),
+            ("/proj", "/proj//src/./a.rs", "src/a.rs", true),
+            ("/proj", "/projxa.rs", "a.rs", false),
+            ("/proj", "/other/a.rs", "a.rs", false),
+            ("/", "/src/a.rs", "src/a.rs", true),
+        ];
+        if cfg!(unix) {
+            rows.push(("/proj", r"/proj/x\y.rs", r"x\y.rs", true));
+            rows.push(("/proj", r"/proj/x\y.rs", "x/y.rs", false));
+        }
+        if cfg!(windows) {
+            rows.push((r"C:\proj", r"C:\proj\src\a.rs", "src/a.rs", true));
+            rows.push((r"C:\", r"C:\src\a.rs", "src/a.rs", true));
+        }
+        for (root, path, name, answer) in rows {
+            let filter = PathFilter::new(Path::new(root), &Vec::new().into(), &[]);
+            let path = Path::new(path);
+            assert_eq!(filter.is_saved_as(path, name), answer, "{root} {} {name}", path.display());
+            assert_eq!(filter.saved_name(path).as_deref() == Some(name), answer, "{root} {} {name}", path.display());
+        }
     }
 
     #[cfg(windows)]

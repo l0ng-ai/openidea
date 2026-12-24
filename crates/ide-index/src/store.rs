@@ -708,10 +708,11 @@ impl Store {
         snap.symbols.reserve_exact(data.symbol_count as usize);
         // Where each container of the file being written is in `snap.text`.
         let mut containers = Containers::new();
-        for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
+        for e in data.files.iter().flatten() {
             // Loading joins the saved name to the root, which has to give this file back.
-            if filter.saved_name(&e.path).as_deref() != Some(&*e.rel) {
-                snap.files_left_out = true;
+            if !filter.is_saved_as(&e.path, &e.rel) {
+                // A file of an outside content root is never saved, so it is not one left out.
+                snap.files_left_out |= e.path.starts_with(root);
                 continue;
             }
             containers.clear();
