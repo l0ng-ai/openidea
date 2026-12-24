@@ -96,6 +96,7 @@ import {
   unfoldAtCaret,
 } from "./cm/folding";
 import { fillParagraph } from "./cm/fillParagraph";
+import { markdownLinkChange, toggleMarkdownLink } from "./cm/markdownLink";
 import { markdownStyleChange, toggleMarkdownStyle, type MarkdownStyle } from "./cm/markdownStyle";
 import { cursorLineEnd } from "./cm/smartKeys";
 import { convertIndentsToSpaces, convertIndentsToTabs, reverseLines, sortLines, uniqueLines } from "./cm/lines";
@@ -1047,9 +1048,15 @@ export function registerEditorActions(): () => void {
     });
   const edit = diffText(true);
   const caret = diffText(false);
-  /** Disabled in code and on links, where the shortcut is left to Go to Declaration and the like. */
-  const markdownStyle = (id: string, title: string, style: MarkdownStyle, keywords: string[]) =>
-    text(id, title, (v) => toggleMarkdownStyle(v, style), {
+  /** Disabled where it cannot apply, such as in code: the shortcut is left to Go to Declaration and the like. */
+  const markdownAction = (
+    id: string,
+    title: string,
+    run: (view: EditorView) => unknown,
+    applies: (state: EditorState) => boolean,
+    keywords: string[],
+  ) =>
+    text(id, title, run, {
       category: "Markdown",
       when: `(${TEXT_WHEN}) && editorLangId == markdown`,
       // Ahead of the actions with the same shortcut.
@@ -1057,9 +1064,17 @@ export function registerEditorActions(): () => void {
       keywords: ["markdown", ...keywords],
       enabled: () => {
         const view = focusedCellEditor() ?? activeSlot()?.view;
-        return !!view && markdownStyleChange(view.state, style) !== null;
+        return !!view && applies(view.state);
       },
     });
+  const markdownStyle = (id: string, title: string, style: MarkdownStyle, keywords: string[]) =>
+    markdownAction(
+      id,
+      title,
+      (view) => toggleMarkdownStyle(view, style),
+      (state) => markdownStyleChange(state, style) !== null,
+      keywords,
+    );
   const completionOpen = (view: EditorView) => completionStatus(view.state) === "active";
   const lineStart = (view: EditorView, select: boolean) => {
     if (!editorPrefs().smartKeys.smartHome) return (select ? selectLineStart : cursorLineStart)(view);
@@ -1736,6 +1751,13 @@ export function registerEditorActions(): () => void {
     markdownStyle("markdown.toggleItalic", "Italic", "italic", ["emphasis"]),
     markdownStyle("markdown.toggleStrikethrough", "Strikethrough", "strikethrough", []),
     markdownStyle("markdown.toggleCodeSpan", "Code", "code", ["inline code", "code span"]),
+    markdownAction(
+      "markdown.createLink",
+      "Create Link",
+      toggleMarkdownLink,
+      (state) => markdownLinkChange(state) !== null,
+      ["remove link", "insert link", "url"],
+    ),
     edit("code.convertIndentsToSpaces", "Convert Indents to Spaces", (v) => convertIndentsToSpaces(v), {
       category: "Edit",
       keywords: ["tabs", "indentation"],

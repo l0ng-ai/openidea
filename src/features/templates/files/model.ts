@@ -216,34 +216,42 @@ function asGoPackage(name: string): string {
 
 /**
  * Go package for a directory: the package of an existing sibling file when
- * known, `main` under `cmd/`, otherwise the sanitized directory name. A major
- * version folder of a module (`foo/v3`, `goMod` is its go.mod) is named after the module.
+ * known, `main` under `cmd/`, otherwise the sanitized directory name. A folder of a command's own
+ * packages (`cmd/app/config` with `insideCommand`, anything under `cmd/app/internal`) goes by its name too.
+ * A major version folder of a module (`foo/v3`, `goMod` is its go.mod) is named after the module.
  */
 export function inferGoPackage(
   directory: string,
   projectRoot: string | null,
   siblingPackage?: string | null,
   goMod = "",
+  insideCommand = false,
 ): string {
   if (siblingPackage) return siblingPackage;
   const dir = directory.replace(/\/+$/, "");
   const segs = dir.split("/").filter(Boolean);
   const rootSegs = (projectRoot ?? "").split("/").filter(Boolean).length;
   const below = segs.slice(rootSegs);
-  if (below.length >= 1 && below.slice(0, -1).includes("cmd")) return "main";
   const folder = segs[segs.length - 1] ?? "main";
   const versioned = /^[ \t]*module[ \t]+["`]?[^\s"`]*\/([^\s"`/]+)\/(v\d+)["`]?(?:\s|$)/m.exec(goMod);
-  return (versioned?.[2] === folder && asGoPackage(versioned[1]!)) || asGoPackage(folder) || "main";
+  const major = versioned?.[2] === folder;
+  const cmd = below.slice(0, -1).lastIndexOf("cmd");
+  // `internal` packages are only there to be imported; `cmd/app/v2` with its own go.mod is the command's next version.
+  if (cmd >= 0 && (!insideCommand || major) && !below.includes("internal", cmd + 1)) return "main";
+  return (major && asGoPackage(versioned[1]!)) || asGoPackage(folder) || "main";
 }
+
+/** A Go file up to its package name: only blanks and comments can come before the clause. */
+const GO_PACKAGE_CLAUSE = /^(?:\s|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*package\s+([A-Za-z_]\w*)/;
 
 /**
  * The package a Go file declares (without a test file's `_test`), and how likely the build leaves the file out:
  * 0 without a build constraint, 1 with one, 2 for an `ignore` or `tools` one, which no build satisfies.
  */
 export function goPackageClause(text: string): { name: string; excluded: 0 | 1 | 2 } | null {
-  const match = /^\s*package\s+([A-Za-z_]\w*)/m.exec(text);
+  const match = GO_PACKAGE_CLAUSE.exec(text);
   if (!match) return null;
-  const constraint = /^\/\/(?:go:build|[ \t]*\+build)[ \t](.*)/m.exec(text.slice(0, match.index))?.[1];
+  const constraint = /^\/\/(?:go:build|[ \t]*\+build)[ \t](.*)/m.exec(match[0])?.[1];
   return {
     name: match[1]!.replace(/_test$/, ""),
     excluded: constraint === undefined ? 0 : /^\s*(ignore|tools)\s*$/.test(constraint) ? 2 : 1,

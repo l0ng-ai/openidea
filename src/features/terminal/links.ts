@@ -41,8 +41,8 @@ const PYTHON_RE = /\bFile "([^"<>]+)", line (\d+)/g;
 // `in /abs/x.php on line 12`: PHP messages.
 const ON_LINE_RE = / on line (\d+)/g;
 const IN_ABSOLUTE_RE = / in (?=(?:[A-Za-z]:)?[\\/])/g;
-// An absolute path may hold spaces when only its last word has an extension: not `/etc/a.conf near b.c`.
-const ABSOLUTE_PATH_RE = /^(?:\S*[^\s:]|(?!.*\.[A-Za-z]\w*[,;]?\s)[^'"<>]*\.[A-Za-z]\w*)$/;
+// A path with a folder may hold spaces when only its last word has an extension: not `/etc/a.conf near b.c`.
+export const SPACED_PATH_RE = /^(?:\S*[^\s:]|(?!.*\.[A-Za-z]\w*[,;]?\s)[^'"<>]*\.[A-Za-z]\w*)$/;
 const RELATIVE_PATH_RE = /^\S*\.[A-Za-z]\w*$/;
 
 /** Strips trailing punctuation that is almost never part of a URL (keeps balanced parens). */
@@ -95,7 +95,7 @@ function trailingPathStart(text: string): number {
   if (absolute) {
     const start = absolute.index + absolute[0].length;
     const path = text.slice(start);
-    if (ABSOLUTE_PATH_RE.test(path) && !path.slice(2).includes(":")) return start;
+    if (SPACED_PATH_RE.test(path) && !path.slice(2).includes(":")) return start;
   }
   const at = text.lastIndexOf(" in ");
   const path = text.slice(at + 4);
@@ -172,6 +172,9 @@ export function resolvePath(path: string, cwd: string, home?: string | null): st
 // `Makefile:12`, `bin/deploy:3:5`, and `Makefile:12:CC=gcc` from `grep -n`.
 const LOCATION_RE = /^(.+?):(\d+)(?::(\d+))?(?=:|$)/;
 
+// After a script's path: `: line 12:` from bash and ksh, `: 12:` from dash.
+const SHELL_LINE_RE = /^: (?:line )?(\d+)(?=:(?:\s|$))/;
+
 const LEADING_WRAP = new Set(['"', "'", "`", "(", "[", "{", "<"]);
 const TRAILING_PUNCT = new Set(['"', "'", "`", "}", ">", ",", ";", "!", "?"]);
 
@@ -233,9 +236,9 @@ function trimTokenBounds(text: string, from: number, to: number): { start: numbe
  * Bare file and folder path candidates on a terminal line (`README.md`, `src/`,
  * `crates/ide-host`, `/tmp/logs`, `"my dir/file.ts"`), excluding spans already
  * claimed by URL or `path:line[:col]` links. A name without an extension may be
- * followed by its line (`Makefile:12`): too common in prose for a link without
- * checking the disk. Ordered longest-first when nested (e.g. a quoted spaced path
- * ahead of its inner whitespace-split tokens).
+ * followed by its line (`Makefile:12`), as may a script (`run.sh: line 12:`): too
+ * common in prose for a link without checking the disk. Ordered longest-first when
+ * nested (e.g. a quoted spaced path ahead of its inner whitespace-split tokens).
  */
 export function findPathCandidates(text: string, existing = findTerminalLinks(text)): PathCandidate[] {
   const overlapsLink = (s: number, e: number) => existing.some((l) => s < l.end && e > l.start);
@@ -277,6 +280,11 @@ export function findPathCandidates(text: string, existing = findTerminalLinks(te
   for (const m of text.matchAll(/\S+/g)) {
     const { start, end } = trimTokenBounds(text, m.index, m.index + m[0].length);
     push(start, end, false);
+    const at = SHELL_LINE_RE.exec(text.slice(end, end + 32));
+    const path = text.slice(start, end);
+    if (!at || !isPlausiblePathCandidate(path)) continue;
+    const located = end + at[0].length;
+    add({ start, end: located, text: text.slice(start, located), path, line: Number(at[1]) });
   }
 
   return out.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start));

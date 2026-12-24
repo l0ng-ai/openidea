@@ -1,6 +1,7 @@
 import { ensureSyntaxTree, foldable } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
+import { GHERKIN_DIALECTS } from "@/platform/gherkinDialects";
 import { gherkinSupport } from "./gherkin";
 
 const DOC = `@smoke
@@ -189,15 +190,90 @@ describe("Gherkin highlighting", () => {
     ]);
   });
 
-  it("keeps coloring steps below a Background keyword the legacy mode lacks", () => {
-    const doc = `Funktionalität: a
-  Regel: b
-    Szenario: c
-      Wenn d
-  Regel: e
-    Hintergrund:
-      Angenommen f`;
-    expect(tokens(doc).slice(-2)).toEqual(["keyword:Regel:", "keyword:Angenommen"]);
+  it.each([
+    ["Russian", "# language: ru\nФункциональность: a\n  Предыстория:\n    Дано b\n  Сценарий: c\n    Затем d"],
+    ["Dutch", "# language: nl\nFunctionaliteit: a\n  Achtergrond:\n    Gegeven b\n  Scenario: c\n    Wanneer d"],
+    ["German, named by its first keyword only", "Funktionalität: a\n  Hintergrund:\n    Angenommen b\n  Regel: c"],
+  ])("colors the keywords of %s", (_, doc) => {
+    const lines = doc.split("\n").filter((l) => !l.startsWith("#"));
+    expect(tokens(doc).filter((t) => t.startsWith("keyword"))).toEqual(
+      lines.map((l) => `keyword:${/^\s*(.*?:|\S+)/.exec(l)![1]}`),
+    );
+  });
+
+  it("colors every keyword of every language", () => {
+    for (const [code, d] of Object.entries(GHERKIN_DIALECTS)) {
+      const steps = [d.given, d.when, d.then, d.and, d.but].flat();
+      const lines = [
+        ...d.features.map((k) => `${k}:`),
+        ...d.backgrounds.flatMap((k) => [`${d.rules[0]}:`, `${k}:`]),
+        ...[...d.rules, ...d.scenarios, ...d.outlines].map((k) => `${k}:`),
+        ...steps,
+        ...d.examples.map((k) => `${k}:`),
+        steps[0]!,
+      ];
+      const found = tokens(`# language: ${code}\n${lines.map((l) => `${l}1`).join("\n")}`);
+      expect([code, found.slice(1)]).toEqual([code, lines.map((l) => `keyword:${l.trim()}`)]);
+    }
+  });
+
+  it("tells a French Exemple, a scenario, from its Exemples", () => {
+    const doc = `# language: fr
+Fonctionnalité: a
+  Exemple: b
+    Sachant que c
+  Plan du scénario: d <x>
+    Étant donné qu'<x>
+    Exemples:
+      | x |`;
+    expect(tokens(doc).slice(1)).toEqual([
+      "keyword:Fonctionnalité:",
+      "keyword:Exemple:",
+      "keyword:Sachant que",
+      "keyword:Plan du scénario:",
+      "variableName:<x>",
+      "keyword:Étant donné qu'",
+      "variableName:<x>",
+      "keyword:Exemples:",
+      "bracket:|",
+      "heading:x",
+      "bracket:|",
+    ]);
+  });
+
+  it("does not take a description or another language's step for a step", () => {
+    const ru = "# language: ru\nФункция: a\n  Затем b\n  Сценарий: c\n    Затем d";
+    expect(tokens(ru).slice(1)).toEqual(["keyword:Функция:", "keyword:Сценарий:", "keyword:Затем"]);
+    expect(tokens("Feature: a\n  Scenario: b\n    In order to c\n    Wanneer d\n    Given e")).toEqual([
+      "keyword:Feature:",
+      "keyword:Scenario:",
+      "keyword:Given",
+    ]);
+  });
+
+  it("leaves a Rule's description and a Scenario's Background: line as text", () => {
+    const doc = `Feature: a
+  Rule: b
+    When a user pays, we ship
+    Scenario: c
+      Context: d
+      Background: e
+      Given f`;
+    expect(tokens(doc)).toEqual(["keyword:Feature:", "keyword:Rule:", "keyword:Scenario:", "keyword:Given"]);
+  });
+
+  it.each(["Example", "Scenario"])("colors the steps of a text that starts at %s:", (keyword) => {
+    // The editor parses from the viewport after a jump far down a large file.
+    expect(tokens(`  ${keyword}: a\n    Given b`)).toEqual([`keyword:${keyword}:`, "keyword:Given"]);
+  });
+
+  it("falls back to the keywords of any language when # language names none", () => {
+    for (const code of ["xx", "constructor"])
+      expect(tokens(`# language: ${code}\nFeature: a\n  Scenario: b\n    Given c`).slice(1)).toEqual([
+        "keyword:Feature:",
+        "keyword:Scenario:",
+        "keyword:Given",
+      ]);
   });
 
   it("keeps the table of Examples whose description has a backtick fence", () => {

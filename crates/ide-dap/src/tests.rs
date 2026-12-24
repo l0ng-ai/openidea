@@ -3468,6 +3468,100 @@ async fn stop_kills_a_program_suspended_at_a_breakpoint_at_once() {
     }
 }
 
+fn core_dump_config() -> LaunchConfig {
+    LaunchConfig {
+        adapter: "delve".into(),
+        program: Some("/p/app".into()),
+        env: BTreeMap::new(),
+        extra_json: Some(r#"{"mode": "core", "coreFilePath": "/p/core"}"#.into()),
+        ..config()
+    }
+}
+
+/// Delve reports the pid of the crashed program, which another process has here by now.
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_a_core_dump_leaves_the_process_with_its_pid_alone() {
+    let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let h = harness(Script { debuggee_pid: Some(other.id()), supports_terminate: false, ..Default::default() });
+    let id = h.start(core_dump_config()).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    assert_eq!(h.manager.debuggee_pid(id).unwrap(), None);
+    h.manager.stop(id).await.unwrap();
+    assert_eq!(h.request("disconnect")["arguments"]["terminateDebuggee"], false);
+    tokio::time::sleep(Duration::from_millis(200)).await; // a signalled process takes a moment to end
+    let alive = other.try_wait().unwrap().is_none();
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(alive, "Stop killed an unrelated process");
+}
+
+#[tokio::test]
+async fn a_core_dump_stops_as_one() {
+    let h = harness(Script { supports_terminate: false, ..Default::default() });
+    let id = h.start(core_dump_config()).await.unwrap();
+    h.wait_event(
+        |e| matches!(e, DebugEvent::Stopped { reason, description: None, thread_id: 1, .. } if reason == "core dump"),
+    )
+    .await;
+    let launch = h.request("launch");
+    assert_eq!(launch["arguments"]["mode"], "core");
+    assert_eq!(launch["arguments"]["coreFilePath"], "/p/core");
+    assert!(h.manager.capabilities(id).unwrap().core_dump);
+
+    // Other Delve sessions keep the reason they report.
+    let h = harness(Script::default());
+    let exec = LaunchConfig { extra_json: Some(r#"{"mode": "exec"}"#.into()), ..core_dump_config() };
+    let id = h.start(exec).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { reason, .. } if reason == "breakpoint")).await;
+    assert!(!h.manager.capabilities(id).unwrap().core_dump);
+}
+
+#[tokio::test]
+async fn a_core_dump_leaves_breakpoints_to_the_sessions_that_run() {
+    let h = harness(Script { supports_terminate: false, ..Default::default() });
+    let path = PathBuf::from("/p/main.go");
+    h.manager.set_breakpoints("main", path.clone(), vec![bp(3)]).await.unwrap();
+    let id = h.start(core_dump_config()).await.unwrap();
+    let caps = h.manager.capabilities(id).unwrap();
+    assert!(!caps.function_breakpoints && !caps.data_breakpoints && !caps.set_value);
+    h.manager.set_breakpoints("main", path.clone(), vec![bp(3), bp(5)]).await.unwrap();
+    assert!(!h.commands().iter().any(|c| c == "setBreakpoints" || c == "setExceptionBreakpoints"));
+    assert!(h.manager.breakpoint_states(&path).iter().all(|s| !s.verified && s.message.is_none()));
+
+    // The core dump is the window's first session, yet the next one decides what the gutter shows.
+    let exec = LaunchConfig { extra_json: Some(r#"{"mode": "exec"}"#.into()), ..core_dump_config() };
+    h.start(exec).await.unwrap();
+    // The fake adapter moves the first one on its own.
+    assert!(h.manager.breakpoint_states(&path)[1].verified);
+    let states = h.manager.set_breakpoints("main", path.clone(), vec![bp(7)]).await.unwrap();
+    assert!(states[0].verified);
+}
+
+#[test]
+fn core_dump_frames_say_what_is_missing_and_what_is_the_runtimes() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mine = file.path().to_string_lossy();
+    let frame =
+        |name: &str, path: &str| frame_from(&json!({"id": 1, "name": name, "line": 1, "source": {"path": path}}));
+    // Built in place, and with `-trimpath`.
+    for go_src in ["/opt/go/src/", ""] {
+        let mut frames = vec![
+            frame("runtime.raise", &format!("{go_src}runtime/sys_linux_arm64.s")),
+            frame("maps.fatal", &format!("{go_src}runtime/panic.go")),
+            frame("maps.(*Map).Delete", &format!("{go_src}internal/runtime/maps/map.go")),
+            frame("runtime.serve", "/app/src/runtime/serve.go"),
+            frame("main.main", &mine),
+            frame_from(&json!({"id": 1, "name": "main.asm", "line": 0})),
+        ];
+        annotate_core_dump_frames(&mut frames);
+        let hints: Vec<_> = frames.iter().map(|f| f.presentation_hint.as_deref()).collect();
+        assert_eq!(hints, [Some("subtle"), Some("subtle"), Some("subtle"), None, None, None]);
+        let missing: Vec<_> = frames.iter().map(|f| f.missing_source.as_deref()).collect();
+        assert_eq!(missing, [Some("file"), Some("file"), Some("file"), Some("file"), None, None]);
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_second_stop_kills_the_program_instead_of_waiting() {

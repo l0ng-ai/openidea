@@ -291,6 +291,45 @@ describe("C++ Generate", () => {
     expect(out).not.toContain("setId");
   });
 
+  it("names a parameter after the field when the short name is a keyword", async () => {
+    const doc =
+      "class Token {\n    int class_;\n    std::unique_ptr<int> m_new;\n    bool mDefault;\n    bool not_;@\n};";
+    expect(await run(doc, generateCppConstructor)).toContain(
+      "    Token(int class_, std::unique_ptr<int> m_new, bool mDefault, bool not_) : " +
+        "class_(class_), m_new(std::move(m_new)), mDefault(mDefault), not_(not_) {}",
+    );
+    const setters = await run(doc, generateCppSetters);
+    expect(setters).toContain("    void setClass(int class_) {\n        this->class_ = class_;\n    }");
+    expect(setters).toContain(
+      "    void setNew(std::unique_ptr<int> m_new) {\n        this->m_new = std::move(m_new);\n    }",
+    );
+  });
+
+  it("keeps the short name of a parameter that only contains a keyword", async () => {
+    const doc = "struct S {\n    int classes_;\n    int type_;\n    int final_;@\n};";
+    expect(await run(doc, generateCppConstructor)).toContain("S(int classes, int type, int final) :");
+  });
+
+  it("gives the parameters of a constructor different names", async () => {
+    const short = "struct S {\n    int x_;\n    int m_x;\n    int y;@\n};";
+    expect(await run(short, generateCppConstructor)).toContain("S(int x, int m_x, int y) : x_(x), m_x(m_x), y(y) {}");
+    // The field that has the short name keeps it, wherever it is declared.
+    const own = "struct S {\n    int _x;\n    int x;@\n};";
+    expect(await run(own, generateCppConstructor)).toContain("S(int _x, int x) : _x(_x), x(x) {}");
+    expect(await run(own, generateCppSetters)).toContain("void setX(int x) {\n        _x = x;\n    }");
+  });
+
+  it("doesn't hide the type of a later parameter", async () => {
+    const doc =
+      "struct S {\n    state state_;\n    state last_;\n    std::string string_;\n    std::string name_;@\n};";
+    expect(await run(doc, generateCppConstructor)).toContain(
+      "S(const state &state_, const state &last, const std::string &string, const std::string &name) :",
+    );
+    // A name before `::` is not looked up among the parameters.
+    const scoped = "struct S {\n    int state_;\n    state::Kind kind_;@\n};";
+    expect(await run(scoped, generateCppConstructor)).toContain("S(int state, const state::Kind &kind) :");
+  });
+
   it("passes move-only fields by value and moves them into place", async () => {
     const doc = `class Pool {
     std::unique_ptr<Engine> engine_;

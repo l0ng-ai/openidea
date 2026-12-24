@@ -119,7 +119,64 @@ export interface TestFileEdit {
 }
 
 const indentOf = (line: string) => line.length - line.trimStart().length;
-const blank = (line: string) => !line.trim() || line.trimStart().startsWith("#");
+
+const TOKEN = /("""|''')(?:\\[\s\S]|[^\\])*?\1|(["'])(?:[^\\"'\n]+|\\[\s\S]|(?!\2)["'])*\2?|#.*|\\\n|[([{]|[)\]}]|\n/g;
+/** Starts a statement: a bracket still open above it is never closed. */
+const NEW_STATEMENT = /^\s*(?:(?:async\s+)?def|class)\s|^(?:import|from)\s|^@/;
+
+interface CodeLine {
+  /** The line without its comment, every character of a string (quotes too) replaced by `"`. */
+  code: string;
+  /** Whether it goes on with a string, a bracket or a `\` from the line above. */
+  continued: boolean;
+}
+
+function codeLines(text: string): CodeLine[] {
+  const lines = text.split("\n");
+  const continued = new Set<number>();
+  /** The lines below the open bracket. They continue it only once it closes. */
+  let inBracket: number[] = [];
+  let code = "";
+  let line = 0;
+  let depth = 0;
+  let pos = 0;
+  for (const m of text.matchAll(TOKEN)) {
+    const token = m[0];
+    code += text.slice(pos, m.index);
+    pos = m.index + token.length;
+    if (token === "\n") {
+      line++;
+      if (NEW_STATEMENT.test(lines[line]!)) {
+        depth = 0;
+        inBracket = [];
+      }
+      if (depth) inBracket.push(line);
+      code += token;
+    } else if (token === "\\\n") {
+      continued.add(++line);
+      code += " \n";
+    } else if (m[1] || m[2]) {
+      for (let n = token.split("\n").length; n > 1; n--) continued.add(++line);
+      code += token.replace(/[^\n]/g, '"');
+    } else if (!token.startsWith("#")) {
+      depth = Math.max(0, depth + ("([{".includes(token) ? 1 : -1));
+      if (!depth) {
+        for (const n of inBracket) continued.add(n);
+        inBracket = [];
+      }
+      code += token;
+    }
+  }
+  code += text.slice(pos);
+  return code.split("\n").map((c, i) => ({ code: c, continued: continued.has(i) }));
+}
+
+/** The last line of the statement that starts at `line`. */
+function statementEnd(lines: readonly CodeLine[], line: number): number {
+  let end = line;
+  while (lines[end + 1]?.continued) end++;
+  return end;
+}
 
 /** Line start offsets of `text`, plus its length. */
 function lineStarts(lines: readonly string[]): number[] {
@@ -190,60 +247,68 @@ interface ImportStatement {
   fromItems: Array<{ name: string; local: string }>;
   /** Modules of a plain `import a, b` statement, leaving out any imported with `as`. */
   modules: string[];
-  /** `from m import a, b` on one line, which can be extended in place. */
+  /** `from m import a, b` alone on one line, which can be extended in place. */
   simple: boolean;
 }
 
 /** The file's top-level `import` / `from … import …` statements. */
-function importStatements(lines: readonly string[]): ImportStatement[] {
+function importStatements(lines: readonly CodeLine[]): ImportStatement[] {
   const out: ImportStatement[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!/^(import|from)\s/.test(lines[i]!)) continue;
-    let end = i;
-    let body = lines[i]!.replace(/#.*/, "");
-    const open = () => (body.match(/\(/g)?.length ?? 0) > (body.match(/\)/g)?.length ?? 0);
-    while (end + 1 < lines.length && (open() || /\\\s*$/.test(body))) {
-      end++;
-      body += `\n${lines[end]!.replace(/#.*/, "")}`;
-    }
-    const m = /^from\s+(\S+)\s+import\s+([\s\S]*)$/.exec(body);
-    const fromItems = (m?.[2] ?? "")
-      .replace(/[()\\]/g, " ")
-      .split(",")
-      .map((n) => n.trim().split(/\s+as\s+/))
-      .filter((parts) => (parts[0] ?? "").trim() !== "")
-      .map(([name, alias]) => ({ name: name!.trim(), local: (alias ?? name!).trim() }));
+  lines.forEach(({ code, continued }, from) => {
+    if (continued || !/^(import|from)\s/.test(code)) return;
+    let to = statementEnd(lines, from);
+    // `from m import (` that isn't closed yet: the names below it are still its own.
+    if (/\([^)]*$/.test(lines[to]!.code))
+      while (lines[to + 1]?.code.trim() && !NEW_STATEMENT.test(lines[to + 1]!.code)) to++;
+    const body = lines
+      .slice(from, to + 1)
+      .map((l) => l.code)
+      .join(" ");
+    const parts = body.split(";");
+    const fromImports = parts.map((part) => /^\s*from\s+(\S+)\s+import\b(.*)$/.exec(part));
+    const fromItems = fromImports.flatMap((m) =>
+      (m?.[2] ?? "")
+        .replace(/[()]/g, " ")
+        .split(",")
+        .map((n) => n.trim().split(/\s+as\s+/))
+        .filter((item) => (item[0] ?? "").trim() !== "")
+        .map(([name, alias]) => ({ name: name!.trim(), local: (alias ?? name!).trim() })),
+    );
     const names = fromItems.map((item) => item.local);
-    const modules = (/^import\s+([\s\S]*)$/.exec(body)?.[1] ?? "")
-      .replace(/[()\\]/g, " ")
-      .split(",")
-      .map((n) => n.trim())
-      .filter((n) => n && !/\s+as\s+/.test(n));
+    const modules = parts.flatMap((part) => {
+      const m = /^\s*import\s+(.*)$/.exec(part);
+      return m
+        ? m[1]!
+            .replace(/[()]/g, " ")
+            .split(",")
+            .map((n) => n.trim())
+            .filter((n) => n && !/\s+as\s+/.test(n))
+        : [];
+    });
     out.push({
-      from: i,
-      to: end,
-      module: m?.[1] ?? null,
+      from,
+      to,
+      module: fromImports[0]?.[1] ?? null,
       names,
       fromItems,
       modules,
-      simple: end === i && !!m && !/[()\\]/.test(body),
+      simple: to === from && !!fromImports[0] && !/[(*;]/.test(body),
     });
-    i = end;
-  }
+  });
   return out;
 }
 
 /** The line after the file's leading comments (shebang, coding line) and module docstring. */
-function headerEnd(lines: readonly string[]): number {
-  let i = 0;
-  while (i < lines.length && /^\s*(#.*)?$/.test(lines[i]!)) i++;
-  const quote = /^[rRuUbB]{0,2}("""|'''|"|')/.exec(lines[i] ?? "");
-  if (!quote) return lines.slice(0, i).some((l) => l.trim()) ? i : 0;
-  const q = quote[1]!;
-  const rest = lines[i]!.slice(quote[0].length);
-  if (rest.includes(q)) return i + 1;
-  for (let j = i + 1; j < lines.length; j++) if (lines[j]!.includes(q)) return j + 1;
-  return lines.length;
+function headerEnd(lines: readonly CodeLine[]): number {
+  const first = lines.findIndex((l) => l.code.trim());
+  if (first < 0) return lines.length;
+  const end = statementEnd(lines, first) + 1;
+  const statement = lines
+    .slice(first, end)
+    .map((l) => l.code)
+    .join("")
+    .split(";")[0]!;
+  return /^[rRuUbB]{0,2}"[rRuUbB"]*$/.test(statement.replace(/[()\s]/g, "")) ? end : first;
 }
 
 type StubTarget = { framework: "pytest" } | { framework: "unittest"; className: string };
@@ -296,16 +361,14 @@ interface ClassHeader {
 }
 
 /** A top-level `class Name(bases):` header at `start`, with its complete base list. */
-function classHeader(lines: readonly string[], start: number): ClassHeader | null {
-  const m = /^class\s+(\w+)/.exec(lines[start] ?? "");
+function classHeader(lines: readonly CodeLine[], start: number): ClassHeader | null {
+  const m = /^class\s+(\w+)/.exec(lines[start]?.code ?? "");
   if (!m) return null;
   let base = "";
   let depth = 0;
   let end = start;
   for (let i = start; i < lines.length; i++) {
-    let line = lines[i]!.replace(/#.*$/, "");
-    const continued = /\\\s*$/.test(line);
-    if (continued) line = line.replace(/\\\s*$/, "");
+    const line = lines[i]!.code;
     let closed = false;
     for (let j = i === start ? m[0].length : 0; j < line.length; j++) {
       const ch = line[j]!;
@@ -323,7 +386,7 @@ function classHeader(lines: readonly string[], start: number): ClassHeader | nul
       }
     }
     end = i;
-    if (closed || (!continued && depth === 0)) break;
+    if (closed || (i > start && !lines[i]!.continued && depth === 0)) break;
     base += " ";
   }
   const bases = base
@@ -336,18 +399,22 @@ function classHeader(lines: readonly string[], start: number): ClassHeader | nul
 const baseName = (base: string) => base.trim().replace(/\[.*$/, "").trim();
 
 /** Top-level tests and `class …:` blocks already in the file. */
-function scanTestFile(lines: readonly string[]): { topTests: Set<string>; classes: Map<string, TestClass> } {
+function scanTestFile(code: readonly CodeLine[]): { topTests: Set<string>; classes: Map<string, TestClass> } {
   const topTests = new Set<string>();
   const classes = new Map<string, TestClass>();
   const bases = new Map<string, string[]>();
   let current: TestClass | null = null;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (blank(line)) continue;
+  for (let i = 0; i < code.length; i++) {
+    const line = code[i]!.code;
+    if (!line.trim()) continue;
+    if (code[i]!.continued) {
+      if (current) current.end = i;
+      continue;
+    }
     const indent = indentOf(line);
     if (indent === 0) {
       current = null;
-      const header = classHeader(lines, i);
+      const header = classHeader(code, i);
       if (header) {
         current = { end: header.end, tests: new Set(), indent: null, unittest: false };
         classes.set(header.name, current);
@@ -370,7 +437,7 @@ function scanTestFile(lines: readonly string[]): { topTests: Set<string>; classe
   // Resolve TestCase bases: `unittest.TestCase` / `TestCase`, imported aliases such as
   // `from unittest import TestCase as TC`, and classes of this file that inherit one.
   const testCaseNames = new Set<string>();
-  for (const st of importStatements(lines)) {
+  for (const st of importStatements(code)) {
     if (st.module !== "unittest" && !st.module?.startsWith("unittest.")) continue;
     for (const item of st.fromItems) if (item.name === "TestCase") testCaseNames.add(item.local);
   }
@@ -399,7 +466,7 @@ function scanTestFile(lines: readonly string[]): { topTests: Set<string>; classe
 
 /** Whether `text` already has a top-level class named `className` that is not a `unittest.TestCase`. */
 export function pythonTestClassConflict(text: string, className: string): boolean {
-  const cls = scanTestFile(text.split("\n")).classes.get(className);
+  const cls = scanTestFile(codeLines(text)).classes.get(className);
   return cls !== undefined && !cls.unittest;
 }
 
@@ -411,9 +478,10 @@ function stubEdit(
   unit: string,
 ): TestFileEdit | null {
   const lines = text.split("\n");
+  const code = codeLines(text);
   const starts = lineStarts(lines);
   const at = (line: number) => Math.min(starts[line]!, text.length);
-  const { topTests, classes } = scanTestFile(lines);
+  const { topTests, classes } = scanTestFile(code);
   const existingClass = target.framework === "unittest" ? classes.get(target.className) : undefined;
   // Appending unittest methods to a class that is not a TestCase would never run under unittest,
   // and adding a second class of the same name would shadow the existing one.
@@ -464,7 +532,7 @@ function stubEdit(
   const bodies: Array<{ change: Change; rel: number }> = [];
 
   // Imports: names the file already imports, from this module or another (`from pkg import X`), stay as they are.
-  const statements = importStatements(lines);
+  const statements = importStatements(code);
   const imported = new Set(statements.flatMap((st) => st.names));
   const names = module ? [...new Set(missing.map((s) => s.cls ?? s.name))].filter((n) => !imported.has(n)) : [];
   const own = statements.find((st) => st.simple && st.module === module);
@@ -474,9 +542,7 @@ function stubEdit(
     return { from, insert: from === text.length && !text.endsWith("\n") ? `\n${insert.replace(/\n$/, "")}` : insert };
   };
   if (names.length && own) {
-    const line = lines[own.from]!;
-    const code = line.replace(/#.*$/, "").trimEnd();
-    changes.push({ from: at(own.from) + code.length, insert: `, ${names.join(", ")}` });
+    changes.push({ from: at(own.from) + code[own.from]!.code.trimEnd().length, insert: `, ${names.join(", ")}` });
   }
   const needsUnittest =
     target.framework === "unittest" &&
@@ -492,10 +558,11 @@ function stubEdit(
       if (!text.trim()) emptyImports = line;
       else {
         // After a shebang, coding line or module docstring; two blank lines before the code below.
-        const h = headerEnd(lines);
+        const h = headerEnd(code);
         const next = lines[h];
         const after = next !== undefined && next.trim() ? "\n\n" : "";
-        changes.push(h ? insertLines(h, `\n${line}${after}`) : { from: 0, insert: `${line}\n\n` });
+        const header = lines.slice(0, h).some((l) => l.trim());
+        changes.push(header ? insertLines(h, `\n${line}${after}`) : { from: 0, insert: `${line}\n\n` });
       }
     }
   } else {
