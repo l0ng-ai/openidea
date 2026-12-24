@@ -155,6 +155,8 @@ As in IntelliJ IDEA, a `// language=<id>` or `/* language=<id> */` comment (`# l
 static final String FIND = "SELECT id, total FROM orders WHERE customer_id = ?";
 ```
 
+With the caret in a string, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Inject language…** writes the comment for the language you pick: on the line above, or right before a string that comes later in a call or an object. **Uninject language** removes the comment. Both work in Java, JavaScript, TypeScript, Python, Go, Rust, C, C++, PHP and YAML. They are not offered in Kotlin, or where an annotation or a template tag already names the language.
+
 ## When something doesn't work
 
 - Check the **Language Services** status bar widget: the server may still be starting, may have failed, or may not be installed.

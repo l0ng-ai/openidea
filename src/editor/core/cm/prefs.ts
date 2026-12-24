@@ -80,6 +80,7 @@ import { emptyTag } from "./emptyTag";
 import { splitTag } from "./splitTag";
 import { attributeTag } from "./attributeTag";
 import { cdata } from "./cdata";
+import { injectLanguage } from "./injectLanguage";
 import { rubyInterpolation } from "./rubyInterpolation";
 import { attributeQuotes } from "./attributeQuotes";
 import { pythonSelf } from "./pythonSelf";
@@ -1213,6 +1214,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language)) out.push(tagAttributes, emptyTag(o.language));
   if (!o.readOnly && o.language) out.push(splitTag(o.language));
   if (!o.readOnly && XML_LANGUAGES.has(o.language ?? "")) out.push(cdata);
+  if (!o.readOnly) out.push(injectLanguage);
   // XAML writes a property as `<Button.Content>`: a tag with the attribute's name is another element.
   if (!o.readOnly && o.language === "xml" && !/\.xaml$/i.test(o.path)) out.push(attributeTag);
   if (!o.readOnly && k.reformatBlockOnTypingBrace) {
