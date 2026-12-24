@@ -170,6 +170,7 @@ it("lists linked Maven projects and keeps duplicate profile choices and goal dir
     members[1],
     expect.anything(),
     false,
+    false,
   );
   const runs: { config: RunConfig; select?: boolean }[] = [];
   const off = registerAction({
@@ -328,6 +329,7 @@ it("shows and runs duplicate Gradle tasks with each member's wrapper and refresh
     [],
     members[1],
     expect.anything(),
+    false,
     false,
   );
 });

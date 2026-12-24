@@ -669,6 +669,8 @@
   "Apply Patch": "Apply Patch",
   "Apply Selected Changes": "Apply Selected Changes",
   "Apply the changes first.": "Apply the changes first.",
+  "Apply change to the left (‹‹‹ Replace)": "Apply change to the left (‹‹‹ Replace)",
+  "Apply change to the right (Replace ›››)": "Apply change to the right (Replace ›››)",
   "Apply to": "Apply to",
   "Applying the Surefire configuration: {list}": "Applying the Surefire configuration: {list}",
   "Applying…": "Applying…",

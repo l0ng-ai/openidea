@@ -29,7 +29,7 @@ import type { DocBackend, LanguageInfo } from "../backend";
 import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
 import { customFileTypes, isCustomFileType, withCustomFileTypes } from "@/platform/customFileTypes";
-import { wildcardMatch } from "@/platform/fileTypes";
+import { effectivePatterns, wildcardMatch, type FileTypeAssociations } from "@/platform/fileTypes";
 import { CSS_TAGS } from "./cssTags";
 import { customFileTypeMode } from "./customFileType";
 import { jsChainIndent } from "./jsChains";
@@ -62,6 +62,37 @@ export function loadLanguageInfos(backend: DocBackend): Promise<Map<string, Lang
 
 export function languageInfo(id: string): LanguageInfo | undefined {
   return infos?.get(id);
+}
+
+/**
+ * Data languages: a name in their files is a string, a key or plain text, never an identifier the
+ * syntax usages would list, however many such files a project has.
+ */
+const DATA_LANGUAGES: readonly string[] = ["json", "jsonc", "yaml", "unity-yaml", "log"];
+/** Data files no language claims: Unity keeps a `.meta` beside every asset. */
+const UNCLAIMED_DATA = ["*.meta"];
+
+/** Rejects patterns the search would split, negate or refuse as a glob. */
+const isPlainMask = (pattern: string) => pattern.length > 0 && !pattern.startsWith("!") && !/[,[\]{}\\]/.test(pattern);
+
+/**
+ * File masks of the data files (project assets), respecting the File Types settings: a search for
+ * the files that may use a name in code skips them. Other files stay in, since code of one
+ * language uses names of another (Java and Kotlin, TypeScript and Vue).
+ */
+export function dataFileMasks(assoc: FileTypeAssociations = {}): string[] {
+  const masks = new Set(UNCLAIMED_DATA);
+  for (const id of DATA_LANGUAGES) {
+    const info = infos?.get(id);
+    if (!info) continue;
+    for (const { pattern } of effectivePatterns(info, assoc)) {
+      const trimmed = pattern.trim();
+      if (isPlainMask(trimmed)) masks.add(trimmed);
+    }
+  }
+  for (const [id, { patterns }] of Object.entries(assoc))
+    if (!DATA_LANGUAGES.includes(id)) for (const pattern of patterns) masks.delete(pattern.trim());
+  return [...masks];
 }
 
 let syntaxOf: { infos: Map<string, LanguageInfo> | null; syntax: BracketSyntax } | null = null;

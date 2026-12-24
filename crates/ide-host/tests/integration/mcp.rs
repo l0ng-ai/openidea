@@ -2321,9 +2321,18 @@ struct CallServer {
     cancelled: tokio::sync::Notify,
     release: std::sync::mpsc::SyncSender<()>,
     wait: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    peers: std::sync::Mutex<Vec<ide_jsonrpc::Peer>>,
+    /// Loads again when it is asked for the symbols of a file.
+    symbols_reload: std::sync::atomic::AtomicBool,
 }
 
 impl CallServer {
+    /// Says whether it is loading the project, as rust-analyzer does.
+    fn report_loading(&self, loading: bool) {
+        for peer in &*self.peers.lock().unwrap() {
+            peer.notify("experimental/serverStatus", json!({"health":"ok","quiescent":!loading})).unwrap();
+        }
+    }
     fn wait_for_cancel(&self) -> Value {
         self.started.notify_one();
         if self.wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
@@ -2394,6 +2403,9 @@ impl ide_jsonrpc::Handler for CallServer {
                 "callHierarchyProvider": true,
                 "typeHierarchyProvider": self.type_hierarchy,
                 "implementationProvider": true,
+                "referencesProvider": true,
+                "renameProvider": true,
+                "hoverProvider": true,
                 "documentSymbolProvider": true,
             }}),
             "textDocument/implementation" if p["position"] == json!({"line":0,"character":13}) => {
@@ -2509,6 +2521,9 @@ impl ide_jsonrpc::Handler for CallServer {
                 json!([self.call("show", "to", &[(2, 4, 8)]), self.call("price", "to", &[(1, 12, 17)])])
             }
             "textDocument/documentSymbol" if p["textDocument"]["uri"] == self.uri("src/main.rs") => {
+                if self.symbols_reload.load(std::sync::atomic::Ordering::Relaxed) {
+                    self.report_loading(true);
+                }
                 let symbol = |name| {
                     let item = self.item(name);
                     json!({"name":name,"kind":12,"range":item["range"],"selectionRange":item["selectionRange"]})
@@ -2544,13 +2559,15 @@ async fn navigation_harness(type_hierarchy: bool) -> (Harness, tokio::task::Join
         cancelled: Default::default(),
         release,
         wait: std::sync::Mutex::new(wait),
+        peers: Default::default(),
+        symbols_reload: Default::default(),
     });
     let server = calls.clone();
     let accept = tokio::spawn(async move {
-        let mut peers = Vec::new();
         while let Ok((stream, _)) = listener.accept().await {
             let (r, w) = stream.into_split();
-            peers.push(ide_jsonrpc::Peer::connect(r, w, server.clone()));
+            let peer = ide_jsonrpc::Peer::connect(r, w, server.clone());
+            server.peers.lock().unwrap().push(peer);
         }
     });
     let cfg: ide_language::LanguageServerConfig =
@@ -2559,6 +2576,77 @@ async fn navigation_harness(type_hierarchy: bool) -> (Harness, tokio::task::Join
         if language.as_str() == "rust" { vec![cfg.clone()] } else { Vec::new() }
     }));
     (h, accept, calls)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_language_server_that_is_still_loading_fails_the_call_instead_of_finding_nothing() {
+    let (h, _accept, server) = navigation_harness(true).await;
+    let nothing = json!({"filePath":"src/lib.rs","line":3,"column":2});
+    assert_eq!(h.json("find_implementations", nothing.clone()).await, json!({"items":[],"total":0}), "loaded");
+    server.report_loading(true);
+    let at = json!({"filePath":"src/lib.rs","line":1,"column":8});
+    let rename = json!({"pathInProject":"src/lib.rs","symbolName":"price","newName":"cost","line":1,"column":8});
+    for (tool, args) in [
+        ("find_implementations", &nothing),
+        ("find_references", &at),
+        ("get_call_hierarchy", &at),
+        ("get_type_hierarchy", &at),
+        ("get_symbol_info", &at),
+        ("rename_refactoring", &rename),
+    ] {
+        let mut args = args.clone();
+        args["timeout"] = json!(500);
+        let error = h.error(tool, args).await;
+        assert!(error.starts_with("calls is still starting or indexing after"), "{tool}: {error}");
+        assert!(error.contains("search_text") && error.contains("check_files"), "{tool}: {error}");
+    }
+    assert_eq!(std::fs::read_to_string(h.root.join("src/lib.rs")).unwrap(), LIB_RS);
+    // A call that allows for it waits, and answers once the project is loaded.
+    let found = h.json("find_implementations", json!({"filePath":"src/lib.rs","line":1,"column":14,"timeout":10000}));
+    let loaded = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        server.report_loading(false);
+    };
+    let (found, ()) = tokio::join!(found, loaded);
+    assert_eq!(found["total"], 1, "{found}");
+    // Without a server for the file the reason is another one, and nothing is waited for.
+    let error = h.error("find_references", json!({"filePath":"src/a.txt","line":1,"column":1})).await;
+    assert!(error.contains("no running language server"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attached_project_waits_for_its_language_server_too() {
+    let (h, _accept, server) = navigation_harness(true).await;
+    let attached = h.root.parent().unwrap().join("app");
+    std::fs::create_dir_all(attached.join("src")).unwrap();
+    std::fs::write(attached.join("src/lib.rs"), LIB_RS).unwrap();
+    h.host.trust.decide(&attached, true, false).unwrap();
+    ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();
+    let at = |timeout: u64| json!({"filePath":"src/lib.rs","line":1,"column":14,"timeout":timeout});
+    let found = h.call_at(&attached, "find_implementations", at(10_000)).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&found).unwrap()["total"], 1, "{found}");
+    server.report_loading(true);
+    let error = h.call_at(&attached, "find_implementations", at(500)).await.unwrap_err();
+    assert!(error.starts_with("calls is still starting or indexing after"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_hierarchy_that_asks_twice_ends_within_one_timeout() {
+    let (h, _accept, server) = navigation_harness(true).await;
+    let in_body = |timeout: u64| json!({"filePath":"src/main.rs","line":3,"column":13,"timeout":timeout});
+    assert_eq!(h.json("get_call_hierarchy", in_body(10_000)).await["root"]["name"], "main", "loaded");
+    // Most of the time passes before the first answer, then the server loads again.
+    server.report_loading(true);
+    server.symbols_reload.store(true, std::sync::atomic::Ordering::Relaxed);
+    let started = std::time::Instant::now();
+    let loaded = async {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        server.report_loading(false);
+    };
+    let (error, ()) = tokio::join!(h.error("get_call_hierarchy", in_body(2000)), loaded);
+    let took = started.elapsed();
+    assert!(error.contains("after 2.") && error.contains("search_text"), "{error}");
+    assert!((2000..3000).contains(&took.as_millis()), "{took:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3221,12 +3309,15 @@ async fn tools_fed_by_a_window_say_that_a_background_project_has_none() {
     for (tool, args, hint) in [
         ("get_all_open_file_paths", json!({}), ""),
         ("get_current_file", json!({}), ""),
-        ("get_file_problems", json!({"filePath":"src/stock.txt"}), " Use check_files for diagnostics."),
-        ("get_project_problems", json!({}), " Use check_files for diagnostics."),
+        ("get_file_problems", json!({"filePath":"src/stock.txt"}), " Or use check_files for diagnostics."),
+        ("get_project_problems", json!({}), " Or use check_files for diagnostics."),
     ] {
         let error = h.call_at(&inventory, tool, args).await.unwrap_err();
         let root = inventory.display();
-        let expected = format!("{tool} needs the project open in a window: {root} is served in the background.{hint}");
+        let expected = format!(
+            "{tool} needs the project open in a window: {root} is served in the background. \
+             Ask the user to open it in OpenIDEA.{hint}"
+        );
         assert_eq!(error, expected);
     }
     // `check_files` answers there, and the project in the window keeps its answers.
@@ -3261,7 +3352,10 @@ async fn tools_that_need_a_window_refuse_in_a_background_project_before_asking()
             let error = h.call_at(&inventory, tool, args).await.unwrap_err();
             assert_eq!(
                 error,
-                format!("{tool} needs the project open in a window: {root} is served in the background.")
+                format!(
+                    "{tool} needs the project open in a window: {root} is served in the background. \
+                     Ask the user to open it in OpenIDEA."
+                )
             );
         }
     }
