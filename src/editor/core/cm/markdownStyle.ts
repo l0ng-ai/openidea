@@ -10,7 +10,7 @@ import { IterMode, type SyntaxNode, type Tree } from "@lezer/common";
 
 export type MarkdownStyle = "bold" | "italic" | "strikethrough" | "code";
 
-interface Span {
+export interface Span {
   from: number;
   to: number;
 }
@@ -29,12 +29,12 @@ const STYLES: Record<MarkdownStyle, { node: string; marker: string }> = {
 };
 
 /** The blocks whose text is inline Markdown. A marker pair cannot reach over two of them. */
-const TEXT_BLOCK = /^(Paragraph|Task|TableCell|ATXHeading\d|SetextHeading\d)$/;
+export const TEXT_BLOCK = /^(Paragraph|Task|TableCell|ATXHeading\d|SetextHeading\d)$/;
 const NO_STYLE =
   /^(FencedCode|CodeBlock|HTMLBlock|CommentBlock|ProcessingInstructionBlock|LinkReference|HorizontalRule)$/;
 const STYLED = new Set([...Object.values(STYLES).map((s) => s.node), "Link"]);
 /** Markers inside these would be text or would break them. */
-const ATOMS = new Set(["InlineCode", "Image", "Autolink", "URL", "HTMLTag", "Comment", "Entity", "Escape"]);
+export const ATOMS = new Set(["InlineCode", "Image", "Autolink", "URL", "HTMLTag", "Comment", "Entity", "Escape"]);
 const MARKERS = new Set([
   "EmphasisMark",
   "StrikethroughMark",
@@ -46,9 +46,9 @@ const MARKERS = new Set([
   "QuoteMark",
 ]);
 const PUNCTUATION = /[\p{P}\p{S}]/u;
-const PARSE_BUDGET_MS = 200;
+export const PARSE_BUDGET_MS = 200;
 
-interface Block {
+export interface Block {
   text: Span;
   inlines: Inline[];
   markers: Span[];
@@ -64,7 +64,7 @@ function children(node: SyntaxNode): SyntaxNode[] {
 
 const blank = (state: EditorState, from: number, to: number) => !state.sliceDoc(from, to).trim();
 
-function trim(state: EditorState, { from, to }: Span): Span {
+export function trim(state: EditorState, { from, to }: Span): Span {
   const text = state.sliceDoc(from, to);
   const start = from + text.length - text.trimStart().length;
   return { from: start, to: Math.max(start, from + text.trimEnd().length) };
@@ -81,7 +81,7 @@ function contentOf(state: EditorState, node: SyntaxNode): Span {
   return /^ .*\S.* $/s.test(text) ? { from: content.from + 1, to: content.to - 1 } : content;
 }
 
-function readBlock(state: EditorState, block: SyntaxNode): Block {
+export function readBlock(state: EditorState, block: SyntaxNode): Block {
   const text = { from: block.from, to: block.to };
   for (const child of children(block)) {
     if (child.name !== "HeaderMark" && child.name !== "TaskMarker") continue;
@@ -104,7 +104,7 @@ function readBlock(state: EditorState, block: SyntaxNode): Block {
 }
 
 /** Widens `span` until no link, code span or other style is cut in half. */
-function widen(span: Span, block: Block, node: string): Span {
+export function widen(span: Span, block: Block, node: string): Span {
   let { from, to } = span;
   for (let changed = true; changed;) {
     changed = false;
@@ -194,7 +194,7 @@ class Remaining {
   }
 }
 
-const isWord = (char: string) => !!char.trim() && !PUNCTUATION.test(char);
+export const isWord = (char: string) => !!char.trim() && !PUNCTUATION.test(char);
 
 /**
  * Moves one end of the text to wrap to where a marker works: not next to a space or a quote's `>`, and
@@ -325,7 +325,7 @@ function canStyleAt(tree: Tree, pos: number, pair = -1): boolean {
  * Where a marker pair for the caret goes: at the caret, or after the `#`, `-`, `>` or `[ ]` it is in front of,
  * which would no longer start the line. Null where a pair would break a heading, a table or code.
  */
-function pairPosition(state: EditorState, tree: Tree, head: number, marker: string): number | null {
+export function pairPosition(state: EditorState, tree: Tree, head: number, marker: string): number | null {
   const line = state.doc.lineAt(head);
   let start = line.from;
   let fits = true;
@@ -360,7 +360,7 @@ function pairPosition(state: EditorState, tree: Tree, head: number, marker: stri
 }
 
 /** The end of the YAML between `---` lines at the start of the file, which the parser reads as Markdown. */
-function frontMatterEnd(state: EditorState): number {
+export function frontMatterEnd(state: EditorState): number {
   const { doc } = state;
   if (doc.line(1).text.trimEnd() !== "---") return -1;
   for (let n = 2; n <= doc.lines; n++) {

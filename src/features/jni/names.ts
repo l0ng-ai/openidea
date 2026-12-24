@@ -27,10 +27,11 @@ export interface JniSymbolHit {
 }
 
 /** `Java_pkg_Class_method`, with `_` → `_1`, `;` → `_2`, `[` → `_3`,
- * `$` (nested class) → `_00024` and non-ASCII → `_0xxxx`. */
+ * `$` (nested class) → `_00024` and each non-ASCII UTF-16 unit → `_0xxxx`. */
 export function mangleJni(fqn: string): string {
   let out = "";
-  for (const ch of fqn) {
+  for (let i = 0; i < fqn.length; i++) {
+    const ch = fqn[i]!;
     if (ch === "." || ch === "/") out += "_";
     else if (ch === "_") out += "_1";
     else if (ch === ";") out += "_2";

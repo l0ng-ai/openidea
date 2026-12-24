@@ -72,7 +72,64 @@ export interface TestFileEdit {
 }
 
 const indentOf = (line: string) => line.length - line.trimStart().length;
-const blank = (line: string) => !line.trim() || line.trimStart().startsWith("#");
+
+const TOKEN = /("""|''')(?:\\[\s\S]|[^\\])*?\1|(["'])(?:[^\\"'\n]+|\\[\s\S]|(?!\2)["'])*\2?|#.*|\\\n|[([{]|[)\]}]|\n/g;
+/** Starts a statement: a bracket still open above it is never closed. */
+const NEW_STATEMENT = /^\s*(?:(?:async\s+)?def|class)\s|^(?:import|from)\s|^@/;
+
+interface CodeLine {
+  /** The line without its comment, every character of a string (quotes too) replaced by `"`. */
+  code: string;
+  /** Whether it goes on with a string, a bracket or a `\` from the line above. */
+  continued: boolean;
+}
+
+function codeLines(text: string): CodeLine[] {
+  const lines = text.split("\n");
+  const continued = new Set<number>();
+  /** The lines below the open bracket. They continue it only once it closes. */
+  let inBracket: number[] = [];
+  let code = "";
+  let line = 0;
+  let depth = 0;
+  let pos = 0;
+  for (const m of text.matchAll(TOKEN)) {
+    const token = m[0];
+    code += text.slice(pos, m.index);
+    pos = m.index + token.length;
+    if (token === "\n") {
+      line++;
+      if (NEW_STATEMENT.test(lines[line]!)) {
+        depth = 0;
+        inBracket = [];
+      }
+      if (depth) inBracket.push(line);
+      code += token;
+    } else if (token === "\\\n") {
+      continued.add(++line);
+      code += " \n";
+    } else if (m[1] || m[2]) {
+      for (let n = token.split("\n").length; n > 1; n--) continued.add(++line);
+      code += token.replace(/[^\n]/g, '"');
+    } else if (!token.startsWith("#")) {
+      depth = Math.max(0, depth + ("([{".includes(token) ? 1 : -1));
+      if (!depth) {
+        for (const n of inBracket) continued.add(n);
+        inBracket = [];
+      }
+      code += token;
+    }
+  }
+  code += text.slice(pos);
+  return code.split("\n").map((c, i) => ({ code: c, continued: continued.has(i) }));
+}
+
+/** The last line of the statement that starts at `line`. */
+function statementEnd(lines: readonly CodeLine[], line: number): number {
+  let end = line;
+  while (lines[end + 1]?.continued) end++;
+  return end;
+}
 
 /** Line start offsets of `text`, plus its length. */
 function lineStarts(lines: readonly string[]): number[] {
@@ -112,50 +169,58 @@ interface ImportStatement {
   to: number;
   module: string | null;
   names: string[];
-  /** `from m import a, b` on one line, which can be extended in place. */
+  /** `from m import a, b` alone on one line, which can be extended in place. */
   simple: boolean;
 }
 
 /** The file's top-level `import` / `from … import …` statements. */
-function importStatements(lines: readonly string[]): ImportStatement[] {
+function importStatements(lines: readonly CodeLine[]): ImportStatement[] {
   const out: ImportStatement[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!/^(import|from)\s/.test(lines[i]!)) continue;
-    let end = i;
-    let body = lines[i]!.replace(/#.*/, "");
-    const open = () => (body.match(/\(/g)?.length ?? 0) > (body.match(/\)/g)?.length ?? 0);
-    while (end + 1 < lines.length && (open() || /\\\s*$/.test(body))) {
-      end++;
-      body += `\n${lines[end]!.replace(/#.*/, "")}`;
-    }
-    const m = /^from\s+(\S+)\s+import\s+([\s\S]*)$/.exec(body);
-    const names = (m?.[2] ?? "")
-      .replace(/[()\\]/g, " ")
-      .split(",")
-      .map((n) =>
-        n
-          .trim()
-          .split(/\s+as\s+/)
-          .pop()!,
-      )
-      .filter(Boolean);
-    out.push({ from: i, to: end, module: m?.[1] ?? null, names, simple: end === i && !!m && !/[()\\]/.test(body) });
-    i = end;
-  }
+  lines.forEach(({ code, continued }, from) => {
+    if (continued || !/^(import|from)\s/.test(code)) return;
+    let to = statementEnd(lines, from);
+    // `from m import (` that isn't closed yet: the names below it are still its own.
+    if (/\([^)]*$/.test(lines[to]!.code))
+      while (lines[to + 1]?.code.trim() && !NEW_STATEMENT.test(lines[to + 1]!.code)) to++;
+    const body = lines
+      .slice(from, to + 1)
+      .map((l) => l.code)
+      .join(" ");
+    const imports = body.split(";").map((part) => /^\s*from\s+(\S+)\s+import\b(.*)$/.exec(part));
+    const names = imports.flatMap((m) =>
+      (m?.[2] ?? "")
+        .replace(/[()]/g, " ")
+        .split(",")
+        .map((n) =>
+          n
+            .trim()
+            .split(/\s+as\s+/)
+            .pop()!,
+        )
+        .filter(Boolean),
+    );
+    out.push({
+      from,
+      to,
+      module: imports[0]?.[1] ?? null,
+      names,
+      simple: to === from && !!imports[0] && !/[(*;]/.test(body),
+    });
+  });
   return out;
 }
 
 /** The line after the file's leading comments (shebang, coding line) and module docstring. */
-function headerEnd(lines: readonly string[]): number {
-  let i = 0;
-  while (i < lines.length && /^\s*(#.*)?$/.test(lines[i]!)) i++;
-  const quote = /^[rRuUbB]{0,2}("""|'''|"|')/.exec(lines[i] ?? "");
-  if (!quote) return lines.slice(0, i).some((l) => l.trim()) ? i : 0;
-  const q = quote[1]!;
-  const rest = lines[i]!.slice(quote[0].length);
-  if (rest.includes(q)) return i + 1;
-  for (let j = i + 1; j < lines.length; j++) if (lines[j]!.includes(q)) return j + 1;
-  return lines.length;
+function headerEnd(lines: readonly CodeLine[]): number {
+  const first = lines.findIndex((l) => l.code.trim());
+  if (first < 0) return lines.length;
+  const end = statementEnd(lines, first) + 1;
+  const statement = lines
+    .slice(first, end)
+    .map((l) => l.code)
+    .join("")
+    .split(";")[0]!;
+  return /^[rRuUbB]{0,2}"[rRuUbB"]*$/.test(statement.replace(/[()\s]/g, "")) ? end : first;
 }
 
 /**
@@ -170,6 +235,7 @@ export function pytestStubEdit(
   unit = "    ",
 ): TestFileEdit | null {
   const lines = text.split("\n");
+  const code = codeLines(text);
   const starts = lineStarts(lines);
   const at = (line: number) => Math.min(starts[line]!, text.length);
 
@@ -177,8 +243,12 @@ export function pytestStubEdit(
   const topTests = new Set<string>();
   const classes = new Map<string, { end: number; tests: Set<string>; indent: string | null }>();
   let current: { end: number; tests: Set<string>; indent: string | null } | null = null;
-  lines.forEach((line, i) => {
-    if (blank(line)) return;
+  code.forEach(({ code: line, continued }, i) => {
+    if (!line.trim()) return;
+    if (continued) {
+      if (current) current.end = i;
+      return;
+    }
     const indent = indentOf(line);
     if (indent === 0) {
       current = null;
@@ -206,7 +276,7 @@ export function pytestStubEdit(
   const bodies: Array<{ change: Change; rel: number }> = [];
 
   // Imports: names the file already imports, from this module or another (`from pkg import X`), stay as they are.
-  const statements = importStatements(lines);
+  const statements = importStatements(code);
   const imported = new Set(statements.flatMap((st) => st.names));
   const names = module ? [...new Set(missing.map((s) => s.cls ?? s.name))].filter((n) => !imported.has(n)) : [];
   const own = statements.find((st) => st.simple && st.module === module);
@@ -216,9 +286,7 @@ export function pytestStubEdit(
     return { from, insert: from === text.length && !text.endsWith("\n") ? `\n${insert.replace(/\n$/, "")}` : insert };
   };
   if (names.length && own) {
-    const line = lines[own.from]!;
-    const code = line.replace(/#.*$/, "").trimEnd();
-    changes.push({ from: at(own.from) + code.length, insert: `, ${names.join(", ")}` });
+    changes.push({ from: at(own.from) + code[own.from]!.code.trimEnd().length, insert: `, ${names.join(", ")}` });
   } else if (names.length) {
     const line = `from ${module} import ${names.join(", ")}\n`;
     const last = statements[statements.length - 1];
@@ -226,10 +294,11 @@ export function pytestStubEdit(
     else if (!text.trim()) changes.push({ from: 0, insert: line });
     else {
       // After a shebang, coding line or module docstring; two blank lines before the code below.
-      const h = headerEnd(lines);
+      const h = headerEnd(code);
       const next = lines[h];
       const after = next !== undefined && next.trim() ? "\n\n" : "";
-      changes.push(h ? insertLines(h, `\n${line}${after}`) : { from: 0, insert: `${line}\n\n` });
+      const header = lines.slice(0, h).some((l) => l.trim());
+      changes.push(header ? insertLines(h, `\n${line}${after}`) : { from: 0, insert: `${line}\n\n` });
     }
   }
 

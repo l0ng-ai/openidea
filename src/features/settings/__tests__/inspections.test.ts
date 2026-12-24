@@ -115,6 +115,7 @@ describe("inspections tree", () => {
       "C/C++",
       "C#",
       "Cargo",
+      "EditorConfig",
       "General",
       "Gherkin",
       "GitHub Actions",

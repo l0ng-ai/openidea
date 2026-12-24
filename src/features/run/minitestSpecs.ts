@@ -44,8 +44,8 @@ function doubleQuoted(literal: string): SpecName | null {
     source += runtime === undefined ? rubyRegexpSource(known) : "[\\s\\S]*";
     fixed += known;
   }
-  // With no word of its own it would match every name.
-  return /[\w\u0080-\uffff]/.test(fixed) ? { text, source } : null;
+  // An interpolation with no word around it would match every name.
+  return text === fixed || /[\w\u0080-\uffff]/.test(fixed) ? { text, source } : null;
 }
 
 /** What may precede a class name: `Cart` inside `module Shop` is `Shop::Cart`, and after `include Shop` too. */
@@ -125,12 +125,28 @@ export const specGroupPattern = (...groups: string[]) =>
 export const specExamplePattern = (group: string, example: SpecExample) => `^${group}#${example.method}$`;
 
 /**
+ * The description of a Rails `test "…"` in a test class, "unnamed" when all of it is only known at run time
+ * (`test "#{name}" do`), and null on a line without one.
+ */
+export function railsTest(line: string): SpecName | "unnamed" | null {
+  const head = /^\s*test\s*\(?\s*(?=["'])/.exec(line);
+  if (!head) return null;
+  const name = description(line, head[0].length);
+  return name ? { text: name.text, source: name.source } : /["']\s*\)?\s*(?:do\b|\{)/.test(line) ? "unnamed" : null;
+}
+
+/**
  * Regexp source over `Class#method` for a Rails `test "adds an item"` of a test class: `test_adds_an_item`, or
  * `test_0001_adds an item` with the minitest-spec-rails gem. The number has a leading zero, so that `test "page"`
  * isn't taken for `test "2024 page"`.
  */
-export const railsTestPattern = (className: string, description: string) =>
-  `^${className}#test_(?:${rubyRegexpSource(description.replace(/\s+/g, "_"))}|0\\d{3}_${rubyRegexpSource(description)})$`;
+export function railsTestPattern(className: string, { source }: SpecName): string {
+  // Several wildcards in a row are slow to fail.
+  const name = source.replace(/\[\\s\\S\]\*(?:(?:\\x20|\\x09)*\[\\s\\S\]\*)+/g, "[\\s\\S]*");
+  // An empty value leaves one `_` for the whitespace on both sides of it.
+  const method = name.replace(/(?:\\x20|\\x09)+/g, "_").replaceAll("_[\\s\\S]*_", "_(?:[\\s\\S]*_)?");
+  return `^${className}#test_(?:${method}|0\\d{3}_${name})$`;
+}
 
 /** Strings and comments come first: a heredoc named in them is none. */
 const HEREDOC =

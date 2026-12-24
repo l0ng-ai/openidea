@@ -8,7 +8,8 @@
  *   subsystem:com.apple  the tag's "(subsystem:category)" part on iOS Simulator lines
  *   message:boom         the message contains "boom"
  *   pid:4242             the process (or thread) id is 4242
- *   level:error          the level is error (or `level:warn,error`, names or letters)
+ *   level:error          the level is error or above; a list is exact (`level:warn,error`, names or
+ *                        letters), as is one level with a comma (`level:error,`)
  *   age:5m               logged in the last 5 minutes (s, m, h or d)
  *   is:crash             lines of an app crash, Java or native
  *   is:stacktrace        lines of a Java stack trace, whatever their level
@@ -24,6 +25,7 @@
  * A bare word matches the tag, the message, the process name, or `#pid`.
  */
 import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
+import { LEVELS } from "./model";
 
 export type QueryField =
   | "tag"
@@ -228,15 +230,21 @@ class Parser {
   }
 }
 
+/** The levels a term accepts: the one it names and those above it, or exactly those of a list. */
 function levels(value: string): Set<LogcatLevel> {
-  const names = value.split(",").map((part) => part.trim().toLowerCase());
+  const names = value
+    .replace(/,\s*$/, "")
+    .split(",")
+    .map((part) => part.trim().toLowerCase());
   const chosen = new Set<LogcatLevel>();
   for (const name of names) {
     const level = LEVEL_NAMES[name];
     if (!level) throw new QueryError(`Unknown level “${name}”`);
     chosen.add(level);
   }
-  return chosen;
+  if (value.includes(",")) return chosen;
+  const [least] = chosen;
+  return new Set(LEVELS.slice(LEVELS.indexOf(least!)).filter((level) => level !== "unknown"));
 }
 
 /** "5m" → milliseconds. */

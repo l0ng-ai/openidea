@@ -130,6 +130,44 @@ describe("Ruby run targets", () => {
         );
       });
 
+      it("an interpolated value matches whatever it is at run time", () => {
+        expect(filter('"adds #{n} items"', minitest)).toBe(
+          String.raw`--name=/^TopTest#test_(?:adds_(?:[\s\S]*_)?items|0\d{3}_adds\x20[\s\S]*\x20items)$/`,
+        );
+        const matches = (test: string, name: string) => new RegExp(filter(test, minitest)!.slice(8, -1)).test(name);
+        expect(matches('"adds #{n} items"', "TopTest#test_adds_3_items")).toBe(true);
+        expect(matches('"adds #{n} items"', "TopTest#test_0002_adds 3 items")).toBe(true);
+        // `"adds  items"`: a run of whitespace becomes one `_`.
+        expect(matches('"adds #{n} items"', "TopTest#test_adds_items")).toBe(true);
+        expect(matches('"adds #{n} items"', "TopTest#test_drops_3_items")).toBe(false);
+        expect(matches('"adds #{n} items"', "OtherTest#test_adds_3_items")).toBe(false);
+        expect(matches('"adds #{n} items"', "TopTest#test_adds_subitems")).toBe(false);
+        expect(matches('"#{a} #{b}#{c} adds"', "TopTest#test_1_23_adds")).toBe(true);
+        expect(matches(`"in #{h["a"]}: ok"`, "TopTest#test_in_b:_ok")).toBe(true);
+        // Only double quotes interpolate.
+        expect(matches("'adds #{n} items'", "TopTest#test_adds_3_items")).toBe(false);
+        expect(matches("'adds #{n} items'", "TopTest#test_adds_#{n}_items")).toBe(true);
+      });
+
+      it("several interpolated values in a row are one wildcard, which fails fast", () => {
+        expect(filter('"#{a} #{b} #{c} #{d}#{e} ok"', minitest)).toBe(
+          String.raw`--name=/^TopTest#test_(?:[\s\S]*_ok|0\d{3}_[\s\S]*\x20ok)$/`,
+        );
+      });
+
+      it("a name of punctuation alone is matched as it is", () => {
+        expect(filter('"<=>"', minitest)).toBe(
+          String.raw`--name=/^TopTest#test_(?:\x3c\x3d\x3e|0\d{3}_\x3c\x3d\x3e)$/`,
+        );
+      });
+
+      it("a name only known at run time runs with its class", () => {
+        for (const name of ['"#{name}"', '"#{a} #{b}"', '"adds #{list.map { |x| x }}"']) {
+          const src = `class TopTest < ActiveSupport::TestCase\n  test ${name} do\n  end\nend\n`;
+          expect(detectRunTargets(src, "test/top_test.rb").map((t) => t.name)).toEqual(["TopTest"]);
+        }
+      });
+
       it("an unfinished literal is no test and does not stall the scan", () => {
         const src = `class TopTest < ActiveSupport::TestCase\n  test "${"\\d".repeat(5000)}\n  test "ok" do\n`;
         expect(detectRunTargets(src, "test/top_test.rb").map((t) => t.name)).toEqual(["TopTest", "TopTest#test_ok"]);
