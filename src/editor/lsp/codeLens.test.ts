@@ -242,7 +242,7 @@ describe("author hint", () => {
     expect(view.state.facet(codeLenses)).toEqual([
       {
         pos: 0,
-        title: "New",
+        title: "new *",
         tooltip: "New in the current revision, not committed yet",
         icon: "user",
         order: 20,
@@ -265,7 +265,7 @@ describe("author hint", () => {
     await settle();
     const author = view.state.facet(codeLenses).find((l) => l.kind === "author")!;
     expect(author.title).toContain("Ann");
-    expect(author.title).toContain("Modified");
+    expect(author.title).toMatch(/ \*$/);
     expect(author.tooltip).toContain("Modified in the current revision");
   });
 });

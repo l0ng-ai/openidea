@@ -68,11 +68,11 @@ function shortDate(ms: number): string {
 }
 
 export function authorLabel(s: AuthorSummary): string {
-  if (s.status === "new") return tx("New");
+  if (s.status === "new") return tx("new *");
   const label = s.others ? `${s.author} +${s.others}` : s.author;
   const dated = s.timeMs > 0 ? `${label} ${shortDate(s.timeMs)}` : label;
   if (s.status !== "modified") return dated;
-  return dated ? `${dated} · ${tx("Modified")}` : tx("Modified");
+  return dated ? `${dated} *` : tx("Modified");
 }
 
 export function authorTooltip(s: AuthorSummary): string {
