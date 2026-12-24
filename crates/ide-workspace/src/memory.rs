@@ -1253,6 +1253,7 @@ mod imp {
         }
     }
 
+    // Keep this separate from ide-dap's image_path until we can check a Windows build locally.
     pub fn exe_path(pid: u32) -> Option<super::PathBuf> {
         use std::os::windows::ffi::OsStringExt;
         // SAFETY: the returned handle is closed below.
