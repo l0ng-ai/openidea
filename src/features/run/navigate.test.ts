@@ -15,7 +15,7 @@ const files: Record<string, string> = {
   "/p/cypress/e2e/cart.cy.ts":
     'describe("cart", () => {\n  it("adds", () => {});\n  context("totals", () => {\n    it("adds", () => {});\n  });\n});',
 };
-const popup = vi.hoisted(() => ({ openPopup: vi.fn() }));
+const chooser = vi.hoisted(() => ({ executeAction: vi.fn() }));
 const editor = vi.hoisted(() => ({ openFile: vi.fn() }));
 const symbols = vi.hoisted(() => ({ list: [] as unknown[] }));
 /** The files read to look for a package declaration. */
@@ -55,8 +55,10 @@ vi.mock("@/platform/ipc", () => ({
   },
 }));
 
-vi.mock("@/editor/lsp/navigation", () => ({ locationItems: async (items: unknown[]) => items }));
-vi.mock("@/editor/lsp/popupStore", () => popup);
+vi.mock("@/platform/actions", async (original) => ({
+  ...(await original<typeof import("@/platform/actions")>()),
+  ...chooser,
+}));
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   editorService: () => editor,
@@ -424,7 +426,7 @@ describe("logger classes", () => {
   };
   beforeEach(() => {
     Object.assign(files, sources);
-    popup.openPopup.mockClear();
+    chooser.executeAction.mockClear();
     editor.openFile.mockClear();
   });
   afterEach(() => {
@@ -459,8 +461,8 @@ describe("logger classes", () => {
   it("asks which class a shortened name means", async () => {
     await open("INFO c.t.c.M.selectFiles - [debug,143]");
     expect(editor.openFile).not.toHaveBeenCalled();
-    const { title, items } = popup.openPopup.mock.lastCall![0];
-    expect(title).toBe("Choose Target File");
+    const [action, items] = chooser.executeAction.mock.lastCall!;
+    expect(action).toBe("navigate.chooseTargetFile");
     expect(items.map((item: { path: string }) => item.path)).toEqual([camera, other]);
   });
 
