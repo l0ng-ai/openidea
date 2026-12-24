@@ -1,4 +1,7 @@
-/** Typing in Svelte's blocks: `{#if a}` gets its `{/if}`, and Enter between the two opens a line. */
+/**
+ * Typing in Svelte's blocks: `{#if a}` gets its `{/if}`, `{/` the rest of it, and Enter between the two tags
+ * opens a line.
+ */
 import { indentUnit } from "@codemirror/language";
 import { EditorSelection, Prec, Text, type ChangeSpec, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
@@ -91,13 +94,45 @@ function lacksClose(doc: Text, tags: readonly Tag[], index: number): boolean {
   return pairTags([...tags.slice(0, index + 1), added, ...tags.slice(index + 1)]).errors < errors;
 }
 
+/** Completes the closing tag whose `{/` ends at `head`: that of the innermost block there, if it has none. */
+function completeClose(doc: Text, head: number): { changes: ChangeSpec; caret: number } | undefined {
+  const from = head - 2,
+    next = doc.sliceString(head, head + 1),
+    to = next === "}" ? head + 1 : head;
+  // The name is there already.
+  if (/[\w$]/.test(next)) return;
+  // With a word for the tag being typed, which can be read as code up to a `}` further on.
+  const before = doc.replace(from, to, Text.of(["x".repeat(to - from)])),
+    text = before.toString(),
+    tags = blockTags(text),
+    after = tags.findIndex((tag) => tag.from >= to),
+    at = after < 0 ? tags.length : after,
+    block = pairTags(tags.slice(0, at)).open.at(-1);
+  if (!block) return;
+  // What the block has before the caret, such as its `{:else}`, doesn't close it.
+  const index = tags.indexOf(block);
+  if (!lacksClose(before, [...tags.slice(0, index + 1), ...tags.slice(at)], index)) return;
+  const insert = to > head ? block.name : `${block.name}}`;
+  // It is no tag in an expression, a script, a comment or an attribute.
+  if (scanExpressions(text).some((expression) => expression.from < from && from < expression.to)) return;
+  if (!blockTags(doc.replace(head, head, Text.of([insert])).toString()).some((tag) => tag.from === from)) return;
+  // On a line of its own it lines up with the opening tag.
+  const start = doc.lineAt(from).from,
+    indent = isBlank(doc, start, from) ? indentAt(doc, block.from) : doc.sliceString(start, from),
+    changes: ChangeSpec[] = [{ from: head, insert }];
+  if (doc.sliceString(start, from) !== indent) changes.unshift({ from: start, to: from, insert: indent });
+  return { changes, caret: start + indent.length + `{/${block.name}}`.length };
+}
+
 /**
  * Typing the `}` of an opening tag adds the closing tag after the caret, when the component lacks one.
  * A closing tag typed before the added one, with only space between them, replaces it.
+ * Typing the `/` of `{/` completes the closing tag.
  */
 const closeBlock: Parameters<typeof EditorView.inputHandler.of>[0] = (view, from, to, text, insert) => {
   const { state } = view;
-  if (text !== "}" || from !== to || state.selection.ranges.length > 1 || state.readOnly) return false;
+  if (from !== to || state.selection.ranges.length > 1 || state.readOnly) return false;
+  if (text !== "}" && (text !== "/" || state.sliceDoc(from - 1, from) !== "{")) return false;
   // The handlers after this one know a `}` to step over from a new one, and record what is typed.
   const handlers = state.facet(EditorView.inputHandler);
   const typed = handlers.slice(handlers.indexOf(closeBlock) + 1).some((h) => h(view, from, to, text, insert));
@@ -105,7 +140,7 @@ const closeBlock: Parameters<typeof EditorView.inputHandler.of>[0] = (view, from
   // A handler can drop the key, or indent the line after it.
   const { doc, selection } = view.state,
     { head } = selection.main;
-  if (view.state === state || doc.sliceString(head - 1, head) !== "}") return true;
+  if (view.state === state || doc.sliceString(head - 1, head) !== text) return true;
 
   const tags = blockTags(doc.toString()),
     index = tags.findIndex((tag) => tag.to === head),
@@ -113,7 +148,10 @@ const closeBlock: Parameters<typeof EditorView.inputHandler.of>[0] = (view, from
     next = tags[index + 1];
   let changes: ChangeSpec | undefined,
     caret = head;
-  if (tag?.sigil === "#") {
+  if (text === "/") {
+    const close = completeClose(doc, head);
+    if (close) ({ changes, caret } = close);
+  } else if (tag?.sigil === "#") {
     if (lacksClose(doc, tags, index)) changes = { from: head, insert: `{/${tag.name}}` };
   } else if (tag?.sigil === "/" && next?.sigil === "/" && next.name === tag.name && isBlank(doc, head, next.from)) {
     const without = tags.filter((other) => other !== tag);
@@ -130,7 +168,7 @@ const closeBlock: Parameters<typeof EditorView.inputHandler.of>[0] = (view, from
   if (!changes) return true;
   const moved = EditorSelection.cursor(caret);
   view.dispatch({ changes, selection: moved, scrollIntoView: true, userEvent: "input.type" });
-  // A caret move makes Vim's `.` forget the added tag, which it would repeat before the block's text.
+  // A caret move makes Vim's `.` forget the added text, which it would repeat before what is typed next.
   if (view.dom.matches("[data-openidea-vim]")) view.dispatch({ selection: moved });
   return true;
 };
