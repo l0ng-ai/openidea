@@ -114,6 +114,16 @@ describe("text references", () => {
     }
   });
 
+  it("stays fast on a line that holds a whole minified file", () => {
+    const strings = Array.from({ length: 100_000 }, (_, i) => `"name${i}"`).join(",");
+    const line = `{"names":[${strings}],"file":"data/x.csv"}`;
+    const text = Text.of([line]);
+    const start = performance.now();
+    expect(textReference(text, line.indexOf("x.csv"))).toMatchObject({ kind: "path", value: "data/x.csv" });
+    expect(textReference(text, line.indexOf("name500"))).toBeNull();
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+
   it("finds quoted paths in any language", () => {
     const { text, offset } = at('df = open("data/x|.csv")');
     expect(textReference(text, offset)).toMatchObject({ kind: "path", value: "data/x.csv" });
