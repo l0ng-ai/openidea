@@ -86,11 +86,23 @@ const SBT_WHEN = "projectOpen && build.sbt";
 const isMavenOptionFile = (path: string) =>
   /(?:^|[\\/])\.mvn[\\/](?:maven\.config|jvm\.config|extensions\.xml)$/.test(path);
 
+/**
+ * A `pom.xml`, an alternate `pom-*.xml`, or a POM of the model under another name: a `<module>` can
+ * name any `.xml` file.
+ */
+const isMavenBuildPom = (path: string) => {
+  if (!/\.xml$/i.test(path)) return false;
+  if (/(?:^|[\\/])pom(?:-[^\\/]+)?\.xml$/.test(path)) return true;
+  const { model, root } = useBuild.getState();
+  return mavenPomAtPath(model?.maven?.projects ?? [], root, path) !== null;
+};
+
 /** Build files whose creation / change / removal re-reads the model. */
 const isBuildFile = (path: string) =>
   isMavenOptionFile(path) ||
   isGradleBuildInput(path) ||
-  /(?:^|[\\/])(?:pom\.xml|mvnw(?:\.cmd)?|gradlew(?:\.bat)?|build\.sbt|project[\\/]build\.properties)$/.test(path) ||
+  isMavenBuildPom(path) ||
+  /(?:^|[\\/])(?:mvnw(?:\.cmd)?|gradlew(?:\.bat)?|build\.sbt|project[\\/]build\.properties)$/.test(path) ||
   isSbtDefinition(path);
 
 /** sbt's other build definition files; not the plugin file Metals writes there. */

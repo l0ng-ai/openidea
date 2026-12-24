@@ -521,4 +521,10 @@ describe("http highlighting", () => {
     expect(has("number", "1")).toBe(true);
     expect(has("meta", "# @name")).toBe(true);
   });
+
+  it("highlights >> and >>! response redirects as meta with or without a blank line", () => {
+    const t = tokens("GET /a\n>>! ./out.pdf\n\n### B\nGET /b\n\n>> ./out.json\n");
+    expect(t).toContainEqual(["meta", ">>! ./out.pdf"]);
+    expect(t).toContainEqual(["meta", ">> ./out.json"]);
+  });
 });

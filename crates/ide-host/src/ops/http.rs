@@ -152,6 +152,8 @@ async fn execute_http(
     let cancel_prepare = cancel.clone();
     let cookies = project.http_cookies.clone();
     let cookies_prepare = cookies.clone();
+    let history = project.http_history.clone();
+    let history_dir = history.dir().to_path_buf();
     // Scripts run on the blocking pool. The globals lock is not held across the send.
     let result = async {
         let prepared = blocking(move || {
@@ -180,6 +182,7 @@ async fn execute_http(
                     path.as_deref(),
                     &globals,
                     Some(cookies),
+                    Some(&history_dir),
                     &cancel,
                     move |e| {
                         let _ = channel.send(e);
@@ -187,21 +190,36 @@ async fn execute_http(
                 )
                 .await
             }
-            None => ide_http::execute_prepared(prepared, path.as_deref(), &globals, Some(cookies), &cancel).await,
+            None => {
+                ide_http::execute_prepared_with_history(
+                    prepared,
+                    path.as_deref(),
+                    &globals,
+                    Some(cookies),
+                    &history_dir,
+                    &cancel,
+                )
+                .await
+            }
         }
     }
     .await;
     host.end_request(request);
     let (exchange, delta) = result?;
     delta.apply(&mut project.http_globals.lock());
-    let history = project.http_history.clone();
     let saved = exchange.clone();
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = history.add(&saved) {
-            tracing::warn!("http history: {}", e.message);
-        }
-    });
+    if let Err(e) = blocking(move || history.add(&saved)).await {
+        tracing::warn!("http history: {}", e.message);
+    }
     Ok(exchange)
+}
+
+/// Saves the raw response body of history entry `id` to `target` (chosen via the save dialog).
+/// Returns the number of bytes written.
+#[command(trust = trusted)]
+pub async fn http_save_response(host: &Host, window: &str, id: String, target: IpcPath) -> IdeResult<f64> {
+    let history = host.project(window)?.http_history.clone();
+    blocking(move || history.save_response(&id, &target).map(|bytes| bytes as f64)).await
 }
 
 #[command(trust = trusted)]
@@ -631,6 +649,58 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_save_response_downloads_binary_response_from_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let payload = b"%PDF-1.7\n\x00\x01\xffreport".to_vec();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bytes = payload.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&bytes).await;
+        });
+
+        let text = format!("GET http://{addr}/report.pdf\n");
+        let file = root.join("api.http");
+        std::fs::write(&file, &text).unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        host.open_project("main", &root).unwrap();
+
+        let exchange = http_execute(
+            &host,
+            "main",
+            RequestId::next(),
+            Some(file.as_path().into()),
+            text,
+            0,
+            None,
+            None,
+            vec![],
+            None,
+        )
+        .await
+        .unwrap();
+
+        let response = exchange.response.as_ref().unwrap();
+        assert!(response.body.is_none());
+        assert!(response.raw_body_saved);
+
+        let dest = tmp.path().join("downloads/report.pdf");
+        let written = http_save_response(&host, "main", exchange.entry.id, dest.as_path().into()).await.unwrap();
+        assert_eq!(written as usize, payload.len());
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn http_execute_stream_emits_events_and_keeps_stopped_response_in_history() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("project");
@@ -773,5 +843,6 @@ ide_command::domain!(
     http_history_get,
     http_requests,
     http_run_steps,
+    http_save_response,
     http_variable_definitions,
 );

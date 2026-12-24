@@ -1874,6 +1874,47 @@ fn replaced_folder_drops_old_files_after_a_warm_start() {
 }
 
 #[test]
+fn files_below_folders_that_left_are_told_until_the_index_hears_of_it() {
+    let fx = Fixture::new(&[
+        (".gitignore", "*.log\n"),
+        ("a/x.txt", "x"),
+        ("a/deep/y.txt", "y"),
+        ("a/z.log", "z"),
+        ("ab/k.txt", "k"),
+        ("c/w.txt", "w"),
+    ]);
+    let idx = fx.open();
+    let paths = |rel: &[&str]| rel.iter().map(|p| fx.root.join(p)).collect::<Vec<_>>();
+    let below = |folders: &[&str], limit| {
+        idx.files_below(&paths(folders), limit).map(|mut files| {
+            files.sort();
+            files
+        })
+    };
+    std::fs::rename(fx.root.join("a"), fx.root.join("b")).unwrap();
+    assert_eq!(below(&["a"], 2), Some(paths(&["a/deep/y.txt", "a/x.txt"])));
+    assert_eq!(below(&["a"], 1), None, "past the limit");
+    assert_eq!(below(&["a", "a/deep", "a/x.txt", "c"], 9), Some(paths(&["a/deep/y.txt", "a/x.txt", "c/w.txt"])));
+    assert_eq!(below(&["b", "c/w.txt", "nowhere"], 9), Some(Vec::new()));
+    let writing = idx.shared.data.write();
+    assert_eq!(idx.files_below(&paths(&["a"]), 9), None, "the index is busy");
+    drop(writing);
+    idx.update(&paths(&["b"]), &paths(&["a"]));
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(below(&["a"], 9), Some(Vec::new()));
+}
+
+#[test]
+fn files_below_a_folder_holding_a_content_root_are_told() {
+    let fx = Fixture::new(&[("member/x.txt", "x"), ("other/y.txt", "y")]);
+    let idx = fx.open();
+    let folders = vec![fx.root.join("member"), fx.root.join("other")];
+    idx.set_scope(IndexRoots { include_root: false, folders, ..Default::default() }, Vec::new());
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(idx.files_below(&[fx.root.join("member")], 9), Some(vec![fx.root.join("member/x.txt")]));
+}
+
+#[test]
 fn folder_moved_into_place_drops_files_only_the_old_one_had() {
     let fx = replaced_folder_fixture();
     fx.write("new/b/x.txt", "x2");

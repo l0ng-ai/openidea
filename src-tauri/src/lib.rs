@@ -153,7 +153,16 @@ pub fn run() {
     #[cfg(debug_assertions)]
     export_bindings(&builder);
 
-    let app = tauri::Builder::default().manage(WindowsState::default());
+    let app = tauri::Builder::default().manage(WindowsState::default()).channel_interceptor(
+        |_webview, _callback, _index, body| {
+            ipc_trace::note_channel(match body {
+                tauri::ipc::InvokeResponseBody::Json(json) => json.len(),
+                tauri::ipc::InvokeResponseBody::Raw(bytes) => bytes.len(),
+            });
+            // Not handled here: the channel sends it as usual.
+            false
+        },
+    );
     // Single instance first: a second launch focuses this one and opens its path argument.
     // Debug builds have a separate identifier per worktree.
     let app = app.plugin(tauri_plugin_single_instance::init(windows::on_second_instance));
