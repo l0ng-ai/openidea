@@ -58,7 +58,7 @@ Right-click a dependency for **Jump to Source** (`F4`), which opens the module's
 
 ### Reloading after changes
 
-When you edit a POM in the editor, the tool window shows **Build files changed since the last reload** with a **Load Maven Changes** button. When build files change outside the editor (a `git pull`, another tool), the Maven project reloads on its own.
+When you edit a POM in the editor, the tool window shows **Build files changed since the last reload** with a **Load Maven Changes** button. When build files change outside the editor (a `git pull`, another tool), the Maven project reloads on its own. A top-level project whose files and settings are the same as in one of the last ten different syncs, for example after switching back to a branch, gets the results of that sync without running Maven, and the sync output says so. Projects that depend on SNAPSHOTs from outside the project or declare version ranges always run Maven, and so does **Reload All Maven Projects**.
 
 ### Editor support in `pom.xml`
 

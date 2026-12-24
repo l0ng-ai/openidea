@@ -4530,6 +4530,7 @@ dependencies = [
  "dirs 6.0.0",
  "dunce",
  "encoding_rs",
+ "flate2",
  "ide-core",
  "rayon",
  "roxmltree",
