@@ -7,16 +7,20 @@ import { setMachineRoute } from "@/platform/tauriCore";
 import { loadPhoneZoom, PHONE_ZOOM_KEY, resetPhoneZoomForTests, savePhoneZoom } from "@/platform/zoom";
 
 const mocks = vi.hoisted(() => ({
+  tauri: false,
   settingsSet: vi.fn(),
+  settingsGetGlobal: vi.fn(),
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   return {
     ...real,
+    isTauri: () => mocks.tauri,
     commands: {
       ...real.commands,
       settingsSet: (...args: unknown[]) => mocks.settingsSet(...args),
+      settingsGetGlobal: (...args: unknown[]) => mocks.settingsGetGlobal(...args),
     },
   };
 });
@@ -24,18 +28,20 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import { applyAppearanceOptions, zoomActions } from "../appearanceRuntime";
 import { SettingsDialog } from "../dialog/SettingsDialog";
 import { validateSettings } from "../model/schema";
-import { closeSettings, openSettings } from "../model/staging";
+import { closeSettings, openSettings, useSettingsDialog } from "../model/staging";
 import { registerBuiltinPages } from "../pages/registry";
 
 let unregisterPages: (() => void) | undefined;
 
 beforeEach(() => {
   localStorage.clear();
+  mocks.tauri = false;
   mocks.settingsSet.mockReset();
+  mocks.settingsGetGlobal.mockReset().mockResolvedValue({});
   setCommandsRunElsewhere(true);
   setMachineRoute(() => null);
   useFormFactor.setState({ formFactor: "phone", touch: true });
-  useProject.setState({ settings: { appearance: { zoom: 175 } } as never });
+  useProject.setState({ project: null, settings: { appearance: { zoom: 175 } } as never });
   resetPhoneZoomForTests();
   document.documentElement.style.removeProperty("zoom");
   document.documentElement.style.removeProperty("--phone-zoom");
@@ -128,5 +134,37 @@ describe("mobile device-local zoom", () => {
     expect(localStorage.getItem(PHONE_ZOOM_KEY)).toBe("125");
     expect(document.documentElement.style.zoom).toBe("1.25");
     expect(mocks.settingsSet).not.toHaveBeenCalled();
+  });
+
+  it("saves device-local phone zoom and closes immediately even when desktop settingsGetGlobal hangs", async () => {
+    mocks.tauri = true;
+    mocks.settingsGetGlobal.mockImplementation(() => new Promise(() => {}));
+    useProject.setState({
+      project: { name: "app", root: "/repo/app" } as never,
+      settings: { appearance: { zoom: 100 } } as never,
+    });
+
+    render(<SettingsDialog />);
+    await act(async () => openSettings("appearance"));
+    mocks.settingsGetGlobal.mockClear();
+
+    const dialog = screen.getByRole("dialog");
+    const appearanceItem = within(dialog).getByRole("treeitem", { name: "Appearance" });
+    fireEvent.mouseDown(appearanceItem);
+    fireEvent.click(appearanceItem);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Zoom" }));
+    fireEvent.click(screen.getByRole("option", { name: "125%" }));
+
+    const okButton = dialog.querySelector<HTMLButtonElement>("[data-dialog-default]")!;
+    await act(async () => {
+      fireEvent.click(okButton);
+    });
+
+    expect(mocks.settingsGetGlobal).not.toHaveBeenCalled();
+    expect(useSettingsDialog.getState().open).toBe(false);
+    expect(useSettingsDialog.getState().saving).toBe(false);
+    expect(localStorage.getItem(PHONE_ZOOM_KEY)).toBe("125");
+    expect(document.documentElement.style.zoom).toBe("1.25");
   });
 });
