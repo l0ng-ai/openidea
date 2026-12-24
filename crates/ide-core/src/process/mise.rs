@@ -66,7 +66,7 @@ pub fn resolve_mise_shim(cmd: &Command, cancel: Option<&CancellationToken>) -> O
         program.to_owned()
     };
     let parent = binary.parent()?;
-    if !parent.file_name()?.eq_ignore_ascii_case("shims") || !binary.is_file() {
+    if !super::is_shims_folder(parent.file_name()?) || !binary.is_file() {
         return None;
     }
     let home = var("HOME").or_else(|| var("USERPROFILE")).map(PathBuf::from);

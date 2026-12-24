@@ -142,7 +142,7 @@ pub(crate) fn pick_launch(
         .unwrap_or_default();
     let shim = (!inv.shell
         && (cfg!(windows) || command.as_bytes().get(1) == Some(&b':'))
-        && command.rsplit(['/', '\\']).nth(1).is_some_and(|dir| dir.eq_ignore_ascii_case("shims")))
+        && command.rsplit(['/', '\\']).nth(1).is_some_and(ide_core::process::is_shims_folder))
     .then_some(name);
     RunLaunch { tool, outputs, shell: inv.shell, shim }
 }
