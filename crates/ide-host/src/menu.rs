@@ -866,6 +866,8 @@ pub fn spec(os: Os) -> Vec<Entry> {
         SEP,
         act("java.jshellConsole", "JShell Console"),
         SEP,
+        act("markdown.exportHtml", "Export Markdown File to HTML…"),
+        SEP,
         act("ssh.startSession", "Start SSH Session…"),
         act("ssh.configurations", "SSH Configurations…"),
         sub(
