@@ -115,6 +115,8 @@ export interface AppearanceExtras {
   treeStickyScrollMaxRows: number;
   /** IDEA "Smooth scrolling" (Linux: WebKitGTK animates each mouse wheel step). */
   smoothScrolling: boolean;
+  /** macOS: distance of a mouse wheel step, in percent of the system's; the backend applies it. */
+  mouseWheelSpeed: number;
   fullPathInTitle: boolean;
   /** Project tabs of a window group take the width of their names instead of sharing the row. */
   projectTabsFitNames: boolean;
@@ -235,6 +237,7 @@ function validateMuted(raw: unknown): MutedNotificationValid[] {
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
 export const RECENT_PROJECTS_LIMIT = { min: 0, max: 200 } as const;
 export const HIBERNATE_TAB_MINUTES_LIMITS = { min: 1, max: 1440 } as const;
+export const MOUSE_WHEEL_SPEED = { min: 10, max: 400 } as const;
 export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
 /**
  * Range of the "Maximum number of folders" setting for sticky folders in trees.
@@ -260,6 +263,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   treeStickyScroll: false,
   treeStickyScrollMaxRows: 5,
   smoothScrolling: true,
+  mouseWheelSpeed: 100,
   fullPathInTitle: false,
   projectTabsFitNames: false,
   projectColorsInToolbar: true,
@@ -365,6 +369,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     treeStickyScroll: b("treeStickyScroll"),
     treeStickyScrollMaxRows: int(a.treeStickyScrollMaxRows, d.treeStickyScrollMaxRows, TREE_STICKY_MAX_ROWS),
     smoothScrolling: b("smoothScrolling"),
+    mouseWheelSpeed: int(a.mouseWheelSpeed, d.mouseWheelSpeed, MOUSE_WHEEL_SPEED),
     fullPathInTitle: b("fullPathInTitle"),
     projectTabsFitNames: b("projectTabsFitNames"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
