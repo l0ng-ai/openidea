@@ -3537,3 +3537,85 @@ fn order_maven_reactors_deps_first_orders_upstream_before_dependents() {
     assert!(pos("z-base") < pos("a-mid"), "{ordered:?}");
     assert!(pos("z-base") < pos("c1") && pos("z-base") < pos("c2"), "{ordered:?}");
 }
+
+/// A `core` reactor of `common` ← `x`, `y`, and an `app` of its own that uses `x` and `y`.
+fn linked_modules() -> Option<Fixture> {
+    let core = standalone_pom("core", "1", &[]).replace(
+        "</project>",
+        "<packaging>pom</packaging><modules><module>common</module><module>x</module><module>y</module></modules></project>",
+    );
+    let projects = [("core", core), ("app", standalone_pom("app", "1", &["x:1", "y:1"]))];
+    let user = |name: &str| {
+        let class = name.to_uppercase();
+        format!("package {name};\npublic class {class} {{ public static String name() {{ return c.C.name(); }} }}\n")
+    };
+    workspace(
+        &projects,
+        &[],
+        &[
+            ("core/common/pom.xml", &standalone_pom("common", "1", &[])),
+            ("core/x/pom.xml", &standalone_pom("x", "1", &["common:1"])),
+            ("core/y/pom.xml", &standalone_pom("y", "1", &["common:1"])),
+            ("core/common/src/main/java/c/C.java", CORE_SRC),
+            ("core/x/src/main/java/x/X.java", &user("x")),
+            ("core/y/src/main/java/y/Y.java", &user("y")),
+            ("app/src/main/java/a/A.java", &main_class("", "x.X.name() + y.Y.name()")),
+        ],
+    )
+}
+
+#[test]
+fn a_rebuild_builds_each_linked_module_once() {
+    let Some(f) = linked_modules() else { return };
+    f.steps_of_launch();
+    for target in
+        [Target::Launch { module: &f.root.join("app"), test: false, include_provided: false }, Target::Project]
+    {
+        f.steps();
+        let on_event = |e: BuildEvent| f.events.lock().unwrap().push(e);
+        let built = f.java_build(&[]).build(target, BuildKind::Rebuild, &CancellationToken::new(), &on_event);
+        let Ok(Built::Done(built)) = built else { panic!("not built") };
+        assert_eq!(built.failure, None, "{:?}", built.messages);
+        let mut steps = f.steps();
+        steps.retain(|s| s.starts_with("javac"));
+        steps.sort();
+        assert_eq!(steps, ["app", "common", "x", "y"].map(|m| format!("javac {m} (main, 1 file)")));
+    }
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+}
+
+#[test]
+fn a_rebuilt_launch_prepares_each_linked_reactor_once() {
+    let Some(f) = linked_modules() else { return };
+    f.steps_of_launch();
+    let on_event = |e: BuildEvent| f.events.lock().unwrap().push(e);
+    let app = f.root.join("app");
+    let target = Target::Launch { module: &app, test: false, include_provided: false };
+    let built = f.java_build(&[]).build(target, BuildKind::Rebuild, &CancellationToken::new(), &on_event);
+    let Ok(Built::Done(built)) = built else { panic!("not built") };
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    let steps = f.steps();
+    assert_eq!(steps.iter().filter(|s| !s.starts_with("javac")).count(), 2, "{steps:?}");
+    assert_eq!(run_app(&built.class_paths), "workspaceworkspace");
+}
+
+#[test]
+fn a_change_in_a_shared_linked_module_reaches_every_user() {
+    let Some(f) = linked_modules() else { return };
+    f.steps_of_launch();
+    let constant = |v: &str| {
+        format!(
+            "package c;\npublic class C {{ public static final String V = \"{v}\"; public static String name() {{ return V; }} }}\n"
+        )
+    };
+    f.write("core/common/src/main/java/c/C.java", &constant("1"));
+    f.write(
+        "core/y/src/main/java/y/Y.java",
+        "package y;\npublic class Y { public static String name() { return c.C.V; } }\n",
+    );
+    f.steps_of_launch();
+    assert_eq!(run_app(&f.launch(false).class_paths), "11");
+    f.write("core/common/src/main/java/c/C.java", &constant("22"));
+    f.steps_of_launch();
+    assert_eq!(run_app(&f.launch(false).class_paths), "2222");
+}
