@@ -29,8 +29,10 @@ export const horizontalScrollHold = [
       }
 
       private edge(): number {
-        const { scrollLeft, clientWidth, scrollWidth } = this.view.scrollDOM;
-        if (scrollLeft <= 0 || scrollWidth <= clientWidth) return 0;
+        const { scrollLeft } = this.view.scrollDOM;
+        if (scrollLeft <= 0) return 0;
+        const { clientWidth, scrollWidth } = this.view.scrollDOM;
+        if (scrollWidth <= clientWidth) return 0;
         // Clamp to the current scrollWidth so elastic overscroll or fractional scrollLeft
         // cannot push the 1px spacer past the end and grow the scroll range (#7270).
         return Math.max(0, Math.min(Math.ceil(scrollLeft + clientWidth), scrollWidth) - 1);

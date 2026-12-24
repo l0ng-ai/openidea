@@ -27,7 +27,7 @@ import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
-import { wheelZoomStep } from "@/platform/wheelZoom";
+import { installSurfaceWheelZoom } from "@/platform/surfaceWheelZoom";
 import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { Scrollbar, hideNativeScrollbar, selectableText } from "@/ui";
 import { isMarkdownPath, isMdxPath } from "../../fileKinds";
@@ -486,19 +486,15 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   useEffect(() => {
     const root = scrollRef.current;
     if (!root) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!editorPrefs().general.wheelZoom) return;
-      const zoom = wheelZoomStep(e);
-      if (zoom === null) return;
-      if ((e.target as Element | null)?.closest?.('[data-zoomed="true"]')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (zoom) stepZoom(zoom);
-    };
-    root.addEventListener("wheel", onWheel, { capture: true, passive: false });
+
+    const releaseWheel = installSurfaceWheelZoom(
+      root,
+      stepZoom,
+      (e) => !!(e.target as Element | null)?.closest?.('[data-zoomed="true"]'),
+    );
     const release = registerFontZoomSurface(root, stepZoom);
     return () => {
-      root.removeEventListener("wheel", onWheel, { capture: true });
+      releaseWheel();
       release();
       const focused = document.activeElement;
       if (!focused || focused === document.body || root.contains(focused)) setContext("markdownPreviewFocus", false);

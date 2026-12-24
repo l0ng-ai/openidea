@@ -24,7 +24,7 @@ import { useTabs } from "@/editor/core/controller";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useEditorFontSize } from "@/workbench/presentationMode";
 import { useProject } from "@/platform/project";
-import { wheelZoomStep } from "@/platform/wheelZoom";
+import { installSurfaceWheelZoom } from "@/platform/surfaceWheelZoom";
 import { FontZoomIndicator } from "@/ui";
 import { registerFontZoomSurface, useEditorTabId } from "@/workbench/contributions";
 
@@ -225,17 +225,10 @@ export function useDiffFontZoomSurface(
     const el = ref.current;
     if (!enabled || ownedByParent || !el) return;
     const releaseSurface = registerFontZoomSurface(el, step);
-    const onWheel = (e: WheelEvent) => {
-      if (!editorPrefs().general.wheelZoom) return;
-      const zoom = wheelZoomStep(e);
-      if (zoom === null) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (zoom) step(zoom);
-    };
-    el.addEventListener("wheel", onWheel, { capture: true, passive: false });
+
+    const releaseWheel = installSurfaceWheelZoom(el, step);
     return () => {
-      el.removeEventListener("wheel", onWheel, { capture: true });
+      releaseWheel();
       releaseSurface();
     };
   }, [ref, enabled, ownedByParent, step]);

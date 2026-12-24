@@ -72,7 +72,7 @@ import {
   type TerminalFontSettings,
   MIN_CONTRAST_RATIO,
 } from "./theme";
-import { wheelZoomStep } from "@/platform/wheelZoom";
+import { installSurfaceWheelZoom } from "@/platform/surfaceWheelZoom";
 import { createXterm } from "./xterm";
 
 export const ACTIVE_SEARCH_DECORATION_CLASS = "xterm-find-active-result-decoration";
@@ -627,18 +627,9 @@ export class TerminalSession {
       { dispose: installTerminalDrop(this.host, (text) => this.paste(text), this.clipboardTarget) },
     );
     this.host.addEventListener("mousedown", this.onMiddleClick);
-    this.host.addEventListener("wheel", this.onWheelZoom, { capture: true, passive: false });
+    this.disposables.push({ dispose: installSurfaceWheelZoom(this.host, (delta) => this.stepFontSize(delta)) });
     this.disposables.push({ dispose: registerFontZoomSurface(this.host, (delta) => this.stepFontSize(delta)) });
   }
-
-  private onWheelZoom = (e: WheelEvent) => {
-    if (!editorPrefs().general.wheelZoom) return;
-    const zoom = wheelZoomStep(e);
-    if (zoom === null) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (zoom) this.stepFontSize(zoom);
-  };
 
   private onMiddleClick = (e: MouseEvent) => {
     if (e.button !== 1 || !workflowSettings().terminal.pasteOnMiddleClick) return;
@@ -1440,7 +1431,6 @@ export class TerminalSession {
     this.pendingInput = "";
     this.resizeObserver?.disconnect();
     this.host.removeEventListener("mousedown", this.onMiddleClick);
-    this.host.removeEventListener("wheel", this.onWheelZoom, { capture: true });
     // A session with an owner (`onExit`) is ended by that owner.
     if (this.ptyId !== null && !this.opts.command?.onExit) endPty(this.ptyId, kill, this.desktopPty);
     this.ptyId = null;

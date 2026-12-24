@@ -102,14 +102,8 @@ class OverviewLane {
       this.scheduleMarksLater();
       return;
     }
-    if (
-      u.docChanged ||
-      u.heightChanged ||
-      u.viewportChanged ||
-      u.selectionSet ||
-      u.startState.facet(scrollbarMarks) !== u.state.facet(scrollbarMarks)
-    )
-      this.schedule();
+    // A viewport-only update moves the thumb, but every mark is in document coordinates.
+    if (u.selectionSet || u.startState.facet(scrollbarMarks) !== u.state.facet(scrollbarMarks)) this.schedule();
   }
 
   /** Recomputes the marks once a resize burst has stopped instead of on every step of it. */

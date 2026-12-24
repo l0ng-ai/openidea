@@ -19,7 +19,33 @@ index db9d5491d5d5ffba46c85d822f0bc75d15ecebc4..8d3637e4dd4d12053e08e6b27ee70b52
 +            skipped = skipped.slice();
          }
          return new ParseContext(this.parser, newState, fragments, tree, treeLen, viewport, skipped, this.scheduleOn);
-@@ -1891,7 +1894,7 @@ const bracketMatcher = view.ViewPlugin.fromClass(class {
+@@ -541,7 +544,8 @@
+         return new LanguageState(newCx);
+     }
+     static init(state) {
+-        let vpTo = Math.min(3000 /* Work.InitViewport */, state.doc.length);
++        // Cover the first few screens of Python before the first idle callback.
++        let vpTo = Math.min(state.facet(language).name == "python" ? 8000 : 3000 /* Work.InitViewport */, state.doc.length);
+         let parseState = ParseContext.create(state.facet(language).parser, state, { from: 0, to: vpTo });
+         if (!parseState.work(20 /* Work.Apply */, vpTo))
+             parseState.takeTree();
+@@ -615,10 +619,13 @@
+         if (field.tree == field.context.tree && field.context.isDone(vpTo + 100000 /* Work.MaxParseAhead */))
+             return;
+         let endTime = Date.now() + Math.min(this.chunkBudget, 100 /* Work.Slice */, deadline && !isInputPending ? Math.max(25 /* Work.MinSlice */, deadline.timeRemaining() - 5) : 1e9);
+-        let viewportFirst = field.context.treeLen < vpTo && state.doc.length > vpTo + 1000;
++        // Publish a short Python lookahead before the 100k background pass. A
++        // viewport-only tree can already be behind by the next idle callback.
++        let python = state.facet(language).name == "python";
++        let viewportFirst = field.context.treeLen < vpTo + (python ? 8000 : 0) && state.doc.length > vpTo + 1000;
+         let done = field.context.work(() => {
+             return isInputPending && isInputPending() || Date.now() > endTime;
+-        }, vpTo + (viewportFirst ? 0 : 100000 /* Work.MaxParseAhead */));
++        }, vpTo + (viewportFirst ? (python ? 16000 : 0) : 100000 /* Work.MaxParseAhead */));
+         this.chunkBudget -= Date.now() - now;
+         if (done || this.chunkBudget <= 0) {
+             field.context.takeTree();
+@@ -1891,7 +1898,7 @@ const bracketMatcher = view.ViewPlugin.fromClass(class {
          this.decorations = bracketDeco(view.state);
      }
      update(update) {
@@ -49,7 +75,33 @@ index 32c1054f848d845ab8b9a71ff406bb59cca2ceb3..8cf64f5cd7298ba67fe01d9c19d26265
 +            skipped = skipped.slice();
          }
          return new ParseContext(this.parser, newState, fragments, tree, treeLen, viewport, skipped, this.scheduleOn);
-@@ -1890,7 +1893,7 @@ const bracketMatcher = /*@__PURE__*/ViewPlugin.fromClass(class {
+@@ -540,7 +543,8 @@
+         return new LanguageState(newCx);
+     }
+     static init(state) {
+-        let vpTo = Math.min(3000 /* Work.InitViewport */, state.doc.length);
++        // Cover the first few screens of Python before the first idle callback.
++        let vpTo = Math.min(state.facet(language).name == "python" ? 8000 : 3000 /* Work.InitViewport */, state.doc.length);
+         let parseState = ParseContext.create(state.facet(language).parser, state, { from: 0, to: vpTo });
+         if (!parseState.work(20 /* Work.Apply */, vpTo))
+             parseState.takeTree();
+@@ -614,10 +618,13 @@
+         if (field.tree == field.context.tree && field.context.isDone(vpTo + 100000 /* Work.MaxParseAhead */))
+             return;
+         let endTime = Date.now() + Math.min(this.chunkBudget, 100 /* Work.Slice */, deadline && !isInputPending ? Math.max(25 /* Work.MinSlice */, deadline.timeRemaining() - 5) : 1e9);
+-        let viewportFirst = field.context.treeLen < vpTo && state.doc.length > vpTo + 1000;
++        // Publish a short Python lookahead before the 100k background pass. A
++        // viewport-only tree can already be behind by the next idle callback.
++        let python = state.facet(language).name == "python";
++        let viewportFirst = field.context.treeLen < vpTo + (python ? 8000 : 0) && state.doc.length > vpTo + 1000;
+         let done = field.context.work(() => {
+             return isInputPending && isInputPending() || Date.now() > endTime;
+-        }, vpTo + (viewportFirst ? 0 : 100000 /* Work.MaxParseAhead */));
++        }, vpTo + (viewportFirst ? (python ? 16000 : 0) : 100000 /* Work.MaxParseAhead */));
+         this.chunkBudget -= Date.now() - now;
+         if (done || this.chunkBudget <= 0) {
+             field.context.takeTree();
+@@ -1890,7 +1897,7 @@ const bracketMatcher = /*@__PURE__*/ViewPlugin.fromClass(class {
          this.decorations = bracketDeco(view.state);
      }
      update(update) {

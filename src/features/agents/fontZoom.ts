@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { create } from "zustand";
-import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily, uiFontFamily } from "@/platform/fonts";
 import { useProject } from "@/platform/project";
 import { registerFontZoomSurface, useEditorTabId, usePaneShown } from "@/workbench/contributions";
-import { wheelZoomStep } from "@/platform/wheelZoom";
+import { installSurfaceWheelZoom } from "@/platform/surfaceWheelZoom";
 import { useAgentSettings } from "@/platform/agentSettings";
 
 const MIN_FONT_ZOOM = -6;
@@ -131,18 +130,11 @@ export function useAgentFontZoomSurface(
   useEffect(() => {
     const el = ref.current;
     if (!active || !el) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!editorPrefs().general.wheelZoom) return;
-      const zoom = wheelZoomStep(e);
-      if (zoom === null) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (zoom) stepSurface(zoom);
-    };
-    el.addEventListener("wheel", onWheel, { capture: true, passive: false });
+
+    const releaseWheel = installSurfaceWheelZoom(el, stepSurface);
     const release = registerFontZoomSurface(el, stepSurface, { isolated: true });
     return () => {
-      el.removeEventListener("wheel", onWheel, { capture: true });
+      releaseWheel();
       release();
     };
   }, [ref, active, stepSurface]);

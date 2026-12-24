@@ -241,9 +241,8 @@ function xAtOffset(inner: HTMLElement, offset: number): number {
   return range.getBoundingClientRect().right;
 }
 
-export function readEditorTopLayout(view: EditorView) {
+export function readEditorTopLayout(view: EditorView, viewport = view.scrollDOM.getBoundingClientRect()) {
   const scroller = view.scrollDOM;
-  const viewport = scroller.getBoundingClientRect();
   const gutters = view.dom.querySelector(".cm-gutters")?.getBoundingClientRect();
   const numbers = view.dom.querySelector(".cm-lineNumbers")?.getBoundingClientRect();
   const overview = view.dom.querySelector(".cm-openidea-overview")?.getBoundingClientRect();
@@ -287,6 +286,7 @@ class StickyScroll {
   private scheduled = false;
   private selectionDirty = true;
   private scrollLeft = 0;
+  private readonly headers = new Map<number, number[]>();
 
   constructor(private view: EditorView) {
     this.dom = document.createElement("div");
@@ -300,6 +300,7 @@ class StickyScroll {
   }
 
   update(u: ViewUpdate) {
+    if (u.startState !== u.state) this.headers.clear();
     if (u.docChanged || u.selectionSet || u.geometryChanged) this.selectionDirty = true;
     if (
       u.docChanged ||
@@ -324,26 +325,41 @@ class StickyScroll {
       key: this,
       read: (view) => {
         this.scheduled = false;
-        const layout = readEditorTopLayout(view);
-        const scrollTop = view.scrollDOM.scrollTop;
-        const docOffset = view.documentTop - layout.viewport.top + scrollTop;
+        const viewport = view.scrollDOM.getBoundingClientRect();
+        const visibleTop = viewport.top - view.documentTop;
+        if (visibleTop <= 0) return null;
         const lh = view.defaultLineHeight;
-        if (scrollTop - docOffset <= 0) return { lines: [] as number[], layout, scrollLeft: 0 };
         // n sticky rows cover the first n visible lines; they show the n outermost
         // headers of the first line below them, as long as it has that many.
         const lineBelow = (n: number) => {
-          const block = view.lineBlockAtHeight(Math.min(scrollTop - docOffset + n * lh + 1, view.contentHeight - 1));
+          const block = view.lineBlockAtHeight(Math.min(visibleTop + n * lh + 1, view.contentHeight - 1));
           return view.state.doc.lineAt(block.from).number;
         };
         let headers: number[] = [];
         for (let n = 1; n <= view.state.facet(stickyMaxLines); n++) {
-          const enclosing = enclosingHeaders(view.state, lineBelow(n));
+          // Consecutive frames often query the same lines. Keep only a few rows of scope lookups.
+          const line = lineBelow(n);
+          let enclosing = this.headers.get(line);
+          if (!enclosing) {
+            if (this.headers.size >= 2 * view.state.facet(stickyMaxLines)) this.headers.clear();
+            enclosing = enclosingHeaders(view.state, line);
+            this.headers.set(line, enclosing);
+          }
           if (enclosing.length < n) break;
           headers = enclosing.slice(0, n);
         }
-        return { lines: headers, layout, scrollLeft: view.scrollDOM.scrollLeft };
+        if (!headers.length) return null;
+        return { lines: headers, layout: readEditorTopLayout(view, viewport), scrollLeft: view.scrollDOM.scrollLeft };
       },
-      write: ({ lines, layout, scrollLeft }) => {
+      write: (result) => {
+        if (!result) {
+          if (!this.lines.length) return;
+          this.dom.style.display = "none";
+          this.lines = [];
+          this.renderedFrom = null;
+          return;
+        }
+        const { lines, layout, scrollLeft } = result;
         const state = this.view.state;
         const { top, left, width, rightInset, gutterWidth, numberWidth, numberLeft } = layout;
         const texts = lines.map((n) => (n <= state.doc.lines ? state.doc.line(n).text : ""));
@@ -362,12 +378,6 @@ class StickyScroll {
           sameSets(prev.highlights, highlights) &&
           texts.every((t, i) => t === prev.texts[i]) &&
           numbers.every((number, i) => number === prev.numbers[i]);
-        if (!lines.length) {
-          this.dom.style.display = "none";
-          this.lines = [];
-          this.renderedFrom = null;
-          return;
-        }
         this.dom.style.display = "";
         this.dom.style.top = `${top}px`;
         this.dom.style.left = `${left}px`;

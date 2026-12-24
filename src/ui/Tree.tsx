@@ -491,7 +491,7 @@ export function Tree<T>(props: TreeProps<T>) {
     estimateSize: () => rowHeight,
     paddingStart: padY,
     paddingEnd: padY,
-    overscan: 12,
+    overscan: TREE_OVERSCAN,
     getItemKey,
     observeElementRect: observeVisibleViewport,
     observeElementOffset: observeVisibleOffset,
@@ -520,18 +520,29 @@ export function Tree<T>(props: TreeProps<T>) {
       const dx =
         event.deltaX *
         (mode === WheelEvent.DOM_DELTA_PAGE ? tree.clientWidth : mode === WheelEvent.DOM_DELTA_LINE ? rowHeight : 1);
-      const { scrollTop, scrollLeft } = tree;
+      // Let WebKit carry small trackpad steps and momentum within the mounted rows.
+      // Large jumps and wheel events over the sibling scrollbar still need scrollNow.
+      const nativeStep =
+        isMacHost() &&
+        mode === WheelEvent.DOM_DELTA_PIXEL &&
+        !dx &&
+        Math.abs(dy) <= (TREE_OVERSCAN * rowHeight) / 2 &&
+        event.target instanceof Node &&
+        tree.contains(event.target);
       if (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1) {
         // Match the dominant axis over the recent gesture, including its momentum events.
         const time = event.timeStamp;
         recentWheel = recentWheel.filter((input) => time - input.time <= 200);
         recentWheel.push({ time, x: Math.abs(event.deltaX), y: Math.abs(event.deltaY) });
         const horizontal = recentWheel.reduce((sum, input) => sum + input.x - input.y, 0) > 0;
-        const moved = scrollNow(tree, scrollTop + (horizontal ? 0 : dy), scrollLeft + (horizontal ? dx : 0));
+        if (nativeStep && !horizontal) return;
+        const moved = scrollNow(tree, tree.scrollTop + (horizontal ? 0 : dy), tree.scrollLeft + (horizontal ? dx : 0));
         if (moved || (horizontal ? dy : dx)) event.preventDefault();
         return;
       }
-      if (!dy || (dy < 0 ? scrollTop <= 0 : scrollTop >= tree.scrollHeight - tree.clientHeight - 1)) return;
+      if (nativeStep || !dy) return;
+      const { scrollTop, scrollLeft } = tree;
+      if (dy < 0 ? scrollTop <= 0 : scrollTop >= tree.scrollHeight - tree.clientHeight - 1) return;
       if (scrollNow(tree, scrollTop + dy, scrollLeft + dx)) event.preventDefault();
     };
     wrap.addEventListener("wheel", onWheel, { passive: false });
@@ -1461,6 +1472,8 @@ const observeVisibleViewport: typeof observeElementRect = (instance, notify) =>
   observeElementRect(instance, (rect) => {
     if (rect.height || !instance.scrollElement?.closest("[hidden]")) notify(rect);
   });
+
+const TREE_OVERSCAN = 12;
 
 // A scroll can settle after its pane hides, when the browser reports scrollTop as zero.
 // That offset is read once the pane is shown, which may not send another scroll event.

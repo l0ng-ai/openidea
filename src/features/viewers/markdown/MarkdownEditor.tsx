@@ -25,7 +25,7 @@ import { editorController, useTabErrors, useTabs } from "@/editor/core/controlle
 import { Direction, EditorView } from "@codemirror/view";
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
-import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
+import { useEditorPrefs } from "@/platform/editorSettings";
 import { executeAction } from "@/platform/actions";
 import {
   useMarkdownPreviewFontSize,
@@ -103,7 +103,7 @@ import styles from "./Markdown.module.css";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { isVirtualUri } from "@/platform/virtualDocs";
-import { wheelZoomStep } from "@/platform/wheelZoom";
+import { installSurfaceWheelZoom } from "@/platform/surfaceWheelZoom";
 import { setContext } from "@/platform/context";
 import { iconNode } from "@/ui/iconNode";
 import { create } from "zustand";
@@ -1627,16 +1627,7 @@ function MarkdownPreview({
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!editorPrefs().general.wheelZoom) return;
-      const zoom = wheelZoomStep(e);
-      if (zoom === null) return;
-      // a zoomed-in diagram or image keeps the wheel for its own zoom
-      if ((e.target as Element | null)?.closest?.('[data-zoomed="true"]')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (zoom) stepZoom(zoom);
-    };
+
     const onPreviewWheel = (e: WheelEvent) => {
       if (
         e.defaultPrevented ||
@@ -1673,10 +1664,14 @@ function MarkdownPreview({
       root.scrollTop += e.deltaY;
     };
     root.addEventListener("wheel", onPreviewWheel, { passive: false });
-    root.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    const releaseWheel = installSurfaceWheelZoom(
+      root,
+      stepZoom,
+      (e) => !!(e.target as Element | null)?.closest?.('[data-zoomed="true"]'),
+    );
     const release = registerFontZoomSurface(root, stepZoom);
     return () => {
-      root.removeEventListener("wheel", onWheel, { capture: true });
+      releaseWheel();
       root.removeEventListener("wheel", onPreviewWheel);
       release();
       const focused = document.activeElement;

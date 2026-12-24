@@ -18,6 +18,13 @@ const distSection = (file: string) => {
 
 describe("@codemirror/view viewport cover margin patch", () => {
   for (const file of ["index.js", "index.cjs"]) {
+    it(`limits smaller batches to steady macOS WebKit scrolling in ${file}`, () => {
+      const section = distSection(file);
+      expect(section).toContain("browser.mac && browser.safari && !browser.ios && !this.scrollTarget");
+      expect(section).toContain("dTop == dBottom && step > 0 && step <= 150");
+      expect(section).toContain("compact ? Math.max(390, 2 * (150 + step)) : 1000");
+    });
+
     it(`keeps ${file}'s cover margin above the largest wheel step`, () => {
       const section = distSection(file);
       expect(section.match(/^\+.*Math\.max\(150 \/\* VP\.MinCoverMargin \*\//gm)?.length ?? 0).toBe(2);

@@ -1,7 +1,6 @@
 import { useEffect, type RefObject } from "react";
 import { create } from "zustand";
-import { editorPrefs } from "@/platform/editorSettings";
-import { wheelZoomStep } from "@/platform/wheelZoom";
+import { installSurfaceWheelZoom } from "@/platform/surfaceWheelZoom";
 import { registerFontZoomSurface } from "@/workbench/contributions";
 
 export const DOCUMENTATION_FONT_ZOOM_KEY = "openidea.lsp.documentationFontZoom";
@@ -48,18 +47,11 @@ export function useDocumentationFontZoomSurface(ref: RefObject<HTMLElement | nul
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!editorPrefs().general.wheelZoom) return;
-      const step = wheelZoomStep(e);
-      if (step === null) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (step) stepDocumentationFontZoom(step);
-    };
-    el.addEventListener("wheel", onWheel, { capture: true, passive: false });
+
+    const releaseWheel = installSurfaceWheelZoom(el, stepDocumentationFontZoom);
     const release = registerFontZoomSurface(el, stepDocumentationFontZoom);
     return () => {
-      el.removeEventListener("wheel", onWheel, { capture: true });
+      releaseWheel();
       release();
     };
   }, [ref]);

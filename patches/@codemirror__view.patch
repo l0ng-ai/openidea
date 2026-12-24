@@ -148,7 +148,40 @@ index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd
      }
      setScrollSpeed(sx, sy) {
          this.scrollSpeed = { x: sx, y: sy };
-@@ -6641,9 +6722,9 @@ class ViewState {
+@@ -6580,7 +6661,13 @@ class ViewState {
+         if (viewportChange) {
+             if (result & 2 /* UpdateFlag.Height */)
+                 result |= this.updateScaler();
+-            this.viewport = this.getViewport(bias, this.scrollTarget);
++            // On macOS WebKit a large batch of new lines and gutter markers can miss a
++            // high-refresh frame. For steady scrolling keep one step beyond the 150px
++            // cover margin. Jumps and resizing keep the normal buffer.
++            let step = Math.abs(dTop);
++            let compact = browser.mac && browser.safari && !browser.ios && !this.scrollTarget &&
++                dTop == dBottom && step > 0 && step <= 150;
++            this.viewport = this.getViewport(bias, this.scrollTarget, compact ? Math.max(390, 2 * (150 + step)) : 1000);
+             result |= this.updateForViewport();
+         }
+         if ((result & 2 /* UpdateFlag.Height */) || viewportChange)
+@@ -6604,13 +6691,13 @@ class ViewState {
+     }
+     get visibleTop() { return this.scaler.fromDOM(this.pixelViewport.top); }
+     get visibleBottom() { return this.scaler.fromDOM(this.pixelViewport.bottom); }
+-    getViewport(bias, scrollTarget) {
+-        // This will divide VP.Margin between the top and the
++    getViewport(bias, scrollTarget, margin = 1000 /* VP.Margin */) {
++        // This will divide the margin between the top and the
+         // bottom, depending on the bias (the change in viewport position
+         // since the last update). It'll hold a number between 0 and 1
+-        let marginTop = 0.5 - Math.max(-0.5, Math.min(0.5, bias / 1000 /* VP.Margin */ / 2));
++        let marginTop = 0.5 - Math.max(-0.5, Math.min(0.5, bias / margin / 2));
+         let map = this.heightMap, oracle = this.heightOracle;
+         let { visibleTop, visibleBottom } = this;
+-        let viewport = new Viewport(map.lineAt(visibleTop - marginTop * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).from, map.lineAt(visibleBottom + (1 - marginTop) * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).to);
++        let viewport = new Viewport(map.lineAt(visibleTop - marginTop * margin, QueryType.ByHeight, oracle, 0, 0).from, map.lineAt(visibleBottom + (1 - marginTop) * margin, QueryType.ByHeight, oracle, 0, 0).to);
+         // If scrollTarget is given, make sure the viewport includes that position
+         if (scrollTarget) {
+@@ -6641,9 +6728,9 @@ class ViewState {
          let { top } = this.heightMap.lineAt(from, QueryType.ByPos, this.heightOracle, 0, 0);
          let { bottom } = this.heightMap.lineAt(to, QueryType.ByPos, this.heightOracle, 0, 0);
          let { visibleTop, visibleBottom } = this;
@@ -160,7 +193,7 @@ index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd
              (top > visibleTop - 2 * 1000 /* VP.Margin */ && bottom < visibleBottom + 2 * 1000 /* VP.Margin */);
      }
      mapLineGaps(gaps, changes) {
-@@ -6699,6 +6780,14 @@ class ViewState {
+@@ -6699,6 +6786,14 @@ class ViewState {
              }
              gaps.push(gap);
          };
@@ -175,7 +208,7 @@ index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd
          let checkLine = (line) => {
              if (line.length < doubleMargin || line.type != exports.BlockType.Text)
                  return;
-@@ -6735,11 +6824,10 @@ class ViewState {
+@@ -6735,11 +6830,10 @@ class ViewState {
                      }
                  let pxLeft = this.pixelViewport.left + horizOffset, pxRight = this.pixelViewport.right + horizOffset;
                  let left, right;
@@ -191,7 +224,7 @@ index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -8826,7 +8914,12 @@ class EditorView {
+@@ -8826,7 +8920,12 @@ class EditorView {
      */
      focus() {
          this.observer.ignore(() => {
@@ -204,7 +237,7 @@ index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd
              this.docView.updateSelection();
          });
      }
-@@ -9840,7 +9933,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
+@@ -9840,7 +9939,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
@@ -215,16 +248,96 @@ index a16387f46d565aa3716de5650757b6d593683207..1a4b9b2d513780ea073becafda53f0bd
                      backgroundColor: "Highlight !important"
                  }
              } : {}
-@@ -11670,7 +11765,8 @@ const gutterView = ViewPlugin.fromClass(class {
+@@ -11670,7 +11771,9 @@ const gutterView = ViewPlugin.fromClass(class {
              // faster.
              let vpA = this.prevViewport, vpB = update.view.viewport;
              let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);
 -            this.syncGutters(vpOverlap < (vpB.to - vpB.from) * 0.8);
 +            // WebKitGTK paints a reinserted sticky gutter one frame late.
-+            this.syncGutters(browser.linux ? false : vpOverlap < (vpB.to - vpB.from) * 0.8);
++            let reuse = browser.mac && browser.safari && !browser.ios && !update.docChanged && vpOverlap > 0 && vpA.from != vpB.from;
++            this.syncGutters(!reuse && !browser.linux && vpOverlap < (vpB.to - vpB.from) * 0.8, reuse);
          }
          if (update.geometryChanged) {
              let min = (this.view.contentHeight / this.view.scaleY) + "px";
+@@ -11689,4 +11792,4 @@
+-    syncGutters(detach) {
++    syncGutters(detach, reuse = false) {
+         let after = this.dom.nextSibling;
+         if (detach) {
+             this.dom.remove();
+@@ -11695,7 +11798,7 @@
+         }
+         let lineClasses = state.RangeSet.iter(this.view.state.facet(gutterLineClass), this.view.viewport.from);
+         let classSet = [];
+-        let contexts = this.gutters.map(gutter => new UpdateContext(gutter, this.view.viewport, -this.view.documentPadding.top));
++        let contexts = this.gutters.map(gutter => new UpdateContext(gutter, this.view.viewport, -this.view.documentPadding.top, reuse));
+         for (let line of this.view.viewportLineBlocks) {
+             if (classSet.length)
+                 classSet = [];
+@@ -11798,15 +11901,38 @@
+     }
+ }
+ class UpdateContext {
+-    constructor(gutter, viewport, height) {
++    constructor(gutter, viewport, height, reuse) {
+         this.gutter = gutter;
+         this.height = height;
+         this.i = 0;
++        // Match overlapping rows by document position. Updating by array index
++        // otherwise replaces every line number and fold button on each scroll.
++        this.previous = reuse ? gutter.elements : null;
++        this.next = 0;
++        if (reuse)
++            gutter.elements = [];
+         this.cursor = state.RangeSet.iter(gutter.markers, viewport.from);
+     }
+     addElement(view, block, markers) {
+         let { gutter } = this, above = (block.top - this.height) / view.scaleY, height = block.height / view.scaleY;
+-        if (this.i == gutter.elements.length) {
++        if (this.previous) {
++            let row = this.previous[this.next];
++            while (row && row.from < block.from) {
++                this.discard(row);
++                row = this.previous[++this.next];
++            }
++            if (row && row.from == block.from) {
++                this.next++;
++                row.update(view, height, above, markers);
++                gutter.elements.push(row);
++            }
++            else {
++                let added = new GutterElement(view, height, above, markers);
++                gutter.elements.push(added);
++                gutter.dom.insertBefore(added.dom, row ? row.dom : null);
++            }
++        }
++        else if (this.i == gutter.elements.length) {
+             let newElt = new GutterElement(view, height, above, markers);
+             gutter.elements.push(newElt);
+             gutter.dom.appendChild(newElt.dom);
+@@ -11814,6 +11940,7 @@
+         else {
+             gutter.elements[this.i].update(view, height, above, markers);
+         }
++        gutter.elements[this.i].from = block.from;
+         this.height = block.bottom;
+         this.i++;
+     }
+@@ -11840,7 +11967,14 @@
+         if (markers)
+             this.addElement(view, block, markers);
+     }
++    discard(row) {
++        this.gutter.dom.removeChild(row.dom);
++        row.destroy();
++    }
+     finish() {
++        if (this.previous)
++            while (this.next < this.previous.length)
++                this.discard(this.previous[this.next++]);
+         let gutter = this.gutter;
+         while (gutter.elements.length > this.i) {
+             let last = gutter.elements.pop();
 diff --git a/dist/index.js b/dist/index.js
 index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3e884c30b 100644
 --- a/dist/index.js
@@ -375,7 +488,40 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3
      }
      setScrollSpeed(sx, sy) {
          this.scrollSpeed = { x: sx, y: sy };
-@@ -6636,9 +6717,9 @@ class ViewState {
+@@ -6575,7 +6656,13 @@ class ViewState {
+         if (viewportChange) {
+             if (result & 2 /* UpdateFlag.Height */)
+                 result |= this.updateScaler();
+-            this.viewport = this.getViewport(bias, this.scrollTarget);
++            // On macOS WebKit a large batch of new lines and gutter markers can miss a
++            // high-refresh frame. For steady scrolling keep one step beyond the 150px
++            // cover margin. Jumps and resizing keep the normal buffer.
++            let step = Math.abs(dTop);
++            let compact = browser.mac && browser.safari && !browser.ios && !this.scrollTarget &&
++                dTop == dBottom && step > 0 && step <= 150;
++            this.viewport = this.getViewport(bias, this.scrollTarget, compact ? Math.max(390, 2 * (150 + step)) : 1000);
+             result |= this.updateForViewport();
+         }
+         if ((result & 2 /* UpdateFlag.Height */) || viewportChange)
+@@ -6599,13 +6686,13 @@ class ViewState {
+     }
+     get visibleTop() { return this.scaler.fromDOM(this.pixelViewport.top); }
+     get visibleBottom() { return this.scaler.fromDOM(this.pixelViewport.bottom); }
+-    getViewport(bias, scrollTarget) {
+-        // This will divide VP.Margin between the top and the
++    getViewport(bias, scrollTarget, margin = 1000 /* VP.Margin */) {
++        // This will divide the margin between the top and the
+         // bottom, depending on the bias (the change in viewport position
+         // since the last update). It'll hold a number between 0 and 1
+-        let marginTop = 0.5 - Math.max(-0.5, Math.min(0.5, bias / 1000 /* VP.Margin */ / 2));
++        let marginTop = 0.5 - Math.max(-0.5, Math.min(0.5, bias / margin / 2));
+         let map = this.heightMap, oracle = this.heightOracle;
+         let { visibleTop, visibleBottom } = this;
+-        let viewport = new Viewport(map.lineAt(visibleTop - marginTop * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).from, map.lineAt(visibleBottom + (1 - marginTop) * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).to);
++        let viewport = new Viewport(map.lineAt(visibleTop - marginTop * margin, QueryType.ByHeight, oracle, 0, 0).from, map.lineAt(visibleBottom + (1 - marginTop) * margin, QueryType.ByHeight, oracle, 0, 0).to);
+         // If scrollTarget is given, make sure the viewport includes that position
+         if (scrollTarget) {
+@@ -6636,9 +6723,9 @@ class ViewState {
          let { top } = this.heightMap.lineAt(from, QueryType.ByPos, this.heightOracle, 0, 0);
          let { bottom } = this.heightMap.lineAt(to, QueryType.ByPos, this.heightOracle, 0, 0);
          let { visibleTop, visibleBottom } = this;
@@ -387,7 +533,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3
              (top > visibleTop - 2 * 1000 /* VP.Margin */ && bottom < visibleBottom + 2 * 1000 /* VP.Margin */);
      }
      mapLineGaps(gaps, changes) {
-@@ -6694,6 +6775,14 @@ class ViewState {
+@@ -6694,6 +6781,14 @@ class ViewState {
              }
              gaps.push(gap);
          };
@@ -402,7 +548,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3
          let checkLine = (line) => {
              if (line.length < doubleMargin || line.type != BlockType.Text)
                  return;
-@@ -6730,11 +6819,10 @@ class ViewState {
+@@ -6730,11 +6825,10 @@ class ViewState {
                      }
                  let pxLeft = this.pixelViewport.left + horizOffset, pxRight = this.pixelViewport.right + horizOffset;
                  let left, right;
@@ -418,7 +564,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -8821,7 +8909,12 @@ class EditorView {
+@@ -8821,7 +8915,12 @@ class EditorView {
      */
      focus() {
          this.observer.ignore(() => {
@@ -431,7 +577,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3
              this.docView.updateSelection();
          });
      }
-@@ -9835,7 +9928,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
+@@ -9835,7 +9934,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
@@ -442,13 +588,93 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4ca9646dde1bb05a3c4fee3b0a7c9fb3
                      backgroundColor: "Highlight !important"
                  }
              } : {}
-@@ -11665,7 +11760,8 @@ const gutterView = /*@__PURE__*/ViewPlugin.fromClass(class {
+@@ -11665,7 +11766,9 @@ const gutterView = /*@__PURE__*/ViewPlugin.fromClass(class {
              // faster.
              let vpA = this.prevViewport, vpB = update.view.viewport;
              let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);
 -            this.syncGutters(vpOverlap < (vpB.to - vpB.from) * 0.8);
 +            // WebKitGTK paints a reinserted sticky gutter one frame late.
-+            this.syncGutters(browser.linux ? false : vpOverlap < (vpB.to - vpB.from) * 0.8);
++            let reuse = browser.mac && browser.safari && !browser.ios && !update.docChanged && vpOverlap > 0 && vpA.from != vpB.from;
++            this.syncGutters(!reuse && !browser.linux && vpOverlap < (vpB.to - vpB.from) * 0.8, reuse);
          }
          if (update.geometryChanged) {
              let min = (this.view.contentHeight / this.view.scaleY) + "px";
+@@ -11684,4 +11787,4 @@
+-    syncGutters(detach) {
++    syncGutters(detach, reuse = false) {
+         let after = this.dom.nextSibling;
+         if (detach) {
+             this.dom.remove();
+@@ -11690,7 +11793,7 @@
+         }
+         let lineClasses = RangeSet.iter(this.view.state.facet(gutterLineClass), this.view.viewport.from);
+         let classSet = [];
+-        let contexts = this.gutters.map(gutter => new UpdateContext(gutter, this.view.viewport, -this.view.documentPadding.top));
++        let contexts = this.gutters.map(gutter => new UpdateContext(gutter, this.view.viewport, -this.view.documentPadding.top, reuse));
+         for (let line of this.view.viewportLineBlocks) {
+             if (classSet.length)
+                 classSet = [];
+@@ -11793,15 +11896,38 @@
+     }
+ }
+ class UpdateContext {
+-    constructor(gutter, viewport, height) {
++    constructor(gutter, viewport, height, reuse) {
+         this.gutter = gutter;
+         this.height = height;
+         this.i = 0;
++        // Match overlapping rows by document position. Updating by array index
++        // otherwise replaces every line number and fold button on each scroll.
++        this.previous = reuse ? gutter.elements : null;
++        this.next = 0;
++        if (reuse)
++            gutter.elements = [];
+         this.cursor = RangeSet.iter(gutter.markers, viewport.from);
+     }
+     addElement(view, block, markers) {
+         let { gutter } = this, above = (block.top - this.height) / view.scaleY, height = block.height / view.scaleY;
+-        if (this.i == gutter.elements.length) {
++        if (this.previous) {
++            let row = this.previous[this.next];
++            while (row && row.from < block.from) {
++                this.discard(row);
++                row = this.previous[++this.next];
++            }
++            if (row && row.from == block.from) {
++                this.next++;
++                row.update(view, height, above, markers);
++                gutter.elements.push(row);
++            }
++            else {
++                let added = new GutterElement(view, height, above, markers);
++                gutter.elements.push(added);
++                gutter.dom.insertBefore(added.dom, row ? row.dom : null);
++            }
++        }
++        else if (this.i == gutter.elements.length) {
+             let newElt = new GutterElement(view, height, above, markers);
+             gutter.elements.push(newElt);
+             gutter.dom.appendChild(newElt.dom);
+@@ -11809,6 +11935,7 @@
+         else {
+             gutter.elements[this.i].update(view, height, above, markers);
+         }
++        gutter.elements[this.i].from = block.from;
+         this.height = block.bottom;
+         this.i++;
+     }
+@@ -11835,7 +11962,14 @@
+         if (markers)
+             this.addElement(view, block, markers);
+     }
++    discard(row) {
++        this.gutter.dom.removeChild(row.dom);
++        row.destroy();
++    }
+     finish() {
++        if (this.previous)
++            while (this.next < this.previous.length)
++                this.discard(this.previous[this.next++]);
+         let gutter = this.gutter;
+         while (gutter.elements.length > this.i) {
+             let last = gutter.elements.pop();

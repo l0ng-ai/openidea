@@ -232,6 +232,22 @@ test("a replacement tree starts at the top when its first refill can scroll", as
   await expect.poll(() => tree.evaluate((element) => element.scrollTop)).toBe(0);
 });
 
+test("macOS leaves small vertical trackpad steps to the browser", async ({ page }) => {
+  const tree = await open(page);
+  const result = await tree.evaluate((element) => {
+    const wheel = (deltaY: number) =>
+      element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY }));
+    const native = wheel(4.5);
+    const beforeJump = element.scrollTop;
+    const jump = wheel(1000);
+    return { native, beforeJump, jump, afterJump: element.scrollTop };
+  });
+  expect(result).toEqual({ native: true, beforeJump: 0, jump: false, afterJump: 1000 });
+  await tree.hover();
+  await page.mouse.wheel(0, 40);
+  await expect.poll(() => tree.evaluate((element) => element.scrollTop)).toBeGreaterThan(1000);
+});
+
 test("large wheel and thumb jumps keep the viewport covered", async ({ page }) => {
   await page.goto("/e2e/treeWidth.html?large");
   const tree = page.getByRole("tree", { name: "Width fixture" });

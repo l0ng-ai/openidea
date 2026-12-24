@@ -248,8 +248,8 @@ export const openideaTheme = EditorView.theme({
     lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
   },
   // Paint the editor's opaque background onto the composited scroll layer so Chromium/WebView2 keeps LCD subpixel text.
-  // No horizontal bounce: it pulls the gutter away from the edge.
-  ".cm-scroller": { overscrollBehavior: "none contain", backgroundColor: "inherit" },
+  // Keep the gutter and file edges fixed during macOS trackpad overscroll.
+  ".cm-scroller": { overscrollBehavior: "none", backgroundColor: "inherit" },
   ".cm-content": {
     // no top padding: the first line starts at the top edge, as in IDEA, and so does its selection
     padding: "0 0 8px 0",
