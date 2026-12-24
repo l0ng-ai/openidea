@@ -35,6 +35,7 @@ import { useLabelMatch, usePageContext, useSearchQuery, useSetting, useSettingsF
 import {
   HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
+  MOUSE_WHEEL_SPEED,
   PROJECT_COLOR_STRENGTH,
   RECENT_PROJECTS_LIMIT,
   TREE_STICKY_MAX_ROWS,
@@ -537,6 +538,32 @@ function SmoothScrollingRow() {
       label="Smooth scrolling"
       hint={smoothScrollingHint(wayland, webkitVersion)}
     />
+  );
+}
+
+/** macOS desktop only: the native side scales the wheel steps before the page sees them. */
+export function MouseWheelSpeedRow() {
+  const macos = usePlatform((s) => s.os === "macos");
+  const [speed, setSpeed] = useSetting<number>("appearance.mouseWheelSpeed");
+  const id = useId();
+  if (!isTauri() || !macos) return null;
+  return (
+    <Row
+      label="Mouse wheel scrolling speed"
+      hint="How far each wheel step scrolls. Trackpad and Magic Mouse scrolling doesn't change"
+      htmlFor={id}
+    >
+      <NumberInput
+        id={id}
+        value={speed}
+        min={MOUSE_WHEEL_SPEED.min}
+        max={MOUSE_WHEEL_SPEED.max}
+        integer
+        unit="%"
+        aria-label="Mouse wheel scrolling speed"
+        onChange={setSpeed}
+      />
+    </Row>
   );
 }
 
@@ -1508,6 +1535,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Smooth scrolling",
             keywords: ["mouse wheel", "scroll animation"],
             component: SmoothScrollingRow,
+          },
+          {
+            kind: "custom",
+            label: "Mouse wheel scrolling speed",
+            keywords: ["scroll speed", "scroll sensitivity"],
+            component: MouseWheelSpeedRow,
           },
           {
             kind: "custom",

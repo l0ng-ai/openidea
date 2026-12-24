@@ -41,6 +41,11 @@ pub(crate) fn with_ide_options(mut args: Vec<String>, options: &[String], heap_m
     args
 }
 
+/// The JVM options that can change what annotation processors do, not only how fast.
+pub(super) fn semantic_jvm_args(args: &[String]) -> Vec<String> {
+    args.iter().filter(|a| !sets_heap_limit(a) && !picks_collector(a) && !a.starts_with("-Xm")).cloned().collect()
+}
+
 /// Bounds the resident compiler's heap while keeping the JVM's default tiered JIT and
 /// multi-threaded collector for build throughput; explicit options in `user` (from
 /// `.mvn/jvm.config` and the settings) win, and the idle reaper reclaims memory after inactivity.
@@ -134,6 +139,20 @@ pub enum Reply {
         path: PathBuf,
         source: Option<PathBuf>,
     },
+    /// The classes and packages a source imports from (`a.B` for `import static a.B.c`).
+    Imports {
+        path: PathBuf,
+        names: Vec<String>,
+    },
+    /// The packages javac listed on the class path; `opaque` when something also read it otherwise.
+    Lookups {
+        packages: Vec<String>,
+        opaque: bool,
+    },
+    /// The answer to [`JavacServer::inspect`].
+    Libraries {
+        packages: BTreeMap<String, String>,
+    },
     OutputText {
         text: String,
     },
@@ -150,6 +169,16 @@ struct Request<'a> {
     options: &'a [String],
     sources: &'a [PathBuf],
     encoding: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    packages: &'a [String],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    libraries: &'a [PathBuf],
+}
+
+impl<'a> Request<'a> {
+    fn new(op: &'static str, options: &'a [String]) -> Self {
+        Request { id: 0, op, options, sources: &[], encoding: None, packages: &[], libraries: &[] }
+    }
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -315,6 +344,34 @@ impl JavacServer {
         sources: &[PathBuf],
         encoding: Option<&str>,
         cancel: &CancellationToken,
+        on_reply: impl FnMut(&Reply),
+    ) -> IdeResult<bool> {
+        self.request(Request { sources, encoding, ..Request::new("compile", options) }, cancel, on_reply)
+    }
+
+    /// Fingerprints what `libraries`, the entries of the `-classpath` in `options` the IDE doesn't
+    /// compile, hold of each of `packages`. A package without a certain answer is left out.
+    pub fn inspect(
+        &self,
+        options: &[String],
+        packages: &[String],
+        libraries: &[PathBuf],
+        cancel: &CancellationToken,
+    ) -> IdeResult<BTreeMap<String, String>> {
+        let mut found = BTreeMap::new();
+        let request = Request { packages, libraries, ..Request::new("inspect", options) };
+        self.request(request, cancel, |reply| {
+            if let Reply::Libraries { packages } = reply {
+                found.clone_from(packages);
+            }
+        })?;
+        Ok(found)
+    }
+
+    fn request(
+        &self,
+        request: Request<'_>,
+        cancel: &CancellationToken,
         mut on_reply: impl FnMut(&Reply),
     ) -> IdeResult<bool> {
         struct CompileGuard<'a>(&'a JavacServer);
@@ -334,7 +391,7 @@ impl JavacServer {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         self.pending.lock().unwrap().insert(id, tx);
-        if let Err(e) = self.send(&Request { id, op: "compile", options, sources, encoding }) {
+        if let Err(e) = self.send(&Request { id, ..request }) {
             self.pending.lock().unwrap().remove(&id);
             return Err(e);
         }

@@ -298,7 +298,9 @@ const isNodeMissing = (missing: ReadonlySet<string>, node: Node) => {
 
 /** Its file is missing, or a reload took its line away. */
 const isNodeGone = (missing: ReadonlySet<string>, node: Node) =>
-  isNodeMissing(missing, node) || (node.kind === "mark" && !!node.bookmark.lost);
+  isNodeMissing(missing, node) ||
+  (node.kind === "mark" && !!node.bookmark.lost) ||
+  (node.kind === "groupNode" && !!node.node.gone);
 
 const newList = (then?: (id: string) => void) => useBookmarkPopups.setState({ naming: { then } });
 
@@ -367,13 +369,13 @@ export function BookmarksView() {
   }
 
   const open = (n: Node, focus = true) => {
-    if (n.kind === "group") return;
+    if (n.kind === "group" || (!focus && isNodeGone(missing, n))) return;
     if (n.kind === "groupNode") {
       if (n.node.path && n.group.open) n.group.open(n.node, focus ? undefined : { preview: true });
       return;
     }
     const target = targetOf(n);
-    if (!target || (!focus && isNodeGone(missing, n))) return;
+    if (!target) return;
     const options = focus ? undefined : { focus: false, preview: true };
     openBookmark(target, () => {
       if (n.kind === "mark") return openLocation(n.bookmark.path, { line: n.bookmark.line, col: 0 }, options);

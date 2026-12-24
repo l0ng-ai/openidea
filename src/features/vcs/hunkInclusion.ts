@@ -21,7 +21,7 @@ import { tx } from "@/platform/i18n";
 import { commands } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { checkOf, hunkIncluded } from "./changes";
-import { useChangelists, withListDefaults } from "./changelists";
+import { inDialogList, useChangelists, withListDefaults } from "./changelists";
 import { stagingAreaOn } from "./staging";
 import { useCommit, type ExcludedHunkLines } from "./commitStore";
 import { hunkKeys } from "./hunks";
@@ -73,15 +73,18 @@ const shownField = StateField.define<Block[]>({
   },
 });
 
-/** The effective inclusion of `path` (change list defaults applied). */
+/** The effective inclusion of `path` (the defaults of its change list, or of the Commit dialog's, applied). */
 function inclusionOf(path: string) {
   const fs = statusOf(path);
   // With the staging area, blocks go into the commit by staging them, not by checkboxes. A
   // working copy of another system commits whole files only.
   if (!fs || stagingAreaOn() || vcsKindOf(repoOf(path)) !== "git") return null;
   const { status, root } = useVcs.getState();
-  const { checks, excludedHunks, excludedHunkLines } = useCommit.getState();
-  const effective = withListDefaults(status, root ?? "", useChangelists.getState().state, checks);
+  const { checks, dialogList, excludedHunks, excludedHunkLines } = useCommit.getState();
+  const lists = useChangelists.getState().state;
+  // Another list's file, still shown after the dialog's list changed, is not in this commit.
+  if (dialogList && !inDialogList(fs, root ?? "", lists, dialogList)) return null;
+  const effective = dialogList ? checks : withListDefaults(status, root ?? "", lists, checks);
   const check = checkOf(fs, effective, workflowSettings().vcs.commit.includeChangesByDefault);
   return { key: fs.path, check, excluded: excludedHunks.get(fs.path), lines: excludedHunkLines.get(fs.path) };
 }
@@ -367,6 +370,7 @@ export function inclusionGutter(
         this.unsubscribe = useCommit.subscribe((s, p) => {
           if (
             s.checks !== p.checks ||
+            s.dialogList !== p.dialogList ||
             s.excludedHunks !== p.excludedHunks ||
             s.excludedHunkLines !== p.excludedHunkLines
           )

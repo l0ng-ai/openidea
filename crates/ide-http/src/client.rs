@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 pub fn with_proxy(builder: reqwest::ClientBuilder, proxy: &ProxySettings) -> reqwest::ClientBuilder {
     match proxy.mode {
         #[cfg(target_os = "macos")]
-        ProxyMode::Auto => crate::pac::with_system_pac(builder),
+        ProxyMode::Auto => crate::pac::with_system_proxy(builder),
         #[cfg(not(target_os = "macos"))]
         ProxyMode::Auto => builder,
         ProxyMode::None => builder.no_proxy(),
@@ -192,7 +192,7 @@ fn system_proxy() -> String {
     // Credentials are left out of the matcher's `Debug`.
     let base = format!("{:?}", hyper_util::client::proxy::matcher::Matcher::from_system());
     #[cfg(target_os = "macos")]
-    let seen = match crate::pac::system_pac_fingerprint() {
+    let seen = match crate::pac::system_fingerprint() {
         Some(pac) => format!("{base}\n{pac}"),
         None => base,
     };

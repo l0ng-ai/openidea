@@ -538,6 +538,9 @@ impl Session {
 struct BuildRecord {
     fingerprint: LaunchFingerprint,
     class_dirs: Vec<PathBuf>,
+    /// [`compile::class_files_stamp`] of `class_dirs`.
+    #[serde(default)]
+    class_files: Option<String>,
 }
 
 fn build_record_path(root: &Path, cache: &Path, module: &Path, test: bool) -> Option<PathBuf> {
@@ -546,7 +549,7 @@ fn build_record_path(root: &Path, cache: &Path, module: &Path, test: bool) -> Op
 }
 
 /// The class folders of the last successful Maven build of a launch without jdtls, when its
-/// inputs (`current`) haven't changed since and the folders still hold classes: a restart
+/// inputs (`current`) haven't changed since and the folders still hold its classes: a restart
 /// reuses them instead of running Maven again (#11389).
 pub(super) fn unchanged_build(
     root: &Path,
@@ -560,7 +563,8 @@ pub(super) fn unchanged_build(
     let filled = |dir: &PathBuf| fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
     (!record.class_dirs.is_empty()
         && record.class_dirs.iter().all(filled)
-        && record.fingerprint.same_inputs(current, root, &record.class_dirs))
+        && record.fingerprint.same_inputs(current, root, &record.class_dirs)
+        && record.class_files == Some(compile::class_files_stamp(&record.class_dirs)))
     .then_some(record.class_dirs)
 }
 
@@ -578,7 +582,9 @@ pub(super) fn record_build(
     let Some(path) = build_record_path(root, cache, module, test) else { return };
     let written = match fingerprint {
         Some(fingerprint) => {
-            write_record(&path, &BuildRecord { fingerprint, class_dirs: class_dirs.to_vec() }).map_err(|e| e.message)
+            let class_files = Some(compile::class_files_stamp(class_dirs));
+            let record = BuildRecord { fingerprint, class_dirs: class_dirs.to_vec(), class_files };
+            write_record(&path, &record).map_err(|e| e.message)
         }
         None => match fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),

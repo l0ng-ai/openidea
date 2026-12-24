@@ -92,7 +92,7 @@ is not a claim of full IntelliJ feature parity.
 ## Rebuild and delivery
 
 The checked-in jar is embedded by ide-sdk `include_bytes!`, installed as
-`java-usages-1.22.0.jar`, and added alongside existing initialization bundles.
+`java-usages-1.23.0.jar`, and added alongside existing initialization bundles.
 Users need no compiler, Maven or Python. Manifest/install version must change
 when replacing the bundle because OSGi caches bundles.
 
@@ -158,6 +158,12 @@ Version 1.22.0 adds `openidea.java.implementationMarkers`, the implementations o
 and methods of a library class in one request, for the gutter: from the sources and the
 dependencies, and for a JDK type from the sources alone; its reproducible SHA-256 is
 `aa01a78b4d4a5f2bf614b8c7943c4ff03eb6d660a3ce80b711bf42a4dc98860d`.
+Version 1.23.0 has JDT compile Maven modules into `.openidea-classes` in the JDT LS workspace instead
+of `target/classes`, which Maven and the IDE's build write. The modules' default output stays Maven's,
+so runtime classpaths still name it; `openidea.java.compilerOutputs` answers where JDT's classes are.
+Modules with a `.project` file of their own keep `target/classes`, and `openidea.java.generatedSources`
+moves the output of workspaces imported before. Its reproducible SHA-256 is
+`f2c76458f9ee2f0ba9eb8a123b84cc9c9de87ee4c66d6438babec4892baea9a0`.
 
 ```sh
 export PATH=/path/to/jdk25/bin:$PATH
@@ -191,6 +197,7 @@ python3 java/java-usages/tests/implementations.py /path/to/jdtls
 python3 java/java-usages/tests/exception-type.py /path/to/jdtls
 python3 java/java-usages/tests/method-reference.py /path/to/jdtls
 python3 java/java-usages/tests/maven-java8.py /path/to/jdtls /path/to/jdk8 /path/to/jdk21
+python3 java/java-usages/tests/compiler-output.py /path/to/jdtls
 ```
 
 The harnesses select the JDT LS configuration for the current platform. The first

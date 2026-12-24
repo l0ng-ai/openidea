@@ -1075,6 +1075,8 @@ fn build_structure_set(
             cwd: ctx.root.to_path_buf(),
             sources,
             output: out.to_path_buf(),
+            maven_build_dir: None,
+            resource_classes: BTreeSet::new(),
             options,
             libraries,
             upstream_states,
@@ -2254,10 +2256,10 @@ mod tests {
         assert!(!exploded.join("WEB-INF/classes/com/a/B.class").exists());
         assert!(!exploded.join("index.jsp").exists());
 
-        // 6. Adding a jar in WEB-INF/lib invalidates library stamp and recompiles.
+        // 6. A jar added in WEB-INF/lib is laid out; no source looks into it, so none recompiles.
         write_jar(&root.join("WebRoot/WEB-INF/lib/added.jar"));
         let evs6 = run_war(0);
-        assert_eq!(step_commands(&evs6), ["javac webapp (main, 1 file)", "Lay out out/artifacts/webapp_war_exploded"]);
+        assert_eq!(step_commands(&evs6), ["Lay out out/artifacts/webapp_war_exploded"]);
         assert!(exploded.join("WEB-INF/lib/added.jar").is_file());
 
         // 7. Packed WAR skips archive step when inputs are unchanged, and repacks when A.java changes.

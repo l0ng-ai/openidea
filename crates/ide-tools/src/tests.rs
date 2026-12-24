@@ -703,6 +703,195 @@ echo "added 1 package""#,
 
 #[cfg(unix)]
 #[test]
+fn npm_tools_are_installed_one_at_a_time() {
+    let env = Env::new();
+    let tmp = env._tmp.path();
+    let (running, overlaps) = (tmp.join("npm-running"), tmp.join("npm-overlaps"));
+    env.script(&env.sys, "node", "exit 0");
+    env.script(
+        &env.sys,
+        "npm",
+        &format!(
+            r#"/bin/mkdir '{running}' 2>/dev/null || echo overlap >> '{overlaps}'
+/bin/sleep 0.5
+/bin/rmdir '{running}' 2>/dev/null
+prefix=""; while [ $# -gt 0 ]; do [ "$1" = "--prefix" ] && prefix="$2"; shift; done
+/bin/mkdir -p "$prefix/node_modules/.bin"
+for tool in oxfmt dprint; do
+    /bin/mkdir -p "$prefix/node_modules/$tool"
+    printf '#!/bin/sh\necho 1.0.0\n' > "$prefix/node_modules/.bin/$tool"
+    /bin/chmod +x "$prefix/node_modules/.bin/$tool"
+    echo '{{"version":"1.0.0"}}' > "$prefix/node_modules/$tool/package.json"
+done"#,
+            running = running.display(),
+            overlaps = overlaps.display()
+        ),
+    );
+    let tools = env.tools();
+    let install = |name| tools.install(name, &langs(), &CancellationToken::new(), &|_| {});
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| install("oxfmt"));
+        let second = scope.spawn(|| install("dprint"));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert_eq!(first.unwrap().status, ToolStatus::Installed);
+    assert_eq!(second.unwrap().status, ToolStatus::Installed);
+    assert_eq!(fs::read_to_string(&overlaps).unwrap_or_default(), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_next_npm_waits_until_the_installed_tool_is_read() {
+    let env = Env::new();
+    let tmp = env._tmp.path();
+    let (reading, release) = (tmp.join("reading"), tmp.join("release"));
+    env.script(&env.sys, "node", "exit 0");
+    // Prettier's manifest has no version, so reading the result runs its `--version`, which
+    // stays there until the test lets it go.
+    env.script(
+        &env.sys,
+        "npm",
+        &format!(
+            r#"case "$*" in *prettier*) tool=prettier package=prettier version= ;;
+*) tool=biome package=@biomejs/biome version='"version":"1.0.0"' ;; esac
+prefix=""; while [ $# -gt 0 ]; do [ "$1" = "--prefix" ] && prefix="$2"; shift; done
+/bin/mkdir -p "$prefix/node_modules/.bin" "$prefix/node_modules/$package"
+echo "{{$version}}" > "$prefix/node_modules/$package/package.json"
+if [ $tool = prettier ]; then
+    printf '#!/bin/sh\n: > "{reading}"\ni=0\nwhile [ ! -f "{release}" ] && [ $i -lt 300 ]; do /bin/sleep 0.1; i=$((i+1)); done\necho 1.0.0\n' > "$prefix/node_modules/.bin/$tool"
+else
+    printf '#!/bin/sh\necho 1.0.0\n' > "$prefix/node_modules/.bin/$tool"
+fi
+/bin/chmod +x "$prefix/node_modules/.bin/$tool""#,
+            reading = reading.display(),
+            release = release.display()
+        ),
+    );
+    let tools = env.tools();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (first, second, seen) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| tools.install("prettier", &langs(), &CancellationToken::new(), &|_| {}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !reading.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(reading.exists(), "the first result was never read");
+        let second = scope.spawn(|| {
+            tools.install("biome", &langs(), &CancellationToken::new(), &move |e| {
+                if let InstallEvent::Line { text } = e {
+                    let _ = tx.send(text);
+                }
+            })
+        });
+        // Whichever comes first: the second install queues up, or it starts npm.
+        let mut seen = String::new();
+        while let Ok(line) = rx.recv_timeout(Duration::from_secs(30)) {
+            if line.starts_with("Waiting for") || line.starts_with("$ ") {
+                seen = line;
+                break;
+            }
+        }
+        fs::write(&release, "").unwrap();
+        (first.join().unwrap(), second.join().unwrap(), seen)
+    });
+    assert!(seen.starts_with("Waiting for another npm install"), "{seen}");
+    assert_eq!(first.unwrap().status, ToolStatus::Installed);
+    assert_eq!(second.unwrap().status, ToolStatus::Installed);
+}
+
+#[cfg(unix)]
+#[test]
+fn waiting_for_the_npm_prefix_can_be_cancelled() {
+    let env = Env::new();
+    let ran = env._tmp.path().join("npm-ran");
+    env.script(&env.sys, "node", "exit 0");
+    env.script(&env.sys, "npm", &format!("echo ran >> '{}'", ran.display()));
+    let tools = env.tools();
+    let _other = replace::lock_tool(&env.root, "npm").unwrap();
+    let cancel = CancellationToken::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let result = std::thread::scope(|scope| {
+        let install = scope.spawn(|| {
+            tools.install("oxlint", &langs(), &cancel, &move |e| {
+                if let InstallEvent::Line { text } = e {
+                    let _ = tx.send(text);
+                }
+            })
+        });
+        // Ends without the line too, so a missing one fails the test instead of hanging it.
+        while let Ok(line) = rx.recv_timeout(Duration::from_secs(30)) {
+            if line.starts_with("Waiting for another npm install") {
+                break;
+            }
+        }
+        cancel.cancel();
+        install.join().unwrap()
+    });
+    assert!(!ran.exists(), "npm ran while the prefix was locked");
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_npm_tool_is_not_removed_during_another_npm_install() {
+    let env = Env::new();
+    let ran = env._tmp.path().join("npm-ran");
+    env.script(&env.sys, "node", "exit 0");
+    env.script(&env.sys, "npm", &format!("echo ran >> '{}'", ran.display()));
+    let package = env.root.join("node_modules/@biomejs/biome/package.json");
+    fs::create_dir_all(package.parent().unwrap()).unwrap();
+    fs::write(&package, r#"{"version":"1.0.0"}"#).unwrap();
+    let tools = env.tools();
+    let _other = replace::lock_tool(&env.root, "npm").unwrap();
+    let result = tools.uninstall("biome", &langs());
+    assert!(!ran.exists(), "npm ran while the prefix was locked");
+    let error = result.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::AlreadyExists);
+    assert_eq!(error.message, "another npm tool is being installed or removed; try again when it finishes");
+    assert!(package.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_npm_prefix_is_released_after_a_failure_a_cancel_and_a_panic() {
+    let env = Env::new();
+    env.script(&env.sys, "node", "exit 0");
+    let tools = env.tools();
+    let held = || replace::lock_tool(&env.root, "npm").is_err();
+
+    env.script(&env.sys, "npm", "exit 1");
+    let error = tools.install("stylelint", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Io);
+    assert!(!held(), "still locked after a failure");
+
+    env.script(&env.sys, "npm", "echo started\n/bin/sleep 30");
+    let cancel = CancellationToken::new();
+    let held_while_running = std::cell::Cell::new(false);
+    let result = tools.install("css-modules-kit", &langs(), &cancel, &|e| {
+        if matches!(&e, InstallEvent::Line { text } if text == "started") {
+            held_while_running.set(held());
+            cancel.cancel();
+        }
+    });
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    assert!(held_while_running.get(), "npm ran without the lock");
+    assert!(!held(), "still locked after a cancel");
+
+    // Panics on the command line, which is logged before npm starts.
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        tools.install("devcontainer", &langs(), &CancellationToken::new(), &|e| {
+            if matches!(&e, InstallEvent::Line { text } if text.starts_with("$ ")) {
+                assert!(held(), "npm is about to run without the lock");
+                panic!("log sink failed");
+            }
+        })
+    }));
+    assert_eq!(panicked.unwrap_err().downcast_ref::<&str>(), Some(&"log sink failed"));
+    assert!(!held(), "still locked after a panic");
+}
+
+#[cfg(unix)]
+#[test]
 fn npm_install_retries_against_public_registry_on_mirror_miss_and_preserves_primary_error_when_unreachable() {
     let env = Env::new();
     let log = env.root.parent().unwrap().join("npm-fallback.txt");

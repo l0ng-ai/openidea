@@ -12,6 +12,11 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, WebviewWindow};
 
+#[cfg(any(windows, target_os = "macos", test))]
+mod snapshot;
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) use snapshot::install_reader;
+
 /// One installed keyboard layout, identified by the Win32 HKL pointer value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct InputMethodLayout {
@@ -253,25 +258,52 @@ mod imp {
         Ok(buffer[..written as usize].iter().map(|hkl| *hkl as usize).filter(|hkl| *hkl != 0).collect())
     }
 
-    fn read_state(hwnd: usize) -> IdeResult<InputMethodState> {
-        // GetKeyboardLayout(0) reports this thread's layout. The command runs on
-        // the UI thread, which owns the WebView2 focus and its IME context.
+    fn layout_and_open(hwnd: usize) -> IdeResult<(usize, Option<bool>)> {
+        // The caller is on the UI thread that owns this window.
         let hkl = unsafe { GetKeyboardLayout(0) } as usize;
         if hkl == 0 {
             return Err(IdeError::internal("Cannot read the focused window's keyboard layout"));
         }
         let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
         let imc = unsafe { ImmGetContext(hwnd) };
-        let ime_open = if imc.is_null() {
-            false
+        let open = if imc.is_null() {
+            None
         } else {
             let open = unsafe { ImmGetOpenStatus(imc) } != 0;
             unsafe {
                 ImmReleaseContext(hwnd, imc);
             }
-            open
+            Some(open)
         };
+        Ok((hkl, open))
+    }
+
+    fn read_state(hwnd: usize) -> IdeResult<InputMethodState> {
+        let (hkl, open) = layout_and_open(hwnd)?;
+        // Preserve the API 1.25 desktop command/event contract.
+        let ime_open = open.unwrap_or(false);
         Ok(InputMethodState { language: state_language(hkl, ime_open).into(), hkl: format_hkl(hkl), ime_open })
+    }
+
+    pub(super) fn plugin_snapshot(hwnd: usize) -> IdeResult<ide_plugin::InputMethodSnapshot> {
+        let (hkl, ime_open) = layout_and_open(hwnd)?;
+        let id = lang_id(hkl);
+        // A transient LANGID does not identify the language of the current layout.
+        let language = if matches!(id, 0x2000 | 0x2400 | 0x2800 | 0x2c00) {
+            None
+        } else {
+            let mut buf = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH, including the terminator.
+            let n = unsafe {
+                windows_sys::Win32::Globalization::LCIDToLocaleName(
+                    u32::from(id),
+                    buf.as_mut_ptr(),
+                    buf.len() as i32,
+                    0,
+                )
+            };
+            (n > 1).then(|| String::from_utf16(&buf[..n as usize - 1]).ok()).flatten()
+        };
+        Ok(ide_plugin::InputMethodSnapshot { source_id: format_hkl(hkl), language, ime_open })
     }
 
     pub(super) fn dispatch_state(app: &AppHandle, hwnd: usize) -> IdeResult<InputMethodState> {

@@ -20,7 +20,7 @@ vi.mock("@/editor/api", async (importOriginal) => ({
 }));
 import { InputDialogsHost } from "@/workbench/inputDialogs";
 import { ContextMenuHost } from "@/ui";
-import { addBreakpoint, loadBreakpoints, useBreakpoints } from "../breakpoints/store";
+import { addBreakpoint, breakpointsOf, loadBreakpoints, setAllBreakpoints, useBreakpoints } from "../breakpoints/store";
 import {
   addMethodBreakpoint,
   loadSpecialBreakpoints,
@@ -35,7 +35,7 @@ import {
   useExceptionClasses,
 } from "../breakpoints/exceptionClasses";
 import { DebuggerOverlays } from "../ui/Overlays";
-import { useOverlays } from "../ui/popoverStore";
+import { openBreakpointPopover, useOverlays } from "../ui/popoverStore";
 
 const openFile = vi.fn(async () => undefined);
 provideEditorService({ openFile } as never);
@@ -45,7 +45,7 @@ const path = "/p/main.py";
 describe("the Breakpoints dialog", () => {
   beforeEach(() => {
     openFile.mockClear();
-    useBreakpoints.setState({ byFile: {}, status: {}, muted: false });
+    useBreakpoints.setState({ byFile: {}, lost: {}, status: {}, muted: false });
     const first = addBreakpoint(path, 2, { condition: "value == 2" });
     addBreakpoint(path, 6);
     useOverlays.setState({ breakpoints: { id: first.id } } as never);
@@ -76,6 +76,53 @@ describe("the Breakpoints dialog", () => {
     expect(condition().value).toBe("");
     clickRow("main.py:3", 2);
     expect(openFile).toHaveBeenCalledWith(path, { selection: { line: 2, col: 0 } });
+  });
+
+  it("greys out a breakpoint whose line is gone and opens its file without moving the caret", () => {
+    act(() =>
+      useBreakpoints.setState((s) => ({
+        byFile: { [path]: [s.byFile[path]![0]!] },
+        lost: { [path]: [{ ...s.byFile[path]![1]!, lost: true }] },
+      })),
+    );
+    render(<DebuggerOverlays />);
+    expect(row("main.py:7")).toHaveTextContent("unavailable");
+    expect(row("main.py:3")).not.toHaveTextContent("unavailable");
+    clickRow("main.py:7", 2);
+    expect(openFile).toHaveBeenCalledWith(path, {});
+  });
+
+  it("keeps the properties popover and what is typed there when the breakpoint's line goes away", () => {
+    const [first, second] = breakpointsOf(path);
+    useOverlays.setState({ breakpoints: null });
+    openBreakpointPopover(path, second!.id, { x: 0, y: 0 });
+    render(<DebuggerOverlays />);
+    fireEvent.change(screen.getByLabelText("Condition"), { target: { value: "n == 77" } });
+    act(() => setAllBreakpoints(path, [first!, { ...second!, lost: true }]));
+    expect(screen.getByLabelText("Condition")).toHaveValue("n == 77");
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(useBreakpoints.getState().lost[path]).toMatchObject([{ id: second!.id, condition: "n == 77" }]);
+  });
+
+  it("drops the completion asked for on a line that is gone when it arrives", async () => {
+    vi.useFakeTimers();
+    let answer = (_: unknown) => {};
+    snapshotCompletion.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    try {
+      render(<DebuggerOverlays />);
+      fireEvent.change(condition(), { target: { value: "x", selectionStart: 1, selectionEnd: 1 } });
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(snapshotCompletion).toHaveBeenCalled();
+      const [first, second] = breakpointsOf(path);
+      act(() => setAllBreakpoints(path, [{ ...first!, lost: true }, second!]));
+      const item = { labelDetail: null, labelDescription: null, detail: null, kind: "variable", isSnippet: false };
+      answer({ status: "ok", data: [{ ...item, label: "xs", insertText: "xs", sortText: "1" }] });
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(screen.queryByText("xs")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      snapshotCompletion.mockReset();
+    }
   });
 
   it("completes the condition from the language server at the breakpoint's line, without a debug session", async () => {

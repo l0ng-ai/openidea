@@ -289,6 +289,10 @@ export const EDITORCONFIG_INVALID_VALUE_PRODUCER = "editorconfig-invalid-value";
 export const EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER = "editorconfig-duplicate-property";
 export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root";
 
+/** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
+export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
+export const MARKDOWN_OUTDATED_TOC_INSPECTION = "builtin:markdown-outdated-toc";
+
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
 export const PYTHON_CIRCULAR_BASES_INSPECTION = "builtin:python-circular-bases";
@@ -535,6 +539,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "EditorConfig",
     description:
       "Reports 'root' in a section of .editorconfig, where it has no effect: it belongs above the first section. Alt+Enter moves it to the top of the file.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_OUTDATED_TOC_INSPECTION,
+    producer: MARKDOWN_OUTDATED_TOC_PRODUCER,
+    name: "Outdated table of contents",
+    group: "Markdown",
+    description:
+      "Reports a table of contents between two <!-- TOC --> comments whose entries differ from the headings of the Markdown file. Alt+Enter updates it.",
     defaultLevel: "warning",
   },
   {

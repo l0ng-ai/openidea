@@ -14,10 +14,13 @@ const FRAME_RE =
 // [ERROR] com.acme.OrderTest.shouldX -- Time elapsed: 0.01 s <<< FAILURE!   (Surefire 3)
 // shouldX(com.acme.OrderTest)  Time elapsed: 0.01 sec  <<< FAILURE!          (Surefire 2)
 const SUREFIRE3_RE =
-  /^(?:\[\w+\]\s+)?([\w$.]+)\.([\w$]+)(?:\(\))?\s+--\s+Time elapsed: ([\d.]+ s(?:ec)?)\s+<<<\s+(FAILURE|ERROR)!/;
-const SUREFIRE2_RE = /^(?:\[\w+\]\s+)?([\w$]+)\(([\w$.]+)\)\s+Time elapsed: ([\d.]+ s(?:ec)?)\s+<<<\s+(FAILURE|ERROR)!/;
+  /^(?:\[\w+\]\s+)?([\w$.]+)\.([\w$]+)(?:\(\))?\s+--\s+Time elapsed: ([\d.,]+ s(?:ec)?)\s+<<<\s+(FAILURE|ERROR)!/;
+const SUREFIRE2_RE =
+  /^(?:\[\w+\]\s+)?([\w$]+)\(([\w$.]+)\)\s+Time elapsed: ([\d.,]+ s(?:ec)?)\s+<<<\s+(FAILURE|ERROR)!/;
+// Any failed test, also one named by its parameters or in words: `add(int)[1]`, `adds two numbers`.
+const SUREFIRE_FAILED_RE = /\sTime elapsed: [\d.,]+ s(?:ec)?\s+<<<\s+(?:FAILURE|ERROR)!\s*$/;
 const SUREFIRE_CLASS_RE =
-  /^(?:\[\w+\]\s+)?Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+), Time elapsed: ([\d.]+ s(?:ec)?).*?(?:-- in |- in )([\w$.]+)\s*$/;
+  /^(?:\[\w+\]\s+)?Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+), Time elapsed: ([\d.,]+ s(?:ec)?).*?(?:-- in |- in )([\w$.]+)\s*$/;
 const SUREFIRE_TOTAL_RE = /^(?:\[\w+\]\s+)?Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)\s*$/;
 // `at org.junit…`, also behind a class loader or module (`at app//org.junit…`, `at java.base@21/java.lang…`).
 const LIBRARY_FRAME_RE =
@@ -98,6 +101,9 @@ function initScriptEvents({ kind, attrs }: ServiceMessage, outcomes: Map<string,
   return [];
 }
 
+/** Surefire's times have thousands separators: `1,234.5 s`. */
+const surefireDuration = (text: string) => parseDuration(text.replaceAll(",", ""));
+
 export function jvmParser(): TestOutputParser {
   let failure: string[] | null = null;
   let located = false;
@@ -145,7 +151,7 @@ export function jvmParser(): TestOutputParser {
         const cls = surefire3 ? m[1]! : m[2]!;
         const method = surefire3 ? m[2]! : m[1]!;
         const path = [cls, method];
-        events.push({ type: "result", path, status: "failed", durationMs: parseDuration(m[3]) });
+        events.push({ type: "result", path, status: "failed", durationMs: surefireDuration(m[3]!) });
         startFailure(path);
         return events;
       }
@@ -160,8 +166,13 @@ export function jvmParser(): TestOutputParser {
           type: "result",
           path: [m[6]!],
           status: failed > 0 ? "failed" : skipped === run ? "skipped" : "passed",
-          durationMs: parseDuration(m[5]),
+          durationMs: surefireDuration(m[5]!),
         });
+        return events;
+      }
+      if (SUREFIRE_FAILED_RE.test(line)) {
+        // The XML reports name this test and its class; what follows is not the previous test's failure.
+        failure = null;
         return events;
       }
       if ((m = SUREFIRE_TOTAL_RE.exec(line))) {

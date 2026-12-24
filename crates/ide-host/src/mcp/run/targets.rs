@@ -948,6 +948,7 @@ fn go_test_parts(args: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
         "-failfast",
         "-benchmem",
         "-fullpath",
+        "-artifacts",
         "-buildvcs",
     ];
     let (mut flags, mut targets, mut program) = (Vec::new(), Vec::new(), Vec::new());
@@ -1245,6 +1246,15 @@ mod tests {
             run("jobs/demo.py", config("uv", &["run", "python", "-m", "app"])),
             ("uv".into(), owned(&["run", "python", "demo.py"]), Some("jobs".into()))
         );
+    }
+
+    #[test]
+    fn a_go_test_switch_takes_no_value() {
+        let args = ["test", "-artifacts", "./orders", "-count", "1", "-args", "-x"].map(str::to_owned);
+        let (flags, targets, program) = go_test_parts(&args);
+        assert_eq!(flags, ["-artifacts", "-count", "1"]);
+        assert_eq!(targets, ["./orders"]);
+        assert_eq!(program, ["-args", "-x"]);
     }
 
     #[test]

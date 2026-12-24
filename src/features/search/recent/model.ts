@@ -131,6 +131,11 @@ export function switcherPaths(recent: readonly string[], open: readonly string[]
 
 const isFileTab = (t: OpenEditorTab) => !!t.input.path && (t.input.kind === "file" || t.input.kind === "virtual");
 
+/** Switcher rows only consult recent files to order open editors not active this session. */
+export function switcherNeedsRecent(tabs: readonly OpenEditorTab[]): boolean {
+  return tabs.some((t) => t.lastActive === 0 && isFileTab(t));
+}
+
 /**
  * Switcher (⌃⇥) rows: every open editor, like IDEA (whose editors are all files). Tabs active
  * this session come first, most recent first; then the other open files in recent-files

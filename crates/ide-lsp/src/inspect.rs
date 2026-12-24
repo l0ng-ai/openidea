@@ -384,6 +384,36 @@ impl LspManager {
         Ok(out)
     }
 
+    /// Waits until the servers of the open document `doc` that have `capability` run and have
+    /// loaded the project ([`Server::wait_loaded`]), and returns the names of those that are
+    /// still starting or loading after `timeout`: their answers are not final. Servers that
+    /// can't run (missing, crashed) don't count: a request says why.
+    pub async fn wait_loaded(
+        &self,
+        doc: DocId,
+        capability: &str,
+        settled: bool,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<String>> {
+        let snap = self.snapshot(doc)?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        let waits = snap.servers.iter().map(|server| {
+            let about = Some((&snap.language, snap.path.as_path()));
+            async move {
+                let Some(run) = server.wait_ready(timeout).await else {
+                    return server.is_coming_up().then(|| server.name.clone());
+                };
+                let answers = Self::matching_target(server, run, about, |c| c.has(capability)).is_some();
+                (answers && !server.wait_loaded(settled, deadline).await).then(|| server.name.clone())
+            }
+        });
+        tokio::select! {
+            waiting = futures::future::join_all(waits) => Ok(waiting.into_iter().flatten().collect()),
+            () = cancel.cancelled() => Err(IdeError::cancelled()),
+        }
+    }
+
     async fn pull_diagnostics(
         &self,
         t: &Target,

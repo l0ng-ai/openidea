@@ -548,6 +548,8 @@ async function mergeAndCommit(root: string, source: string, branch: string, titl
   }
   const { useCommit, rememberMessage } = await import("./commitStore");
   const { showCommitDialog } = await import("./CommitDialog");
+  // Opened first: the dialog shows its changelist's own message, which this one replaces.
+  showCommitDialog();
   // The message IntelliJ proposes: where it was merged from, then each merged revision's own. It
   // takes the place of a draft already in the field, as in IntelliJ; the draft stays in the message
   // history.
@@ -556,5 +558,4 @@ async function mergeAndCommit(root: string, source: string, branch: string, titl
   useCommit.setState({
     message: mergeCommitMessage(branch, pick.kind === "select" ? revisions : []),
   });
-  showCommitDialog();
 }
