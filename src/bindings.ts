@@ -9745,6 +9745,8 @@ export type CustomFileType = {
 /**  A named profile made with Copy. */
 export type CustomInspectionProfile = {
 	name?: string,
+	/**  Free-text description shown in Settings › Editor › Inspections. */
+	description?: string,
 	overrides?: { [key in string]: InspectionOverride },
 };
 
@@ -14991,6 +14993,10 @@ export type InspectionSettings = {
 	default?: { [key in string]: InspectionOverride },
 	/**  The `Project Default` profile (stored with the project). */
 	project?: { [key in string]: InspectionOverride },
+	/**  Description of the `Default` profile. */
+	defaultDescription?: string,
+	/**  Description of the `Project Default` profile. */
+	projectDescription?: string,
 	/**  Profiles copied at IDE level (global settings), by key. */
 	ideProfiles?: { [key in string]: CustomInspectionProfile },
 	/**  Profiles copied at project level (project settings), by key. */
