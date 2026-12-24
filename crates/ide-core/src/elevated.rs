@@ -169,6 +169,7 @@ fn auth_proof(secret: &[u8; 32], label: &[u8], parent_challenge: &[u8; 32], help
     hmac_sha256(secret, &data)
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 fn authenticate_as_parent(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Result<()> {
     let parent_challenge = random_bytes();
     stream.write_all(&parent_challenge)?;
@@ -186,6 +187,7 @@ fn authenticate_as_parent(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Resu
     stream.flush()
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 fn authenticate_accepted_stream(mut stream: TcpStream, secret: &[u8; 32]) -> io::Result<TcpStream> {
     // On Windows an accepted socket inherits the listener's non-blocking mode; make it
     // blocking before the challenge-response exchange.
@@ -215,12 +217,14 @@ fn authenticate_as_helper(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Resu
     Ok(())
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 struct SecretFile {
     _dir: tempfile::TempDir,
     path: std::path::PathBuf,
     secret: [u8; 32],
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 impl SecretFile {
     fn create() -> IdeResult<Self> {
         let dir = tempfile::Builder::new().prefix("openidea-elevated-").tempdir()?;
@@ -494,9 +498,8 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
         }
-        match rx.try_recv() {
-            Ok(Ok(stream)) => break stream,
-            Ok(Err(_)) | Err(_) => {}
+        if let Ok(Ok(stream)) = rx.try_recv() {
+            break stream;
         }
         if std::time::Instant::now() >= deadline {
             if let Some(child) = launcher.as_mut() {
