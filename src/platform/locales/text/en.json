@@ -9204,5 +9204,6 @@
   "A class named {name} already exists and is not a unittest.TestCase": "A class named {name} already exists and is not a unittest.TestCase",
   "A generated constructor may take this attribute as an argument": "A generated constructor may take this attribute as an argument",
   "Transform explicit iterations with 'yield' into 'yield from' expressions": "Transform explicit iterations with 'yield' into 'yield from' expressions",
-  "pytest": "pytest"
+  "pytest": "pytest",
+  "Convert triple-quoted string to single-quoted string": "Convert triple-quoted string to single-quoted string"
 }

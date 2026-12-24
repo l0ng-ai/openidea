@@ -15964,5 +15964,6 @@
   "A class named {name} already exists and is not a unittest.TestCase": "名为 {name} 的类已存在，且不是 unittest.TestCase",
   "A generated constructor may take this attribute as an argument": "自动生成的构造函数可能将此属性作为参数",
   "Transform explicit iterations with 'yield' into 'yield from' expressions": "将显式的 'yield' 迭代转换为 'yield from' 表达式",
-  "pytest": "pytest"
+  "pytest": "pytest",
+  "Convert triple-quoted string to single-quoted string": "将三引号字符串转换为单引号字符串"
 }
