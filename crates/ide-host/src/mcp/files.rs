@@ -120,12 +120,13 @@ fn render_slice(text: &str, start: usize, max_lines: usize, window: bool) -> Ide
     }
     if window {
         let end = start + max_lines - 1;
-        return Ok(format!(
-            "{}\n\u{2026}{} more lines; read on with offset={}\u{2026}",
-            range(start, end),
-            count - end,
-            end + 1
-        ));
+        let mut out = range(start, end);
+        // The empty line after a trailing line break is nothing to read on for.
+        let more = count - end - usize::from(text.ends_with('\n'));
+        if more > 0 {
+            out.push_str(&format!("\n\u{2026}{more} more lines; read on with offset={}\u{2026}", end + 1));
+        }
+        return Ok(out);
     }
     let head = max_lines / 2;
     let tail = max_lines - head;
@@ -441,6 +442,20 @@ mod tests {
         assert_eq!(window(5, 3), "L5: line 5\nL6: line 6\nL7: line 7\n…4 more lines; read on with offset=8…");
         assert_eq!(window(1, 1), "L1: line 1\n…10 more lines; read on with offset=2…");
         assert_eq!(window(10, 3), "L10: line 10\nL11: line 11", "the end of the file needs no marker");
+    }
+
+    #[test]
+    fn the_empty_line_after_a_trailing_line_break_is_not_left_to_read() {
+        for eol in ["\n", "\r\n"] {
+            let window = |lines: &[&str], start, max| render_slice(&lines.join(eol), start, max, true).unwrap();
+            let five = ["a", "b", "c", "d", "e", ""];
+            assert_eq!(window(&five, 1, 2), "L1: a\nL2: b\n…3 more lines; read on with offset=3…");
+            assert_eq!(window(&five, 4, 2), "L4: d\nL5: e", "only the empty last line is left");
+            assert_eq!(window(&five, 4, 3), "L4: d\nL5: e\nL6: ", "a range that reaches it has it");
+            assert_eq!(window(&five, 6, 1), "L6: ");
+            // A blank line of the file still counts.
+            assert_eq!(window(&["a", "b", "", ""], 1, 2), "L1: a\nL2: b\n…1 more lines; read on with offset=3…");
+        }
     }
 
     #[test]
