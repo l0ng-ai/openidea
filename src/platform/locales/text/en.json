@@ -9237,5 +9237,10 @@
   "1-{last} loaded": "1-{last} loaded",
   "Cancel Loading": "Cancel Loading",
   "Loading all rows": "Loading all rows",
+  "Save Response…": "Save Response…",
+  "Save Response": "Save Response",
+  "Saved to": "Saved to",
+  "Cannot save the response": "Cannot save the response",
+  "Saved response to {path}": "Saved response to {path}",
   "Convert triple-quoted string to single-quoted string": "Convert triple-quoted string to single-quoted string"
 }
