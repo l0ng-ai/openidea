@@ -50,7 +50,13 @@ import { useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import type { Settings } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
+import type { TestChannel } from "@/test/channel";
 import { clearBackoffs } from "./availability";
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: (await import("@/test/channel")).TestChannel,
+}));
 
 function item(over: Partial<CompletionItem> = {}): CompletionItem {
   return {
@@ -1865,6 +1871,88 @@ describe("incomplete completion lists", () => {
       answers.at(-1)!.resolve(list("mutableListOf", "mutableSetOf"));
       await vi.waitFor(() => expect(labels()).toEqual(["mutableListOf", "mutableSetOf"]));
       expect(view.state.doc.toString()).toBe("mut");
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("shows the plugins' items while the server is still answering, then adds the server's", async () => {
+    let early!: TestChannel<unknown>;
+    let answer!: (list: unknown) => void;
+    const cancelled = vi.fn();
+    setInvokeRoute((cmd, args) => {
+      if (cmd === "cancel_request") cancelled();
+      if (cmd !== "lsp_completion") return Promise.resolve(null);
+      early = (args as { onEarly: TestChannel<unknown> }).onEarly;
+      return new Promise((resolve) => (answer = resolve));
+    });
+    const list = (isIncomplete: boolean, ...labels: string[]) => ({
+      isIncomplete,
+      items: labels.map((label) => item({ label, insertText: label })),
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "C",
+        selection: { anchor: 1 },
+        extensions: [
+          lspDoc.of({ doc: 903, path: "/p/App.axaml", language: "axaml", uiMode: "AXAML", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    const labels = () => currentCompletions(view.state).map((c) => c.label);
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(early).toBeDefined());
+      early.onmessage(list(true, "Center"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center"]));
+      // One early item is not inserted by itself: the server may list more.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(view.state.doc.toString()).toBe("C");
+      answer(list(false, "Center", "Canvas"));
+      await vi.waitFor(() => expect(labels().toSorted()).toEqual(["Canvas", "Center"]));
+      expect(cancelled).not.toHaveBeenCalled();
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("waits for the server when none of the plugins' early items matches what is typed", async () => {
+    let early!: TestChannel<unknown>;
+    let answer!: (list: unknown) => void;
+    const cancelled = vi.fn();
+    setInvokeRoute((cmd, args) => {
+      if (cmd === "cancel_request") cancelled();
+      if (cmd !== "lsp_completion") return Promise.resolve(null);
+      early = (args as { onEarly: TestChannel<unknown> }).onEarly;
+      return new Promise((resolve) => (answer = resolve));
+    });
+    const list = (isIncomplete: boolean, ...labels: string[]) => ({
+      isIncomplete,
+      items: labels.map((label) => item({ label, insertText: label })),
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "Ce",
+        selection: { anchor: 2 },
+        extensions: [
+          lspDoc.of({ doc: 904, path: "/p/App.axaml", language: "axaml", uiMode: "AXAML", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    const labels = () => currentCompletions(view.state).map((c) => c.label);
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(early).toBeDefined());
+      early.onmessage(list(true, "Stretch"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(labels()).toEqual([]);
+      answer(list(false, "Stretch", "Center"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center"]));
+      expect(cancelled).not.toHaveBeenCalled();
     } finally {
       view.destroy();
     }
