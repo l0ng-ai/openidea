@@ -6,17 +6,21 @@ import { executeAction, getAction, isActionEnabled, registerAction } from "@/pla
 import { activate } from "./index";
 import { installKeyboardDispatcher, shortcutLabel, useKeymap } from "@/platform/keymap";
 import { activeCellGrid, installCellActions } from "./cellActions";
-import { getContext } from "@/platform/context";
+import { clearContext, getContext, setContext } from "@/platform/context";
 import { ContextMenuHost, useContextMenuStore } from "@/ui";
 import { TableEditor, _resetTableViewStates } from "./TableEditor";
 import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
 import { tableInput } from "./tableInput";
 import { provideEditorService, type EditorService } from "@/workbench/contributions";
+import { exportData } from "./export";
+import { ALL_ROWS_CHUNK } from "./resultView";
 
 const backend = vi.hoisted(() => ({
   driver: "clickhouse" as DbDriver,
   page: vi.fn(),
   catalogPage: vi.fn(),
+  releaseCursor: vi.fn(),
+  cancel: vi.fn(),
   applyEdits: vi.fn(),
   openDdl: vi.fn(),
   completion: {} as Record<string, unknown>,
@@ -28,7 +32,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     ...actual,
     commands: {
       ...actual.commands,
-      cancelRequest: vi.fn().mockResolvedValue({ status: "ok", data: null }),
+      cancelRequest: backend.cancel,
+      dbReleaseCursor: backend.releaseCursor,
       dbConsolesDir: async () => ({ status: "ok", data: "/data/consoles/db" }),
       dbTablePage: backend.page,
       dbCatalogTablePage: backend.catalogPage,
@@ -93,6 +98,8 @@ beforeEach(() => {
   _resetTableViewStates();
   backend.driver = "clickhouse";
   backend.page.mockResolvedValue({ status: "ok", data: page });
+  backend.releaseCursor.mockResolvedValue({ status: "ok", data: null });
+  backend.cancel.mockResolvedValue({ status: "ok", data: null });
   backend.applyEdits.mockClear();
 });
 
@@ -163,7 +170,11 @@ describe("table editor capabilities", () => {
       ).toBeTruthy();
       fireEvent.mouseDown(cell, { button: 0 });
       fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "Changed" } });
+      fireEvent.paste(screen.getByRole("grid"), {
+        clipboardData: { getData: () => "INSERT INTO default.users (id, name) VALUES (9, 'X');" },
+      });
       expect(screen.getByRole("gridcell", { name: "Ann" })).toBeTruthy();
+      expect(screen.queryByRole("gridcell", { name: "X" })).toBeNull();
       expect(backend.applyEdits).not.toHaveBeenCalled();
     },
   );
@@ -447,6 +458,189 @@ describe("table editor capabilities", () => {
     } finally {
       uninstall();
     }
+  });
+});
+
+describe("pasting Copy as INSERT into a new row", () => {
+  const columns = [
+    { name: "id", type: "BIGINT", primaryKey: true, nullable: false },
+    { name: "name", type: "TEXT", primaryKey: false, nullable: true },
+    { name: "note", type: "TEXT", primaryKey: false, nullable: true },
+  ];
+  const tablePage: DbTablePage = {
+    ...page,
+    result: {
+      ...page.result,
+      columns: columns.map(({ name, type }) => ({ name, typeName: type })),
+      rows: [["1", "Ann", null]],
+    },
+    details: {
+      ...page.details,
+      columns: columns.map(({ name, type, primaryKey, nullable }) => ({
+        name,
+        dataType: type,
+        primaryKey,
+        nullable,
+        default: null,
+      })),
+    },
+  };
+  const open = async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({ status: "ok", data: tablePage });
+    backend.applyEdits.mockResolvedValue({ status: "ok", data: 1 });
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "public", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+  };
+  const paste = (text: string) => fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => text } });
+  const submit = async () => {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    });
+  };
+
+  it("maps columns by name without executing SQL or submitting the row", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    const text = exportData("sql", {
+      columns: [
+        { name: "note", type: "TEXT" },
+        { name: "id", type: "BIGINT" },
+        { name: "name", type: "TEXT" },
+      ],
+      rows: [[null, "9223372036854775807", 'O\'Hara, "Jr.", x\\y']],
+      table: "users",
+      target: "public.users",
+      driver: "postgres",
+    });
+    paste(text);
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "9223372036854775807" },
+          { column: "name", value: 'O\'Hara, "Jr.", x\\y' },
+          { column: "note", value: null },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps omitted columns out of Submit and preserves empty strings apart from NULL", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    paste("INSERT INTO public.users (id, name, note) VALUES (5, '', NULL);");
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "5" },
+          { column: "name", value: "" },
+          { column: "note", value: null },
+        ],
+      },
+    ]);
+  });
+
+  it("writes only the columns named by an INSERT from Copy as INSERT", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    paste(
+      exportData("sql", {
+        columns: [{ name: "name", type: "TEXT" }],
+        rows: [["Cara"]],
+        table: "users",
+        target: "public.users",
+        driver: "postgres",
+      }),
+    );
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      { kind: "insert", values: [{ column: "name", value: "Cara" }] },
+    ]);
+  });
+
+  it.each([
+    ["a different table", "INSERT INTO public.other (id, name) VALUES (9, 'Bad');"],
+    ["an unknown column", "INSERT INTO public.users (id, bogus) VALUES (9, 'Bad');"],
+    ["a value count mismatch", "INSERT INTO public.users (id, name) VALUES (9);"],
+    [
+      "multiple statements",
+      "INSERT INTO public.users (id, name) VALUES (9, 'Bad');\nINSERT INTO public.users (id, name) VALUES (10, 'Bad');",
+    ],
+    ["an unterminated string", "INSERT INTO public.users (id, name) VALUES (9, 'unterminated);"],
+    ["a missing semicolon", "INSERT INTO public.users (id, name) VALUES (9, 'Bad')"],
+    ["an empty list", "INSERT INTO public.users () VALUES ();"],
+  ])("falls back to the normal grid paste for %s without mapping columns", async (_label, text) => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    paste(text);
+    const firstLine = text.split("\n")[0]!;
+    expect(screen.getByRole("gridcell", { name: firstLine })).toBeTruthy();
+    expect(screen.queryByRole("gridcell", { name: "9" })).toBeNull();
+    expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+  });
+
+  it("keeps plain text and CSV/TSV pastes that begin with INSERT INTO working", async () => {
+    await open();
+    const existing = screen.getAllByRole("gridcell")[1]!;
+    fireEvent.mouseDown(existing, { button: 0 });
+    fireEvent.mouseUp(window);
+    paste("Insert into the text field");
+    expect(screen.getByRole("gridcell", { name: "Insert into the text field" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    paste("INSERT INTO\tNorth");
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    const insertedRows = screen.getAllByRole("row");
+    fireEvent.mouseDown(insertedRows.at(-1)!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    paste("INSERT INTO,North");
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "update",
+        key: [{ column: "id", value: "1" }],
+        values: [{ column: "name", value: "Insert into the text field" }],
+      },
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "INSERT INTO" },
+          { column: "name", value: "North" },
+        ],
+      },
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "INSERT INTO" },
+          { column: "name", value: "North" },
+        ],
+      },
+    ]);
+  });
+
+  it("falls back to the normal grid paste in an existing row", async () => {
+    await open();
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[1]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    const text = "INSERT INTO public.users (id, name, note) VALUES (9, 'Bad', NULL);";
+    paste(text);
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    expect(screen.getByRole("gridcell", { name: text })).toBeTruthy();
+    expect(screen.queryByRole("gridcell", { name: "9" })).toBeNull();
+    expect(screen.queryByRole("gridcell", { name: "Bad" })).toBeNull();
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      { kind: "update", key: [{ column: "id", value: "1" }], values: [{ column: "name", value: text }] },
+    ]);
   });
 });
 
@@ -801,5 +995,775 @@ describe("go to related rows (#9089)", () => {
     } finally {
       uninstall();
     }
+  });
+});
+
+describe("copy column reference in the table grid", () => {
+  let deactivate: () => void;
+  let uninstall: () => void;
+  let previousOverrides: ReturnType<typeof useKeymap.getState>["overrides"];
+
+  beforeEach(() => {
+    previousOverrides = useKeymap.getState().overrides;
+    useKeymap.setState({ preset: "intellij-macos", overrides: {} });
+    setContext("projectOpen", true);
+    deactivate = activate();
+    uninstall = installKeyboardDispatcher();
+  });
+
+  afterEach(() => {
+    uninstall();
+    deactivate();
+    clearContext("projectOpen");
+    useKeymap.setState({ overrides: previousOverrides });
+  });
+
+  const clipboard = () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    return writeText;
+  };
+
+  it.each([
+    ["postgres", "public", undefined, "public.users.name"],
+    ["postgres", "", undefined, "users.name"],
+    ["sqlite", "main", undefined, "users.name"],
+    ["mysql", "app", undefined, "app.users.name"],
+    ["jdbc", "main", "other", '"other"."main"."users"."name"'],
+  ] as const)(
+    "copies the full reference with %s schema %s catalog %s instead of the row",
+    async (driver, schema, catalog, expected) => {
+      backend.driver = driver;
+      backend.catalogPage.mockResolvedValue({ status: "ok", data: page });
+      const writeText = clipboard();
+      await act(async () => {
+        render(<TableEditor input={tableInput("source", schema, "users", catalog)} />);
+      });
+      const cell = await screen.findByRole("gridcell", { name: "Ann" });
+      fireEvent.mouseDown(cell, { button: 0 });
+      const grid = screen.getByRole("grid");
+      act(() => grid.focus());
+      await act(async () => {
+        fireEvent.keyDown(grid, { key: "C", code: "KeyC", metaKey: true, altKey: true, shiftKey: true });
+      });
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(expected);
+    },
+  );
+
+  it("quotes special identifiers using the dialect's conventions", async () => {
+    backend.driver = "mysql";
+    backend.page.mockResolvedValue({
+      status: "ok",
+      data: {
+        ...page,
+        result: {
+          ...page.result,
+          columns: [{ name: "user id", typeName: "VARCHAR" }],
+          rows: [["Ann"]],
+        },
+        details: {
+          ...page.details,
+          columns: [{ name: "user id", dataType: "VARCHAR", primaryKey: true, nullable: false, default: null }],
+        },
+      },
+    });
+    const writeText = clipboard();
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "my db", "order")} />);
+    });
+    const cell = await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.mouseDown(cell, { button: 0 });
+    const grid = screen.getByRole("grid");
+    act(() => grid.focus());
+    await act(async () => {
+      fireEvent.keyDown(grid, { key: "C", code: "KeyC", metaKey: true, altKey: true, shiftKey: true });
+    });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("`my db`.`order`.`user id`");
+  });
+
+  it("offers Copy Reference in the grid context menu", async () => {
+    backend.driver = "postgres";
+    const writeText = clipboard();
+    await act(async () => {
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "users")} />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+    const cell = await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.mouseDown(cell, { button: 0 });
+    fireEvent.contextMenu(cell, { clientX: 5, clientY: 5 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Copy Reference/ }));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("public.users.name");
+  });
+
+  const threeColumns: DbTablePage = {
+    result: {
+      statement: "select * from users",
+      columns: [
+        { name: "id", typeName: "int4" },
+        { name: "name", typeName: "text" },
+        { name: "email", typeName: "text" },
+      ],
+      rows: [
+        ["1", "Ann", "ann@example.com"],
+        ["2", "Bob", "bob@example.com"],
+      ],
+      affected: null,
+      hasMore: false,
+      elapsedMs: 1,
+      executionMs: 1,
+      truncated: [],
+    },
+    details: {
+      columns: [
+        { name: "id", dataType: "int4", primaryKey: true, nullable: false, default: null },
+        { name: "name", dataType: "text", primaryKey: false, nullable: true, default: null },
+        { name: "email", dataType: "text", primaryKey: false, nullable: true, default: null },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      triggers: [],
+    },
+    offset: 0,
+  };
+
+  it("copies the right-clicked column's reference from a multi-column selection", async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({ status: "ok", data: threeColumns });
+    const writeText = clipboard();
+    await act(async () => {
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "users")} />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+    const name = await screen.findByRole("gridcell", { name: /^Ann$/ });
+    const email = screen.getByRole("gridcell", { name: /^ann@example\.com$/ });
+    fireEvent.mouseDown(name, { button: 0 });
+    fireEvent.mouseEnter(email);
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(name, { button: 2 });
+    fireEvent.contextMenu(name, { clientX: 5, clientY: 5 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Copy Reference/ }));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("public.users.name");
+  });
+
+  it("does not guess a column for whole-row selection, but right-clicking a cell copies that column", async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({ status: "ok", data: threeColumns });
+    const writeText = clipboard();
+    await act(async () => {
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "users")} />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+    await screen.findByRole("gridcell", { name: /^Ann$/ });
+    const firstRow = screen.getAllByRole("row")[1]!;
+    fireEvent.mouseDown(firstRow.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    const grid = screen.getByRole("grid");
+    act(() => grid.focus());
+    await act(async () => {
+      fireEvent.keyDown(grid, { key: "C", code: "KeyC", metaKey: true, altKey: true, shiftKey: true });
+    });
+    expect(writeText).not.toHaveBeenCalled();
+
+    const name = screen.getByRole("gridcell", { name: /^Ann$/ });
+    fireEvent.mouseDown(name, { button: 2 });
+    fireEvent.contextMenu(name, { clientX: 5, clientY: 5 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Copy Reference/ }));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("public.users.name");
+  });
+
+  it("keeps plain copy of the selected cell", async () => {
+    backend.driver = "postgres";
+    const writeText = clipboard();
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "public", "users")} />);
+    });
+    const cell = await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.mouseDown(cell, { button: 0 });
+    const grid = screen.getByRole("grid");
+    act(() => grid.focus());
+    await act(async () => {
+      fireEvent.keyDown(grid, { key: "c", code: "KeyC", metaKey: true });
+    });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("Ann");
+  });
+});
+
+describe("All rows", () => {
+  beforeEach(() => {
+    backend.driver = "postgres";
+  });
+
+  const tablePage = (rows: (string | null)[][], hasMore: boolean, offset = 0) => ({
+    ...page,
+    offset,
+    result: { ...page.result, rows, hasMore, truncated: [] },
+  });
+
+  it("loads every table row in progressive chunks with an All pager", async () => {
+    backend.page.mockImplementation(
+      (
+        _request: unknown,
+        _id: unknown,
+        _schema: unknown,
+        _table: unknown,
+        _filter: unknown,
+        _sort: unknown,
+        offset: number,
+        _limit: number,
+      ) =>
+        Promise.resolve({
+          status: "ok" as const,
+          data:
+            offset === 0
+              ? tablePage(
+                  [
+                    ["1", "Ann"],
+                    ["2", "Bob"],
+                  ],
+                  true,
+                )
+              : tablePage([["3", "Cat"]], false, offset),
+        }),
+    );
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    expect(await screen.findByRole("gridcell", { name: "Cat" })).toBeVisible();
+    const allCalls = backend.page.mock.calls.map((call) => [call[6], call[7], call[8]]);
+    const chunkCalls = allCalls.filter(([, limit]) => limit === ALL_ROWS_CHUNK);
+    expect(chunkCalls.map(([offset, limit]) => [offset, limit])).toEqual([
+      [0, ALL_ROWS_CHUNK],
+      [2, ALL_ROWS_CHUNK],
+    ]);
+    expect(allCalls.some(([, limit]) => limit === 0)).toBe(false);
+    expect(allCalls[0]).toEqual([0, 500, null]);
+    const allLoads = chunkCalls.map((call) => call[2]);
+    expect(typeof allLoads[0]).toBe("string");
+    expect(allLoads[1]).toBe(allLoads[0]);
+    expect(screen.getByText("1-3 of 3")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Next Page" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Page size" })).toHaveTextContent("All");
+  });
+
+  it("keeps MySQL executable comments out of All while allowing them inside string filters", async () => {
+    backend.driver = "mysql";
+    const calls: Array<{ filter: string | null; limit: number }> = [];
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        filter: string | null,
+        _sort: unknown,
+        offset: number,
+        limit: number,
+      ) => {
+        calls.push({ filter, limit });
+        if (limit === ALL_ROWS_CHUNK)
+          return Promise.resolve({ status: "ok", data: tablePage([["2", "All"]], false, offset) });
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) });
+      },
+    );
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    const where = screen.getByRole("textbox", { name: "WHERE filter" });
+    fireEvent.change(where, { target: { value: "name = '/*! x */'" } });
+    if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(where, { key: "Escape" });
+    await act(async () => fireEvent.keyDown(where, { key: "Enter" }));
+    await vi.waitFor(() => expect(calls.some((c) => c.filter === "name = '/*! x */'" && c.limit === 500)).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    expect(await screen.findByRole("gridcell", { name: "All" })).toBeVisible();
+    expect(calls.some((c) => c.filter === "name = '/*! x */'" && c.limit === ALL_ROWS_CHUNK)).toBe(true);
+
+    fireEvent.change(where, { target: { value: "id = 1 /*! ; DELETE FROM users */" } });
+    if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(where, { key: "Escape" });
+    await act(async () => fireEvent.keyDown(where, { key: "Enter" }));
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.filter === "id = 1 /*! ; DELETE FROM users */" && c.limit === 500)).toBe(true),
+    );
+    expect(calls.some((c) => c.filter === "id = 1 /*! ; DELETE FROM users */" && c.limit === ALL_ROWS_CHUNK)).toBe(
+      false,
+    );
+    expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeVisible();
+  });
+
+  it("restores the finite page when All is cancelled before its first chunk and can be chosen again", async () => {
+    let releaseFirstAll!: (value: unknown) => void;
+    let allCalls = 0;
+    let allLoad: string | null = null;
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        _f: unknown,
+        _so: unknown,
+        offset: number,
+        limit: number,
+        load: string | null,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK) {
+          allCalls++;
+          allLoad ??= load;
+          if (allCalls === 1) return new Promise((resolve) => (releaseFirstAll = resolve));
+          return Promise.resolve({ status: "ok", data: tablePage([["3", "Cat"]], false, offset) });
+        }
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false) });
+      },
+    );
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    await vi.waitFor(() => expect(allCalls).toBe(1));
+    expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Loading" })));
+    expect(screen.queryByRole("button", { name: "Cancel Loading" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
+    expect(backend.releaseCursor).toHaveBeenCalledWith(allLoad);
+    expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeVisible();
+    releaseFirstAll({
+      status: "ok",
+      data: tablePage([["9", "Stale"]], false),
+    });
+    await act(async () => {});
+    expect(screen.queryByRole("gridcell", { name: "Stale" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    expect(await screen.findByRole("gridcell", { name: "Cat" })).toBeVisible();
+    expect(allCalls).toBe(2);
+  });
+
+  it("exits a persisted cold-open All when cancelled before its first chunk", async () => {
+    const pendingAll: Array<(value: unknown) => void> = [];
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        _f: unknown,
+        _so: unknown,
+        offset: number,
+        limit: number,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK) return new Promise((resolve) => pendingAll.push(resolve));
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) });
+      },
+    );
+    const input = tableInput("source", "default", "users");
+    let first!: ReturnType<typeof render>;
+    await act(async () => {
+      first = render(<TableEditor input={input} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    await vi.waitFor(() => expect(pendingAll).toHaveLength(1));
+    // The table view state remembers limit=All; mounting again is a cold open with no loaded page.
+    await act(async () => first.unmount());
+    await act(async () => {
+      render(<TableEditor input={input} />);
+    });
+    await vi.waitFor(() => expect(pendingAll).toHaveLength(2));
+    expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Loading" })));
+    expect(screen.queryByRole("button", { name: "Cancel Loading" })).toBeNull();
+    expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
+    expect(backend.page.mock.calls.at(-1)?.[7]).toBe(500);
+    expect(backend.page.mock.calls.at(-1)?.[8]).toBeNull();
+    await act(async () => {
+      for (const release of pendingAll) release({ status: "ok", data: tablePage([["9", "Stale"]], false) });
+    });
+    expect(screen.queryByRole("gridcell", { name: "Stale" })).toBeNull();
+  });
+
+  it("restores the old All filter and order when changing WHERE or ORDER then cancelling", async () => {
+    let pendingFilter: (() => void) | null = null;
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        filter: unknown,
+        sort: unknown,
+        offset: number,
+        limit: number,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK) {
+          if ((filter && filter !== "") || (Array.isArray(sort) && sort.length > 0))
+            return new Promise((resolve) => {
+              pendingFilter = () => resolve({ status: "ok", data: tablePage([["8", "Filtered"]], false, offset) });
+            });
+          return Promise.resolve({
+            status: "ok",
+            data: tablePage(
+              [
+                ["1", "Ann"],
+                ["2", "Bob"],
+              ],
+              false,
+              offset,
+            ),
+          });
+        }
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) });
+      },
+    );
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    expect(await screen.findByRole("gridcell", { name: "Bob" })).toBeVisible();
+
+    const where = screen.getByRole("textbox", { name: "WHERE filter" });
+    fireEvent.change(where, { target: { value: "id > 1" } });
+    if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(where, { key: "Escape" });
+    await act(async () => fireEvent.keyDown(where, { key: "Enter" }));
+    await vi.waitFor(() => expect(pendingFilter).not.toBeNull());
+    expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Loading" })));
+    expect(screen.getByRole("textbox", { name: "WHERE filter" })).toHaveValue("");
+    expect(screen.getByRole("gridcell", { name: "Ann" })).toBeVisible();
+    expect(screen.queryByRole("gridcell", { name: "Filtered" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
+
+    const order = screen.getByRole("textbox", { name: "ORDER BY" });
+    fireEvent.change(order, { target: { value: "name" } });
+    if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(order, { key: "Escape" });
+    await act(async () => fireEvent.keyDown(order, { key: "Enter" }));
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible());
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel Loading" })));
+    expect(screen.getByRole("textbox", { name: "ORDER BY" })).toHaveValue("");
+    expect(screen.getByRole("gridcell", { name: "Bob" })).toBeVisible();
+    expect(screen.queryByRole("gridcell", { name: "Filtered" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
+  });
+
+  it("restores the old All filter and order when a new filter fails on its first chunk", async () => {
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        filter: unknown,
+        sort: unknown,
+        offset: number,
+        limit: number,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK) {
+          if ((filter && filter !== "") || (Array.isArray(sort) && sort.length > 0))
+            return Promise.resolve({ status: "error", error: { kind: "invalid", message: "boom", data: null } });
+          return Promise.resolve({
+            status: "ok",
+            data: tablePage(
+              [
+                ["1", "Ann"],
+                ["2", "Bob"],
+              ],
+              false,
+              offset,
+            ),
+          });
+        }
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) });
+      },
+    );
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    expect(await screen.findByRole("gridcell", { name: "Bob" })).toBeVisible();
+
+    const where = screen.getByRole("textbox", { name: "WHERE filter" });
+    fireEvent.change(where, { target: { value: "id > 1" } });
+    if (screen.queryByRole("listbox", { name: "SQL completion" })) fireEvent.keyDown(where, { key: "Escape" });
+    await act(async () => fireEvent.keyDown(where, { key: "Enter" }));
+    await vi.waitFor(() => expect(screen.getByRole("textbox", { name: "WHERE filter" })).toHaveValue(""));
+    expect(screen.getByRole("gridcell", { name: "Ann" })).toBeVisible();
+    expect(screen.getByRole("gridcell", { name: "Bob" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Cancel Loading" })).toBeNull();
+  });
+
+  it("disables editing, submit, revert and reload after the first chunk while All is still loading", async () => {
+    const uninstall = installTableEditorFocus();
+    try {
+      let releaseSecond!: (value: unknown) => void;
+      let allCalls = 0;
+      backend.page.mockImplementation(
+        (
+          _r: unknown,
+          _id: unknown,
+          _s: unknown,
+          _t: unknown,
+          _f: unknown,
+          _so: unknown,
+          offset: number,
+          limit: number,
+        ) => {
+          if (limit === ALL_ROWS_CHUNK) {
+            allCalls++;
+            if (allCalls === 1)
+              return Promise.resolve({
+                status: "ok",
+                data: tablePage(
+                  [
+                    ["1", "Ann"],
+                    ["2", "Bob"],
+                  ],
+                  true,
+                  offset,
+                ),
+              });
+            return new Promise((resolve) => (releaseSecond = resolve));
+          }
+          return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], true, offset) });
+        },
+      );
+      await act(async () => {
+        render(<TableEditor input={tableInput("source", "default", "users")} />);
+      });
+      await screen.findByRole("gridcell", { name: "Ann" });
+      act(() => screen.getByRole("grid").focus());
+      fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+      await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+      expect(await screen.findByRole("gridcell", { name: "Bob" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Revert" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Reload Page" })).toBeDisabled();
+      expect(activeTableEditor()!.commands!.reload!.enabled([])).toBe(false);
+      expect(activeTableEditor()!.commands!.addRow!.enabled([])).toBe(false);
+      fireEvent.doubleClick(screen.getByRole("gridcell", { name: "Ann" }));
+      expect(screen.queryByRole("textbox", { name: "Edit name" })).toBeNull();
+      await act(async () => {
+        releaseSecond({ status: "ok", data: tablePage([["3", "Cat"]], false, 2) });
+      });
+      expect(await screen.findByRole("gridcell", { name: "Cat" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Add Row" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
+      fireEvent.doubleClick(screen.getByRole("gridcell", { name: "Ann" }));
+      expect(screen.getByRole("textbox", { name: "Edit name" })).toBeVisible();
+    } finally {
+      uninstall();
+    }
+  });
+
+  it("disables All for drivers without cursor support and falls back a remembered All to a finite page", async () => {
+    backend.driver = "postgres";
+    backend.page.mockImplementation(
+      (
+        _r: unknown,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        _f: unknown,
+        _so: unknown,
+        offset: number,
+        _limit: number,
+      ) => Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) }),
+    );
+    const input = tableInput("source", "default", "users");
+    let first!: ReturnType<typeof render>;
+    await act(async () => {
+      first = render(<TableEditor input={input} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    await screen.findByText("1-1 of 1");
+    await act(async () => first.unmount());
+
+    backend.driver = "oracle";
+    backend.page.mockClear();
+    await act(async () => {
+      render(<TableEditor input={input} />);
+    });
+    expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeVisible();
+    expect(backend.page.mock.calls.at(-1)?.[7]).toBe(500);
+    expect(backend.page.mock.calls.at(-1)?.[8]).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    expect(backend.page.mock.calls.at(-1)?.[7]).toBe(500);
+    expect(backend.page.mock.calls.at(-1)?.[8]).toBeNull();
+  });
+
+  it("drops a late chunk after the table input changes", async () => {
+    let releaseStale!: (value: unknown) => void;
+    let staleAll = false;
+    let staleRequest!: number;
+    let staleLoad = "";
+    backend.page.mockImplementation(
+      (
+        request: number,
+        _id: unknown,
+        _s: unknown,
+        table: unknown,
+        _f: unknown,
+        _so: unknown,
+        offset: number,
+        limit: number,
+        load: string | null,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK && table === "users" && !staleAll) {
+          staleAll = true;
+          staleRequest = request;
+          staleLoad = load!;
+          return new Promise((resolve) => (releaseStale = resolve));
+        }
+        if (limit === ALL_ROWS_CHUNK)
+          return Promise.resolve({ status: "ok", data: tablePage([["2", "New"]], false, offset) });
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], true) });
+      },
+    );
+    let rendered!: ReturnType<typeof render>;
+    await act(async () => {
+      rendered = render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    await vi.waitFor(() => expect(staleAll).toBe(true));
+    backend.releaseCursor.mockClear();
+    backend.cancel.mockClear();
+    await act(async () => {
+      rendered.rerender(<TableEditor input={tableInput("source", "default", "orders")} />);
+    });
+    expect(await screen.findByRole("gridcell", { name: "New" })).toBeVisible();
+    expect(backend.cancel).toHaveBeenCalledWith(staleRequest);
+    expect(backend.releaseCursor).toHaveBeenCalledWith(staleLoad);
+    releaseStale({
+      status: "ok",
+      data: tablePage([["9", "Stale"]], false),
+    });
+    await act(async () => {});
+    expect(screen.queryByRole("gridcell", { name: "Stale" })).toBeNull();
+    expect(screen.getByRole("gridcell", { name: "New" })).toBeVisible();
+  });
+
+  it("cancels and releases the All cursor when leaving the table view before the first chunk", async () => {
+    backend.driver = "postgres";
+    let pendingFirst: { request: number; load: string; resolve: (value: unknown) => void } | null = null;
+    backend.page.mockImplementation(
+      (
+        request: number,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        _f: unknown,
+        _so: unknown,
+        offset: number,
+        limit: number,
+        load: string | null,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK) {
+          return new Promise((resolve) => {
+            pendingFirst = { request, load: load!, resolve };
+          });
+        }
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) });
+      },
+    );
+    let rendered!: ReturnType<typeof render>;
+    await act(async () => {
+      rendered = render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    backend.releaseCursor.mockClear();
+    backend.cancel.mockClear();
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    await vi.waitFor(() => expect(pendingFirst).not.toBeNull());
+    expect(screen.getByRole("button", { name: "Cancel Loading" })).toBeVisible();
+    await act(async () => {
+      rendered.unmount();
+    });
+    expect(backend.cancel).toHaveBeenCalledWith(pendingFirst!.request);
+    expect(backend.releaseCursor).toHaveBeenCalledWith(pendingFirst!.load);
+    await act(async () => {
+      pendingFirst!.resolve({ status: "ok", data: tablePage([["9", "Stale"]], false) });
+    });
+    expect(backend.page.mock.calls.filter((call) => call[7] === ALL_ROWS_CHUNK)).toHaveLength(1);
+  });
+
+  it("cancels and releases the All cursor when leaving the table view during a continuation chunk", async () => {
+    backend.driver = "postgres";
+    let pendingSecond: { request: number; load: string; resolve: (value: unknown) => void } | null = null;
+    const loadIds: string[] = [];
+    backend.page.mockImplementation(
+      (
+        request: number,
+        _id: unknown,
+        _s: unknown,
+        _t: unknown,
+        _f: unknown,
+        _so: unknown,
+        offset: number,
+        limit: number,
+        load: string | null,
+      ) => {
+        if (limit === ALL_ROWS_CHUNK) {
+          loadIds.push(load!);
+          if (offset === 0) return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], true, offset) });
+          return new Promise((resolve) => {
+            pendingSecond = { request, load: load!, resolve };
+          });
+        }
+        return Promise.resolve({ status: "ok", data: tablePage([["1", "Ann"]], false, offset) });
+      },
+    );
+    let rendered!: ReturnType<typeof render>;
+    await act(async () => {
+      rendered = render(<TableEditor input={tableInput("source", "default", "users")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    backend.releaseCursor.mockClear();
+    backend.cancel.mockClear();
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    await vi.waitFor(() => expect(pendingSecond).not.toBeNull());
+    expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeVisible();
+    expect(pendingSecond!.load).toBe(loadIds[0]);
+    await act(async () => {
+      rendered.unmount();
+    });
+    expect(backend.cancel).toHaveBeenCalledWith(pendingSecond!.request);
+    expect(backend.releaseCursor).toHaveBeenCalledWith(loadIds[0]);
+    await act(async () => {
+      pendingSecond!.resolve({ status: "ok", data: tablePage([["2", "Stale"]], false, 1) });
+    });
+    expect(backend.page.mock.calls.filter((call) => call[7] === ALL_ROWS_CHUNK)).toHaveLength(2);
   });
 });

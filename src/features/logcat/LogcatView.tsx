@@ -58,6 +58,7 @@ export function LogcatView() {
   const serial = useLogcat((s) => s.serial);
   const level = useLogcat((s) => s.level);
   const query = useLogcat((s) => s.query);
+  const applied = useLogcat((s) => s.applied);
   const history = useLogcat((s) => s.history);
   const paused = useLogcat((s) => s.paused);
   const follow = useLogcat((s) => s.follow);
@@ -111,7 +112,7 @@ export function LogcatView() {
 
   const applyFilter = (value: string) => {
     browse.current = null;
-    useLogcat.setState({ query: value, history: rememberFilter(value) });
+    useLogcat.setState((s) => ({ query: value, history: rememberFilter(value), applied: s.applied + 1 }));
   };
 
   const historyItems = (): MenuItem[] => [
@@ -128,6 +129,7 @@ export function LogcatView() {
     }
     if (bufferedFor !== serial) {
       clearLines();
+      useLogcat.setState((s) => ({ applied: s.applied + 1 }));
       bufferedFor = serial;
       written.current = 0;
     }
@@ -161,7 +163,9 @@ export function LogcatView() {
     };
   }, [serial, refreshDevices]);
 
-  const rows = useMemo(() => filterLines(lines, level, query, mine), [lines, level, query, mine]);
+  // `age:` counts back from when the filter was applied, as in Android Studio: the lines being read stay in view.
+  const filter = useMemo(() => ({ query, applied, at: Date.now() }), [query, applied]);
+  const rows = useMemo(() => filterLines(lines, level, filter.query, mine, filter.at), [lines, level, filter, mine]);
   const filterError = useMemo(() => compileQuery(query, mine).error, [query, mine]);
   const mineFilter = mineUse(query);
   const noMine = !mine.length && mineFilter !== "none";
@@ -232,14 +236,13 @@ export function LogcatView() {
           placeholder="Filter, e.g. tag:glide -message:bitmap level:error"
           aria-label={"Filter log lines"}
           title={
-            "tag: · package: · package:mine · process: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history"
+            "tag: · package: · package:mine · process: · message: · pid: · level: · age:5m · is:crash · is:stacktrace · -term · a|b · (a|b) -c · message~:regex · ↑ for history"
           }
           invalid={filterError !== null}
           value={query}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
-              useLogcat.setState({ history: rememberFilter(query) });
-              browse.current = null;
+              applyFilter(query);
             } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
               e.preventDefault();
               recall(e.key === "ArrowUp" ? 1 : -1);

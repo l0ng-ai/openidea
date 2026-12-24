@@ -47,7 +47,8 @@ export function HermesProfilePicker({
   onChange?: (provider: string) => void;
 }) {
   const tx = useTx();
-  const profiles = useHermesProfiles(provider);
+  const hidden = useAgents((s) => s.hiddenProviders);
+  const profiles = useHermesProfiles(provider).filter((p) => !onChange || !hidden.includes(hermesAgentId(p.name)));
   const providers = useAgents((s) => s.providers);
   if (!provider || profiles.length < 2) return null;
   const choose = async (name: string) => {

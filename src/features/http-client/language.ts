@@ -5,14 +5,20 @@
  * `> {% %}` script blocks.
  */
 import { LanguageDescription, LanguageSupport, StreamLanguage, type StreamParser } from "@codemirror/language";
+import { javascript } from "@codemirror/legacy-modes/mode/javascript";
 import { INLINE_SCRIPT, METHODS, scriptEnd } from "./scriptScan";
 
 export { METHODS };
+
+const scripts = javascript as StreamParser<ScriptState>;
+type ScriptState = Record<string, unknown>;
 
 interface State {
   phase: "preamble" | "headers" | "body";
   /** Inside a `< {% … %}` or `> {% … %}` script. */
   handler: boolean;
+  /** The JavaScript mode's state in that script. */
+  script: ScriptState | null;
   json: boolean | null;
   string: "propertyName" | "string" | null;
   /** Position within the current line's structure. */
@@ -41,28 +47,44 @@ function urlToken(stream: Parameters<StreamParser<State>["token"]>[0], state: St
 
 type TokenStream = Parameters<StreamParser<State>["token"]>[0];
 
-/**
- * The `< {%` / `> {%` marker is already consumed. A `%}` later on this line
- * closes the script; otherwise the following lines stay comments until `%}`.
- */
+/** The `< {%` / `> {%` marker is already consumed; JavaScript follows until `%}`. */
 function beginInlineScript(stream: TokenStream, state: State): string {
   state.urlOpen = false;
-  state.handler = scriptEnd(stream.string.slice(stream.pos)) < 0;
-  stream.skipToEnd();
+  state.handler = true;
+  state.script = scripts.startState!(stream.indentUnit);
   return "meta";
 }
+
+/** A piece of the open script. The first `%}` closes it, even inside a string or comment. */
+function scriptToken(stream: TokenStream, state: State): string | null {
+  const end = scriptEnd(stream.string.slice(stream.pos));
+  if (end === 2) {
+    stream.skipToEnd();
+    state.handler = false;
+    state.script = null;
+    return "meta";
+  }
+  const close = end < 0 ? stream.string.length : stream.pos + end - 2;
+  const style = scripts.token(stream, state.script!);
+  if (stream.pos > close) stream.pos = close;
+  return style;
+}
+
+const copyScript = (script: ScriptState): ScriptState =>
+  Object.fromEntries(Object.entries(script).map(([key, value]) => [key, Array.isArray(value) ? value.slice() : value]));
 
 export const httpParser: StreamParser<State> = {
   name: "http",
   startState: () => ({
     phase: "preamble",
     handler: false,
+    script: null,
     json: null,
     string: null,
     part: "start",
     urlOpen: false,
   }),
-  copyState: (s) => ({ ...s }),
+  copyState: (s) => ({ ...s, script: s.script && copyScript(s.script) }),
   blankLine(state) {
     if (state.handler) return;
     if (state.phase === "headers" || (state.phase === "preamble" && state.part === "url")) state.phase = "body";
@@ -77,20 +99,12 @@ export const httpParser: StreamParser<State> = {
         stream.skipToEnd();
         state.phase = "preamble";
         state.handler = false;
+        state.script = null;
         state.json = null;
         return "heading";
       }
     }
-    if (state.handler) {
-      const end = scriptEnd(stream.string.slice(stream.pos));
-      if (end >= 0) {
-        stream.skipToEnd();
-        state.handler = false;
-        return "meta";
-      }
-      stream.skipToEnd();
-      return "comment";
-    }
+    if (state.handler) return scriptToken(stream, state);
     if (stream.sol() && stream.match(INLINE_SCRIPT)) return beginInlineScript(stream, state);
     const v = variable(stream);
     if (v) {
@@ -153,6 +167,10 @@ export const httpParser: StreamParser<State> = {
           stream.skipToEnd();
           return "comment";
         }
+        if (stream.match(/^\s*>>!?\s/)) {
+          stream.skipToEnd();
+          return "meta";
+        }
 
         const contentType = /^Content-Type:\s*([^;\s]+)/i.exec(stream.string.slice(stream.pos));
         if (contentType) state.json = /(?:\/|\+)json$/i.test(contentType[1]!);
@@ -173,7 +191,7 @@ export const httpParser: StreamParser<State> = {
     if (state.part === "start") {
       state.part = "rest";
 
-      if (stream.match(/^\s*(<>|>>|>|<)\s/)) {
+      if (stream.match(/^\s*(<>|>>!?|>|<)\s/)) {
         stream.skipToEnd();
         return "meta";
       }

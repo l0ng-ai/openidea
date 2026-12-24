@@ -67,7 +67,7 @@ async function prepare(page: Page, kind: "create" | "fork", failure: boolean, ho
       };
       commands.agentProviders = async () => ({ status: "ok", data: [provider] });
       commands.agentProbe = async () => ({ status: "ok", data: null });
-      commands.agentEntries = async () => ({ status: "ok", data: [] });
+      commands.agentConversation = async () => ({ status: "ok", data: { entries: [], images: [] } });
       commands.agentChanges = async () => ({ status: "ok", data: [] });
       const complete = () => {
         document.documentElement.dataset.taskRequest = "pending";

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ProjectInfo } from "@/bindings";
+import { setCommandsRunElsewhere } from "@/platform/choosePath";
 import { useProject } from "@/platform/project";
+import { setMachineRoute } from "@/platform/tauriCore";
 
 const mocks = vi.hoisted(() => ({
   tauri: true,
@@ -80,6 +82,8 @@ beforeEach(() => {
   mocks.tauri = true;
   mocks.remote = false;
   mocks.web = false;
+  setCommandsRunElsewhere(false);
+  setMachineRoute(null);
   mocks.openDialog.mockReset().mockResolvedValue(null);
   mocks.invokeLocal.mockReset().mockResolvedValue(null);
   mocks.agentStageAttachment.mockReset();
@@ -95,6 +99,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setCommandsRunElsewhere(false);
+  setMachineRoute(null);
   cleanup();
 });
 
@@ -122,6 +128,7 @@ describe("Composer Attach File…", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
     expect(screen.queryByRole("menuitem", { name: "Attach Image…" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Reference a File (@)" })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "Attach File…" }));
 
     await waitFor(() => {
@@ -211,6 +218,59 @@ describe("Composer Attach File…", () => {
     expect(chip?.getAttribute("title")).toContain("12 B");
     expect(chip?.getAttribute("title")).toContain("Staged read-only copy");
     expect(chip?.getAttribute("title")).toContain("PDF is sent as a file reference");
+  });
+
+  it("opens the local file input instead of the desktop/host dialog on paired mobile clients", async () => {
+    setCommandsRunElsewhere(true);
+    setMachineRoute(() => null);
+    mocks.agentStageAttachment.mockResolvedValue({
+      status: "ok",
+      data: {
+        path: "/host/store/_drafts.attachments/phone-report.pdf",
+        name: "report.pdf",
+        size: 16,
+        mimeType: "application/pdf",
+      },
+    });
+
+    const { container } = render(
+      <Composer
+        id={ID}
+        placeholder="Ask"
+        root="/workspace"
+        projectRoot="/workspace"
+        commands={[]}
+        history={[]}
+        config={[]}
+        onSubmit={vi.fn()}
+      />,
+    );
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const clickSpy = vi.spyOn(input, "click");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Attach File…" }));
+
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(mocks.openDialog).not.toHaveBeenCalled();
+
+    const pdf = new File(["%PDF-1.4\n%%EOF\n"], "report.pdf", { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [pdf] } });
+
+    await waitFor(() => {
+      expect(mocks.agentStageAttachment).toHaveBeenCalledWith(null, "report.pdf", expect.any(String));
+      expect(composerDraft(ID).files).toEqual([
+        {
+          path: "/host/store/_drafts.attachments/phone-report.pdf",
+          rel: "report.pdf",
+          attached: true,
+          size: 16,
+          mimeType: "application/pdf",
+          staged: true,
+        },
+      ]);
+    });
   });
 
   it("shows capability notices for unsupported media types and warns on oversized uploads", () => {

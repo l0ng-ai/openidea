@@ -98,6 +98,16 @@ export function notify(n: Omit<Parameters<NotificationService["notify"]>[0], "gr
   });
 }
 
+/** Outcome of an operation that runs one repository after another. */
+export function completedText(completed: readonly string[]): string {
+  const repositories = completed.join(", ");
+  return completed.length ? tx`Completed in ${repositories}.` : "";
+}
+
+export function stoppedText(name: string, completed: readonly string[]): string {
+  return [tx`Stopped in ${name}.`, completedText(completed)].filter(Boolean).join("\n");
+}
+
 // ---------------------------------------------------------------------------
 // Local operations
 
@@ -144,10 +154,10 @@ export async function runOp<T>(title: string, fn: () => Promise<T>, opts: OpOpti
   }
 }
 
-/** Saves all documents so git sees the editor contents. */
-export async function saveAll() {
+/** Saves all documents so git sees the editor contents, and adds the paths it wrote to `written`. */
+export async function saveAll(written?: Set<string>): Promise<void> {
   try {
-    await saveDiffWindows();
+    await saveDiffWindows(written);
   } catch (error) {
     notify({
       level: "error",
@@ -157,7 +167,7 @@ export async function saveAll() {
     throw error;
   }
   try {
-    await maybeEditorService()?.saveAll();
+    await maybeEditorService()?.saveAll({ written });
   } catch {
     // Saving is best effort; git then works on what is on disk.
   }

@@ -43,6 +43,6 @@ test("Show Diff from the VCS Operations popup opens the editor's file, not the P
   await page.keyboard.press("Control+v");
   await page.getByRole("menuitem", { name: /Show Diff/ }).click();
 
-  await expect(page.getByRole("tab", { name: "build.gradle.kts (HEAD ↔ Your version)" })).toBeVisible();
-  await expect(page.getByRole("tab", { name: "README.md (HEAD ↔ Your version)" })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Commit: build.gradle.kts" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Commit: README.md" })).toHaveCount(0);
 });

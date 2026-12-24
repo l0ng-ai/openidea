@@ -19,9 +19,11 @@ import {
   Text,
   type ChangeSpec,
   type Transaction,
+  type TransactionSpec,
 } from "@codemirror/state";
 import { Decoration, EditorView, keymap, WidgetType, type Command } from "@codemirror/view";
 import { isExternalChange } from "@/editor/api";
+import { restoreFieldBraces } from "./snippetBraces";
 
 interface SnippetSite {
   from: number;
@@ -105,6 +107,11 @@ const fields = StateField.define<ActiveSnippet | null>({
     ),
 });
 
+const TAG_NAME = /^(?:\{\{.*?\}\}|\{%.*?%\}|<%.*?%>|<\?.*?\?>|[^\s<])*/;
+
+/** What a closing tag repeats of the opening one: the name (`h{{ level }}` too), without attributes or JSX type arguments. */
+const tagName = (tag: Text) => Text.of([TAG_NAME.exec(tag.line(1).text)![0]]);
+
 // Keep the edit and its mirrors in one history entry.
 const mirrorEdits = EditorState.transactionFilter.of((tr) => {
   const value = tr.startState.field(fields, false);
@@ -147,7 +154,8 @@ const mirrorEdits = EditorState.transactionFilter.of((tr) => {
       replacements.set(segment.site, tr.newDoc.slice(start, start + length));
       typedOffset += delta;
     } else if (segment.field === value.active && !segment.primary) {
-      const insert = replacements.get(segment.site);
+      const typed = replacements.get(segment.site);
+      const insert = typed && tr.newDoc.sliceString(Math.max(0, start - 2), start) === "</" ? tagName(typed) : typed;
       if (insert && !insert.eq(tr.newDoc.slice(start, start + length))) {
         changes.push({ from: start, to: start + length, insert });
         mirrorOffset += insert.length - length;
@@ -262,6 +270,19 @@ export function snippetFieldMoved(tr: Transaction): number | undefined {
   return codeMirrorSnippet(tr)?.active;
 }
 
+const restoreBraces = (text: Text) => Text.of(restoreFieldBraces(text.toString()).split("\n"));
+
+/** The view as a target for `snippet()`, with the braces restored before any transaction filter sees the text. */
+function bracedTarget(view: EditorView) {
+  const { state } = view;
+  const update = (spec: TransactionSpec & { changes: { from: number; to: number; insert: Text } }) =>
+    state.update({ ...spec, changes: { ...spec.changes, insert: restoreBraces(spec.changes.insert) } });
+  return {
+    state: Object.create(state, { update: { value: update } }) as EditorState,
+    dispatch: (tr: Transaction) => view.dispatch(tr),
+  };
+}
+
 /** Render with CodeMirror to keep its snippet syntax and indentation. */
 function instantiate(source: EditorState, site: SnippetSite) {
   const line = source.doc.lineAt(site.from);
@@ -280,7 +301,7 @@ function instantiate(source: EditorState, site: SnippetSite) {
       state,
       dispatch(tr) {
         tr.changes.iterChanges((_from, _to, _start, _end, text) => {
-          insert = text;
+          insert = restoreBraces(text);
         });
         ranges = codeMirrorSnippet(tr)?.ranges ?? [];
       },
@@ -308,7 +329,7 @@ export function applySnippet(view: EditorView, sites: readonly SnippetSite[], co
   if (entries.length === 1 && entries[0]!.segments.every((segment) => segment.primary)) {
     const { snippet: source, from, to } = sites[0]!;
     clearLinkedSnippet(view);
-    snippet(source)(view, completion, from, to);
+    snippet(source)(restoreFieldBraces(source) === source ? view : bracedTarget(view), completion, from, to);
     return;
   }
 

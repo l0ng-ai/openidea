@@ -10,6 +10,7 @@ import { useMemo } from "react";
 import { registerEditorContribution } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { isSameOrInside } from "@/platform/paths";
 import { onWorkflowSettingsChange, useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,
@@ -78,7 +79,7 @@ export function installDraftRevision(): () => void {
   const offCommit = useCommit.subscribe((s, p) => {
     // Amend is Git's: once only another system's files are checked, it goes, with the message
     // it loaded (the checkbox is hidden then; the commit would be a plain Subversion one).
-    if (s.amend && s.checks !== p.checks && !commitTargetsGit()) void setAmend(false);
+    if (!s.committingHunk && s.amend && s.checks !== p.checks && !commitTargetsGit()) void setAmend(false);
     if (!sameCommitDraft(s, p)) {
       revision++;
       invalidateReview();
@@ -161,15 +162,23 @@ export function mergeInProgress(repo: string | null): boolean {
  */
 export function useCommitTargetsGit(): boolean {
   const checks = useCommit((s) => s.checks);
+  const dialogList = useCommit((s) => s.dialogList);
+  const groupByRepo = useCommit((s) => s.groupByRepo);
+  const excludedStagedRepos = useCommit((s) => s.excludedStagedRepos);
+  const lists = useChangelists((s) => s.state);
   const status = useVcs((s) => s.status);
   const kinds = useVcs((s) => s.kinds);
+  const root = useVcs((s) => s.root);
   const roots = useVcs((s) => s.roots);
   const repo = useVcs((s) => s.repo);
   // The staging area and what is included by default decide the commit's files too.
   const settings = useWorkflowSettings((s) => s.vcs);
-  // Read when what is checked changes, not on every render (typing the message).
-  // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitTargetsGit reads these from the stores
-  return useMemo(() => commitTargetsGit(), [checks, status, kinds, roots, repo, settings]);
+  // Read when something the plan's repositories depend on changes, not on every render (typing the message).
+  return useMemo(
+    () => commitTargetsGit(),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitTargetsGit reads these from the stores
+    [checks, dialogList, groupByRepo, excludedStagedRepos, lists, status, kinds, root, roots, repo, settings],
+  );
 }
 
 /** [`useCommitTargetsGit`] now. Only a project with Git and other roots needs the plan. */
@@ -182,8 +191,33 @@ export function commitTargetsGit(): boolean {
   return repositories.length ? repositories.some((r) => vcsKindOf(r) === "git") : vcsKindOf() === "git";
 }
 
+/** What was known when Commit was pressed, and what the IDE has saved since. */
+export interface CommitPress {
+  /** Paths that had changes. */
+  listed: ReadonlySet<string>;
+  /** Repositories whose changes were listed. */
+  roots: readonly string[];
+  /** Files the IDE has written since the press, by Commit's own save or an autosave under way. */
+  written: ReadonlySet<string>;
+}
+
+/**
+ * Whether another program changed `file` after the press: it stays in the list for the next commit.
+ * Only a plain edit of a tracked file is told apart from the user's own changes. The rest keeps its
+ * inclusion, because leaving it out would drop a part of what the user saw: a file the IDE saved,
+ * the parts of a rename Git reports separately, a submodule holding a saved file, and a repository
+ * that was discovered since.
+ */
+function changedSincePress(file: FileStatus, { listed, roots, written }: CommitPress): boolean {
+  const path = stripSlash(file.path);
+  if (listed.has(path) || file.staged || file.unstaged !== "modified") return false;
+  const root = rootOf(path, useVcs.getState().roots);
+  if (root && !roots.includes(root)) return false;
+  return ![...written].some((saved) => isSameOrInside(saved, path));
+}
+
 /** The included changes and their target repositories from a single status snapshot. */
-export function currentPlan(): PlannedCommit {
+export function currentPlan(press?: CommitPress): PlannedCommit {
   const { status, root, roots, unavailableRoots } = useVcs.getState();
   const { amend, checks: overrides, groupByRepo, excludedStagedRepos, dialogList } = useCommit.getState();
   const staging = stagingAreaOn();
@@ -193,6 +227,7 @@ export function currentPlan(): PlannedCommit {
   const checks = dialogList
     ? dialogListChecks(files, root ?? "", lists, overrides, dialogList)
     : inclusionChecks(files, root ?? "", lists, overrides, staging);
+  if (press) for (const file of files) if (changedSincePress(file, press)) checks.set(file.path, "none");
   const plan = planCommit(files, checks, workflowSettings().vcs.commit.includeChangesByDefault);
   const repositories =
     (scope && !plan.included.length) || (roots.length === 0 && unavailableRoots.length > 0)

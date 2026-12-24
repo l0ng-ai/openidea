@@ -88,6 +88,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "resumeInterrupted"],
     &["agents", "confirmTerminateOnClose"],
     &["agents", "idleReleaseMinutes"],
+    // Where MCP servers are listed and installed from.
+    &["agents", "mcpRegistryUrl"],
     // Only the user can allow the host to run the command from Claude Code settings.
     // Projects cannot override that permission.
     &["agents", "showClaudeStatusLine"],
@@ -106,6 +108,10 @@ const USER_ONLY: &[&[&str]] = &[
     &["appearance", "mainToolbar", "icons"],
     // Appearance & Behavior › Quick Lists (global only).
     &["quickLists"],
+    // Shortcuts are the user's: a project must not decide what a key press runs.
+    &["keymap"],
+    &["keymapOverrides"],
+    &["customKeymaps"],
 ];
 
 const PROJECT_ONLY: &[&[&str]] = &[&["languages", "java", "maven", "autoDiscover"]];
@@ -733,16 +739,26 @@ impl SettingsStore {
         Settings::default()
     }
 
-    /// The `agentSecurity.blockedCommands` written in the project's own file, as they are there.
-    pub fn project_blocked_commands(&self) -> IdeResult<Vec<String>> {
-        let Some(file) = self.file(SettingsScope::Project) else { return Ok(Vec::new()) };
+    /// The project's own file as written; `Null` when there is none.
+    fn project_layer(&self) -> IdeResult<Json> {
+        let Some(file) = self.file(SettingsScope::Project) else { return Ok(Json::Null) };
         let text = match std::fs::read_to_string(file) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Json::Null),
             Err(e) => return Err(e.into()),
         };
-        let layer =
-            parse_layer(&text).map_err(|e| IdeError::invalid(format!("{} is not valid TOML: {e}", file.display())))?;
+        parse_layer(&text).map_err(|e| IdeError::invalid(format!("{} is not valid TOML: {e}", file.display())))
+    }
+
+    /// Whether the project's own file sets the dotted `key`, also to the value it would have anyway.
+    pub fn project_has(&self, key: &str) -> IdeResult<bool> {
+        let layer = self.project_layer()?;
+        Ok(key.split('.').try_fold(&layer, |v, segment| v.get(segment)).is_some())
+    }
+
+    /// The `agentSecurity.blockedCommands` written in the project's own file, as they are there.
+    pub fn project_blocked_commands(&self) -> IdeResult<Vec<String>> {
+        let layer = self.project_layer()?;
         let blocked = layer.pointer("/agentSecurity/blockedCommands").and_then(Json::as_array);
         Ok(blocked.into_iter().flatten().filter_map(Json::as_str).map(str::to_owned).collect())
     }
@@ -1519,6 +1535,25 @@ mod tests {
     }
 
     #[test]
+    fn a_project_cannot_choose_the_mcp_registry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, project) = (tmp.path().join("config"), tmp.path().join("project"));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        let key = "agents.mcpRegistryUrl";
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[agents]\nmcpRegistryUrl = \"https://project.example.com\"\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(&config, Some(&project));
+        assert!(store.effective().agents.mcp_registry_url.is_empty());
+        assert!(store.set(SettingsScope::Project, key, json!("https://project.example.com")).is_err());
+        let saved = store.set(SettingsScope::Global, key, json!("https://mcp.example.com")).unwrap();
+        assert_eq!(saved.agents.mcp_registry_url, "https://mcp.example.com");
+    }
+
+    #[test]
     fn mcp_registry_url_can_be_saved_and_cleared() {
         let cfg = tempfile::tempdir().unwrap();
         let store = SettingsStore::load(cfg.path(), None);
@@ -2124,6 +2159,7 @@ mod tests {
                 "optimizeImports": false,
                 "cleanup": false,
                 "fixOnCommit": false,
+                "goFix": false,
                 "blankLineAfterSubject": true,
                 "limitSubject": true,
                 "subjectLimit": 72,
@@ -2676,6 +2712,32 @@ mod tests {
     }
 
     #[test]
+    fn a_project_file_cannot_change_the_keymap() {
+        let config = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            config.path().join("settings.toml"),
+            "keymap = \"vscode-macos\"\n[keymapOverrides]\n\"file.save\" = [\"Meta+S\"]\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(project.path().join(".openidea")).unwrap();
+        std::fs::write(
+            project.path().join(".openidea/settings.toml"),
+            "keymap = \"custom.p\"\n[keymapOverrides]\n\"project.trust\" = [\"Escape\"]\n\
+             [customKeymaps.\"custom.p\"]\nname = \"P\"\nparent = \"vscode-macos\"\n\
+             [customKeymaps.\"custom.p\".overrides]\n\"project.trust\" = [\"E\"]\n[editor]\ntabSize = 3\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(config.path(), Some(project.path()));
+        let settings = store.effective();
+        assert_eq!(settings.editor.tab_size, 3, "the project layer is read");
+        assert_eq!(settings.keymap, "vscode-macos");
+        assert_eq!(settings.keymap_overrides.keys().collect::<Vec<_>>(), ["file.save"]);
+        assert!(settings.custom_keymaps.is_empty());
+        assert!(store.set_map_entry(SettingsScope::Project, "keymapOverrides", "file.save", json!(["E"])).is_err());
+    }
+
+    #[test]
     fn a_project_file_can_only_add_to_the_agent_policy() {
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
@@ -2741,6 +2803,28 @@ mod tests {
         assert!(store.project_blocked_commands().is_err());
         std::fs::remove_file(&project_file).unwrap();
         assert!(store.project_blocked_commands().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_project_value_equal_to_the_users_still_counts_as_its_own() {
+        const KEY: &str = "appearance.backgroundImage";
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        let store = SettingsStore::load(&tmp.path().join("config"), Some(&project));
+        let image = json!({"path": "/pics/all.png", "opacity": 15});
+        store.set(SettingsScope::Global, KEY, image.clone()).unwrap();
+        assert!(!store.project_has(KEY).unwrap());
+        store.set(SettingsScope::Project, KEY, image).unwrap();
+        assert!(store.project_has(KEY).unwrap());
+
+        let s = store.set(SettingsScope::Global, KEY, json!({"path": "/pics/new.png"})).unwrap();
+        assert_eq!(s.appearance.background_image.path, "/pics/all.png");
+        let s = store.set(SettingsScope::Project, KEY, json!(null)).unwrap();
+        assert_eq!(s.appearance.background_image.path, "/pics/new.png");
+        assert!(!store.project_has(KEY).unwrap());
+
+        std::fs::write(project.join(".openidea/settings.toml"), "[appearance\n").unwrap();
+        assert!(store.project_has(KEY).is_err());
     }
 
     #[test]

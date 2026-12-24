@@ -30,7 +30,14 @@ export type CustomColorSchemes = Record<string, CustomColorScheme>;
 export const DOCSTRING_FORMATS = ["plain", "rest", "epytext", "google", "numpy"] as const;
 export type DocstringFormat = (typeof DOCSTRING_FORMATS)[number];
 
-export interface LanguageCodeStyle {
+export interface SqlWrapping {
+  keepExistingLineBreaks: boolean;
+  wrapColumns: boolean;
+  wrapValues: boolean;
+  alignColumns: boolean;
+}
+
+export interface LanguageCodeStyle extends Partial<SqlWrapping> {
   /** Java formatter; relative XML paths start at the project root. */
   formatter?: "default" | "intellij" | "custom";
   formatterPath?: string;
@@ -73,16 +80,25 @@ export interface SqlCaseStyle {
   identifiers: SqlWordCase;
 }
 
-/** SQL › Case of Code Style; unset, keywords become upper case and identifiers stay as written (IDEA's defaults). */
-export function sqlCaseStyle(prefs: EditorExtras): SqlCaseStyle {
-  return sqlCaseOf(prefs.codeStyle.languages.sql);
-}
-
-/** The SQL › Case of the SQL code style `own`, defaults filled in. */
-export function sqlCaseOf(own: LanguageCodeStyle | undefined): SqlCaseStyle {
+/** Older schemes keep compact INSERT lists and inherit the editor margin. */
+export function sqlStyleOf(own: LanguageCodeStyle | undefined, margin: number) {
   const pick = (v: unknown, def: SqlWordCase): SqlWordCase =>
     v === "upper" || v === "lower" || v === "keep" ? v : def;
-  return { keywords: pick(own?.keywordCase, "upper"), identifiers: pick(own?.identifierCase, "keep") };
+  const validMargin = (n: number | undefined): n is number =>
+    n !== undefined && Number.isInteger(n) && n >= 1 && n <= 999;
+  return {
+    keywords: pick(own?.keywordCase, "upper"),
+    identifiers: pick(own?.identifierCase, "keep"),
+    hardWrapAt: validMargin(own?.hardWrapAt)
+      ? own.hardWrapAt
+      : validMargin(margin)
+        ? margin
+        : EDITOR_EXTRA_DEFAULTS.codeStyle.hardWrapAt,
+    keepExistingLineBreaks: own?.keepExistingLineBreaks === true,
+    wrapColumns: own?.wrapColumns === true,
+    wrapValues: own?.wrapValues === true,
+    alignColumns: own?.alignColumns !== false,
+  };
 }
 
 /**
@@ -115,6 +131,10 @@ export function lineCommentStyleFor(
 }
 
 export const MAX_CODE_INSIGHT_FILE_SIZE_MB = 50;
+export const MAX_VERTICAL_SCROLL_OFFSET = 100;
+
+const WORD_MOVE_STOPS = ["current", "neighbor", "start", "end", "both"] as const;
+export type WordMoveStops = (typeof WORD_MOVE_STOPS)[number];
 
 export const EDITOR_EXTRA_DEFAULTS = {
   maxCodeInsightFileSizeMb: 5,
@@ -146,6 +166,10 @@ export const EDITOR_EXTRA_DEFAULTS = {
     markdownImageNamePattern: "image-{timestamp}",
     dragAndDrop: true,
     caretScroll: "minimize",
+    /** Lines kept visible above and below the caret when it is scrolled into view. */
+    verticalScrollOffset: 0,
+    /** Caret Movement › When moving by words: the word boundaries ⌥← / ⌥→ (Ctrl+← / Ctrl+→) stop at. */
+    wordMoveStops: "current" as WordMoveStops,
     softWrapFiles: "*.md; *.txt; *.rst; *.adoc",
     softWrapIndent: true,
     scrollPastEnd: false,
@@ -177,6 +201,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     rainbowIndentGuidesFill: false,
     hardWrapGuides: true,
     intentionBulb: true,
+    agentSelectionButton: true,
     renderDocComments: false,
     distractionFreeWidth: 80,
   },
@@ -193,6 +218,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     documentationDelay: 500,
     parameterInfo: true,
     parameterInfoDelay: 1000,
+    /** Parameter Info › Show full method signatures: the name and return type along with the parameters. */
+    showFullMethodSignatures: false,
   },
   autoImport: { addUnambiguous: false, optimizeOnTheFly: false, importsOnPaste: "ask" as "ask" | "always" | "never" },
   folding: {
@@ -226,6 +253,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
   },
   smartKeys: {
     smartHome: true,
+    endOnBlankLine: false,
     camelHumps: false,
     pairBrackets: true,
     pairQuotes: true,
@@ -242,8 +270,19 @@ export const EDITOR_EXTRA_DEFAULTS = {
     /** Advanced Settings: linewise paste above the caret, at the caret, or trimmed at mid-line. */
     linePasteMode: "above" as LinePasteMode,
     escapeOnPaste: true,
+    /** JavaScript: typing `${` in a quoted string turns it into a template string. */
+    templateStringOnBrace: true,
     smartIndent: true,
     insertDocStub: true,
+    closeJavadocTags: true,
+    /** Ruby: `#` typed in a string that interpolates starts `#{}`. */
+    rubyInterpolationOnHash: false,
+    jsonCommaOnEnter: true,
+    jsonQuoteNames: true,
+    insertPythonSelf: true,
+    markdownTableNavigation: true,
+    yamlExpandKeysOnPaste: true,
+    parenthesizePythonOnEnter: true,
     backspaceUnindent: "autoindent",
     /** The styles Cycle Identifier Case goes through. */
     cycleCase: { snake: true, screaming: true, kebab: true, camel: true, pascal: true },
@@ -408,6 +447,11 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
     out.maxCodeInsightFileSizeMb = EDITOR_EXTRA_DEFAULTS.maxCodeInsightFileSizeMb;
   }
   if (!["active", "all"].includes(out.general.wheelZoomScope)) out.general.wheelZoomScope = "active";
+  out.general.verticalScrollOffset = Math.min(
+    MAX_VERTICAL_SCROLL_OFFSET,
+    Math.max(0, Math.round(out.general.verticalScrollOffset)),
+  );
+  if (!WORD_MOVE_STOPS.includes(out.general.wordMoveStops)) out.general.wordMoveStops = "current";
   if (!["ask", "always", "never"].includes(out.autoImport.importsOnPaste)) out.autoImport.importsOnPaste = "ask";
   if (!["above", "caret", "trim"].includes(out.smartKeys.linePasteMode)) out.smartKeys.linePasteMode = "above";
   if (!["hover", "always"].includes(out.folding.outlineVisibility)) out.folding.outlineVisibility = "hover";
@@ -451,6 +495,11 @@ export function editorPrefs(settings: unknown = useProject.getState().settings):
   const value = powerSave ? powerSaveExtras(valid) : valid;
   cache = { raw, powerSave, value };
   return value;
+}
+
+/** How the caret moves by word: by hump or whole word, and the boundaries it stops at. */
+export function wordMoveMode(prefs = editorPrefs()): { camelHumps: boolean; stops: WordMoveStops } {
+  return { camelHumps: prefs.smartKeys.camelHumps, stops: prefs.general.wordMoveStops };
 }
 
 /** Reactive variant of `editorPrefs`. */

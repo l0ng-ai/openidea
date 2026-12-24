@@ -24,6 +24,7 @@ mod templates;
 use ide_extension::{Manifest, validate_plugin_id};
 use ide_host::plugins::{
     PluginHost, market_href_reachable_from, plugin_docs, plugin_icon, read_market_url, resolve_market_href,
+    write_screenshot_bundle,
 };
 use ide_plugin::{Limits, PluginEngine};
 use std::path::{Path, PathBuf};
@@ -50,7 +51,7 @@ commands:
   pack [dir] [--key F --publisher ID] [--out FILE]
                           write <id>-<version>.oiplugin, signed with the key
   index <dir> [--publisher ID --name NAME --key F [--previous-key F]] [--out FILE]
-        [--download-base URL]
+        [--download-base URL] [--screenshots DIR --screenshots-base URL]
                           write the marketplace index.json for the packages in dir: with a
                           key, register it and list that publisher's plugins (earlier
                           versions stay for older IDEs); without, list only these packages,
@@ -402,6 +403,21 @@ fn check(dir: &Path) -> Result<(), String> {
         for c in &preview.contributions {
             println!("  contributes {} × {}", c.count, c.point);
         }
+        for export in &manifest.exports {
+            println!(
+                "  exposes {} {} ({:?} risk): {}",
+                export.id,
+                export.version,
+                export.risk(),
+                export.methods.join(", ")
+            );
+        }
+        for dep in &manifest.depends {
+            let kind = if dep.optional { "optional" } else { "required" };
+            for (api, version) in &dep.apis {
+                println!("  calls {api} {version} ({kind})");
+            }
+        }
         for c in &preview.capabilities {
             let kind = if c.optional { "optional" } else { "required" };
             println!("  capability {} ({kind}, {:?} risk): {}", c.id, c.risk, c.description);
@@ -589,10 +605,19 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_index(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &[], &["publisher", "name", "key", "previous-key", "out", "download-base"])?;
+    let a = Args::parse(
+        args,
+        &[],
+        &["publisher", "name", "key", "previous-key", "out", "download-base", "screenshots", "screenshots-base"],
+    )?;
     let dir = canonical(&a.dir()?)?;
     let out = a.value("out").map(PathBuf::from).unwrap_or_else(|| dir.join("index.json"));
     let base = a.value("download-base").map(|b| b.trim_end_matches('/'));
+    let screenshots = a.value("screenshots").map(PathBuf::from).unwrap_or_else(|| dir.join("screenshots"));
+    let screenshots_base = a.value("screenshots-base").map_or("screenshots", |b| b.trim_end_matches('/'));
+    if a.has("screenshots") != a.has("screenshots-base") {
+        return Err("--screenshots and --screenshots-base go together".into());
+    }
     // Revocations and other publishers of an existing index are kept.
     let mut index = match std::fs::read_to_string(&out) {
         Ok(text) => parse_index(&text, &out.to_string_lossy())?,
@@ -665,6 +690,13 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                 notes: docs.change_notes.filter(|n| !n.trim().is_empty()),
                 notes_locales: docs.change_notes_locales,
                 downloads: None,
+                rating: None,
+                screenshots: write_screenshot_bundle(&pkg, &screenshots)?.map(|mut s| {
+                    s.download = format!("{screenshots_base}/{}", s.download);
+                    s
+                }),
+                published_at: None,
+                updated_at: None,
                 featured: false,
                 suggest: Vec::new(),
             })
@@ -763,6 +795,9 @@ fn cmd_merge(args: &[String]) -> Result<(), String> {
     // Their downloads are relative to their index, not to ours.
     for e in &mut theirs.plugins {
         e.download = resolve_market_href(other, &e.download);
+        if let Some(s) = &mut e.screenshots {
+            s.download = resolve_market_href(other, &s.download);
+        }
         if !market_href_reachable_from(other, &e.download) {
             return Err(format!("{other}: the download of {} {} is not on the network", e.id, e.version));
         }
@@ -1295,6 +1330,60 @@ command = "export"
         check(&src).unwrap();
 
         write_manifest("^1.25", "");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("new in plugin API 1.26"), "{err}");
+    }
+
+    #[test]
+    fn check_validates_exports_and_called_apis() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("orm");
+        std::fs::create_dir(&src).unwrap();
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../ide-plugin/tests/fixtures/ext-owner/dist/plugin.wasm");
+        std::fs::copy(fixture, src.join("plugin.wasm")).unwrap();
+        let write_manifest = |engine: &str, uses: &str, api: &str| {
+            std::fs::write(
+                src.join("plugin.toml"),
+                format!(
+                    r#"
+id = "acme.orm"
+name = "ORM"
+version = "0.1.0"
+engines.openidea = "{engine}"
+wasm = "plugin.wasm"
+
+[capabilities]
+required = ["project.read"]
+
+[[exports]]
+id = "acme.orm.entities"
+version = "1.0"
+description = "Entities of the project"
+methods = ["list"]
+uses = ["{uses}"]
+
+[[depends]]
+id = "acme.base"
+optional = true
+apis = {{ "{api}" = "^1.0" }}
+"#
+                ),
+            )
+            .unwrap();
+        };
+
+        write_manifest("^1.26", "project.read", "acme.base.things");
+        check(&src).unwrap();
+
+        write_manifest("^1.26", "vcs.write", "acme.base.things");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("`vcs.write`"), "{err}");
+
+        write_manifest("^1.26", "project.read", "acme.other.things");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("acme.base.<name>"), "{err}");
+
+        write_manifest("^1.25", "project.read", "acme.base.things");
         let err = check(&src).unwrap_err();
         assert!(err.contains("new in plugin API 1.26"), "{err}");
     }

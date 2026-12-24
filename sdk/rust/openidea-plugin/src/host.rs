@@ -395,6 +395,10 @@ mod imp {
         wit::editor::refresh_line_markers(p, path).map_err(error)
     }
 
+    pub fn project_refresh_tab_titles(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        wit::editor::refresh_tab_titles(p, path).map_err(error)
+    }
+
     pub fn project_refresh_rendered_docs(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
         wit::editor::refresh_rendered_docs(p, path).map_err(error)
     }
@@ -848,6 +852,18 @@ mod imp {
         wit::events::subscribe_paths_with_options(kind, &opts).map_err(error)
     }
 
+    pub fn current_input_method() -> Result<Option<InputMethodSnapshot>, Error> {
+        wit::events::current_input_method()
+            .map(|snapshot| {
+                snapshot.map(|s| InputMethodSnapshot {
+                    source_id: s.source_id,
+                    language: s.language,
+                    ime_open: s.ime_open,
+                })
+            })
+            .map_err(error)
+    }
+
     pub fn subscribe(k: EventKind) -> Result<(), Error> {
         wit::events::subscribe(k.name()).map_err(error)
     }
@@ -1034,14 +1050,31 @@ mod imp {
         r.close()
     }
 
+    fn http_response(r: wit::net::Response) -> HttpResponse {
+        HttpResponse {
+            status: r.status,
+            headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+            body: r.body,
+        }
+    }
+
     pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
-        wit::net::fetch(&net_request(req))
-            .map(|r| HttpResponse {
-                status: r.status,
-                headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
-                body: r.body,
-            })
-            .map_err(error)
+        wit::net::fetch(&net_request(req)).map(http_response).map_err(error)
+    }
+
+    pub type PendingResponseRes = wit::net::PendingResponse;
+
+    pub fn start_fetch(req: &HttpRequest, timer: Option<&str>) -> Result<PendingResponseRes, Error> {
+        wit::net::start(&net_request(req), timer).map_err(error)
+    }
+    pub fn pending_response_id(p: &PendingResponseRes) -> u64 {
+        p.id()
+    }
+    pub fn pending_response_poll(p: &PendingResponseRes) -> Option<Result<HttpResponse, Error>> {
+        p.poll().map(|r| r.map(http_response).map_err(error))
+    }
+    pub fn pending_response_cancel(p: &PendingResponseRes) {
+        p.cancel()
     }
 
     pub type WebSocketRes = wit::net::Websocket;
@@ -1908,6 +1941,24 @@ mod imp {
             .collect())
     }
 
+    fn program_status(status: wit::process::ProgramStatus) -> ProgramState {
+        use wit::process::ProgramStatus;
+        match status {
+            ProgramStatus::Ready => ProgramState::Ready,
+            ProgramStatus::NotGranted => ProgramState::NotGranted,
+            ProgramStatus::NotApproved => ProgramState::NotApproved,
+            ProgramStatus::Changed => ProgramState::Changed,
+        }
+    }
+
+    pub fn program_state(program: &str, cwd: Option<&ProjectRes>) -> Result<ProgramState, Error> {
+        wit::process::program_state(program, cwd).map(program_status).map_err(error)
+    }
+
+    pub fn approve_program(program: &str) -> Result<ProgramState, Error> {
+        wit::process::approve_program(program).map(program_status).map_err(error)
+    }
+
     pub fn run_process(
         program: &str,
         args: &[String],
@@ -2305,6 +2356,12 @@ impl Project {
         imp::project_refresh_rendered_docs(&self.inner, path)
     }
 
+    /// Invalidate cached editor tab titles for one project-relative file, or all
+    /// matching open files in this project (API 1.26).
+    pub fn refresh_tab_titles(&self, path: Option<&str>) -> Result<(), Error> {
+        imp::project_refresh_tab_titles(&self.inner, path)
+    }
+
     /// Applies versioned edits to an explicitly named open document. Returns
     /// [`Error::Stale`] without writing when its version changed.
     pub fn apply_document_edits(&self, path: &str, version: u64, edits: &[TextEdit]) -> Result<u64, Error> {
@@ -2434,6 +2491,56 @@ pub fn fetch(request: &HttpRequest) -> Result<HttpResponse, Error> {
 /// the headers. At most eight streams may be open at once.
 pub fn fetch_stream(request: &HttpRequest) -> Result<ResponseStream, Error> {
     imp::fetch_stream(request).map(|inner| ResponseStream { inner })
+}
+
+/// As [`fetch`], with the same grants, secrets, redirects and response limit,
+/// but returns without waiting for the response (API 1.26), so the plugin keeps
+/// serving commands, views and events while it is in flight; take the outcome
+/// with [`PendingResponse::poll`]. A request the grants or secrets refuse fails
+/// here, before anything connects. `timeout_ms` bounds the whole request (default
+/// 30 s, at most 120 s) instead of the call's budget.
+///
+/// With `timer`, the IDE fires that [`schedule`] timer ([`crate::Event::Timer`], in the
+/// window of the call that started the request) once the request finishes: poll
+/// there instead of on a schedule. At most eight requests are pending per plugin,
+/// counting finished ones not yet polled; keep the [`PendingResponse`] (in the
+/// plugin's state) until then, as dropping it cancels the request.
+///
+/// ```no_run
+/// # use openidea_plugin::{host, HttpRequest};
+/// let pending = host::start_fetch(&HttpRequest::get("https://example.com/api/items"), Some("items-ready"))?;
+/// // Later, in `handle_events` for `Event::Timer("items-ready")`:
+/// if let Some(outcome) = pending.poll() {
+///     let response = outcome?;
+/// }
+/// # Ok::<(), openidea_plugin::Error>(())
+/// ```
+pub fn start_fetch(request: &HttpRequest, timer: Option<&str>) -> Result<PendingResponse, Error> {
+    imp::start_fetch(request, timer).map(|inner| PendingResponse { inner })
+}
+
+/// A request started with [`start_fetch`] (API 1.26). Dropping it cancels the
+/// request if it is still in flight.
+pub struct PendingResponse {
+    inner: imp::PendingResponseRes,
+}
+
+impl PendingResponse {
+    /// Unique among this plugin's pending requests.
+    pub fn id(&self) -> u64 {
+        imp::pending_response_id(&self.inner)
+    }
+    /// Never waits: `None` while the request is in flight, then its outcome as
+    /// [`fetch`] would have returned it. The outcome is returned once; a later
+    /// poll returns [`Error::Invalid`], and one after [`cancel`](Self::cancel)
+    /// [`Error::Cancelled`].
+    pub fn poll(&self) -> Option<Result<HttpResponse, Error>> {
+        imp::pending_response_poll(&self.inner)
+    }
+    /// Stops the request and drops its outcome.
+    pub fn cancel(&self) {
+        imp::pending_response_cancel(&self.inner)
+    }
 }
 
 /// A response whose body is still arriving (API 1.19). Dropping it closes the
@@ -2712,6 +2819,19 @@ impl Child {
     pub fn wait(&self, timeout_ms: u32) -> Result<Chunk, Error> {
         imp::child_wait(&self.inner, timeout_ms)
     }
+}
+
+/// Checks a process grant without prompting or launching it (API 1.26).
+/// As for [`run_command`], project choices override the global executable.
+pub fn program_state(program: &str, project: Option<&Project>) -> Result<ProgramState, Error> {
+    imp::program_state(program, project.map(|p| &p.inner))
+}
+
+/// From a window command or user action, ask to approve the program now
+/// on PATH for a [`ProgramState::NotApproved`] grant (API 1.26). Returns
+/// [`Error::NotFound`] if still missing and [`Error::Cancelled`] on refusal.
+pub fn approve_program(program: &str) -> Result<ProgramState, Error> {
+    imp::approve_program(program)
 }
 
 /// Runs a [`Command`] to its end (API 1.3). Its environment only adds new
@@ -3064,6 +3184,14 @@ pub fn subscribe_paths_with_options(kind: &str, options: &crate::SubscriptionOpt
     imp::subscribe_paths_with_options(kind, options)
 }
 
+/// Samples the invoking window's current native input source under `events.input` (API 1.26).
+/// Does not subscribe or switch anything. Returns `None` for startup without a window,
+/// a window without focus, and hosts that do not support the read, including a
+/// remote project's server.
+pub fn current_input_method() -> Result<Option<InputMethodSnapshot>, Error> {
+    imp::current_input_method()
+}
+
 /// Delivers `kind` events to [`crate::Plugin::handle_events`] for the rest of
 /// the session (also after the instance is reclaimed: an event activates the
 /// plugin again). Needs `events` (`events.input` for `ActionPerformed`).
@@ -3319,7 +3447,9 @@ pub fn ipc_connect(name: &str) -> Result<Connection, Error> {
 /// Executes a stable action or plugin command in the invoking window (API 1.4).
 /// Requires high-risk `ide.commands`, except for this plugin's declared commands.
 /// IDE actions return `None`; plugin commands return their result. Waiting instances
-/// cannot re-enter themselves; command nesting is bounded.
+/// cannot re-enter themselves; command nesting is bounded. A confirmed `destructive` MCP
+/// tool call may run only this plugin's own `pluginExecutor.<plugin-id>.run` and `.debug`
+/// (OpenIDEA with API 1.26).
 pub fn execute_command(id: &str, arg: Option<&str>) -> Result<Option<String>, Error> {
     imp::execute_command(id, arg)
 }

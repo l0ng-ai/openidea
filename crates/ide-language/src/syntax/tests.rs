@@ -2905,3 +2905,43 @@ fn cfml_survives_unclosed_and_mismatched_tags() {
         let _ = syntax().tags(&lang("cfml"), src);
     }
 }
+
+fn script_ranges(id: &str, src: &str) -> Vec<(String, String)> {
+    let units: Vec<u16> = src.encode_utf16().collect();
+    syntax()
+        .script_ranges(&lang(id), src)
+        .chunks(2)
+        .map(|pair| {
+            let range = pair[0] as usize..pair[1] as usize;
+            (String::from_utf16(&units[range.clone()]).unwrap().trim().to_owned(), format!("{range:?}"))
+        })
+        .collect()
+}
+
+#[test]
+fn cfml_script_ranges_cover_cfscript_blocks_and_script_components() {
+    let page = "<cfset a = 1>\n<cfscript>\n  b = 2;\n</cfscript>\n<p>é 😀</p>\n<cfscript>c = 3;</cfscript>\n";
+    let found: Vec<String> = script_ranges("cfml", page).into_iter().map(|(text, _)| text).collect();
+    assert_eq!(found, ["b = 2;", "c = 3;"]);
+
+    let component = "component {\n  function f() {}\n}\n";
+    let found = script_ranges("cfml", component);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].0.starts_with("component {"), "{found:?}");
+}
+
+#[test]
+fn script_ranges_are_empty_outside_cfml_and_for_tag_only_pages() {
+    assert!(script_ranges("cfml", "<cfset a = 1>\n<cfoutput>#a#</cfoutput>\n").is_empty());
+    assert!(script_ranges("cfscript", "function f() {}\n").is_empty());
+    assert!(script_ranges("html", "<script>var a = 1;</script>\n").is_empty());
+}
+
+#[test]
+fn cfml_script_ranges_are_utf16_offsets_after_multibyte_text() {
+    let page = "<p>😀</p><cfscript>x = 1;</cfscript>";
+    let units: Vec<u16> = page.encode_utf16().collect();
+    let ranges = syntax().script_ranges(&lang("cfml"), page);
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(String::from_utf16(&units[ranges[0] as usize..ranges[1] as usize]).unwrap(), "x = 1;");
+}

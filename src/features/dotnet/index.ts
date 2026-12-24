@@ -38,6 +38,7 @@ import {
   addProjectsToSolution,
   cancelDotnetEdit,
   editItems,
+  newSolutionProject,
   removeProjectFromSolution,
   removeProjectReference,
 } from "./edit";
@@ -134,6 +135,16 @@ export function activate() {
         },
       },
       // #7421: solution and project-reference edits; the Project view menu passes the paths.
+      {
+        id: "dotnet.solution.newProject",
+        title: "Add New Project to Solution",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; folder?: string[] };
+          return newSolutionProject(a.solution, a.folder);
+        },
+      },
       {
         id: "dotnet.solution.addProject",
         title: "Add Existing Project to Solution",

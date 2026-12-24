@@ -63,6 +63,7 @@ const VIEW_ONLY_POINTS: ReadonlyArray<[string, string]> = [
   ["markerIcons", "Marker Icons"],
   ["fileIcons", "File Icons"],
   ["commitChecks", "Commit Checks"],
+  ["urlHandlers", "URL Handlers"],
 ];
 
 /** Keep the webview runtime out of Settings until a page action opens a dialog. */

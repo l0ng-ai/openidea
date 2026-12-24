@@ -447,8 +447,6 @@
 }
 .graph {
   flex: none;
-  /* Leave room for the subject when the graph has many lanes: the lanes past it are cut off, not squeezed. */
-  max-width: calc(100% - min(120px, 50%));
   fill: none;
   stroke-width: 1.6;
   overflow: visible;

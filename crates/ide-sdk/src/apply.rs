@@ -354,6 +354,11 @@ pub fn maven_command(root: &Path, s: &Settings) -> Option<PathBuf> {
             None => tracing::warn!("Maven daemon is enabled but mvnd was not found; building with mvn"),
         }
     }
+    plain_maven(root, s)
+}
+
+/// [`maven_command`] without the Maven Daemon.
+fn plain_maven(root: &Path, s: &Settings) -> Option<PathBuf> {
     let Some(p) = setting_path(root, &s.languages.java.maven.home) else {
         if root.join("mvnw").is_file() || root.join("mvnw.cmd").is_file() {
             return None;
@@ -467,6 +472,27 @@ fn resolve_gradle_command(root: &Path, build_dir: &Path, s: &Settings, use_wrapp
     pinned::pinned_install(build_dir, Tool::Gradle)
         .map(|(home, _)| home.join("bin").join(name))
         .unwrap_or_else(|| name.into())
+}
+
+/// The launcher for a run configuration whose command names a Gradle wrapper that can't start:
+/// `*.jar` rules in `.gitignore` often leave `gradle-wrapper.jar` out of a repository. `None` keeps
+/// the configuration's own command line, so the wrapper runs or its error names the missing jar.
+fn launcher_for_jarless_wrapper(root: &Path, build_dir: &Path, command: &str, s: &Settings) -> Option<PathBuf> {
+    let path = Path::new(command);
+    if !is_wrapper(path.file_name().and_then(|n| n.to_str())) {
+        return None;
+    }
+    let wrapper = if path.is_absolute() { path.to_path_buf() } else { build_dir.join(path) };
+    if wrapper.parent().is_some_and(|dir| dir.join("gradle/wrapper/gradle-wrapper.jar").is_file()) {
+        return None;
+    }
+    // The wrapper policy's fallback; a wrapper again means it had nothing better to run.
+    let launcher = gradle_command(root, build_dir, s);
+    (!is_wrapper(launcher.file_name().and_then(|n| n.to_str()))).then_some(launcher)
+}
+
+fn is_wrapper(name: Option<&str>) -> bool {
+    matches!(name, Some("gradlew") | Some("gradlew.bat"))
 }
 
 /// `bin/gradle` of the distribution `gradle/wrapper/gradle-wrapper.properties` names, once the
@@ -765,6 +791,12 @@ fn maven_goal_prefix(config: &RunConfig) -> Option<usize> {
 /// Applies the current Maven settings at launch, including temporary configurations
 /// made before build-tool defaults stopped being stored in their command and arguments.
 pub fn prepare_maven_run(config: &mut RunConfig, root: &Path, s: &Settings) {
+    prepare_maven_run_in(config, root, None, s)
+}
+
+/// [`prepare_maven_run`] with the primary project and its settings: a workspace member that
+/// chooses no Maven runner JRE and no JDK of its own runs on the primary project's.
+pub fn prepare_maven_run_in(config: &mut RunConfig, root: &Path, fallback: Option<(&Path, &Settings)>, s: &Settings) {
     let mut detected = config.detected;
     if generated_maven_goal(config) {
         // The id records the user's original goals; only the settings prefix before them is derived.
@@ -813,7 +845,18 @@ pub fn prepare_maven_run(config: &mut RunConfig, root: &Path, s: &Settings) {
     }
     let original = config.detected;
     config.detected = detected;
-    apply_to_run_configs(std::slice::from_mut(config), root, s);
+    apply_to_run_configs_in(std::slice::from_mut(config), root, fallback.map(|(root, _)| root), s);
+    if let Some((fallback_root, fallback_settings)) = fallback
+        && config.kind == "maven"
+        && s.languages.java.maven.runner_jre.trim().is_empty()
+        && project_jdk(root, s).is_none()
+    {
+        let env = maven_build_env(fallback_root, fallback_settings, None);
+        apply_java_home(config, &env, java_home_is_derived(config));
+        for (key, value) in env {
+            config.env.entry(key).or_insert(value);
+        }
+    }
     config.detected = original;
 }
 
@@ -928,6 +971,18 @@ fn write_m2e_settings(root: &Path, text: &str) -> Option<PathBuf> {
 /// one, else a derived copy under `<root>/.openidea/`. `None` = m2e's default applies.
 pub fn maven_user_settings_for_m2e(root: &Path, s: &Settings) -> Option<PathBuf> {
     maven_user_settings_for_m2e_in(root, s, &crate::home_dir().unwrap_or_default())
+}
+
+/// The user `settings.xml` java-analyzer should use for Maven imports. When the IDE overrides
+/// the local repository, use the derived settings file that preserves mirrors and credentials
+/// while pointing Maven at that repository; otherwise pass through the settings file selected
+/// by Settings or `.mvn/maven.config`.
+pub fn maven_user_settings_for_java_analyzer(root: &Path, s: &Settings) -> Option<PathBuf> {
+    if setting_path(root, &s.languages.java.maven.local_repository).is_some() {
+        maven_user_settings_for_m2e(root, s)
+    } else {
+        maven_user_settings(root, &s.languages.java.maven)
+    }
 }
 
 pub(crate) fn maven_user_settings_for_m2e_in(root: &Path, s: &Settings, home: &Path) -> Option<PathBuf> {
@@ -1621,6 +1676,9 @@ pub fn configure_server_with_trust(
         if !layer.is_empty() {
             merge_init_options(cfg, Value::Object(layer));
         }
+        if let Some(features) = crate::cargo_features::analysis_options(root, server_root, s) {
+            merge_init_options(cfg, features);
+        }
         if let Some((bin, toolchain)) = rust_bin(root, s) {
             path_dirs.push(bin);
             if let Some(t) = toolchain {
@@ -1672,6 +1730,15 @@ pub fn configure_server_with_trust(
         && let Some(dir) = pinned::pinned_gleam_dir(server_root)
     {
         path_dirs.push(dir);
+    }
+
+    // These import the build by running `mvn` and `gradle` from `PATH` when the project has no
+    // wrapper: give them the ones the IDE's own builds use. java-analyzer uses the same Maven
+    // lookup when it needs to fetch a dependency during import.
+    if trusted && ["java-analyzer", "kotlin-lsp", "kotlin-language-server", "metals"].contains(&name) {
+        let gradle = resolve_gradle_command(root, server_root, s, false);
+        let tools = [plain_maven(root, s), Some(gradle).filter(|p| p.is_file())];
+        path_dirs.extend(tools.iter().flatten().filter_map(|tool| tool.parent()).map(Path::to_path_buf));
     }
 
     if name == "jdtls" {
@@ -2589,6 +2656,8 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                 let build_dir = c.cwd.as_ref().map(|p| root.join(p.as_ref())).unwrap_or_else(|| root.to_path_buf());
                 if matches!(c.command.as_str(), "gradle" | "gradle.bat") {
                     c.command = resolve_gradle_command(root, &build_dir, s, false).to_string_lossy().into_owned();
+                } else if let Some(launcher) = launcher_for_jarless_wrapper(root, &build_dir, &c.command, s) {
+                    c.command = launcher.to_string_lossy().into_owned();
                 }
                 let env = gradle_build_env(root, &build_dir, &c.command, s, None);
                 apply_java_home(c, &env, java_home_is_derived(c));
@@ -2755,6 +2824,8 @@ fn sh_quote(s: &str) -> String {
 
 /// Command run in a new terminal to activate the project virtualenv
 /// (Tools › Terminal › "Activate virtualenv"). `shell` must be the resolved PTY shell.
+/// An IDE started from a shell with that environment active passes its variables on, but not the
+/// prompt and functions, and a login shell or a profile may reset `PATH`: activate there too.
 pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<String> {
     if !s.languages.python.activate_virtualenv {
         return None;
@@ -2770,9 +2841,6 @@ pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<Str
             crate::discover::conda_exe(),
         );
     };
-    if std::env::var_os("VIRTUAL_ENV").is_some_and(|v| Path::new(&v) == venv) {
-        return None;
-    }
     let script = |file: &str| venv.join(bin_dir()).join(file);
     let line = match name.as_str() {
         "fish" => format!("source {}", sh_quote(&script("activate.fish").to_string_lossy())),
@@ -2808,9 +2876,6 @@ pub fn conda_env_prefix(python: &Path) -> Option<PathBuf> {
 /// `CONDA_EXE` or the `conda` on PATH). `name` is the shell's lowercased file stem.
 fn conda_activation(python: &Path, name: &str, conda_exe: Option<PathBuf>, on_path: Option<PathBuf>) -> Option<String> {
     let env = crate::discover::conda_env_home(python).filter(|env| env.join("conda-meta").is_dir())?;
-    if std::env::var_os("CONDA_PREFIX").is_some_and(|p| Path::new(&p) == env) {
-        return None;
-    }
     let is_base = |dir: &Path| dir.join("condabin").is_dir();
     // `<base>/bin/conda`, `<base>/condabin/conda[.bat]`, `<base>\Scripts\conda.exe`.
     let base_of = |exe: PathBuf| exe.parent()?.parent().map(Path::to_path_buf).filter(|b| is_base(b));

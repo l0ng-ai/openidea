@@ -40,8 +40,8 @@ vi.mock("@/ui/filePresentation", async (original) => {
 const { useEditorStatus, useTabs } = await import("../controller");
 const { useDocMeta, useOutline } = await import("../model/document");
 const { useProject } = await import("@/platform/project");
-const { clearProjectViewLead, setProjectViewLead } = await import("@/workbench/contributions");
-const { Breadcrumbs, CodeBreadcrumbs } = await import("./StatusItems");
+const { clearProjectViewLead, setProjectViewLead, useEditorNavigation } = await import("@/workbench/contributions");
+const { Breadcrumbs, CodeBreadcrumbs, CaretStatus } = await import("./StatusItems");
 const { NavBarPopup, openNavBarPopup, useNavBarPopup } = await import("./NavBarPopup");
 const { useContextMenuStore } = await import("@/ui");
 const { clearBreadcrumbOverrides, useBreadcrumbOverrides } = await import("../breadcrumbs");
@@ -170,6 +170,32 @@ describe("caret-driven status widgets", () => {
     expect(crumbs).toContain("script");
     expect(crumbs).toContain("size");
   });
+});
+
+it("shows the active editor's navigation path unless the Project view takes precedence", () => {
+  const run = vi.fn();
+  const input = { kind: "db-table", key: "db-table:pg:public.orders" };
+  useTabs.setState({
+    activePane: "p",
+    panes: { p: { id: "p", active: "t", mru: ["t"], tabs: [{ id: "t", input, preview: false, pinned: false }] } },
+  });
+  useProject.setState({ settings: null });
+  useEditorNavigation.setState({
+    trail: { inputKey: input.key, segments: [{ label: "orders", icon: "db-table", run }] },
+  });
+  const view = render(<Breadcrumbs inStatusBar />);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "orders" }));
+    expect(run).toHaveBeenCalledOnce();
+    act(() => setProjectViewLead({ path: "/p/file.ts", dir: false }));
+    expect(screen.queryByText("orders")).toBeNull();
+    expect(screen.getByText("file.ts")).toBeVisible();
+  } finally {
+    view.unmount();
+    clearProjectViewLead();
+    useTabs.setState({ panes: {}, activePane: "" });
+    useEditorNavigation.setState({ trail: null });
+  }
 });
 
 it("shows the member and its directories in workspace breadcrumbs", async () => {
@@ -510,5 +536,37 @@ describe("code breadcrumb symbol chooser", () => {
     const view = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
     expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
     view.unmount();
+  });
+});
+
+describe("CaretStatus", () => {
+  afterEach(() => {
+    useEditorStatus.setState({ status: null });
+  });
+
+  it("updates the caret text without re-rendering on caret moves", () => {
+    useEditorStatus.setState({ status: caret(1, 2) });
+    const commits = vi.fn();
+    render(
+      <Profiler id="caret" onRender={commits}>
+        <CaretStatus />
+      </Profiler>,
+    );
+    const button = screen.getByRole("button", { name: "2:3" });
+    const initialCommits = commits.mock.calls.length;
+
+    act(() => useEditorStatus.setState({ status: caret(4, 7) }));
+    expect(screen.getByRole("button", { name: "5:8" })).toBe(button);
+    expect(commits.mock.calls.length).toBe(initialCommits);
+
+    act(() => useEditorStatus.setState({ status: { ...caret(4, 7), selectedChars: 5, selectedLines: 2, carets: 1 } }));
+    expect(button.textContent).toBe("5:8 (5 chars, 2 line breaks)");
+    expect(commits.mock.calls.length).toBe(initialCommits);
+
+    act(() => useEditorStatus.setState({ status: { ...caret(0, 0), carets: 2 } }));
+    expect(button.textContent).toBe("2 carets");
+
+    act(() => useEditorStatus.setState({ status: null }));
+    expect(screen.queryByRole("button", { name: /carets|:/ })).toBeNull();
   });
 });

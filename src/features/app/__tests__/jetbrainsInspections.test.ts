@@ -15,6 +15,8 @@ const strict =
   "</inspection_tool>" +
   '<inspection_tool class="PyUnresolvedReferencesInspection" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="PyRedundantOverrideInspection" enabled="true" level="MY_SEVERITY" enabled_by_default="true" />' +
+  '<inspection_tool class="MavenDuplicateDependenciesInspection" enabled="true" level="ERROR" enabled_by_default="true" />' +
+  '<inspection_tool class="MarkdownOutdatedTableOfContents" enabled="false" level="WARNING" enabled_by_default="false" />' +
   "</profile>";
 
 it("turns a named profile into an IDE-level copy, and lists what has no counterpart", () => {
@@ -37,12 +39,14 @@ it("turns a named profile into an IDE-level copy, and lists what has no counterp
             },
             // The custom severity is left out; the inspection still turns on.
             "builtin:python-redundant-override": { enabled: true },
+            "builtin:maven-duplicate-dependencies": { enabled: true, severity: "error" },
+            "builtin:markdown-outdated-toc": { enabled: false, severity: "warning" },
           },
         },
       },
     ],
   ]);
-  expect(result.profiles).toEqual([{ name: "Strict", count: 5, id: "ide:strict", replaces: false }]);
+  expect(result.profiles).toEqual([{ name: "Strict", count: 7, id: "ide:strict", replaces: false }]);
   expect(result.unmapped).toEqual([
     "PyPep8Inspection: W5",
     "SpellCheckingInspection (Tests)",
@@ -73,4 +77,15 @@ it("merges Default into the Default profile and replaces an earlier import by na
   const customs = writes["inspections.ideProfiles"] as Record<string, { overrides: object }>;
   expect(Object.keys(customs)).toEqual(["strict"]);
   expect(customs.strict!.overrides).not.toHaveProperty("builtin:sql");
+});
+
+it("carries the unresolved TOML reference inspection over to version catalogs", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="TomlUnresolvedReference" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:gradle-catalog-unresolved-reference": { enabled: false, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
 });

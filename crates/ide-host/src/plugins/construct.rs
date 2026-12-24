@@ -21,8 +21,8 @@ use crate::IdeResult;
 pub struct PluginHostTiming {
     /// `on-startup-finished` fires this long after the installed plugins loaded.
     pub startup_delay: Duration,
-    /// Period of [`PluginHost::flush_events`]; [`PluginHost::tick`] runs every
-    /// `supervision_every` of them.
+    /// Maximum wait between event flushes. Notifications can wake the pump early.
+    /// Supervision uses the wall-clock interval `event_flush * supervision_every`.
     pub event_flush: Duration,
     pub supervision_every: u32,
     /// How often the marketplace index is read again (revocations).
@@ -136,15 +136,19 @@ pub fn construct(config: PluginHostConfig) -> IdeResult<Arc<PluginHost>> {
         let Some(host) = loader.upgrade() else { return };
         host.startup_finished();
         host.warm_component_cache();
+        let wake = host.event_wake();
         drop(host);
         // Event delivery; supervision (crash reports, idle reclaim, `on-schedule`);
         // the daily marketplace check (revocations).
         let mut market_due = Instant::now() + Duration::from_secs(60);
-        for n in 1u32.. {
-            std::thread::sleep(event_flush);
+        let supervision_period = event_flush * supervision_every;
+        let mut tick_due = Instant::now() + supervision_period;
+        loop {
+            wake.wait(event_flush.min(tick_due.saturating_duration_since(Instant::now())));
             let Some(host) = loader.upgrade() else { return };
             host.flush_events();
-            if n % supervision_every == 0 {
+            if Instant::now() >= tick_due {
+                tick_due = Instant::now() + supervision_period;
                 host.tick();
             }
             if Instant::now() >= market_due {
@@ -219,6 +223,49 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "CommandsChanged never reached the sink");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_desktop_input_mode_event_is_delivered_before_the_periodic_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = construct(PluginHostConfig {
+            timing: PluginHostTiming {
+                startup_delay: Duration::ZERO,
+                // A periodic flush cannot account for delivery within the test deadline.
+                event_flush: Duration::from_secs(60),
+                ..PluginHostTiming::default()
+            },
+            ..PluginHostConfig::with_defaults(dir.path().join("plugins"), Arc::new(RecordingSink::default()))
+        })
+        .unwrap();
+        assert!(host.wait_initial_load(Duration::from_secs(5)));
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/api14");
+        host.install_from_dir(&fixture, &super::super::Consent::all()).unwrap();
+        // Warm the guest outside the deadline; observe the real event handler, never drive the pump ourselves.
+        let received = || host.run_command("api14", "events", None, Default::default()).unwrap();
+        received();
+        host.post_window_events(
+            "main",
+            vec![ide_plugin::WorkbenchEvent::InputModeChanged(ide_plugin::InputMode {
+                path: "/project/example.rs".into(),
+                mode: "insert".into(),
+                sub: None,
+            })],
+            None,
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let data = received();
+            let events: Vec<serde_json::Value> = serde_json::from_str(data.as_deref().unwrap_or("[]")).unwrap();
+            assert!(Instant::now() < deadline, "a notified input mode waited for the periodic flush");
+            if events.iter().any(|e| e["kind"] == "input-mode-changed") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let wake = host.event_wake();
+        drop(host);
+        wake.notify(); // Don't leave the test's lifecycle thread asleep for a minute.
     }
 
     /// `market_url` is `None` until a default is configured, and the default

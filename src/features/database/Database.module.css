@@ -1056,7 +1056,9 @@
   overflow-y: auto;
   overflow-wrap: anywhere;
 }
-.dropFailure {
+.sqlFailure {
+  flex: none;
+  user-select: text;
   font-size: var(--fs-small);
   color: var(--danger);
   line-height: 1.4;
@@ -1117,9 +1119,19 @@
   border-radius: var(--radius-small);
   overflow: hidden;
 }
-.modifyBody > .previewBlock {
+/* An error takes its room from the preview, not from the fields above. */
+.modifyPreview {
   flex: 0 0 38%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   min-height: 0;
+}
+.modifyPreview > .previewBlock {
+  flex: 1 0 56px;
+}
+.modifyPreview > .sqlFailure {
+  flex: 0 1 auto;
 }
 .modifyBody .sqlPreview {
   flex: 1;
@@ -1169,6 +1181,17 @@
   cursor: default;
   white-space: nowrap;
 }
+/* The type or detail shortens, not the name (up to the row's width beside its icon). */
+.modifyItem .nodeLabel {
+  flex: none;
+  max-width: calc(100% - 16px - var(--space-1-5));
+}
+.modifyItem .treeType {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .modifyItem:hover {
   background: var(--bg-hover);
 }
@@ -1181,7 +1204,9 @@
 }
 .modifyProps {
   display: grid;
-  grid-template-columns: minmax(0, 27%) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+  /* The scrolling column list would otherwise collapse onto its neighbours in a short panel. */
+  grid-auto-rows: max-content;
   align-content: start;
   align-items: center;
   gap: var(--space-2) var(--space-3);
@@ -2042,6 +2067,78 @@
 .csvTabs {
   flex: none;
   border-top: 1px solid var(--border);
+}
+.csvPreviewBanner {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-height: 36px;
+  padding: var(--space-1) var(--space-3);
+  background: var(--bg-editor-banner, color-mix(in srgb, var(--accent) 7%, var(--bg-editor, var(--bg-elev))));
+  border-bottom: 1px solid var(--border-editor-tabs, var(--border));
+  font-size: var(--fs-small);
+  color: var(--fg);
+}
+:global(:root[data-compact]) .csvPreviewBanner {
+  min-height: 30px;
+  padding-block: var(--space-0-5);
+}
+.csvPreviewNotice {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.csvPreviewIcon {
+  flex: none;
+  color: var(--fg-secondary);
+}
+.csvPreviewActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+.csvPreviewLink {
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: none;
+  border-radius: var(--radius-toolbar-button);
+  background: transparent;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+.csvPreviewLink:not(:disabled):hover {
+  background: var(--bg-hover);
+}
+.csvPreviewLink:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.csvPreviewLink:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.csvPreviewError {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-3);
+  background: var(--bg-feedback-error, var(--bg-hover));
+  border-bottom: 1px solid var(--border-feedback-error, var(--border));
+  font-size: var(--fs-small);
+  color: var(--danger);
+}
+.modifyProps .modifyHeading {
+  grid-column: 1 / -1;
 }
 .modifyKeyColumns {
   display: flex;

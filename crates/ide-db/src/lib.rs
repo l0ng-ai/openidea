@@ -94,6 +94,15 @@ pub struct TriggerInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[serde(rename = "DbCheckInfo")]
+pub struct CheckInfo {
+    pub name: String,
+    /// The condition as the catalog prints it (`(qty > 0)`), with or without its parentheses.
+    pub expression: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 #[serde(rename = "DbRoutineInfo")]
 pub struct RoutineInfo {
     pub name: String,
@@ -208,6 +217,10 @@ pub struct ColumnInfo {
     #[serde(default)]
     #[specta(optional)]
     pub comment: Option<String>,
+    /// The constraint that holds the default, which SQL Server drops by name. `None` on the other engines.
+    #[serde(default)]
+    #[specta(optional)]
+    pub default_constraint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -255,25 +268,42 @@ pub struct TableDetails {
     pub indexes: Vec<IndexInfo>,
     pub foreign_keys: Vec<ForeignKey>,
     pub triggers: Vec<TriggerInfo>,
+    /// The check constraints; empty on the engines [`sql::checks`] doesn't cover.
+    #[serde(default)]
+    #[specta(optional)]
+    pub checks: Vec<CheckInfo>,
     /// The role owning the table (PostgreSQL); `None` where the schema owns its tables.
     #[serde(default)]
     #[specta(optional)]
     pub owner: Option<String>,
-    /// The table's tablespace, the database's default one when it names none (PostgreSQL).
+    /// The table's tablespace. When it names none: the database's default one (PostgreSQL), or
+    /// empty (MySQL). On SQL Server the filegroup. `None` for a partitioned table on
+    /// SQL Server and Oracle.
     #[serde(default)]
     #[specta(optional)]
     pub tablespace: Option<String>,
-    /// The table access method (PostgreSQL's `heap`, …); `None` for a partitioned table, and on
-    /// the engines without one.
+    /// The tablespaces to choose from (Oracle).
+    #[serde(default)]
+    #[specta(optional)]
+    pub tablespaces: Option<Vec<String>>,
+    /// The table access method (PostgreSQL's `heap`, …) or storage engine (MySQL's `InnoDB`, …);
+    /// `None` for PostgreSQL's partitioned tables, and on the engines without one.
     #[serde(default)]
     #[specta(optional)]
     pub access_method: Option<String>,
+    /// The storage engines the server offers for a table (MySQL).
+    #[serde(default)]
+    #[specta(optional)]
+    pub engines: Option<Vec<String>>,
     /// The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
-    /// its TOAST table's prefixed `toast.`. `None` on the engines without any.
+    /// its TOAST table's prefixed `toast.`; MySQL's row format and create options; SQL Server's
+    /// `data_compression`, `mixed` or `mixed columnstore` when the partitions differ; Oracle's
+    /// `pctfree`, `initrans` and `data_compression`. `None` on the engines without any.
     #[serde(default)]
     #[specta(optional)]
     pub storage_options: Option<Vec<(String, String)>>,
-    /// The partition key (`RANGE (created)`); `None` when the table isn't partitioned.
+    /// The partition key (`RANGE (created)`), or SQL Server's partition scheme and column
+    /// (`by_year (created)`); `None` when the table isn't partitioned.
     #[serde(default)]
     #[specta(optional)]
     pub partitioning: Option<String>,
@@ -353,6 +383,43 @@ pub struct ForeignKey {
     pub ref_schema: String,
     pub ref_table: String,
     pub ref_columns: Vec<String>,
+    /// The constraint's name. Only table details read it, and SQLite's keys have none.
+    #[serde(default)]
+    #[specta(optional)]
+    pub name: Option<String>,
+    /// Only table details read the actions; `None` there means the engine doesn't report one.
+    #[serde(default)]
+    #[specta(optional)]
+    pub on_delete: Option<DbReferentialAction>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub on_update: Option<DbReferentialAction>,
+}
+
+/// What a foreign key does to the referencing rows when the referenced row is deleted or updated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbReferentialAction {
+    NoAction,
+    Restrict,
+    Cascade,
+    SetNull,
+    SetDefault,
+}
+
+impl DbReferentialAction {
+    /// PostgreSQL's `pg_constraint` letters, and the rule names of the other catalogs
+    /// (`SET NULL`, SQL Server's `SET_NULL`).
+    fn from_catalog(v: Option<&str>) -> Option<Self> {
+        match v?.trim().to_ascii_uppercase().replace('_', " ").as_str() {
+            "A" | "NO ACTION" => Some(Self::NoAction),
+            "R" | "RESTRICT" => Some(Self::Restrict),
+            "C" | "CASCADE" => Some(Self::Cascade),
+            "N" | "SET NULL" => Some(Self::SetNull),
+            "D" | "SET DEFAULT" => Some(Self::SetDefault),
+            _ => None,
+        }
+    }
 }
 
 /// The schema model SQL completion and resolution work from.
@@ -481,7 +548,63 @@ async fn catalog_rows(pool: &Pool, q: &str) -> IdeResult<Vec<Vec<Option<String>>
     }
 }
 
-/// One [`sql::table_properties`] row into `details`.
+/// MySQL's [`sql::table_properties`] row and `SHOW CREATE TABLE` into `details`.
+fn read_mysql_properties(details: &mut TableDetails, row: Vec<Option<String>>, ddl: Option<&str>) {
+    let mut it = row.into_iter().map(|v| v.filter(|v| !v.is_empty()));
+    let mut next = || it.next().flatten();
+    details.access_method = next();
+    details.engines = next().map(|engines| engines.split(',').map(str::to_owned).collect());
+    // The format in use, which `create_options` has only when the table names one.
+    let mut options: Vec<_> =
+        next().map(|format| ("row_format".to_owned(), format.to_ascii_lowercase())).into_iter().collect();
+    options.extend(
+        sql::mysql_create_options(&next().unwrap_or_default()).into_iter().filter(|(name, _)| name != "row_format"),
+    );
+    details.storage_options = Some(options);
+    let names_tablespace = next().is_some();
+    details.comment = next();
+    if let Some(ddl) = ddl {
+        let (tablespace, partitioning) = sql::mysql_ddl_properties(ddl);
+        details.tablespace = names_tablespace.then(|| tablespace.unwrap_or_default());
+        details.partitioning = partitioning;
+    }
+}
+
+/// Oracle's [`sql::table_properties`] row into `details`.
+fn read_oracle_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
+    let mut it = row.into_iter().map(|v| v.filter(|v| !v.is_empty()));
+    let mut next = || it.next().flatten();
+    details.tablespace = next();
+    details.partitioning = next();
+    if next().as_deref() == Some("Y") {
+        details.persistence = Some(DbPersistence::Temporary);
+    }
+    let options = [("pctfree", next()), ("initrans", next()), ("data_compression", next())];
+    details.comment = next();
+    // Only a table with a tablespace of its own can be moved: not a partitioned or temporary one.
+    if details.tablespace.is_some() {
+        details.storage_options =
+            Some(options.into_iter().filter_map(|(name, value)| Some((name.to_owned(), value?))).collect());
+    }
+}
+
+/// SQL Server's [`sql::table_properties`] row into `details`.
+fn read_sqlserver_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
+    let mut it = row.into_iter();
+    let mut next = || it.next().flatten();
+    details.tablespace = next();
+    details.partitioning = next();
+    if let (Some(lowest), Some(highest)) = (next(), next()) {
+        let compression = match (lowest == highest, lowest.starts_with("COLUMNSTORE")) {
+            (true, _) => lowest.to_ascii_lowercase(),
+            (false, true) => "mixed columnstore".to_owned(),
+            (false, false) => "mixed".to_owned(),
+        };
+        details.storage_options = Some(vec![("data_compression".to_owned(), compression)]);
+    }
+}
+
+/// PostgreSQL's [`sql::table_properties`] row into `details`.
 fn read_table_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
     let mut it = row.into_iter().map(|v| v.filter(|v| !v.is_empty()));
     let mut next = || it.next().flatten();
@@ -515,7 +638,8 @@ fn flag(v: &Option<String>) -> bool {
 
 /// Groups [`sql::foreign_keys`] rows into keys; a missing ref column (SQLite's
 /// implicit primary key reference) takes the referenced table's primary key.
-fn group_foreign_keys(rows: Vec<Vec<Option<String>>>, tables: &[CompletionTable]) -> Vec<ForeignKey> {
+/// [`sql::table_foreign_keys`] rows add the actions, and `named` keeps the constraint name.
+fn group_foreign_keys(rows: Vec<Vec<Option<String>>>, tables: &[CompletionTable], named: bool) -> Vec<ForeignKey> {
     let mut out: Vec<(String, ForeignKey)> = Vec::new();
     for r in rows {
         let mut it = r.into_iter();
@@ -525,12 +649,23 @@ fn group_foreign_keys(rows: Vec<Vec<Option<String>>>, tables: &[CompletionTable]
         else {
             continue;
         };
+        let (on_delete, on_update) = (next(), next());
         let ref_schema = ref_schema.unwrap_or_else(|| schema.clone());
         let same = |(c, k): &(String, ForeignKey)| *c == constraint && k.schema == schema && k.table == table;
         if !out.last().is_some_and(same) {
             out.push((
                 constraint.clone(),
-                ForeignKey { schema, table, columns: Vec::new(), ref_schema, ref_table, ref_columns: Vec::new() },
+                ForeignKey {
+                    schema,
+                    table,
+                    columns: Vec::new(),
+                    ref_schema,
+                    ref_table,
+                    ref_columns: Vec::new(),
+                    name: named.then_some(constraint),
+                    on_delete: DbReferentialAction::from_catalog(on_delete.as_deref()),
+                    on_update: DbReferentialAction::from_catalog(on_update.as_deref()),
+                },
             ));
         }
         let key = &mut out.last_mut().expect("pushed above").1;
@@ -1544,7 +1679,8 @@ impl DbManager {
                 let default = it.next().flatten();
                 let primary_key = flag(&it.next().flatten());
                 let comment = it.next().flatten().filter(|c| !c.is_empty());
-                Some(ColumnInfo { name, data_type, nullable, default, primary_key, comment })
+                let default_constraint = it.next().flatten();
+                Some(ColumnInfo { name, data_type, nullable, default, primary_key, comment, default_constraint })
             })
             .collect();
         if driver == DbDriver::Jdbc {
@@ -1562,7 +1698,9 @@ impl DbManager {
             sql::table_foreign_keys(driver, schema, table),
             sql::triggers(driver, schema, table),
         );
-        let (index_rows, fk_rows, trigger_rows, comment_rows, property_rows) = futures::join!(
+        let ddl_q =
+            (driver == DbDriver::Mysql).then(|| format!("SHOW CREATE TABLE {}", sql::qualified(driver, schema, table)));
+        let (index_rows, fk_rows, trigger_rows, check_rows, comment_rows, property_rows, ddl_rows) = futures::join!(
             pool.rows(&index_q, MAX_META_ROWS),
             async {
                 if !keys {
@@ -1589,8 +1727,13 @@ impl DbManager {
                 }
             },
             async {
-                // PostgreSQL reads it with the properties above; the engines without a
-                // `table_properties` query ask for it here.
+                match sql::checks(driver, schema, table) {
+                    Some(q) => pool.rows(&q, MAX_META_ROWS).await,
+                    None => Ok::<Rows, IdeError>(Vec::new()),
+                }
+            },
+            async {
+                // The engines with a `table_properties` query read it there.
                 match sql::table_comment(driver, schema, table) {
                     Some(q) if sql::table_properties(driver, schema, table).is_none() => pool.rows(&q, 1).await,
                     _ => Ok::<Rows, IdeError>(Vec::new()),
@@ -1599,6 +1742,12 @@ impl DbManager {
             async {
                 match sql::table_properties(driver, schema, table) {
                     Some(q) => catalog_rows(pool, &q).await,
+                    None => Ok::<Rows, IdeError>(Vec::new()),
+                }
+            },
+            async {
+                match &ddl_q {
+                    Some(q) => pool.rows(q, 1).await,
                     None => Ok::<Rows, IdeError>(Vec::new()),
                 }
             },
@@ -1621,7 +1770,7 @@ impl DbManager {
             }
         }
         let fk_rows = fk_rows?;
-        let mut foreign_keys = group_foreign_keys(fk_rows, &[]);
+        let mut foreign_keys = group_foreign_keys(fk_rows, &[], driver != DbDriver::Sqlite);
         // SQLite keys that reference the primary key implicitly: look it up.
         for k in foreign_keys.iter_mut().filter(|k| k.ref_columns.is_empty()) {
             k.ref_columns = pool
@@ -1646,6 +1795,19 @@ impl DbManager {
                 Some(TriggerInfo { name, timing, events })
             })
             .collect();
+        // MySQL has no `check_constraints` before 8.0.16.
+        let checks = check_rows
+            .unwrap_or_else(|e| {
+                tracing::warn!("check constraints: {}", e.message);
+                Vec::new()
+            })
+            .into_iter()
+            .filter_map(|r| {
+                let mut it = r.into_iter();
+                let name = it.next().flatten()?;
+                Some(CheckInfo { name, expression: sql::check_expression(driver, &it.next().flatten()?)? })
+            })
+            .collect();
         let comment = comment_rows.map_or_else(
             |e| {
                 tracing::warn!("table comment: {}", e.message);
@@ -1653,11 +1815,34 @@ impl DbManager {
             },
             |rows| rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).filter(|c| !c.is_empty()),
         );
-        let mut details = TableDetails { comment, columns, indexes, foreign_keys, triggers, ..Default::default() };
+        let mut details =
+            TableDetails { comment, columns, indexes, foreign_keys, triggers, checks, ..Default::default() };
         match property_rows {
             Ok(rows) => {
                 if let Some(row) = rows.into_iter().next() {
-                    read_table_properties(&mut details, row);
+                    if driver == DbDriver::Oracle {
+                        read_oracle_properties(&mut details, row);
+                        if details.tablespace.is_some() {
+                            match pool.rows(sql::ORACLE_TABLESPACES, MAX_META_ROWS).await {
+                                Ok(rows) => {
+                                    details.tablespaces =
+                                        Some(rows.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect());
+                                }
+                                Err(e) => tracing::warn!("tablespaces: {}", e.message),
+                            }
+                        }
+                    } else if driver == DbDriver::SqlServer {
+                        read_sqlserver_properties(&mut details, row);
+                    } else if driver == DbDriver::Mysql {
+                        let ddl = ddl_rows.unwrap_or_else(|e| {
+                            tracing::warn!("table definition: {}", e.message);
+                            Vec::new()
+                        });
+                        let ddl = ddl.first().and_then(|r| r.get(1)).and_then(|d| d.as_deref());
+                        read_mysql_properties(&mut details, row, ddl);
+                    } else {
+                        read_table_properties(&mut details, row);
+                    }
                 }
             }
             Err(e) => tracing::warn!("table properties: {}", e.message),
@@ -2056,7 +2241,7 @@ impl DbManager {
                 Vec::new()
             })
         };
-        let foreign_keys = group_foreign_keys(fk_rows, &tables);
+        let foreign_keys = group_foreign_keys(fk_rows, &tables, false);
         Ok(CompletionModel { default_schema, tables, foreign_keys })
     }
 
@@ -2152,7 +2337,25 @@ impl DbManager {
         schema: Option<&str>,
         console: Option<ConsoleId<'_>>,
     ) -> IdeResult<QueryResult> {
-        let r = self.run(id, statement, skip, max_rows, cancel, schema, console).await;
+        self.execute_in_console_cursor(id, statement, skip, max_rows, cancel, schema, console, false, None).await
+    }
+
+    /// Like [`execute_in_console`](Self::execute_in_console), with `cursor` requesting that
+    /// even its first page be held in one cursor so later chunks read the same snapshot.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_in_console_cursor(
+        &self,
+        id: &str,
+        statement: &str,
+        skip: usize,
+        max_rows: usize,
+        cancel: &CancellationToken,
+        schema: Option<&str>,
+        console: Option<ConsoleId<'_>>,
+        cursor: bool,
+        load: Option<&str>,
+    ) -> IdeResult<QueryResult> {
+        let r = self.run_paged(id, statement, skip, max_rows, cancel, schema, console, true, cursor, load).await;
         let ran = match &r {
             Ok(_) => true,
             Err(e) => !matches!(e.kind, ErrorKind::Cancelled | ErrorKind::PermissionDenied),
@@ -2186,12 +2389,17 @@ impl DbManager {
         schema: Option<&str>,
         console: Option<ConsoleId<'_>>,
     ) -> IdeResult<QueryResult> {
-        self.run_paged(id, statement, row, 1, cancel, schema, console, false).await
+        self.run_paged(id, statement, row, 1, cancel, schema, console, false, false, None).await
     }
 
     /// Closes the cursor that reads the pages of `statement` on `id` (its result tab was closed).
     pub fn release_result(&self, id: &str, statement: &str, schema: Option<&str>) {
-        self.release_console_result(id, statement, schema, None);
+        self.release_console_result(id, statement, schema, None, None);
+    }
+
+    /// Closes the cursor of one All-rows load (by its window-scoped load id).
+    pub fn release_load(&self, load: &str) {
+        self.cursors.release_load(load);
     }
 
     pub fn release_console_result(
@@ -2200,8 +2408,9 @@ impl DbManager {
         statement: &str,
         schema: Option<&str>,
         console: Option<ConsoleId<'_>>,
+        load: Option<&str>,
     ) {
-        self.cursors.release(&conn::CursorKey::new(id, statement, schema).with_console(console));
+        self.cursors.release(&conn::CursorKey::new(id, statement, schema).with_console(console).with_load(load));
     }
 
     fn remember_statement(&self, id: &str, statement: &str) {
@@ -2308,7 +2517,7 @@ impl DbManager {
         schema: Option<&str>,
         console: Option<ConsoleId<'_>>,
     ) -> IdeResult<QueryResult> {
-        self.run_paged(id, statement, skip, max_rows, cancel, schema, console, true).await
+        self.run_paged(id, statement, skip, max_rows, cancel, schema, console, true, false, None).await
     }
 
     /// `paging`: whether the page may continue a cursor of `statement` (see `conn::cursor`).
@@ -2323,12 +2532,19 @@ impl DbManager {
         schema: Option<&str>,
         console: Option<ConsoleId<'_>>,
         paging: bool,
+        force_cursor: bool,
+        load: Option<&str>,
     ) -> IdeResult<QueryResult> {
         let connection = self.connection_cancellable(id, cancel).await?;
         let pool = connection.pool;
         let expected_manual = console.and_then(|console| console.expected_manual);
         if expected_manual.is_some() && !matches!(&*pool, Pool::Postgres(_)) {
             return Err(postgres_console_mode_changed());
+        }
+        if force_cursor && (!pool.keeps_cursors() || !conn::read_only_query(statement, pool.driver())) {
+            return Err(IdeError::invalid(
+                "All rows is only available for read-only queries on SQLite, PostgreSQL and MySQL.",
+            ));
         }
         if let Pool::Jdbc(p) = &*pool {
             return p.query_in_console(statement, skip, max_rows, cancel, schema, console).await;
@@ -2349,7 +2565,14 @@ impl DbManager {
             return Err(postgres_console_mode_changed());
         }
         let protected = pool.transaction_read_only();
-        let cursor = protected || conn::cursor_statement(statement);
+        // The All-rows path already validated its statement and must hold its first page in a
+        // cursor; ordinary finite paging keeps its original cursor_statement rule.
+        let cursor = protected || force_cursor || conn::cursor_statement(statement);
+        if force_cursor && session.is_some() {
+            return Err(IdeError::invalid(
+                "All rows cannot continue in an open console transaction. Commit or roll back, or use a finite page.",
+            ));
+        }
         if !cursor || (protected && skip == 0 && paging) {
             // A cursor's open statement could keep this one waiting (a lock), and would show data from before it.
             self.cursors.release_target(id);
@@ -2358,20 +2581,25 @@ impl DbManager {
             && let Some(editor) = editor
             && let Some(result) = connection
                 .console_transactions
-                .execute_auto(editor, &pool, statement, skip, max_rows, cancel, schema)
+                .execute_auto(editor, &pool, statement, skip, max_rows, cancel, schema, force_cursor)
                 .await?
         {
+            if force_cursor {
+                return Err(IdeError::invalid(
+                    "All rows cannot continue in a console session. Use a finite page or close the session.",
+                ));
+            }
             return Ok(result);
         }
-        if paging && session.is_none() && (skip > 0 || protected) && pool.keeps_cursors() && cursor {
-            let key = conn::CursorKey::new(id, statement, schema).with_console(console);
+        if paging && session.is_none() && (skip > 0 || protected || force_cursor) && pool.keeps_cursors() && cursor {
+            let key = conn::CursorKey::new(id, statement, schema).with_console(console).with_load(load);
             let started = std::time::Instant::now();
             let page = match self.cursors.resume(&key, skip, max_rows, cancel, protected).await {
                 Some(page) => page,
                 None => {
-                    if protected && skip > 0 {
+                    if (protected || force_cursor) && skip > 0 {
                         return Err(IdeError::invalid(
-                            "This read-only result is no longer open at this page. Run the query again.",
+                            "This result is no longer open at this page. Run the query again.",
                         ));
                     }
                     let mut held = cancellable(cancel, Held::acquire(&pool)).await?;
@@ -2491,6 +2719,65 @@ impl DbManager {
     ) -> IdeResult<TablePage> {
         let pool = self.pool(id).await?;
         Self::table_page_on(&pool, None, schema, table, filter, sort, offset, limit, cancel).await
+    }
+
+    /// Reads one chunk of an All-rows table view from one cursor snapshot. Later
+    /// chunks continue the same stream instead of re-running LIMIT/OFFSET.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn table_cursor_page(
+        &self,
+        id: &str,
+        schema: &str,
+        table: &str,
+        filter: Option<&str>,
+        sort: &[SortKey],
+        offset: u64,
+        limit: u64,
+        cancel: &CancellationToken,
+        load: Option<&str>,
+    ) -> IdeResult<TablePage> {
+        let connection = self.connection_cancellable(id, cancel).await?;
+        let pool = connection.pool;
+        if !pool.keeps_cursors() {
+            return Err(IdeError::invalid("All rows is only available for SQLite, PostgreSQL and MySQL tables."));
+        }
+        // Metadata belongs to the first chunk; later chunks reuse the page already shown.
+        let details = if offset == 0 {
+            Box::pin(Self::table_details_on(&pool, None, schema, table)).await?
+        } else {
+            TableDetails::default()
+        };
+        let qualified = sql::qualified(pool.driver(), schema, table);
+        let sql = sql::table_select(&qualified, filter, sort, |name| sql::quote_ident(pool.driver(), name));
+        if pool.driver() == DbDriver::Mysql {
+            crate::split::mysql_guard(&sql)?;
+        }
+        let key = conn::CursorKey::new(id, &sql, Some(schema)).with_load(load);
+        let started = std::time::Instant::now();
+        let offset = offset as usize;
+        let limit = limit as usize;
+        let page = match self.cursors.resume(&key, offset, limit, cancel, false).await {
+            Some(page) => page,
+            None => {
+                if offset > 0 {
+                    return Err(IdeError::invalid(
+                        "This All-rows table view is no longer open. Reload the page to start again.",
+                    ));
+                }
+                let mut held = cancellable(cancel, Held::acquire(&pool)).await?;
+                held.apply_context(Some(schema)).await?;
+                self.cursors.start(held, pool.clone(), key, offset, limit, cancel).await
+            }
+        };
+        let mut result = page.map(|fetched| conn::query_result(&sql, fetched, started))?;
+        if result.columns.is_empty() {
+            result.columns = details
+                .columns
+                .iter()
+                .map(|c| ResultColumn { name: c.name.clone(), type_name: c.data_type.clone() })
+                .collect();
+        }
+        Ok(TablePage { result, details, offset: offset as f64 })
     }
 
     #[allow(clippy::too_many_arguments)]

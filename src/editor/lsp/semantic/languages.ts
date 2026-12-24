@@ -7,6 +7,7 @@ import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { Tree } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
+import type { CodeAction } from "@/bindings";
 
 /** One decorated range; `source` says which parse-tree pass produced it. */
 export interface SemanticRange {
@@ -89,10 +90,22 @@ export interface LanguageSemantics {
   implementMethods?(view: EditorView): Promise<boolean>;
   /** Fallback for the Override Methods action when the server offers no code action. */
   overrideMethods?(view: EditorView): Promise<boolean>;
+  /** Range to ask the server about for Generate when the selection alone misses relevant actions. */
+  generateRange?(state: EditorState): GenerateRange | undefined;
   /** Generate (⌘N) entries when the server offers no code action (or beside its actions, see `generateWithServer`). */
   generate?(view: EditorView): GenerateEntry[];
   /** List the `generate` entries before the server's generate actions instead of only when it has none. */
   generateWithServer?: boolean;
+}
+
+/** A server action with an optional local step before applyCodeAction runs its edit. */
+export type GenerateAction = CodeAction & { run?: () => Promise<void> };
+
+export interface GenerateRange {
+  from: number;
+  to: number;
+  /** Adapt the server's generators to the original invocation site. */
+  prepare?(view: EditorView, actions: CodeAction[]): Promise<GenerateAction[]>;
 }
 
 /** A row of the Generate popup contributed by a language. */
@@ -106,14 +119,102 @@ export interface GenerateEntry {
 }
 
 const registry: Record<string, LanguageSemantics> = {};
+const listeners = new Set<() => void>();
+
+/**
+ * Semantics modules load the first time a document of their language asks for
+ * them, so PHP/Python/etc. rules never download in a Java-only session.
+ */
+const modules = {
+  cpp: () => import("./cpp"),
+  csharp: () => import("./csharp"),
+  go: () => import("./go"),
+  java: () => import("./java"),
+  javascript: () => import("./javascript"),
+  json: () => import("./json"),
+  kotlin: () => import("./kotlin"),
+  markdown: () => import("./markdown"),
+  php: () => import("./php"),
+  properties: () => import("./properties"),
+  python: () => import("./python"),
+  razor: () => import("./razor"),
+  ruby: () => import("./ruby"),
+  rust: () => import("./rust"),
+  scala: () => import("./scala"),
+  shell: () => import("./shell"),
+  yaml: () => import("./yaml"),
+};
+const loaders: Record<string, keyof typeof modules> = {
+  c: "cpp",
+  cpp: "cpp",
+  "objective-c": "cpp",
+  "objective-cpp": "cpp",
+  csharp: "csharp",
+  go: "go",
+  java: "java",
+  javascript: "javascript",
+  javascriptreact: "javascript",
+  typescript: "javascript",
+  typescriptreact: "javascript",
+  svelte: "javascript",
+  json: "json",
+  jsonc: "json",
+  kotlin: "kotlin",
+  markdown: "markdown",
+  php: "php",
+  properties: "properties",
+  python: "python",
+  razor: "razor",
+  ruby: "ruby",
+  rust: "rust",
+  scala: "scala",
+  shellscript: "shell",
+  yaml: "yaml",
+};
+const loading = new Map<string, Promise<void>>();
+const attempted = new Set<string>();
 
 export function registerLanguageSemantics(languages: string | readonly string[], semantics: LanguageSemantics): void {
   for (const language of typeof languages === "string" ? [languages] : languages) {
     const id = language.toLowerCase();
     registry[id] = { ...registry[id], ...semantics };
   }
+  for (const listener of listeners) listener();
+}
+
+/** Calls `listener` when a language's semantics finish registering (asynchronously imported). */
+export function onLanguageSemanticsChanged(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function ensureLanguageSemantics(language: string | null | undefined): Promise<void> {
+  if (!language) return Promise.resolve();
+  const id = language.toLowerCase();
+  if (registry[id]) return Promise.resolve();
+  const module = loaders[id];
+  if (!module) return Promise.resolve();
+  let pending = loading.get(module);
+  if (!pending) {
+    attempted.add(id);
+    pending = Promise.resolve(modules[module]())
+      .then(() => undefined)
+      .catch((e: unknown) => {
+        attempted.delete(id);
+        console.warn(`cannot load ${id} semantics`, e);
+      })
+      .finally(() => loading.delete(module));
+    loading.set(module, pending);
+  }
+  return pending;
 }
 
 export function languageSemantics(language: string | null | undefined): LanguageSemantics | undefined {
-  return language ? registry[language.toLowerCase()] : undefined;
+  if (!language) return undefined;
+  const id = language.toLowerCase();
+  const found = registry[id];
+  if (!found && !attempted.has(id)) void ensureLanguageSemantics(id);
+  return found;
 }

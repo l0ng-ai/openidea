@@ -46,7 +46,9 @@ interface decorations {
         after: option<string>,
         markdown-hover: option<string>,
         colors: option<decoration-colors>,
-        /// At most 4 actions; each command must be one this plugin declares.
+        /// At most 4 actions, or 8 from API 1.26; each command must be one this plugin
+        /// declares. The card shows up to 4 as buttons; with more, the first 3 and a
+        /// More Actions menu with the rest, in this order.
         actions: list<card-action>,
     }
     /// A short label drawn at a position over the text (API 1.25), for jump labels such as

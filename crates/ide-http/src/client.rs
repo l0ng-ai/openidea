@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 pub fn with_proxy(builder: reqwest::ClientBuilder, proxy: &ProxySettings) -> reqwest::ClientBuilder {
     match proxy.mode {
         #[cfg(target_os = "macos")]
-        ProxyMode::Auto => crate::pac::with_system_pac(builder),
+        ProxyMode::Auto => crate::pac::with_system_proxy(builder),
         #[cfg(not(target_os = "macos"))]
         ProxyMode::Auto => builder,
         ProxyMode::None => builder.no_proxy(),
@@ -46,8 +46,65 @@ pub fn tls_config() -> IdeResult<rustls::ClientConfig> {
         .map(|builder| builder.with_no_client_auth())
 }
 
+/// Accepts any server certificate (`verifyHostCertificate: false`); handshake signatures are
+/// still checked against the certificate the server sent.
+#[derive(Debug)]
+struct AnyCertificate(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// [`tls_config`] without the check of the server's certificate.
+fn unverified_tls_config() -> IdeResult<rustls::ClientConfig> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Ok(rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| IdeError::internal(format!("TLS client: {e}")))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
+        .with_no_client_auth())
+}
+
 fn base_builder(redirect: reqwest::redirect::Policy) -> IdeResult<reqwest::ClientBuilder> {
-    let tls = tls_config()?;
+    base_builder_with(tls_config()?, redirect)
+}
+
+fn base_builder_with(
+    tls: rustls::ClientConfig,
+    redirect: reqwest::redirect::Policy,
+) -> IdeResult<reqwest::ClientBuilder> {
     // `localhost` is tried on IPv4 first: local servers (Ollama, dev servers)
     // usually listen there, and on Windows a refused `::1` costs ~2 s before
     // the system resolver's order falls back. Ports come from the URL.
@@ -98,6 +155,27 @@ pub fn shared_without_redirects() -> IdeResult<reqwest::Client> {
     cached_client(&CLIENT, |proxy| build_with_redirect(proxy, reqwest::redirect::Policy::none()), system_proxy)
 }
 
+/// [`shared_without_redirects`] for requests whose environment turns the check of the server's
+/// certificate off.
+pub(crate) fn shared_unverified() -> IdeResult<reqwest::Client> {
+    static CLIENT: Mutex<Option<Cached>> = Mutex::new(None);
+    let build = |proxy: &ProxySettings| {
+        let builder = base_builder_with(unverified_tls_config()?, reqwest::redirect::Policy::none())?;
+        with_proxy(builder, proxy).build().map_err(|e| IdeError::internal(format!("HTTP client: {e}")))
+    };
+    cached_client(&CLIENT, build, system_proxy)
+}
+
+/// A client like [`shared_without_redirects`] or [`shared_unverified`] with its own connection
+/// timeout, which reqwest sets per client only.
+pub(crate) fn with_connect_timeout(timeout: Duration, verify_certificate: bool) -> IdeResult<reqwest::Client> {
+    let tls = if verify_certificate { tls_config()? } else { unverified_tls_config()? };
+    let builder = base_builder_with(tls, reqwest::redirect::Policy::none())?.connect_timeout(timeout);
+    with_proxy(builder, &ide_core::proxy_settings::proxy())
+        .build()
+        .map_err(|e| IdeError::internal(format!("HTTP client: {e}")))
+}
+
 /// The system proxy (the environment's, then macOS / Windows settings, including
 /// any active macOS PAC configuration) as reqwest reads it when a client is built,
 /// re-read at most every few seconds. A client in Auto mode keeps the proxy it
@@ -114,7 +192,7 @@ fn system_proxy() -> String {
     // Credentials are left out of the matcher's `Debug`.
     let base = format!("{:?}", hyper_util::client::proxy::matcher::Matcher::from_system());
     #[cfg(target_os = "macos")]
-    let seen = match crate::pac::system_pac_fingerprint() {
+    let seen = match crate::pac::system_fingerprint() {
         Some(pac) => format!("{base}\n{pac}"),
         None => base,
     };

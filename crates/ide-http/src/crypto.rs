@@ -328,12 +328,15 @@ Content-Type: application/json
             body: Some("{}".into()),
             size: 2.0,
             truncated: false,
+            saved_to: None,
+            raw_body_saved: false,
+            stopped: false,
             ttfb_ms: 1.0,
             total_ms: 1.0,
         };
         let mut globals = HashMap::new();
         let result =
-            run_handlers(&[Script::Inline("crypto.sha256()".into())], Some(&response), &mut globals, None).unwrap();
+            run_handlers(&[Script::Inline("crypto.sha256()".into())], Some(&response), "", &mut globals, None).unwrap();
         let message = result.error.unwrap_or_default();
         assert!(message.contains("crypto"), "{message}");
     }

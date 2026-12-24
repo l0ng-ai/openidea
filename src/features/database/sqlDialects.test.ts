@@ -4,6 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
 import { CONTRIBUTED_FORMAT, type ContributedFormatter, type EditorDocContext } from "@/editor/api";
+import { formatDocument } from "@/editor/lsp/format";
 import { useProject } from "@/platform/project";
 import { registerProjectViewRoot } from "@/workbench/contributions";
 import { consoleExtension } from "./console";
@@ -55,6 +56,25 @@ describe("SQL dialects in standalone editors", () => {
       expect(consoleSource(path)).toBe("sqlite");
     },
   );
+
+  it.each([false, true])("uses SQL wrapping and case for Reformat Code and save (onSave=%s)", async (onSave) => {
+    const sql = { keywordCase: "lower", wrapColumns: true, wrapValues: true, alignColumns: false };
+    useProject.setState({
+      settings: { editor: { formatOnSave: true, codeStyle: { hardWrapAt: 22, languages: { sql } } } } as never,
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "INSERT INTO t(alpha,beta) VALUES ('alpha','beta');",
+        extensions: [StandardSQL.extension, consoleExtension(ctx("/repo/test.sql"))],
+      }),
+    });
+    try {
+      await formatDocument(view, { explicit: !onSave, onSave });
+      expect(view.state.doc.toString()).toBe("insert into t (alpha,\n    beta)\nvalues ('alpha',\n    'beta');");
+    } finally {
+      view.destroy();
+    }
+  });
 
   it("applies explicit dialect rules to ordinary console.sql files inside the project", () => {
     const path = "/repo/consoles/db/reports/console.sql";

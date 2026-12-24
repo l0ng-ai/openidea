@@ -19,6 +19,7 @@ pub mod archive;
 mod bundled;
 mod dotnet;
 pub mod formatter;
+pub mod go_fix;
 pub mod jdk;
 pub mod mirror;
 mod moved_venv;
@@ -28,6 +29,7 @@ pub mod platform;
 pub mod portable_update;
 mod process;
 pub mod registry;
+mod replace;
 pub mod server;
 pub mod sources;
 pub mod vue;
@@ -57,6 +59,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 pub use moved_venv::drop_moved_venvs;
+pub use replace::recover_interrupted_installs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -171,6 +174,26 @@ fn bin_dirs_in(root: &Path, platform: Platform) -> Vec<PathBuf> {
         }
     }
     dirs
+}
+
+/// The lock shared by every tool in the npm prefix, `<tools>/node_modules`.
+const NPM_LOCK: &str = "npm";
+
+/// The methods that install into a folder of their own, `<tools>/<name>`.
+fn owns_folder(method: Method) -> bool {
+    matches!(
+        method,
+        Method::Go { .. }
+            | Method::Gem { .. }
+            | Method::DotnetTool { .. }
+            | Method::PipVenv { .. }
+            | Method::PipTarget { .. }
+            | Method::Release { .. }
+    )
+}
+
+fn not_found_after_install(what: &str) -> IdeError {
+    IdeError::new(ErrorKind::Io, format!("installer finished but `{what}` was not found afterwards"))
 }
 
 /// How [`Method::DotnetTool`] installs a package.
@@ -1173,14 +1196,30 @@ impl Tools {
         let method = self.install_method(spec);
         // An update downloaded ahead (Settings › Updates) is installed from what was downloaded.
         let downloaded = self.downloaded_update(spec, method);
+        // Declared outside: the lock is held until the previous copy is back or gone.
+        let mut lock = None;
+        // Held until the result is read: the next npm rearranges the `node_modules` it is read from.
+        // No tool takes both locks, so waiting here cannot deadlock.
+        let mut npm_lock = None;
+        let mut replacement = None;
         let result = (|| {
             std::fs::create_dir_all(&self.root)?;
             emit(InstallEvent::Line {
                 text: format!("Installing {} via {}…", spec.display, self.method_label(method)),
             });
+            if owns_folder(method) {
+                lock = Some(replace::lock_tool(&self.root, spec.name)?);
+                replace::recover(&self.root, spec.name)?;
+            }
+            if matches!(method, Method::Npm { .. }) {
+                npm_lock = Some(self.lock_npm(cancel, emit)?);
+            }
             // A release download replaces the folder only once it has the new version.
             if !matches!(method, Method::Release { .. }) {
                 self.before_replace(&self.root.join(spec.name));
+                if owns_folder(method) {
+                    replacement = Some(replace::Replacement::begin(&self.root, spec.name, cancel)?);
+                }
             }
             match method {
                 Method::Bundled { .. } => {
@@ -1211,18 +1250,27 @@ impl Tools {
                 }
                 Method::PipVenv { package } => self.install_venv(spec, package, cancel, emit)?,
                 Method::PipUser { package, .. } => self.install_pip_user(package, cancel, emit)?,
-                Method::PipTarget { package, .. } => self.install_pip_target(spec, package, cancel, emit)?,
+                Method::PipTarget { package, module } => {
+                    self.install_pip_target(spec, package, module, cancel, emit)?
+                }
                 Method::Release { source, assets, locate } => match &downloaded {
                     Some(update) => self.install_downloaded_release(spec, update, locate, cancel, emit)?,
                     None => self.install_release(spec, source, assets, locate, cancel, emit)?,
                 },
             }
+            // The IDE's own copy decides whether the new install is kept: `info` also reflects
+            // the path chosen in settings and copies on `PATH`.
+            if owns_folder(method) {
+                if self.detect(spec).0 != ToolStatus::Installed {
+                    return Err(not_found_after_install(spec.commands[0]));
+                }
+                if let Some(replacement) = replacement.take() {
+                    replacement.commit();
+                }
+            }
             let info = self.info(name, langs)?;
             if info.status == ToolStatus::Missing {
-                return Err(IdeError::new(
-                    ErrorKind::Io,
-                    format!("installer finished but `{}` was not found afterwards", spec.commands[0]),
-                ));
+                return Err(not_found_after_install(spec.commands[0]));
             }
             emit(InstallEvent::Line {
                 text: format!("{} {} installed", spec.display, info.version.as_deref().unwrap_or(""))
@@ -1230,10 +1278,29 @@ impl Tools {
             });
             Ok(info)
         })();
+        // Not committed: there is no complete new copy.
+        if let Some(replacement) = replacement {
+            match replacement.rollback() {
+                Ok(true) => {
+                    emit(InstallEvent::Line { text: format!("Kept the previously installed {}", spec.display) })
+                }
+                Ok(false) => {}
+                Err(error) => emit(InstallEvent::Line {
+                    text: format!(
+                        "The previous {} could not be put back ({}); restarting OpenIDEA tries again",
+                        spec.display, error.message
+                    ),
+                }),
+            }
+        }
+        // Another process holds the tool: nothing ran here, and the update it may be installing stays.
+        let locked_out = owns_folder(method) && lock.is_none();
+        drop(lock);
+        drop(npm_lock);
         // Installed now, or failed from it: a failing download is not tried again at every start.
         // Cancelling keeps it for the next start.
         let failed = result.as_ref().is_err_and(|e| e.kind != ErrorKind::Cancelled);
-        if result.is_ok() || (failed && downloaded.is_some()) {
+        if result.is_ok() || (failed && downloaded.is_some() && !locked_out) {
             self.drop_downloaded_update(name);
         }
         release_install_slot(&install_key, &slot);
@@ -1258,6 +1325,26 @@ impl Tools {
             std::fs::write(pj, "{\n  \"name\": \"openidea-tools\",\n  \"private\": true\n}\n")?;
         }
         Ok(())
+    }
+
+    /// Waits for its turn on the npm prefix: every npm tool shares its `package.json`, lock file
+    /// and `node_modules`, and npm does not lock them itself.
+    fn lock_npm(&self, cancel: &CancellationToken, emit: Emit) -> IdeResult<replace::ToolLock> {
+        let mut waiting = false;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            match replace::lock_tool(&self.root, NPM_LOCK) {
+                Err(e) if e.kind == ErrorKind::AlreadyExists => {}
+                result => return result,
+            }
+            if !waiting {
+                waiting = true;
+                emit(InstallEvent::Line { text: "Waiting for another npm install to finish…".into() });
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 
     fn install_npm(&self, packages: &[&str], cancel: &CancellationToken, emit: Emit) -> IdeResult<()> {
@@ -1291,16 +1378,14 @@ impl Tools {
     fn install_go(&self, spec: &ToolSpec, module: &str, cancel: &CancellationToken, emit: Emit) -> IdeResult<()> {
         let dir = self.root.join(spec.name);
         let bin = dir.join("bin");
-        let _ = std::fs::remove_dir_all(&bin);
         std::fs::create_dir_all(&bin)?;
         let mut c = self.command(self.which("go").expect("checked"));
         c.args(["install", "-v", module]).env("GOBIN", &bin).current_dir(&dir);
-        if let Err(e) = run_streamed(c, cancel, emit) {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(e);
-        }
-        let version = self.exe_in(&bin, spec.commands[0]).and_then(|exe| {
-            let mut c = self.command(self.which("go")?);
+        run_streamed(c, cancel, emit)?;
+        // Checked before the manifest, which marks the install as complete.
+        let exe = self.exe_in(&bin, spec.commands[0]).ok_or_else(|| not_found_after_install(spec.commands[0]))?;
+        let version = self.which("go").and_then(|go| {
+            let mut c = self.command(go);
             c.args(["version", "-m"]).arg(exe);
             let (_, out) = run_quiet(c, Duration::from_secs(10))?;
             out.lines().find_map(|l| {
@@ -1351,25 +1436,18 @@ impl Tools {
 
     fn install_gem(&self, spec: &ToolSpec, gem: &str, cancel: &CancellationToken, emit: Emit) -> IdeResult<()> {
         let dir = self.root.join(spec.name);
-        let _ = std::fs::remove_dir_all(&dir);
         let home = dir.join("gems");
         std::fs::create_dir_all(&home)?;
         let mut c = self.command(self.which("gem").expect("checked"));
         c.args(["install", "--no-document", "--install-dir"]).arg(&home).arg("--bindir").arg(home.join("bin")).arg(gem);
-        let result = run_streamed(c, cancel, emit).and_then(|_| {
-            // RubyGems' stubs only find their gems through GEM_HOME / GEM_PATH.
-            let env = [("GEM_HOME", home.as_path()), ("GEM_PATH", home.as_path())];
-            for cmd in spec.commands {
-                let stub = self
-                    .exe_in(&home.join("bin"), cmd)
-                    .ok_or_else(|| IdeError::new(ErrorKind::Io, format!("gem {gem} did not install `{cmd}`")))?;
-                archive::env_wrapper(&dir.join("bin"), cmd, &stub, &env)?;
-            }
-            Ok(())
-        });
-        if let Err(e) = result {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(e);
+        run_streamed(c, cancel, emit)?;
+        // RubyGems' stubs only find their gems through GEM_HOME / GEM_PATH.
+        let env = [("GEM_HOME", home.as_path()), ("GEM_PATH", home.as_path())];
+        for cmd in spec.commands {
+            let stub = self
+                .exe_in(&home.join("bin"), cmd)
+                .ok_or_else(|| IdeError::new(ErrorKind::Io, format!("gem {gem} did not install `{cmd}`")))?;
+            archive::env_wrapper(&dir.join("bin"), cmd, &stub, &env)?;
         }
         // `gems/gems/<gem>-<version>/`
         let version = std::fs::read_dir(home.join("gems")).ok().and_then(|entries| {
@@ -1393,7 +1471,6 @@ impl Tools {
     ) -> IdeResult<()> {
         let DotnetToolOptions { package, prerelease, .. } = options;
         let dir = self.root.join(spec.name);
-        let _ = std::fs::remove_dir_all(&dir);
         let tool = dir.join("tool");
         std::fs::create_dir_all(&tool)?;
         let dotnet = self.which("dotnet").expect("checked");
@@ -1416,24 +1493,18 @@ impl Tools {
             }
             None => {}
         }
-        let result = run_streamed_picking(c, cancel, emit, dotnet::nuget_errors).and_then(|_| {
-            // The tool's apphost looks for .NET in the default location only; a
-            // Homebrew / user-local SDK must be named through DOTNET_ROOT.
-            let root = self.dotnet_root(&dotnet);
-            for cmd in spec.commands {
-                let exe = self
-                    .exe_in(&tool, cmd)
-                    .ok_or_else(|| IdeError::new(ErrorKind::Io, format!("{package} did not install `{cmd}`")))?;
-                match &root {
-                    Some(root) => archive::env_wrapper(&dir.join("bin"), cmd, &exe, &[("DOTNET_ROOT", root)])?,
-                    None => archive::link_executable(&dir.join("bin"), cmd, &exe)?,
-                };
-            }
-            Ok(())
-        });
-        if let Err(e) = result {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(e);
+        run_streamed_picking(c, cancel, emit, dotnet::nuget_errors)?;
+        // The tool's apphost looks for .NET in the default location only; a
+        // Homebrew / user-local SDK must be named through DOTNET_ROOT.
+        let root = self.dotnet_root(&dotnet);
+        for cmd in spec.commands {
+            let exe = self
+                .exe_in(&tool, cmd)
+                .ok_or_else(|| IdeError::new(ErrorKind::Io, format!("{package} did not install `{cmd}`")))?;
+            match &root {
+                Some(root) => archive::env_wrapper(&dir.join("bin"), cmd, &exe, &[("DOTNET_ROOT", root)])?,
+                None => archive::link_executable(&dir.join("bin"), cmd, &exe)?,
+            };
         }
         // `Package Id      Version      Commands` table.
         let mut c = self.command(&dotnet);
@@ -1539,38 +1610,31 @@ impl Tools {
 
     fn install_venv(&self, spec: &ToolSpec, package: &str, cancel: &CancellationToken, emit: Emit) -> IdeResult<()> {
         let dir = self.root.join(spec.name);
-        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         let venv = dir.join("venv");
         let python = venv.join(if self.platform.os == Os::Windows { "Scripts/python.exe" } else { "bin/python" });
-        let result = (|| {
-            if let Some(uv) = self.which("uv") {
-                let mut c = self.command(&uv);
-                c.arg("venv").arg(&venv);
-                if let Some(python) = self.runtime_commands.get("python") {
-                    c.arg("--python").arg(python);
-                }
-                run_streamed(c, cancel, emit)?;
-                let mut c = self.command(&uv);
-                c.args(["pip", "install", "--python"]).arg(&python).arg(package);
-                run_streamed(c, cancel, emit)?;
-            } else {
-                let mut c = self.python_command(self.python().expect("checked"));
-                c.args(["-m", "venv"]).arg(&venv);
-                run_streamed(c, cancel, emit)?;
-                let mut c = self.python_command(&python);
-                c.args(["-m", "pip", "install", "--upgrade", "--disable-pip-version-check", package]);
-                run_streamed(c, cancel, emit)?;
+        if let Some(uv) = self.which("uv") {
+            let mut c = self.command(&uv);
+            c.arg("venv").arg(&venv);
+            if let Some(python) = self.runtime_commands.get("python") {
+                c.arg("--python").arg(python);
             }
-            IdeResult::Ok(())
-        })();
-        if let Err(e) = result {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(e);
+            run_streamed(c, cancel, emit)?;
+            let mut c = self.command(&uv);
+            c.args(["pip", "install", "--python"]).arg(&python).arg(package);
+            run_streamed(c, cancel, emit)?;
+        } else {
+            let mut c = self.python_command(self.python().expect("checked"));
+            c.args(["-m", "venv"]).arg(&venv);
+            run_streamed(c, cancel, emit)?;
+            let mut c = self.python_command(&python);
+            c.args(["-m", "pip", "install", "--upgrade", "--disable-pip-version-check", package]);
+            run_streamed(c, cancel, emit)?;
         }
-        let version = self
+        let exe = self
             .exe_in(&venv.join(if self.platform.os == Os::Windows { "Scripts" } else { "bin" }), spec.commands[0])
-            .and_then(|p| self.query_version(spec, &p));
+            .ok_or_else(|| not_found_after_install(spec.commands[0]))?;
+        let version = self.query_version(spec, &exe);
         self.write_manifest(spec.name, &Manifest { version, source: Some(format!("pypi:{package}")) })
     }
 
@@ -1643,11 +1707,10 @@ impl Tools {
         &self,
         spec: &ToolSpec,
         package: &str,
+        module: &str,
         cancel: &CancellationToken,
         emit: Emit,
     ) -> IdeResult<()> {
-        let dir = self.root.join(spec.name);
-        let _ = std::fs::remove_dir_all(&dir);
         let lib = python_lib_dir(&self.root, spec.name);
         std::fs::create_dir_all(&lib)?;
         let mut c = self.pip_command(self.python().expect("checked"), emit);
@@ -1655,9 +1718,9 @@ impl Tools {
             .arg(&lib)
             .args(["--only-binary=:all:", "--platform", "any", "--implementation", "py"])
             .arg(package);
-        if let Err(e) = run_streamed(c, cancel, emit) {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(e);
+        run_streamed(c, cancel, emit)?;
+        if !lib.join(module).join("__init__.py").is_file() {
+            return Err(not_found_after_install(module));
         }
         let version = std::fs::read_dir(&lib).ok().and_then(|entries| {
             entries.flatten().find_map(|e| {
@@ -1861,13 +1924,11 @@ impl Tools {
         clear_quarantine(&pkg);
         // The previous install is removed in the background once replaced: deleting a large
         // tool takes a while, and there is nothing left to cancel by then.
-        let previous = self.root.join(format!(".previous-{}", spec.name));
+        let previous = replace::previous_dir(&self.root, spec.name);
         let _ = std::fs::remove_dir_all(&previous);
         self.before_replace(&final_dir);
         put_in_place(&pkg, &final_dir, &previous, cancel)?;
-        std::thread::spawn(move || {
-            let _ = std::fs::remove_dir_all(previous);
-        });
+        replace::discard(&self.root, &previous);
         let target = final_dir.join(&rel);
         let bin = final_dir.join("bin");
         if is_bundle(main) {
@@ -2003,9 +2064,18 @@ impl Tools {
             return Err(IdeError::new(ErrorKind::AlreadyExists, format!("{name} is already being installed")));
         }
         let _guard = self.update_guard(name)?;
+        let method = self.install_method(spec);
+        let _lock = if owns_folder(method) {
+            let lock = replace::lock_tool(&self.root, spec.name)?;
+            // Otherwise the next start would bring back a tool the user removed.
+            replace::recover(&self.root, spec.name)?;
+            Some(lock)
+        } else {
+            None
+        };
         let cancel = CancellationToken::new();
         let quiet = |_: InstallEvent| {};
-        match self.install_method(spec) {
+        match method {
             // App-owned resources remain available for every project/window.
             Method::Bundled { .. } => {}
             Method::Rustup { component } => {
@@ -2032,7 +2102,13 @@ impl Tools {
             }
             Method::Npm { packages } => {
                 if self.root.join("node_modules").exists() {
-                    let _npm = InstallGuard::acquire(&format!("npm-{}", self.root.display()))?;
+                    // No waiting: a removal has neither a Cancel button nor a log to say why it hangs.
+                    let _npm = replace::lock_tool(&self.root, NPM_LOCK).map_err(|e| {
+                        IdeError::new(
+                            e.kind,
+                            "another npm tool is being installed or removed; try again when it finishes",
+                        )
+                    })?;
                     // Shared dependencies (`typescript`) stay while another installed tool needs them.
                     let packages: Vec<&str> = packages
                         .iter()
@@ -2072,6 +2148,11 @@ impl Tools {
                 let dir = self.root.join(spec.name);
                 if dir.exists() {
                     std::fs::remove_dir_all(&dir)?;
+                }
+                // Still there only when `recover` could not rename it away.
+                let previous = replace::previous_dir(&self.root, spec.name);
+                if previous.exists() {
+                    std::fs::remove_dir_all(&previous)?;
                 }
             }
         }
@@ -2194,20 +2275,7 @@ fn put_in_place(pkg: &Path, dest: &Path, aside: &Path, cancel: &CancellationToke
     }
     let replaced = dest.exists();
     if replaced {
-        match retry_while_locked(cancel, &LOCKED_RETRIES, is_locked, || std::fs::rename(dest, aside)) {
-            Ok(()) => {}
-            Err(e) if is_locked(&e) => {
-                let name = dest.file_name().unwrap_or_default().to_string_lossy();
-                return Err(IdeError::new(
-                    ErrorKind::Io,
-                    format!(
-                        "The installed {name} is still in use by another program (another OpenIDEA window or \
-                         instance, a build daemon, or antivirus scanning it). Close it and install again. ({e})"
-                    ),
-                ));
-            }
-            Err(e) => return Err(e.into()),
-        }
+        move_aside(dest, aside, cancel)?;
     }
     if let Err(e) = std::fs::rename(pkg, dest) {
         if replaced {
@@ -2216,6 +2284,24 @@ fn put_in_place(pkg: &Path, dest: &Path, aside: &Path, cancel: &CancellationToke
         return Err(e.into());
     }
     Ok(())
+}
+
+/// Renames an installed tool's folder out of the way.
+fn move_aside(dest: &Path, aside: &Path, cancel: &CancellationToken) -> IdeResult<()> {
+    match retry_while_locked(cancel, &LOCKED_RETRIES, is_locked, || std::fs::rename(dest, aside)) {
+        Ok(()) => Ok(()),
+        Err(e) if is_locked(&e) => {
+            let name = dest.file_name().unwrap_or_default().to_string_lossy();
+            Err(IdeError::new(
+                ErrorKind::Io,
+                format!(
+                    "The installed {name} is still in use by another program (another OpenIDEA window or \
+                     instance, a build daemon, or antivirus scanning it). Close it and install again. ({e})"
+                ),
+            ))
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Waits between attempts to move a tool's folder that a program that just stopped (a

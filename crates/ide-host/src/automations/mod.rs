@@ -2872,10 +2872,13 @@ impl AutomationService {
         {
             return host.blocking(move || Ok(select(&entries))).await;
         }
-        if let Some(mgr) = local {
-            return host.blocking(move || mgr.read_entries(&task, subagent, select)).await;
+        let agents = match local {
+            Some(mgr) => mgr,
+            None => host.project(window)?.agents.clone(),
+        };
+        if subagent.is_none() {
+            agents.load_history(&task).await?;
         }
-        let agents = host.project(window)?.agents.clone();
         host.blocking(move || agents.read_entries(&task, subagent, select)).await
     }
 
@@ -3163,7 +3166,7 @@ impl AutomationService {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
         std::io::Write::write_all(&mut tmp, &json)?;
         tmp.as_file().sync_all()?;
-        tmp.persist(&target).map_err(|e| IdeError::internal(e.error.to_string()))?;
+        ide_core::replace::persist(tmp, &target).map_err(|e| IdeError::internal(e.to_string()))?;
         Ok(())
     }
 

@@ -980,6 +980,9 @@ impl Handler for ClientHandler {
                 crate::kotlin_lsp::record_import_state(&self.server, self.generation, &params);
                 self.kotlin_import_failure(&mgr, &params);
             }
+            "workspace/projectInitializationComplete" if self.server.name == crate::roslyn::NAME => {
+                mgr.on_roslyn_projects_loaded(self.server.clone(), self.generation);
+            }
             "language/status" if self.server.name == "jdtls" && params["type"] == "ServiceReady" => {
                 if self.server.initialized_gen(self.generation).is_some()
                     && self

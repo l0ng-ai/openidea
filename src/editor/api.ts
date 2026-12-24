@@ -40,16 +40,18 @@ import { maybeEditorService, type EditorInput, type MenuGroupContext } from "@/w
 import { notifyEach } from "@/platform/listeners";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
-import { rootOfPath } from "@/platform/projectRoots";
+import { inLinkedModule, rootOfPath } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { cornerInset } from "@/editor/core/cm/cornerInset";
 export { iconAreaSource, mapLineStart, type IconAreaSource } from "@/editor/core/cm/iconArea";
 export { lineNumberOption, setLineNumberOptions, type LineNumberOptions } from "@/editor/core/cm/lineNumberOptions";
+export { lineMarks } from "@/editor/core/cm/lineMarks";
 export { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 export {
   invalidateNavigationProviders,
   navigationEpoch,
   onNavigationProvidersChanged,
+  registerAnchorProvider,
   registerNavigationProvider,
   type NavigationMatch,
 } from "@/editor/navigationProviders";
@@ -1017,6 +1019,29 @@ export function _provideOpenEditorPaths(provider: () => string[]) {
 
 const libraryRoots = new Map<string, { roots: readonly string[]; packages: readonly string[] }>();
 const libraryRootListeners = new Set<() => void>();
+let javaRuntimeMajor: number | null = null;
+let javaRuntimeForPath: ((path: string) => number | null) | null = null;
+
+/** The feature version of the JDK the project runs on, if External Libraries reports one. */
+export function javaRuntimeMajorVersion(): number | null {
+  return javaRuntimeMajor;
+}
+
+export function setJavaRuntimeMajor(version: number | null): void {
+  if (javaRuntimeMajor === version) return;
+  javaRuntimeMajor = version;
+  notifyEach(libraryRootListeners, (l) => l(), "Java runtime version");
+}
+
+/** Override the runtime JDK feature version per file path (e.g. per IDE module). */
+export function setJavaRuntimeForPath(fn: ((path: string) => number | null) | null): void {
+  javaRuntimeForPath = fn;
+}
+
+/** Feature version of the JDK the file's module runs on, falling back to the project's JDK. */
+export function javaRuntimeMajorForPath(path: string): number | null {
+  return javaRuntimeForPath?.(path) ?? javaRuntimeMajor;
+}
 
 export function onLibraryRootsChanged(listener: () => void): () => void {
   libraryRootListeners.add(listener);
@@ -1049,20 +1074,31 @@ export function packageLibraryRoots(): string[] {
   return [...libraryRoots.values()].flatMap((entry) => entry.packages);
 }
 
-export function isLibraryPath(path: string): boolean {
-  if (navigatedLibraryFiles.has(path)) return true;
+function inLibraryRoot(path: string): boolean {
   for (const { roots } of libraryRoots.values())
     for (const r of roots)
       if (path === r || (path.startsWith(r) && (r.endsWith("/") || path.charCodeAt(r.length) === 47))) return true;
   return false;
 }
 
-/** Whether `path` lies outside every folder of the open project (or workspace). */
+/** Whether `path` is a source file of a Maven module linked from outside the project folder, not of a library there. */
+export function isModuleFile(path: string): boolean {
+  if (!inLinkedModule(path) || libraryRootPaths().some((r) => isSameOrInside(path, r))) return false;
+  // Opened as a library source before its module was linked, or by a session saved then.
+  if (navigatedLibraryFiles.delete(path)) libraryNavigationOrigins.delete(path);
+  return true;
+}
+
+export function isLibraryPath(path: string): boolean {
+  return (navigatedLibraryFiles.has(path) && !isModuleFile(path)) || inLibraryRoot(path);
+}
+
+/** Whether `path` lies outside every folder of the open project (or workspace) and of the modules linked to it. */
 function outsideProject(path: string): boolean {
   const project = useProject.getState().project;
   if (!project) return false;
   const folders = project.workspace ? project.workspace.projects : [project.root];
-  return !folders.some((root) => isSameOrInside(path, root));
+  return !folders.some((root) => isSameOrInside(path, root)) && !isModuleFile(path);
 }
 
 /** Files outside the project that code navigation opened: library sources, shown read-only. */
@@ -1079,7 +1115,7 @@ const currentRoot = () => useProject.getState().project?.root ?? null;
  * other library files, the one it began in (Select In then picks that file's .NET project).
  */
 export function libraryNavigationOrigin(path: string): string | null {
-  return (originsRoot === currentRoot() && libraryNavigationOrigins.get(path)) || null;
+  return (originsRoot === currentRoot() && !isModuleFile(path) && libraryNavigationOrigins.get(path)) || null;
 }
 
 /** Marks `path` as a library source again, for a tab restored from a saved session. */
@@ -1108,7 +1144,9 @@ export async function openCodeLocation(
     const origin =
       from &&
       !isVirtualUri(from) &&
-      (libraryNavigationOrigins.get(from) ?? (navigatedLibraryFiles.has(from) ? null : from));
+      (isModuleFile(from)
+        ? from
+        : (libraryNavigationOrigins.get(from) ?? (navigatedLibraryFiles.has(from) ? null : from)));
     if (origin && origin !== path) libraryNavigationOrigins.set(path, origin);
     navigatedLibraryFiles.add(path);
   }
@@ -1249,6 +1287,22 @@ let codePreviewProvider: ((path: string, editable?: boolean) => Promise<Extensio
  */
 export function codePreviewExtensions(path: string, editable = false): Promise<Extension> {
   return codePreviewProvider ? codePreviewProvider(path, editable) : Promise.resolve([]);
+}
+
+let fieldLanguageProvider: ((path: string) => Promise<Extension>) | null = null;
+
+/**
+ * The colours of the language `path` is written in, for a text field whose text is code of that
+ * file (`TextField`'s `languagePath`). Only colours: the keys do what they do in a plain field.
+ * Empty when the language is unknown, and before editor/core starts.
+ */
+export function fieldLanguageExtensions(path: string): Promise<Extension> {
+  return fieldLanguageProvider ? fieldLanguageProvider(path) : Promise.resolve([]);
+}
+
+/** @internal editor/core only. */
+export function _provideFieldLanguage(provider: typeof fieldLanguageProvider) {
+  fieldLanguageProvider = provider;
 }
 
 /** @internal editor/core only. */

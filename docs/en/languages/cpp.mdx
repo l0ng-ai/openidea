@@ -57,7 +57,7 @@ Live templates for C and C++ include `main`, `fori`, `iter` (range-based `for`),
 
 ### Generate
 
-**Generate…** (`⌘N` / `Alt+Insert`) in a C++ class or struct offers **Constructor**, **Getter**, **Setter**, **Getter and Setter**, **Equality Operators** (`operator==` and `operator!=`) and **Stream Output Operator** (`operator<<`, adding `#include <ostream>` when needed), beside clangd's own generate actions. The fields are chosen in a dialog, and the members are written inline at the end of the class, in a `public:` section. Accessors are named after the field without its `m_`, `_` or trailing `_` (`getName`, `isEnabled`, `setName`), and return scalars and pointers by value, other types by `const &`.
+**Generate…** (`⌘N` / `Alt+Insert`) in a C++ class or struct offers **Constructor**, **Getter**, **Setter**, **Getter and Setter**, **Equality Operators** (`operator==` and `operator!=`) and **Stream Output Operator** (`operator<<`, adding `#include <ostream>` when needed), beside clangd's own generate actions. The fields are chosen in a dialog, and the members are written inline at the end of the class, in a `public:` section. Accessors are named after the field without its `m_`, `_` or trailing `_` (`getName`, `isEnabled`, `setName`), and return scalars and pointers by value, other types by `const &`. Constructors and setters take move-only types such as `std::unique_ptr` by value and move them into the field; they leave out fields that can't be copied or moved, such as `std::mutex` and `std::atomic`. An array field gets a getter returning a pointer to its first element and is compared element by element, but has no setter or constructor parameter and is left out of `operator<<`; `std::function` fields are left out of the operators, which they do not support. Arrays of arrays and pointers to functions are not listed.
 
 ### Apple's clangd
 
@@ -114,7 +114,7 @@ To control the build directories yourself, add profiles in **Settings › Build,
 | Generator       | Optional `-G` value, for example `Ninja`, `Unix Makefiles`, `MinGW Makefiles`, `Ninja Multi-Config`, `Visual Studio 17 2022` or `Xcode`. Empty lets CMake decide.                        |
 | CMake options   | Extra arguments for the configure step.                                                                                                                                                  |
 | Build directory | Empty means `cmake-build-<build type>`, for example `cmake-build-debug` (`cmake-build-default` for the Default build type).                                                              |
-| Build options   | Extra arguments for `cmake --build`; arguments after `--` go to the native build tool.                                                                                                   |
+| Build options   | Extra arguments for `cmake --build`; arguments after `--` go to the native build tool. Cache variables (`-DNAME=VALUE`) go to the configure step, as a CLion profile writes them.        |
 | Cache variables | The build directory's `CMakeCache.txt` once configured (**Show advanced** for all). Editing a value adds `-DNAME:TYPE=value` to the CMake options, shown in bold; **Revert** removes it. |
 | Environment     | Set for configure, build, test and run.                                                                                                                                                  |
 
@@ -143,15 +143,32 @@ A Visual Studio toolchain names the installation and the **Architecture** passed
 
 Each tool can be set: **CMake** (configure, build, and the `ctest` next to it), **Build Tool** (`CMAKE_MAKE_PROGRAM`), **C Compiler** and **C++ Compiler** (`CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`), and **Debugger** (preferred over lldb-dap for the profile's run configurations). Under each one the page shows the executable it resolves to and its version. A toolchain never overrides what the profile sets itself: a variable among its CMake options or its preset's `cacheVariables`, the compilers and build tool when it names a toolchain file, and the build tool when its generator cannot use it (Visual Studio, Xcode, or Ninja with a make).
 
+#### Docker toolchains
+
+A **Docker** toolchain configures, builds, tests and runs a CMake profile inside a container of an image that has CMake and the compilers, as CLion's Docker toolchain does. The project folder is mounted at the path it has on this machine, and the commands run in it, so the build directory, `compile_commands.json`, the File API replies and the built binaries keep the paths the IDE reads: code insight, navigation and the run configurations need no mapping.
+
+- **Image**: the image to run, for example `ubuntu:24.04` with CMake and a toolchain installed, or your project's own build image. Pull it first (`docker pull ubuntu:24.04`); the IDE does not build images.
+- **Docker connection**: one of the Services tool window's connections, or the CLI's own daemon. Only a daemon on this machine can mount the project.
+- **Run options**: extra `docker run` options, shell-quoted, such as `--network host` or `-v /cache:/ccache`.
+- **User**: by default on Linux the container runs as the project folder's owner, so the files it writes belong to you; on Docker Desktop and OrbStack ownership is mapped anyway. Turn this on to run as the image's user instead.
+
+The tools are the image's own: leave a field empty to use the name the image resolves (`cmake`, `ninja`, `gcc`), or name a path inside the image. Each field's check runs that tool in the container. A MinGW or System toolchain's `PATH` and derived paths never apply in a container.
+
+A Docker toolchain needs a Linux or macOS host, where a container sees the project at the path this machine uses; on Windows it is refused rather than mounted at a path the container cannot use.
+
+A CMake profile picks the toolchain as usual (**Toolchain**); a saved profile whose toolchain was renamed or removed reports it instead of building with another one, while a preset naming a toolchain this machine does not have uses the default. In a container the profile's cache variables, options and environment still win. Debugging a configuration built in a container is not supported yet: run it instead. Running the built binaries in a container needs no extra setup, since the run configuration's own command runs in the same container with the same mount.
+
 #### Test executables
 
-An executable target whose sources include GoogleTest (`gtest/…`, `gmock/…`), Catch2 v3 (`catch2/catch_…`) or doctest is a test configuration: running it lists its tests in the test tree, with each failure's message and location. Catch2 runs with `--reporter teamcity` and doctest with `--duration=true` so each test is reported, unless the configuration chooses its own reporter or duration option.
+An executable target whose sources include GoogleTest (`gtest/…`, `gmock/…`), Catch2 v3 (`catch2/catch_…`) or doctest is a test configuration: running it lists its tests in the test tree, with each failure's message and location. A GoogleTest suite whose set-up or tear-down fails gets a failed **SetUpTestSuite or TearDownTestSuite** entry beside its tests. Catch2 runs with `--reporter teamcity` and doctest with `--duration=true` so each test is reported, unless the configuration chooses its own reporter or duration option. For a failed equality (`EXPECT_EQ`, `CHECK(a == b)`), **Show Diff** opens its two values side by side, labelled **Left** and **Right**.
 
-In a source of a test executable, `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TEST_CASE`, `SCENARIO` and `TEST_CASE_METHOD` get a gutter run icon. It runs that test only (`--gtest_filter`, a Catch2 test spec, doctest's `--test-case`) and turns green or red with its last result.
+In a source of a test executable, `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TEST_CASE`, `SCENARIO` and their fixture and template forms (`TEST_CASE_METHOD`, `TEST_CASE_FIXTURE`, `TEMPLATE_TEST_CASE`, `TEST_CASE_TEMPLATE`…) get a gutter run icon. It runs that test only, a template with all its types (`--gtest_filter`, a Catch2 test spec, doctest's `--test-case`) and turns green or red with its last result; a parameterized, typed or template test is red when one of its instances failed.
 
 ### Makefiles
 
 A `Makefile`, `makefile` or `GNUmakefile` gives one `make <target>` configuration per target. `test` and `check` targets are marked as tests.
+
+While you edit a makefile, targets complete among prerequisites and variables complete in `$(…)`, `${…}` and `ifdef`. **Go to Declaration** on a prerequisite goes to its rule, on a variable to its assignments (a chooser lists them when there are several), and on the path in an `include` to that file. Files included by a path without variables or wildcards are searched too; relative paths start at the folder of the open file.
 
 ### Single files
 

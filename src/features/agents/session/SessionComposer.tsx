@@ -110,6 +110,7 @@ import { useNow } from "./shared";
 import { useSwarmMentions } from "../swarmMentions";
 import { stripSwarmCommand } from "../swarm";
 import { SwarmToggle, useSwarmAvailable } from "../SwarmToggle";
+import { isReadOnlyChange } from "../worktreePath";
 import { PlanList, WorkingSubagents } from "./toolEntries";
 
 const SWARM_HINT = "<task>";
@@ -323,6 +324,7 @@ function ActivityBar({
   sendQueuedKey?: string;
 }) {
   const tx = useTx();
+  const projectRoot = useProject((s) => s.project?.root ?? null);
   const phone = useContext(PhoneSession);
   const pending =
     !phone && entries?.find((e): e is PermissionEntry => e.type === "permission" && !e.chosen && !asksInCard(e));
@@ -333,6 +335,10 @@ function ActivityBar({
   const activeStep = plan?.items.find((i) => i.status === "in_progress")?.content ?? null;
 
   const changeCount = changes?.length ?? 0;
+  const rollbackableChanges = useMemo(
+    () => (changes ?? []).filter((c) => !isReadOnlyChange(task, c, projectRoot)),
+    [changes, task, projectRoot],
+  );
   const commitCount = commits.length;
   const extraRecorded = useMemo(() => {
     if (changes === null) return [];
@@ -482,22 +488,24 @@ function ActivityBar({
                       }
                     />
                   )}
-                  <IconButton
-                    size="small"
-                    icon="revert"
-                    title={
-                      task.expiredCheckpoints?.baseline
-                        ? "File rollback is unavailable because this checkpoint expired."
-                        : "Rollback All Changes…"
-                    }
-                    disabled={task.expiredCheckpoints?.baseline}
-                    onClick={() =>
-                      void rollbackTaskFile(
-                        task,
-                        changes.map((c) => c.relPath),
-                      )
-                    }
-                  />
+                  {rollbackableChanges.length > 0 && (
+                    <IconButton
+                      size="small"
+                      icon="revert"
+                      title={
+                        task.expiredCheckpoints?.baseline
+                          ? "File rollback is unavailable because this checkpoint expired."
+                          : "Rollback All Changes…"
+                      }
+                      disabled={task.expiredCheckpoints?.baseline}
+                      onClick={() =>
+                        void rollbackTaskFile(
+                          task,
+                          rollbackableChanges.map((c) => c.relPath),
+                        )
+                      }
+                    />
+                  )}
                 </>
               )}
               {recordedOnly && task.expiredCheckpoints?.baseline && (
@@ -601,17 +609,19 @@ function ActivityBar({
                       onClick={() => void acceptTaskFile(task, c.relPath)}
                     />
                   )}
-                  <IconButton
-                    size="small"
-                    icon="revert"
-                    title={
-                      task.expiredCheckpoints?.baseline
-                        ? "File rollback is unavailable because this checkpoint expired."
-                        : "Rollback Changes"
-                    }
-                    disabled={task.expiredCheckpoints?.baseline}
-                    onClick={() => void rollbackTaskFile(task, c.relPath)}
-                  />
+                  {!isReadOnlyChange(task, c, projectRoot) && (
+                    <IconButton
+                      size="small"
+                      icon="revert"
+                      title={
+                        task.expiredCheckpoints?.baseline
+                          ? "File rollback is unavailable because this checkpoint expired."
+                          : "Rollback Changes"
+                      }
+                      disabled={task.expiredCheckpoints?.baseline}
+                      onClick={() => void rollbackTaskFile(task, c.relPath)}
+                    />
+                  )}
                 </span>
               </div>
             );
@@ -712,8 +722,9 @@ export function SessionComposer({
   const mentions = useSwarmMentions(coordinates || swarmOn, task.swarm?.swarmId);
   const { recipient: replyProvider, handoff: changingAgent, choices } = replySettings(task, composer);
   const provider = providers.find((p) => p.id === replyProvider);
+  const hidden = useAgents((s) => s.hiddenProviders);
   const agentOptions = providers
-    .filter((p) => p.installed || p.id === task.provider)
+    .filter((p) => p.id === task.provider || (p.installed && !hidden.includes(p.id)))
     .map((p) => ({
       value: p.id,
       label: p.name,
@@ -1034,7 +1045,6 @@ export function SessionComposer({
       )}
       <Composer
         id={task.id}
-        showDraft={!!phone && hasDraft}
         optimization={
           !task.remote &&
           !queuedEdit &&

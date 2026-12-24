@@ -40,10 +40,11 @@ import { useComposerEditorPath, useEditorChip } from "./composerContext";
 import { useDocMeta } from "@/editor/core/model/document";
 import { openEditorPaths } from "@/editor/api";
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
+import { commandsRunElsewhere } from "@/platform/choosePath";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
-import { invokeLocal } from "@/platform/tauriCore";
+import { hasMachineRoute, invokeLocal } from "@/platform/tauriCore";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
@@ -141,6 +142,7 @@ import { referenceHover } from "./ReferenceChip";
 import {
   composerDraft,
   deleteStashedPrompt,
+  readEntries,
   restoreStashedPrompt,
   stashComposerDraft,
   updateComposer,
@@ -305,7 +307,6 @@ export interface ComposerProps {
   suggestions?: readonly string[];
   disabled?: boolean;
   autoFocus?: boolean;
-  showDraft?: boolean;
   /** A request from this host to focus its input without changing the selection. */
   focusRequest?: number;
   /** Left of the bottom row: agent / model / mode pickers. */
@@ -388,6 +389,10 @@ function FileChip({
     </span>
   );
 }
+
+/** True when this client has no direct filesystem access to the project host (web, remote, or phone). */
+const usesUploadAttachments = () =>
+  !isTauri() || isWebMode() || isRemoteWindow() || hasMachineRoute() || commandsRunElsewhere();
 
 export function Composer(props: ComposerProps) {
   const { id, root, projectRoot } = props;
@@ -1021,11 +1026,7 @@ export function Composer(props: ComposerProps) {
       const expectedToken = view.state.doc.sliceString(at.from, at.to);
       const cached = useAgents.getState().entries.get(item.task.id);
       const loadEntries =
-        cached !== undefined
-          ? Promise.resolve(cached)
-          : typeof commands.agentEntries === "function"
-            ? call(commands.agentEntries(item.task.id, null)).catch(() => [])
-            : Promise.resolve([]);
+        cached !== undefined ? Promise.resolve(cached) : readEntries(item.task.id, null).catch(() => []);
       void loadEntries.then((entries) => {
         if (!view.dom.isConnected || view.state.readOnly) return;
         const doc = view.state.doc;
@@ -1174,7 +1175,7 @@ export function Composer(props: ComposerProps) {
         if (!/^(\/|[A-Za-z]:[\\/])/.test(raw)) continue;
         const ref = refOf(raw);
         if (ref === null) {
-          if (!attachOutside || isRemoteWindow()) {
+          if (!attachOutside || isRemoteWindow() || hasMachineRoute() || commandsRunElsewhere()) {
             skipped++;
             continue;
           }
@@ -1266,7 +1267,7 @@ export function Composer(props: ComposerProps) {
   );
 
   const attachFiles = useCallback(() => {
-    if (isTauri() && !isWebMode() && !isRemoteWindow()) {
+    if (!usesUploadAttachments()) {
       const insert = rememberImageCaret();
       void import("@/platform/dialog")
         .then(({ open }) => open({ multiple: true, title: tx("Attach File"), defaultPath: root || undefined }))
@@ -1686,7 +1687,7 @@ export function Composer(props: ComposerProps) {
   // Files dropped from the OS onto the box: images are inlined when they can be, other files
   // referenced, or attached by path when outside the project.
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || hasMachineRoute() || commandsRunElsewhere()) return;
     let unlisten: (() => void) | undefined;
     let disposed = false;
     const inBox = (position: { x: number; y: number }) => {
@@ -2004,16 +2005,6 @@ export function Composer(props: ComposerProps) {
       : null;
   const ownAddAnchor = useRef<HTMLButtonElement>(null);
   const addAnchor = props.addContextRef ?? ownAddAnchor;
-  const insertMention = () => {
-    const view = viewRef.current;
-    if (!view) return;
-    // At the caret while typing, else after the text.
-    const end = view.state.doc.length;
-    const { from, to } = view.hasFocus ? view.state.selection.main : { from: end, to: end };
-    const before = view.state.sliceDoc(Math.max(0, from - 1), from);
-    replace(from, to, before && !/\s/.test(before) ? " @" : "@");
-    view.focus();
-  };
   const showContext = chip || unplacedImages.length > 0 || attached.length > 0;
   const showExpand = expanded || text.includes("\n") || text.length >= 120;
 
@@ -2033,7 +2024,7 @@ export function Composer(props: ComposerProps) {
       data-escape-owner={props.onEscape ? "" : undefined}
       {...OWNS_FILE_DROP}
       onDragOverCapture={(e) => {
-        const acceptAll = !isTauri() || isWebMode() || isRemoteWindow();
+        const acceptAll = usesUploadAttachments();
         if (
           Array.from(e.dataTransfer.items).some(
             (item) => item.kind === "file" && (acceptAll || item.type.startsWith("image/")),
@@ -2043,7 +2034,7 @@ export function Composer(props: ComposerProps) {
         }
       }}
       onDropCapture={(e) => {
-        const acceptAll = !isTauri() || isWebMode() || isRemoteWindow();
+        const acceptAll = usesUploadAttachments();
         const files = [...e.dataTransfer.files].filter((file) => acceptAll || file.type.startsWith("image/"));
         if (!files.length) return;
         e.preventDefault();
@@ -2258,14 +2249,8 @@ export function Composer(props: ComposerProps) {
           {tx("Drop to reference")}
         </div>
       )}
-      {(showContext || props.showDraft) && (
+      {showContext && (
         <div className={styles.context} onMouseDown={(e) => e.stopPropagation()}>
-          {props.showDraft && (
-            <small className={styles.draft}>
-              <Icon name="edit" size={13} />
-              {tx("Draft")}
-            </small>
-          )}
           {chip && editorPath && (
             <FileChip
               path={editorPath}
@@ -2379,7 +2364,6 @@ export function Composer(props: ComposerProps) {
             onClose={() => setAddOpen(false)}
             aria-label="Add Context"
             items={[
-              { id: "reference", label: "Reference a File (@)", icon: "mention", run: insertMention },
               { id: "file", label: "Attach File…", icon: "paperclip", run: attachFiles },
               ...(!props.hideStash
                 ? [

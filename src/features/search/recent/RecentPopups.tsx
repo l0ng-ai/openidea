@@ -56,6 +56,7 @@ import {
   sharedFileNames,
   switcherItems,
   switcherPaths,
+  switcherNeedsRecent,
   switcherSelection,
   switcherToolWindows,
   withListedEditors,
@@ -149,7 +150,6 @@ function RecentFilesDialog() {
     [viewRoots],
   );
   const toolWindows = useContributions((s) => s.toolWindows);
-  const [paths, setPaths] = useState<string[] | null>(null);
   const editorKinds = useContributions((s) => s.editorKinds);
   const listedKinds = useMemo(
     () => new Set([...editorKinds.values()].filter((k) => k.listedInRecent).map((k) => k.kind)),
@@ -158,6 +158,8 @@ function RecentFilesDialog() {
   // The open editor tabs (files and others), when the editor service lists them: the Switcher
   // shows all of them, Recent Files the kinds listed in it (agent sessions).
   const [tabs] = useState<OpenEditorTab[] | null>(() => maybeEditorService()?.openTabs?.() ?? null);
+  const needsRecent = !switcher || !tabs || switcherNeedsRecent(tabs);
+  const [paths, setPaths] = useState<string[] | null>(() => (needsRecent ? null : []));
   const [removed, setRemoved] = useState<ReadonlySet<string>>(() => new Set());
   const [query, setQuery] = useState("");
   const [column, setColumn] = useState<"files" | "tools">("files");
@@ -182,6 +184,7 @@ function RecentFilesDialog() {
   }, [tabs, switcher, listedKinds]);
 
   useEffect(() => {
+    if (!needsRecent) return;
     let alive = true;
     const openNow = () => maybeEditorService()?.openPaths?.() ?? [];
     call(commands.recentFiles())
@@ -193,7 +196,7 @@ function RecentFilesDialog() {
     return () => {
       alive = false;
     };
-  }, [switcher]);
+  }, [needsRecent, switcher]);
 
   const originVersion = useLibrarySourceOrigins((s) => s.version);
   const files = useMemo(() => {
@@ -291,10 +294,12 @@ function RecentFilesDialog() {
     baseIndex.current ??= step < 0 ? files.length : Math.max(0, initialFileIndex(files, activePath, ""));
     const sel = switcherSelection(baseIndex.current, step, files.length, tools.length);
     if (!sel) return;
-    // The switcher step is an external event (⌃⇥ pressed again).
-    setColumn(sel.column);
-    if (sel.column === "files") setFileIndex(sel.index);
-    else setToolIndex(sel.index);
+    // The switcher step is an external event (⌃⇥ pressed again). The first render already
+    // shows the matching row, so an unchanged selection must not re-render the dialog.
+    if (sel.column !== effectiveColumn) setColumn(sel.column);
+    if (sel.column === "files") {
+      if (sel.index !== fIndex) setFileIndex(sel.index);
+    } else if (sel.index !== tIndex) setToolIndex(sel.index);
     // Only a new ⌃⇥ press moves the selection, not list changes (Delete).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [switcher, step, loaded]);

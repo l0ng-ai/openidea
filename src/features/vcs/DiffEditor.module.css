@@ -58,15 +58,15 @@
 .count:empty {
   display: none;
 }
-/* Narrow (a side-docked preview): the whitespace / highlighting pickers stay in the gear menu. */
-@container diff-editor (max-width: 640px) {
-  .select {
-    display: none;
-  }
+.viewerModes {
+  display: inline-flex;
+  border-radius: var(--radius-control);
+  box-shadow: inset 0 0 0 1px var(--border-button);
 }
 @container diff-editor (max-width: 520px) {
   .toolbar > .sep,
-  .toolbar > .inlineOption {
+  .statusTools > .inlineOption,
+  .toolbar > .leftInlineOption {
     display: none;
   }
 }
@@ -187,18 +187,20 @@
 .findRow > div {
   flex: 1;
   min-width: 0;
+}
+.findRow > div > div {
   border-bottom: none;
 }
-.findRowSplit > div {
+/* Each bar sits over the side it searches; the other half stays empty without one. */
+.findRowSplit > [data-side="a"] {
   flex: 0 0 var(--diff-b-start, 50%);
   border-right: 1px solid var(--border);
 }
-.findRowRight {
-  justify-content: flex-end;
+.findRowSplit > [data-side="b"] {
+  flex: 0 0 calc(100% - var(--diff-b-start, 50%));
+  margin-left: auto;
 }
-.findRowRight > div {
-  flex-basis: calc(100% - var(--diff-b-start, 50%));
-  border-right: none;
+.findRowSplit > [data-side="b"]:only-child {
   border-left: 1px solid var(--border);
 }
 .message {
@@ -308,9 +310,32 @@
   background: var(--bg-hover);
   color: var(--fg);
 }
-.select {
-  height: var(--h-control);
-  font-size: var(--fs-small);
+.host :global(.cm-diffBreadcrumbs) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: auto;
+  padding-inline: var(--space-2);
+  color: var(--fg-muted);
+  background: var(--bg-editor);
+}
+.host :global(.cm-diffBreadcrumbs:empty) {
+  display: none;
+}
+.host :global(.cm-diffBreadcrumbs button) {
+  white-space: nowrap;
+  padding: var(--space-1);
+  font: inherit;
+  border-radius: var(--radius-small);
+}
+.host :global(.cm-diffBreadcrumbs button:hover) {
+  background: var(--bg-toolbar-hover);
+}
+.host :global(.cm-diffHideLineNumbers .cm-lineNumbers),
+.host :global(.cm-diffHideLineNumbers .cm-diffNumbers-original),
+.host :global(.cm-diffHideLineNumbers .cm-diffNumbers-modified) {
+  display: none;
 }
 .host :global(.cm-diffArrows) {
   display: flex;
@@ -422,40 +447,9 @@
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
-/* Only the band layer: the chevrons inside the arrow buttons are centred by the button's flex box. */
-.host :global(.cm-diffDivider > svg) {
+.host :global(.cm-diffDivider svg) {
   position: absolute;
   inset: 0;
-}
-.host :global(.cm-diffDivider button.cm-diffArrow) {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-small);
-  background: none;
-  color: var(--fg-subtle);
-  cursor: default;
-}
-.host :global(.cm-diffDivider button.cm-diffArrow-a-to-b) {
-  left: 0;
-}
-.host :global(.cm-diffDivider button.cm-diffArrow-b-to-a) {
-  right: 0;
-}
-/* With one direction there is no pair to keep apart: the arrow sits in the middle of the divider. */
-.host :global(.cm-diffDivider-lone button.cm-diffArrow) {
-  left: 50%;
-  right: auto;
-  transform: translateX(-50%);
-}
-.host :global(.cm-diffDivider button.cm-diffArrow:hover) {
-  color: var(--fg-strong);
-  background: var(--bg-toolbar-hover);
 }
 /* Where the other pane has lines this one lacks. */
 .host :global(.cm-diffGap-inserted) {
@@ -561,15 +555,20 @@
   border: 0;
   padding: 0 var(--space-1);
   background: none;
-  color: var(--fg-secondary);
+  color: var(--link);
   font: inherit;
   font-size: var(--fs-small);
   border-radius: var(--radius-small);
+  cursor: pointer;
 }
-.filesCounter:hover,
+.filesCounter:hover:not(:disabled),
 .filesCounter[aria-expanded="true"] {
-  background: var(--bg-hover);
-  color: var(--fg-strong);
+  color: var(--link-hover);
+  text-decoration: underline;
+}
+.filesCounter:disabled {
+  color: var(--fg-muted);
+  cursor: default;
 }
 .filesCounter:focus-visible {
   outline: 2px solid var(--focus-ring);

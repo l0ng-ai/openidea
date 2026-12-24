@@ -7,9 +7,11 @@ use ide_core::{IdeError, IdeResult, IpcPath};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const MAX_ENTRIES: usize = 100;
+/// Raw response bodies (`<id>.bin`) kept per project; the oldest go first.
+const MAX_RAW_TOTAL: u64 = 1024 * 1024 * 1024;
 const INDEX: &str = "index.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -57,6 +59,11 @@ impl History {
         Self { dir, lock: Mutex::new(()) }
     }
 
+    /// Directory holding history metadata (`<id>.json`) and raw response body files (`<id>.bin`).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     fn read_index(&self) -> Vec<HistoryEntry> {
         std::fs::read_to_string(self.dir.join(INDEX))
             .ok()
@@ -64,11 +71,58 @@ impl History {
             .unwrap_or_default()
     }
 
-    fn file(&self, id: &str) -> IdeResult<PathBuf> {
+    fn validate_id(id: &str) -> IdeResult<()> {
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(IdeError::invalid("invalid history id"));
         }
+        Ok(())
+    }
+
+    fn file(&self, id: &str) -> IdeResult<PathBuf> {
+        Self::validate_id(id)?;
         Ok(self.dir.join(format!("{id}.json")))
+    }
+
+    /// Path of the optional raw response body file saved alongside history entry `id`.
+    pub fn raw_body_file(&self, id: &str) -> IdeResult<PathBuf> {
+        Self::validate_id(id)?;
+        Ok(self.dir.join(format!("{id}.bin")))
+    }
+
+    /// Copies the saved raw response bytes (or decoded text body) of history entry `id` to
+    /// `target`, returning the number of bytes written.
+    pub fn save_response(&self, id: &str, target: &Path) -> IdeResult<u64> {
+        let raw_file = self.raw_body_file(id)?;
+        let copy_to = |source: &Path| -> IdeResult<u64> {
+            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            Ok(std::fs::copy(source, target)?)
+        };
+        if raw_file.is_file() {
+            return copy_to(&raw_file);
+        }
+        let exchange = self.get(id)?;
+        let Some(response) = exchange.response else {
+            return Err(IdeError::not_found("Response body is no longer available"));
+        };
+        if let Some(saved_to) = response.saved_to.as_ref()
+            && saved_to.0.is_file()
+        {
+            return copy_to(&saved_to.0);
+        }
+        // The raw body was dropped for space: the text in the entry is only its beginning.
+        if response.raw_body_saved && response.truncated {
+            return Err(IdeError::not_found("Response body is no longer available"));
+        }
+        if let Some(body) = response.body {
+            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(target, body.as_bytes())?;
+            return Ok(body.len() as u64);
+        }
+        Err(IdeError::not_found("Response body is no longer available"))
     }
 
     pub fn list(&self) -> Vec<HistoryEntry> {
@@ -83,6 +137,10 @@ impl History {
 
     /// Saves `exchange`, dropping the oldest entries beyond [`MAX_ENTRIES`].
     pub fn add(&self, exchange: &HttpExchange) -> IdeResult<()> {
+        self.add_within(exchange, MAX_RAW_TOTAL)
+    }
+
+    fn add_within(&self, exchange: &HttpExchange, max_raw_total: u64) -> IdeResult<()> {
         let _g = self.lock.lock();
         create_private_dir(&self.dir)?;
         let json = serde_json::to_string(exchange).map_err(|e| IdeError::internal(e.to_string()))?;
@@ -93,8 +151,26 @@ impl History {
             if let Ok(p) = self.file(&old.id) {
                 let _ = std::fs::remove_file(p);
             }
+            if let Ok(p) = self.raw_body_file(&old.id) {
+                let _ = std::fs::remove_file(p);
+            }
         }
+        self.trim_raw_bodies(&index, max_raw_total);
         self.write_index(&index)
+    }
+
+    /// Drops the raw bodies of the oldest entries once they take more than `max_total` bytes
+    /// together. The entries stay; the newest body always does too.
+    fn trim_raw_bodies(&self, index: &[HistoryEntry], max_total: u64) {
+        let mut total = 0u64;
+        for (i, entry) in index.iter().enumerate() {
+            let Ok(path) = self.raw_body_file(&entry.id) else { continue };
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            total = total.saturating_add(meta.len());
+            if i > 0 && total > max_total {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 
     fn write_index(&self, index: &[HistoryEntry]) -> IdeResult<()> {
@@ -109,6 +185,9 @@ impl History {
             if let Ok(p) = self.file(&e.id) {
                 let _ = std::fs::remove_file(p);
             }
+            if let Ok(p) = self.raw_body_file(&e.id) {
+                let _ = std::fs::remove_file(p);
+            }
         }
         if self.dir.exists() {
             self.write_index(&[])?;
@@ -118,7 +197,7 @@ impl History {
 }
 
 /// History holds resolved `Authorization` headers and bodies: keep it owner-only.
-fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -209,5 +288,130 @@ mod tests {
         h.add(&saved).unwrap();
         let loaded = h.get("p1").unwrap();
         assert_eq!(loaded.pre_script.unwrap().logs, vec!["signed".to_owned(), "again".to_owned()]);
+    }
+
+    #[test]
+    fn saves_raw_and_text_responses_and_cleans_up_raw_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("h");
+        let h = History::new(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let raw_bytes = [0x89, 0x50, 0x4e, 0x47, 0x00, 0xff];
+        std::fs::write(h.raw_body_file("bin1").unwrap(), raw_bytes).unwrap();
+        let mut bin_ex = exchange("bin1");
+        bin_ex.response = Some(HttpResponse {
+            status: 200,
+            status_text: "OK".into(),
+            version: "HTTP/1.1".into(),
+            headers: vec![("content-type".into(), "image/png".into())],
+            content_type: Some("image/png".into()),
+            redirects: vec![],
+            body: None,
+            size: raw_bytes.len() as f64,
+            truncated: false,
+            saved_to: None,
+            raw_body_saved: true,
+            stopped: false,
+            ttfb_ms: 1.0,
+            total_ms: 2.0,
+        });
+        h.add(&bin_ex).unwrap();
+
+        let dest = tmp.path().join("out/pic.png");
+        assert_eq!(h.save_response("bin1", &dest).unwrap(), raw_bytes.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), raw_bytes);
+
+        let mut text_ex = exchange("txt1");
+        text_ex.response = Some(HttpResponse {
+            status: 200,
+            status_text: "OK".into(),
+            version: "HTTP/1.1".into(),
+            headers: vec![],
+            content_type: Some("application/json".into()),
+            redirects: vec![],
+            body: Some("{\"ok\":true}".into()),
+            size: 11.0,
+            truncated: false,
+            saved_to: None,
+            raw_body_saved: false,
+            stopped: false,
+            ttfb_ms: 1.0,
+            total_ms: 2.0,
+        });
+        h.add(&text_ex).unwrap();
+        let txt_dest = tmp.path().join("out/data.json");
+        assert_eq!(h.save_response("txt1", &txt_dest).unwrap(), 11);
+        assert_eq!(std::fs::read_to_string(&txt_dest).unwrap(), "{\"ok\":true}");
+
+        h.clear().unwrap();
+        assert!(!h.raw_body_file("bin1").unwrap().exists());
+    }
+
+    #[test]
+    fn oldest_raw_bodies_are_dropped_beyond_the_total_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = History::new(tmp.path().join("h"));
+        std::fs::create_dir_all(h.dir()).unwrap();
+        for id in ["a", "b", "c"] {
+            std::fs::write(h.raw_body_file(id).unwrap(), [0u8; 10]).unwrap();
+            h.add_within(&exchange(id), 20).unwrap();
+        }
+        let kept: Vec<bool> = ["a", "b", "c"].iter().map(|id| h.raw_body_file(id).unwrap().exists()).collect();
+        assert_eq!(kept, [false, true, true]);
+        assert_eq!(h.list().len(), 3);
+
+        std::fs::write(h.raw_body_file("d").unwrap(), [0u8; 30]).unwrap();
+        h.add_within(&exchange("d"), 20).unwrap();
+        assert!(h.raw_body_file("d").unwrap().exists());
+        assert!(!h.raw_body_file("c").unwrap().exists());
+    }
+
+    #[test]
+    fn a_cut_text_whose_raw_body_is_gone_is_not_saved_as_the_whole_response() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = History::new(tmp.path().join("h"));
+        let mut ex = exchange("cut");
+        ex.response = Some(HttpResponse {
+            status: 200,
+            status_text: "OK".into(),
+            version: "HTTP/1.1".into(),
+            headers: vec![],
+            content_type: Some("text/plain".into()),
+            redirects: vec![],
+            body: Some("start".into()),
+            size: 100.0,
+            truncated: true,
+            saved_to: None,
+            raw_body_saved: true,
+            stopped: false,
+            ttfb_ms: 1.0,
+            total_ms: 2.0,
+        });
+        h.add(&ex).unwrap();
+        let dest = tmp.path().join("out.txt");
+        assert!(h.save_response("cut", &dest).is_err());
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn legacy_history_response_without_download_fields_deserializes() {
+        let json = r#"{"entry":{"id":"e1","timeMs":1.0,"name":null,"method":"GET","url":"http://x","status":200,"totalMs":3.0,"file":null,"error":null},"request":{"name":null,"method":"GET","url":"http://x","headers":[],"body":null},"response":{"status":200,"statusText":"OK","version":"HTTP/1.1","headers":[],"contentType":"application/octet-stream","redirects":[],"body":null,"size":4.0,"truncated":false,"ttfbMs":1.0,"totalMs":3.0},"script":null}"#;
+        let ex: HttpExchange = serde_json::from_str(json).unwrap();
+        let r = ex.response.unwrap();
+        assert!(r.saved_to.is_none());
+        assert!(!r.raw_body_saved);
+    }
+
+    #[test]
+    fn legacy_history_response_without_stopped_reads_as_false_and_stopped_round_trips() {
+        let json = r#"{"entry":{"id":"e1","timeMs":1.0,"name":null,"method":"GET","url":"http://x","status":200,"totalMs":3.0,"file":null,"error":null},"request":{"name":null,"method":"GET","url":"http://x","headers":[],"body":null},"response":{"status":200,"statusText":"OK","version":"HTTP/1.1","headers":[],"contentType":"text/event-stream","redirects":[],"body":"data: 1\n\n","size":9.0,"truncated":false,"ttfbMs":1.0,"totalMs":3.0},"script":null}"#;
+        let mut ex: HttpExchange = serde_json::from_str(json).unwrap();
+        assert!(!ex.response.as_ref().unwrap().stopped);
+        assert!(!serde_json::to_string(&ex).unwrap().contains("\"stopped\""));
+
+        ex.response.as_mut().unwrap().stopped = true;
+        let round_trip: HttpExchange = serde_json::from_str(&serde_json::to_string(&ex).unwrap()).unwrap();
+        assert!(round_trip.response.as_ref().unwrap().stopped);
     }
 }

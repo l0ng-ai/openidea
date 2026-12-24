@@ -37,6 +37,19 @@ fn relative_to_project(call: &Call, path: &Path) -> String {
     relative_to(call.root(), path)
 }
 
+/// Of the window's `repos`, keeps those of the project the call names when it is an attached
+/// one: the repositories inside it, else the one it lies in.
+fn retain_own<T>(call: &Call, repos: &mut Vec<T>, root: impl Fn(&T) -> &Path) {
+    if !call.is_attached() {
+        return;
+    }
+    let project = canonical(call.root());
+    let holds = |r: &T| Some(canonical(root(r))).filter(|r| project.starts_with(r)).map(|r| r.components().count());
+    let own = repos.iter().filter_map(holds).max();
+    let keep = |r: &T| holds(r).map_or_else(|| canonical(root(r)).starts_with(&project), |depth| Some(depth) == own);
+    repos.retain(keep);
+}
+
 /// The repository whose roots contain `path` most specifically (paths compared canonically).
 fn innermost_repo<T>(repos: Vec<(PathBuf, T)>, path: &Path) -> Option<(PathBuf, T)> {
     let path = canonical(path);
@@ -102,7 +115,8 @@ This is useful to detect all repositories in a multi-repository project.
 In OpenIDEA each root also tells its current `branch` (absent when HEAD is detached or the repository is unavailable), \
 `headCommit`, a merge, rebase or cherry-pick in progress (`operationInProgress`), and `unavailable` (`true` when the repository directory cannot be reached).",
         |call| async move {
-            let roots = crate::ops::vcs::vcs_roots(&call.host(), &call.window).await?;
+            let mut roots = crate::ops::vcs::vcs_roots(&call.host(), &call.window).await?;
+            retain_own(&call, &mut roots, |r| &r.root.0);
             let list: Vec<Value> = roots
                 .into_iter()
                 .map(|r| {
@@ -172,11 +186,8 @@ fn parse_status(out: &str) -> Vec<StatusEntry> {
 }
 
 fn git_executable(call: &Call) -> String {
-    let settings = if call.project.is_trusted() {
-        call.project.settings.effective()
-    } else {
-        call.host.global_settings.effective()
-    };
+    let settings =
+        if call.is_trusted() { call.project.settings.effective() } else { call.host.global_settings.effective() };
     let exe = settings.vcs.git.executable.trim().to_owned();
     if exe.is_empty() { "git".to_owned() } else { exe }
 }
@@ -273,9 +284,12 @@ By default all Git repositories are returned.",
             // The repository asked for, or those holding the folders of `paths`.
             let targets: Vec<PathBuf> = match &wanted {
                 Some(wanted) => vec![call.resolve_inside(wanted)?],
+                None if paths.is_unset() => Vec::new(),
                 None => paths.roots().map(<[PathBuf]>::to_vec).unwrap_or_default(),
             };
             let mut roots: Vec<(PathBuf, Option<String>)> = if targets.is_empty() {
+                let mut repos = repos;
+                retain_own(&call, &mut repos, |r| &r.0);
                 repos
                     .into_iter()
                     .filter(|(_, (_, unavailable))| !unavailable)
@@ -382,9 +396,14 @@ fn git_diff() -> Tool {
     Tool::new("git_diff", "Read a Git diff for a file or the working tree. staged=true compares the index with HEAD; otherwise compares disk with the index. Unsaved editor text is not part of this diff.", |call| async move {
         call.host.ensure_git_enabled(&call.window)?;
         let wanted = call.opt_str("repositoryPathRelativeToProject")?;
-        let path = wanted.as_deref().map(|p| call.resolve_inside(p)).transpose()?.unwrap_or_else(|| call.root().to_path_buf());
-        let root = find_git_root(call.root(), &path).ok_or_else(|| IdeError::not_found("No git repository found"))?;
         let file = call.opt_str("filePath")?.map(|p| call.resolve_inside(&p)).transpose()?;
+        // Without a repository named, the one that holds the file: it may be nested in the project's.
+        let folder = file.as_deref().and_then(Path::parent).filter(|dir| dir.starts_with(canonical(call.root())));
+        let start = match &wanted {
+            Some(wanted) => call.resolve_inside(wanted)?,
+            None => folder.unwrap_or(call.root()).to_path_buf(),
+        };
+        let root = find_git_root(call.root(), &start).ok_or_else(|| IdeError::not_found("No git repository found"))?;
         if file.as_ref().is_some_and(|p| !p.starts_with(&root)) { return Err(IdeError::invalid("file is outside the repository")); }
         let staged = call.flag("staged", false)?;
         let git = git_executable(&call);
@@ -392,7 +411,7 @@ fn git_diff() -> Tool {
         let text = call.host.blocking(move || read_diff(&git, &root, file.as_deref(), staged, &cancel)).await?;
         Ok(Output::text(text))
     })
-    .param(Param::optional("repositoryPathRelativeToProject", ParamType::String, "Select the containing repository"))
+    .param(Param::optional("repositoryPathRelativeToProject", ParamType::String, "Select the containing repository (default: that of filePath)"))
     .param(Param::optional("filePath", ParamType::String, "Optional project-relative file; omit for the working tree"))
     .param(Param::optional("staged", ParamType::Boolean, "Show staged changes"))
 }
@@ -413,7 +432,7 @@ fn set_git_log_filter() -> Tool {
                 return Err(IdeError::invalid("pass `branches`, `paths`, or both"));
             }
             call.project().sink.emit(ide_core::IdeEvent::VcsLogFilterChanged {
-                root: call.root().to_path_buf().into(),
+                root: call.window_root().to_path_buf().into(),
                 branches: branches.clone(),
                 paths: paths.clone(),
             });
@@ -431,16 +450,16 @@ fn set_git_log_filter() -> Tool {
 }
 
 /// A Paths filter entry: inside the project (or a trusted attached one), spelled from the
-/// project root as the Log view spells its own paths.
+/// root of the window's project as the Log view spells its own paths.
 fn log_filter_path(call: &Call, raw: &str) -> IdeResult<ide_core::IpcPath> {
     let real = call.resolve_inside(raw)?;
-    let rel = relative_to_project(call, &real);
+    let rel = relative_to(call.window_root(), &real);
     let path = if Path::new(&rel).is_absolute() {
         real
     } else if rel.is_empty() {
-        call.root().to_path_buf()
+        call.window_root().to_path_buf()
     } else {
-        call.root().join(rel)
+        call.window_root().join(rel)
     };
     Ok(path.into())
 }

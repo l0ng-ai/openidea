@@ -1,12 +1,12 @@
 //! Persistence of file records in redb, so a restart only re-parses changed files.
 
-use crate::data::{FileEntry, FileRecord, IndexData, StoredSymbol};
+use crate::data::{Containers, FileEntry, FileRecord, IndexData, Span, SpanSymbol, StoredSymbol};
 use crate::filter::{PathFilter, mtime_of};
 use ide_core::{Range, SymbolKind, TypeFlavor};
 use parking_lot::RwLock;
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableError};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
@@ -175,6 +175,30 @@ struct FlatSymbol {
     definition: bool,
 }
 
+impl FlatSymbol {
+    /// The symbol as spans of the snapshot's `text`, which [`Snapshot::valid`] checked.
+    fn spans(&self, text: &str) -> SpanSymbol {
+        let start = self.bases_start as usize;
+        let bases = &text[start..start + self.bases_len as usize];
+        SpanSymbol {
+            name: Span { start: self.name_start, len: self.name_len },
+            container: match self.container_start {
+                u32::MAX => Span::NONE,
+                start => Span { start, len: self.container_len },
+            },
+            bases: if bases.bytes().all(|b| b == 0) {
+                Span::NONE
+            } else {
+                Span { start: self.bases_start, len: self.bases_len }
+            },
+            kind: self.kind,
+            range: self.range,
+            definition: self.definition,
+            flavor: self.flavor,
+        }
+    }
+}
+
 /// A columnar copy of the index for fast start-up: a handful of contiguous
 /// arrays and two string arenas instead of one postcard record per redb key.
 #[derive(Serialize, Deserialize, Default)]
@@ -196,6 +220,9 @@ pub(crate) struct Snapshot {
     ignore_sizes: Vec<u64>,
     ignore_present: Vec<bool>,
     ignore_external: Vec<bool>,
+    /// A file or a folder below the root was left out, which a warm start would not see.
+    files_left_out: bool,
+    folders_left_out: bool,
 }
 
 impl Snapshot {
@@ -207,11 +234,12 @@ impl Snapshot {
         &self.filter
     }
 
-    /// Whether a folder or ignore file name was not valid UTF-8 when written: such a snapshot is
-    /// treated as one that cannot pass the folder and ignore-file checks of a warm start, which
-    /// look the lossy name up on disk. (A lossy file name fails the later file check instead.)
-    pub(crate) fn has_lossy_names(&self) -> bool {
-        self.dirs.contains('\u{FFFD}') || self.ignore_paths.contains('\u{FFFD}')
+    pub(crate) fn files_left_out(&self) -> bool {
+        self.files_left_out
+    }
+
+    pub(crate) fn folders_left_out(&self) -> bool {
+        self.folders_left_out
     }
 
     pub(crate) fn dirs_len(&self) -> usize {
@@ -317,6 +345,9 @@ impl Snapshot {
                         && container_end <= self.text.len()
                         && self.text.is_char_boundary(s.container_start as usize)
                         && self.text.is_char_boundary(container_end)))
+                && (s.bases_start as usize)
+                    .checked_add(s.bases_len as usize)
+                    .is_some_and(|end| self.text.get(s.bases_start as usize..end).is_some())
         }) {
             return false;
         }
@@ -376,10 +407,47 @@ impl Snapshot {
         &self.rels[start..self.rel_ends[file] as usize]
     }
 
+    /// The numbers of a file's symbols in [`Self::symbols`].
+    fn symbol_range(&self, file: usize) -> std::ops::Range<usize> {
+        let start = if file == 0 { 0 } else { self.meta[file - 1].sym_end as usize };
+        start..self.meta[file].sym_end as usize
+    }
+
+    /// One file without its symbols.
+    pub(crate) fn file_entry(&self, file: usize, root: &Path) -> FileEntry {
+        let meta = self.meta[file];
+        let rel = self.rel(file);
+        let record = FileRecord {
+            mtime: meta.mtime,
+            size: meta.size,
+            hash: meta.hash,
+            symbols: Vec::new(),
+            ignored: meta.ignored,
+        };
+        FileEntry::new(root.join(rel), rel.to_owned(), record).0
+    }
+
+    /// Fills an empty index with the snapshot's folders and `files`, each with the number it
+    /// has here. The snapshot's text moves into the index; the rest of it is freed.
+    pub(crate) fn load_into(self, data: &mut IndexData, files: Vec<(FileEntry, usize)>, root: &Path) {
+        let dirs: Vec<(Box<str>, PathBuf, u32)> = (0..self.dirs_len())
+            .filter_map(|i| {
+                let rel = self.dir(i);
+                (!rel.is_empty() && self.dir_count(i) > 0).then(|| {
+                    let key = format!("{rel}/");
+                    (key.into_boxed_str(), root.join(rel), self.dir_count(i))
+                })
+            })
+            .collect();
+        let files = files.into_iter().map(|(entry, file)| (entry, self.symbol_range(file))).collect();
+        let Self { text, symbols, .. } = self;
+        data.load_bulk(files, text, move |i, text| symbols[i].spans(text), dirs);
+    }
+
     pub(crate) fn entry(&self, file: usize, root: &Path) -> (FileEntry, Vec<StoredSymbol>) {
         let meta = self.meta[file];
-        let sym_start = if file == 0 { 0 } else { self.meta[file - 1].sym_end as usize };
-        let symbols = (sym_start..meta.sym_end as usize)
+        let symbols = self
+            .symbol_range(file)
             .map(|i| {
                 let s = self.symbols[i];
                 let name_start = s.name_start as usize;
@@ -498,7 +566,8 @@ impl Store {
             tracing::warn!("index cache {}: {e}", cache_dir.display());
             return None;
         }
-        let stamp = format!("{SCHEMA}\n{}\n{fingerprint}\n{}", env!("INDEX_SOURCE_HASH"), root.display());
+        // `Debug` escapes what is not UTF-8, so roots whose names read alike get different stamps.
+        let stamp = format!("{SCHEMA}\n{}\n{fingerprint}\n{root:?}", env!("INDEX_SOURCE_HASH"));
         Some(Self {
             db: RwLock::new(None),
             snapshot: cache_dir.join("index.snapshot"),
@@ -626,15 +695,27 @@ impl Store {
         let mut snap = Snapshot { filter: filter.stamp(), stamp: self.stamp.clone(), ..Default::default() };
         let mut dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         dirs.insert(String::new());
-        for dir in filter.dirs(root) {
-            if let Ok(rel) = dir.strip_prefix(root) {
-                dirs.insert(rel.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned());
+        for dir in filter.dirs(root).iter().filter(|dir| *dir != root) {
+            match filter.saved_name(dir) {
+                Some(name) => {
+                    dirs.insert(name.into_owned());
+                }
+                None => snap.folders_left_out = true,
             }
         }
         snap.rel_ends.reserve_exact(data.file_count as usize);
         snap.meta.reserve_exact(data.file_count as usize);
         snap.symbols.reserve_exact(data.symbol_count as usize);
-        for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
+        // Where each container of the file being written is in `snap.text`.
+        let mut containers = Containers::new();
+        for e in data.files.iter().flatten() {
+            // Loading joins the saved name to the root, which has to give this file back.
+            if !filter.is_saved_as(&e.path, &e.rel) {
+                // A file of an outside content root is never saved, so it is not one left out.
+                snap.files_left_out |= e.path.starts_with(root);
+                continue;
+            }
+            containers.clear();
             // Siblings share a directory: allocate only when it is not already known.
             let dir = e.dir().trim_end_matches('/');
             if !dirs.contains(dir) {
@@ -647,9 +728,12 @@ impl Store {
                 snap.text.push_str(s.name);
                 let (container_start, container_len) = match s.container {
                     Some(c) => {
-                        let start = fit(snap.text.len())?;
-                        snap.text.push_str(c);
-                        (start, fit(c.len())?)
+                        let (start, len) = (fit(snap.text.len())?, fit(c.len())?);
+                        let span = containers.span(c, || {
+                            snap.text.push_str(c);
+                            Span { start, len }
+                        });
+                        (span.start, span.len)
                     }
                     None => (u32::MAX, 0),
                 };
@@ -728,12 +812,16 @@ impl Store {
                 let changed = path.strip_prefix(root).unwrap_or(&path);
                 return Ok(Some(changed.to_string_lossy().replace('\\', "/")));
             }
-            snap.ignore_paths.push_str(&path.to_string_lossy());
+            // One below the root is in a listed folder, so it has a saved name; an external one is
+            // only compared, since the next start lists the same paths.
+            let is_external = external.contains(&path);
+            let saved = filter.saved_name(&path).filter(|_| !is_external);
+            snap.ignore_paths.push_str(&saved.unwrap_or_else(|| path.to_string_lossy()));
             snap.ignore_ends.push(fit(snap.ignore_paths.len())?);
             snap.ignore_mtimes.push(if present { mtime } else { 0 });
             snap.ignore_sizes.push(if present { meta.as_ref().map_or(0, |m| m.len()) } else { 0 });
             snap.ignore_present.push(present);
-            snap.ignore_external.push(external.contains(&path));
+            snap.ignore_external.push(is_external);
         }
         fit(snap.rels.len())?;
         fit(snap.text.len())?;
@@ -984,6 +1072,9 @@ mod tests {
         assert_eq!(symbols[0].bases, vec!["Base".to_string()], "bases survive the snapshot");
         assert_eq!(symbols[0].flavor, Some(TypeFlavor::Object), "the flavor survives the snapshot");
 
+        let other = Store::open(dir.path(), Path::new("/p"), "fp2").unwrap();
+        assert!(other.load_snapshot().is_none(), "another fingerprint invalidates the snapshot");
+
         store.apply(&[], &[], false).unwrap();
         assert!(store.load_snapshot().is_none(), "a file change invalidates the snapshot");
     }
@@ -1015,5 +1106,46 @@ mod tests {
         let split =
             Snapshot { rels: "é".into(), rel_ends: vec![1], meta: vec![FileMeta::default()], ..Default::default() };
         assert!(!split.valid());
+    }
+
+    #[test]
+    fn load_snapshot_rejects_corrupt_symbol_spans() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Path::new("/p"), "fp").unwrap();
+        // "é" is two bytes: a span may start or end at 0 or 2 only.
+        let load = |name: (u32, u32), container: (u32, u32), bases: (u32, u32)| {
+            let snapshot = Snapshot {
+                rels: "a.rs".into(),
+                rel_ends: vec![4],
+                meta: vec![FileMeta { sym_end: 1, ..Default::default() }],
+                symbols: vec![FlatSymbol {
+                    name_start: name.0,
+                    name_len: name.1,
+                    container_start: container.0,
+                    container_len: container.1,
+                    bases_start: bases.0,
+                    bases_len: bases.1,
+                    kind: ide_core::SymbolKind::Class,
+                    flavor: None,
+                    range: Range::default(),
+                    definition: true,
+                }],
+                text: "é".into(),
+                dir_ends: vec![0],
+                dir_mtimes: vec![0],
+                dir_counts: vec![0],
+                stamp: store.stamp.clone(),
+                ..Default::default()
+            };
+            std::fs::write(&store.snapshot, postcard::to_allocvec(&snapshot).unwrap()).unwrap();
+            store.load_snapshot()
+        };
+        let good = (0, 2);
+        assert!(load(good, good, good).is_some(), "the intact snapshot loads");
+        for (what, bad) in [("past the text", (0, 3)), ("starts inside", (1, 1)), ("ends inside", (0, 1))] {
+            assert!(load(bad, good, good).is_none(), "name {what}");
+            assert!(load(good, bad, good).is_none(), "container {what}");
+            assert!(load(good, good, bad).is_none(), "bases {what}");
+        }
     }
 }

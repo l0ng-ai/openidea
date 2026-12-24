@@ -17,12 +17,15 @@ import {
   invalidateNavigationProviders,
   isLibraryPath,
   registerEditorContribution,
+  setJavaRuntimeMajor,
   setLibraryRoots,
   useEditorRegistry,
 } from "@/editor/api";
+import { javaMajorFromVersion } from "@/platform/javaModuleInfo";
 import { call, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { libraryClassEntry, normalizeFolder, validateProjectStructure } from "@/platform/languageSettings";
 import { relativePath, useProject } from "@/platform/project";
+import { listingLibraries, useProjectRoots } from "@/platform/projectRoots";
 import {
   isMaterializedJavaCandidate,
   requestLibrarySourceOrigin,
@@ -32,6 +35,7 @@ import {
 import { libraryArchiveRoot } from "@/platform/virtualDocs";
 import { registerProjectViewRoot, type ProjectViewRootContribution } from "@/workbench/contributions";
 import { goModNavigationExtension } from "./goModNavigation";
+import { installJavaRuntimeProvider } from "./javaRuntime";
 
 export const EXTERNAL_LIBRARIES_LABEL = "External Libraries";
 
@@ -281,6 +285,7 @@ const sdkKey = (s: ReturnType<typeof useProject.getState>) => {
 const MANIFEST_REFRESH_DELAY = 500;
 
 export function activate(): () => void {
+  const disposeRuntime = installJavaRuntimeProvider();
   let disposeRoot = () => {};
   let disposeReadOnly = () => {};
   let seq = 0;
@@ -297,9 +302,11 @@ export function activate(): () => void {
   /** The project whose libraries are shown (and `settled`). */
   let shownFor: string | null = null;
   const clear = () => {
+    useProjectRoots.setState({ librariesListed: false });
     disposeRoot();
     disposeReadOnly();
     disposeRoot = disposeReadOnly = () => {};
+    setJavaRuntimeMajor(null);
     shown = "";
     shownGroups = [];
     settled = [];
@@ -324,6 +331,8 @@ export function activate(): () => void {
     const stale =
       goModules(all) !== goModules(shownGroups) || packages.join("\n") !== packageRoots(shownGroups).join("\n");
     shownGroups = all;
+    const jdk = all.find((g) => g.kind === "jdk");
+    setJavaRuntimeMajor(jdk ? javaMajorFromVersion(jdk.detail ?? jdk.name) : null);
     const root = librariesRoot(all);
     if (root) {
       disposeReadOnly = setLibraryRoots(
@@ -361,12 +370,14 @@ export function activate(): () => void {
       const reported = new Set(collected.map((g) => g.kind));
       show(mergeLibraryGroups([...collected, ...settled.filter((g) => !reported.has(g.kind))]));
     };
+    const listed = listingLibraries();
     const current = (request = nextRequestId());
     call(commands.sdkProjectLibraries(current, channel))
       .then((groups) => {
         if (id !== seq) return;
         collected = settled = groups;
         show(groups);
+        listed();
         showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
       })
       .catch((e: unknown) => {
@@ -446,6 +457,7 @@ export function activate(): () => void {
     unsubLsp();
     disposeActions();
     disposeGoMod();
+    disposeRuntime();
     clear();
   };
 }

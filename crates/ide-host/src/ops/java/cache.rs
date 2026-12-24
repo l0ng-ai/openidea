@@ -33,13 +33,16 @@ pub(super) struct Outputs {
 impl Outputs {
     fn reusable(
         &self,
+        root: &Path,
         fingerprint: &Option<LaunchFingerprint>,
         snapshots: &Path,
         output_dirs: impl Iterator<Item = PathBuf>,
         cancel: &CancellationToken,
     ) -> bool {
-        fingerprint.is_some()
-            && self.fingerprint == *fingerprint
+        self.fingerprint
+            .as_ref()
+            .zip(fingerprint.as_ref())
+            .is_some_and(|(recorded, current)| recorded.same_inputs(current, root, &self.originals))
             && self.snapshot.parent() == Some(snapshots)
             && !self.originals.is_empty()
             && self.output_stamps.as_ref().is_some_and(|stamps| {
@@ -410,7 +413,13 @@ impl Session {
             && policy != BuildPolicy::Rebuild
             && !cleanup
             && let Some(classpath_dirs) = &classpath_dirs
-            && outputs.reusable(&before, &snapshots, classpath_dirs.iter().filter(|dir| dir.is_dir()).cloned(), cancel)
+            && outputs.reusable(
+                root,
+                &before,
+                &snapshots,
+                classpath_dirs.iter().filter(|dir| dir.is_dir()).cloned(),
+                cancel,
+            )
             && !cancel.is_cancelled()
         {
             tracing::info!(module = %module.display(), test, "Reusing Maven launch snapshot");
@@ -506,8 +515,13 @@ impl Session {
             );
         }
         let mut outputs = Outputs { fingerprint: None, snapshot, originals, output_stamps, failure, authoritative };
-        if outputs.failure.is_none() && pending.before.is_some() && pending.before == after && consistent && complete {
-            outputs.fingerprint = pending.before;
+        if outputs.failure.is_none()
+            && consistent
+            && complete
+            && let Some((before, after)) = pending.before.zip(after)
+            && before.same_inputs(&after, root, &outputs.originals)
+        {
+            outputs.fingerprint = Some(after);
             write_record(&pending.record, &outputs)?;
             self.unreferenced.retain(|path| path != &outputs.snapshot);
         }
@@ -524,6 +538,9 @@ impl Session {
 struct BuildRecord {
     fingerprint: LaunchFingerprint,
     class_dirs: Vec<PathBuf>,
+    /// [`compile::class_files_stamp`] of `class_dirs`.
+    #[serde(default)]
+    class_files: Option<String>,
 }
 
 fn build_record_path(root: &Path, cache: &Path, module: &Path, test: bool) -> Option<PathBuf> {
@@ -532,7 +549,7 @@ fn build_record_path(root: &Path, cache: &Path, module: &Path, test: bool) -> Op
 }
 
 /// The class folders of the last successful Maven build of a launch without jdtls, when its
-/// inputs (`current`) haven't changed since and the folders still hold classes: a restart
+/// inputs (`current`) haven't changed since and the folders still hold its classes: a restart
 /// reuses them instead of running Maven again (#11389).
 pub(super) fn unchanged_build(
     root: &Path,
@@ -544,8 +561,11 @@ pub(super) fn unchanged_build(
     let bytes = fs::read(build_record_path(root, cache, module, test)?).ok()?;
     let record: BuildRecord = serde_json::from_slice(&bytes).ok()?;
     let filled = |dir: &PathBuf| fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
-    (record.fingerprint == *current && !record.class_dirs.is_empty() && record.class_dirs.iter().all(filled))
-        .then_some(record.class_dirs)
+    (!record.class_dirs.is_empty()
+        && record.class_dirs.iter().all(filled)
+        && record.fingerprint.same_inputs(current, root, &record.class_dirs)
+        && record.class_files == Some(compile::class_files_stamp(&record.class_dirs)))
+    .then_some(record.class_dirs)
 }
 
 /// Records a Maven build of a launch without jdtls for [`unchanged_build`]: `fingerprint` is
@@ -562,7 +582,9 @@ pub(super) fn record_build(
     let Some(path) = build_record_path(root, cache, module, test) else { return };
     let written = match fingerprint {
         Some(fingerprint) => {
-            write_record(&path, &BuildRecord { fingerprint, class_dirs: class_dirs.to_vec() }).map_err(|e| e.message)
+            let class_files = Some(compile::class_files_stamp(class_dirs));
+            let record = BuildRecord { fingerprint, class_dirs: class_dirs.to_vec(), class_files };
+            write_record(&path, &record).map_err(|e| e.message)
         }
         None => match fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
@@ -596,7 +618,7 @@ fn write_record(record: &Path, outputs: &impl Serialize) -> IdeResult<()> {
     fs::create_dir_all(record.parent().unwrap())?;
     let mut file = tempfile::NamedTempFile::new_in(record.parent().unwrap())?;
     serde_json::to_writer(file.as_file_mut(), outputs).map_err(|e| IdeError::internal(e.to_string()))?;
-    file.persist(record).map_err(|e| IdeError::from(e.error))?;
+    ide_core::replace::persist(file, record)?;
     Ok(())
 }
 

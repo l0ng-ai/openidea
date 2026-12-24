@@ -241,6 +241,7 @@ ship no `.icls` at all keep the built-in syntax colours.
 | `--bg-input`, `--bg-field` | `TextField.background` |
 | `--border` | `Borders.color` |
 | `--border-strong`, `--border-window` | `Component.borderColor`, `Borders.ContrastBorderColor` |
+| `--border-island` | `Island.borderColor` |
 | `--fg`, `--fg-emphasis` | `Label.foreground` |
 | `--fg-secondary`, `--fg-muted` | `Label.infoForeground`, `Component.infoForeground` |
 | `--fg-subtle`, `--fg-faint` | `Label.disabledForeground` |
@@ -386,7 +387,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-319 themeable tokens: 152 in the UI theme file, 167 in the editor colour scheme file.
+320 themeable tokens: 153 in the UI theme file, 167 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -414,6 +415,7 @@ a token.
 | `--border-popup` | `#33353b` | `#d1d3d9` |
 | `--border-strong` | `#40434a` | `#d1d3d9` |
 | `--border-window` | `#40434a` | `#d1d3d9` |
+| `--border-island` | `transparent` | `transparent` |
 | `--control-off` | `#5f6269` | `#c3c5cb` |
 
 ### Text (UI theme)

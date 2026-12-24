@@ -11,10 +11,28 @@ use std::process::Command;
 fn smoke(generator: &str, values: &[(&str, &str)], build: &[&str]) {
     let (_tmp, dir) = create_project(generator, true, values);
     assert!(dir.join(".git").is_dir(), "{generator}: no repository");
+    assert_environment_in_place(&dir);
     if build.is_empty() {
         return;
     }
     run(&dir, build);
+}
+
+/// A virtual environment points at the project, not at the folder it was created in.
+fn assert_environment_in_place(dir: &Path) {
+    let mut folders = vec![dir.join(".venv")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_symlink() {
+                continue;
+            } else if path.is_dir() {
+                folders.push(path);
+            } else if let Ok(text) = std::fs::read_to_string(&path) {
+                assert!(!text.contains(".openidea-new-"), "{} names the staging folder", path.display());
+            }
+        }
+    }
 }
 
 /// Creates `smoke-app` in a temporary folder that lasts as long as the returned guard.
@@ -115,6 +133,18 @@ smoke! {
     haskell: "haskell", [], ["cabal", "build"];
     openidea_plugin_theme: "openidea-plugin", [("template", "theme")], ["openidea-plugin", "check", "."];
     openidea_plugin_language: "openidea-plugin", [("template", "language"), ("id", "acme.smoke")], ["openidea-plugin", "check", "."];
+}
+
+/// Add New Project of a solution: the project alone, without a solution or `.gitignore` of its own.
+#[test]
+#[ignore]
+fn dotnet_for_an_existing_solution() {
+    let (_tmp, dir) = create_project("dotnet", false, &[("template", "classlib"), ("solution", "existing")]);
+    let mut names: Vec<String> =
+        std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.retain(|n| n != "obj");
+    names.sort();
+    assert_eq!(names, ["Class1.cs", "smoke-app.csproj"]);
 }
 
 /// A JavaScript project without Git keeps the edited package name and Gleam's starter files.

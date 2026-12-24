@@ -271,13 +271,17 @@ export interface DataViewProps extends Pick<
   | "onEdit"
   | "onResetCell"
   | "driver"
+  | "pasteInsertTarget"
+  | "pasteInsertColumns"
   | "sort"
   | "onSort"
   | "rowMenu"
+  | "columnReference"
   | "truncated"
   | "loadFull"
   | "initialScrollLeft"
   | "onHorizontalScroll"
+  | "onReachEnd"
 > {
   columns: readonly GridColumn[];
   rowCount: number;
@@ -528,9 +532,12 @@ export function DataView(props: DataViewProps) {
             onResetCell={props.onResetCell && ((r, c) => props.onResetCell!(at(r), c))}
             onEdit={props.onEdit && ((r, c, v) => props.onEdit!(at(r), c, v))}
             driver={props.driver}
+            pasteInsertTarget={props.pasteInsertTarget}
+            pasteInsertColumns={props.pasteInsertColumns}
             sort={sort}
             onSort={onSort}
             copySelectedCells={copySelectedCells}
+            columnReference={props.columnReference}
             copyAs={extractor && ((rows) => sqlCopies(rows.map(at), extractor))}
             rowMenu={(rows, cols) => {
               const own = props.rowMenu?.(rows.map(at), cols) ?? [];
@@ -545,6 +552,7 @@ export function DataView(props: DataViewProps) {
             filtered={(col) => filter.has(col)}
             initialScrollLeft={props.initialScrollLeft}
             onHorizontalScroll={props.onHorizontalScroll}
+            onReachEnd={!order ? props.onReachEnd : undefined}
           />
           {filter.size > 0 && (
             <div className={styles.filterPill} role="status">

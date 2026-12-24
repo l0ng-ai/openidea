@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { AgentEntry, AgentEvent, AgentProvider_Serialize, AgentTask } from "@/bindings";
@@ -75,6 +76,9 @@ vi.mock("@/platform/ipc", async (original) => ({
       status: "ok",
       data: view === "lastTurn" ? `before the last turn: ${path}` : `base of ${path}`,
     }),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async () => ({ status: "ok", data: await backend.entries }),
   },
 }));
@@ -426,6 +430,19 @@ describe("agent unread activity", () => {
       emit({ type: "task", task: { ...task(c.id), ...c.patch } });
       emit({ type: "attention", task: c.id, eventId: `${c.id}:${c.reason}:1`, reason: c.reason });
       expect(backend.notify).toHaveBeenCalledWith(expect.objectContaining({ level: c.level, icon: c.icon }));
+    }
+  });
+
+  it("leaves a swarm member's finished turn to its coordinator, but asks and failures still notify", () => {
+    const member = { ...task("member", "ready"), swarm: { swarmId: "s1", member: "reviewer" } };
+    emit({ type: "task", task: member });
+    emit({ type: "attention", task: "member", eventId: "member:finished:1", reason: "finished" });
+    expect(backend.notify).not.toHaveBeenCalled();
+    expect(useAgents.getState().unread.has("member")).toBe(true);
+    for (const reason of ["input", "failed"] as const) {
+      emit({ type: "attention", task: "member", eventId: `member:${reason}:1`, reason });
+      expect(backend.notify).toHaveBeenCalled();
+      backend.notify.mockClear();
     }
   });
 
@@ -954,6 +971,11 @@ describe("Send to Agent menus", () => {
       expect(send("editor")).toMatchObject({ arg: undefined });
       expect(send("editorTab")).toMatchObject({ arg: ["/p/a.ts"] });
       expect(send("projectView", [false, true])).toMatchObject({ arg: ["/p/a.ts", "/p/src/"] });
+      // The editor and the Project view show it near the top, not among the other groups.
+      const actions = (part: "top" | "rest") =>
+        menuGroupItems("editor", { paths: ["/p/a.ts"] }, part).flatMap((i) => ("action" in i ? [i.action] : []));
+      expect(actions("top")).toEqual(["agents.sendToAgent"]);
+      expect(actions("rest")).not.toContain("agents.sendToAgent");
     } finally {
       dispose();
     }

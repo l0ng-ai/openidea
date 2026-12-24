@@ -89,6 +89,8 @@ The **Project** tool window lists the .NET solutions and projects it finds, with
 
 Right-click a solution (`.sln`, `.slnx`) or a project (`.csproj`, `.fsproj`, `.vbproj`) to **Build .NET Project**, **Restore .NET Project** or **Clean .NET Project**. The same actions are in **Find Action…** (`⌘⇧A` / `Ctrl+Shift+A`) and act on the file selected in the Project view, else the project of the active editor's file, else the first solution. They run in the **Build** tool window, with progress in the status bar, errors in the tree and a notification when they finish; **Stop Build** stops them. **Reload .NET Workspace** scans the folder again, and **Cancel .NET Operation** stops a running workspace scan or NuGet operation.
 
+**Add New Project…** in the context menu of a solution or a solution folder creates a project from an installed `dotnet new` template and adds it there. The form is the one of **File › New Project › .NET** without the solution options; **Location** starts at the solution's folder. **Add Existing Project…** on a solution adds project files you already have. In a solution with central package management (`Directory.Packages.props`), move the package versions a template writes into the new project to that file, or its restore fails with NU1008.
+
 Project evaluation uses MSBuild, so the target frameworks, output paths and packages come from what MSBuild computes, including imported properties. Builds use the `Debug` configuration.
 
 ## Assemblies
@@ -165,7 +167,7 @@ The startup project, DbContext and target framework are asked for only when ther
 
 Projects that reference `Microsoft.NET.Test.Sdk`, MSTest, NUnit or xUnit, or set `IsTestProject`, are test projects. Each gets a `dotnet test (<Project>)` configuration.
 
-- In the editor, test methods marked `[Fact]`, `[Theory]`, `[Test]`, `[TestCase]`, `[TestCaseSource]`, `[TestMethod]` or `[DataTestMethod]` get gutter run icons.
+- In the editor, test methods marked `[Fact]`, `[Theory]`, `[Test]`, `[TestCase]`, `[TestCaseSource]`, `[TestMethod]` or `[DataTestMethod]` get gutter run icons. So do methods whose attribute name ends in `Fact` or `Theory`, such as `[SkippableFact]`, `[WpfTheory]` or your own `[DockerFact]`.
 - **Discover .NET Tests** lists the tests (`dotnet test --list-tests`), and **Run .NET Tests** runs them. Both are in **Find Action…** and use the same project as the build actions above.
 
 Results appear in the test tree of the Run tool window. The IDE asks VSTest for a TRX report and reads it. Projects on Microsoft.Testing.Platform need the `Microsoft.Testing.Extensions.TrxReport` package for that; **Install TRX reporting** adds it in the version matching the project's testing platform.

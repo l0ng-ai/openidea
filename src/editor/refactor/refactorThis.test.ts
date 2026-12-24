@@ -69,6 +69,9 @@ const startHierarchyRefactoring = vi.fn();
 vi.mock("./hierarchy", () => ({ startHierarchyRefactoring }));
 const startExtractInterface = vi.fn();
 vi.mock("./extractInterface", () => ({ EXTRACT_INTERFACE_LANGUAGES: new Set(["java"]), startExtractInterface }));
+const canInvertBoolean = vi.fn(() => false);
+const invertBoolean = vi.fn();
+vi.mock("./invertBoolean", () => ({ canInvertBoolean, invertBoolean }));
 
 const { registerAction } = await import("@/platform/actions");
 const { classifyAction, kindAdvertised, cannotPerform } = await import("./catalog");
@@ -125,6 +128,7 @@ beforeEach(() => {
   expression = false;
   candidates = [];
   onApply = null;
+  canInvertBoolean.mockReturnValue(false);
 });
 afterEach(() => {
   view?.destroy();
@@ -280,6 +284,19 @@ describe("Refactor This", () => {
     expect(safeDelete).toHaveBeenCalledWith(v);
   });
 
+  it("offers Invert Boolean in IDEA order when a boolean target is at the caret and runs it locally", async () => {
+    canInvertBoolean.mockReturnValue(true);
+    prepare = ok({ start: { line: 0, col: 0 }, end: { line: 0, col: 1 } });
+    query = answer([action("Inline variable", "refactor.inline")]);
+    const v = editor("flag = True", "python");
+    await refactorThis(v, vi.fn());
+    expect(labels()).toEqual(["Rename…", "Change Signature…", "Inline…", "Safe Delete…", "Invert Boolean…"]);
+    const items = (useLspPopup.getState().popup as { items: { label: string; run: () => void }[] }).items;
+    items.find((i) => i.label === "Invert Boolean…")!.run();
+    expect(invertBoolean).toHaveBeenCalledWith(v);
+    expect(canInvertBoolean).toHaveBeenCalledWith(v);
+  });
+
   it("offers the syntax-based Introduce Variable / Constant when the server is down and an expression is there", async () => {
     query = async () => unavailable;
     expression = true;
@@ -365,6 +382,15 @@ describe("Refactor menu actions", () => {
     expect(labels()).toEqual(["Inline variable", "Inline call"]);
   });
 
+  it("move the requests of a .http file with its own dialog, without a language server", async () => {
+    const run = vi.fn();
+    const off = registerAction({ id: "http.moveRequests", title: "Move HTTP Requests…", run });
+    await runRefactoring(editor("GET /price\n", "http"), "move");
+    off();
+    expect(run).toHaveBeenCalledOnce();
+    expect(lspCodeActionQuery).not.toHaveBeenCalled();
+  });
+
   it("say the server doesn't support it when its advertised kinds can't produce it", async () => {
     query = answer([], ["quickfix", "refactor.extract", "refactor.inline"]);
     const v = editor();
@@ -416,6 +442,15 @@ describe("Refactor menu actions", () => {
     } finally {
       dispose();
     }
+  });
+
+  it("run Invert Boolean locally without asking the language server", async () => {
+    const v = editor("flag = True", "python");
+    await runRefactoring(v, "invertBoolean");
+    expect(invertBoolean).toHaveBeenCalledWith(v);
+    expect(lspCodeActionQuery).not.toHaveBeenCalled();
+    expect(showPendingHint).not.toHaveBeenCalled();
+    expect(showHint).not.toHaveBeenCalled();
   });
 
   it("Introduce Variable falls back to the syntax refactoring", async () => {

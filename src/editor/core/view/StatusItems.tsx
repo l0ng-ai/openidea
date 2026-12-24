@@ -19,7 +19,7 @@ import {
   fileIconName,
   revealHorizontally,
 } from "@/ui";
-import { notifications, projectItemMenu, useProjectViewLead } from "@/workbench/contributions";
+import { notifications, projectItemMenu, useEditorNavigation, useProjectViewLead } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { ENCODING_CHOICES, useEditorPrefs } from "@/platform/editorSettings";
@@ -34,7 +34,7 @@ import {
   untitledTitle,
   virtualName,
 } from "@/platform/virtualDocs";
-import { editorController, useEditorStatus, useGotoLine, useTabs } from "../controller";
+import { editorController, useEditorStatus, useGotoLine, useTabs, type EditorStatus } from "../controller";
 import { useBreadcrumbOverrides } from "../breadcrumbs";
 import { setLineSeparators } from "../fileAttributes";
 import { languageInfo } from "../cm/languages";
@@ -59,11 +59,11 @@ const NO_SYMBOLS: OutlineItem[] = [];
  * editor slot reports a status. Switching to a file that is still loading (or
  * replacing a preview tab) would otherwise leave the bar without a path.
  */
-function useActiveTabPath(): string | null {
+function useActiveTabInput() {
   return useTabs((s) => {
     const pane = s.panes[s.activePane];
     const tab = pane?.tabs.find((t) => t.id === pane.active);
-    return tab?.input.path ?? null;
+    return tab?.input ?? null;
   });
 }
 
@@ -334,11 +334,12 @@ function CrumbNav({
  */
 export function Breadcrumbs({ className, inStatusBar = false }: { className?: string; inStatusBar?: boolean }) {
   const statusPath = useEditorStatus((s) => s.status?.path ?? null);
-  const activeTabPath = useActiveTabPath();
+  const active = useActiveTabInput();
+  const trail = useEditorNavigation((s) => s.trail);
   // The project view's node wins while the tree is the user's context (IDEA's bar
   // follows it, e.g. a folder selected there), then the editor's file.
   const lead = useProjectViewLead((s) => s.lead);
-  const path = lead?.path ?? activeTabPath ?? statusPath;
+  const path = lead?.path ?? active?.path ?? statusPath;
   const currentProject = useProject((s) => s.project);
   const project = projectFolder(currentProject, path ?? "");
   const outline = useOutline((s) => (path ? s[path] : undefined));
@@ -356,7 +357,9 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const distractionFree = useDistractionFree((s) => s.active);
   if (!shown || distractionFree) return null;
   const segments: Crumb[] = [];
-  if (path) {
+  if (!lead && trail && trail.inputKey === active?.key) {
+    segments.push(...trail.segments.map((segment) => ({ ...segment, title: segment.label })));
+  } else if (path) {
     segments.push(...pathCrumbs(project, path, isDir, filePresentation.icon));
     const file = basename(path);
     const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;
@@ -471,20 +474,37 @@ export function CodeBreadcrumbs({
   );
 }
 
-export function CaretStatus() {
-  const status = useEditorStatus((s) => s.status);
-  if (!status) return null;
+function caretText(status: EditorStatus | null): string {
+  if (!status) return "";
   let text = `${status.line + 1}:${status.col + 1}`;
   if (status.carets > 1) text = `${status.carets} carets`;
   else if (status.selectedChars)
     text += ` (${status.selectedChars} chars${status.selectedLines ? `, ${status.selectedLines} line break${status.selectedLines > 1 ? "s" : ""}` : ""})`;
+  return text;
+}
+
+/** Updates its text from the status store directly: caret moves must not re-render the widget. */
+export function CaretStatus() {
+  const visible = useEditorStatus((s) => s.status !== null);
+  const textRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const update = (status: EditorStatus | null) => {
+      const el = textRef.current;
+      const text = caretText(status);
+      if (el && el.textContent !== text) el.textContent = text;
+    };
+    update(useEditorStatus.getState().status);
+    return useEditorStatus.subscribe((s) => update(s.status));
+  }, [visible]);
+  if (!visible) return null;
   return (
     <BarButton
       tooltip="Go to Line:Column"
       shortcut={shortcutLabel("navigate.gotoLine")}
       onClick={() => useGotoLine.setState({ open: true })}
     >
-      {text}
+      <span ref={textRef} />
     </BarButton>
   );
 }

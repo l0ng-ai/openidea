@@ -125,3 +125,53 @@ it("still keeps a scan of the same project", async () => {
   await scan;
   expect([...useTodos.getState().scanned.keys()]).toEqual(["/p/a.ts"]);
 });
+
+it("a moved folder brings its files and takes the old ones along", async () => {
+  setup("/p");
+  backend.searchStart.mockImplementation(async (_id, _q, stream: Channel<SearchEvent>) => {
+    channels.push(stream);
+    return { status: "ok", data: null };
+  });
+  useTodos.setState({ scanned: new Map(["/p/a/x.ts", "/p/ab/y.ts"].map((path) => [path, [] as never])) });
+  const rescan = rescanFiles(["/p/b", "/p/b/x.ts"], ["/p/a", "/p/a/x.ts"]);
+  channels.at(-1)!.onmessage({ type: "file", file: todo("/p/b/x.ts") });
+  channels.at(-1)!.onmessage(done);
+  await rescan;
+  expect([...useTodos.getState().scanned.keys()]).toEqual(["/p/ab/y.ts", "/p/b/x.ts"]);
+});
+
+it("a file rescan cancelled by a project scan doesn't bring back its old results", async () => {
+  vi.useFakeTimers();
+  setup("/p");
+  backend.searchStart.mockImplementation(async (_id, _q, stream: Channel<SearchEvent>) => {
+    channels.push(stream);
+    return { status: "ok", data: null };
+  });
+  const old = rescanFiles(["/p/a/x.ts"]);
+  channels[0]!.onmessage({ type: "file", file: todo("/p/a/x.ts") });
+  // The folder is renamed: more files than are rescanned one by one.
+  const scan = scanProject();
+  channels[1]!.onmessage({ type: "file", file: todo("/p/b/x.ts") });
+  channels[1]!.onmessage(done);
+  await scan;
+  await vi.advanceTimersByTimeAsync(2000);
+  await old;
+  expect([...useTodos.getState().scanned.keys()]).toEqual(["/p/b/x.ts"]);
+});
+
+it("a refresh drops the removals queued before it", async () => {
+  vi.useFakeTimers();
+  setup("/p");
+  backend.searchStart.mockImplementation(async (_id, _q, stream: Channel<SearchEvent>) => {
+    channels.push(stream);
+    return { status: "ok", data: null };
+  });
+  // The folder went and came back before the queued refresh ran.
+  queueRefresh([], ["/p/a", "/p/a/x.ts"]);
+  const scan = scanProject();
+  channels.at(-1)!.onmessage({ type: "file", file: todo("/p/a/x.ts") });
+  channels.at(-1)!.onmessage(done);
+  await scan;
+  await vi.advanceTimersByTimeAsync(2000);
+  expect([...useTodos.getState().scanned.keys()]).toEqual(["/p/a/x.ts"]);
+});

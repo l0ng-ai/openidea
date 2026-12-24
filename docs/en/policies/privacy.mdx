@@ -1,0 +1,34 @@
+---
+title: "Account privacy policy"
+description: "What the optional OpenIDEA account stores, who can see it, and how to export and delete it."
+---
+
+This policy covers only the optional OpenIDEA account, which is used for plugin reviews. Everything else in OpenIDEA works without signing in, and browsing the plugin list does not contact the account service. Opening a plugin's **Reviews** tab asks our service for its reviews, signed in or not; when you are not signed in, the request doesn't say who you are, but the server sees your IP address. Reviewers' pictures load directly from GitHub.
+
+## What we store
+
+- **Your public GitHub profile**: account id, username, display name, picture address, and when the GitHub account was created. We ask for no GitHub permissions: we can't see your email address, repositories or code, and we don't keep GitHub's access token.
+- **Sign-ins**: the name of each signed-in computer, when it signed in and when it was last used. Sign-in tokens are stored as hashes only and expire after 90 days without use.
+- **What you write**: ratings, reviews, replies and reports, with the language, plugin version and OpenIDEA version of a review.
+- **Notifications**: who reviewed your plugin or replied to you, and whether you have read it.
+
+We don't collect your code, projects, file names or how you use the IDE.
+
+## Who sees it
+
+Reviews and replies are public and show your GitHub name and picture. Only moderators see reports; the person reported is not told who reported them. We don't sell data or use it for advertising.
+
+Cloudflare hosts the service and its database, and GitHub handles the sign-in. Both process your IP address under their own privacy policies. We use the IP address to limit sign-in attempts and don't write it to the database; Cloudflare's operational logs keep request details for a short time.
+
+## How long we keep it, and how to delete it
+
+- In **Settings › Account** you can export your data, sign out a computer or delete your account at any time.
+- Deleting your account immediately deletes your profile, sign-ins, reviews, replies and notifications. Reports you sent stay, no longer linked to you.
+- Database backups are kept for at most 30 days; deleted data is gone from them after that.
+- If a banned account is deleted, we keep a hash of its GitHub account id, so that signing up again doesn't lift the ban. The log of moderators' actions is kept too.
+
+## Contact and changes
+
+Questions and requests: hi@openidea.sh. Important changes to this policy are published on this page with their date.
+
+This policy takes effect with the first OpenIDEA release that offers accounts.

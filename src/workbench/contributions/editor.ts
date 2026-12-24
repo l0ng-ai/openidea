@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useRef, type ComponentType, type 
 import { PaneShownProvider, usePaneShown } from "@/ui/paneShown";
 import type { Location, SymbolKind } from "@/bindings";
 import type { DragData } from "@/ui/pointerDrag";
+import { call, commands, type FileProbe } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { create } from "zustand";
 
@@ -15,6 +16,16 @@ export interface EditorInput {
   path?: string;
   data?: unknown;
 }
+
+/** A logical path for the active editor in place of its file system path. */
+export interface EditorNavigationSegment {
+  label: string;
+  icon?: string;
+  run(): void;
+}
+export const useEditorNavigation = create<{ trail: { inputKey: string; segments: EditorNavigationSegment[] } | null }>(
+  () => ({ trail: null }),
+);
 
 /** Editor tab types other than text files: diff viewer, settings, welcome… */
 export interface EditorKindContribution {
@@ -184,7 +195,8 @@ export interface EditorOutlineNode {
 
 export interface EditorOutline {
   nodes: EditorOutlineNode[];
-  navigate: (id: string) => void;
+  /** Shows `id`; `focus` is false while selecting to autoscroll, true (the default) on explicit activation. */
+  navigate: (id: string, focus?: boolean) => void;
 }
 
 export const useEditorOutlines = create<{ byTab: ReadonlyMap<string, EditorOutline> }>(() => ({ byTab: new Map() }));
@@ -227,6 +239,11 @@ export function registerEditorTabViewTitle(tabId: string, input: EditorInput, ti
 export interface FileEditorResolutionContext {
   /** Commit is synchronous: no close/project transition may interleave with tab insertion. */
   onAdmission(commit: () => void, rollback: () => Promise<void>): void;
+  /**
+   * Probes `path` once per resolution (and shares an in-flight probe across concurrent opens
+   * without caching settled results across subsequent opens).
+   */
+  probe(): Promise<FileProbe>;
 }
 
 export interface FileEditorResolution {
@@ -301,9 +318,24 @@ export function firstMatchedFileEditorCandidate(path: string): string | undefine
   return undefined;
 }
 
+const inFlightFileProbes = new Map<string, Promise<FileProbe>>();
+
+function sharedFileProbe(path: string): Promise<FileProbe> {
+  let pending = inFlightFileProbes.get(path);
+  if (!pending) {
+    pending = call(commands.fsProbe(path)).finally(() => {
+      if (inFlightFileProbes.get(path) === pending) inFlightFileProbes.delete(path);
+    });
+    inFlightFileProbes.set(path, pending);
+  }
+  return pending;
+}
+
 /** The non-text editor input for `path`, or null for the text editor. Provider failures fall through. */
 export async function resolveFileEditor(path: string): Promise<FileEditorResolution | null> {
   const providers = fileEditorCandidates(path);
+  let resolvedProbe: Promise<FileProbe> | undefined;
+  const probe = () => (resolvedProbe ??= sharedFileProbe(path));
   for (const p of providers) {
     const acquisitions: Array<{ commit: () => void; rollback: () => Promise<void> }> = [];
     let admitted = false;
@@ -321,6 +353,7 @@ export async function resolveFileEditor(path: string): Promise<FileEditorResolut
       // oxlint-disable-next-line no-await-in-loop -- providers are asked in order; the first to resolve wins and acquires resources
       const input = await p.resolve(path, {
         onAdmission: (commit, release) => acquisitions.push({ commit, rollback: release }),
+        probe,
       });
       if (input)
         return {
@@ -665,7 +698,7 @@ export interface EditorService {
   /** Doc id + cursor of the focused text editor. */
   activeCursor(): { doc: number; path: string; line: number; col: number; offset: number } | null;
   /** Save all dirty documents; rejects with the failures once every save was tried. */
-  saveAll(opts?: { skipUntitled?: boolean }): Promise<void>;
+  saveAll(opts?: { skipUntitled?: boolean; written?: Set<string> }): Promise<void>;
   /** The encoding of an open document (as its status bar shows it); undefined when `path` is not open. */
   openEncoding?(path: string): string | undefined;
   /** Copies an open file's current buffer to `target`; null when `path` is not open in an editor. */

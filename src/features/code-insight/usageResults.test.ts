@@ -22,6 +22,7 @@ vi.mock("./ipc", async (orig) => ({
     request();
     return referenceResponse();
   },
+  readLinesAt: async () => new Map([["/p/b.rs", ["", "    used();", "    used();"]]]),
   readManyFileLines: async () => new Map([["/p/b.rs", ["", "    used();", "    used();"]]]),
 }));
 const channels: { onmessage: (refs: unknown) => void }[] = [];

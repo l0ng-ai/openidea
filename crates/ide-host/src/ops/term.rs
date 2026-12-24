@@ -289,8 +289,8 @@ pub fn term_default_shell() -> String {
 
 /// Installed shells for the Terminal's "New Predefined Session" menu.
 #[command(trust = always)]
-pub fn term_available_shells() -> Vec<String> {
-    ide_terminal::available_shells()
+pub async fn term_available_shells() -> Vec<String> {
+    super::blocking_value(ide_terminal::available_shells).await.unwrap_or_default()
 }
 
 #[cfg(test)]

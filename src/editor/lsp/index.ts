@@ -25,10 +25,11 @@ import {
 } from "@/workbench/contributions";
 import { lspDoc, workingCopyTarget } from "./lsp";
 import { hintExtension } from "./hint";
-import { completionExtension } from "./completion";
+import { registerKeyClaim } from "@/platform/keymap";
+import { completionExtension, lookupTabClaim } from "./completion";
 import { inplaceRenameExtension } from "./inplaceRename";
 import { diagnosticsExtension, installDiagnosticsEvents } from "./diagnostics";
-import { hoverExtension } from "./hover";
+import { hoverExtension, installDocumentationAutoUpdate } from "./hover";
 import { parameterTabKeys, signatureExtension } from "./signature";
 import { navigationExtension, workingCopyNavigation } from "./navigation";
 import { intentionsExtension, registerClientCommand } from "./intentions";
@@ -44,6 +45,7 @@ import { docCommentStubExtension } from "./docCommentStub";
 import { formatBlockRange } from "./format";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
+import { installJavaModuleNavigationEvents } from "./javaModuleNavigation";
 import { installAvailabilityEvents } from "./availability";
 import { registerActionsOnSave, registerFormatOnSave, registerLspActions } from "./actions";
 import { lspTheme } from "./theme";
@@ -52,7 +54,9 @@ import { unresolvedReferences } from "./fileReferences";
 import { syntaxErrorsExtension } from "./syntaxErrors";
 import { spellingExtension } from "./spelling";
 import { DocumentationWindow, LspPopups, UsagesStatus } from "./Popups";
+import { lazyWhen } from "@/ui";
 import { MemberChooserDialog } from "./MemberChooserDialog";
+import { useTypeFromJson } from "./semantic/go/generateFromJson";
 import { DOCUMENTATION_WINDOW } from "./docs";
 import { prefetchMarkdown } from "./markdown";
 import { outsideProjectBanner } from "./outsideProject";
@@ -64,7 +68,10 @@ import {
   springEventGutter,
   recursionGutter,
   lambdaGutter,
+  phpInheritDoc,
   springBeanGutter,
+  PythonCreateTestDialog,
+  PYTHON_CREATE_TEST_DIALOG_ID,
 } from "@/editor/navigation";
 import {
   ChangeSignatureDialog,
@@ -77,6 +84,8 @@ import {
 
 /** Languages clangd serves: their prototypes without a definition are greyed out. */
 const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
+
+const useTypeFromJsonOpen = () => useTypeFromJson((s) => s.request !== null);
 
 export function lspExtensions(ctx: EditorDocContext): Extension[] {
   return [
@@ -199,6 +208,8 @@ export function activate(): () => void {
     installDiagnosticsEvents(),
     installAvailabilityEvents(),
     installConfigurationNavigationEvents(),
+    installDocumentationAutoUpdate(),
+    installJavaModuleNavigationEvents(),
     registerEditorContribution({
       id: "lsp",
       order: 50,
@@ -217,6 +228,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "lsp.springEvents", order: 60, extensions: springEventGutter }),
     registerEditorContribution({ id: "lsp.recursiveCalls", order: 61, extensions: recursionGutter }),
     registerEditorContribution({ id: "lsp.lambdas", order: 62, extensions: lambdaGutter }),
+    registerEditorContribution({ id: "lsp.phpInheritDoc", order: 63, extensions: phpInheritDoc }),
     // After the templates (order 90): live template / postfix expansion keeps ⇥ first.
     registerEditorContribution({
       id: "lsp.parameterTab",
@@ -230,6 +242,13 @@ export function activate(): () => void {
     registerOverlay({ id: "editor-lsp.extractInterfaceDialog", component: ExtractInterfaceDialog }),
     registerOverlay({ id: "editor-lsp.pythonMoveDialog", component: PythonMoveDialog }),
     registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
+    registerOverlay({ id: PYTHON_CREATE_TEST_DIALOG_ID, component: PythonCreateTestDialog }),
+    registerOverlay({
+      id: "editor-lsp.goTypeFromJson",
+      component: lazyWhen(useTypeFromJsonOpen, () =>
+        import("./GoTypeFromJsonDialog").then((m) => m.GoTypeFromJsonDialog),
+      ),
+    }),
     registerClientCommand(JAVA_REFACTORING_COMMAND, runJavaRefactoringCommand),
     registerClientCommand(MOVE_TO_FILE_COMMAND, moveToFile),
     registerClientCommand(ROSLYN_NESTED_COMMAND, chooseRoslynAction),
@@ -247,6 +266,7 @@ export function activate(): () => void {
       component: DocumentationWindow,
     }),
     registerLspActions(),
+    registerKeyClaim(lookupTabClaim),
     registerImportsOnPasteActions(),
     registerInlineCompletionActions(),
     registerNavigationActions(),

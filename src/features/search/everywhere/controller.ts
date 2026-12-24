@@ -26,6 +26,7 @@ import { isClassFile } from "@/platform/classFiles";
 import { archiveDiskPath } from "@/platform/fileManager";
 import { basename } from "../common/open";
 import { parseLocationQuery } from "../common/query";
+import { calculatorItem } from "./calculator";
 import { matchRoutes } from "./routes";
 import { passesFilter, type ResolvedFilter } from "./filters";
 import {
@@ -58,7 +59,7 @@ export interface SeDeps {
   findFiles(query: string, limit: number): Promise<FileMatch[]>;
   /** Directories by name or path (`relPath` ending in `/`), listed with the files. */
   findDirs?(query: string, limit: number): Promise<FileMatch[]>;
-  /** Entries of the External Libraries archives, for "Include non-project items". */
+  /** Files of the External Libraries, archives and folders, for "Include non-project items". */
   findLibraryFiles?(query: string, limit: number): Promise<FileMatch[]>;
   /** Files outside the project index listed with its matches (Scratches). */
   outsideFiles?(): Promise<OutsideFile[]>;
@@ -123,7 +124,7 @@ export function sectionLimit(tab: SeTab, section: SectionId, extra: number): num
 const byScore = (a: { m: FileMatch; folder: boolean }, b: { m: FileMatch; folder: boolean }) =>
   b.m.score - a.m.score || Number(a.folder) - Number(b.folder);
 
-const LITERAL_SECTIONS: ReadonlySet<SectionId> = new Set(["endpoints", "actions", "text"]);
+const LITERAL_SECTIONS: ReadonlySet<SectionId> = new Set(["calculator", "endpoints", "actions", "text"]);
 
 export class SeController {
   private gen = 0;
@@ -363,6 +364,11 @@ export class SeController {
           this.set(id, gen, items, false, false);
           break;
         }
+        case "calculator": {
+          const item = calculatorItem(text);
+          this.set(id, gen, item ? [item] : [], false, false);
+          break;
+        }
         case "files": {
           const scope = this.scopeFilter(req);
           const filter = req.filter;
@@ -409,11 +415,14 @@ export class SeController {
             if (!libraries || !query || !this.isLive(id, gen)) return matches;
             show(matches, true);
             const found = await libraries.call(this.deps, query, want).catch((): FileMatch[] => []);
-            const library: Match[] = (keep ? found.filter((m) => keep(m.path)) : found).map((m) => ({
-              m,
-              folder: false,
-              archive: basename(archiveDiskPath(m.path)),
-            }));
+            // A library folder may be part of the project, such as a virtualenv that is not excluded.
+            const listed = new Set(matches.map((e) => e.m.path));
+            const library: Match[] = found
+              .filter((m) => !listed.has(m.path) && (!keep || keep(m.path)))
+              .map((m) => {
+                const disk = archiveDiskPath(m.path);
+                return { m, folder: false, ...(disk === m.path ? {} : { archive: basename(disk) }) };
+              });
             // Ranked with the project's files (theirs first on equal scores); `.class` entries after every other file.
             const isClass = (e: Match) => isClassFile(e.m.path);
             return [...matches, ...library.filter((e) => !isClass(e))].sort(byScore).concat(library.filter(isClass));

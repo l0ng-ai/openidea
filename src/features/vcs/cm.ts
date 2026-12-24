@@ -30,6 +30,7 @@ import {
   lineNumberMarkers,
   lineNumberWidgetMarker,
   lineNumbers,
+  showPanel,
   tooltips,
   WidgetType,
   type DecorationSet,
@@ -38,6 +39,7 @@ import {
 import { getChunks, mergeViewSiblings, type Chunk } from "@codemirror/merge";
 import { search, searchKeymap } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
+import { backendHighlights } from "@/editor/core/cm/backendHighlights";
 import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
@@ -51,7 +53,9 @@ import { growToLineBoxes, rowBoxes } from "@/editor/core/cm/selectionLayer";
 import { caretExtension, fontZoom as fontZoomField, richTextCopyExtension } from "@/editor/core/cm/prefs";
 import { braceMatching, effectiveIndent, fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { tabKeymap } from "@/editor/core/cm/smartKeys";
-import { useDocMeta } from "@/editor/core/model/document";
+import { useDocMeta, useOutline } from "@/editor/core/model/document";
+import { symbolChain } from "@/editor/core/view/outline";
+import { tx } from "@/platform/i18n";
 import {
   bracketStyles,
   caretStyles,
@@ -64,8 +68,6 @@ import {
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
-import { call, commands } from "@/platform/ipc";
-import { setSyntaxHighlights, syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
 import { getDiffInsights, hasInnerFragments } from "./diffOptions";
 
 /** IDEA's change types (TextDiffType): both sides have text, only the new side, only the old side. */
@@ -716,6 +718,48 @@ export function viewerBase(opts: {
   ];
 }
 
+/** A pane's own enclosing symbols, using its revision or working-copy outline. */
+export function diffBreadcrumbs(path: string | undefined, placement: "top" | "bottom" | "hidden"): Extension {
+  if (!path || placement === "hidden") return [];
+  return showPanel.of((view) => {
+    const owner = view.dom.ownerDocument;
+    const dom = owner.createElement("nav");
+    dom.className = "cm-diffBreadcrumbs";
+    dom.setAttribute("aria-label", tx("Code breadcrumbs"));
+    let previous = "";
+    const update = () => {
+      const head = view.state.selection.main.head;
+      const line = view.state.doc.lineAt(head);
+      const chain = symbolChain(useOutline.getState()[path] ?? [], line.number - 1, head - line.from);
+      const key = JSON.stringify(chain.map((item) => [item.name, item.selection_range.start]));
+      if (key === previous) return;
+      previous = key;
+      dom.replaceChildren(
+        ...chain.map((item) => {
+          const button = owner.createElement("button");
+          button.type = "button";
+          button.textContent = item.name;
+          button.title = item.detail ?? item.name;
+          button.onclick = () => {
+            const { line: row, col } = item.selection_range.start;
+            if (row >= view.state.doc.lines) return;
+            const source = view.state.doc.line(row + 1);
+            const anchor = Math.min(source.to, source.from + col);
+            view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
+            view.focus();
+          };
+          return button;
+        }),
+      );
+    };
+    const unsubscribe = useOutline.subscribe((state, before) => {
+      if (state[path] !== before[path]) update();
+    });
+    update();
+    return { dom, top: placement === "top", update, destroy: unsubscribe };
+  });
+}
+
 /**
  * Tooltips of a pane showing an open document (quick docs, ⌘-hover info), parented to the
  * body as the editor's are, so the pane neither clips them nor keeps them under the tool
@@ -732,56 +776,6 @@ export const firstLineOf = (text: string): string => text.slice(0, text.search(/
 /** A language without a CodeMirror mode, coloured by the backend (`backendHighlights`). */
 const BACKEND = Symbol("backend highlights");
 const extLangCache = new Map<string, LanguageSupport | null | typeof BACKEND>();
-
-/** Texts past this stay uncoloured rather than being sent to the backend after every edit. */
-const MAX_BACKEND_HIGHLIGHT_CHARS = 2_000_000;
-const backendHighlighting = new Map<string, Extension>();
-
-/**
- * The colours an editor of `path` gets from the backend when its language has no CodeMirror
- * mode (a plugin's syntax provider, a grammar-only language): asked for the pane's own text
- * (`text_highlights`), and again a moment after it changes.
- */
-function backendHighlights(path: string): Extension {
-  let extension = backendHighlighting.get(path);
-  if (extension) return extension;
-  extension = [
-    syntaxHighlightField,
-    ViewPlugin.define((view) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let ticket = 0;
-      let shown = false;
-      const request = () => {
-        const mine = ++ticket;
-        const doc = view.state.doc;
-        if (doc.length > MAX_BACKEND_HIGHLIGHT_CHARS) return;
-        void call(commands.textHighlights(path, doc.toString())).then(
-          (highlights) => {
-            if (mine !== ticket || (!shown && !highlights.data.length)) return;
-            shown = true;
-            view.dispatch({ effects: setSyntaxHighlights.of(highlights) });
-          },
-          () => {},
-        );
-      };
-      request();
-      return {
-        update(u: ViewUpdate) {
-          if (!u.docChanged) return;
-          clearTimeout(timer);
-          timer = setTimeout(request, 300);
-        },
-        destroy() {
-          clearTimeout(timer);
-          ticket++;
-        },
-      };
-    }),
-  ];
-  if (backendHighlighting.size > 100) backendHighlighting.clear();
-  backendHighlighting.set(path, extension);
-  return extension;
-}
 
 function cacheExt(path: string, firstLine?: string | null): string | null {
   if (firstLine?.startsWith("#!")) return null;

@@ -19,7 +19,7 @@ import { isDirectivePosition } from "./scriptScan";
  * part is `@name=value` with a non-empty name; otherwise the whole text is the path, so a path
  * with spaces opens the file the run would send. `written` has no whitespace at either end.
  */
-function runTarget(written: string): string {
+export function runTarget(written: string): string {
   const open = written.lastIndexOf("(@");
   if (open < 0 || !written.endsWith(")")) return written;
   const inside = written.slice(open + 1, -1);

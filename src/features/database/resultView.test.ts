@@ -7,6 +7,7 @@ import {
   parseDelimited,
   parseOrderBy,
   passesObjectFilter,
+  duplicateRows,
   revertRows,
   rowsHaveEdits,
   type Cell,
@@ -14,6 +15,8 @@ import {
 } from "./model";
 import { dropSql } from "./objects";
 import {
+  ALL_ROWS,
+  ALL_ROWS_CHUNK,
   aggregates,
   cellMatcher,
   findCells,
@@ -498,6 +501,32 @@ describe("result pages", () => {
     expect(pageFetch(0, 500)).toEqual({ maxRows: 500, skip: 0 });
     expect(pageFetch(2, 100)).toEqual({ maxRows: 100, skip: 200 });
   });
+
+  it("shows every loaded row as one page in All mode", () => {
+    expect(pageWindow({ page: 0, pageSize: ALL_ROWS, rows: 1500, hasMore: true, total: null })).toEqual({
+      first: 1,
+      last: 1500,
+      total: null,
+      lastPage: null,
+    });
+    expect(pageWindow({ page: 0, pageSize: ALL_ROWS, rows: 800000, hasMore: false, total: 800000 })).toEqual({
+      first: 1,
+      last: 800000,
+      total: 800000,
+      lastPage: 0,
+    });
+    expect(pageWindow({ page: 0, pageSize: ALL_ROWS, rows: 0, hasMore: false, total: 0 })).toEqual({
+      first: 0,
+      last: 0,
+      total: 0,
+      lastPage: 0,
+    });
+  });
+
+  it("fetches All results in progressive chunks rather than an unbounded page", () => {
+    expect(pageFetch(0, ALL_ROWS)).toEqual({ maxRows: ALL_ROWS_CHUNK, skip: 0 });
+    expect(pageFetch(2, ALL_ROWS)).toEqual({ maxRows: ALL_ROWS_CHUNK, skip: 2 * ALL_ROWS_CHUNK });
+  });
 });
 
 describe("Revert Selected", () => {
@@ -525,5 +554,28 @@ describe("Revert Selected", () => {
     const none: PendingEdits = { updates: new Map([[0, new Map()]]), deletes: new Set(), inserts: [] };
     expect(rowsHaveEdits(none, [0, 1], 3)).toBe(false);
     expect(rowsHaveEdits(none, [3], 3)).toBe(false);
+  });
+
+  it("duplicates rows as new ones, with edits, and without the primary key", () => {
+    const rows = [
+      ["1", "a", "x"],
+      ["2", "b", null],
+    ];
+    const valueAt = (row: number, col: number) => (row === 0 && col === 1 ? "a edited" : (rows[row]?.[col] ?? null));
+    const copy = [
+      { name: "name", index: 1 },
+      { name: "note", index: 2 },
+    ];
+    const out = duplicateRows(edits(), [1, 0], copy, valueAt);
+    expect(out.inserts).toHaveLength(4);
+    expect([...out.inserts[2]!]).toEqual([
+      ["name", "a edited"],
+      ["note", "x"],
+    ]);
+    expect([...out.inserts[3]!]).toEqual([
+      ["name", "b"],
+      ["note", null],
+    ]);
+    expect(out.deletes).toEqual(edits().deletes);
   });
 });

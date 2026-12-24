@@ -3,6 +3,7 @@
 //! a subagent session of the thread that spawned it.
 
 mod commands;
+mod powershell;
 mod translate;
 mod trust;
 
@@ -13,8 +14,9 @@ mod tests;
 
 use super::Shim;
 use crate::acp::AUTH_REQUIRED;
+use crate::config::tokens_update;
 use crate::provider::ProviderSpec;
-use crate::{AgentCommand, AgentCommandChoice, AgentCommandSource, SESSION_STATE_UPDATE};
+use crate::{AgentCommand, AgentCommandChoice, AgentCommandSource, AgentTokens, SESSION_STATE_UPDATE};
 use commands::{BuiltinCommand, ParsedCommand};
 use ide_jsonrpc::{Framing, Handler, Peer, RpcError, codes};
 use parking_lot::Mutex;
@@ -41,6 +43,10 @@ const EXIT_GRACE: Duration = Duration::from_millis(100);
 const TERMINAL_POLL: Duration = Duration::from_secs(3);
 #[cfg(test)]
 const TERMINAL_POLL: Duration = Duration::from_millis(20);
+#[cfg(not(test))]
+const ROLLBACK_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const ROLLBACK_WAIT: Duration = Duration::from_millis(250);
 /// How long closing the connection waits for codex to stop the background terminals.
 const TERMINAL_CLEAN: Duration = Duration::from_secs(3);
 /// What a thread's name is asked for with, after its first turn.
@@ -276,6 +282,23 @@ struct State {
 }
 
 impl State {
+    /// A stopping subagent can spawn more workers while its turn winds down.
+    fn subagent_tree(&self, roots: &[&str]) -> Vec<String> {
+        let mut pending = roots.to_vec();
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if self.threads.get(id).is_some_and(|t| t.parent.is_some()) && seen.insert(id) {
+                pending.extend(
+                    self.threads
+                        .iter()
+                        .filter(|(_, t)| t.parent.as_deref() == Some(id))
+                        .map(|(child, _)| child.as_str()),
+                );
+            }
+        }
+        seen.into_iter().map(str::to_owned).collect()
+    }
+
     fn update_limits(&mut self, snapshot: &Value, partial: bool) -> Option<Value> {
         if !snapshot.is_object() || snapshot["limitId"].as_str().is_some_and(|id| id != "codex") {
             return None;
@@ -322,6 +345,8 @@ struct Thread {
     /// What turns run with (sessions of their own only).
     settings: Option<Settings>,
     cwd: Option<String>,
+    /// Rollback must interrupt any new turn this thread starts.
+    stopping: bool,
     /// The turn running now.
     turn: Option<String>,
     /// The last turn that completed.
@@ -345,6 +370,8 @@ struct Thread {
     answer: String,
     /// The latest `thread/tokenUsage/updated` payload, for the `/status` command.
     token_usage: Option<Value>,
+    /// What the thread has used so far, as codex last reported it.
+    total_tokens: Option<[u64; 3]>,
     /// The thread has a name.
     named: bool,
     /// Running background terminals of this session and its subagents, by task id:
@@ -763,6 +790,8 @@ impl CodexShim {
         if let Some(command) = command.as_ref()
             && !command.starts_turn()
         {
+            // It asks no model: a known zero, not a turn whose counts are missing.
+            self.emit(&session, tokens_update(&AgentTokens::default()));
             return self.local_command(&session, command).await;
         }
         let input = translate::user_input(prompt);
@@ -1044,18 +1073,74 @@ impl CodexShim {
     async fn rollback(&self, params: &Value) -> Result<Value, ResponseError> {
         let session = str_param(params, "sessionId")?;
         let turns = params.get("turns").and_then(Value::as_u64).filter(|n| *n > 0).ok_or_else(|| invalid("turns"))?;
-        match self.call("thread/rollback", json!({ "threadId": session, "numTurns": turns })).await {
-            Ok(_) => {}
+        let roots: Vec<&str> = params
+            .pointer("/_meta/openidea/droppedSubagents")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !roots.is_empty() {
+            self.stop_rollback_threads(&roots).await?;
+        }
+        let result = match self.call("thread/rollback", json!({ "threadId": session, "numTurns": turns })).await {
+            Ok(_) => Ok(()),
             Err(e)
                 if e.code == codes::METHOD_NOT_FOUND
                     || (e.code == codes::INVALID_REQUEST
                         && e.message.contains("unknown variant `thread/rollback`")) =>
             {
-                self.revert(session, turns).await?;
+                self.revert(session, turns).await
             }
-            Err(e) => return Err(e),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            self.clear_stopping(&roots);
+            return Err(e);
         }
         Ok(json!({}))
+    }
+
+    /// A failed rollback leaves these subagents in the conversation.
+    fn clear_stopping(&self, roots: &[&str]) {
+        let mut state = self.state.lock();
+        for id in state.subagent_tree(roots) {
+            state.threads.get_mut(&id).unwrap().stopping = false;
+        }
+    }
+
+    /// An interrupted turn can leave a command running in a background terminal.
+    async fn stop_rollback_threads(&self, roots: &[&str]) -> Result<(), ResponseError> {
+        {
+            let mut state = self.state.lock();
+            for id in state.subagent_tree(roots) {
+                let t = state.threads.get_mut(&id).unwrap();
+                t.stopping = true;
+                if let Some(turn) = &t.turn {
+                    self.interrupt(&id, turn);
+                }
+            }
+        }
+        let deadline = Instant::now() + ROLLBACK_WAIT;
+        loop {
+            let stopped = {
+                let state = self.state.lock();
+                let ids = state.subagent_tree(roots);
+                ids.iter().all(|id| state.threads[id].turn.is_none()).then_some(ids)
+            };
+            if let Some(ids) = stopped {
+                self.clean_terminals(&ids).await;
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                self.clear_stopping(roots);
+                return Err(error(
+                    codes::INTERNAL_ERROR,
+                    "Couldn't stop a subagent of the turns being undone. Try again.",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// New Codex versions replace rollback counts with an exclusive turn id.
@@ -1268,6 +1353,9 @@ impl CodexShim {
             return;
         }
         if started {
+            if t.stopping && t.turn.as_deref() != Some(turn) {
+                self.interrupt(session, turn);
+            }
             t.turn = Some(turn.to_owned());
         }
         let Some(p) = t.prompt.as_mut() else { return };
@@ -1369,12 +1457,15 @@ impl CodexShim {
                 t.last_chunk = None;
                 Some(translate::plan(params))
             }),
-            "thread/tokenUsage/updated" => self.with_thread(thread, |t, _| {
-                if let Some(usage) = params.get("tokenUsage") {
-                    t.token_usage = Some(usage.clone());
-                }
-                translate::usage(params)
-            }),
+            "thread/tokenUsage/updated" => {
+                self.count_tokens(thread, params);
+                self.with_thread(thread, |t, _| {
+                    if let Some(usage) = params.get("tokenUsage") {
+                        t.token_usage = Some(usage.clone());
+                    }
+                    translate::usage(params)
+                });
+            }
             "thread/name/updated" => self.with_thread(thread, |t, _| {
                 let title = params.get("threadName").and_then(Value::as_str)?;
                 t.named = true;
@@ -1412,6 +1503,31 @@ impl CodexShim {
         if let Some(update) = f(t, cwd.as_deref()) {
             self.emit(thread, update);
         }
+    }
+
+    /// Reports what `thread` used since its last report on the session it works for.
+    fn count_tokens(&self, thread: &str, params: &Value) {
+        let Some(total) = translate::token_counts(params, "total") else { return };
+        let mut state = self.state.lock();
+        let Some(t) = state.threads.get_mut(thread) else { return };
+        let used = match t.total_tokens.map(|seen| AgentTokens::since(total, seen)) {
+            Some(Some(used)) => Some(used),
+            // The first report, whose total has earlier turns in it when the thread was resumed
+            // or forked, or one that started over: only its last request is sure to be new, and
+            // only in a running turn (codex also repeats the counts of a thread it loads).
+            _ => translate::token_counts(params, "last")
+                .map(AgentTokens::of)
+                .filter(|_| t.turn.is_some() && t.turn.as_deref() == params.get("turnId").and_then(Value::as_str)),
+        };
+        t.total_tokens = Some(total);
+        let Some(used) = used else { return };
+        let (mut root, mut seen) = (thread.to_owned(), HashSet::new());
+        while let Some(parent) = state.threads.get(&root).and_then(|t| t.parent.clone())
+            && seen.insert(root.clone())
+        {
+            root = parent;
+        }
+        self.emit(&root, tokens_update(&used));
     }
 
     /// A streamed piece of a message or reasoning item. `raw` reasoning text is used only
@@ -1521,12 +1637,12 @@ impl CodexShim {
             return;
         }
         let mut state = self.state.lock();
-        if !state.threads.contains_key(parent) {
-            return;
-        }
-        let cwd = state.threads.get(parent).and_then(|t| t.cwd.clone());
+        let Some(p) = state.threads.get(parent) else { return };
+        let cwd = p.cwd.clone();
+        let stopping = p.stopping;
         let known = state.threads.contains_key(child);
         let t = state.threads.entry(child.to_owned()).or_default();
+        t.stopping |= stopping;
         t.parent = Some(parent.to_owned());
         t.cwd = t.cwd.take().or(cwd);
         if !known {

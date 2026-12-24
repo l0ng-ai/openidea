@@ -18,6 +18,10 @@ pub struct InspectionSettings {
     pub default: BTreeMap<String, InspectionOverride>,
     /// The `Project Default` profile (stored with the project).
     pub project: BTreeMap<String, InspectionOverride>,
+    /// Description of the `Default` profile.
+    pub default_description: String,
+    /// Description of the `Project Default` profile.
+    pub project_description: String,
     /// Profiles copied at IDE level (global settings), by key.
     pub ide_profiles: BTreeMap<String, CustomInspectionProfile>,
     /// Profiles copied at project level (project settings), by key.
@@ -30,6 +34,8 @@ impl Default for InspectionSettings {
             profile: "default".into(),
             default: BTreeMap::new(),
             project: BTreeMap::new(),
+            default_description: String::new(),
+            project_description: String::new(),
             ide_profiles: BTreeMap::new(),
             project_profiles: BTreeMap::new(),
         }
@@ -51,6 +57,22 @@ impl InspectionSettings {
             }
         }
     }
+
+    /// Whether `self` and `other` configure language servers alike: the same profile in effect and
+    /// the same overrides in every profile. Profile names and descriptions are Settings-only
+    /// metadata and do not reach language servers.
+    pub fn same_server_settings(&self, other: &Self) -> bool {
+        let same_profiles = |a: &BTreeMap<String, CustomInspectionProfile>,
+                             b: &BTreeMap<String, CustomInspectionProfile>| {
+            a.len() == b.len()
+                && a.iter().all(|(key, profile)| b.get(key).is_some_and(|other| profile.overrides == other.overrides))
+        };
+        self.profile == other.profile
+            && self.default == other.default
+            && self.project == other.project
+            && same_profiles(&self.ide_profiles, &other.ide_profiles)
+            && same_profiles(&self.project_profiles, &other.project_profiles)
+    }
 }
 
 /// A named profile made with Copy.
@@ -58,6 +80,8 @@ impl InspectionSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct CustomInspectionProfile {
     pub name: String,
+    /// Free-text description shown in Settings › Editor › Inspections.
+    pub description: String,
     pub overrides: BTreeMap<String, InspectionOverride>,
 }
 
@@ -121,10 +145,11 @@ mod tests {
         assert!(s.project.is_empty());
         assert!(s.ide_profiles.is_empty());
         let s: InspectionSettings = serde_json::from_str(
-            r#"{"profile":"ide:strict","ideProfiles":{"strict":{"name":"Strict","overrides":{"lsp:ruff":{"severity":"error"}}}}}"#,
+            r#"{"profile":"ide:strict","ideProfiles":{"strict":{"name":"Strict","description":"Team rules","overrides":{"lsp:ruff":{"severity":"error"}}}}}"#,
         )
         .unwrap();
         assert_eq!(s.ide_profiles["strict"].name, "Strict");
+        assert_eq!(s.ide_profiles["strict"].description, "Team rules");
         assert_eq!(s.ide_profiles["strict"].overrides["lsp:ruff"].severity, Some(InspectionLevel::Error));
         assert!(serde_json::from_str::<InspectionSettings>(r#"{"default":{"x":{"severity":"loud"}}}"#).is_err());
         let s: InspectionSettings =
@@ -140,7 +165,10 @@ mod tests {
             BTreeMap::from([(id.to_owned(), InspectionOverride { enabled: Some(false), ..Default::default() })])
         };
         let mut s = InspectionSettings { default: off("a"), project: off("b"), ..Default::default() };
-        s.ide_profiles.insert("strict".into(), CustomInspectionProfile { name: "Strict".into(), overrides: off("c") });
+        s.ide_profiles.insert(
+            "strict".into(),
+            CustomInspectionProfile { name: "Strict".into(), overrides: off("c"), ..Default::default() },
+        );
         assert!(s.active().contains_key("a"));
         s.profile = "project".into();
         assert!(s.active().contains_key("b"));
@@ -148,5 +176,45 @@ mod tests {
         assert!(s.active().contains_key("c"));
         s.profile = "project:gone".into();
         assert!(s.active().contains_key("a"));
+    }
+
+    #[test]
+    fn metadata_only_profile_edits_keep_server_settings() {
+        let off = |id: &str| {
+            BTreeMap::from([(id.to_owned(), InspectionOverride { enabled: Some(false), ..Default::default() })])
+        };
+        let mut s = InspectionSettings { default: off("a"), project: off("b"), ..Default::default() };
+        s.ide_profiles.insert(
+            "strict".into(),
+            CustomInspectionProfile { name: "Strict".into(), overrides: off("c"), ..Default::default() },
+        );
+        s.project_profiles.insert(
+            "team".into(),
+            CustomInspectionProfile { name: "Team".into(), overrides: off("d"), ..Default::default() },
+        );
+
+        let mut metadata = s.clone();
+        metadata.default_description = "Default rules".into();
+        metadata.project_description = "Project rules".into();
+        metadata.ide_profiles.get_mut("strict").unwrap().name = "Strict rules".into();
+        metadata.ide_profiles.get_mut("strict").unwrap().description = "Team rules".into();
+        metadata.project_profiles.get_mut("team").unwrap().description = "Shared".into();
+        assert!(s.same_server_settings(&metadata));
+
+        let mut ide_override = metadata.clone();
+        ide_override.ide_profiles.get_mut("strict").unwrap().overrides = off("e");
+        assert!(!metadata.same_server_settings(&ide_override));
+
+        let mut project_override = metadata.clone();
+        project_override.project_profiles.get_mut("team").unwrap().overrides = off("e");
+        assert!(!metadata.same_server_settings(&project_override));
+
+        let mut selected = metadata.clone();
+        selected.profile = "ide:strict".into();
+        assert!(!metadata.same_server_settings(&selected));
+
+        let mut default_override = metadata.clone();
+        default_override.default = off("e");
+        assert!(!metadata.same_server_settings(&default_override));
     }
 }

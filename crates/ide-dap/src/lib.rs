@@ -17,6 +17,7 @@ mod disassembly;
 mod dotnet_symbols;
 mod exception_classes;
 mod frame_source;
+mod hot_swap;
 mod java_evaluate;
 pub mod jdwp;
 mod js_cdp;
@@ -186,6 +187,12 @@ pub struct DebugCapabilities {
     /// `evaluate` takes the `clipboard` context: the whole value as Copy Value should put it.
     #[serde(default)]
     pub clipboard_context: bool,
+    /// The execution point can be moved ([`DebugManager::set_next_statement`]).
+    #[serde(default)]
+    pub goto_targets: bool,
+    /// The session shows a core dump: its program can't be resumed, stepped or changed.
+    #[serde(default)]
+    pub core_dump: bool,
 }
 
 /// Result of [`DebugManager::redefine_classes`].
@@ -282,7 +289,8 @@ pub struct StackFrame {
     #[specta(optional)]
     pub source_url: Option<String>,
     /// Why the frame has no source to show: `symbols` (none loaded for its module) or
-    /// `source` (its symbols name a file that isn't on disk and can't be downloaded).
+    /// `source` (its symbols name a file that isn't on disk and can't be downloaded), or `file`
+    /// (a core dump's program was built from a file that isn't on disk).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub missing_source: Option<String>,
@@ -856,6 +864,22 @@ pub(crate) fn capabilities_from(caps: &Value) -> DebugCapabilities {
         disassemble: has("supportsDisassembleRequest"),
         instruction_stepping: has("supportsSteppingGranularity"),
         clipboard_context: has("supportsClipboardContext"),
+        goto_targets: false,
+        core_dump: false,
+    }
+}
+
+/// What only a running program has: Delve announces it before it knows it opens a core dump.
+fn remove_live_capabilities(caps: &mut Value) {
+    let Some(caps) = caps.as_object_mut() else { return };
+    for key in [
+        "supportsFunctionBreakpoints",
+        "supportsDataBreakpoints",
+        "supportsSetVariable",
+        "supportsSetExpression",
+        "exceptionBreakpointFilters",
+    ] {
+        caps.remove(key);
     }
 }
 
@@ -868,7 +892,36 @@ pub(crate) fn session_capabilities(session: &Session) -> DebugCapabilities {
     caps.js_page = js_debug::is_page(session);
     caps.live_evaluate = session.adapter == js_debug::ADAPTER;
     caps.stream_trace = stream_trace::available(session);
+    caps.goto_targets = can_set_next_statement(session);
+    caps.core_dump = session.core_dump;
     caps
+}
+
+/// CodeLLDB is left out: LLDB's `JumpToLine` goes to a line of another function when the current
+/// one has no code there, and the program then runs on with the wrong stack frame.
+fn can_set_next_statement(session: &Session) -> bool {
+    session.supports("supportsGotoTargetsRequest") && session.adapter != "codelldb"
+}
+
+/// Marks the frames whose source isn't on disk (the crashed program was often built elsewhere) and
+/// those of Go's runtime that Delve doesn't mark as `subtle`: it does so for the package `runtime`
+/// only, not for `internal/runtime/maps`, where a concurrent map write ends.
+fn annotate_core_dump_frames(frames: &mut [StackFrame]) {
+    let source = |f: &StackFrame| f.path.as_ref().map(|p| p.to_string_lossy().replace('\\', "/"));
+    let runtime = frames.iter().find(|f| f.name.starts_with("runtime.")).and_then(source);
+    let go_src = runtime.as_deref().and_then(|p| p.rsplit_once('/')?.0.strip_suffix("runtime"));
+    for frame in frames {
+        let Some(text) = source(frame) else { continue };
+        let in_runtime = go_src
+            .and_then(|src| text.strip_prefix(src))
+            .is_some_and(|p| p.starts_with("runtime/") || p.starts_with("internal/runtime/"));
+        if in_runtime && frame.presentation_hint.is_none() {
+            frame.presentation_hint = Some("subtle".into());
+        }
+        if !frame.path.as_ref().is_some_and(|p| p.is_file()) {
+            frame.missing_source = Some("file".into());
+        }
+    }
 }
 
 /// States of a file's line breakpoints that no session has been sent.
@@ -1062,10 +1115,12 @@ impl DebugManager {
     }
 
     /// `owner`'s sessions that take breakpoint requests.
+    /// Sessions of `owner` that take breakpoint changes.
     fn configured_sessions(&self, owner: &str) -> Vec<Arc<Session>> {
         self.live_sessions()
             .into_iter()
             .filter(|s| s.owner.key == owner && s.configured.load(Ordering::Acquire) && !s.conn.is_closed())
+            .filter(|s| !s.core_dump)
             .collect()
     }
 
@@ -1465,6 +1520,7 @@ impl DebugManager {
         session.exception_classes = exception_classes;
         session.notebook_cells = notebook_cells;
         session.run = take_run_link(&mut arguments);
+        session.core_dump = session.adapter == "delve" && arguments.get("mode").is_some_and(|mode| mode == "core");
         let session = Arc::new(session);
         if let Some(launch_type) = arguments.get("type").and_then(Value::as_str) {
             let _ = session.launch_type.set(launch_type.to_owned());
@@ -1586,6 +1642,15 @@ impl DebugManager {
             arguments["projectRoot"] = json!(mirror.root());
             *s.kotlin_mirror.lock() = Some(mirror);
         }
+        if s.adapter == "java-debug"
+            && let Some(dirs) = arguments.as_object_mut().and_then(|a| a.remove("outputDirs"))
+        {
+            let paths = |v: &Value| -> Vec<PathBuf> {
+                v.as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect()
+            };
+            let class_paths = [paths(&arguments["classPaths"]), paths(&arguments["modulePaths"])].concat();
+            hot_swap::record_launch(s, class_paths, paths(&dirs)).await;
+        }
         let is_kotlin_lsp = s.adapter == kotlin_lsp::ADAPTER;
         let caps = s
             .conn
@@ -1612,7 +1677,11 @@ impl DebugManager {
                 INIT_TIMEOUT,
             )
             .await?;
-        *s.caps.lock() = if caps.is_object() { caps } else { json!({}) };
+        let mut caps = if caps.is_object() { caps } else { json!({}) };
+        if s.core_dump {
+            remove_live_capabilities(&mut caps);
+        }
+        *s.caps.lock() = caps;
 
         if s.adapter == adapter::JAVA_ANALYZER && s.request == "launch" {
             session::shorten_java_analyzer_classpath(s, &mut arguments)?;
@@ -1727,8 +1796,9 @@ impl DebugManager {
             .filter(|(path, _)| s.takes(path))
             .partition(|(_, b)| b.iter().any(|b| b.enabled));
         let sent = join_all(files.iter().map(|(path, bps)| s.send_breakpoints(path, bps, None))).await;
-        // Breakpoint states follow the owner's first session.
-        let first = self.live_sessions().into_iter().find(|f| f.owner.key == s.owner.key).map(|f| f.id) == Some(s.id);
+        // Breakpoint states follow the owner's first session that has breakpoints.
+        let first = self.live_sessions().into_iter().find(|f| f.owner.key == s.owner.key && !f.core_dump).map(|f| f.id)
+            == Some(s.id);
         let idle = idle.into_iter().map(|(path, bps)| (path, Ok(unsent(&bps))));
         for (path, result) in files.into_iter().map(|(path, _)| path).zip(sent).chain(idle) {
             match result {
@@ -1851,7 +1921,8 @@ impl DebugManager {
                 // with `simctl launch --wait-for-debugger`) ends it too: detached, the app can be
                 // left stopped with the SIGTERM the run's Stop sent while it was traced, and the
                 // simulator then holds its launch (and the next one) forever.
-                let ends_debuggee = s.request == "launch" || (terminate && s.run.is_some() && is_native(&s.adapter));
+                let ends_debuggee =
+                    (s.request == "launch" && !s.core_dump) || (terminate && s.run.is_some() && is_native(&s.adapter));
                 let _ = s
                     .conn
                     .request_timeout(
@@ -1905,7 +1976,8 @@ impl DebugManager {
         }
         s.conn.close();
         self.session_closed(s);
-        if s.adapter == "delve" && s.spec.server_host.is_none() {
+        // An opened core dump built nothing: a `__debug_bin` there may be the program it belongs to.
+        if s.adapter == "delve" && s.spec.server_host.is_none() && !s.core_dump {
             let cwd = s.spec.cwd.clone();
             tokio::task::spawn_blocking(move || remove_delve_binaries(&cwd));
         }
@@ -2182,6 +2254,14 @@ impl DebugManager {
             let s = session.clone();
             frames = tokio::task::spawn_blocking(move || {
                 dotnet_symbols::annotate(&s, &raw, &mut frames);
+                frames
+            })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        }
+        if session.core_dump {
+            frames = tokio::task::spawn_blocking(move || {
+                annotate_core_dump_frames(&mut frames);
                 frames
             })
             .await
@@ -2624,6 +2704,40 @@ impl DebugManager {
         Ok(())
     }
 
+    /// Set Next Statement: moves the execution point of `thread_id` to `line` (0-based) of `path`
+    /// without running the code in between. The adapter reports the new place with a stop.
+    pub async fn set_next_statement(
+        &self,
+        s: DebugSessionId,
+        thread_id: i64,
+        path: PathBuf,
+        line: u32,
+    ) -> IdeResult<()> {
+        let session = self.session(s)?;
+        if !can_set_next_statement(&session) {
+            return Err(IdeError::unavailable(format!(
+                "debug adapter `{}` cannot set the next statement",
+                session.adapter
+            )));
+        }
+        session.check_thread(thread_id)?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let source = json!({ "path": session.adapter_path(&path), "name": name });
+        let body = session
+            .conn
+            .request_timeout("gotoTargets", json!({ "source": source, "line": line + 1 }), REQUEST_TIMEOUT)
+            .await?;
+        let target = body
+            .pointer("/targets/0/id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| IdeError::not_found(format!("no statement to continue from on line {}", line + 1)))?;
+        session
+            .conn
+            .request_timeout("goto", json!({ "threadId": thread_id, "targetId": target }), REQUEST_TIMEOUT)
+            .await?;
+        Ok(())
+    }
+
     /// `count` bytes (at most [`MAX_READ`]) from `offset` bytes after `memory_reference`, which
     /// comes from a variable, an evaluation result or an earlier read's address.
     pub async fn read_memory(
@@ -2814,6 +2928,20 @@ impl DebugManager {
         Ok(())
     }
 
+    /// Gives a java-debug session the backend that reloads classes jdtls did not compile.
+    pub fn set_class_redefiner(
+        &self,
+        s: DebugSessionId,
+        redefiner: Arc<dyn ide_jvm_inspect::ClassRedefiner>,
+    ) -> IdeResult<()> {
+        let session = self.session(s)?;
+        if session.ended.is_cancelled() {
+            return Err(no_session(s));
+        }
+        hot_swap::set_redefiner(&session, redefiner);
+        Ok(())
+    }
+
     /// Traces the stream chain `plan` (the JSON of `ide_streams::RealRunPlan`) while the program
     /// runs it, from `thread_id` stopped where the chain starts. Leaves the thread stopped right
     /// after the chain's terminal operation. `cancel` stops keeping records; the program runs on.
@@ -2836,9 +2964,10 @@ impl DebugManager {
     }
 
     /// HotSwap: reloads the classes compiled since the session started (or since the
-    /// last reload) into the debuggee. java-debug follows its own build deltas; java-analyzer
-    /// tracks the class files under the given output directories (its own recorded ones when
-    /// none are given) by their modification time and size.
+    /// last reload) into the debuggee. java-debug reloads what changed in the output directories of
+    /// the session's launch (or those given), and follows its own build deltas when there are none;
+    /// java-analyzer tracks the class files under the given output directories (its own recorded
+    /// ones when none are given) by their modification time and size.
     pub async fn redefine_classes(
         &self,
         s: DebugSessionId,
@@ -2864,6 +2993,10 @@ impl DebugManager {
             };
             let body = session.conn.request_timeout("redefineClasses", args, HOT_SWAP_TIMEOUT).await?;
             return Ok(java_analyzer_hot_swap_result(&body));
+        }
+        let paths = |list: Option<Vec<String>>| list.unwrap_or_default().into_iter().map(PathBuf::from).collect();
+        if let Some(result) = hot_swap::redefine(&session, paths(output_dirs), paths(class_files)).await? {
+            return Ok(result);
         }
         let body = session.conn.request_timeout("redefineClasses", json!({}), HOT_SWAP_TIMEOUT).await?;
         Ok(hot_swap_result(&body))

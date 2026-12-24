@@ -255,7 +255,7 @@ fn decompiled_file(
     // A second request for the same type may be writing too: each renames its own whole file.
     let tmp = tempfile::NamedTempFile::new_in(&dir)?;
     std::fs::write(tmp.path(), text)?;
-    tmp.persist(&file).map_err(|e| IdeError::internal(format!("{}: {}", file.display(), e.error)))?;
+    ide_core::replace::persist(tmp, &file).map_err(|e| IdeError::internal(format!("{}: {e}", file.display())))?;
     Ok(file)
 }
 

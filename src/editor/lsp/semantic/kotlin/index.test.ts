@@ -1,3 +1,4 @@
+import "./index";
 import { describe, expect, it } from "vitest";
 import { Text } from "@codemirror/state";
 import { Tree } from "@lezer/common";

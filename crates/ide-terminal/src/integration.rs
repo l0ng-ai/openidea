@@ -204,6 +204,19 @@ fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
     })
 }
 
+/// Whether `args` start an interactive PowerShell: options only, no command, file or console file.
+fn powershell_switches(args: &[String]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_ascii_lowercase().as_str() {
+            "-nologo" | "-noprofile" | "-nop" | "-noexit" | "-login" | "-l" | "-interactive" | "-sta" | "-mta" => {}
+            "-executionpolicy" | "-ex" | "-ep" if args.next().is_some() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Install shell integration and any trusted activation command before the first prompt.
 /// On failure leave the arguments untouched so activation can fall back to PTY input.
 pub(crate) fn apply(
@@ -214,7 +227,11 @@ pub(crate) fn apply(
 ) -> bool {
     if shell_name.eq_ignore_ascii_case("pwsh") || shell_name.eq_ignore_ascii_case("powershell") {
         if !args.is_empty() {
-            return false;
+            // A profile that queries the terminal can drop a line typed while it starts.
+            let Some(line) = activation.filter(|_| powershell_switches(args)) else { return false };
+            args.retain(|arg| !arg.eq_ignore_ascii_case("-NoExit"));
+            args.extend(["-NoExit".into(), "-Command".into(), line.into()]);
+            return true;
         }
         if !cfg!(windows) {
             let Some(line) = activation else { return false };
@@ -388,6 +405,24 @@ mod tests {
         assert!(apply("pwsh", &mut args, &mut BTreeMap::new(), Some(line)));
         let expected = if cfg!(windows) { format!("{POWERSHELL_INIT}; {line}") } else { line.into() };
         assert_eq!(&args[args.len() - 3..], ["-NoExit", "-Command", &expected]);
+    }
+
+    #[test]
+    fn powershell_options_keep_the_activation_in_the_startup_command() {
+        let line = "& 'Activate.ps1'";
+        let run = |args: &[&str]| {
+            let mut args: Vec<String> = args.iter().map(|&arg| arg.into()).collect();
+            let applied = apply("powershell", &mut args, &mut BTreeMap::new(), Some(line));
+            (applied, args)
+        };
+        let (applied, args) = run(&["-NoLogo", "-ExecutionPolicy", "Bypass", "-noexit"]);
+        assert!(applied);
+        assert_eq!(args, ["-NoLogo", "-ExecutionPolicy", "Bypass", "-NoExit", "-Command", line]);
+        for own in [&["-NoExit", "-Command", "ls"][..], &["-File", "x.ps1"], &["x.ps1"], &["-ExecutionPolicy"]] {
+            let (applied, args) = run(own);
+            assert!(!applied, "{own:?}");
+            assert_eq!(args, own);
+        }
     }
 
     #[test]

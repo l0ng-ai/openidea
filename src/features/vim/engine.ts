@@ -10,6 +10,7 @@ import { CodeMirror, Vim, getCM, vim } from "@replit/codemirror-vim";
 import { adjacentEditor, externalHistory, transientChange, reportInputMode, type EditorDocContext } from "@/editor/api";
 import { moveLookup } from "@/editor/lsp/completion";
 import { setContext } from "@/platform/context";
+import { isImeKey } from "@/platform/ime";
 import { strokeOf } from "@/platform/keymap";
 import { executeAction, getAction } from "@/platform/actions";
 import { showStatusInfo } from "@/workbench/contributions";
@@ -71,6 +72,8 @@ interface ImeComposition {
   before: string;
   /** Selection before the composition, to restore it afterwards. */
   selection: { anchor: number; head: number };
+  /** Whether the composition began in Visual mode (a selection in Normal mode is not Visual). */
+  visual: boolean;
   /** The text the IME committed. */
   ended: string | null;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -141,6 +144,7 @@ const imeHandlers = EditorView.domEventHandlers({
       to: range.to,
       before: view.state.sliceDoc(range.from, range.to),
       selection: { anchor: range.anchor, head: range.head },
+      visual: !!cm.state.vim.visualMode,
       ended: null,
       timer: undefined,
     });
@@ -232,8 +236,13 @@ function imeNextKey(view: EditorView, text: string): boolean {
 const imeInput = EditorView.inputHandler.of((view, _from, _to, text) => {
   if (imeNextKey(view, text) || vimKeyEcho(view, text)) return true;
   const composition = imeCompositions.get(view);
-  if (!composition) return false;
   const cm = getCM(view);
+  if (!composition) {
+    // Direct IME text outside a composition (Chinese punctuation, emoji, a candidate
+    // committed without preedit) has no Vim Normal-mode meaning.
+    if (cm?.state.vim && !cm.state.vim.insertMode && [...text].some((ch) => ch.charCodeAt(0) > 0x7f)) return true;
+    return false;
+  }
   if (cm?.state.vim && !cm.state.vim.insertMode && cm.state.vimPlugin) {
     cm.state.vimPlugin.useNextTextInput = false;
   }
@@ -283,12 +292,45 @@ const imeCleanup = ViewPlugin.define((view) => ({
 }));
 
 /**
+ * IME keys in Insert and Normal mode belong to the input method alone: Vim mappings (including
+ * insert-mode mappings such as `inoremap jk <Esc>`), the editor keymaps, popups and completion
+ * must not act on them, and the key must keep its native default action. Intercept in the capture
+ * phase on the editor root, before CodeMirror dispatches the event to its DOM handlers, without
+ * preventing the default. Visual mode is left unchanged.
+ */
+const imeKeyBoundary = ViewPlugin.define((view) => {
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!isImeKey(e) || !(e.target instanceof Node) || !view.contentDOM.contains(e.target)) return;
+    const vim = getCM(view)?.state.vim;
+    if (!vim) return;
+    // A Normal-mode composition selects its preedit text, which makes codemirror-vim enter
+    // Visual mode for the duration of the composition; only a composition that began in
+    // Visual mode is left to Vim.
+    const composition = imeCompositions.get(view);
+    if (vim.visualMode && (!composition || composition.visual)) return;
+    const control =
+      e.target instanceof Element
+        ? e.target.closest("input, textarea, select, button, [contenteditable='true']")
+        : null;
+    if (control && control !== view.contentDOM) return;
+    e.stopPropagation();
+  };
+  view.dom.addEventListener("keydown", onKeyDown, true);
+  return {
+    destroy() {
+      view.dom.removeEventListener("keydown", onKeyDown, true);
+    },
+  };
+});
+
+/**
  * IdeaVim's Escape: an open popup, lookup, find bar or template closes first
  * (the editor's Escape key bindings). In Insert mode one Escape also leaves
  * Insert mode. In Visual mode Escape always leaves Visual mode.
  */
 const escapeClosesPopupsFirst = EditorView.domEventHandlers({
   keydown(e, view) {
+    if (isImeKey(e)) return false;
     if (e.key !== "Escape" || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
     const vim = getCM(view)?.state.vim;
     if (vim?.visualMode) return false;
@@ -306,6 +348,7 @@ const escapeClosesPopupsFirst = EditorView.domEventHandlers({
  */
 const ideHandledKeys = EditorView.domEventHandlers({
   keydown(e, view) {
+    if (isImeKey(e)) return false;
     const stroke = strokeOf(e);
     if (!stroke) return false;
     const settings = useVimSettings.getState();
@@ -350,6 +393,7 @@ const LINE_MOTIONS: Record<string, 1 | -1> = { j: 1, ArrowDown: 1, k: -1, ArrowU
  */
 const lookupKeysInInsert = EditorView.domEventHandlers({
   keydown(e, view) {
+    if (isImeKey(e)) return false;
     if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || (e.code !== "KeyN" && e.code !== "KeyP")) return false;
     if (!getCM(view)?.state.vim?.insertMode || !moveLookup(view, e.code === "KeyN")) return false;
     e.preventDefault();
@@ -409,8 +453,8 @@ const modeTracker = (ctx?: EditorDocContext) =>
   });
 
 /**
- * WebKitGTK keeps the cursor layer's unfocused outline painted after a focus class change: the
- * focused block cursor then blinks between solid and hollow. Recreate the block cursor element
+ * WebKitGTK keeps the cursor layer's unfocused style painted after a focus class change: the
+ * focused block cursor then blinks between solid and hidden. Recreate the block cursor element
  * whenever focus changes, so the new element only ever has the current focus style.
  */
 function resetVimBlockCursor(view: EditorView) {
@@ -463,9 +507,10 @@ const vimTheme = EditorView.theme({
   "&.cm-focused > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor:not([style*='color: transparent'])": {
     color: "var(--bg-editor, var(--bg-island, var(--bg-app))) !important",
   },
+  // An unfocused editor shows no caret, as CodeMirror hides its native one; the package's hollow
+  // outline would otherwise stay visible at the last position when focus moves to a tool window.
   "&:not(.cm-focused) > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor": {
-    background: "none",
-    outline: `1px solid ${caret}`,
+    display: "none",
   },
   ".cm-vim-panel": {
     padding: "2px 10px",
@@ -492,6 +537,7 @@ export function vimExtension(ctx?: EditorDocContext): Extension {
   return [
     Prec.highest([
       vimInsert,
+      imeKeyBoundary,
       imeHandlers,
       imeKeydown,
       imeInput,

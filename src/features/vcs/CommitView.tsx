@@ -338,11 +338,18 @@ function ignoredFileCount(files: readonly FileStatus[]): string {
   return entries.join(" · ");
 }
 
+/**
+ * Staged Changes rows open their staged version only with the staging area on. View Options ›
+ * Group By Staging State lists them without it, and there they open the working file.
+ */
+const opensStagedVersion = (node: ChangeNode) => node.group === "staged" && stagingAreaOn();
+
 function jumpToChangeSource(node: ChangeNode) {
   if (!node.path || node.kind === "deleted") return;
   if (ignoredDirectory(node)) void executeAction("project.revealInFinder", node.path);
   else if (node.files[0]?.dir) return;
-  else if (node.group === "staged") void executeAction("vcs.showStagedVersion", node.path);
+  else if (opensStagedVersion(node)) void executeAction("vcs.showStagedVersion", node.path);
+  else if (node.files[0] && !onDisk(node.files[0])) return;
   else void editorService().openFile(node.path, { focus: true });
 }
 
@@ -363,9 +370,10 @@ export function jumpTargetsFor(nodes: readonly ChangeNode[]): JumpTarget[] {
   };
   for (const node of nodes) {
     if (node.group === "ignored") continue;
-    const staged = node.group === "staged";
+    const staged = opensStagedVersion(node);
     if (node.type === "file") {
-      if (node.path && node.kind !== "deleted" && !node.files[0]?.dir) push(node.path, staged);
+      const path = staged && node.kind !== "deleted" && !node.files[0]?.dir ? node.path : onDiskFilePath(node);
+      if (path) push(path, staged);
     } else {
       for (const file of node.files) {
         if (onDisk(file) && !file.dir && !file.path.endsWith("/")) push(file.path, staged);
@@ -414,6 +422,12 @@ export function doubleClickMenu(value: boolean | null | undefined): MenuItem[] {
   ];
 }
 
+/** Items other features add (e.g. Deployment) for the files still in the working tree. */
+function contributedItems(files: readonly FileStatus[]): MenuItem[] {
+  const items = menuGroupItems("changes", { paths: files.filter(onDisk).map((f) => stripSlash(f.path)) });
+  return items.length ? [{ kind: "separator" }, ...items] : [];
+}
+
 /** Context menu of a change list's header: the list's own actions, then the bulk ones on its files. */
 export function listMenu(id: string, active: boolean, files: readonly FileStatus[]): MenuItem[] {
   const paths = files.map((f) => stripSlash(f.path));
@@ -455,6 +469,7 @@ export function listMenu(id: string, active: boolean, files: readonly FileStatus
       : []),
     { kind: "separator" },
     { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: count === 1 }) },
+    ...contributedItems(files),
   ];
 }
 
@@ -667,9 +682,6 @@ export function nodeMenu(
             ]
           : []),
       ];
-  const contributed = menuGroupItems("changes", {
-    paths: files.filter(onDisk).map((f) => stripSlash(f.path)),
-  });
   return [
     ...(canRevertResolved(paths) ? [{ kind: "action" as const, action: "vcs.revertResolved", arg: paths }] : []),
     ...(conflicted.length
@@ -743,7 +755,7 @@ export function nodeMenu(
     { kind: "action", action: "vcs.annotate", arg: first?.path, label: annotateLabel(first?.path) },
     { kind: "separator" },
     { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: singleFile }) },
-    ...(contributed.length ? [{ kind: "separator" as const }, ...contributed] : []),
+    ...contributedItems(files),
   ];
 }
 
@@ -770,6 +782,8 @@ function StageButton({ node, leadSelected }: { node: ChangeNode; leadSelected: b
       title={label}
       size="small"
       className={clsx(styles.stageButton, leadSelected && styles.stageButtonLead)}
+      data-row-action=""
+      data-tooltip-delay="full"
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
@@ -886,7 +900,10 @@ function usePreviewDiff(tree: PreviewTree, path: string | null | undefined) {
  * (issue #1599).
  */
 function ChangesPanel() {
-  const runner = useCommitRunner(useIncludedCount());
+  const commit = useCommitRunner(useIncludedCount());
+  // After Fixup… / Squash Into…, the second button is Commit and Rebase.
+  const fixup = useCommit((s) => !!pendingFixup(s.message, s.fixupTarget));
+  const runner = { ...commit, canPush: commit.canPush && !fixup };
   const preview = useCommit((s) => s.commitDiffPreview);
   const path = useCommit((s) => (s.selection.length === 1 ? s.selection[0] : null));
   const selectionKey = useCommit((s) => (s.selectionKeys.length === 1 ? s.selectionKeys[0] : null));
@@ -1051,6 +1068,8 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
   const [collapsed, setCollapsed] = useState(() => new Set(loadCollapsed(storageKey)));
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const phone = useFormFactor((s) => s.formFactor === "phone");
+  // A clipped row breaks out on hover to show its whole content, so long-hover tooltips get in the way.
+  const expandOnHover = !phone;
   const treeRef = useRef<TreeHandle>(null);
   const viewRef = useRef<HTMLButtonElement>(null);
   // The modal dialog's tree publishes its own selection; the shared store may hold
@@ -1221,11 +1240,15 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
   const toggle = useCallback((nodes: ChangeNode[]) => {
     const files = filesOf(nodes);
     const { status: st, root: r } = useVcs.getState();
-    const cur = withListDefaults(st, r ?? "", useChangelists.getState().state, useCommit.getState().checks);
+    const { checks: own, dialogList: chosen } = useCommit.getState();
+    const lists = useChangelists.getState().state;
+    // The list chosen in the Commit dialog is included by default, active or not.
+    const others = chosen ? st.filter((f) => !inDialogList(f, r ?? "", lists, chosen)) : st;
+    const next = withListDefaults(others, r ?? "", lists, own);
+    const cur = chosen ? dialogListChecks(st, r ?? "", lists, own, chosen) : new Map(next);
     const includeByDefault = workflowSettings().vcs.commit.includeChangesByDefault;
     const agg = aggregateCheck(files, cur, includeByDefault);
     const target = agg.on === files.length && !agg.indeterminate ? "none" : "all";
-    const next = new Map(cur);
     for (const f of files)
       next.set(f.path, files.length === 1 ? toggledCheck(checkOf(f, cur, includeByDefault)) : target);
     useCommit.setState({ checks: next });
@@ -1360,10 +1383,12 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
         data-changes-tree={mode}
         onKeyDownCapture={(e) => {
           if (!runner || e.key !== "Enter" || e.defaultPrevented || isImeKey(e.nativeEvent)) return;
-          if (strokeOf(e.nativeEvent) !== hostBinding("Meta+Enter")) return;
+          const stroke = strokeOf(e.nativeEvent);
+          const push = stroke === normalizeBinding(hostBinding("Alt+Meta+Enter"));
+          if (!push && stroke !== hostBinding("Meta+Enter")) return;
           e.preventDefault();
           e.stopPropagation();
-          if (!e.repeat && runner.canCommit) void runner.run(false);
+          if (!e.repeat && (push ? runner.canPush : runner.canCommit)) void runner.run(push);
         }}
         onKeyDown={(e) => {
           if (e.defaultPrevented) return;
@@ -1423,7 +1448,10 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
       >
         <Tree<ChangeNode>
           handleRef={treeRef}
-          horizontalScroll={!phone}
+          horizontalScroll={expandOnHover}
+          flushRows
+          expandOnHover={expandOnHover}
+          rowActionSelector="[data-row-action]"
           roots={roots}
           getKey={(n) => n.key}
           getLabel={nodeText}
@@ -1464,14 +1492,15 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
           }}
           onContextMenu={(node, sel, e: MouseEvent) => {
             if (!node) return;
+            const owner = (e.target as Element).closest("[data-changes-tree]");
             if (node.type === "group" && node.changelist) {
-              showContextMenu(e, listMenu(node.changelist, !!node.active, node.files));
+              showContextMenu(e, listMenu(node.changelist, !!node.active, node.files), { owner });
               return;
             }
             const nodes = [...sel]
               .map((k) => byKey.get(k))
               .filter((n): n is ChangeNode => !!n && (n.group === "amend") === (node.group === "amend"));
-            showContextMenu(e, nodeMenu(nodes.length ? nodes : [node], repos, { roots }));
+            showContextMenu(e, nodeMenu(nodes.length ? nodes : [node], repos, { roots }), { owner });
           }}
           aria-label="Changes"
           empty={
@@ -1497,8 +1526,8 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                   n.type === "group" && n.changelist && n.active && styles.activeList,
                 )}
                 style={n.type === "file" && n.kind ? { color: KIND_COLOR[n.kind] } : undefined}
-                {...(n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
-                {...(repo && tooltipAttrs(n.label, undefined, true))}
+                {...(!expandOnHover && n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
+                {...(!expandOnHover && repo && tooltipAttrs(n.label, undefined, true))}
               >
                 {/* Speed-search matches light up as you type (IDEA's speed search);
                     without a query the plain text keeps the row's original DOM. */}
@@ -1592,7 +1621,8 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                 )}
                 {...dnd}
                 {...tooltipAttrs(n.warning)}
-                data-tooltip-clipped={n.type === "file" ? n.relPath : undefined}
+                data-no-tooltip={expandOnHover ? "" : undefined}
+                data-tooltip-clipped={!expandOnHover && n.type === "file" ? n.relPath : undefined}
               >
                 {checkable(n) && (
                   <CheckMark
@@ -1745,6 +1775,8 @@ export interface CommitRunner {
   emptyError: boolean;
   /** Whether the Commit buttons are enabled. */
   canCommit: boolean;
+  /** Whether Commit and Push… is enabled. */
+  canPush: boolean;
   run: (push: boolean, rebaseFixup?: boolean) => Promise<void>;
 }
 
@@ -1756,6 +1788,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   const amend = useCommit((s) => s.amend);
   const git = useCommitTargetsGit();
   const merging = useVcs((s) => s.branch?.operation === "merge");
+  const remoteBusy = useVcs((s) => !!s.remoteBusy);
   const [emptyError, setEmptyError] = useState(false);
   // The message also changes outside the field: history, Amend, a finished commit.
   useEffect(
@@ -1766,7 +1799,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
     [],
   );
   const busy = useCommit((s) => !!s.operation);
-  const loadingAmend = useCommit((s) => s.amend && s.amendPreview?.status === "loading");
+  const loadingAmend = useCommit((s) => s.amend && (s.amendLoading || s.amendPreview?.status === "loading"));
   const scope = useStagedRepositoryScope();
   const excluded = useCommit((s) => s.excludedStagedRepos);
   const hasRepository = !scope || [...scope].some((repo) => !excluded.has(repo));
@@ -1780,17 +1813,15 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
     if (fixup && !committed.some((entry) => entry.continuedApply)) void rebaseAfterFixup(fixup);
     else if (push) void pushAfterCommit(committed);
   };
-  return {
-    emptyError,
-    canCommit:
-      hasAvailableRepo &&
-      hasRepository &&
-      (included > 0 || amend || merging) &&
-      !busy &&
-      !loadingAmend &&
-      (!amend || git),
-    run,
-  };
+  const canCommit =
+    hasAvailableRepo &&
+    hasRepository &&
+    (included > 0 || amend || merging) &&
+    !busy &&
+    !loadingAmend &&
+    (!amend || git);
+  // A Subversion commit already is on the server: there is nothing to push.
+  return { emptyError, canCommit, canPush: canCommit && git && !remoteBusy, run };
 }
 
 /** Amend, message history and the message field with its inspections and failed checks. */
@@ -1811,6 +1842,8 @@ export function CommitMessageField({
 }) {
   const git = useCommitTargetsGit();
   const message = useCommit((s) => s.message);
+  const root = useVcs((s) => s.root);
+  const messageChangelist = useCommit((s) => s.messageChangelist);
   const amend = useCommit((s) => s.amend);
   const focusTick = useCommit((s) => s.focusTick);
   const messageFocus = useCommit((s) => s.messageFocus);
@@ -1939,6 +1972,7 @@ export function CommitMessageField({
           lineHeight: editor?.lineHeight ? `${editor.lineHeight}px` : undefined,
         }}
         value={message}
+        historyKey={JSON.stringify([root, messageChangelist])}
         placeholder={tx("Commit Message")}
         ariaLabel={tx("Commit message")}
         ariaControls={completion.listboxId}
@@ -1976,7 +2010,7 @@ export function CommitMessageField({
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
-            if (runner.canCommit) void runner.run(e.altKey);
+            if (e.altKey ? runner.canPush : runner.canCommit) void runner.run(e.altKey);
             return true;
           }
           return false;
@@ -2093,7 +2127,6 @@ function CommitPanel({ runner }: { runner: CommitRunner }) {
   const amend = useCommit((s) => s.amend);
   const author = useCommit((s) => s.author.trim());
   const authorDate = useCommit((s) => s.authorDate);
-  const remoteBusy = useVcs((s) => s.remoteBusy);
   const blocked = useCommit((s) => !!s.checkResult?.blocked && !s.checkResult.stale);
   const optionsRef = useRef<HTMLButtonElement>(null);
   const authorRef = useRef<HTMLButtonElement>(null);
@@ -2171,7 +2204,7 @@ function CommitPanel({ runner }: { runner: CommitRunner }) {
           git && (
             <Button
               className={styles.pushButton}
-              disabled={!canCommit || !!remoteBusy}
+              disabled={!runner.canPush}
               onClick={() => void runner.run(true)}
               title={`${tx(commitAndPushLabel(amend))} (${formatBinding(hostBinding("Alt+Meta+Enter"))})`}
             >
