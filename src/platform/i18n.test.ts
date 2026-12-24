@@ -437,6 +437,7 @@ describe("catalogs", () => {
     "CSS",
     "JSON",
     "JSON Schema",
+    "JSON Schema URL",
     "YAML",
     "XML",
     "Maven",
