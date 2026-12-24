@@ -9243,5 +9243,6 @@
   "Saved to": "Saved to",
   "Cannot save the response": "Cannot save the response",
   "Saved response to {path}": "Saved response to {path}",
-  "Convert triple-quoted string to single-quoted string": "Convert triple-quoted string to single-quoted string"
+  "Convert triple-quoted string to single-quoted string": "Convert triple-quoted string to single-quoted string",
+  "Applies to this device only.": "Applies to this device only."
 }

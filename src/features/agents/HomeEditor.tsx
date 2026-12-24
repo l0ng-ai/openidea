@@ -431,7 +431,6 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           mentions={mentions}
           className={docked ? styles.dockedComposer : styles.composer}
           autoFocus={shown && !phone}
-          showDraft={!!phone && canSend(composer)}
           placeholder={docked ? "Describe a task…" : "Describe a task. @ for files, / for commands"}
           root={root}
           projectRoot={root}
