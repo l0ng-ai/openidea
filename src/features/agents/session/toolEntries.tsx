@@ -16,7 +16,7 @@ import { referenceHover } from "../ReferenceChip";
 import { useRevealedText } from "../reveal";
 import { toolDuration, toolRun } from "../timeline";
 import { cancelTask, useAgents } from "../store";
-import { isExternalWorktreeChange } from "../worktreePath";
+import { isReadOnlyChange } from "../worktreePath";
 import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
 import { EditPreview } from "./EditPreview";
 import { Fold } from "./Folds";
@@ -347,7 +347,7 @@ export function EditCards({
                 }}
               />
             )}
-            {canQuickReview && !isExternalWorktreeChange(task, liveChange, projectRoot) && (
+            {canQuickReview && !isReadOnlyChange(task, liveChange, projectRoot) && (
               <IconButton
                 size="small"
                 icon="revert"

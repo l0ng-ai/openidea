@@ -60,8 +60,7 @@ import {
 } from "../diffReviewComments";
 import {
   claudeWorktreeLabel,
-  isExternalWorktreeChange,
-  isExternalWorktreeTask,
+  isReadOnlyChange,
   isWorktreeSession,
   sameClaudeWorktree,
   sameFolder,
@@ -368,7 +367,6 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   );
   const rollbackExpired = scope === "turn" ? !!expired?.turns && turnCount <= expired.turns : !!expired?.baseline;
   const project = useProject((s) => s.project);
-  const externalWorktree = isExternalWorktreeTask(task, project?.root);
   const isWorktree = isWorktreeSession(task, project?.root);
   const head = useLocalHead(
     !isWorktree ? task.status : null,
@@ -418,19 +416,19 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     [showingRecorded, extraRecorded, changes, commits, grouped, task.projectRoot, project?.root],
   );
   const rowByKey = useMemo(() => indexChangeRows(rows), [rows]);
-  // Only non-external working files roll back; commits, recorded history, and external worktrees don't.
+  // Only non-read-only working files roll back; commits, recorded history, and read-only rows don't.
   const rollbackable = useMemo(() => {
     const out = new Map<string, AgentChange>();
     const walk = (row: ChangeRow) => {
       if (row.type === "file") {
-        if (!row.commit && !isExternalWorktreeChange(task, row.change, project?.root)) out.set(row.key, row.change);
+        if (!row.commit && !isReadOnlyChange(task, row.change, project?.root)) out.set(row.key, row.change);
       } else if (row.type !== "commit" && row.type !== "recorded") row.children.forEach(walk);
     };
     rows.forEach(walk);
     return out;
   }, [rows, task, project?.root]);
-  const hasExternalWorktreeChanges = Boolean(changes?.some((c) => isExternalWorktreeChange(task, c, project?.root)));
-  const showRollback = !externalWorktree && (!hasExternalWorktreeChanges || rollbackable.size > 0);
+  const hasReadOnlyChanges = Boolean(changes?.some((c) => isReadOnlyChange(task, c, project?.root)));
+  const showRollback = !hasReadOnlyChanges || rollbackable.size > 0;
   // Selection keys that no longer name a working file (a commit's file, a stale row) don't count.
   const picked = [...selected].flatMap((key) => rollbackable.get(key) ?? []);
   const added = showingRecorded
@@ -474,7 +472,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     try {
       const relPaths = explicit
         ? explicit.map((c) => c.relPath)
-        : picked.length || hasExternalWorktreeChanges
+        : picked.length || hasReadOnlyChanges
           ? targetList.map((c) => c.relPath)
           : null;
       await rollbackChanges(task.id, relPaths, scope === "turn" ? "lastTurn" : grouped ? "group" : "sinceStart");
@@ -781,7 +779,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                 leaf.type === "file" && !leaf.commit ? [leaf.change] : [],
               );
               const rollbackTargets = workingTargets.filter(
-                (change) => !isExternalWorktreeChange(diffTask, change, project?.root),
+                (change) => !isReadOnlyChange(diffTask, change, project?.root),
               );
               if (workingTargets.length && (diffTask.isolation === "worktree" || rollbackTargets.length > 0)) {
                 menuItems.push({ kind: "separator" });

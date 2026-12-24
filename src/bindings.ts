@@ -4695,6 +4695,11 @@ export type AgentChange = {
 	oldPath: string | null,
 	/**  The repository the file is in, when the task's project holds nested repositories. */
 	repo: IpcPath | null,
+	/**
+	 *  True when this change is shown for inspection only (for example, pre-existing or branch
+	 *  changes in an external linked worktree) and cannot be rolled back by this task.
+	 */
+	readOnly?: boolean,
 };
 
 /**  A task's uncommitted files and the commits made since it started. */

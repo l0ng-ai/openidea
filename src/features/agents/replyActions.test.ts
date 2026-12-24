@@ -107,7 +107,7 @@ describe("reply turns", () => {
     expect(replyOperations(noRollback, { turn: 0, prompt, steered: false }, 2).fork).toBe(false);
   });
 
-  it("disables regenerate (file rollback) on external linked worktree tasks while keeping fork", () => {
+  it("keeps regenerate and fork enabled on external linked worktree tasks", () => {
     const extWt = {
       ...task,
       isolation: "local" as const,
@@ -115,8 +115,8 @@ describe("reply turns", () => {
       branch: "worktree-agent-ae25bd8706bde6c50",
       projectRoot: "/repo",
     };
-    expect(replyOperations(extWt, { turn: 0, prompt, steered: false }, 1, "/repo")).toEqual({
-      regenerate: false,
+    expect(replyOperations(extWt, { turn: 0, prompt, steered: false }, 1)).toEqual({
+      regenerate: true,
       fork: true,
     });
   });

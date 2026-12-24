@@ -1116,6 +1116,7 @@ fn changes_in_repo(repo: &Repo, base: &str) -> IdeResult<Vec<AgentChange>> {
                 removed,
                 old_path: f.old_path,
                 repo: None,
+                read_only: false,
             }
         })
         .collect();
@@ -1150,6 +1151,7 @@ fn rename_sources(cwd: &Path, rev: &str) -> IdeResult<BTreeMap<String, AgentChan
                 removed: 0,
                 old_path: None,
                 repo: None,
+                read_only: false,
             };
             Some((f.path, source))
         })
@@ -1158,7 +1160,16 @@ fn rename_sources(cwd: &Path, rev: &str) -> IdeResult<BTreeMap<String, AgentChan
 
 fn added(path: IpcPath, rel_path: String) -> AgentChange {
     let added = std::fs::read_to_string(&*path).map_or(0, |t| t.lines().count() as u32);
-    AgentChange { path, rel_path, kind: ChangeKind::Added, added, removed: 0, old_path: None, repo: None }
+    AgentChange {
+        path,
+        rel_path,
+        kind: ChangeKind::Added,
+        added,
+        removed: 0,
+        old_path: None,
+        repo: None,
+        read_only: false,
+    }
 }
 
 /// The commits from `base` (exclusive) to `head` (inclusive) in `cwd`, newest first, each
@@ -1195,6 +1206,7 @@ pub(crate) fn commits(cwd: &Path, base: &str, head: &str) -> IdeResult<Vec<Agent
                     removed,
                     old_path: f.old_path,
                     repo: None,
+                    read_only: false,
                 }
             })
             .collect();
@@ -1240,6 +1252,7 @@ fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Where a task works and what its changes are measured against.
+#[derive(Clone)]
 pub(crate) enum TaskBase {
     /// A worktree of its own: everything since the commit it was created from, the agent's
     /// own commits included.
@@ -1299,10 +1312,13 @@ impl TaskBase {
             let p = ide_core::canonicalize(&c.path.0).unwrap_or_else(|_| c.path.0.clone());
             !wt_roots.iter().any(|(lex, canon)| c.path.0.starts_with(lex) || p.starts_with(canon))
         });
-        let wt_changes = filter_worktree_changes(
+        let mut wt_changes = filter_worktree_changes(
             without_untouched(nested_claude_worktree_changes(&base_root, &wt_roots)?, before),
             touched,
         );
+        for c in &mut wt_changes {
+            c.read_only = true;
+        }
         if !wt_changes.is_empty() {
             if !has_nested_repos {
                 for c in &mut out {
@@ -3544,6 +3560,7 @@ pub(crate) fn compare_turn(
                         old_path: None,
                         repo: None,
                         path: IpcPath(path),
+                        read_only: false,
                     });
                     continue;
                 }
@@ -3575,6 +3592,7 @@ pub(crate) fn compare_turn(
             old_path: None,
             repo: None,
             path: IpcPath(path),
+            read_only: false,
         });
     }
     out

@@ -4363,9 +4363,6 @@ impl AgentManager {
         };
         let guard = BusyGuard(task.clone());
         // Read and checked before anything changes: a file that can't go back stops it all.
-        if files {
-            ensure_not_external_worktree(&task, "file rollback in an external worktree is not supported yet").await?;
-        }
         let planned = if files { self.plan_rewind(&task, turns as usize, starts.len()).await? } else { Vec::new() };
         let (had_previous_agents, has_session, provider) = {
             let s = task.state.lock();
@@ -5934,13 +5931,35 @@ impl AgentManager {
                     Some(wc) => {
                         Ok((backend_changes::changes(wc, &before, saved.as_deref(), touched.as_deref())?, None))
                     }
-                    None => match resolve_effective_base(&project_root, at, touched, trust.as_deref()) {
-                        EffectiveBase::Untrusted => Ok((Vec::new(), None)),
-                        EffectiveBase::Resolved { base: at, touched, linked } => {
-                            let touched = merge_claude_worktree_paths(&project_root, at.cwd(), touched, &raw_wt_paths);
-                            Ok((at.changes_with_worktrees(&before, touched.as_deref(), trust.as_deref())?, linked))
+                    None => {
+                        let orig_at = at.clone();
+                        let orig_touched = touched.clone();
+                        match resolve_effective_base(&project_root, at, touched, trust.as_deref()) {
+                            EffectiveBase::Untrusted => Ok((Vec::new(), None)),
+                            EffectiveBase::Resolved { base: at, touched, linked } => {
+                                let touched =
+                                    merge_claude_worktree_paths(&project_root, at.cwd(), touched, &raw_wt_paths);
+                                let mut listed =
+                                    at.changes_with_worktrees(&before, touched.as_deref(), trust.as_deref())?;
+                                if linked.is_some() {
+                                    // Keep branch-wide and pre-existing worktree changes read-only;
+                                    // only files `rollback_changes` would accept stay revertable.
+                                    let rollbackable: HashSet<String> = match orig_touched.as_deref() {
+                                        Some(t) if t.is_empty() => HashSet::new(),
+                                        other => {
+                                            orig_at.changes(&before, other)?.into_iter().map(|c| c.rel_path).collect()
+                                        }
+                                    };
+                                    for c in &mut listed {
+                                        if !rollbackable.contains(&c.rel_path) {
+                                            c.read_only = true;
+                                        }
+                                    }
+                                }
+                                Ok((listed, linked))
+                            }
                         }
-                    },
+                    }
                 })
                 .await?;
                 if let Some(wt) = backfill {
@@ -5969,12 +5988,44 @@ impl AgentManager {
                         let uncommitted = backend_changes::changes(wc, &before, saved.as_deref(), touched.as_deref())?;
                         return Ok((AgentChanges { uncommitted, commits: Vec::new() }, None));
                     }
+                    let orig_at = at.clone();
+                    let orig_touched = touched.clone();
                     match resolve_effective_base(&project_root, at, touched, trust.as_deref()) {
                         EffectiveBase::Untrusted => Ok((AgentChanges::default(), None)),
                         EffectiveBase::Resolved { base: at, touched, linked } => {
                             let touched = merge_claude_worktree_paths(&project_root, at.cwd(), touched, &raw_wt_paths);
                             let mut grouped = at.grouped_changes(&before)?;
                             grouped.uncommitted = worktree::made_by_task(grouped.uncommitted, touched.as_deref());
+                            if linked.is_some() {
+                                let rollbackable: HashSet<String> = match orig_touched.as_deref() {
+                                    Some(t) if t.is_empty() => HashSet::new(),
+                                    other => {
+                                        if worktree::spans_repos(orig_at.cwd()) {
+                                            worktree::made_by_task(orig_at.grouped_changes(&before)?.uncommitted, other)
+                                                .into_iter()
+                                                .map(|c| c.rel_path)
+                                                .collect()
+                                        } else {
+                                            grouped
+                                                .uncommitted
+                                                .iter()
+                                                .filter(|c| {
+                                                    other.is_none_or(|t| {
+                                                        t.contains(&c.rel_path)
+                                                            || c.old_path.as_ref().is_some_and(|old| t.contains(old))
+                                                    })
+                                                })
+                                                .map(|c| c.rel_path.clone())
+                                                .collect()
+                                        }
+                                    }
+                                };
+                                for c in &mut grouped.uncommitted {
+                                    if !rollbackable.contains(&c.rel_path) {
+                                        c.read_only = true;
+                                    }
+                                }
+                            }
                             Ok((grouped, linked))
                         }
                     }
@@ -6445,13 +6496,20 @@ impl AgentManager {
                 dropped_changed,
             )
         };
+        let project_root = task.project_root();
+        let trust = self.shared.repo_trust.read().clone();
         let Some(start) = start else {
             // The task's own start is the first turn's.
             if turn == 0 {
                 let at = task.base();
                 return checkout(&self.shared, at.cwd().to_path_buf(), move |wc| match wc {
                     Some(wc) => backend_changes::plan_restore(wc, &before, saved.as_deref(), touched.as_deref(), None),
-                    None => worktree::plan_restore(&at, &before, saved.as_deref(), touched.as_deref()),
+                    None => {
+                        if is_external_cwd_untrusted(&project_root, at.cwd(), trust.as_deref()) {
+                            return Err(IdeError::invalid("Git repository is not trusted"));
+                        }
+                        worktree::plan_restore(&at, &before, saved.as_deref(), touched.as_deref())
+                    }
                 })
                 .await;
             }
@@ -6461,6 +6519,9 @@ impl AgentManager {
         };
         let dir = task.turn_dir();
         checkout(&self.shared, cwd.clone(), move |wc| {
+            if wc.is_none() && is_external_cwd_untrusted(&project_root, &cwd, trust.as_deref()) {
+                return Err(IdeError::invalid("Git repository is not trusted"));
+            }
             let mut changed = match wc {
                 Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
                 None => worktree::changed_in_turn(&cwd, &start)?.1,
@@ -6549,13 +6610,14 @@ impl AgentManager {
         if task.state.lock().busy {
             return Err(IdeError::invalid("the agent is working: stop it before rolling back its changes"));
         }
-        ensure_not_external_worktree(&task, "file rollback in an external worktree is not supported yet").await?;
         if view == AgentChangesView::LastTurn {
             return self.rollback_turn(&task, rel_paths).await;
         }
         if task.state.lock().task.baseline_checkpoint_expired() {
             return Err(IdeError::unavailable(checkpoint_retention::EXPIRED));
         }
+        let project_root = task.project_root();
+        let trust = self.shared.repo_trust.read().clone();
         let at = task.base();
         let (before, saved, touched, is_local) = {
             let s = task.state.lock();
@@ -6568,6 +6630,9 @@ impl AgentManager {
         };
         let cwd_for_claims = at.cwd().to_path_buf();
         let (base_root, restamped, restored) = checkout(&self.shared, cwd_for_claims.clone(), move |wc| {
+            if wc.is_none() && is_external_cwd_untrusted(&project_root, &cwd_for_claims, trust.as_deref()) {
+                return Err(IdeError::invalid("Git repository is not trusted"));
+            }
             let base_root =
                 wc.map(|w| w.root().to_path_buf()).unwrap_or_else(|| worktree::baseline_root(&cwd_for_claims));
             if let Some(wc) = wc {
@@ -6648,9 +6713,14 @@ impl AgentManager {
                 s.turn_start_seq,
             )
         };
+        let project_root = task.project_root();
+        let trust = self.shared.repo_trust.read().clone();
         let dir = task.turn_dir();
         let task_for_read = task.clone();
         let (base_root, restamped, restored) = checkout(&self.shared, cwd.clone(), move |wc| {
+            if wc.is_none() && is_external_cwd_untrusted(&project_root, &cwd, trust.as_deref()) {
+                return Err(IdeError::invalid("Git repository is not trusted"));
+            }
             let base_root = wc.map(|w| w.root().to_path_buf()).unwrap_or_else(|| worktree::baseline_root(&cwd));
             let mut changed = match &turn.changed {
                 Some(changed) => changed.clone(),
@@ -13697,8 +13767,9 @@ fn sync_claude_worktree_paths(s: &mut TaskState) -> bool {
     added
 }
 
-/// Refuses write operations on external linked Git worktrees (`isolation == Isolation::Local` with
-/// `cwd` in a linked worktree distinct from `project_root`) while external worktrees are read-only.
+/// Refuses unmanaged checkout operations (such as switching branches) on external linked Git
+/// worktrees (`isolation == Isolation::Local` with `cwd` in a linked worktree distinct from
+/// `project_root`).
 async fn ensure_not_external_worktree(task: &Arc<Task>, message: &'static str) -> IdeResult<()> {
     let (isolation, cwd) = {
         let s = task.state.lock();

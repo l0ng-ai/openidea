@@ -110,7 +110,7 @@ import { useNow } from "./shared";
 import { useSwarmMentions } from "../swarmMentions";
 import { stripSwarmCommand } from "../swarm";
 import { SwarmToggle, useSwarmAvailable } from "../SwarmToggle";
-import { isExternalWorktreeChange } from "../worktreePath";
+import { isReadOnlyChange } from "../worktreePath";
 import { PlanList, WorkingSubagents } from "./toolEntries";
 
 const SWARM_HINT = "<task>";
@@ -336,7 +336,7 @@ function ActivityBar({
 
   const changeCount = changes?.length ?? 0;
   const rollbackableChanges = useMemo(
-    () => (changes ?? []).filter((c) => !isExternalWorktreeChange(task, c, projectRoot)),
+    () => (changes ?? []).filter((c) => !isReadOnlyChange(task, c, projectRoot)),
     [changes, task, projectRoot],
   );
   const commitCount = commits.length;
@@ -609,7 +609,7 @@ function ActivityBar({
                       onClick={() => void acceptTaskFile(task, c.relPath)}
                     />
                   )}
-                  {!isExternalWorktreeChange(task, c, projectRoot) && (
+                  {!isReadOnlyChange(task, c, projectRoot) && (
                     <IconButton
                       size="small"
                       icon="revert"

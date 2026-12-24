@@ -6368,7 +6368,8 @@ async fn imported_claude_worktree_session_reads_branch_commits_and_changes_witho
     let mgr = manager(&root, Arc::new(FakeAgent::default()));
     let _down = ShutDown(&mgr);
     let repos = ide_vcs::Repos::discover(&root, &|_| false).unwrap();
-    mgr.set_repos_hook(Arc::new(move |_| Some(repos.clone())));
+    let root_for_hook = root.clone();
+    mgr.set_repos_hook(Arc::new(move |cwd| (cwd == root_for_hook).then(|| repos.clone())));
     plant_claude_session_in(&mgr, &root, &wt, NATIVE_SOURCE);
 
     let task = mgr.import_session("claude", NATIVE_SOURCE).unwrap();
@@ -6382,11 +6383,20 @@ async fn imported_claude_worktree_session_reads_branch_commits_and_changes_witho
     assert!(rels.contains("tests/committed.py"), "expected worktree commit in changes: {rels:?}");
     assert!(rels.contains("tests/test_web_x.py"), "expected uncommitted edit in changes: {rels:?}");
     assert!(rels.contains("tests/new_case.py"), "expected untracked file in changes: {rels:?}");
+    assert!(
+        changes.iter().all(|c| c.read_only),
+        "pre-existing and branch changes before any local turn must be read_only: {changes:?}"
+    );
 
     let grouped = mgr.grouped_changes(&task.id).await.unwrap();
     let uncommitted: BTreeSet<_> = grouped.uncommitted.iter().map(|c| c.rel_path.as_str()).collect();
     assert!(uncommitted.contains("tests/test_web_x.py"), "expected uncommitted edit: {uncommitted:?}");
     assert!(uncommitted.contains("tests/new_case.py"), "expected untracked file: {uncommitted:?}");
+    assert!(
+        grouped.uncommitted.iter().all(|c| c.read_only),
+        "pre-existing uncommitted files must be read_only in grouped view: {:?}",
+        grouped.uncommitted
+    );
     assert_eq!(grouped.commits.len(), 1);
     assert_eq!(grouped.commits[0].summary, "worktree commit");
 
@@ -6394,10 +6404,12 @@ async fn imported_claude_worktree_session_reads_branch_commits_and_changes_witho
         mgr.base_text(&task.id, wt.join("tests/test_web_x.py"), AgentChangesView::SinceStart).await.unwrap();
     assert_eq!(base_text.as_deref(), Some("def test_a():\n    assert True\n"));
 
-    // Read-only guarantee: rollback, turn rewind with files, and checkout are refused on external worktrees.
-    assert!(mgr.rollback_changes(&task.id, None, AgentChangesView::SinceStart).await.is_err());
-    assert!(mgr.rollback_changes(&task.id, None, AgentChangesView::LastTurn).await.is_err());
+    // Branch checkout stays refused on external worktrees; rollback with empty `touched` leaves all
+    // pre-existing and branch changes untouched.
     assert!(mgr.checkout_branch(&task.id, "other-branch", true).await.is_err());
+    mgr.rollback_changes(&task.id, None, AgentChangesView::SinceStart).await.unwrap();
+    mgr.rollback_changes(&task.id, None, AgentChangesView::Group).await.unwrap();
+    mgr.rollback_changes(&task.id, None, AgentChangesView::LastTurn).await.unwrap();
     {
         let h = mgr.task(&task.id).unwrap();
         h.state.lock().history.conversation.main.entries.push(AgentEntry::User {
@@ -6414,7 +6426,7 @@ async fn imported_claude_worktree_session_reads_branch_commits_and_changes_witho
             turn_tokens: None,
         });
     }
-    assert!(mgr.rollback(&task.id, 0, true).await.is_err());
+    mgr.rollback(&task.id, 0, true).await.unwrap();
     assert_eq!(std::fs::read_to_string(wt.join("tests/test_web_x.py")).unwrap(), "def test_a():\n    assert 1 == 1\n");
     assert_eq!(std::fs::read_to_string(wt.join("tests/new_case.py")).unwrap(), "def test_b():\n    pass\n");
     assert!(wt.join("tests/committed.py").is_file());
@@ -6432,6 +6444,110 @@ async fn imported_claude_worktree_session_reads_branch_commits_and_changes_witho
 
     // A plain subfolder inside the main checkout is NOT treated as an external linked worktree.
     assert!(worktree::inspect_linked_worktree(&root, &root.join("tests")).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imported_claude_worktree_session_rolls_back_only_files_changed_by_its_own_turns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let root = base.join("repo");
+    let wt = root.join(".claude/worktrees/agent-rollback");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/first.txt"), "v1\n").unwrap();
+    std::fs::write(root.join("src/already.txt"), "v1\n").unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "initial"]);
+    git(&root, &["worktree", "add", "-q", "-b", "worktree-agent-rollback", wt.to_str().unwrap()]);
+    // Pre-existing worktree changes: one committed on the branch, one dirty uncommitted.
+    std::fs::write(wt.join("src/branch_only.txt"), "branch\n").unwrap();
+    git(&wt, &["add", "src/branch_only.txt"]);
+    git(&wt, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "branch work"]);
+    std::fs::write(wt.join("src/already.txt"), "already-dirty\n").unwrap();
+
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&root, agent.clone());
+    let _down = ShutDown(&mgr);
+    let repos = ide_vcs::Repos::discover(&root, &|_| false).unwrap();
+    let root_for_hook = root.clone();
+    mgr.set_repos_hook(Arc::new(move |cwd| (cwd == root_for_hook).then(|| repos.clone())));
+    plant_claude_session_in(&mgr, &root, &wt, NATIVE_SOURCE);
+
+    let task = mgr.import_session("claude", NATIVE_SOURCE).unwrap();
+    let handle = mgr.task(&task.id).unwrap();
+
+    let run_edit_turn = |expected_prompts: usize, content: &'static str| {
+        let agent = agent.clone();
+        let mgr = &mgr;
+        let handle = handle.clone();
+        let wt = wt.clone();
+        let task_id = task.id.clone();
+        async move {
+            agent.go.store(0, Ordering::Release);
+            mgr.prompt(&task_id, AgentPrompt { text: "hold".into(), ..Default::default() }, false).await.unwrap();
+            until(|| {
+                agent.prompts.lock().len() >= expected_prompts
+                    && handle.state.lock().history.turns.last().is_some_and(Option::is_some)
+            })
+            .await;
+            std::fs::write(wt.join("src/first.txt"), content).unwrap();
+            agent.go.store(1, Ordering::Release);
+            wait_for(mgr, &task_id, AgentStatus::Ready).await;
+        }
+    };
+
+    // Turn 1 edits `src/first.txt` while `src/already.txt` was already modified and `src/branch_only.txt`
+    // was already committed on the worktree branch.
+    run_edit_turn(1, "turn-1\n").await;
+
+    let changes = mgr.changes(&task.id).await.unwrap();
+    let by_rel: HashMap<&str, bool> = changes.iter().map(|c| (c.rel_path.as_str(), c.read_only)).collect();
+    assert_eq!(by_rel.get("src/first.txt"), Some(&false), "turn-edited file must be revertable: {changes:?}");
+    assert_eq!(by_rel.get("src/already.txt"), Some(&true), "pre-existing dirty file must be read_only: {changes:?}");
+    assert_eq!(by_rel.get("src/branch_only.txt"), Some(&true), "branch commit file must be read_only: {changes:?}");
+
+    let grouped = mgr.grouped_changes(&task.id).await.unwrap();
+    let grouped_ro: HashMap<&str, bool> =
+        grouped.uncommitted.iter().map(|c| (c.rel_path.as_str(), c.read_only)).collect();
+    assert_eq!(grouped_ro.get("src/first.txt"), Some(&false));
+    assert_eq!(grouped_ro.get("src/already.txt"), Some(&true));
+
+    let turn_changes = mgr.turn_changes(&task.id).await.unwrap();
+    assert_eq!(turn_changes.iter().map(|c| c.rel_path.as_str()).collect::<Vec<_>>(), ["src/first.txt"]);
+    assert!(!turn_changes[0].read_only);
+
+    // 1. SinceStart rollback puts back ONLY `src/first.txt`, leaving `src/already.txt` and `src/branch_only.txt`.
+    mgr.rollback_changes(&task.id, None, AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(std::fs::read_to_string(wt.join("src/first.txt")).unwrap(), "v1\n");
+    assert_eq!(std::fs::read_to_string(wt.join("src/already.txt")).unwrap(), "already-dirty\n");
+    assert_eq!(std::fs::read_to_string(wt.join("src/branch_only.txt")).unwrap(), "branch\n");
+
+    // 2. Group rollback puts back ONLY `src/first.txt`.
+    run_edit_turn(2, "turn-2\n").await;
+    mgr.rollback_changes(&task.id, None, AgentChangesView::Group).await.unwrap();
+    assert_eq!(std::fs::read_to_string(wt.join("src/first.txt")).unwrap(), "v1\n");
+    assert_eq!(std::fs::read_to_string(wt.join("src/already.txt")).unwrap(), "already-dirty\n");
+
+    // 3. LastTurn rollback puts back ONLY `src/first.txt`.
+    run_edit_turn(3, "turn-3\n").await;
+    mgr.rollback_changes(&task.id, None, AgentChangesView::LastTurn).await.unwrap();
+    assert_eq!(std::fs::read_to_string(wt.join("src/first.txt")).unwrap(), "v1\n");
+    assert_eq!(std::fs::read_to_string(wt.join("src/already.txt")).unwrap(), "already-dirty\n");
+
+    // 4. Message rewind (`rollback` with `files: true`) puts back ONLY `src/first.txt`.
+    let turns_before = turn_starts(&handle.state.lock().history.conversation.main.entries).len() as u32;
+    run_edit_turn(4, "turn-4\n").await;
+    mgr.rollback(&task.id, turns_before, true).await.unwrap();
+    assert_eq!(std::fs::read_to_string(wt.join("src/first.txt")).unwrap(), "v1\n");
+    assert_eq!(std::fs::read_to_string(wt.join("src/already.txt")).unwrap(), "already-dirty\n");
+    assert_eq!(std::fs::read_to_string(wt.join("src/branch_only.txt")).unwrap(), "branch\n");
+
+    // Branch checkout stays refused on external worktrees.
+    assert!(mgr.checkout_branch(&task.id, "other-branch", true).await.is_err());
 }
 
 #[test]
@@ -6463,8 +6579,8 @@ fn local_task_reads_nested_claude_worktree_changes_and_base_text_without_rollbac
     let file_rels: BTreeSet<_> = file_changes.iter().map(|c| c.rel_path.as_str()).collect();
     assert_eq!(file_rels, BTreeSet::from([".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py"]));
     assert!(
-        file_changes.iter().all(|c| c.repo.as_ref().map(|p| p.0.as_path()) == Some(wt.as_path())),
-        "changes inside nested Claude worktree should point repo to the worktree root: {file_changes:?}"
+        file_changes.iter().all(|c| c.repo.as_ref().map(|p| p.0.as_path()) == Some(wt.as_path()) && c.read_only),
+        "changes inside nested Claude worktree should point repo to the worktree root and stay read_only: {file_changes:?}"
     );
 
     // Bare worktree root touch (from `EnterWorktree`) lists all changes in the entered worktree

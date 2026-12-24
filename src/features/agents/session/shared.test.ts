@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentTask } from "@/bindings";
-import { isExternalWorktreeChange, isExternalWorktreeTask } from "../worktreePath";
+import { isExternalWorktreeTask, isReadOnlyChange } from "../worktreePath";
 import { commandTitle, resolveToolPath, shortTitle } from "./shared";
 
 const task = { cwd: "/repo/app" } as AgentTask;
@@ -115,7 +115,7 @@ describe("resolveToolPath", () => {
     );
   });
 
-  it("identifies external linked worktrees and external worktree changes without flagging plain subfolders", () => {
+  it("identifies external linked worktrees and read-only vs revertable worktree changes without flagging plain subfolders", () => {
     const extTask = {
       isolation: "local" as const,
       cwd: "/repo/.claude/worktrees/agent-ae25bd8706bde6c50",
@@ -123,7 +123,11 @@ describe("resolveToolPath", () => {
       projectRoot: "/repo",
     };
     expect(isExternalWorktreeTask(extTask, "/repo")).toBe(true);
-    expect(isExternalWorktreeChange(extTask, { repo: null }, "/repo")).toBe(true);
+    // Pre-existing / branch-only changes carry `readOnly: true`; files edited by the task's own turns stay revertable.
+    expect(isReadOnlyChange(extTask, { repo: null, readOnly: true }, "/repo")).toBe(true);
+    expect(isReadOnlyChange(extTask, { repo: null }, "/repo")).toBe(false);
+    expect(isReadOnlyChange(extTask, { repo: extTask.cwd }, "/repo")).toBe(false);
+    expect(isReadOnlyChange(extTask, { repo: "/repo/.claude/worktrees/other-wt" }, "/repo")).toBe(true);
     expect(
       isExternalWorktreeTask(
         { isolation: "local", cwd: "/repo/packages/web", branch: null, projectRoot: "/repo" },
@@ -135,11 +139,11 @@ describe("resolveToolPath", () => {
     ).toBe(false);
 
     const localTask = { isolation: "local" as const, cwd: "/repo", branch: null, projectRoot: "/repo" };
-    expect(
-      isExternalWorktreeChange(localTask, { repo: "/repo/.claude/worktrees/agent-ae25bd8706bde6c50" }, "/repo"),
-    ).toBe(true);
-    expect(isExternalWorktreeChange(localTask, { repo: "/repo" }, "/repo")).toBe(false);
-    expect(isExternalWorktreeChange(localTask, { repo: null }, "/repo")).toBe(false);
+    expect(isReadOnlyChange(localTask, { repo: "/repo/.claude/worktrees/agent-ae25bd8706bde6c50" }, "/repo")).toBe(
+      true,
+    );
+    expect(isReadOnlyChange(localTask, { repo: "/repo" }, "/repo")).toBe(false);
+    expect(isReadOnlyChange(localTask, { repo: null }, "/repo")).toBe(false);
 
     // When the opened project root IS itself a `.claude/worktrees/<name>` checkout, its own subfolder
     // tasks and own repo changes are NOT treated as external read-only worktrees.
@@ -151,9 +155,9 @@ describe("resolveToolPath", () => {
       projectRoot: openedWtRoot,
     };
     expect(isExternalWorktreeTask(subfolderInOpenedWt, openedWtRoot)).toBe(false);
-    expect(isExternalWorktreeChange(subfolderInOpenedWt, { repo: openedWtRoot }, openedWtRoot)).toBe(false);
+    expect(isReadOnlyChange(subfolderInOpenedWt, { repo: openedWtRoot }, openedWtRoot)).toBe(false);
     expect(
-      isExternalWorktreeChange(
+      isReadOnlyChange(
         {
           isolation: "local",
           cwd: `${openedWtRoot}/packages/app`,
@@ -164,8 +168,8 @@ describe("resolveToolPath", () => {
         `${openedWtRoot}/packages/app`,
       ),
     ).toBe(false);
-    expect(
-      isExternalWorktreeChange(subfolderInOpenedWt, { repo: "/repo/.claude/worktrees/other-wt" }, openedWtRoot),
-    ).toBe(true);
+    expect(isReadOnlyChange(subfolderInOpenedWt, { repo: "/repo/.claude/worktrees/other-wt" }, openedWtRoot)).toBe(
+      true,
+    );
   });
 });

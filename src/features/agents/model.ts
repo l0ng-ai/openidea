@@ -10,7 +10,6 @@ import type {
   InterruptionReason,
 } from "@/bindings";
 import { isIconName, logoIcon, type IconName } from "@/ui/icons";
-import { isExternalWorktreeTask } from "./worktreePath";
 
 export const SESSION_KIND = "agent-session";
 export const COMPARE_KIND = "agent-compare";
@@ -549,8 +548,7 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   return out;
 }
 
-type ForkTask = Pick<AgentTask, "status" | "capabilities" | "expiredCheckpoints"> &
-  Partial<Pick<AgentTask, "isolation" | "cwd" | "branch" | "projectRoot">>;
+type ForkTask = Pick<AgentTask, "status" | "capabilities" | "expiredCheckpoints">;
 
 export function fileCheckpointExpired(task: Pick<AgentTask, "expiredCheckpoints">, turn: number): boolean {
   return turn < (task.expiredCheckpoints?.turns ?? 0);
@@ -571,29 +569,15 @@ export function canForkAt(task: ForkTask, turn: number, turnCount: number): bool
   return !!task.capabilities?.rollback || latest;
 }
 
-export function replyOperations(
-  task: ForkTask,
-  reply: ReplyTurn | undefined,
-  turnCount: number,
-  projectRoot?: string | null,
-) {
+export function replyOperations(task: ForkTask, reply: ReplyTurn | undefined, turnCount: number) {
   const idle = task.status !== "archived" && !isBusy(task.status) && !!reply;
   const latest = reply?.turn === turnCount - 1;
   const { rollback = false } = task.capabilities ?? {};
-  const externalWorktree = Boolean(
-    task.isolation &&
-    task.cwd &&
-    isExternalWorktreeTask(
-      { isolation: task.isolation, cwd: task.cwd, branch: task.branch ?? null, projectRoot: task.projectRoot },
-      projectRoot,
-    ),
-  );
   return {
     regenerate:
       idle &&
       latest &&
       rollback &&
-      !externalWorktree &&
       !fileCheckpointExpired(task, reply.turn) &&
       !reply.steered &&
       !!reply.prompt.text.trim() &&

@@ -533,6 +533,7 @@ describe("ChangesTab file tree context menu and copy/jump shortcuts (#10708)", (
       removed: 1,
       oldPath: null,
       repo: null,
+      readOnly: true,
     };
     mocks.grouped = { uncommitted: [wtChange], commits: [] };
     setChangesOptions({ scope: "task", groupByCommit: true });
@@ -559,10 +560,75 @@ describe("ChangesTab file tree context menu and copy/jump shortcuts (#10708)", (
     // External worktree branch is read-only (no interactive checkout picker in the header).
     expect(within(header).queryByRole("combobox", { name: "Branch" })).toBeNull();
 
-    // Imported external worktrees register their own repo for diffs and omit managed Accept / Rollback write actions.
+    // Imported external worktrees register their own repo for diffs and omit Accept / Rollback when all rows are read-only.
     await waitFor(() => expect(openLog).toHaveBeenCalledWith(wtRoot));
     expect(screen.queryByRole("button", { name: /Accept/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Rollback/i })).toBeNull();
+  });
+
+  it("shows Rollback only for turn-edited changes on an external worktree task while keeping pre-existing changes read-only", async () => {
+    const wtRoot = "/repo/.claude/worktrees/agent-ae25bd8706bde6c50";
+    const wtTask = makeTask({
+      id: "claude-wt-mixed",
+      isolation: "local",
+      cwd: wtRoot,
+      projectRoot: "/repo",
+      branch: "worktree-agent-ae25bd8706bde6c50",
+      base: "main",
+    });
+    const preexisting: AgentChange = {
+      path: `${wtRoot}/tests/already.py`,
+      relPath: "tests/already.py",
+      kind: "modified",
+      added: 3,
+      removed: 0,
+      oldPath: null,
+      repo: null,
+      readOnly: true,
+    };
+    const turnEdited: AgentChange = {
+      path: `${wtRoot}/tests/turn_edit.py`,
+      relPath: "tests/turn_edit.py",
+      kind: "modified",
+      added: 1,
+      removed: 1,
+      oldPath: null,
+      repo: null,
+      readOnly: false,
+    };
+    mocks.changes = [preexisting, turnEdited];
+    mocks.rolledBack = [];
+    setChangesOptions({ scope: "task", groupByCommit: false });
+    useAgents.setState({
+      tasks: new Map([[wtTask.id, wtTask]]),
+      changes: new Map([[wtTask.id, [preexisting, turnEdited]]]),
+    });
+
+    render(
+      <>
+        <ChangesTab input={{ kind: CHANGES_KIND, key: changesKey(wtTask.id), data: { task: wtTask.id } }} />
+        <ContextMenuHost />
+      </>,
+    );
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const preexistingRow = within(tree).getByText("already.py").closest('[role="treeitem"]')!;
+    const turnEditedRow = within(tree).getByText("turn_edit.py").closest('[role="treeitem"]')!;
+
+    fireEvent.contextMenu(preexistingRow);
+    const readOnlyMenu = await screen.findByRole("menu");
+    expect(within(readOnlyMenu).queryByRole("menuitem", { name: "Rollback…" })).toBeNull();
+
+    fireEvent.contextMenu(turnEditedRow);
+    const editableMenu = await screen.findByRole("menu");
+    const rowRollback = within(editableMenu).getByRole("menuitem", { name: "Rollback…" });
+    expect(rowRollback).toBeEnabled();
+    fireEvent.click(rowRollback);
+    await waitFor(() => expect(mocks.rolledBack).toEqual([[wtTask.id, ["tests/turn_edit.py"], "sinceStart"]]));
+
+    mocks.rolledBack = [];
+    const toolbarRollback = screen.getByRole("button", { name: "Rollback All Changes…" });
+    fireEvent.click(toolbarRollback);
+    await waitFor(() => expect(mocks.rolledBack).toEqual([[wtTask.id, ["tests/turn_edit.py"], "sinceStart"]]));
   });
 
   it("groups a local session's nested Claude worktree changes under the compact worktree label without exposing rollback on them", async () => {

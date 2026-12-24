@@ -74,19 +74,19 @@ export function isWorktreeSession(
   return task.isolation === "worktree" || isExternalWorktreeTask(task, projectRoot);
 }
 
-/** Whether `change` belongs to an external linked worktree (read-only). */
-export function isExternalWorktreeChange(
-  task: Pick<AgentTask, "isolation" | "cwd" | "branch"> & { projectRoot?: string | null },
-  change: Pick<AgentChange, "repo">,
+/** Whether `change` is shown for inspection only and cannot be rolled back by `task`. */
+export function isReadOnlyChange(
+  task: Pick<AgentTask, "cwd"> & { projectRoot?: string | null },
+  change: Pick<AgentChange, "repo" | "readOnly">,
   projectRoot?: string | null,
 ): boolean {
-  if (isExternalWorktreeTask(task, projectRoot)) return true;
+  if (change.readOnly) return true;
+  if (!change.repo || !claudeWorktreeLabel(change.repo)) return false;
+  if (task.cwd && (sameFolder(change.repo, task.cwd) || sameClaudeWorktree(change.repo, task.cwd))) {
+    return false;
+  }
   const root = task.projectRoot ?? projectRoot ?? null;
-  return Boolean(
-    change.repo &&
-    claudeWorktreeLabel(change.repo) &&
-    (!root || (!sameFolder(change.repo, root) && !sameClaudeWorktree(change.repo, root))),
-  );
+  return !root || (!sameFolder(change.repo, root) && !sameClaudeWorktree(change.repo, root));
 }
 
 function joinWithBaseSep(base: string, rel: string): string {
