@@ -1,6 +1,7 @@
 //! Protocol flow against an in-memory fake adapter.
 
 mod exception_classes;
+mod hot_swap;
 mod jvm_inspect;
 mod stream_trace;
 

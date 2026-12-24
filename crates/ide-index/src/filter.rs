@@ -933,15 +933,27 @@ tmp/
             "app/.wt/feature/out/g.rs",
             "shared/src/h.rs",
             "shared/out/i.rs",
+            "app/rules/dropped.rs",
+            "app/rules/kept.rs",
+            "app/rules/.hidden.rs",
+            "app/rules/personal.rs",
+            "app/rules/by_ignore.rs",
         ] {
             touch(&base, f);
+        }
+        std::fs::write(root.join("rules/.gitignore"), "dropped.rs\n").unwrap();
+        std::fs::write(root.join("rules/.ignore"), "by_ignore.rs\n").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("rules/kept.rs"), root.join("rules/link.rs")).unwrap();
+            std::os::unix::fs::symlink(root.join("src"), root.join("rules/linked_dir")).unwrap();
         }
         std::fs::write(root.join(".gitignore"), "*.log\nbuild/\n").unwrap();
         std::fs::write(inside.join(".gitignore"), "out/\n").unwrap();
         std::fs::write(outside.join(".gitignore"), "out/\n").unwrap();
         // A worktree the repository ignores: a content root of its own inside the project.
         std::fs::create_dir_all(root.join(".git/info")).unwrap();
-        std::fs::write(root.join(".git/info/exclude"), "/.wt/\n").unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "/.wt/\npersonal.rs\n").unwrap();
         std::fs::write(inside.join(".git"), "gitdir: ../../.git/worktrees/feature\n").unwrap();
         let filter = PathFilter::new(&root, &vec![inside.clone(), outside.clone()].into(), &["/private".into()]);
         let dirs: Vec<PathBuf> = [
@@ -951,6 +963,7 @@ tmp/
             "app/build/classes",
             "app/build/classes/p",
             "app/private",
+            "app/rules",
             "app/.wt",
             "app/.wt/feature",
             "app/.wt/feature/out",
@@ -974,6 +987,11 @@ tmp/
         assert!(listed.contains(&(root.join("build/classes/C.class"), true)));
         assert!(listed.contains(&(inside.join("out/g.rs"), true)));
         assert!(listed.contains(&(outside.join("src/h.rs"), false)));
+        for (name, ignored) in
+            [("dropped", true), ("by_ignore", true), ("personal", true), ("kept", false), (".hidden", false)]
+        {
+            assert!(listed.contains(&(root.join(format!("rules/{name}.rs")), ignored)), "{name}");
+        }
         let rust = |p: &Path| p.extension().is_some_and(|e| e == "rs");
         let kept = sorted(filter.list_files(dirs.iter().map(PathBuf::as_path), rust));
         assert_eq!(kept, listed.iter().filter(|(p, _)| rust(p)).cloned().collect::<Vec<_>>());

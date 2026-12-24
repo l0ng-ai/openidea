@@ -178,6 +178,51 @@ describe("markdown preview rendering", () => {
     ]);
   });
 
+  it.each([
+    ["one\ntwo\n  three\n\nAfter", "one\ntwo\nthree ↩", "After"],
+    ["one\ntwo\n[^2]: other\nnote", "one\ntwo ↩", ""],
+    ["one\n\n    two\nthree", "one\ntwo\nthree ↩", ""],
+    ["- item\ntwo", "item\ntwo\n↩", ""],
+    ["> quote\ntwo", "quote\ntwo\n↩", ""],
+    ["one\n# Title", "one ↩", "Title"],
+    ["one\n- item", "one ↩", "item"],
+    ["one\n<https://example.com>", "one\nhttps://example.com ↩", ""],
+    ["one\ntwo\n    - item", "one\ntwo\nitem\n↩", ""],
+    ["one\n\n    ```\n    a\n\n    b\ntwo", "one\na\nb\n↩", "two"],
+    ["one\ntwo\n    ===\nthree", "one\ntwo↩", "three"],
+    ["one\n===", "one ↩", "==="],
+    ["one\n--", "one ↩", "--"],
+    ["a | b\n--- | ---", "a | b ↩", "--- | ---"],
+    ["one\na | b\n--- | ---", "one ↩", "a\nb"],
+    ["one\ntwo\n---", "one ↩", "two"],
+    ["one\n2. item", "one ↩", "item"],
+    ["one\n<div>two</div>", "one ↩", "two"],
+    ["# Title\ntwo", "Title↩", "two"],
+    ["```\n    code\n    ```\ntwo", "code\n↩", "two"],
+    ["\ntwo", "↩", "two"],
+  ])("continues a footnote's paragraph on lines without an indent: %j", (note, inside, after) => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(`See[^1][^2].\n\n[^1]: ${note}`);
+    const text = (element: Element | null | undefined) => element?.textContent.replace(/\s*\n\s*/g, "\n").trim() ?? "";
+    expect(text(root.querySelector('[role="doc-footnote"] > div'))).toBe(inside);
+    const body = [...root.children].slice(1, -1);
+    expect(body.map(text).join("\n")).toBe(after);
+  });
+
+  it("ends a footnote at block math", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown("See[^1].\n\n[^1]: one\n$$\na\n\nb\n$$");
+    expect(root.querySelector('[role="doc-footnote"] p')?.textContent).toBe("one ↩");
+    expect(root.querySelectorAll("[data-math]")).toHaveLength(1);
+  });
+
+  it("reads the inline content of such lines once, and of what follows them", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown("See[^1].\n\n[^1]: *one*\n*two*[^1]\n\n[^1]: again\nno\n\n*After*[^1]");
+    expect([...root.querySelectorAll("em")].map((em) => em.textContent)).toEqual(["After", "one", "two"]);
+    expect(root.querySelectorAll('[role="doc-backlink"]')).toHaveLength(3);
+  });
+
   it("keeps code and unresolved footnotes literal and numbers each preview independently", () => {
     const render = createMarkdownRenderer();
     const text = "Known [^a], missing [^b], code `[^a]`.\n\n[^a]: A note.\n\n```md\n[^b]: Code\n```";

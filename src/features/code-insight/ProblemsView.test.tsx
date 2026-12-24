@@ -86,6 +86,21 @@ describe("ProblemsView", () => {
     expect(screen.getByText("delta broke")).toBeVisible();
   });
 
+  it("counts typos apart from infos", () => {
+    const info = (line: number, message: string) => ({ ...problem(line, message), severity: "info" as const });
+    act(() => {
+      clearProblems();
+      applyDiagnosticsEvent("/p/src/a.ts", "lsp", [
+        info(0, "a note"),
+        { ...info(1, "Typo: In word 'mesage'"), typo: true } as Diagnostic,
+        { ...info(2, "Typo: In word 'speling'"), typo: true } as Diagnostic,
+      ]);
+      useProblemsView.setState({ tab: "project" });
+    });
+    render(<ProblemsView />);
+    expect(screen.getByText("1 info, 2 typos")).toBeVisible();
+  });
+
   it("does nothing when there are no problems", () => {
     act(() => {
       clearProblems();

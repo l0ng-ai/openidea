@@ -2036,8 +2036,14 @@ fn a_hook_or_rule_that_asks_is_told_from_an_ordinary_request() {
     let rule = json!({"decision_reason_type": "rule", "decision_reason_rule_source": "userSettings"});
     assert_eq!(explicit_ask(&rule), Some(json!({"reason": null})));
     assert_eq!(explicit_ask(&json!({"tool_name": "Bash"})), None);
+    let updates = [json!({"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "ls"}]})];
     let ids = |explicit| -> Vec<Value> {
-        permission_options("Bash", explicit).as_array().unwrap().iter().map(|o| o["optionId"].clone()).collect()
+        permission_options("Bash", explicit, Some(&updates))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["optionId"].clone())
+            .collect()
     };
     assert_eq!(ids(false), ["allow", "allow-always", "reject"]);
     assert_eq!(ids(true), ["allow", "reject"]);
@@ -2047,19 +2053,43 @@ fn a_hook_or_rule_that_asks_is_told_from_an_ordinary_request() {
 fn permission_answers() {
     let input = json!({"command": "ls"});
     let suggestions = json!([{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "ls"}], "behavior": "allow", "destination": "localSettings"}]);
-    let always = permission_result("Bash", &input, "t", Some(&suggestions), Some("allow-always"));
+    let updates = session_updates("Bash", Some(&suggestions));
+    let always = permission_result(&input, "t", updates, Some("allow-always"));
     assert_eq!(always["behavior"], "allow");
     assert_eq!(always["updatedPermissions"][0]["destination"], "session");
     assert_eq!(always["updatedInput"], input);
-    let fallback = permission_result("Bash", &input, "t", None, Some("allow-always"));
-    assert_eq!(fallback["updatedPermissions"][0]["rules"][0]["toolName"], "Bash");
-    assert_eq!(permission_result("Bash", &input, "t", None, Some("reject"))["behavior"], "deny");
-    assert_eq!(permission_result("Bash", &input, "t", None, None)["behavior"], "deny");
-    let plan = permission_result("ExitPlanMode", &json!({"plan": "p"}), "t", None, Some("plan-accept-edits"));
+    assert_eq!(permission_result(&input, "t", None, Some("reject"))["behavior"], "deny");
+    assert_eq!(permission_result(&input, "t", None, None)["behavior"], "deny");
+    let plan = permission_result(&json!({"plan": "p"}), "t", None, Some("plan-accept-edits"));
     assert_eq!(
         plan["updatedPermissions"][0],
         json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"})
     );
+}
+
+#[test]
+fn allowing_for_the_session_names_what_it_allows() {
+    let always = |name: &str, suggestions: Option<&Value>| -> Option<String> {
+        let updates = session_updates(name, suggestions);
+        let options = permission_options(name, false, updates.as_deref());
+        let option = options.as_array().unwrap().iter().find(|o| o["optionId"] == "allow-always")?.clone();
+        option["name"].as_str().map(str::to_owned)
+    };
+    // Nothing to remember: a rule for the whole tool would allow every later command.
+    assert_eq!(always("Bash", None), None);
+    assert_eq!(always("Bash", Some(&json!([]))), None);
+    assert_eq!(always("mcp__db__query", None).as_deref(), Some("Allow for this session: mcp__db__query"));
+    let suggestions = json!([
+        {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "touch a.txt"}], "behavior": "allow"},
+        {"type": "addDirectories", "directories": ["/srv"], "destination": "userSettings"},
+        {"type": "setMode", "mode": "acceptEdits", "destination": "localSettings"},
+    ]);
+    assert_eq!(
+        always("Bash", Some(&suggestions)).as_deref(),
+        Some("Allow for this session: Bash(touch a.txt), access to /srv, acceptEdits mode")
+    );
+    let updates = session_updates("Bash", Some(&suggestions)).unwrap();
+    assert!(updates.iter().all(|u| u["destination"] == "session"));
 }
 
 #[test]

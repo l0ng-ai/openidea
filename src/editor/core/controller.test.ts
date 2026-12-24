@@ -331,6 +331,42 @@ describe("EditorController disk conflict notification", () => {
 });
 
 describe("EditorController", () => {
+  it("reports the paths of the custom documents its save wrote, like notebooks", async () => {
+    const dirty = new Set(["notebook:/p/n.ipynb"]);
+    const lifecycle = {
+      isDirty: (input: { key: string }) => dirty.has(input.key),
+      flush: async () => {},
+      save: async (input: { key: string }) => {
+        dirty.delete(input.key);
+      },
+      prepareClose: async () => {},
+      cancelClose: () => {},
+      discard: async () => {},
+      close: async () => {},
+    };
+    const stopKind = registerEditorKind({
+      kind: "save-report-notebook",
+      component: () => null,
+      title: (i) => i.key,
+      document: lifecycle as never,
+    });
+    try {
+      ctrl = new EditorController(createMemoryBackend({}));
+      ctrl.start();
+      await ctrl.openInput({ kind: "save-report-notebook", key: "notebook:/p/n.ipynb", path: "/p/n.ipynb" });
+      const written = new Set<string>();
+      await ctrl.saveAll({ written });
+      expect(written).toEqual(new Set(["/p/n.ipynb"]));
+      // A clean custom document writes nothing and reports nothing.
+      written.clear();
+      await ctrl.openInput({ kind: "save-report-notebook", key: "notebook:/p/clean.ipynb", path: "/p/clean.ipynb" });
+      await ctrl.saveAll({ written });
+      expect(written.size).toBe(0);
+    } finally {
+      stopKind();
+    }
+  });
+
   it("adopts a document a comparison window hands over and shows it in a text tab", async () => {
     const backend = createMemoryBackend({ "/p/n.ipynb": "{}\n" });
     const handed = await backend.open("/p/n.ipynb");

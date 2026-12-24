@@ -271,6 +271,7 @@ fn sync_options(
         maven_options: ide_sdk::apply::maven_options(root, settings),
         maven_settings: settings.languages.java.maven.clone(),
         gradle_command: None,
+        changed_only: false,
     }
 }
 
@@ -1118,7 +1119,8 @@ fn cached_maven_sources(
 /// Runs Maven (`help:effective-pom dependency:tree`) or Gradle (`tasks --all`) in the
 /// background, reporting progress on `on_progress`; cancellable with `cancel_request(request)`.
 /// Returns the refreshed model, none with `skip_model` (a reload of several members wants only
-/// the last one's); a failed build is reported in its `syncError`.
+/// the last one's); a failed build is reported in its `syncError`. With `changed_only` (an
+/// automatic reload) a top-level Maven project with the inputs of a recent sync keeps its results.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn build_sync(
@@ -1130,8 +1132,9 @@ pub async fn build_sync(
     profiles: Vec<String>,
     build_dir: Option<String>,
     on_progress: Channel<SyncProgress>,
-    // Clients before it send none.
+    // Clients before them send none.
     #[default] skip_model: bool,
+    #[default] changed_only: bool,
 ) -> IdeResult<Option<BuildModel>> {
     host.require_trust(window)?;
     let project = host.project(window)?;
@@ -1177,7 +1180,7 @@ pub async fn build_sync(
                     false
                 });
             }
-            let options = sync_options(root, settings, &current, offline, &profiles);
+            let options = SyncOptions { changed_only, ..sync_options(root, settings, &current, offline, &profiles) };
             let progress = |p: SyncProgress| {
                 let _ = on_progress.send(p);
             };

@@ -232,7 +232,9 @@ export function spellingIntentions(view: EditorView): ListPopupItem[] {
         {
           id: "spelling.change",
           label: typo.context === "code" ? "Typo: Rename to…" : "Typo: Change to…",
-          icon: "bulb-fix",
+          icon: "bulb",
+          quickFix: true,
+          errorFix: false,
           emphasis: true,
           run: () => changeTo(view, typo),
           submenu: saveSubmenu,
@@ -243,7 +245,9 @@ export function spellingIntentions(view: EditorView): ListPopupItem[] {
     {
       id: "spelling.save",
       label: tx`Save '${typo.word}' to dictionary`,
-      icon: "bulb-fix",
+      icon: "bulb",
+      quickFix: true,
+      errorFix: false,
       run: defaultSaveTarget(view, typo.word),
       submenu: saveSubmenu,
     },

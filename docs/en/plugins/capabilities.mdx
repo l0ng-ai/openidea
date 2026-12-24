@@ -83,6 +83,11 @@ Later:
 | `ipc:<path>`             | High   | Local Unix sockets or Windows named pipes on the project machine                                                                                                                                                                                                                                 | 1.4                           |
 | `ide.commands`           | High   | Run any IDE action or another plugin's command as if the user chose it, including running programs, committing and pushing. The plugin's own commands are exempt.                                                                                                                                | 1.4                           |
 
+`host::current_input_method()` (API 1.26) also uses `events.input`. It reads the invoking
+window’s current native source without subscribing to changes or switching the keyboard.
+A headless host, a plugin running on a remote project's server, no invoking window, or a window without focus returns `None`; denied
+consent is an error. The source ID is opaque and the language and IME-open flag are optional.
+
 The **API** column is the oldest plugin API the manifest may admit when it declares the capability. For example, a manifest with `net.http:` must require `engines.openidea = "^1.4"` or later; installing and `openidea-plugin check` refuse it otherwise.
 
 ## Processes
@@ -104,7 +109,7 @@ The **API** column is the oldest plugin API the manifest may admit when it decla
 
 ## Files outside the project
 
-- `fs.read:<path>` grants reading a directory (at any depth) or one file outside the open projects. The path is resolved to its real location before it is compared, so a symlink out of the granted directory is refused, and `/opt/see` does not cover `/opt/seeyon`. Granting a whole file system (`/`, `C:\`) is refused. `~/` stands for the home directory.
+- `fs.read:<path>` grants reading a directory (at any depth) or one file outside the open projects. The path is resolved to its real location before it is compared, so a symlink out of the granted directory is refused, and `/opt/see` does not cover `/opt/seeyon`. A path with `..` in it is refused. Granting a whole file system (`/`, `C:\`) is refused. `~/` stands for the home directory.
 - `fs.write:<path>` grants creating and replacing files under that path. Writes are atomic, keep the file's encoding and BOM, are capped at 16 MiB, and are refused while an editor holds unsaved changes for the same file.
 - `host::fs::plugin_dir()` returns a private directory that belongs only to this plugin. Reading and writing inside it needs no capability. It survives reloads, updates and restarts, and is removed on uninstall.
 

@@ -109,15 +109,64 @@ pub(crate) fn create_venv_with(
             if inherit {
                 args.push("--system-site-packages".to_owned());
             }
-            stream(&program, &args, None, &[], cancel, on_line)?;
+            let before = LocationBefore::of(location);
             let python = location.join(bin_dir()).join(exe("python"));
-            crate::discover::python_sdk(&python, "venv", location.parent().and_then(Path::parent))
-                .ok_or_else(|| IdeError::internal(format!("{} was not created", python.display())))
+            stream(&program, &args, None, &[], cancel, on_line)
+                .and_then(|_| {
+                    crate::discover::python_sdk(&python, "venv", location.parent().and_then(Path::parent))
+                        .ok_or_else(|| IdeError::internal(format!("{} was not created", python.display())))
+                })
+                .inspect_err(|_| before.restore(location))
         }
         VenvTool::Poetry => create_poetry_env(base, location, &which, cancel, on_line),
         VenvTool::Conda => create_conda_env(base, location, &which, cancel, on_line),
         VenvTool::Pipenv => create_pipenv_env(base, location, install, &which, cancel, on_line),
         VenvTool::Hatch => create_hatch_env(base, location, &which, cancel, on_line),
+    }
+}
+
+/// What was at the location of a new environment before the tool ran. `python -m venv` writes the
+/// interpreter first and the activate scripts last, so a failed or cancelled run leaves an
+/// environment that looks usable but cannot be activated.
+enum LocationBefore {
+    Missing,
+    EmptyDir,
+    /// The user's own files, or a location that cannot be read: never cleaned up.
+    InUse,
+}
+
+impl LocationBefore {
+    fn of(location: &Path) -> Self {
+        let missing = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        match std::fs::read_dir(location).map(|mut entries| entries.next().is_none()) {
+            Ok(true) => Self::EmptyDir,
+            Err(_) if location.symlink_metadata().is_err_and(missing) => Self::Missing,
+            _ => Self::InUse,
+        }
+    }
+
+    /// Removes what the failed run left behind.
+    fn restore(&self, location: &Path) {
+        let result = match self {
+            Self::InUse => return,
+            Self::Missing => std::fs::remove_dir_all(location),
+            Self::EmptyDir => std::fs::read_dir(location).and_then(|entries| {
+                for entry in entries {
+                    let entry = entry?;
+                    if entry.file_type()?.is_dir() {
+                        std::fs::remove_dir_all(entry.path())?;
+                    } else {
+                        std::fs::remove_file(entry.path())?;
+                    }
+                }
+                Ok(())
+            }),
+        };
+        if let Err(e) = result
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("cannot remove the unfinished environment {}: {e}", location.display());
+        }
     }
 }
 

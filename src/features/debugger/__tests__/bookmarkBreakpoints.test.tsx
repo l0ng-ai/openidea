@@ -30,7 +30,7 @@ const renderRow = (node: { render?: () => ReactNode }) => render(<>{node.render?
 beforeEach(() => {
   opened.length = 0;
   useProject.setState({ project: { root: "/p" } as never });
-  useBreakpoints.setState({ root: null, byFile: {}, status: {}, muted: false });
+  useBreakpoints.setState({ root: null, byFile: {}, lost: {}, status: {}, muted: false });
 });
 
 afterEach(() => {
@@ -38,7 +38,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   opened.length = 0;
   useProject.setState({ project: null });
-  useBreakpoints.setState({ root: null, byFile: {}, status: {}, muted: false });
+  useBreakpoints.setState({ root: null, byFile: {}, lost: {}, status: {}, muted: false });
 });
 
 describe("Breakpoints bookmark group", () => {
@@ -137,6 +137,18 @@ describe("Breakpoints bookmark group", () => {
       { path: "/p/lib/x.ts", options: { focus: false, preview: true, selection: { line: 4, col: 0 } } },
     ]);
     await Promise.resolve();
+  });
+
+  it("greys out a breakpoint whose line is gone and opens its file without a line", () => {
+    useBreakpoints.setState({ lost: { "/p/lib/x.ts": [bp("one", 4, { lost: true, condition: "i == 3" })] } });
+    const hook = renderHook(() => breakpointsBookmarkGroup.useNodes());
+    expect(hook.result.current.detail).toBe("1 breakpoint");
+    const node = hook.result.current.nodes[0]!.children![0]!;
+    const { container } = renderRow(node);
+    expect(container).toHaveTextContent("5:i == 3unavailable");
+    expect(within(container).getByTitle("/p/lib/x.ts:5 · unavailable")).toBeInTheDocument();
+    breakpointsBookmarkGroup.open!(node);
+    expect(opened).toEqual([{ path: "/p/lib/x.ts", options: { focus: true } }]);
   });
 
   it("toggles and removes selected breakpoint nodes", () => {

@@ -304,8 +304,12 @@ pub struct RunAttach {
 
 pub use external::{EXTERNAL_PREFIX, ExternalDetection, is_plugin_owned, set_external_detection};
 
+/// What a Python run gets unless its configuration sets it: unbuffered output, and the variable
+/// loguru, colorama and others read to print colours although the console is a pipe.
+pub const PYTHON_ENV: [(&str, &str); 2] = [("PYTHONUNBUFFERED", "1"), ("PYCHARM_HOSTED", "1")];
+
 /// Kinds whose command is a Python interpreter (or a runner of one): they get the project
-/// interpreter, `PYTHONUNBUFFERED` and the interpreter paths on `PYTHONPATH`.
+/// interpreter, `PYTHON_ENV` and the interpreter paths on `PYTHONPATH`.
 pub fn is_python_kind(kind: &str) -> bool {
     matches!(kind, "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery")
 }
