@@ -952,10 +952,13 @@ export function WorkingSubagents({ entries, onOpen }: { entries: AgentEntry[] | 
           type="button"
           className={styles.subagentChip}
           onClick={() => onOpen(e.id)}
-          title={e.activity ?? undefined}
+          title={[e.description, e.activity].filter(Boolean).join("\n") || undefined}
         >
           <SubagentStatusIcon status={e.status} />
-          <span className={styles.subagentChipTitle}>{subagentTitle(e)}</span>
+          <span className={styles.subagentChipTitle}>{e.description || subagentTitle(e)}</span>
+          {e.description && e.title && e.title !== e.description && (
+            <span className={styles.subagentChipType}>{e.title}</span>
+          )}
         </button>
       ))}
     </div>
