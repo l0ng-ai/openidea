@@ -105,6 +105,16 @@ describe("in the editor", () => {
     expect(view.state.doc.toString()).toBe("Text\n\n##Title here");
   });
 
+  it("offers one fix, for the heading at the caret, when a selection covers several", async () => {
+    const view = mount("#One\n\n#Two");
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(2));
+    view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+    const [fix, ...rest] = contributedIntentions(view);
+    expect(rest).toEqual([]);
+    void fix!.run();
+    expect(view.state.doc.toString()).toBe("#One\n\n# Two");
+  });
+
   it("offers no fix in a read-only file, nor for the inspection turned off", async () => {
     const readOnly = mount("#Title", true);
     const view = mount("#Title");

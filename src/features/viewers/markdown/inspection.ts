@@ -107,8 +107,9 @@ export function markdownInspection(
     plugin,
     quickFixProviders.of((view, from, to) => fixes(view, from, to, false)),
     intentionProviders.of((view) => {
-      const { from, to } = view.state.selection.main;
-      return fixes(view, from, to, true);
+      // Not the whole selection: each problem in it would add the same entry again.
+      const { head } = view.state.selection.main;
+      return fixes(view, head, head, true);
     }),
   ];
 }
