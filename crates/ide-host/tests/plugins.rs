@@ -3483,6 +3483,51 @@ fn ai_completion_explains_a_refused_network_permission() {
     assert_eq!(f.status("test.ai-completion"), PluginStatus::Active, "not a crash");
 }
 
+/// Installing the tool after consent needs a user decision, not a plugin restart.
+#[cfg(unix)]
+#[test]
+fn checkstyle_approves_a_late_install_in_the_running_command() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture(Limits::default());
+    let bin = f.plugins_dir.parent().unwrap().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let exe = bin.join("checkstyle");
+    f.host.set_program_path(Arc::new(move || Some(bin.clone().into_os_string())));
+    f.install(&sample("checkstyle"));
+    std::fs::write(f.project.join("src/A.java"), "class A {}").unwrap();
+    let editor = f.workspace.open("src/A.java", &[]);
+    let run = || f.run_in(&editor, "test.checkstyle", "check");
+    let missing = run().unwrap_err();
+    assert!(missing.contains("not found"), "{missing}");
+    std::fs::write(&exe, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = ide_core::canonicalize(&exe).unwrap();
+    let request = |allow: bool, replace: bool| {
+        std::thread::scope(|scope| {
+            let command = scope.spawn(run);
+            let (id, prompt) = prompt_in_window(&f, "main");
+            if replace {
+                std::fs::write(&exe, "#!/bin/sh\necho '<checkstyle></checkstyle>'\n").unwrap();
+            }
+            assert!(f.host.answer_prompt(&id, allow.then(|| vec!["allow".into()])));
+            assert_eq!(prompt, ide_plugin::Prompt::ProgramPermission { path: path.to_str().unwrap().into() });
+            command.join().unwrap()
+        })
+    };
+    assert!(request(false, false).unwrap_err().contains("cancel"));
+    assert!(f.host.program_for("test.checkstyle", "checkstyle").is_err());
+    assert!(request(true, true).unwrap_err().contains("executable changed during approval"));
+    assert!(f.host.program_for("test.checkstyle", "checkstyle").is_err());
+    assert_eq!(request(true, false).unwrap().as_deref(), Some("0 problems"));
+    assert_eq!(f.host.program_for("test.checkstyle", "checkstyle").unwrap(), path);
+    let ledger = ide_extension::ledger::Ledger::load(&f.plugins_dir);
+    let subject = ide_extension::ledger::Subject::Installed("test.checkstyle".into());
+    assert_eq!(ledger.check_binary(&subject, &ide_extension::Capability::Process("checkstyle".into())).unwrap(), path);
+    assert_eq!(run().unwrap().as_deref(), Some("0 problems"));
+    std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+    assert!(run().unwrap_err().contains("changed since it was approved"));
+}
+
 /// Checkstyle: a save runs the approved `checkstyle` and publishes
 /// diagnostics; quick fixes come through the code-action provider; saving
 /// again cancels the check still running.

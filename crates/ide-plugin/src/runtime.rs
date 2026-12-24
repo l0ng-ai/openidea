@@ -778,6 +778,22 @@ pub trait HostApi: Send + Sync {
     ) -> Result<Vec<u8>, HostError>;
     /// Closes an owned IPC connection, including when its resource is dropped.
     fn ipc_close(&self, id: u64);
+    /// Checks the effective executable without starting it or disclosing its path.
+    fn program_state(
+        &self,
+        subject: &ide_extension::ledger::Subject,
+        program: &str,
+        root: Option<&Path>,
+    ) -> Result<crate::ProgramState, HostError>;
+    /// Asks the invoking window to confirm a previously missing executable.
+    fn approve_program(
+        &self,
+        subject: &ide_extension::ledger::Subject,
+        program: &str,
+        client: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), HostError>;
+
     /// Runs the approved file of `process:<program>` with `cmd.env` added to
     /// the inherited environment, and waits.
     fn run_process(

@@ -878,6 +878,17 @@ impl HttpResponse {
     }
 }
 
+/// Approval of a declared executable, without exposing its path (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramState {
+    Ready,
+    NotGranted,
+    /// Permission granted, but the executable was missing at grant time.
+    NotApproved,
+    /// The approved file changed or was removed. Review it in Settings.
+    Changed,
+}
+
 /// What a process printed (see [`crate::host::run_process`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessOutput {

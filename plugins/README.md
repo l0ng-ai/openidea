@@ -386,7 +386,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `storage`                | low    | `host::storage` (64 MiB per plugin, counting UTF-8 bytes of keys and values)                                                                                                                                                           |
 | `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                                                                                           |
 | `events.input`           | medium | `action-performed`, `input-mode-changed` and `input-method-changed` (API 1.25) events                                                                                                                                                  |
-| `process:<program>`      | high   | `Project::run_process`, language servers, debug adapters, runs                                                                                                                                                                         |
+| `process:<program>`      | high   | `host::program_state`, `host::approve_program`, `Project::run_process`, language servers, debug adapters, runs                                                                                                                         |
 | `lsp:<server>`           | high   | API 1.9: `Project::language_server_request` / `language_server_notify` to that running language server (its name in the language definition); trusted projects only                                                                    |
 | `java.agent`             | high   | API 1.10: the `[[contributes.javaAgents]]` jar runs inside the Java applications you start; derived from that declaration, never listed                                                                                                |
 | `net:<host>`             | medium | `host::fetch` over HTTPS (also loopback HTTP); `*.example.com` matches subdomains                                                                                                                                                      |
@@ -1412,6 +1412,8 @@ then run `openidea-plugin check`.
 | `host::publish_diagnostics(path, items)`                                                                       | `diagnostics.publish`                        | Replaces this plugin's problems for the file (editor squiggles and the Problems view); an empty list clears them.                                                                                                                                                                                                                                                                                                                           |
 | `host::fetch(request)` → `{status, headers, body}`                                                             | `net.fetch`                                  | See _Network_.                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `host::start_fetch(request, timer)` → `PendingResponse`                                                        | `net.start`                                  | API 1.26: `id()`, `poll()`, `cancel()`; the plugin keeps serving calls while the request is in flight. See _Network_.                                                                                                                                                                                                                                                                                                                       |
+| `host::program_state(program, project)` → `ProgramState`                                                       | `process.program-state`                      | API 1.26. Check the effective `process:` approval without starting anything or prompting.                                                                                                                                                                                                                                                                                                                                                   |
+| `host::approve_program(program)` → `ProgramState`                                                              | `process.approve-program`                    | API 1.26. Ask the user to approve a newly installed executable for an already granted permission.                                                                                                                                                                                                                                                                                                                                           |
 | `Project::run_process(program, args, stdin)` → `{code, stdout, stderr}`                                        | `process.run`                                | Only the pinned program of a `process:` grant; runs in the project root of a trusted project; up to 16 MiB of stdout (fails if exceeded); killed when the call is cancelled or times out.                                                                                                                                                                                                                                                   |
 | `host::run_command(cmd, project, stdin)` → `{code, stdout, stderr}`                                            | `process.run-command`                        | API 1.3: same limits as `run_process`, with append-only environment variables; needs the pinned `process:<program>` grant.                                                                                                                                                                                                                                                                                                                  |
 | `host::start(cmd, project)` → `Child`                                                                          | `process.start`                              | API 1.3: `poll(max_bytes)`, `write(text)`, `close_stdin()`, `wait(timeout_ms)`, `kill()`; at most 8 handles; dropping one kills its process.                                                                                                                                                                                                                                                                                                |
@@ -3143,6 +3145,36 @@ approved again and pinned by path and content hash. Project choices override
 the global choice for runs, process handles, terminals and log panes. Resetting
 a choice verifies its fallback, or revokes the grant if that is unavailable.
 The plugin continues to call its declared program name.
+
+With `engines.openidea = "^1.26"` a plugin can handle a tool installed after
+the user granted `process:<name>`. Call `host::program_state` to check the
+same file that a run would use, including the project's override. The check
+does not search `PATH`, reveal a path or start a process.
+
+- `NotGranted` means the permission is undeclared or refused.
+- `NotApproved` means the user granted the permission but no file was pinned.
+  Installing the tool alone leaves the state unchanged.
+- `Changed` means the pinned file is missing or no longer matches. Use
+  **Reset executable** in Settings › Plugins to review the replacement.
+- `Ready` means the approved file still matches.
+
+In a command invoked by the user, for example:
+
+```rust
+if host::program_state("checkstyle", Some(&project))? == ProgramState::NotApproved {
+    host::approve_program("checkstyle")?;
+}
+let output = project.run_process("checkstyle", &args, None)?;
+```
+
+`approve_program` looks up the program on the plugin host's `PATH` and
+shows the user its absolute path. **Allow** pins that file globally and
+returns `Ready` immediately. Project overrides remain in effect. In remote
+projects both the check and the lookup run on the server. The call returns
+`NotFound` if the tool is missing and `Cancelled` if the user declines.
+It cannot replace a pin or grant a permission. Only request approval from
+a user action in a window. Activation, providers and background work get
+`Invalid`. Use `MockHost::set_program_state` to exercise each state in tests.
 
 ### Git branch menus and revision comparisons
 

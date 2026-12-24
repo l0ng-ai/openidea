@@ -106,6 +106,87 @@ async fn until(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+async fn start_server(home: &Path, project: &Path, client: Arc<Client>) -> Peer {
+    let peer = Peer::spawn(
+        env!("CARGO_BIN_EXE_openidea-server"),
+        &["--stdio".into()],
+        home,
+        &[
+            ("OPENIDEA_SERVER_HOME".into(), home.join("server").to_string_lossy().into_owned()),
+            ("OPENIDEA_SKIP_SHELL_ENV".into(), "1".into()),
+            ("PATH".into(), format!("{}/bin:/usr/bin:/bin", home.display())),
+        ],
+        client,
+        Box::new(|line| eprintln!("{line}")),
+    )
+    .unwrap();
+    let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
+    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
+    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    peer
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_approval_pins_the_servers_executable_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let project = home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let bin = home.join("desktop/bin");
+    fake_checkstyle(&bin);
+    let desktop =
+        PluginHost::new(home.join("desktop/plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+    let path = bin.clone().into_os_string();
+    desktop.set_program_path(Arc::new(move || Some(path.clone())));
+    desktop.install_from_dir(&fixture("checkstyle"), &Consent::all()).unwrap();
+    let client = Arc::new(Client::default());
+    let peer = start_server(&home, &project, client.clone()).await;
+    let report = sync(&peer, &desktop, &["test.checkstyle"]).await;
+    assert_eq!(report.installed, ["test.checkstyle"], "{report:?}");
+
+    // Only the desktop had the tool at consent. Approving a late install must
+    // display and pin the server's file, without changing the desktop's pin.
+    let server_bin = home.join("bin");
+    fake_checkstyle(&server_bin);
+    let tool = server_bin.join("checkstyle").canonicalize().unwrap();
+    let source = project.join("Empty.java");
+    std::fs::write(&source, "class Empty {}").unwrap();
+    let args = json!({
+        "pluginId": "test.checkstyle", "commandId": "check", "arg": null,
+        "editor": { "path": source, "language": "java", "selections": [] }
+    });
+    let run = invoke(&peer, "plugin_run_command", args.clone());
+    let approve = async {
+        let prompt = || {
+            client.plugin_events.lock().iter().find_map(|m| match &m.event {
+                PluginEvent::PromptRequested {
+                    prompt_id,
+                    prompt: ide_plugin::Prompt::ProgramPermission { path },
+                    ..
+                } if m.window.as_deref() == Some("main") => Some((prompt_id.clone(), path.clone())),
+                _ => None,
+            })
+        };
+        until("server program approval", 15, || prompt().is_some()).await;
+        let (id, path) = prompt().unwrap();
+        assert_eq!(Path::new(&path), tool);
+        let answer = json!({ "promptId": id, "answer": ["allow"] });
+        assert_eq!(invoke(&peer, "plugin_answer_prompt", answer).await.unwrap(), json!(true));
+    };
+    let (result, ()) = tokio::join!(run, approve);
+    assert_eq!(result.unwrap(), json!("0 problems"));
+    let again = tokio::time::timeout(Duration::from_secs(10), invoke(&peer, "plugin_run_command", args))
+        .await
+        .expect("the approved command runs without another prompt");
+    assert_eq!(again.unwrap(), json!("0 problems"));
+    assert_eq!(
+        desktop.program_for("test.checkstyle", "checkstyle").unwrap(),
+        bin.join("checkstyle").canonicalize().unwrap()
+    );
+    peer.kill();
+    peer.exited().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_line_marker_refresh_reaches_the_editor_without_an_edit() {
     let tmp = tempfile::tempdir().unwrap();
@@ -118,21 +199,7 @@ async fn remote_line_marker_refresh_reaches_the_editor_without_an_edit() {
     desktop.install_from_dir(&fixture("timers"), &Consent::default()).unwrap();
 
     let client = Arc::new(Client::default());
-    let peer = Peer::spawn(
-        env!("CARGO_BIN_EXE_openidea-server"),
-        &["--stdio".into()],
-        &home,
-        &[
-            ("OPENIDEA_SERVER_HOME".into(), home.join("server").to_string_lossy().into_owned()),
-            ("OPENIDEA_SKIP_SHELL_ENV".into(), "1".into()),
-        ],
-        client.clone(),
-        Box::new(|line| eprintln!("{line}")),
-    )
-    .unwrap();
-    let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
-    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
-    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    let peer = start_server(&home, &project, client.clone()).await;
     let report = sync(&peer, &desktop, &["timers"]).await;
     assert_eq!(report.installed, ["timers"], "{report:?}");
     let opened = invoke(&peer, "doc_open", json!({ "path": path })).await.unwrap();

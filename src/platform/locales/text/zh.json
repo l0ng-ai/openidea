@@ -855,6 +855,7 @@
   "Allow unencrypted HTTP": "允许未加密 HTTP",
   "Allow {id}": "允许 {id}",
   "Allow {name} to connect to {host}?": "允许 {name} 连接到 {host}？",
+  "Allow {name} to run {selected} on the remote host? This is equivalent to running arbitrary code on that host.": "允许 {name} 在远程主机上运行 {selected}？这等同于在该主机上运行任意代码。",
   "Allow {name} to run {selected}? This is equivalent to running arbitrary code on this machine.": "允许 {name} 运行 {selected}？这等同于在此计算机上运行任意代码。",
   "Allow {name} to run?": "允许 {name} 运行？",
   "Allowed Commands": "允许的命令",
