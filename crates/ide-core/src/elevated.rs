@@ -4,8 +4,8 @@
 //! [`HELPER_FLAG`], it authenticates the IDE over loopback TCP, receives the launch
 //! request, starts the target process and relays stdin/stdout/stderr and the exit
 //! status over the same connection. On Windows the helper is started through
-//! `ShellExecuteExW` with the `runas` verb (UAC). Other platforms are not supported
-//! yet and return an unavailable error when starting a launch.
+//! `ShellExecuteExW` with the `runas` verb (UAC); on macOS through
+//! `osascript ... with administrator privileges`.
 
 use crate::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -169,7 +169,6 @@ fn auth_proof(secret: &[u8; 32], label: &[u8], parent_challenge: &[u8; 32], help
     hmac_sha256(secret, &data)
 }
 
-#[cfg(any(windows, test))]
 fn authenticate_as_parent(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Result<()> {
     let parent_challenge = random_bytes();
     stream.write_all(&parent_challenge)?;
@@ -187,7 +186,6 @@ fn authenticate_as_parent(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Resu
     stream.flush()
 }
 
-#[cfg(any(windows, test))]
 fn authenticate_accepted_stream(mut stream: TcpStream, secret: &[u8; 32]) -> io::Result<TcpStream> {
     // On Windows an accepted socket inherits the listener's non-blocking mode; make it
     // blocking before the challenge-response exchange.
@@ -217,14 +215,12 @@ fn authenticate_as_helper(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Resu
     Ok(())
 }
 
-#[cfg(any(windows, test))]
 struct SecretFile {
     _dir: tempfile::TempDir,
     path: std::path::PathBuf,
     secret: [u8; 32],
 }
 
-#[cfg(any(windows, test))]
 impl SecretFile {
     fn create() -> IdeResult<Self> {
         let dir = tempfile::Builder::new().prefix("openidea-elevated-").tempdir()?;
@@ -370,12 +366,12 @@ pub struct ElevatedProcess {
 impl ElevatedProcess {
     /// Launches the helper elevated. `exe` is the application/server executable itself.
     pub fn spawn(exe: &Path, request: LaunchRequest) -> IdeResult<Self> {
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (exe, request);
             Err(IdeError::unavailable("elevated launches are not supported on this platform"))
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             spawn_elevated_process(exe, request)
         }
@@ -451,16 +447,36 @@ impl Drop for ElevatedProcess {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<ElevatedProcess> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     listener.set_nonblocking(true)?;
     let secret = SecretFile::create()?;
-    launch_helper(exe, port, secret.path())?;
+    let mut launcher = launch_helper(exe, port, secret.path())?;
     let (tx, rx) = std::sync::mpsc::channel::<io::Result<TcpStream>>();
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     let mut stream = loop {
+        let mut launcher_done = false;
+        if let Some(child) = launcher.as_mut() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let mut detail = String::new();
+                    if let Some(mut stderr) = child.stderr.take() {
+                        let _ = stderr.read_to_string(&mut detail);
+                    }
+                    if !status.success() {
+                        return Err(launcher_error(status, detail.trim()));
+                    }
+                    launcher_done = true;
+                }
+                Ok(None) => {}
+                Err(e) => return Err(IdeError::unavailable(format!("cannot monitor elevation launcher: {e}"))),
+            }
+        }
+        if launcher_done {
+            launcher = None;
+        }
         match listener.accept() {
             Ok((stream, _)) => {
                 let _ = stream.set_nodelay(true);
@@ -483,6 +499,10 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
             Ok(Err(_)) | Err(_) => {}
         }
         if std::time::Instant::now() >= deadline {
+            if let Some(child) = launcher.as_mut() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
             return Err(IdeError::unavailable(
                 "elevation helper did not connect (elevation may have been cancelled or timed out)",
             ));
@@ -491,6 +511,11 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
     };
     drop(listener);
     drop(secret);
+    if let Some(mut child) = launcher.take() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
@@ -597,43 +622,87 @@ fn quote_windows_arg(value: &str) -> String {
     out
 }
 
-#[cfg(windows)]
-fn launch_helper(exe: &Path, port: u16, secret_path: &Path) -> IdeResult<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::UI::Shell::{
-        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+#[cfg(any(windows, target_os = "macos"))]
+fn launcher_error(status: std::process::ExitStatus, stderr: &str) -> IdeError {
+    let lower = stderr.to_ascii_lowercase();
+    let cancelled = lower.contains("cancel") || lower.contains("-128");
+    if cancelled {
+        return IdeError::new(crate::error::ErrorKind::PermissionDenied, "elevation was cancelled");
+    }
+    if stderr.is_empty() {
+        IdeError::unavailable(format!("elevation helper exited before connecting ({status})"))
+    } else {
+        IdeError::unavailable(format!("elevation helper exited before connecting ({status}): {stderr}"))
+    }
+}
 
-    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
-        s.encode_wide().chain(std::iter::once(0)).collect()
-    }
-    let verb = wide(std::ffi::OsStr::new("runas"));
-    let file = wide(exe.as_os_str());
-    let secret_path = secret_path.to_string_lossy();
-    let parameters = format!("{HELPER_FLAG} {port} {}", quote_windows_arg(&secret_path));
-    let params = wide(std::ffi::OsStr::new(&parameters));
-    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-    info.lpVerb = verb.as_ptr();
-    info.lpFile = file.as_ptr();
-    info.lpParameters = params.as_ptr();
-    info.nShow = SW_HIDE;
-    let ok = unsafe { ShellExecuteExW(&mut info) };
-    if ok == 0 {
-        let err = io::Error::last_os_error();
-        // ERROR_CANCELLED (1223): the user declined the UAC prompt.
-        if err.raw_os_error() == Some(1223) {
-            return Err(IdeError::new(crate::error::ErrorKind::PermissionDenied, "elevation was cancelled"));
+#[cfg(any(windows, target_os = "macos"))]
+fn launch_helper(exe: &Path, port: u16, secret_path: &Path) -> IdeResult<Option<std::process::Child>> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::UI::Shell::{
+            SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+        fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+            s.encode_wide().chain(std::iter::once(0)).collect()
         }
-        return Err(IdeError::unavailable(format!("could not start elevated helper: {err}")));
+        let verb = wide(std::ffi::OsStr::new("runas"));
+        let file = wide(exe.as_os_str());
+        let secret_path = secret_path.to_string_lossy();
+        let parameters = format!("{HELPER_FLAG} {port} {}", quote_windows_arg(&secret_path));
+        let params = wide(std::ffi::OsStr::new(&parameters));
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = SW_HIDE;
+        let ok = unsafe { ShellExecuteExW(&mut info) };
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            // ERROR_CANCELLED (1223): the user declined the UAC prompt.
+            if err.raw_os_error() == Some(1223) {
+                return Err(IdeError::new(crate::error::ErrorKind::PermissionDenied, "elevation was cancelled"));
+            }
+            return Err(IdeError::unavailable(format!("could not start elevated helper: {err}")));
+        }
+        if !info.hProcess.is_null() {
+            unsafe { CloseHandle(info.hProcess) };
+        }
+        Ok(None)
     }
-    if !info.hProcess.is_null() {
-        unsafe { CloseHandle(info.hProcess) };
+    #[cfg(target_os = "macos")]
+    {
+        fn shell_quote(s: &str) -> String {
+            format!("'{}'", s.replace('\'', "'\\''"))
+        }
+        let exe = exe.to_string_lossy();
+        let secret_path = secret_path.to_string_lossy();
+        let command = format!(
+            "{} {HELPER_FLAG} {port} {} >/dev/null 2>&1 &",
+            shell_quote(&exe),
+            shell_quote(&secret_path)
+        );
+        let script = format!(
+            "do shell script \"{}\" with administrator privileges",
+            command.replace('\\', "\\\\").replace('"', "\\\"")
+        );
+        let mut command = Command::new("osascript");
+        command
+            .args(["-e", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let child = command
+            .spawn()
+            .map_err(|e| IdeError::unavailable(format!("could not start osascript for elevation: {e}")))?;
+        Ok(Some(child))
     }
-    Ok(())
 }
 
 /// Entry point of the elevated helper. Returns `None` when the process was not
