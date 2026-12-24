@@ -1014,8 +1014,8 @@ const docsTheme = EditorView.theme({
   ".cm-openidea-renderedDoc ul, .cm-openidea-renderedDoc ol": { margin: "0 0 6px", paddingLeft: "20px" },
   // As specific as the code rule it must beat, or a link takes the plain code colour.
   ".cm-openidea-renderedDoc code.cm-openidea-docLink": { color: "var(--accent)" },
-  [`.cm-openidea-renderedDoc [${DOC_LINK_TARGET_ATTRIBUTE}]`]: { cursor: "pointer" },
-  [`.cm-openidea-renderedDoc [${DOC_LINK_TARGET_ATTRIBUTE}]:hover`]: { textDecoration: "underline" },
+  ".cm-openidea-renderedDoc code[data-doc-link-target]": { cursor: "pointer" },
+  ".cm-openidea-renderedDoc code[data-doc-link-target]:hover": { textDecoration: "underline" },
   ".cm-openidea-renderedDocSections": {
     display: "grid",
     gridTemplateColumns: "max-content 1fr",
