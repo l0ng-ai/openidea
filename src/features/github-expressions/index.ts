@@ -21,7 +21,7 @@ const ACTION = /\/action\.ya?ml$/;
 export function expressionsExtension({ path, virtual, large }: EditorDocContext): Extension {
   const action = ACTION.test(path) && !WORKFLOW.test(path);
   if (virtual || large || !(action || WORKFLOW.test(path))) return [];
-  const completion = expressionCompletion(action);
+  const completion = expressionCompletion(path, action);
   const definition: ContributedDefinition = (view, pos) => {
     const found = declarationAt(view.state, pos, action);
     if (!found) return false;
