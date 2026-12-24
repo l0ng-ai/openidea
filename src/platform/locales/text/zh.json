@@ -15901,6 +15901,7 @@
   "Select Schema File…": "选择 Schema 文件…",
   "Set by $schema in the file": "由文件中的 $schema 指定",
   "The file is outside the project": "该文件在项目之外",
+  "The function is also used without a call": "该函数还在未调用的情况下被使用",
   "Select JSON Schema": "选择 JSON Schema",
   "Copy Response Body": "复制响应正文",
   "Copied the response body": "已复制响应正文",
@@ -15954,6 +15955,8 @@
   "Test file name": "测试文件名",
   "The test file name must end with .py": "测试文件名必须以 .py 结尾",
   "The test file name must not contain a path": "测试文件名不能包含路径",
+  "The value can also be None": "该值也可能为 None",
   "A class named {name} already exists and is not a unittest.TestCase": "名为 {name} 的类已存在，且不是 unittest.TestCase",
+  "A generated constructor may take this attribute as an argument": "自动生成的构造函数可能将此属性作为参数",
   "pytest": "pytest"
 }

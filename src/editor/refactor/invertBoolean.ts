@@ -214,7 +214,12 @@ interface DecoratorMemberTarget {
   root: SyntaxNode;
 }
 
-type InvertBooleanRefusal = "unresolved-member" | "decorator-member";
+type InvertBooleanRefusal =
+  | "unresolved-member"
+  | "decorator-member"
+  | "none-value"
+  | "constructor-field"
+  | "function-value";
 
 interface PlanContext {
   refusal: InvertBooleanRefusal | null;
@@ -1861,6 +1866,68 @@ function parseReturnValue(
   };
 }
 
+/** The block of the `word:` clause of a compound statement. */
+function blockAfter(statement: SyntaxNode, word: string): SyntaxNode | null {
+  const block = statement.getChild(word)?.nextSibling;
+  return block?.name === "Body" ? block : null;
+}
+
+/** Whether `block` has a `break` for the loop around it; one in the `else` of a nested loop counts. */
+function breaksOut(block: SyntaxNode): boolean {
+  for (let node = block.firstChild; node; node = node.nextSibling) {
+    if (node.name === "BreakStatement") return true;
+    if (/^(?:Function|Class)Definition$/.test(node.name)) continue;
+    const inner = /^(?:For|While)Statement$/.test(node.name) ? blockAfter(node, "else") : node;
+    if (inner && breaksOut(inner)) return true;
+  }
+  return false;
+}
+
+/** Whether control can run past the end of `body`, where a function returns `None`. An unfinished statement can. */
+function fallsThrough(state: EditorState, body: SyntaxNode | null): boolean {
+  let last = body?.lastChild;
+  while (last && (last.name === "Comment" || last.name === ";" || last.name === "StatementGroup"))
+    last = last.name === "StatementGroup" ? last.lastChild : last.prevSibling;
+  if (!last) return true;
+  const bodies = last.getChildren("Body");
+  const main = bodies[0];
+  const past = (block: SyntaxNode | null) => fallsThrough(state, block);
+  switch (last.name) {
+    case "ReturnStatement":
+    case "RaiseStatement":
+      return false;
+    case "AssertStatement":
+    case "ExpressionStatement":
+      return !/^(?:assert\s+False\b|(?:sys\.)?exit\(|(?:typing\.)?assert_never\()/.test(tokenText(state, last));
+    case "IfStatement":
+      return !blockAfter(last, "else") || bodies.some(past);
+    case "WithStatement":
+      // These managers end the block at an exception and go on after it.
+      return !main || /\b(?:suppress|raises)\b/.test(state.sliceDoc(last.from, main.from)) || past(main);
+    case "ForStatement":
+    case "WhileStatement": {
+      if (!main || breaksOut(main)) return true;
+      const test = last.getChild("while")?.nextSibling;
+      return !(test && tokenText(state, test) === "True") && past(blockAfter(last, "else"));
+    }
+    case "TryStatement": {
+      if (!main) return true;
+      const [otherwise, final] = [blockAfter(last, "else"), blockAfter(last, "finally")];
+      if (final && !past(final)) return false;
+      const handlers = bodies.filter((b) => ![main, otherwise, final].some((x) => x?.from === b.from));
+      return (past(main) && (!otherwise || past(otherwise))) || handlers.some(past);
+    }
+    case "MatchStatement": {
+      const clauses = last.getChild("MatchBody")?.getChildren("MatchClause") ?? [];
+      const catchAll = clauses.at(-1);
+      if (!catchAll || !/^case\s+(?!(?:True|False|None)\b)[^\W\d]\w*\s*:/.test(tokenText(state, catchAll))) return true;
+      return clauses.some((clause) => past(clause.getChild("Body")));
+    }
+    default:
+      return true;
+  }
+}
+
 function resolveBareFunction(analysis: Analysis, callee: SyntaxNode): FunctionInfo | null {
   const state = analysis.state;
   const name = state.sliceDoc(callee.from, callee.to);
@@ -2278,8 +2345,31 @@ function substituteOccurrences(analysis: Analysis, range: Range, occurrences: Sy
   return out;
 }
 
-function negateRange(analysis: Analysis, range: Range, occurrences: SyntaxNode[]): string | null {
+/** Whether the expression in `range` can give a `None` written in it: `None`, `True if x else None`, `x or None`. */
+function givesNone(analysis: Analysis, range: Range): boolean {
+  let found = false;
+  analysis.tree.iterate({
+    ...range,
+    enter: ({ name, node }) => {
+      if (name !== "None" || !rangeInside(node, range)) return;
+      let parent = node.parent;
+      while (
+        parent &&
+        rangeInside(parent, range) &&
+        (/^(?:Parenthesized|Conditional)Expression$/.test(parent.name) ||
+          (parent.name === "BinaryExpression" && !!(parent.getChild("and") ?? parent.getChild("or"))))
+      )
+        parent = parent.parent;
+      if (!parent || !rangeInside(parent, range)) found = true;
+    },
+  });
+  return found;
+}
+
+function negateRange(analysis: Analysis, range: Range, occurrences: SyntaxNode[], planCtx: PlanContext): string | null {
   const raw = analysis.state.sliceDoc(range.from, range.to);
+  // `not None` is `True`: code that tells `None` from `False` would no longer see it.
+  if (givesNone(analysis, range)) return refuse(planCtx, "none-value");
   if (containsComment(raw)) return null;
   const substituted = substituteOccurrences(analysis, range, occurrences);
   if (substituted === null) return null;
@@ -2713,7 +2803,7 @@ function hasUnresolvedSubclassConstructorCalls(analysis: Analysis, classNode: Sy
   return false;
 }
 
-function planVariableTarget(analysis: Analysis, binding: Binding): InvertBooleanPlan | null {
+function planVariableTarget(analysis: Analysis, binding: Binding, planCtx: PlanContext): InvertBooleanPlan | null {
   const state = analysis.state;
   if (binding.kind !== "variable" || binding.unsupported) return null;
   if (analysis.scopeDeclaredNames.has(binding.name)) return null;
@@ -2735,7 +2825,7 @@ function planVariableTarget(analysis: Analysis, binding: Binding): InvertBoolean
   }
   const edits: InvertBooleanEdit[] = [];
   for (const range of ranges) {
-    const replacement = negateRange(analysis, range, occurrences);
+    const replacement = negateRange(analysis, range, occurrences, planCtx);
     if (replacement === null) return null;
     edits.push({ from: range.from, to: range.to, insert: replacement });
   }
@@ -2828,6 +2918,7 @@ function planParameterTarget(
     evidence = typedSource && defaultProven && writesProven && argumentsProven;
   }
   if (!evidence) return null;
+  if (hasUnsupportedNonCallReference(analysis, fn)) return refuse(planCtx, "function-value");
   if (fn.classNode) {
     if (hasDottedDecoratorTarget(analysis, fn.name, fn.classNode)) return refuse(planCtx, "decorator-member");
     if (hasUnresolvedMemberUses(analysis, fn.name, fn.classNode)) return refuse(planCtx, "unresolved-member");
@@ -2848,7 +2939,7 @@ function planParameterTarget(
   }
   const edits: InvertBooleanEdit[] = [];
   for (const range of ranges) {
-    const replacement = negateRange(analysis, range, occurrences);
+    const replacement = negateRange(analysis, range, occurrences, planCtx);
     if (replacement === null) return null;
     edits.push({ from: range.from, to: range.to, insert: replacement });
   }
@@ -2860,6 +2951,41 @@ function planParameterTarget(
     edits.push(...occurrenceEdits);
   }
   return finalizePlan(state, { kind: "parameter", name: binding.name }, edits, sharedFunctionName(analysis, fn));
+}
+
+/** Bases and decorators that give a class no constructor made from its annotated attributes. */
+const PLAIN_BASE =
+  /^(?:object|ABC|ABCMeta|Protocol|Generic|dict|list|set|str|int|Thread)$|(?:Exception|Error|Warning|Enum|TestCase)$/;
+const PLAIN_DECORATOR = /^(?:\w+\.)*(?:final|runtime_checkable|total_ordering|unique)$/;
+
+/** Whether `cls` has a base or metaclass from another module, which may make a constructor as pydantic's `BaseModel` does. */
+function hasForeignBase(analysis: Analysis, cls: ClassInfo, seen = new Set<string>()): boolean {
+  if (seen.has(cls.key)) return false;
+  seen.add(cls.key);
+  const argList = directChild(cls.node, "ArgList");
+  if (!argList) return false;
+  return parseArgList(analysis, argList).some((segment) => {
+    if (!segment.valueNode || (segment.keywordName !== null && segment.keywordName !== "metaclass")) return false;
+    const name = classNameFromBaseNode(analysis, segment.valueNode);
+    const base = name ? classByName(analysis, name) : null;
+    return base ? hasForeignBase(analysis, base, seen) : !name || !PLAIN_BASE.test(name);
+  });
+}
+
+/** Whether a constructor nobody wrote (`@dataclass`, `NamedTuple`, pydantic) may take the attribute as an argument. */
+function isConstructorField(analysis: Analysis, spec: AttributeSpec): boolean {
+  const cls = spec.classNode && classInfoForNode(analysis, spec.classNode);
+  const annotated = spec.classBinding?.declarations.some((node) => {
+    const type = node.parent?.getChild("TypeDef");
+    return !!type && !/\bClassVar\b/.test(tokenText(analysis.state, type));
+  });
+  if (!cls || !annotated) return false;
+  // A constructor of its own takes the field only if it passes arguments on to the generated one.
+  const init = cls.methods.find((fn) => fn.name === "__init__")?.body;
+  if (init && !/\.__init__\(\s*(?!\)|self\s*\))\S/.test(tokenText(analysis.state, init))) return false;
+  return (
+    decoratorNames(analysis, cls.node).some((name) => !PLAIN_DECORATOR.test(name)) || hasForeignBase(analysis, cls)
+  );
 }
 
 function planAttributeTarget(analysis: Analysis, spec: AttributeSpec, planCtx: PlanContext): InvertBooleanPlan | null {
@@ -2878,6 +3004,7 @@ function planAttributeTarget(analysis: Analysis, spec: AttributeSpec, planCtx: P
     if (write.kind === "assign" && (write.chained || write.tupleRhs)) return null;
   }
   if (!attributeEvidence(analysis, spec)) return null;
+  if (isConstructorField(analysis, spec)) return refuse(planCtx, "constructor-field");
   if (hasDottedDecoratorTarget(analysis, spec.name, spec.classNode)) return refuse(planCtx, "decorator-member");
   if (hasUnresolvedAttributeUses(analysis, spec)) return refuse(planCtx, "unresolved-member");
 
@@ -2924,7 +3051,7 @@ function planAttributeTarget(analysis: Analysis, spec: AttributeSpec, planCtx: P
   }
   const edits: InvertBooleanEdit[] = [];
   for (const range of ranges) {
-    const replacement = negateRange(analysis, range, occurrences);
+    const replacement = negateRange(analysis, range, occurrences, planCtx);
     if (replacement === null) return null;
     edits.push({ from: range.from, to: range.to, insert: replacement });
   }
@@ -2961,6 +3088,17 @@ function propertyAccessOccurrences(analysis: Analysis, fn: FunctionInfo): Syntax
   return out;
 }
 
+/** Whether `ref` to a function only reads its name or docs, or sets an attribute on it (`f.short_description = "…"`). */
+function onlyDescribes(analysis: Analysis, ref: SyntaxNode): boolean {
+  const member = ref.parent;
+  if (member?.name !== "MemberExpression" || member.firstChild?.from !== ref.from || member.firstChild.to !== ref.to)
+    return false;
+  return (
+    /^__(?:name|qualname|doc|module)__$/.test(memberName(analysis.state, member)) ||
+    (member.parent?.name === "AssignStatement" && isInAssignTarget(analysis, member))
+  );
+}
+
 function hasUnsupportedNonCallReference(analysis: Analysis, fn: FunctionInfo): boolean {
   const state = analysis.state;
   if (fn.classNode && hasDottedDecoratorTarget(analysis, fn.name, fn.classNode)) return true;
@@ -2978,6 +3116,7 @@ function hasUnsupportedNonCallReference(analysis: Analysis, fn: FunctionInfo): b
         if (resolveBareFunction(analysis, node) === fn) continue;
       }
     }
+    if (onlyDescribes(analysis, node)) continue;
     const binding = lookupBinding(analysis, node, fn.name);
     if (binding?.functionNode && key(binding.functionNode) === fn.key) return true;
   }
@@ -2990,6 +3129,7 @@ function hasUnsupportedNonCallReference(analysis: Analysis, fn: FunctionInfo): b
         const callee = callCallee(parent);
         if (callee && callee.from === member.from && callee.to === member.to) continue;
       }
+      if (onlyDescribes(analysis, member)) continue;
       return true;
     }
   }
@@ -3005,7 +3145,9 @@ function planFunctionTarget(analysis: Analysis, fn: FunctionInfo, planCtx: PlanC
     if (hasDottedDecoratorTarget(analysis, fn.name, fn.classNode)) return refuse(planCtx, "decorator-member");
     if (hasUnresolvedMemberUses(analysis, fn.name, fn.classNode)) return refuse(planCtx, "unresolved-member");
   }
-  if (!property && hasUnsupportedNonCallReference(analysis, fn)) return null;
+  if (!property && hasUnsupportedNonCallReference(analysis, fn)) return refuse(planCtx, "function-value");
+  // The `None` returned at the end is false before and after, so it would change sides.
+  if (fn.body && fallsThrough(state, fn.body)) return refuse(planCtx, "none-value");
 
   let occurrences: SyntaxNode[];
   if (property) {
@@ -3044,7 +3186,7 @@ function planFunctionTarget(analysis: Analysis, fn: FunctionInfo, planCtx: PlanC
     }
     const raw = state.sliceDoc(parsed.from, parsed.to);
     if (containsComment(raw)) return null;
-    const replacement = negateRange(analysis, { from: parsed.from, to: parsed.to }, occurrences);
+    const replacement = negateRange(analysis, { from: parsed.from, to: parsed.to }, occurrences, planCtx);
     if (replacement === null) return null;
     consumed.push({ from: parsed.from, to: parsed.to });
     edits.push({ from: parsed.from, to: parsed.to, insert: replacement });
@@ -3070,7 +3212,7 @@ function planFunctionTarget(analysis: Analysis, fn: FunctionInfo, planCtx: PlanC
 function planTarget(analysis: Analysis, spec: TargetSpec, planCtx: PlanContext): InvertBooleanPlan | null {
   switch (spec.kind) {
     case "variable":
-      return planVariableTarget(analysis, spec.binding);
+      return planVariableTarget(analysis, spec.binding, planCtx);
     case "parameter":
       return planParameterTarget(analysis, spec, planCtx);
     case "attribute":
@@ -3324,9 +3466,18 @@ export function invertBooleanPlan(state: EditorState, from?: number, to?: number
 }
 
 function refusalText(refusal: InvertBooleanRefusal): string {
-  return refusal === "decorator-member"
-    ? tx("A decorator target may refer to this boolean")
-    : tx("A use through an unresolved receiver may refer to this boolean");
+  switch (refusal) {
+    case "decorator-member":
+      return tx("A decorator target may refer to this boolean");
+    case "unresolved-member":
+      return tx("A use through an unresolved receiver may refer to this boolean");
+    case "none-value":
+      return tx("The value can also be None");
+    case "constructor-field":
+      return tx("A generated constructor may take this attribute as an argument");
+    case "function-value":
+      return tx("The function is also used without a call");
+  }
 }
 
 function pythonContext(ctx: NonNullable<ReturnType<typeof docOf>>): boolean {

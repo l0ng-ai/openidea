@@ -9124,6 +9124,7 @@
   "Select Schema File…": "Select Schema File…",
   "Set by $schema in the file": "Set by $schema in the file",
   "The file is outside the project": "The file is outside the project",
+  "The function is also used without a call": "The function is also used without a call",
   "Select JSON Schema": "Select JSON Schema",
   "Cannot access the clipboard": "Cannot access the clipboard",
   "Copy Response Body": "Copy Response Body",
@@ -9194,6 +9195,8 @@
   "Test file name": "Test file name",
   "The test file name must end with .py": "The test file name must end with .py",
   "The test file name must not contain a path": "The test file name must not contain a path",
+  "The value can also be None": "The value can also be None",
   "A class named {name} already exists and is not a unittest.TestCase": "A class named {name} already exists and is not a unittest.TestCase",
+  "A generated constructor may take this attribute as an argument": "A generated constructor may take this attribute as an argument",
   "pytest": "pytest"
 }
