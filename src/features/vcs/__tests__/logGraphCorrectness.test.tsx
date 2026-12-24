@@ -210,6 +210,35 @@ describe("graph projections", () => {
     expect(strokes).toEqual([laneColor(1), laneColor(0), laneColor(2)]);
   });
 
+  it("continues the hovered merge edge along the lane it joined, from the join row down", () => {
+    const row = {
+      lane: 1,
+      color: 2,
+      up: [{ from: 1, to: 1, color: 2, edge: "c\0d" }],
+      down: [],
+      width: 2,
+    };
+    const continuation = { edge: "c\0d", fromRow: 2, color: 5 };
+    const renderAt = (rowIndex: number) => (
+      <GraphCell
+        row={row}
+        rowIndex={rowIndex}
+        interactive={false}
+        activeColor={"a\0b"}
+        highlighted={new Set(["a\0b"])}
+        continuation={continuation}
+      />
+    );
+    const { container, rerender } = render(renderAt(2));
+    const continued = container.querySelector("path")!;
+    expect(continued.getAttribute("stroke")).toBe(laneColor(5));
+    expect(continued.getAttribute("stroke-width")).toBe("2.8");
+    rerender(renderAt(1));
+    const beforeJoin = container.querySelector("path")!;
+    expect(beforeJoin.getAttribute("stroke")).toBe(laneColor(2));
+    expect(beforeJoin.getAttribute("stroke-width")).toBe("1.4");
+  });
+
   it("targets the exact incoming fragment instead of the row or its reused colour", () => {
     const graph = computeGraph([
       { ...commit("tip", ["base"]), dashed: [true], edgeTypes: ["collapsed" as const] },
