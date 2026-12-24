@@ -108,6 +108,11 @@ export const commands = {
 	agentCommands: (provider: string, task: string | null) => typedError<AgentCommand[], IdeError>(__TAURI_INVOKE("agent_commands", { provider, task })),
 	/**  Reads the running session's context categories without sending a prompt. */
 	agentContextUsage: (task: string) => typedError<AgentContextUsage, IdeError>(__TAURI_INVOKE("agent_context_usage", { task })),
+	/**
+	 *  [`agent_entries`] for showing the conversation: its images come as references when there are
+	 *  too many of them for one response.
+	 */
+	agentConversation: (task: string, subagent: string | null) => typedError<Conversation, IdeError>(__TAURI_INVOKE("agent_conversation", { task, subagent })),
 	/**  Default Copilot CLI sign-in status alongside authenticated `github.com` accounts in `gh`. */
 	agentCopilotAuthStatus: () => typedError<CopilotAuthStatus, IdeError>(__TAURI_INVOKE("agent_copilot_auth_status")),
 	agentCreate: (request: NewAgentTask_Deserialize) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_create", { request })),
@@ -2690,9 +2695,10 @@ export const commands = {
 	/**
 	 *  Copies files and folders. Java files among them get the package of their new folder and the
 	 *  imports it takes, as a move would; the originals and every other file stay as they are.
-	 *  Returns why each one could not be copied, in order.
+	 *  Returns why each one could not be copied, in order. Cancelling `request` removes the one being
+	 *  copied and leaves out the rest.
 	 */
-	refactorCopyFiles: (copies: FileMove[]) => typedError<(IdeError | null)[], IdeError>(__TAURI_INVOKE("refactor_copy_files", { copies })),
+	refactorCopyFiles: (copies: FileMove[], request: RequestId, onProgress: Channel<CopyProgress>) => typedError<(IdeError | null)[], IdeError>(__TAURI_INVOKE("refactor_copy_files", { copies, request, onProgress })),
 	/**
 	 *  `workspace/willRenameFiles` on every interested server (before the move), plus the
 	 *  Python import updates the IDE makes itself. Cancellable.
@@ -9646,6 +9652,12 @@ export type ContributionInfo = {
 	label: string,
 };
 
+export type Conversation = {
+	entries: AgentEntry[],
+	/**  The images left out of `entries` (their `data` is empty), to read with `agent_entry_image`. */
+	images: MobileImageRef[],
+};
+
 /**  GitHub Copilot's default sign-in status alongside the accounts available through `gh`. */
 export type CopilotAuthStatus = {
 	authenticated: boolean,
@@ -9654,6 +9666,13 @@ export type CopilotAuthStatus = {
 	statusMessage: string | null,
 	ghInstalled: boolean,
 	ghAccounts: GhAuthAccount[],
+};
+
+/**  How far a copy is: `path` is the item being copied, below the folder it is copied from. */
+export type CopyProgress = {
+	done: number,
+	total: number,
+	path: string,
 };
 
 export type CoveragePrepared = CoveragePrepared_Serialize | CoveragePrepared_Deserialize;

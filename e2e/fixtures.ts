@@ -201,6 +201,10 @@ export async function stubDesktop(page: Page) {
           if (!handler && cmd === "lsp_mouse_hover" && ipc.handlers.lsp_hover) {
             return [await ipc.handlers.lsp_hover(args), null];
           }
+          // A spec that stubs only `agent_entries` gets the same entries with their images inline.
+          if (!handler && cmd === "agent_conversation" && ipc.handlers.agent_entries) {
+            return { entries: await ipc.handlers.agent_entries(args), images: [] };
+          }
           // Tauri plugin calls (windows, events) succeed quietly; app commands are what tests stub.
           if (!handler && cmd.startsWith("plugin:")) return null;
           if (!handler) throw { kind: "unavailable", message: `${cmd} is not stubbed`, detail: null };

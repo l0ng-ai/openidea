@@ -2,7 +2,8 @@
  * File system access for the project view. Uses the backend in the desktop
  * app; plain-browser development (and tests) use an in-memory file system.
  */
-import type { FileEntry, FileMove, IdeError } from "@/bindings";
+import { Channel } from "@tauri-apps/api/core";
+import type { CopyProgress, FileEntry, FileMove, IdeError } from "@/bindings";
 import { notifyFileOperation } from "@/platform/fileOps";
 import { toBase64 } from "@/platform/base64";
 import { call, commands, emitLocalIdeEvent, isTauri, IpcError, nextRequestId } from "@/platform/ipc";
@@ -27,13 +28,14 @@ export interface ProjectFs {
   delete(path: string, permanently?: boolean): Promise<() => Promise<string[]>>;
   copy(from: string, to: string): Promise<void>;
   /**
-   * Copies project files and folders together: copied Java files get the package of their new folder.
-   * Resolves why each one could not be copied, in order.
+   * Copies files and folders together: Java files copied within the project get the package of their
+   * new folder. Resolves why each one could not be copied, in order. `task` shows the progress and
+   * can cancel, which leaves nothing of the one being copied.
    */
-  copyAll(copies: FileMove[]): Promise<(IdeError | null)[]>;
+  copyAll(copies: FileMove[], task?: FileTask): Promise<(IdeError | null)[]>;
   /** Whether both paths, on the project's machine, reach the same file; rejects when either is missing. */
   sameFile(a: string, b: string): Promise<boolean>;
-  importLocal(from: string, to: string, upload?: LocalImport): Promise<string[]>;
+  importLocal(from: string, to: string, task?: FileTask): Promise<string[]>;
   /**
    * Reload from Disk: reports what changed at or below `paths` without the file watcher seeing it,
    * so the index and the language servers catch up.
@@ -41,10 +43,11 @@ export interface ProjectFs {
   refresh(paths: string[]): Promise<void>;
 }
 
-async function copyEach(fs: ProjectFs, copies: FileMove[]): Promise<(IdeError | null)[]> {
+async function copyEach(fs: ProjectFs, copies: FileMove[], task?: FileTask): Promise<(IdeError | null)[]> {
   const failed: (IdeError | null)[] = [];
   for (const { from, to } of copies) {
     try {
+      task?.start(from);
       // oxlint-disable-next-line no-await-in-loop -- files are copied in order
       await fs.copy(from, to);
       failed.push(null);
@@ -85,12 +88,15 @@ export const tauriFs: ProjectFs = {
     await call(commands.fsCopy(from, to));
     notifyFileOperation({ kind: "created", paths: [to] });
   },
-  copyAll: async (copies) => {
+  copyAll: async (copies, task) => {
     // A remote host built before `refactor_copy_files` copies the files as they are.
-    if (!hostSupports("refactor_copy_files")) return copyEach(tauriFs, copies);
+    if (!hostSupports("refactor_copy_files")) return copyEach(tauriFs, copies, task);
+    const request = task?.start(copies[0]!.from, copies.length) ?? nextRequestId();
+    const progress = new Channel<CopyProgress>();
+    progress.onmessage = (p) => task?.progress(p.path, p.total ? p.done / p.total : null);
     let failed: (IdeError | null)[];
     try {
-      failed = await call(commands.refactorCopyFiles(copies));
+      failed = await call(commands.refactorCopyFiles(copies, request, progress));
     } catch (error) {
       // The desktop advertises its own command list. Only a missing method guarantees nothing ran.
       if (
@@ -109,59 +115,129 @@ export const tauriFs: ProjectFs = {
   refresh: async (paths) => {
     if (hostSupports("fs_refresh")) await call(commands.fsRefresh(paths));
   },
-  importLocal: async (from, to, upload) => {
+  importLocal: async (from, to, task) => {
     if (!isRemoteWindow()) {
-      await tauriFs.copy(from, to);
+      const [error] = await tauriFs.copyAll([{ from, to }], task);
+      if (error) throw new IpcError(error);
       return [];
     }
-    const batch = upload ?? beginLocalImport();
+    const batch = task ?? beginLocalImport();
     try {
       const request = batch.start(from);
       const skipped = await call(commands.remoteImportLocal(from, to, request));
       notifyFileOperation({ kind: "created", paths: [to] });
       return skipped;
     } finally {
-      if (!upload) batch.finish();
+      if (!task) batch.finish();
     }
   },
 };
 
-interface LocalImport {
+/** The background task of a copy, upload or delete of one or more paths. */
+export interface FileTask {
   readonly cancelled: boolean;
-  start(from: string): number;
+  /**
+   * Moves on to `path`, or to `count` paths from it on in one request, and returns the id the
+   * request runs under; throws once cancelled.
+   */
+  start(path: string, count?: number): number;
+  /** The item being worked on, and how much of the current request is done (null: unknown). */
+  progress(message: string, fraction: number | null): void;
   finish(): void;
 }
 
-/** One task spans every selected path; cancellation also stops paths not started yet. */
-export function beginLocalImport(): LocalImport {
+/** Shorter work never reaches the status bar. */
+const SHOW_DELAY_MS = 500;
+
+/**
+ * One task spans all `total` paths; cancellation also stops paths not started yet. `cancel` stops
+ * the running request; without it the current path is finished, so a single one can't be cancelled.
+ */
+function beginFileTask(
+  id: string,
+  title: string,
+  total: number | null,
+  cancel: ((request: number) => void) | null,
+  delay = 0,
+): FileTask {
   let cancelled = false;
   let request = nextRequestId();
+  let started = 0;
+  let current = 0;
   const task = {
-    id: `file-import-${request}`,
-    title: tx("Uploading files"),
+    id: `${id}-${request}`,
+    title,
     message: null as string | null,
-    fraction: null,
-    cancel: () => {
-      cancelled = true;
-      void invokeLocal("cancel_request", { id: request }).catch(() => {});
-    },
+    fraction: null as number | null,
+    ...(cancel || total !== 1
+      ? {
+          cancel: () => {
+            cancelled = true;
+            cancel?.(request);
+          },
+        }
+      : { uncancellable: tx("This task can't be cancelled") }),
   };
-  upsertTask({ ...task, done: false });
+  let shown = delay === 0;
+  const show = () => {
+    // A question asked before the first path is no work yet.
+    if (shown && (started || !delay)) upsertTask({ ...task, done: false });
+  };
+  const timer = shown
+    ? undefined
+    : setTimeout(() => {
+        shown = true;
+        show();
+      }, delay);
+  show();
   return {
     get cancelled() {
       return cancelled;
     },
-    start(from) {
+    start(path, count = 1) {
       if (cancelled) throw new IpcError({ kind: "cancelled", message: "Cancelled" });
       request = nextRequestId();
-      task.message = nameOf(from);
-      upsertTask({ ...task, done: false });
+      task.message = nameOf(path);
+      if (total !== null && total > 1) task.fraction = started / total;
+      started += count;
+      current = count;
+      show();
       return request;
     },
+    progress(message, fraction) {
+      if (cancelled) return;
+      task.message = message;
+      task.fraction = fraction === null || total === null ? null : (started - current + current * fraction) / total;
+      show();
+    },
     finish() {
-      upsertTask({ ...task, done: true });
+      clearTimeout(timer);
+      if (shown) upsertTask({ ...task, done: true });
     },
   };
+}
+
+/** Uploads from this machine to the remote host. */
+export function beginLocalImport(): FileTask {
+  return beginFileTask("file-import", tx("Uploading files"), null, (request) => {
+    void invokeLocal("cancel_request", { id: request }).catch(() => {});
+  });
+}
+
+/** Copies of `total` paths on the project's machine. */
+export function beginCopy(total: number): FileTask {
+  return beginFileTask(
+    "file-copy",
+    tx("Copying files"),
+    total,
+    (request) => void commands.cancelRequest(request).catch(() => {}),
+    SHOW_DELAY_MS,
+  );
+}
+
+/** A delete of `total` paths. Cancelling lets the item being deleted finish. */
+export function beginDelete(total: number): FileTask {
+  return beginFileTask("file-delete", tx("Deleting files"), total, null, SHOW_DELAY_MS);
 }
 
 type MemNode = { kind: "file"; size: number } | { kind: "dir" } | { kind: "symlink"; target: string };

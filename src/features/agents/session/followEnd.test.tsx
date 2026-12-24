@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentTask } from "@/bindings";
@@ -6,6 +7,9 @@ const ipc = vi.hoisted(() => ({ entries: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: ipc.entries,
     agentChanges: async () => ({ status: "ok", data: [] }),
     agentGroupedChanges: async () => ({
