@@ -2689,11 +2689,12 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             let model = load(&self.cache());
             assert!(!model.stale);
             assert_eq!(model, load(&full));
-            for n in 0..=model.projects.len() {
+            let tops = model.projects.iter().filter(|p| !p.aggregated).count();
+            for n in 0..=tops {
                 let read = |cache: &Path| std::fs::read_to_string(cache.join(format!("effective-pom-{n}.xml"))).ok();
                 let effective = read(&self.cache());
                 assert_eq!(effective, read(&full), "effective-pom-{n}.xml");
-                assert_eq!(effective.is_some(), n < model.projects.len());
+                assert_eq!(effective.is_some(), n < tops);
             }
             model
         }
@@ -3114,6 +3115,67 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             "<project><groupId>x</groupId><artifactId>lib</artifactId><version>1</version></project>",
         );
         assert_eq!(side.sync(), ["a", "b"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bom_of_the_reactor_itself_is_followed() {
+        const IMPORT: &str = "<dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>bom</artifactId>\
+             <version>${revision}</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>";
+        let side = SideBySide::new(&["a"]);
+        let root = |modules: &str| {
+            let body = format!(
+                "<packaging>pom</packaging><properties><revision>1-SNAPSHOT</revision></properties>{modules}{IMPORT}"
+            );
+            side.pom("a", &body);
+        };
+        let bom = |body: &str| {
+            let pom = format!(
+                "<project><groupId>g</groupId><artifactId>bom</artifactId><version>${{revision}}</version>\
+                 <packaging>pom</packaging><properties><revision>1-SNAPSHOT</revision></properties>{body}</project>"
+            );
+            side.write("p/a/bom/pom.xml", &pom);
+        };
+        let library = |version: &str| {
+            format!(
+                "<dependencyManagement><dependencies><dependency><groupId>x</groupId><artifactId>lib</artifactId>\
+                 <version>{version}</version></dependency></dependencies></dependencyManagement>"
+            )
+        };
+        root("<modules><module>bom</module></modules>");
+        bom(&library("1"));
+        let tree = "[INFO] --- dependency:3.8.1:tree (default-cli) @ bom ---' '[INFO] g:bom:pom:1-SNAPSHOT";
+        side.write("p/a/hook", &format!("printf '%s\\n' '{tree}'"));
+        let mvnw = side.root().join("a/mvnw");
+        let text = std::fs::read_to_string(&mvnw).unwrap();
+        let (start, end) = (text.find("g:$(sed").unwrap(), text.find("):jar:1").unwrap() + "):jar:1".len());
+        std::fs::write(&mvnw, format!("{}g:a:pom:1{}", &text[..start], &text[end..])).unwrap();
+        side.sync();
+        assert!(side.sync().is_empty());
+        side.check();
+        // Another branch and back.
+        bom(&library("2"));
+        assert_eq!(side.sync(), ["a"], "the BOM changed");
+        bom(&library("1"));
+        assert!(side.sync().is_empty());
+        side.check();
+        // `mvn install` of the project, once.
+        side.write("repo/g/bom/1-SNAPSHOT/bom-1-SNAPSHOT.pom", "<project/>");
+        assert_eq!(side.sync(), ["a"], "installed");
+        assert!(side.sync().is_empty());
+        // Another project than the BOM imported.
+        std::fs::remove_dir_all(side.tmp.path().join("repo/g")).unwrap();
+        root("");
+        side.sync();
+        assert_eq!(side.sync(), ["a"], "the BOM is not in the reactor");
+        // Maven rejects these; reading them ends.
+        root("<modules><module>bom</module></modules>");
+        bom(IMPORT);
+        side.sync();
+        assert_eq!(side.sync(), ["a"], "imports itself");
+        bom("<parent><groupId>g</groupId><artifactId>a</artifactId><version>1</version></parent>");
+        side.sync();
+        assert_eq!(side.sync(), ["a"], "its parent imports it");
     }
 
     #[cfg(unix)]
