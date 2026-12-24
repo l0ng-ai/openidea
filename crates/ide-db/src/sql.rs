@@ -270,6 +270,8 @@ pub fn table_comment(driver: DbDriver, schema: &str, table: &str) -> Option<Stri
 /// PostgreSQL: `owner, tablespace, access method, storage options (name=value per line),
 /// partition key, persistence (p/u/t)`. MySQL: `engine, the engines to choose from, row
 /// format, create options, 1 where a tablespace can be named`; [`mysql_ddl_properties`] has the rest.
+/// SQL Server: `filegroup, partition scheme (column), the lowest and the highest data compression
+/// of the partitions`, which differ when the partitions do; no row for a memory-optimized table.
 pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
@@ -295,6 +297,20 @@ pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<S
              CASE WHEN engine = 'InnoDB' AND version() NOT LIKE '%MariaDB%' THEN 1 END, table_comment \
              FROM information_schema.tables \
              WHERE table_schema = {s} AND table_name = {t} AND table_type <> 'VIEW'"
+        )),
+        // Index 0 is the heap and 1 the clustered index: the table's own rows.
+        DbDriver::SqlServer => Some(format!(
+            "SELECT CASE WHEN ds.type = 'FG' THEN ds.name END, \
+             CASE WHEN ds.type = 'PS' THEN ds.name + ' (' + c.name + ')' END, \
+             MIN(p.data_compression_desc), MAX(p.data_compression_desc) \
+             FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id \
+             JOIN sys.indexes i ON i.object_id = t.object_id AND i.index_id IN (0, 1) \
+             JOIN sys.data_spaces ds ON ds.data_space_id = i.data_space_id \
+             JOIN sys.partitions p ON p.object_id = i.object_id AND p.index_id = i.index_id \
+             LEFT JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
+             AND ic.partition_ordinal = 1 \
+             LEFT JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
+             WHERE s.name = {s} AND t.name = {t} GROUP BY ds.type, ds.name, c.name"
         )),
         _ => None,
     }

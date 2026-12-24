@@ -37,6 +37,7 @@ blake3.workspace = true
 flate2.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+jiff.workspace = true
 dirs.workspace = true
 
 ide-core.workspace = true

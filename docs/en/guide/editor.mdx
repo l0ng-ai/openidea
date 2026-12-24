@@ -69,7 +69,11 @@ In YAML, **Move Statement Up** / **Down** moves the key or list item at the care
 
 In a Markdown file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Fix list item numbering** renumbers the ordered list at the caret when its numbers are out of order. The lines below an item keep their alignment when its number gets wider or narrower. Lists that repeat one number (`1.` `1.` `1.`) are left alone.
 
+In a fenced code block, **Copy code fence content to the clipboard** copies the code between the fences, without the indentation and `>` marks it has inside a list or a block quote.
+
 In a JSON file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Sort properties alphabetically** sorts the object at the caret. With a selection it also sorts the objects inside that the selection touches. Comments move with their property.
+
+In a YAML file, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Expand collection** turns the `[a, b]` or `{k: v}` at the caret, and those around it, into one entry per line; **Expand all collections inside** also expands the ones in it. **Inline collection** does the reverse. They are not offered where a comment, a block scalar or a multi-line value would be lost.
 
 In a JSON or YAML file checked against a JSON Schema, **Show Context Actions** (`⌥↵` / `Alt+Enter`) on a _Missing property_ problem offers **Add missing property**, or **Add missing properties** when the object lacks several. They go to the end of the object with the value the schema suggests: the default, or empty quotes or brackets of the right type (`null` in JSON when the type has no empty form, or when no space follows the `{` or a comma, as in `{"a": 1}`). In YAML the properties required inside them are added too, except in a list item that has only one key. Mappings written in braces (`{a: 1}`) are not covered in YAML.
 
@@ -144,7 +148,7 @@ In a JSON file, **Copy Reference** copies the path of the property or array elem
 
 Copying from the editor puts rich text (with syntax colours) on the clipboard as well; turn this off in **Settings › Editor › General › Rich-Text Copy**. **Copy as Plain Text** and **Copy as Rich Text** copy the selection once in the other format without changing the setting; the editor's **Copy / Paste Special** menu shows the one the setting does not already give. They have no default shortcut.
 
-**File › Export to HTML…** saves the current file or the selected text as an HTML page with the colours of **Copy as Rich Text**, optionally with line numbers, which are not copied when you select text on the page. The page needs no other files. It is written to the chosen output directory (`exportToHTML` in the project by default), and an existing file is replaced only after you confirm.
+**File › Export to HTML…** saves the current file or the selected text as an HTML page with the colours of **Copy as Rich Text**, optionally with line numbers, which are not copied when you select text on the page. The page needs no other files. It is written to the chosen output directory (`exportToHTML` in the project by default), and an existing file is replaced only after you confirm. In the Project view, **Export to HTML…** in the context menu does the same for the selected files and for every file under the selected folders, one page per file with their subfolders kept, showing progress with a **Stop** action; existing pages are replaced only after you confirm.
 
 **Tools › Export Markdown File to HTML…** saves the Markdown file in the editor as a page that looks like its preview, in the colours of the current theme, with highlighted code, typeset math and drawn Mermaid diagrams. Local images are embedded in the page. Images from the web keep their address, so a browser loads them when it opens the page; local audio and video stay separate files that the page links to, and audio and video from the web are left out, as in the preview. Links to other files are adjusted to the folder you save the page in. It has no default shortcut and is not offered for MDX.
 

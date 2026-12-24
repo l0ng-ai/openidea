@@ -1019,6 +1019,29 @@ export function _provideOpenEditorPaths(provider: () => string[]) {
 
 const libraryRoots = new Map<string, { roots: readonly string[]; packages: readonly string[] }>();
 const libraryRootListeners = new Set<() => void>();
+let javaRuntimeMajor: number | null = null;
+let javaRuntimeForPath: ((path: string) => number | null) | null = null;
+
+/** The feature version of the JDK the project runs on, if External Libraries reports one. */
+export function javaRuntimeMajorVersion(): number | null {
+  return javaRuntimeMajor;
+}
+
+export function setJavaRuntimeMajor(version: number | null): void {
+  if (javaRuntimeMajor === version) return;
+  javaRuntimeMajor = version;
+  notifyEach(libraryRootListeners, (l) => l(), "Java runtime version");
+}
+
+/** Override the runtime JDK feature version per file path (e.g. per IDE module). */
+export function setJavaRuntimeForPath(fn: ((path: string) => number | null) | null): void {
+  javaRuntimeForPath = fn;
+}
+
+/** Feature version of the JDK the file's module runs on, falling back to the project's JDK. */
+export function javaRuntimeMajorForPath(path: string): number | null {
+  return javaRuntimeForPath?.(path) ?? javaRuntimeMajor;
+}
 
 export function onLibraryRootsChanged(listener: () => void): () => void {
   libraryRootListeners.add(listener);
