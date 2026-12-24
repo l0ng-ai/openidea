@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { IpcError, type BuildModel, type MavenModel, type ProjectInfo } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { cancelTask } from "@/workbench/tasks";
 import {
   cancelSync,
@@ -8,6 +9,7 @@ import {
   loadModel,
   noteExternalBuildChange,
   noteIdeSave,
+  recheckModel,
   requestSync,
   resetBuild,
   syncTool,
@@ -66,6 +68,60 @@ it("reloads a build made stale by a change outside the editor, not by an edit in
   // Maven may skip the projects nothing changed for.
   expect(mocks.sync.mock.calls[0]![7]).toBe(true);
   expect(useBuild.getState().model?.maven?.stale).toBe(true);
+});
+
+it("does not save open editors on an automatic external reload", async () => {
+  const saveAll = vi.fn(async () => {});
+  mocks.sbt.mockResolvedValue(model(false));
+  provideEditorService({ saveAll } as unknown as EditorService);
+  try {
+    mocks.model.mockResolvedValue({
+      ...model(true),
+      sbt: [{ dir: "", command: "sbt", version: "1.10.7", projects: [], syncedAt: 1, stale: true }],
+    });
+    noteExternalBuildChange();
+    await loadModel();
+    await vi.waitFor(() => expect(useBuild.getState().sbtSyncing).toBe(false));
+    expect(mocks.sync).toHaveBeenCalledTimes(1);
+    expect(mocks.sbt).toHaveBeenCalledTimes(1);
+    expect(saveAll).not.toHaveBeenCalled();
+  } finally {
+    provideEditorService(undefined);
+    resetBuild();
+  }
+});
+
+it("does not restart Maven after Stop when an external change re-reads the model", async () => {
+  let finishMaven!: (m: BuildModel) => void;
+  let finishGradle!: (m: BuildModel) => void;
+  let finishRecheck!: (m: BuildModel) => void;
+  mocks.sync
+    .mockImplementationOnce(() => new Promise<BuildModel>((r) => (finishMaven = r)))
+    .mockImplementationOnce(() => new Promise<BuildModel>((r) => (finishGradle = r)));
+  mocks.model
+    .mockResolvedValueOnce(model(false))
+    .mockImplementationOnce(() => new Promise<BuildModel>((r) => (finishRecheck = r)))
+    .mockResolvedValue(model(true));
+
+  await loadModel();
+  const mavenSync = syncTool("maven");
+  const gradleSync = syncTool("gradle");
+  noteExternalBuildChange();
+  const rechecking = recheckModel();
+  cancelSync("maven");
+  // Concurrent Gradle sync updates the model while recheckModel is awaiting buildModel,
+  // forcing recheckModel to retry after Maven was already stopped.
+  finishGradle({
+    ...model(true),
+    gradle: [{ dir: "", projects: [], syncedAt: 2, stale: false, syncError: null }] as never,
+  });
+  await gradleSync;
+  finishMaven(model(false));
+  await mavenSync;
+  finishRecheck(model(true));
+  await rechecking;
+  // Only the initial Maven + Gradle syncs ran; Maven was not restarted after Stop.
+  expect(mocks.sync).toHaveBeenCalledTimes(2);
 });
 
 it("leaves an up-to-date build alone after an external change", async () => {

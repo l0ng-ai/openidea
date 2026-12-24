@@ -422,6 +422,12 @@ export function doubleClickMenu(value: boolean | null | undefined): MenuItem[] {
   ];
 }
 
+/** Items other features add (e.g. Deployment) for the files still in the working tree. */
+function contributedItems(files: readonly FileStatus[]): MenuItem[] {
+  const items = menuGroupItems("changes", { paths: files.filter(onDisk).map((f) => stripSlash(f.path)) });
+  return items.length ? [{ kind: "separator" }, ...items] : [];
+}
+
 /** Context menu of a change list's header: the list's own actions, then the bulk ones on its files. */
 export function listMenu(id: string, active: boolean, files: readonly FileStatus[]): MenuItem[] {
   const paths = files.map((f) => stripSlash(f.path));
@@ -463,6 +469,7 @@ export function listMenu(id: string, active: boolean, files: readonly FileStatus
       : []),
     { kind: "separator" },
     { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: count === 1 }) },
+    ...contributedItems(files),
   ];
 }
 
@@ -675,9 +682,6 @@ export function nodeMenu(
             ]
           : []),
       ];
-  const contributed = menuGroupItems("changes", {
-    paths: files.filter(onDisk).map((f) => stripSlash(f.path)),
-  });
   return [
     ...(canRevertResolved(paths) ? [{ kind: "action" as const, action: "vcs.revertResolved", arg: paths }] : []),
     ...(conflicted.length
@@ -751,7 +755,7 @@ export function nodeMenu(
     { kind: "action", action: "vcs.annotate", arg: first?.path, label: annotateLabel(first?.path) },
     { kind: "separator" },
     { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: singleFile }) },
-    ...(contributed.length ? [{ kind: "separator" as const }, ...contributed] : []),
+    ...contributedItems(files),
   ];
 }
 
@@ -779,6 +783,7 @@ function StageButton({ node, leadSelected }: { node: ChangeNode; leadSelected: b
       size="small"
       className={clsx(styles.stageButton, leadSelected && styles.stageButtonLead)}
       data-row-action=""
+      data-tooltip-delay="full"
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}

@@ -45,6 +45,7 @@ import { useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { defaultTaskProject } from "./project";
+import { isWorktreeSession, parseClaudeWorktreePath } from "./worktreePath";
 import { call, commands, isErrorKind, isTauri, nextRequestId } from "@/platform/ipc";
 import { editorContext } from "./composerContext";
 import {
@@ -1433,7 +1434,11 @@ function onEvent(e: AgentEvent) {
     }
     case "entry": {
       onEntryEvent(s, e);
-      if (e.entry.type === "tool" && e.entry.status === "completed" && e.entry.diffs.length) {
+      if (
+        e.entry.type === "tool" &&
+        e.entry.status === "completed" &&
+        (e.entry.diffs.length || e.entry.locations.some((loc) => parseClaudeWorktreePath(loc) !== null))
+      ) {
         scheduleChanges(e.task);
       }
       break;
@@ -1503,8 +1508,17 @@ async function readPage(task: string, subagent: string | null, before: number | 
   return { entries, start: page.start, earlier: page.earlier };
 }
 
+/** The whole conversation. When it has too many images for one response, they are read as they are shown. */
+export async function readEntries(task: string, subagent: string | null): Promise<AgentEntry[]> {
+  // A host built before the command sends every image in the response.
+  if (!hostSupports("agent_conversation")) return call(commands.agentEntries(task, subagent));
+  const { entries, images } = await call(commands.agentConversation(task, subagent));
+  bindMobileImages(task, subagent, entries, images, 0);
+  return entries;
+}
+
 async function readConversation(task: string, subagent: string | null) {
-  if (!phoneServes("agent_entries_mobile")) return call(commands.agentEntries(task, subagent));
+  if (!phoneServes("agent_entries_mobile")) return readEntries(task, subagent);
   const saved = useAgents.getState().scrollPositions.get(entriesKey(task, subagent));
   const from = saved?.stick === false ? (saved.from ?? null) : null;
   let { entries, start, earlier } = await readPage(task, subagent, null, from);
@@ -1565,6 +1579,22 @@ export async function loadEntries(task: string, subagent: string | null = null):
       entryLoads.delete(key);
       return { entries: new Map(s.entries).set(key, loaded), entryLoads };
     });
+    if (subagent === null) {
+      const taskMeta = useAgents.getState().tasks.get(task);
+      if (
+        taskMeta?.isolation === "local" &&
+        (historyPage(loaded) != null ||
+          loaded.some(
+            (entry) =>
+              entry.type === "subagent" ||
+              (entry.type === "tool" &&
+                (entry.diffs.some((d) => parseClaudeWorktreePath(d.path) !== null) ||
+                  entry.locations.some((loc) => parseClaudeWorktreePath(loc) !== null))),
+          ))
+      ) {
+        void refreshChanges(task);
+      }
+    }
   } catch (e) {
     if (useAgents.getState().entryLoads.get(key) !== load) return;
     arrivedWhileLoading.delete(key);
@@ -1653,7 +1683,8 @@ async function refreshRecordedChanges(task: string, stillWanted: () => boolean):
 async function refreshTaskChanges(task: string, stillWanted: () => boolean): Promise<void> {
   // Local tasks have no commits of their own to group: the flat list is their only view.
   const taskMeta = useAgents.getState().tasks.get(task);
-  const grouped = useChangesOptions.getState().groupByCommit && taskMeta?.isolation === "worktree";
+  const projectRoot = useProject.getState().project?.root ?? null;
+  const grouped = useChangesOptions.getState().groupByCommit && !!taskMeta && isWorktreeSession(taskMeta, projectRoot);
   if (grouped) {
     try {
       const [review, flat] = await Promise.all([
@@ -3253,8 +3284,7 @@ export const respond = (task: string, permission: number, option: string | null)
  * a form), which is left unanswered.
  */
 export async function denyPendingPermissions(task: string, denied: Set<number>): Promise<boolean> {
-  const entries =
-    useAgents.getState().entries.get(task) ?? (await call(commands.agentEntries(task, null)).catch(() => []));
+  const entries = useAgents.getState().entries.get(task) ?? (await readEntries(task, null).catch(() => []));
   const pending = entries.filter(
     (entry): entry is Extract<AgentEntry, { type: "permission" }> =>
       entry.type === "permission" && entry.chosen === null && !denied.has(entry.id),

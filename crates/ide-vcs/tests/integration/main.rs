@@ -7,6 +7,7 @@ mod git_workflows;
 mod history_ops;
 mod ignore;
 mod lfs;
+mod log_list;
 #[cfg(unix)]
 mod log_lock;
 mod log_projection;

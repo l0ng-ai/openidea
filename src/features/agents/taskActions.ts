@@ -62,11 +62,13 @@ import {
   refreshAutomations,
   useAutomations,
 } from "./automationsModel";
+import { useTaskListOptions } from "./taskListOptions";
 
-/** The Agents tool window's options menu: where conversations open, a new list group, importing sessions. */
+/** The Agents tool window's options menu: where conversations open, sorting, a new list group, importing sessions. */
 export function useAgentsHeaderMenu(): MenuItem[] {
   const location = useAgents((s) => s.sessionLocation);
   const runFilter = useAutomations((s) => s.automatedRunFilter);
+  const sortBy = useTaskListOptions((s) => s.sortBy);
   // A phone shows conversations on its Agents page only (`sessionLocation()`).
   const phone = useFormFactor((s) => s.formFactor === "phone");
   return [
@@ -105,6 +107,27 @@ export function useAgentsHeaderMenu(): MenuItem[] {
           label: "Hide All",
           icon: "",
           checked: runFilter === "hidden",
+        },
+      ],
+    },
+    {
+      kind: "item",
+      id: "sort-tasks",
+      label: "Sort By",
+      submenu: [
+        {
+          kind: "action",
+          action: "agents.sortByCreated",
+          label: "Created",
+          icon: "",
+          checked: sortBy === "created",
+        },
+        {
+          kind: "action",
+          action: "agents.sortByUpdated",
+          label: "Updated",
+          icon: "",
+          checked: sortBy === "updated",
         },
       ],
     },

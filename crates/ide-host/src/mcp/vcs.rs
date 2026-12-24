@@ -396,9 +396,14 @@ fn git_diff() -> Tool {
     Tool::new("git_diff", "Read a Git diff for a file or the working tree. staged=true compares the index with HEAD; otherwise compares disk with the index. Unsaved editor text is not part of this diff.", |call| async move {
         call.host.ensure_git_enabled(&call.window)?;
         let wanted = call.opt_str("repositoryPathRelativeToProject")?;
-        let path = wanted.as_deref().map(|p| call.resolve_inside(p)).transpose()?.unwrap_or_else(|| call.root().to_path_buf());
-        let root = find_git_root(call.root(), &path).ok_or_else(|| IdeError::not_found("No git repository found"))?;
         let file = call.opt_str("filePath")?.map(|p| call.resolve_inside(&p)).transpose()?;
+        // Without a repository named, the one that holds the file: it may be nested in the project's.
+        let folder = file.as_deref().and_then(Path::parent).filter(|dir| dir.starts_with(canonical(call.root())));
+        let start = match &wanted {
+            Some(wanted) => call.resolve_inside(wanted)?,
+            None => folder.unwrap_or(call.root()).to_path_buf(),
+        };
+        let root = find_git_root(call.root(), &start).ok_or_else(|| IdeError::not_found("No git repository found"))?;
         if file.as_ref().is_some_and(|p| !p.starts_with(&root)) { return Err(IdeError::invalid("file is outside the repository")); }
         let staged = call.flag("staged", false)?;
         let git = git_executable(&call);
@@ -406,7 +411,7 @@ fn git_diff() -> Tool {
         let text = call.host.blocking(move || read_diff(&git, &root, file.as_deref(), staged, &cancel)).await?;
         Ok(Output::text(text))
     })
-    .param(Param::optional("repositoryPathRelativeToProject", ParamType::String, "Select the containing repository"))
+    .param(Param::optional("repositoryPathRelativeToProject", ParamType::String, "Select the containing repository (default: that of filePath)"))
     .param(Param::optional("filePath", ParamType::String, "Optional project-relative file; omit for the working tree"))
     .param(Param::optional("staged", ParamType::Boolean, "Show staged changes"))
 }
