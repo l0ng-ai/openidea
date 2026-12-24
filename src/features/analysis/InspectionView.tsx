@@ -336,7 +336,9 @@ export function InspectionView() {
   };
 
   const status = running
-    ? `Inspecting ${scopeLabel ?? ""}… ${done}/${total || "?"} files`
+    ? total
+      ? `Inspecting ${scopeLabel ?? ""}… ${done}/${total} files`
+      : `Inspecting ${scopeLabel ?? ""}… ${plural(done, "file")}`
     : summary
       ? `${scopeLabel}: ${plural(summary.problems, "problem")} in ${plural(summary.files, "file")}` +
         (summary.skipped ? `, ${summary.skipped} without a language server` : "") +
