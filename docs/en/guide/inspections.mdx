@@ -35,6 +35,8 @@ From the submenu of a problem's entry (`→`) you can also open the inspection's
 
 In CSS, Sass and Less code, including `<style>` blocks and `style` attributes, **Replace with shorthand** on one of `padding-top`, `padding-right`, `padding-bottom` and `padding-left` combines the four into `padding`. It works the same for the other properties whose shorthand takes one value for each, when the full set is written together.
 
+**Introduce ruleset** in a rule of the same code moves the selected declarations, or the one at the caret, to a new rule with the same selector, together with the comments and nested rules in the selection. The new rule goes after the current one, or before it when a declaration that stays has to win. Nothing is offered when either place could change the result, or when the parts share something that works only within one rule, such as a Sass or Less variable.
+
 The submenu's **Suppressed rules** lists the codes the profile in effect turns off for the inspection: uncheck an entry to remove that rule, and **Add rule…** suppresses a code before it has ever reported (for example Ruff's `UP045`). Rules are written to the inspection profile in effect too; the editor, the Problems tool window and Inspect Code no longer show problems of those codes.
 
 ## Inspection profiles

@@ -195,6 +195,7 @@
   "menu.debug.toggleBreakpoint": "Toggle Line Breakpoint",
   "menu.debug.viewBreakpoints": "View Breakpoints…",
   "menu.debug.attachToProcess": "Attach to Process…",
+  "menu.debug.openCoreDump": "Open Core Dump…",
   "menu.debug.forceStepOver": "Force Step Over",
   "menu.debug.forceStepInto": "Force Step Into",
   "menu.debug.smartStepInto": "Smart Step Into",

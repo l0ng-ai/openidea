@@ -41,7 +41,7 @@ function lastToken(node: SyntaxNode): SyntaxNode {
 }
 
 /** The last line of the text of the entry `node` starts. */
-function contentEnd(state: EditorState, node: SyntaxNode): Line {
+export function contentEnd(state: EditorState, node: SyntaxNode): Line {
   const { doc } = state;
   let value: SyntaxNode | null = node;
   if (node.name === "-") for (value = node.nextSibling; value?.name === "Comment";) value = value.nextSibling;

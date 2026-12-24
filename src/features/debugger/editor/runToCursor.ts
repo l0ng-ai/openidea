@@ -13,7 +13,7 @@ import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { runToLine } from "../actions";
-import { activeSession, useExecutionPoint } from "../state";
+import { activeSession, sessionSupports, useExecutionPoint } from "../state";
 import styles from "./editor.module.css";
 
 /** Hover area from the left edge of the text, in characters. */
@@ -60,6 +60,7 @@ export function runToCursorInlay(ctx: EditorDocContext): Extension {
         return (
           workflowSettings().debugger.runToCursorInlay &&
           activeSession()?.status === "paused" &&
+          !sessionSupports("coreDump") &&
           !classFileBreakpointReason(path)
         );
       }

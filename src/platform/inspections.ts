@@ -266,6 +266,11 @@ export const CUCUMBER_UNDEFINED_STEP_INSPECTION = "builtin:cucumber-undefined-st
 export const WORKFLOW_UNDEFINED_NEEDS_PRODUCER = "github-workflow-undefined-needs";
 export const WORKFLOW_CYCLIC_NEEDS_PRODUCER = "github-workflow-cyclic-needs";
 
+/** `.editorconfig` lines that do nothing (`features/editorconfig/inspections.ts`). */
+export const EDITORCONFIG_INVALID_VALUE_PRODUCER = "editorconfig-invalid-value";
+export const EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER = "editorconfig-duplicate-property";
+export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root";
+
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
 export const PYTHON_CIRCULAR_BASES_INSPECTION = "builtin:python-circular-bases";
@@ -485,6 +490,33 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Maven",
     description:
       "Reports duplicate <dependency> declarations with the same groupId, artifactId, type and classifier inside a Maven POM <dependencies> block. Alt+Enter removes the duplicate declaration.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-invalid-value",
+    producer: EDITORCONFIG_INVALID_VALUE_PRODUCER,
+    name: "Invalid property value",
+    group: "EditorConfig",
+    description:
+      "Reports values in .editorconfig that the IDE does not read for the property, such as 'spaces' for indent_style or a comment after the value.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-duplicate-property",
+    producer: EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER,
+    name: "Duplicate property",
+    group: "EditorConfig",
+    description:
+      "Reports properties in .editorconfig that a later line of the same section sets again. The last one applies. Alt+Enter removes the overridden line.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-misplaced-root",
+    producer: EDITORCONFIG_MISPLACED_ROOT_PRODUCER,
+    name: "'root' inside a section",
+    group: "EditorConfig",
+    description:
+      "Reports 'root' in a section of .editorconfig, where it has no effect: it belongs above the first section. Alt+Enter moves it to the top of the file.",
     defaultLevel: "warning",
   },
   {

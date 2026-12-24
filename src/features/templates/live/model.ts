@@ -506,6 +506,8 @@ export function expandTemplate(t: Pick<LiveTemplate, "body" | "variables">, env:
   let snippet = "";
   let preview = "";
   let hasEnd = false;
+  /** The body's line up to the segment, a `$` for each placeholder. */
+  let bodyLine = "";
   for (const s of segments) {
     if (s.t === "text") {
       snippet += escapeText(s.v);
@@ -515,10 +517,9 @@ export function expandTemplate(t: Pick<LiveTemplate, "body" | "variables">, env:
       hasEnd = true;
     } else if (s.t === "selection") {
       const sel = env.selection ?? "";
-      const lineStart = snippet.lastIndexOf("\n") + 1;
-      const tabs = /^\t*/.exec(snippet.slice(lineStart))![0];
+      const indent = /^[ \t]*/.exec(bodyLine)![0];
       const lines = dedentSelection(sel, env.selectionIndent);
-      const joined = lines.map((l, i) => (i === 0 ? l : tabs + l)).join("\n");
+      const joined = lines.map((l, i) => (i === 0 ? l : indent + l)).join("\n");
       snippet += escapeText(joined);
       preview += joined;
     } else {
@@ -532,6 +533,7 @@ export function expandTemplate(t: Pick<LiveTemplate, "body" | "variables">, env:
       }
       preview += value;
     }
+    bodyLine = s.t === "text" ? (bodyLine + s.v).replace(/^[\s\S]*\n/, "") : `${bodyLine}$`;
   }
   if (!hasEnd) snippet += "${0}";
   return { snippet, fields: [...stops.keys()], completeFirst: completing[0] ?? false, completing, preview };

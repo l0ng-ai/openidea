@@ -17,7 +17,8 @@ const bootWorkbench = async (page: Page) => {
 
 export const test = base.extend<{ workbench: Page }>({
   // Every spec presses ⌘-shortcuts; CodeMirror picks Mod-key bindings from navigator.platform, not the user agent,
-  // so without this they silently become Ctrl on the Linux CI.
+  // so without this they silently become Ctrl on the Linux CI. Press them as `Meta+…`: `ControlOrMeta` follows
+  // the host, so it is only for the browser's own shortcuts, like copying a selection.
   page: async ({ page }, provide) => {
     await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "platform", { get: () => "MacIntel" }));
     await provide(page);

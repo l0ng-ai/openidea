@@ -16,7 +16,8 @@ vi.mock("@/editor/lsp/intentions", async (importOriginal) => ({
   applyCodeAction,
 }));
 
-const { chooseOccurrences, introducedName, occurrenceVariants } = await import("./serverIntroduce");
+const { chooseOccurrences, introducedName, occurrenceVariants, renameIntroduced } = await import("./serverIntroduce");
+const { lspDoc } = await import("@/editor/lsp/lsp");
 
 const spansText = (text: string, spans: { from: number; to: number }[]) => spans.map((s) => text.slice(s.from, s.to));
 
@@ -312,5 +313,29 @@ describe("chooseOccurrences", () => {
     expect(chooseOccurrences(viewOf("f(a + b); g(c);", "a + b"), [one, all], "extractVariable")).toBe(true);
     expect(openPopup).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(applyCodeAction).toHaveBeenCalledWith(expect.anything(), one));
+  });
+});
+
+describe("renameIntroduced", () => {
+  const renamed = (language: string, name: string) => {
+    const doc = "x = f(); g(x)";
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [lspDoc.of({ doc: 1, path: "/p/a", language, uiMode: null, readOnly: false })],
+      }),
+    });
+    const spans = [0, 11].map((from) => ({ from, to: from + 1 }));
+    renameIntroduced(view, spans, "x", name);
+    const text = view.state.doc.toString();
+    view.destroy();
+    return text;
+  };
+
+  it("takes a name reserved only in other languages and keeps the old one for a keyword", () => {
+    expect(renamed("typescript", "end")).toBe("end = f(); g(end)");
+    expect(renamed("ruby", "end")).toBe("x = f(); g(x)");
+    expect(renamed("go", "range")).toBe("x = f(); g(x)");
+    expect(renamed("python", "range")).toBe("range = f(); g(range)");
   });
 });

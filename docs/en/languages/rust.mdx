@@ -66,7 +66,8 @@ In the editor, gutter icons run or debug:
 
 - `fn main` in `src/main.rs`, `src/bin/*.rs` and `examples/*.rs`,
 - functions marked `#[test]`, `#[tokio::test]`, `#[async_std::test]`, `#[actix_rt::test]`, `#[rstest]` or `#[test_case]`,
-- `mod tests` and modules marked `#[cfg(test)]`, which run every test inside.
+- functions marked `#[bench]`, which run as `cargo bench -- <path> --exact` and cannot be debugged (they need a nightly toolchain),
+- `mod tests` and modules marked `#[cfg(test)]`, which run every test inside (with `cargo bench` when all of them are benchmarks).
 
 A single test runs as `cargo test -- <path> --exact`. Results appear in the test tree; **Rerun Failed Tests** runs only the failures. See [Run configurations](/en/guide/run) and [Testing](/en/guide/testing).
 
