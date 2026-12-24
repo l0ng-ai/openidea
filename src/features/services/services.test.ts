@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import type { DockerContainer, DockerSnapshot } from "@/platform/ipc";
 import type { SshConfigValid } from "@/platform/remoteSettings";
 import { fileIconName } from "@/ui/icons";
@@ -258,6 +259,9 @@ describe("docker run targets", () => {
     expect(isDockerfile("/p/Dockerfile.dev")).toBe(true);
     expect(isDockerfile("/p/api.dockerfile")).toBe(true);
     expect(isDockerfile("/p/Dockerfiles.md")).toBe(false);
+    expect(isDockerfile("/p/Dockerfile.dockerignore")).toBe(false);
+    expect(isDockerfile("/p/Containerfile.dev.containerignore")).toBe(false);
+    expect(isDockerfile("/p/Dockerfile.ignore")).toBe(true);
     expect(isComposeFile("/p/docker-compose.yml")).toBe(true);
     expect(isComposeFile("/p/compose.override.yaml")).toBe(true);
     expect(isComposeFile("/p/values.yaml")).toBe(false);
@@ -295,6 +299,68 @@ describe("docker run targets", () => {
       { kind: "build", line: 2, stage: null, last: true },
     ]);
     expect(fileTargets("/p/README.md", text)).toEqual([]);
+  });
+
+  describe("Dockerfile instructions over several lines", () => {
+    /** `line:stage` of every target; the last one ends in `!`. */
+    const stages = (...lines: string[]) =>
+      dockerfileTargets(lines.join("\n")).map(
+        (t) => t.kind === "build" && `${t.line}:${t.stage ?? ""}${t.last ? "!" : ""}`,
+      );
+
+    it("reads a FROM continued on the next line", () => {
+      expect(stages("FROM --platform=$BUILDPLATFORM \\", "  golang:1.27 AS build", "FROM alpine")).toEqual([
+        "0:build",
+        "2:!",
+      ]);
+      expect(stages("FROM golang \\  ", "# the toolchain", "", "  AS build", "FROM alpine")).toEqual([
+        "0:build",
+        "4:!",
+      ]);
+      expect(stages("FROM golang \\\r", "  AS build\r", "FROM alpine\r")).toEqual(["0:build", "2:!"]);
+    });
+
+    it("ignores a FROM that continues another instruction", () => {
+      expect(stages("FROM a AS build", "RUN echo \\", "FROM x", "FROM b")).toEqual(["0:build", "3:!"]);
+      expect(stages("FROM a AS build", "# note \\", "FROM b")).toEqual(["0:build", "2:!"]);
+      expect(stages("FROM a AS build", "RUN echo \\\\", "FROM b")).toEqual(["0:build", "2:!"]);
+    });
+
+    it("follows the escape directive", () => {
+      expect(stages("# escape=`", "FROM a `", " AS build", "RUN dir C:\\", "FROM b")).toEqual(["1:build", "4:!"]);
+      expect(stages("# syntax=docker/dockerfile:1", "# Escape = `", "FROM a `", " AS build")).toEqual(["2:build!"]);
+      expect(stages(" # escape=`", "FROM a `", " AS build")).toEqual(["1:build!"]);
+      expect(stages("# version=1.0", "# escape=`", "FROM a \\", " AS build")).toEqual(["2:build!"]);
+      expect(stages("# escape=`", "FROM a", "RUN cat <<EOF & dir C:\\", "FROM x", "EOF", "FROM b")).toEqual([
+        "1:",
+        "5:!",
+      ]);
+      expect(stages("# a comment", "# escape=`", "FROM a \\", " AS build")).toEqual(["2:build!"]);
+    });
+
+    it("ignores a FROM in a heredoc", () => {
+      expect(stages("FROM a AS build", "RUN psql <<SQL", "SELECT *", "FROM users", "SQL", "FROM b")).toEqual([
+        "0:build",
+        "5:!",
+      ]);
+      expect(stages("FROM a", "RUN <<-'EOF' cat", "FROM x", "\tEOF", "FROM b AS last")).toEqual(["0:", "4:last!"]);
+      expect(stages("FROM a", 'COPY <<one <<"two" /dir/', "FROM x", "one", "FROM y", "two", "FROM b")).toEqual([
+        "0:",
+        "6:!",
+      ]);
+      expect(stages("FROM a", "RUN psql \\", "  <<SQL", "FROM users", "SQL", "FROM b")).toEqual(["0:", "5:!"]);
+      expect(stages("FROM a", "RUN cat << EOF", "FROM x", "EOF", "FROM b")).toEqual(["0:", "4:!"]);
+      expect(stages("FROM a", "ONBUILD RUN <<EOF", "FROM x", "EOF", "FROM b")).toEqual(["0:", "4:!"]);
+    });
+
+    it("keeps the stages after text that only looks like a heredoc", () => {
+      expect(stages("FROM a", 'RUN echo "<<EOF"', "FROM b", "EOF")).toEqual(["0:", "2:!"]);
+      expect(stages("FROM a", "RUN cat <<<EOF", "FROM b", "EOF", "<EOF")).toEqual(["0:", "2:!"]);
+      expect(stages("FROM a", "CMD cat <<EOF", "FROM b", "EOF")).toEqual(["0:", "2:!"]);
+      expect(stages("FROM a", "RUN cat <<EOF", "FROM b")).toEqual(["0:", "2:!"]);
+      expect(stages("FROM a", "RUN cat <<''", "FROM b", "")).toEqual(["0:", "2:!"]);
+      expect(stages("FROM a", "RUN make # don't use <<EOF", "FROM b", "RUN cat <<EOF", "EOF")).toEqual(["0:", "2:!"]);
+    });
   });
 
   it("creates Dockerfile and Docker Compose run configurations", () => {
@@ -786,6 +852,179 @@ describe("docker compose detection and targets", () => {
     const svcDecl = resolveComposeReferenceAt(state, svcRefOffset);
     expect(svcDecl?.name).toBe("starrocks");
     expect(svcDecl?.line).toBe(8);
+  });
+
+  describe("inline lists and quoted items", () => {
+    /** Compose file whose `web` service has `body`, with `|` marking the caret. */
+    const at = (body: string) => {
+      const marked = [
+        "services:",
+        "  db:",
+        "    image: postgres",
+        "  cache:",
+        "    image: redis",
+        "  web:",
+        "    image: nginx",
+        body,
+        "networks:",
+        "  front:",
+        "volumes:",
+        "  data:",
+        "secrets:",
+        "  token:",
+        "configs:",
+        "  site:",
+        "",
+      ].join("\n");
+      const pos = marked.indexOf("|");
+      return { text: marked.replace("|", ""), pos };
+    };
+    const labels = (body: string, explicit = false) => {
+      const { text, pos } = at(body);
+      return composeCompletionsAt(text, pos, explicit)?.options.map((o) => o.label) ?? null;
+    };
+    const target = (body: string) => {
+      const { text, pos } = at(body);
+      return resolveComposeReferenceAt(EditorState.create({ doc: text }), pos)?.name ?? null;
+    };
+
+    it.each([
+      ["one line", "    depends_on: [d|]", ["db", "cache"]],
+      ["unclosed list", "    depends_on: [d|", ["db", "cache"]],
+      ["later item", "    depends_on: [db, c|]", ["db", "cache"]],
+      ["after a quoted comma", '    links: ["db:a,b", c|]', ["db", "cache"]],
+      ["quoted inline item", '    depends_on: ["d|"]', ["db", "cache"]],
+      ["several lines", "    depends_on: [\n      db, # first\n      c|\n    ]", ["db", "cache"]],
+      ["list opened on the next line of a CRLF file", "    depends_on: [\r\n      c|\r\n    ]", ["db", "cache"]],
+      ["quoted sequence item", '    depends_on:\n      - "d|"', ["db", "cache"]],
+      ["single-quoted sequence item", "    depends_on:\n      - 'd|'", ["db", "cache"]],
+      ["volumes_from", "    volumes_from: [d|]", ["db", "cache"]],
+      ["networks", "    networks: [f|]", ["front", "default"]],
+      ["volumes", "    volumes: [d|]", ["data"]],
+      ["secrets", "    secrets: [t|]", ["token"]],
+      ["configs", "    configs: [s|]", ["site"]],
+    ])("completes references: %s", (_, body, expected) => {
+      expect(labels(body)).toEqual(expected);
+    });
+
+    it("replaces only the name inside the quotes", () => {
+      const { text, pos } = at('    depends_on: ["d|b"]');
+      const res = composeCompletionsAt(text, pos, false)!;
+      expect(text.slice(res.from, res.to)).toBe("db");
+    });
+
+    it("completes an item on its own line as a name, not a mapping key", () => {
+      const { text, pos } = at("    depends_on: [\n      d|\n    ]");
+      expect(composeCompletionsAt(text, pos, false)!.options.map((o) => o.type)).toEqual(["constant", "constant"]);
+    });
+
+    it.each(["    volumes: [d|ata:/x]", '    volumes: ["d|ata:/x"]', "    volumes:\n      - d|ata:/x"])(
+      "keeps the volume's own colon: %j",
+      (body) => {
+        const { text, pos } = at(body);
+        const view = new EditorView({ state: EditorState.create({ doc: text }) });
+        const res = composeCompletionsAt(text, pos, true)!;
+        const option = res.options[0]!;
+        (option.apply as (v: EditorView, c: typeof option, from: number, to: number) => void)(
+          view,
+          option,
+          res.from,
+          res.to!,
+        );
+        expect(view.state.doc.toString()).toBe(text);
+        view.destroy();
+      },
+    );
+
+    it("opens on an empty item only when asked", () => {
+      expect(labels("    depends_on: [|]")).toBeNull();
+      expect(labels("    depends_on: [|]", true)).toEqual(["db", "cache"]);
+    });
+
+    it.each([
+      ["a list that holds no references", '    command: ["d|"]'],
+      ["after the list", "    depends_on: [db] d|"],
+      ["the path of a volume", "    volumes: [data:/d|]"],
+      ["a list nested deeper", "    build:\n      networks: [f|]"],
+      ["a key after a closed list", "    depends_on: [db]\n    d|"],
+      ["a mapping inside a list", "    volumes: [{d|}]"],
+    ])("offers nothing for %s", (_, body) => {
+      expect(labels(body)).toBeNull();
+    });
+
+    it.each([
+      ["first item", "    depends_on: [d|b, cache]", "db"],
+      ["item at its end", "    depends_on: [db, cache|]", "cache"],
+      ["quoted item", '    depends_on: ["ca|che"]', "cache"],
+      ["several lines", "    depends_on: [\n      db,\n      ca|che,\n    ]", "cache"],
+      ["network", "    networks: [fr|ont]", "front"],
+      ["volume", "    volumes: [da|ta:/var/lib]", "data"],
+    ])("goes to the declaration: %s", (_, body, name) => {
+      expect(target(body)).toBe(name);
+    });
+
+    it("goes nowhere from the key, an unknown name or a list without references", () => {
+      expect(target("    depends|_on: [db]")).toBeNull();
+      expect(target("    depends_on: [mis|sing]")).toBeNull();
+      expect(target('    command: ["d|b"]')).toBeNull();
+    });
+
+    it("goes nowhere from a host directory or a link's alias", () => {
+      expect(target('    volumes: ["./da|ta:/x"]')).toBeNull();
+      expect(target("    volumes: [data:/da|ta]")).toBeNull();
+      expect(target('    links: ["db:ca|che"]')).toBeNull();
+    });
+
+    it.each([
+      ["a service", "    depends_on:\n      - d|b", "db"],
+      ["a quoted service", '    depends_on:\n      - "d|b"', "db"],
+      ["a list level with its key", "    depends_on:\n    - d|b", "db"],
+      ["a service with a condition", "    depends_on:\n      d|b:\n        condition: service_healthy", "db"],
+      ["a quoted key", '    depends_on:\n      "d|b":\n        condition: service_healthy', "db"],
+      ["a key without its colon yet", "    networks:\n      fr|ont", "front"],
+      ["a link with an alias", "    links:\n      - d|b:cache", "db"],
+      ["volumes_from with a mode", "    volumes_from:\n      - d|b:ro", "db"],
+      ["a volume", "    volumes:\n      - da|ta:/data", "data"],
+      ["a quoted volume", "    volumes:\n      - 'da|ta:/data'", "data"],
+      ["a source", "    volumes:\n      - type: volume\n        source: da|ta\n        target: /data", "data"],
+      ["a source that comes first", '    volumes:\n      - source: "da|ta"\n        target: /data', "data"],
+      ["a source in braces", "    volumes:\n      - { type: volume, source: da|ta, target: /data }", "data"],
+      ["a source in braces over lines", "    volumes:\n      - { type: volume,\n          source: da|ta }", "data"],
+      ["a secret's source", "    secrets:\n      - source: tok|en\n        target: key", "token"],
+      ["a config with a comment", "    configs:\n      - si|te # front page", "site"],
+      ["an extended service", "    extends:\n      service: d|b", "db"],
+      ["a list below its key", "    volumes:\n      [\n        da|ta:/data,\n      ]", "data"],
+      ["a list on one line below its key", "    depends_on:\n      [db, ca|che]", "cache"],
+      ["braces below the key", "    networks:\n      { default: {}, fr|ont: {} }", "front"],
+      ["a source written as JSON", '    volumes:\n      - {"type":"volume","source":"da|ta","target":"/data"}', "data"],
+      ["an anchored source", "    volumes:\n      - type: volume\n        source: &vol da|ta", "data"],
+      ["an anchored item", "    networks:\n      - &net fr|ont", "front"],
+      ["a quoted extended service", "    extends:\n      service: 'd|b'", "db"],
+    ])("goes from a block to the declaration: %s", (_, body, name) => {
+      expect(target(body)).toBe(name);
+    });
+
+    it.each([
+      ["a host directory", "    volumes:\n      - ./da|ta:/x"],
+      ["a folder below a plain name", "    volumes:\n      - da|ta/sub:/x"],
+      ["a quoted host directory", '    volumes:\n      - "./da|ta:/x"'],
+      ["a container path", "    volumes:\n      - data:/da|ta"],
+      ["a name with a variable in it", "    volumes:\n      - da|ta${SUFFIX}:/x"],
+      ["a link's alias", "    links:\n      - db:ca|che"],
+      ["a mount's target", "    volumes:\n      - type: volume\n        source: data\n        target: /da|ta"],
+      ["a mount option", "    volumes:\n      - ./x:/x:ro,da|ta"],
+      ["a host directory with a space", "    volumes:\n      - ./my da|ta:/x"],
+      ["a variable", "    volumes:\n      - ${da|ta}:/x"],
+      ["a bind mount's folder", "    volumes:\n      - type: bind\n        source: ./da|ta"],
+      ["a secret's target", "    secrets:\n      - source: token\n        target: tok|en"],
+      ["a target in braces", "    volumes:\n      - { source: data, target: /da|ta }"],
+      ["the value of a network", "    networks:\n      front: da|ta"],
+      ["a network's inline alias", "    networks:\n      default: { aliases: [fr|ont] }"],
+      ["a service of another file", "    extends:\n      file: common.yaml\n      service: d|b"],
+      ["a service of a file named below it", "    extends:\n      service: d|b\n      file: common.yaml"],
+    ])("goes nowhere from a block's %s", (_, body) => {
+      expect(target(body)).toBeNull();
+    });
   });
 });
 

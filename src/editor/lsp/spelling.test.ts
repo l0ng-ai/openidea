@@ -232,6 +232,21 @@ describe("Typo inspection", () => {
     expect(diagnosticsFor("/p/sdk/a.rs")).toMatchObject([{ typo: true }]);
   });
 
+  it("keeps a typo while another view of the file is open", async () => {
+    vi.useFakeTimers();
+    useProject.setState({ project: { root: "/p" } as never, settings: {} as never });
+    const first = editor("// mesage", "/p/split.rs");
+    const second = editor("// mesage", "/p/split.rs");
+    await settle();
+    first.destroy();
+    expect(diagnosticsFor("/p/split.rs")).toMatchObject([{ typo: true }]);
+
+    typos = [];
+    second.dispatch({ changes: { from: 3, to: 9, insert: "message" } });
+    await settle();
+    expect(diagnosticsFor("/p/split.rs")).toEqual([]);
+  });
+
   it("does not run while the inspection is disabled", async () => {
     vi.useFakeTimers();
     useProject.setState({

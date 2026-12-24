@@ -51,7 +51,7 @@ mod worktree;
 pub use automation::*;
 pub use catalogs::AgentCatalogs;
 pub use cli_update::{AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult};
-pub use external::{ExternalSession, SessionScope};
+pub use external::{ExternalSession, SessionScope, SessionWorktree};
 pub use mcp_registry::{
     DEFAULT_MCP_REGISTRY_URL, McpRegistryInputField, McpRegistryInputKind, McpRegistryInstallOption, McpRegistryPage,
     McpRegistryServer, OFFICIAL_MCP_REGISTRY_URL,
@@ -248,6 +248,8 @@ pub(crate) const LIMITS_UPDATE: &str = "openidea_limits";
 /// A native agent's own update: the background tasks its session runs
 /// (see [`TaskState::background_tasks`]).
 pub(crate) const BACKGROUND_TASKS_UPDATE: &str = "openidea_background_tasks";
+/// A native agent's own update: the `tokens` (see [`AgentTokens`]) used since its last one.
+pub(crate) const TOKENS_UPDATE: &str = "openidea_tokens";
 /// A turn the agent started on its own (for example, on a background wake) began or ended.
 pub(crate) const SESSION_STATE_UPDATE: &str = "openidea_session_state";
 /// A native agent's diagnostic, including warnings emitted before a session exists.
@@ -1269,7 +1271,22 @@ struct BusyGuard(Arc<Task>);
 
 impl Drop for BusyGuard {
     fn drop(&mut self) {
-        self.0.state.lock().busy = false;
+        let status = {
+            let mut s = self.0.state.lock();
+            s.busy = false;
+            let status = s.task.status;
+            if status == AgentStatus::Running {
+                // A request answered during rollback or checkout can leave the task marked running.
+                s.change_status(AgentStatus::Ready, None);
+            }
+            status
+        };
+        if status == AgentStatus::Running {
+            self.0.persist();
+        }
+        if matches!(status, AgentStatus::Running | AgentStatus::NeedsInput) {
+            self.0.emit_task();
+        }
     }
 }
 
@@ -1574,6 +1591,7 @@ impl TaskState {
 
     fn snapshot(&self) -> AgentTask {
         let mut task = self.task.clone();
+        task.turn_ended = task.status == AgentStatus::NeedsInput && !self.busy;
         if let Some(pending) = &self.pending_model
             && let Some(model) = task.config.iter_mut().find(|o| o.id == pending.model.id)
         {
@@ -2684,11 +2702,12 @@ impl AgentManager {
 
     /// Sessions on this machine that no task holds yet, newest first. Reads transcripts from
     /// disk: call it off the UI and command threads. [`SessionScope::Project`] keeps the ones that
-    /// ran in the open project; [`SessionScope::All`] lists every project on the machine.
-    pub fn external_sessions(&self, scope: SessionScope) -> Vec<ExternalSession> {
+    /// ran in the open project, [`SessionScope::Repository`] those of every worktree of its
+    /// repository; [`SessionScope::All`] lists every project on the machine.
+    pub fn external_sessions(&self, scope: SessionScope) -> IdeResult<Vec<ExternalSession>> {
         let mut out = Vec::new();
-        let roots: Option<Vec<PathBuf>> =
-            (scope == SessionScope::Project).then(|| vec![self.shared.paths.project_root.clone()]);
+        let folders = session_folders(&self.shared, scope)?;
+        let roots: Option<Vec<PathBuf>> = folders.as_ref().map(|f| f.iter().map(|f| f.path.clone()).collect());
         let roots = roots.as_deref();
         if let Some(spec) = self.shared.spec("claude")
             && let Some(dir) = native::claude::cli::config_dir(&spec.env)
@@ -2707,13 +2726,16 @@ impl AgentManager {
         if let Some(home) = home.as_deref() {
             out.extend(external::jcode_sessions(&home.join(".jcode"), roots));
         }
+        if let Some(folders) = folders.filter(|_| scope == SessionScope::Repository) {
+            external::place_sessions(&mut out, &folders);
+        }
         let known = self.imported_session_ids();
         out.retain(|s| {
             !known.contains(&s.session_id)
                 && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
         });
         out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
-        out
+        Ok(out)
     }
 
     /// The external session `provider` and `session_id` name, listed by the ACP agents that
@@ -2724,16 +2746,22 @@ impl AgentManager {
         if listed {
             return self.shared.listed_sessions.lock().iter().find(|s| named(s)).cloned();
         }
-        self.external_sessions(SessionScope::All).into_iter().find(|s| named(s))
+        self.external_sessions(SessionScope::All).ok()?.into_iter().find(|s| named(s))
     }
 
     /// Sessions that ACP agents list themselves (`session/list`) and can load again
     /// (`session/load`), for the agents the transcript scanners of [`Self::external_sessions`]
     /// don't cover; none a task holds yet. Starts each such agent for its listing.
-    pub async fn listed_sessions(&self, scope: SessionScope) -> Vec<ExternalSession> {
+    pub async fn listed_sessions(&self, scope: SessionScope) -> IdeResult<Vec<ExternalSession>> {
         let mut out = Vec::new();
+        let shared = self.shared.clone();
+        let folders = blocking(move || session_folders(&shared, scope)).await?;
+        let roots: Option<Vec<PathBuf>> = folders.as_ref().map(|f| f.iter().map(|f| f.path.clone()).collect());
         for spec in self.session_list_agents() {
-            out.extend(self.list_agent_sessions(&spec, scope).await);
+            out.extend(self.list_agent_sessions(&spec, roots.as_deref()).await);
+        }
+        if let Some(folders) = folders.filter(|_| scope == SessionScope::Repository) {
+            external::place_sessions(&mut out, &folders);
         }
         let known = self.imported_session_ids();
         out.retain(|s| {
@@ -2741,7 +2769,7 @@ impl AgentManager {
                 && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
         });
         self.shared.listed_sessions.lock().clone_from(&out);
-        out
+        Ok(out)
     }
 
     /// The ACP agents [`Self::listed_sessions`] asks: installed, not covered by a transcript
@@ -2771,7 +2799,11 @@ impl AgentManager {
             .collect()
     }
 
-    async fn list_agent_sessions(&self, spec: &provider::ProviderSpec, scope: SessionScope) -> Vec<ExternalSession> {
+    async fn list_agent_sessions(
+        &self,
+        spec: &provider::ProviderSpec,
+        roots: Option<&[PathBuf]>,
+    ) -> Vec<ExternalSession> {
         let root = self.shared.paths.project_root.clone();
         let launch = {
             let (spec, cwd) = (spec.clone(), root.clone());
@@ -2787,7 +2819,7 @@ impl AgentManager {
                 return Vec::new();
             }
         };
-        let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, &root, scope)).await;
+        let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, roots)).await;
         peer.kill();
         match listed {
             Ok(Ok(Some(sessions))) => sessions,
@@ -2841,6 +2873,7 @@ impl AgentManager {
         let now = now_ms();
         let id = uuid::Uuid::new_v4().simple().to_string();
         let task = AgentTask {
+            turn_ended: false,
             expired_checkpoints: None,
             previous_agents: Box::default(),
             project_root: Some(IpcPath(root)),
@@ -2951,6 +2984,7 @@ impl AgentManager {
         // The host names the fork's session id for claude; codex and Copilot assign their own.
         let target = (provider == "claude").then(|| uuid::Uuid::new_v4().to_string());
         let task = AgentTask {
+            turn_ended: false,
             expired_checkpoints: None,
             previous_agents: Box::default(),
             project_root: Some(IpcPath(root)),
@@ -3252,6 +3286,7 @@ impl AgentManager {
         };
         let before = snapshot.before;
         let task = AgentTask {
+            turn_ended: false,
             expired_checkpoints: None,
             previous_agents: Box::default(),
             project_root,
@@ -3563,6 +3598,7 @@ impl AgentManager {
                 })
             });
             let task = AgentTask {
+                turn_ended: false,
                 expired_checkpoints: None,
                 previous_agents: Box::default(),
                 project_root: project_root.clone(),
@@ -4151,6 +4187,7 @@ impl AgentManager {
                 handoff::retain_history(&mut previous_agents, &s.task.provider, entries.len());
             }
             let mut task = AgentTask {
+                turn_ended: false,
                 expired_checkpoints: s.task.expired_checkpoints.as_deref().cloned().map(|mut expired| {
                     expired.turns = expired.turns.min(keep);
                     Box::new(expired)
@@ -4321,8 +4358,17 @@ impl AgentManager {
                     // A request can arrive while the driver waits for the interrupted turns.
                     task.cancel_dropped_requests(&mut s, cut);
                 }
+                let open: Vec<_> = {
+                    let pending = task.permissions.lock();
+                    s.history.conversation.main.entries[cut..].iter().filter(|entry| {
+                        matches!(entry, AgentEntry::Permission { id, chosen: None, .. } if pending.contains_key(id))
+                    }).cloned().collect()
+                };
                 s.history.conversation.truncate(cut);
-                let dirty = if stopped_work { s.settle_stopped_work() } else { Vec::new() };
+                let mut dirty = if stopped_work { s.settle_stopped_work() } else { Vec::new() };
+                for card in open {
+                    dirty.push((None, s.history.conversation.main.push(card)));
+                }
                 s.ide_mcp_invocations.retain(|r| r.turn_index > 0 && r.turn_index <= turns);
                 s.task.prompt_suggestions.clear();
                 s.task.updated_ms = now_ms();
@@ -4682,7 +4728,7 @@ impl AgentManager {
             std::mem::replace(&mut s.task.unread, unread) != unread
         };
         if changed {
-            task.persist();
+            task.persist_soon_for_epoch(self.shared.shutdown_epoch());
             task.emit_task();
         }
         Ok(())
@@ -6310,6 +6356,7 @@ impl AgentManager {
     /// Drops the records of the turns from `turn` on and applies any restamps to `before`.
     fn finish_rewind(s: &mut TaskState, turn: usize, restamped: Vec<(String, worktree::Stamp)>) {
         s.history.turns.truncate(turn);
+        s.task.stats.tokens = s.history.conversation.main.last_turn_tokens();
         if let Some(expired) = &mut s.task.expired_checkpoints {
             expired.turns = expired.turns.min(turn as u32);
         }
@@ -8841,7 +8888,7 @@ impl Task {
         }
         let s = self.state.lock();
         match s.history.conversation.main.entries.last() {
-            Some(AgentEntry::Agent { text }) => cursor_error_line(text).map(str::to_owned),
+            Some(AgentEntry::Agent { text, .. }) => cursor_error_line(text).map(str::to_owned),
             _ => None,
         }
     }
@@ -9612,6 +9659,7 @@ impl Task {
             let mut s = self.state.lock();
             // A new turn measures afresh: the previous turn's samples are not its speed.
             s.turn_stats.values_mut().for_each(turn_stats::TurnStats::reset);
+            s.task.stats.tokens = None;
             s.task.resets_ms = None;
             s.idle_since = None;
         }
@@ -11063,6 +11111,22 @@ impl Task {
             }
             return;
         }
+        if kind == TOKENS_UPDATE {
+            if !self.replaying.load(Ordering::Acquire)
+                && let Ok(used) = AgentTokens::deserialize(&update["tokens"])
+            {
+                let index = {
+                    let mut s = self.state.lock();
+                    let Some((index, turn)) = s.history.conversation.main.add_turn_tokens(&used) else { return };
+                    s.task.stats.tokens = Some(turn);
+                    index
+                };
+                self.mark_dirty([(None, index)]);
+                self.persist_soon_for_epoch(epoch);
+                self.emit_task();
+            }
+            return;
+        }
         if kind == SESSION_STATE_UPDATE {
             if !self.replaying.load(Ordering::Acquire) && self.state.lock().session_id.as_deref() == session {
                 match update.get("state").and_then(Value::as_str) {
@@ -11286,7 +11350,12 @@ impl Task {
             if conversation.drops_update(session, kind, update) {
                 return;
             }
-            let applied = conversation.apply(session, update, now_ms());
+            let now = now_ms();
+            let applied = if self.replaying.load(Ordering::Acquire) {
+                conversation.apply_replayed(session, update, now)
+            } else {
+                conversation.apply(session, update, now)
+            };
             if applied.iter().any(|(owner, index)| {
                 let Some(AgentEntry::Tool { kind, status, .. }) = conversation.main.entries.get(*index) else {
                     return false;
@@ -11499,7 +11568,7 @@ impl Task {
             let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
             s.history.conversation.record_permission_wait(&session, tool_call_id, wait_ms).map(|i| (session, i))
         });
-        self.settle(entry, name, epoch);
+        self.settle(id, name, epoch);
         if let Some(dirty) = wait_dirty {
             self.mark_dirty([dirty]);
         }
@@ -11630,7 +11699,7 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return Ok(response);
         }
-        self.settle(entry, chosen, epoch);
+        self.settle(id, chosen, epoch);
         Ok(response)
     }
 
@@ -11646,19 +11715,24 @@ impl Task {
         }
     }
 
-    /// Records the answer to the request at `entry`; the turn runs on once nothing else waits.
+    /// Records the answer to the request; the turn runs on once nothing else waits.
     /// Saved before it returns, which is before the agent is told: a restart after that keeps the answer.
-    fn settle(self: &Arc<Self>, entry: usize, chosen: String, epoch: u64) {
+    fn settle(self: &Arc<Self>, request: u32, chosen: String, epoch: u64) {
         let mut file = self.file.lock();
         if self.shared.shut_down_since(epoch) {
             return;
         }
-        let resumed = {
+        let (entry, resumed) = {
             let mut s = self.state.lock();
-            if let Some(AgentEntry::Permission { chosen: answer, .. }) =
-                s.history.conversation.main.entries.get_mut(entry)
-            {
-                *answer = Some(chosen);
+            let mut entry = None;
+            for (i, card) in s.history.conversation.main.entries.iter_mut().enumerate().rev() {
+                if let AgentEntry::Permission { id, chosen: answer, .. } = card
+                    && *id == request
+                {
+                    *answer = Some(chosen);
+                    entry = Some(i);
+                    break;
+                }
             }
             let resumed = s.task.status == AgentStatus::NeedsInput && self.permissions.lock().is_empty();
             if resumed {
@@ -11666,12 +11740,14 @@ impl Task {
                 let status = if s.busy { AgentStatus::Running } else { AgentStatus::Ready };
                 s.change_status(status, None);
             }
-            resumed
+            (entry, resumed)
         };
         self.saves_asked.fetch_add(1, Ordering::AcqRel);
         self.save_locked(&mut file);
         drop(file);
-        self.mark_dirty([(None, entry)]);
+        if let Some(entry) = entry {
+            self.mark_dirty([(None, entry)]);
+        }
         if resumed {
             self.emit_task();
         }
@@ -12698,7 +12774,7 @@ fn cursor_error_line(text: &str) -> Option<&str> {
 fn unanswered_prompt(entries: &[AgentEntry]) -> Option<(String, Vec<AgentImage>)> {
     let i = entries.iter().rposition(|e| matches!(e, AgentEntry::User { steered: false, .. }))?;
     let quiet = entries[i + 1..].iter().all(|e| match e {
-        AgentEntry::Agent { text } => text.trim().is_empty() || cursor_error_line(text) == Some(text.trim()),
+        AgentEntry::Agent { text, .. } => text.trim().is_empty() || cursor_error_line(text) == Some(text.trim()),
         AgentEntry::Error { .. } => true,
         _ => false,
     });
@@ -13328,7 +13404,7 @@ async fn start_judge_task(
                 .iter()
                 .rev()
                 .find_map(|e| match e {
-                    AgentEntry::Agent { text } if !text.trim().is_empty() => Some(text.clone()),
+                    AgentEntry::Agent { text, .. } if !text.trim().is_empty() => Some(text.clone()),
                     _ => None,
                 })
                 .unwrap_or_default();
@@ -13465,6 +13541,7 @@ async fn start_judge_task(
 
     let now = now_ms();
     let task = AgentTask {
+        turn_ended: false,
         expired_checkpoints: None,
         previous_agents: Box::default(),
         project_root: Some(IpcPath(root)),
@@ -13870,42 +13947,46 @@ async fn read_changes<T: Send + 'static>(
 }
 
 /// The sessions `peer` lists (`session/list`, following its cursor), or `None` when the agent
-/// can't list sessions or load one again. [`SessionScope::Project`] asks for `root` and keeps the
-/// sessions that ran in it; [`SessionScope::All`] asks for every session the agent has.
+/// can't list sessions or load one again. Asks for each of `roots` and keeps the sessions that ran in
+/// it; `None` asks for every session the agent has.
 async fn list_sessions(
     peer: &Peer,
     provider: &str,
-    root: &Path,
-    scope: SessionScope,
+    roots: Option<&[PathBuf]>,
 ) -> Result<Option<Vec<ExternalSession>>, RpcError> {
     let reply = peer.request::<_, Value>("initialize", acp::initialize_params(&client_info()), None).await?;
     let init = acp::Negotiated::from_initialize(&reply);
     if !init.session("list") || !init.load_session() {
         return Ok(None);
     }
-    // Agents may match `cwd` as a string: pass the project root as it is spelled.
-    let project = (scope == SessionScope::Project).then(|| root.to_string_lossy().into_owned());
-    let mut out = Vec::new();
-    let mut cursor: Option<String> = None;
-    for _ in 0..SESSION_LIST_PAGES {
-        let mut params = json!({});
-        if let Some(cwd) = &project {
-            params["cwd"] = json!(cwd);
-        }
-        if let Some(c) = &cursor {
-            params["cursor"] = json!(c);
-        }
-        let page = peer.request::<_, Value>("session/list", params, None).await?;
-        out.extend(
-            page.get("sessions")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|s| listed_session(provider, project.is_some().then_some(root), s)),
-        );
-        cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
-        if cursor.is_none() {
-            break;
+    let roots = roots.map_or_else(|| vec![None], |roots| roots.iter().map(|r| Some(r.as_path())).collect());
+    let mut out: Vec<ExternalSession> = Vec::new();
+    let mut seen = HashSet::new();
+    for root in roots {
+        // Agents may match `cwd` as a string: pass the project root as it is spelled.
+        let project = root.map(Path::to_string_lossy);
+        let mut cursor: Option<String> = None;
+        for _ in 0..SESSION_LIST_PAGES {
+            let mut params = json!({});
+            if let Some(cwd) = &project {
+                params["cwd"] = json!(cwd);
+            }
+            if let Some(c) = &cursor {
+                params["cursor"] = json!(c);
+            }
+            let page = peer.request::<_, Value>("session/list", params, None).await?;
+            out.extend(
+                page.get("sessions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| listed_session(provider, root, s))
+                    .filter(|s| seen.insert(s.session_id.clone())),
+            );
+            cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
         }
     }
     Ok(Some(out))
@@ -13939,7 +14020,31 @@ fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Optio
         created_ms,
         in_use: false,
         forkable: false,
+        worktree: None,
     })
+}
+
+/// The folders whose sessions `scope` lists, or `None` for every folder on the machine.
+fn session_folders(shared: &Shared, scope: SessionScope) -> IdeResult<Option<Vec<external::SessionFolder>>> {
+    let root = &shared.paths.project_root;
+    match scope {
+        SessionScope::Project => Ok(Some(vec![external::SessionFolder { path: root.clone(), worktree: None }])),
+        SessionScope::Repository => {
+            if !git_enabled(shared) {
+                return Err(IdeError::unavailable("Git integration is disabled"));
+            }
+            let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+            ide_vcs::with_git_executable(git.as_deref(), || {
+                // Several when they lie below the project's folder.
+                let repos = match known_repos(shared, root) {
+                    Some((_, repos)) => repos.all().to_vec(),
+                    None => Repo::discover(root)?.map(Arc::new).into_iter().collect(),
+                };
+                external::repository_folders(root, &repos).map(Some)
+            })
+        }
+        SessionScope::All => Ok(None),
+    }
 }
 
 #[cfg(test)]
@@ -14048,7 +14153,7 @@ fn entry_event(
 ) -> Option<AgentEvent> {
     let whole = |subagent| AgentEvent::Entry { task: task.to_owned(), subagent, index: i as u32, entry: entry.clone() };
     let text = match entry {
-        AgentEntry::Agent { text } | AgentEntry::Thought { text, .. } => Some(text),
+        AgentEntry::Agent { text, .. } | AgentEntry::Thought { text, .. } => Some(text),
         AgentEntry::Tool { .. } => return tool_event(task, streamed, subagent, i, entry),
         _ => None,
     };

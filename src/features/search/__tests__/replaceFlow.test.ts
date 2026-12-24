@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { FileMatches, ReplaceEvent, ReplaceSummary, SearchQuery } from "@/platform/ipc";
+import type { FileMatches, Pos, ReplaceEvent, ReplaceSummary, SearchQuery, TextEdit } from "@/platform/ipc";
 import { txTemplate, useI18n } from "@/platform/i18n";
 import zhTW from "@/platform/locales/text/zh-TW.json";
 import { preserveCase } from "@/platform/search";
@@ -13,8 +13,10 @@ import {
   mayMatchLineBreak,
   nextPending,
   pendingUsages,
+  remapExcluded,
   replacePreviewLines,
   replaceTargets,
+  replacedText,
   skipTargets,
   startReplace,
   summaryText,
@@ -54,6 +56,78 @@ const files: FileMatches[] = [
   { path: "/p/b.ts", relPath: "b.ts", matches: [{ line: 1, text: "foo", ranges: [[0, 3]], textOffset: 10 }] },
 ];
 
+function edit(start: [number, number], end: [number, number], newText: string): TextEdit {
+  return { range: { start: { line: start[0], col: start[1] }, end: { line: end[0], col: end[1] } }, new_text: newText };
+}
+
+describe("Find exclusions after replacement", () => {
+  const path = "C:/project/a.txt";
+  const group = (starts: Pos[], file = path) => ({ path: file, key: file, starts });
+
+  it.each([
+    {
+      name: "adds lines and maps the start on a later line",
+      change: edit([0, 0], [0, 6], "new\r\ntext"),
+      before: { line: 2, col: 0 },
+      after: { line: 3, col: 0 },
+    },
+    {
+      name: "removes lines and preserves the suffix of the ending line",
+      change: edit([0, 3], [2, 4], "😀"),
+      before: { line: 2, col: 6 },
+      after: { line: 0, col: 7 },
+    },
+    {
+      name: "widens a replacement on the same line in UTF-16",
+      change: edit([0, 2], [0, 5], "bigger😀"),
+      before: { line: 0, col: 6 },
+      after: { line: 0, col: 11 },
+    },
+    {
+      name: "shortens a replacement at the next match's boundary",
+      change: edit([0, 2], [0, 5], "x"),
+      before: { line: 0, col: 5 },
+      after: { line: 0, col: 3 },
+    },
+  ])("$name", ({ change, before, after }) => {
+    const marks = toggleExcluded(NO_MARKS, [group([before])]);
+    const refreshed = group([after]);
+    const next = remapExcluded(marks, [{ path, edits: [change] }]);
+    expect(groupState(refreshed, next)).toBe("excluded");
+    expect(next.excluded.size).toBe(1);
+    expect(replaceTargets(pendingUsages([refreshed], next), () => undefined)).toEqual([]);
+  });
+
+  it("composes edits before and between exclusions and keeps skips outside refreshed results", () => {
+    const other = "C:/project/b.txt";
+    const otherMatch = group([{ line: 3, col: 1 }], other);
+    const marks = toggleExcluded(NO_MARKS, [
+      group([
+        { line: 1, col: 4 },
+        { line: 2, col: 8 },
+      ]),
+      otherMatch,
+    ]);
+    const next = remapExcluded(marks, [
+      { path, edits: [edit([0, 0], [0, 6], "x\n😀"), edit([2, 3], [2, 5], "\nq\n😀")] },
+    ]);
+    const between = group([{ line: 2, col: 4 }]);
+    expect(groupState(between, next)).toBe("excluded");
+    expect(groupState(otherMatch, next)).toBe("excluded");
+    expect(next.excluded.size).toBe(3);
+    expect(skipTargets(next)).toEqual([
+      {
+        path,
+        skip: [
+          { line: 2, col: 4 },
+          { line: 5, col: 5 },
+        ],
+      },
+      { path: other, skip: [{ line: 3, col: 1 }] },
+    ]);
+  });
+});
+
 describe("replace flow model", () => {
   const rows = matchRows(files);
 
@@ -71,7 +145,7 @@ describe("replace flow model", () => {
   it("builds one target per file with explicit positions", () => {
     const usages = pendingUsages(rows, NO_MARKS);
     expect(countUsages(usages)).toEqual({ usages: 4, files: 2 });
-    expect(replaceTargets(usages)).toEqual([
+    expect(replaceTargets(usages, (path) => files.find((f) => f.path === path))).toEqual([
       {
         path: "/p/a.ts",
         only: [
@@ -79,8 +153,9 @@ describe("replace flow model", () => {
           { line: 0, col: 4 },
           { line: 3, col: 4 },
         ],
+        found: files[0]!.matches,
       },
-      { path: "/p/b.ts", only: [{ line: 1, col: 10 }] },
+      { path: "/p/b.ts", only: [{ line: 1, col: 10 }], found: files[1]!.matches },
     ]);
   });
 
@@ -122,19 +197,16 @@ describe("replace flow model", () => {
     );
   });
 
-  it("translates only the unsaved summaries, and no other text (zh-TW catalog)", () => {
+  it("translates the replace summaries, and no other text (zh-TW catalog)", () => {
     const previous = useI18n.getState().texts;
-    const added = (key: string) => key.includes("not saved: changed on disk");
+    const added = (key: string) => /^(Replaced|Stopped after replacing) .* occurrence|^\{replaced\}/.test(key);
     const before = Object.fromEntries(Object.entries(zhTW).filter(([key]) => !added(key)));
     const summary = (over: Partial<ReplaceSummary>) =>
       summaryText({ files: 3, replacements: 3, failed: 0, unsaved: 0, cancelled: false, elapsedMs: 3, ...over });
     const unchanged = [
-      summary({}),
-      summary({ files: 1, replacements: 1 }),
-      summary({ failed: 1 }),
-      summary({ cancelled: true, failed: 1 }),
       "Replaced notes.txt",
       "build (1 failed)",
+      "build (compile failed)",
       "x (1 not saved: changed on disk)",
     ];
     try {
@@ -143,6 +215,19 @@ describe("replace flow model", () => {
         return txTemplate(text);
       };
       for (const text of unchanged) expect(shown(zhTW, text), text).toBe(shown(before, text));
+      const skipped = { files: 2, replacements: 3, failed: 0, unsaved: 0, skipped: 1, cancelled: false, elapsedMs: 3 };
+      useI18n.setState({ texts: zhTW });
+      expect(replacedText(skipped)).toBe("已取代 2 個檔案中的 3 處相符項目，略過 1 處：檔案已變更");
+      expect(replacedText({ ...skipped, failed: 1, cancelled: true })).toBe(
+        "已停止，已取代 2 個檔案中的 3 處相符項目（1 個失敗），略過 1 處：檔案已變更",
+      );
+      expect(replacedText({ ...skipped, unsaved: 1 })).toBe(
+        "已取代 2 個檔案中的 3 處相符項目（1 個未儲存：已在磁碟上更改），略過 1 處：檔案已變更",
+      );
+      expect(shown(zhTW, summary({}))).toBe("已取代 3 個檔案中的 3 處相符項目");
+      expect(shown(zhTW, summary({ cancelled: true, failed: 1 }))).toBe(
+        "已停止，已取代 3 個檔案中的 3 處相符項目（1 個失敗）",
+      );
       expect(shown(zhTW, summary({ unsaved: 1 }))).toBe(
         "已取代 3 個檔案中的 3 處相符項目（1 個未儲存：已在磁碟上更改）",
       );
@@ -172,13 +257,17 @@ describe("startReplace", () => {
   it("waits for editor sync, streams progress and resolves with the summary", async () => {
     const summary = { files: 1, replacements: 2, failed: 1, unsaved: 0, cancelled: false, elapsedMs: 1 };
     const d = deps([
-      { type: "file", path: "/p/a.ts", replacements: 2, done: 1, total: 2 },
-      { type: "failed", path: "/p/b.ts", message: "read-only", done: 2, total: 2 },
+      { type: "file", path: "/p/a.ts", replacements: 2, edits: [], done: 1, total: 2 },
+      { type: "failed", path: "/p/b.ts", message: "read-only", edits: [], done: 2, total: 2 },
       { type: "done", summary },
     ]);
     const progress = vi.fn();
     const targets = [{ path: "/p/a.ts", only: null }];
-    const run = startReplace({ query: q, replacement: "bar", preserveCase: true, targets }, progress, d);
+    const run = startReplace(
+      { query: q, replacement: "bar", preserveCase: true, targets },
+      { onProgress: progress },
+      d,
+    );
     await expect(run.result).resolves.toEqual(summary);
     expect(d.synced).toHaveBeenCalledWith(["/p/a.ts"]);
     expect(d.start).toHaveBeenCalledWith(
@@ -196,19 +285,8 @@ describe("startReplace", () => {
 
   it("Replace All past the limit syncs every editor and skips excluded or replaced usages", async () => {
     const d = deps([]);
-    const groups = [
-      {
-        key: "a",
-        path: "/p/a.ts",
-        starts: [
-          { line: 0, col: 0 },
-          { line: 1, col: 2 },
-          { line: 2, col: 0 },
-        ],
-      },
-    ];
     const marks = { excluded: new Set(["/p/a.ts:0:0"]), done: new Set(["/p/a.ts:2:0"]) };
-    const targets = skipTargets(groups, marks);
+    const targets = skipTargets(marks);
     expect(targets).toEqual([
       {
         path: "/p/a.ts",
@@ -218,7 +296,7 @@ describe("startReplace", () => {
         ],
       },
     ]);
-    expect(skipTargets(groups, NO_MARKS)).toEqual([]);
+    expect(skipTargets(NO_MARKS)).toEqual([]);
     await startReplace({ query: q, replacement: "x", preserveCase: false, targets, allInScope: true }, undefined, d)
       .result;
     expect(d.synced).toHaveBeenCalledWith(null);
@@ -230,6 +308,21 @@ describe("startReplace", () => {
     run.cancel();
     expect(d.cancel).toHaveBeenCalledWith(7);
     await expect(run.result).resolves.toMatchObject({ cancelled: true });
+  });
+
+  it("reports edits from completed files and buffers still edited after a save failure", async () => {
+    const edits = [edit([0, 0], [0, 3], "bar\nabc")];
+    const summary = { files: 1, replacements: 1, failed: 2, unsaved: 0, cancelled: true, elapsedMs: 1 };
+    const d = deps([
+      { type: "file", path: "/p/a.ts", edits, replacements: 1, done: 1, total: 4 },
+      { type: "failed", path: "/p/b.ts", message: "read-only", edits: [], done: 2, total: 4 },
+      { type: "failed", path: "/p/c.ts", edits, message: "could not save", done: 3, total: 4 },
+      { type: "done", summary },
+    ]);
+    const onApplied = vi.fn();
+    const run = startReplace({ query: q, replacement: "bar", preserveCase: false, targets: [] }, { onApplied }, d);
+    await expect(run.result).resolves.toEqual(summary);
+    expect(onApplied.mock.calls).toEqual([[{ path: "/p/a.ts", edits }], [{ path: "/p/c.ts", edits }]]);
   });
 });
 

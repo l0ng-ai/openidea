@@ -108,6 +108,7 @@ import {
   useDebug,
   type DebugSession,
 } from "./state";
+import { addInlineWatch } from "./inlineWatches";
 import { focusedDebugView } from "./ui/focusedView";
 import { browseFocusedConsoleHistory } from "./ui/expressionHistory";
 import { expressionAt, showQuickValue } from "./editor/valueTooltip";
@@ -121,6 +122,7 @@ import {
   openSmartStepChooser,
   useOverlays,
 } from "./ui/popoverStore";
+import { promptInput } from "@/workbench/inputDialogs";
 import { tx } from "@/platform/i18n";
 import { openAttachPopup } from "./attachPopup";
 
@@ -566,7 +568,8 @@ const MCP_START_WAIT_MS = 120_000;
 
 export function registerDebugActions(): () => void {
   // A stream trace runs the program from the paused thread, so nothing may move it until the trace ends.
-  const paused = "debugSessionPaused && !debugStreamTracing";
+  // A core dump has no program to move.
+  const paused = "debugSessionPaused && !debugStreamTracing && !debugCoreDump";
   const step = (id: string, title: string, kind: "over" | "into" | "out", icon: string): Action => ({
     id,
     title,
@@ -1350,6 +1353,16 @@ export function registerDebugActions(): () => void {
       run: () => void openAttachPopup(),
     },
     {
+      id: "debug.openCoreDump",
+      title: "Open Core Dump…",
+      category: "Debug",
+      icon: "debug",
+      description: "Examine the goroutines, frames and variables of a crashed Go program",
+      keywords: ["core", "crash", "post-mortem", "delve", "go"],
+      when: "projectOpen",
+      run: () => useOverlays.setState({ coreDump: true }),
+    },
+    {
       id: "debug.attachUnity",
       title: "Attach to Unity Process",
       category: "Run",
@@ -1596,6 +1609,26 @@ export function registerDebugActions(): () => void {
       category: "Debug",
       when: "debugSessionActive",
       run: () => openEvaluateDialog(focusedDebugView()?.evaluateSeed?.() ?? evaluateSeed()),
+    },
+    {
+      id: "debug.addInlineWatch",
+      title: "Add Inline Watch",
+      category: "Debug",
+      icon: "eye",
+      description: "Show the value of the selected expression, or the one at the caret, at the end of its line",
+      when: "debugSessionPaused && textEditorActive",
+      run: async () => {
+        const ed = activeEditor();
+        if (!ed) return;
+        const { doc, selection } = ed.view.state;
+        const { from, to, head, empty } = selection.main;
+        // A line selected with its line break ends on the next one.
+        const end = empty ? head : from + doc.sliceString(from, to).trimEnd().length;
+        const line = doc.lineAt(end).number - 1;
+        const expression =
+          evaluateSeed().trim() || (await promptInput({ title: tx("Add Inline Watch"), label: tx("Expression:") }));
+        if (expression) addInlineWatch(ed.ctx.path, line, expression);
+      },
     },
     {
       id: "debug.traceStreamChain",

@@ -12,7 +12,7 @@ import styles from "./EditableCombo.module.css";
  * A text field with a list of suggestions (an editable combo box), for paths: Enter, blur or a
  * paste commits the typed text (trimmed; empty is the empty choice), Escape restores the
  * committed one, ↑ / ↓ and the chevron open the list. With `liveEdit` (a form staged until
- * Apply) every edit is reported as typed instead.
+ * Apply) every edit is reported as typed instead, and Enter calls `onEnter` when given.
  */
 export function EditableCombo({
   id,
@@ -23,6 +23,8 @@ export function EditableCombo({
   invalid = false,
   disabled = false,
   liveEdit = false,
+  autoFocus = false,
+  onEnter,
   className,
   ...aria
 }: {
@@ -34,6 +36,9 @@ export function EditableCombo({
   invalid?: boolean;
   disabled?: boolean;
   liveEdit?: boolean;
+  /** Focused when its dialog opens. */
+  autoFocus?: boolean;
+  onEnter?: () => void;
   className?: string;
   "aria-label"?: string;
 }) {
@@ -52,6 +57,8 @@ export function EditableCombo({
     if (e.key === "Enter") {
       e.preventDefault();
       commit(draft);
+      // Not for the Enter that chose from the list, still held down.
+      if (!e.repeat) onEnter?.();
     } else if (e.key === "Escape" && draft !== null) {
       // Only an edit is undone here; an untouched field lets Escape close the dialog.
       e.preventDefault();
@@ -60,7 +67,7 @@ export function EditableCombo({
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.altKey) {
       e.preventDefault();
       commit(draft);
-      setOpen(true);
+      setOpen(options.length > 0);
     }
   };
   return (
@@ -71,6 +78,7 @@ export function EditableCombo({
         className={styles.input}
         invalid={invalid}
         disabled={disabled}
+        data-autofocus={autoFocus ? "" : undefined}
         value={draft ?? value}
         placeholder={placeholder}
         role="combobox"
@@ -99,7 +107,7 @@ export function EditableCombo({
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
           if (!open) commit(draft);
-          setOpen(!open);
+          setOpen(!open && options.length > 0);
         }}
       >
         <Icon name="chevron-down" size={14} />

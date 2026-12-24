@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { findOutputLinks, joinPath, type OutputLink } from "./links";
+import { findJvmLoggerLinks, findOutputLinks, joinPath, type OutputLink } from "./links";
 
 function files(text: string) {
   return findOutputLinks(text)
@@ -403,5 +403,67 @@ describe("joinPath", () => {
     expect(joinPath("/p/app", "./a/../b.ts")).toBe("/p/app/b.ts");
     expect(joinPath("/p/app", "/abs/x.py")).toBe("/abs/x.py");
     expect(joinPath("/p/app/", "file:///abs/y.js")).toBe("/abs/y.js");
+  });
+
+  // The host hands out a share's paths as `//?/UNC/server/share/…`, the dialogs as `//server/share/…`.
+  it.each(["//nas/work", "//?/UNC/nas/work"])("keeps the share of a project on %s", (share) => {
+    const base = `${share}/app`;
+    expect(joinPath(base, "src/main.rs")).toBe(`${share}/app/src/main.rs`);
+    expect(joinPath(base, "../lib/./a.rs")).toBe(`${share}/lib/a.rs`);
+    expect(joinPath(base, "")).toBe(base);
+    expect(joinPath(share, "a.rs")).toBe(`${share}/a.rs`);
+    // `..` stops at the share.
+    expect(joinPath(base, "../../../evil/share/a.rs")).toBe(`${share}/evil/share/a.rs`);
+    // An absolute path of the same share, however it is spelled, gets the project's spelling.
+    for (const path of [String.raw`\\nas\work\lib\a.rs`, "//NAS/Work/lib/a.rs", "//?/UNC/nas/work/lib/a.rs"])
+      expect(joinPath(base, path), path).toBe(`${share}/lib/a.rs`);
+    expect(joinPath(base, "C:/lib/a.rs")).toBe("C:/lib/a.rs");
+  });
+
+  // On Windows, opening `//server/share` signs in to that server with the user's credentials.
+  it("leads to no share but the base's own", () => {
+    for (const base of ["/p/app", "C:/p/app", "//nas/work/app", "//?/UNC/nas/work/app"]) {
+      for (const path of [
+        "//evil/share/a.rs",
+        String.raw`\\evil\share\a.rs`,
+        "file:////evil/share/a.rs",
+        "//?/UNC/evil/share/a.rs",
+        "//nas/private/../../evil/share/a.rs",
+      ])
+        expect(joinPath(base, path), `${path} from ${base}`).toMatch(/^\/[^/]/);
+    }
+  });
+});
+
+describe("logger classes", () => {
+  const classes = (text: string) => findJvmLoggerLinks(text).map((link) => text.slice(link.start, link.end));
+
+  it("reads the class name in the usual log layouts", () => {
+    // Spring Boot, Logback's default, Log4j with the method and the line, and with the method alone.
+    expect(classes("2026-01-02T10:00:00.1+08:00  INFO 7 --- [main] c.acme.shop.ShopApplication   : Started")).toEqual([
+      "c.acme.shop.ShopApplication",
+    ]);
+    expect(classes("10:00:00.123 [main] DEBUG com.acme.OrderService$Item -- saved")).toEqual([
+      "com.acme.OrderService$Item",
+    ]);
+    expect(classes("[WARN ] c.a.OrderService.save(OrderService.java:42) - slow")).toEqual(["c.a.OrderService"]);
+    expect(classes("INFO c.t.c.m.m.M.selectDrawingFilesByMbNoList - [debug,143]")).toEqual(["c.t.c.m.m.M"]);
+    expect(classes("INFO [com.acme.Заказы] открыт")).toEqual(["com.acme.Заказы"]);
+  });
+
+  it("takes the line from the link after the class", () => {
+    const [link] = findJvmLoggerLinks("INFO com.acme.OrderService.save(OrderService.kt:42) - started");
+    expect(link).toMatchObject({ target: { className: "com.acme.OrderService", line: 42 } });
+  });
+
+  it("leaves other dotted text and the pass over streaming output alone", () => {
+    expect(classes("INFO https://a.example.com/x.Y config.yaml v1.2.Final /srv/app.Main 10.0.0.1")).toEqual([]);
+    expect(findOutputLinks("INFO com.acme.OrderService - started")).toEqual([]);
+  });
+
+  it("reads a long line of dotted names in linear time", () => {
+    const started = performance.now();
+    findJvmLoggerLinks(`INFO ${"a.".repeat(1900)}`);
+    expect(performance.now() - started).toBeLessThan(200);
   });
 });

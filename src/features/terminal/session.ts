@@ -1133,6 +1133,10 @@ export class TerminalSession {
     return this.ptyId;
   }
 
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
   /** Backend PTY id for session persistence, including tabs waiting to attach. */
   get persistedTerminalId(): TerminalId | null {
     return this.ptyId ?? this.opts.attachTerminalId ?? null;
@@ -1231,6 +1235,8 @@ export class TerminalSession {
     void (this.desktopPty ? callDesktop("term_write", { id: pty, data }) : call(commands.termWrite(pty, data)))
       .catch((error) => {
         notifications().notify({
+          // Every further keystroke fails too: replace this terminal's error instead of stacking them.
+          key: `terminal-write-${this.key}`,
           level: "error",
           title: tx("Cannot write to terminal"),
           body: error instanceof Error ? tx(error.message) : String(error),

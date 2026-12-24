@@ -112,6 +112,14 @@ Without `categories`, a plugin that contributes themes, icon themes or languages
 
 Give the plugin an `icon` (and optionally `icon-dark`) in `plugin.toml`: an SVG of at most 16 KiB, shown in **Settings › Plugins** and the marketplace. It is sanitised (no scripts, external references or `foreignObject`) when you build the index and again in the IDE. An icon needs `engines.openidea = "^1.2"`. Without one, the plugin gets the generic plugin icon.
 
+## Screenshots
+
+Up to five `[[screenshots]]` in `plugin.toml` show people what the plugin does before they install it. They ship in the package; the registry publishes copies of them when it builds the index. See [the manifest reference](/en/plugins/manifest#screenshots).
+
+## Reviews
+
+People who installed your plugin can rate and review it in **Settings › Plugins**. Sign in to OpenIDEA with a GitHub account from your publisher's `owners` to be told about new reviews and to reply to them, also to those written before you signed in. See [Account and plugin reviews](/en/guide/account#reply-to-reviews-of-your-plugins).
+
 ## Updates for users
 
 When the daily check finds newer versions of installed plugins, the IDE says so once, with **Update All**. An update that asks for no new capabilities and is signed with the same key (or one that key endorsed) installs with the existing grants; otherwise the user reviews it first.

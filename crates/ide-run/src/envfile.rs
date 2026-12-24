@@ -28,23 +28,22 @@ fn parse_with_keys(
             continue;
         }
         let line = line.strip_prefix("export ").map(str::trim_start).unwrap_or(line);
-        let Some((key, rest)) = line.split_once('=') else { continue };
+        let Some((key, after)) = line.split_once('=') else { continue };
         let key = normalize(key.trim());
         if key.is_empty() || key.contains(char::is_whitespace) {
             continue;
         }
-        let rest = rest.trim_start();
+        let rest = after.trim_start();
         let value = if let Some(body) = rest.strip_prefix('\'') {
             quoted(body, '\'', &mut lines).unwrap_or_else(|| rest.to_owned())
         } else if let Some(body) = rest.strip_prefix('"') {
             let v = quoted(body, '"', &mut lines).unwrap_or_else(|| rest.to_owned());
             expand(&v, true, &out, lookup, normalize)
         } else {
-            let v = match rest.find(" #") {
-                Some(i) => &rest[..i],
-                None => rest,
-            };
-            expand(v.trim_end(), false, &out, lookup, normalize)
+            // A `#` after white space starts a comment, also when there is no value before it.
+            let comment = after.match_indices('#').find(|(i, _)| after[..*i].ends_with(char::is_whitespace));
+            let v = comment.map_or(after, |(i, _)| &after[..i]);
+            expand(v.trim(), false, &out, lookup, normalize)
         };
         out.retain(|(k, _)| k != key);
         out.push((key.to_owned(), value));
@@ -53,8 +52,10 @@ fn parse_with_keys(
 }
 
 /// The body of a quoted value up to the closing `quote`, which may be on a later line.
-fn quoted<'a>(first: &str, quote: char, lines: &mut impl Iterator<Item = &'a str>) -> Option<String> {
+/// Without one, `lines` stays where it was.
+fn quoted(first: &str, quote: char, lines: &mut std::str::Lines<'_>) -> Option<String> {
     let mut text = first.to_owned();
+    let mut rest = lines.clone();
     loop {
         let mut escaped = false;
         for (i, c) in text.char_indices() {
@@ -63,12 +64,13 @@ fn quoted<'a>(first: &str, quote: char, lines: &mut impl Iterator<Item = &'a str
                 continue;
             }
             if c == quote && !escaped {
+                *lines = rest;
                 return Some(text[..i].to_owned());
             }
             escaped = false;
         }
         text.push('\n');
-        text.push_str(lines.next()?);
+        text.push_str(rest.next()?);
     }
 }
 
@@ -219,6 +221,23 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_after_white_space_is_not_part_of_the_value() {
+        let text = concat!(
+            "EMPTY= # optional\n",
+            "SPACED =  # optional\n",
+            "TAB=8080\t# port\n",
+            "TWO=a # b # c\n",
+            "COLOR=#fff\n",
+            "ANCHOR=/docs#top\n",
+        );
+        let v = parse(text, &none);
+        let v: Vec<_> = v.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let expected =
+            [("EMPTY", ""), ("SPACED", ""), ("TAB", "8080"), ("TWO", "a"), ("COLOR", "#fff"), ("ANCHOR", "/docs#top")];
+        assert_eq!(v, expected);
+    }
+
+    #[test]
     fn references_fall_back_to_base() {
         let v = parse("P=$HOME/bin:${MISSING}x", &|n| (n == "HOME").then(|| "/h".to_owned()));
         assert_eq!(v, [("P".to_owned(), "/h/bin:x".to_owned())]);
@@ -287,6 +306,22 @@ mod tests {
         assert_eq!(get("UNICODE"), Some("éü"));
         assert_eq!(get("SINGLE"), Some("${PORT:-3000}"));
         assert_eq!(get("QUOTED"), Some("\"3000\""));
+    }
+
+    #[test]
+    fn an_unclosed_quote_keeps_the_variables_below() {
+        let cases = [
+            ("A=\"x $BASE\nB=2\n\n# comment\nC=3\n", vec![("A", "\"x b"), ("B", "2"), ("C", "3")]),
+            ("A='x $BASE\nB=\"2\"\n", vec![("A", "'x $BASE"), ("B", "2")]),
+            ("A=\"C:\\\\dir\\\"\nB=2\n", vec![("A", "\"C:\\dir\""), ("B", "2")]),
+            ("A=\"1\n2\"\nB='3\n4'\nC=\"5\nD=6\n", vec![("A", "1\n2"), ("B", "3\n4"), ("C", "\"5"), ("D", "6")]),
+            ("A=1\nB=\"", vec![("A", "1"), ("B", "\"")]),
+        ];
+        for (text, expected) in cases {
+            let v = parse(text, &|n| (n == "BASE").then(|| "b".to_owned()));
+            let v: Vec<_> = v.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            assert_eq!(v, expected, "{text:?}");
+        }
     }
 
     #[test]

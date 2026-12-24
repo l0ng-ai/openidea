@@ -135,6 +135,8 @@ describe("Enter after /**", () => {
     ["cpp", 'void f(const char *q = R"x(")")x", int n = 0);', ["@param q", "@param n"]],
     ["cpp", "void f(const Event /*event*/, unsigned int /*flags*/ = 0, const char /*buf*/[16]) {", []],
     ["c", "void f(int a, // in\n  int b // out (may be 0)\n);", ["@param a", "@param b"]],
+    ["cpp", "void f(_In_ HINSTANCE /*app*/, _In_opt_ HINSTANCE, _In_ LPWSTR cmd /*line*/);", ["@param cmd"]],
+    ["c", "void f(int a /* in */, sqlite3 **db /* out, may be 0 */\n);", ["@param a", "@param db"]],
   ])("reads no brackets or commas inside literals and comments of a %s signature: %s", (language, code, tags) => {
     expect(enter(`/**|\n${code}`, language).text).toBe(
       `/**\n * |\n${tags.map((t) => ` * ${t}\n`).join("")} */\n${code}`,
@@ -153,6 +155,50 @@ describe("Enter after /**", () => {
     expect(enter("$a = 1; /**|").handled).toBe(false);
     expect(enter("/** x|").handled).toBe(false);
     expect(enter("/**|", "python", hash).handled).toBe(false);
+  });
+});
+
+describe("Enter after /// in Java", () => {
+  const enterJava = (text: string) => enter(text, "java", java().extension);
+  const METHOD = "    int f(String a, int b) throws IOException;\n}";
+
+  it("lists the declaration's tags on /// lines, caret on the summary line", () => {
+    const expected = `interface A {\n    /// |\n    /// @param a\n    /// @param b\n    /// @return\n    /// @throws IOException\n${METHOD}`;
+    for (const typed of ["///|", "/// |", "///|  "]) {
+      const r = enterJava(`interface A {\n    ${typed}\n${METHOD}`);
+      expect(r.text, typed).toBe(expected);
+      undo(r.view);
+      expect(r.view.state.doc.toString()).toBe(`interface A {\n    ${typed.replace("|", "")}\n${METHOD}`);
+    }
+    expect(enterJava("///|\nrecord P<T>(int x) {}").text).toBe(
+      "/// |\n/// @param x\n/// @param <T>\nrecord P<T>(int x) {}",
+    );
+  });
+
+  it("adds nothing without tags, with text, inside a comment or in other languages", () => {
+    const f = "class A {\n@X public A(int a) {}\n}";
+    expect(enterJava(f.replace("@X", "///|\n@X")).handled).toBe(true);
+    for (const text of [
+      "///|\nclass A {}",
+      "///|",
+      f.replace("@X", "/// Summary|\n@X"),
+      f.replace("@X", "//|/\n@X"),
+      f.replace("@X", "////|\n@X"),
+      f.replace("@X", "/// Summary\n///|\n@X"),
+      f.replace("@X", "///|\n/// @param a the a\n@X"),
+    ])
+      expect(enterJava(text).handled, text).toBe(false);
+    expect(enter("///|\nint f(int a);", "cpp").handled).toBe(false);
+  });
+
+  it("adds nothing above code that only looks like a declaration, or in a text block", () => {
+    for (const text of [
+      "enum Color {\n    ///|\n    RED(255, 0, 0);\n}",
+      "class A { void f() {\n    ///|\n    if (ready) {}\n} }",
+      "class A { void f() {\n    ///|\n    work(a, b);\n} }",
+      'class A { String s = """\n    ///|\n    int f(int a);\n    """; }',
+    ])
+      expect(enterJava(text).handled, text).toBe(false);
   });
 });
 
@@ -202,6 +248,54 @@ describe("Enter after /** in PHP files and C / C++", () => {
     expect(cDocTags("struct S { int a; };")).toEqual([]);
     expect(cDocTags("return add(a, b);")).toEqual([]);
     expect(cDocTags('printf("%d", x);')).toEqual([]);
+  });
+
+  it.each([
+    ["void f(unsigned int, const Foo, struct S, const ns::Foo &, long long, char *const, Args &&...);", []],
+    ["void f(std::map<int, Foo>, const std::vector<int>, [[maybe_unused]] Foo);", []],
+    [
+      "void f(unsigned flags, const Foo foo, struct S s, ns::Foo &&ref, char *const p, Args &&...args);",
+      ["@param flags", "@param foo", "@param s", "@param ref", "@param p", "@param args"],
+    ],
+    [
+      "void f([[maybe_unused]] int n, std::enable_if_t<N == 1, int> m, const std::map<int, Foo>&byId);",
+      ["@param n", "@param m", "@param byId"],
+    ],
+  ])("lists only the named parameters of %s", (code, tags) => {
+    expect(cDocTags(code)).toEqual(tags);
+  });
+
+  it.each([
+    ["void f(int (*cmp)(int, int), int n);", ["@param cmp", "@param n"]],
+    [
+      "void f(int (*const table[4])(void), int (&row)[3], int (Foo::*method)(int) const);",
+      ["@param table", "@param row", "@param method"],
+    ],
+    ["void f(void (^done)(int code), void (*)(int code), int (*)[3]);", ["@param done"]],
+    ["void f(std::function<void (*(int))(int)> make, void (*cb)(int) = nullptr);", ["@param make", "@param cb"]],
+    ["void f(decltype((*fn)()) result, int each(int (*inner)(int)), int n);", ["@param result", "@param n"]],
+  ])("names function pointers and pointers to arrays in %s", (code, tags) => {
+    expect(cDocTags(code)).toEqual(tags);
+  });
+
+  it.each([
+    "unsigned f(int a);",
+    "static long f(int a) {",
+    "short f(int a);",
+    "unsigned long long f(int a);",
+    "virtual int f(int a) const = 0;",
+    "int f(int a) const noexcept override final;",
+    "virtual int f(int a) = 0;",
+  ])("adds @return to %s", (code) => {
+    expect(cDocTags(code)).toEqual(["@param a", "@return"]);
+  });
+
+  it("adds no @return to a deleted constructor, and nothing to a variable", () => {
+    expect(cDocTags("Widget(const Widget &other) = delete;")).toEqual(["@param other"]);
+    expect(cDocTags("unsigned x = f(a);")).toEqual([]);
+    expect(cDocTags("static unsigned count(0);")).toEqual([]);
+    expect(cDocTags('std::string s("a", n);')).toEqual([]);
+    expect(cDocTags("unsigned (*f)(int a);")).toEqual([]);
   });
 });
 
@@ -493,5 +587,44 @@ describe("Java documentation stub tags", () => {
   it("finds nothing for fields and statements", () => {
     expect(javaDocTags("private int count = 0;")).toEqual([]);
     expect(javaDocTags("return foo(x);")).toEqual([]);
+  });
+
+  it.each([
+    "RED(1),",
+    "RED(DEFAULT);",
+    'RED("", 0xff0000),',
+    "RED(Color.BLUE, null) {",
+    "@Deprecated RED(1),",
+    "PLUS((a, b) -> a + b),",
+    "PLUS(Integer::sum),",
+    "NAMES(new String[] {}, String[]::new),",
+    "BIG(x instanceof Foo, (byte) 1, -1),",
+    "LIST(new ArrayList<String>()),",
+  ])("reads the arguments of the enum constant %s as no parameters", (code) => {
+    expect(javaDocTags(code)).toEqual([]);
+  });
+
+  it.each([
+    ["App(Map<String, List<Integer>> m, int... rest) {", ["m", "rest"]],
+    ["App(String[] a, int b[], char[]c) {", ["a", "b", "c"]],
+    ["App(final Outer<T>.Inner x) {", ["x"]],
+    ["App(@Size(min = min(1, 2)) @NonNull String s) {", ["s"]],
+    ["App(@Parameter(content = @Content(schema = @Schema(type = min(1)))) String body) {", ["body"]],
+    ["App(String @Nullable [] a) {", ["a"]],
+    ["App(Map.@Nullable Entry<K, V> entry) {", ["entry"]],
+    ["App(java.util.List<?> list) throws IOException {", ["list"]],
+    ["App(int\n    port) {", ["port"]],
+  ])("still lists the parameters of the constructor %s", (code, names) => {
+    expect(javaDocTags(code).filter((t) => t.startsWith("@param"))).toEqual(names.map((n) => `@param ${n}`));
+  });
+
+  it("keeps the exceptions of a constructor with a comment after its parameter", () => {
+    expect(javaDocTags("App(int port /**/) throws IOException {")).toContain("@throws IOException");
+  });
+
+  it("adds only the summary line above an enum constant with arguments", () => {
+    expect(enter("enum Color {\n  /**|\n  RED(1),\n  GREEN(2);\n}", "java", java().extension).text).toBe(
+      "enum Color {\n  /**\n   * |\n   */\n  RED(1),\n  GREEN(2);\n}",
+    );
   });
 });

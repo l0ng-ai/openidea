@@ -47,18 +47,21 @@ export function parseYaml(text: string): Map<string, string> {
   return out;
 }
 
-/** `${PORT:8081}` → `8081`; a placeholder without a default is unknown. */
+/** An innermost placeholder; its default may hold plain braces, two deep (`${BASE:/{id:[0-9]{3}}}`). */
+const INNERMOST_PLACEHOLDER = /\$\{([^{}:]*)(?::((?:[^${}]|\$(?!\{)|\{(?:[^{}]|\{[^{}]*\})*\})*))?\}/;
+
+/** `${PORT:8081}` and `${PORT:${SERVER_PORT:8081}}` → `8081`; a placeholder without a default is unknown. */
 export function resolveConfigValue(value: string | undefined): string | null {
   if (value === undefined) return null;
-  let unknown = false;
-  const out = value.replace(/\$\{[^}:]*(?::([^}]*))?\}/g, (_m, def: string | undefined) => {
-    if (def === undefined) unknown = true;
-    return def ?? "";
-  });
-  return unknown ? null : out;
+  let out = value;
+  for (let m; (m = INNERMOST_PLACEHOLDER.exec(out));) {
+    if (m[2] === undefined) return null;
+    out = out.slice(0, m.index) + m[2] + out.slice(m.index + m[0].length);
+  }
+  return out;
 }
 
-/** `http://localhost:<server.port><context path>` from Spring Boot / Quarkus configuration (first file with a value wins). */
+/** `http://localhost:<server.port><context path>` from Spring Boot / Quarkus / Micronaut configuration (first file with a value wins). */
 export function hostFromConfig(configs: Map<string, string>[]): string {
   const get = (...keys: string[]) => {
     for (const c of configs)
@@ -71,13 +74,27 @@ export function hostFromConfig(configs: Map<string, string>[]): string {
   const quarkusHttps = /^disabled$/i.test(get("quarkus.http.insecure-requests") ?? "");
   // `server.ssl.enabled` defaults to true, so a key store alone turns TLS on; an explicit false turns it off.
   const enabled = get("server.ssl.enabled") ?? "";
-  const ssl = quarkusHttps || /^true$/i.test(enabled) || (!/^false$/i.test(enabled) && !!get("server.ssl.key-store"));
-  const port = quarkusHttps ? (get("quarkus.http.ssl-port") ?? "8443") : get("server.port", "quarkus.http.port");
+  const micronautHttps = /^true$/i.test(get("micronaut.server.ssl.enabled", "micronaut.ssl.enabled") ?? "");
+  const ssl =
+    quarkusHttps ||
+    micronautHttps ||
+    /^true$/i.test(enabled) ||
+    (!/^false$/i.test(enabled) && !!get("server.ssl.key-store"));
+  const port = quarkusHttps
+    ? (get("quarkus.http.ssl-port") ?? "8443")
+    : micronautHttps
+      ? (get("micronaut.server.ssl.port", "micronaut.ssl.port") ?? "8443")
+      : get("server.port", "quarkus.http.port", "micronaut.server.port");
   const scheme = ssl ? "https" : "http";
   const portNum = port && /^\d+$/.test(port) && port !== "0" ? Number(port) : 8080;
   const context = [
-    get("server.servlet.context-path", "server.context-path", "spring.webflux.base-path", "quarkus.http.root-path") ??
-      "",
+    get(
+      "server.servlet.context-path",
+      "server.context-path",
+      "spring.webflux.base-path",
+      "quarkus.http.root-path",
+      "micronaut.server.context-path",
+    ) ?? "",
     get("spring.mvc.servlet.path") ?? "",
   ]
     .join("/")

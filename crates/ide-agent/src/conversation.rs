@@ -173,6 +173,22 @@ impl Conversation {
     /// Applies one `session/update` of session id `session` (the task's own when unknown);
     /// returns the entries it added or changed.
     pub fn apply(&mut self, session: Option<&str>, update: &Value, now: f64) -> Vec<(Session, usize)> {
+        self.apply_with_stamp(session, update, now, Some(now))
+    }
+
+    /// Like [`Conversation::apply`], for replayed history whose text/reasoning entries must not be
+    /// stamped with the current clock.
+    pub fn apply_replayed(&mut self, session: Option<&str>, update: &Value, now: f64) -> Vec<(Session, usize)> {
+        self.apply_with_stamp(session, update, now, None)
+    }
+
+    fn apply_with_stamp(
+        &mut self,
+        session: Option<&str>,
+        update: &Value,
+        now: f64,
+        stamp_ms: Option<f64>,
+    ) -> Vec<(Session, usize)> {
         let owner = self.owner(session);
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
         let mut out = Vec::new();
@@ -229,7 +245,7 @@ impl Conversation {
             }
             _ => {
                 let Some(timeline) = self.timeline_mut(&owner) else { return out };
-                out.extend(timeline.apply(update).changed.into_iter().map(|i| (owner.clone(), i)));
+                out.extend(timeline.apply_at(update, stamp_ms).changed.into_iter().map(|i| (owner.clone(), i)));
                 if let Some(id) = owner.as_deref()
                     && matches!(kind, "tool_call" | "tool_call_update")
                 {
@@ -580,7 +596,10 @@ mod tests {
         }
         assert_eq!(
             c.timeline(&Some("child".into())).unwrap().entries,
-            [AgentEntry::Agent { text: "one".into() }, AgentEntry::Agent { text: "two".into() }]
+            [
+                AgentEntry::Agent { text: "one".into(), sent_ms: Some(2.0) },
+                AgentEntry::Agent { text: "two".into(), sent_ms: Some(2.0) },
+            ]
         );
     }
 

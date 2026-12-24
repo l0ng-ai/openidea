@@ -63,6 +63,23 @@ pub fn probe(path: &Path) -> IdeResult<FileProbe> {
     Ok(FileProbe { size: meta.len(), binary: looks_binary(&head), too_large: meta.len() > READ_ONLY_THRESHOLD })
 }
 
+/// The first line of a text file, or its start when the line is longer than the head read here;
+/// `None` for binary content.
+pub fn first_line(path: &Path) -> IdeResult<Option<String>> {
+    let head = match archive_bytes(path, crate::MAX_OPEN_SIZE)? {
+        Some(mut bytes) => {
+            bytes.truncate(SNIFF_LEN);
+            bytes
+        }
+        None => {
+            let mut head = Vec::with_capacity(SNIFF_LEN);
+            File::open(path)?.take(SNIFF_LEN as u64).read_to_end(&mut head)?;
+            head
+        }
+    };
+    Ok(crate::decode_text(&head, None).map(|text| text.lines().next().unwrap_or_default().to_owned()))
+}
+
 /// Reads up to `len` bytes (capped at [`MAX_RANGE_LEN`]) from `offset`.
 pub fn read_range(path: &Path, offset: u64, len: u32) -> IdeResult<ByteRange> {
     if let Some(bytes) = archive_bytes(path, crate::MAX_OPEN_SIZE)? {
@@ -373,6 +390,23 @@ mod tests {
         fs::write(&utf16, bytes).unwrap();
         assert!(!probe(&utf16).unwrap().binary);
         assert!(probe(dir.path()).is_err());
+    }
+
+    #[test]
+    fn first_line_reads_only_the_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = |bytes: &[u8]| {
+            let f = dir.path().join("data");
+            fs::write(&f, bytes).unwrap();
+            first_line(&f).unwrap()
+        };
+        assert_eq!(line(b"#!/bin/sh\r\necho\r\n").as_deref(), Some("#!/bin/sh"));
+        assert_eq!(line(b"\xef\xbb\xbf<?xml?>\n<a/>").as_deref(), Some("<?xml?>"));
+        assert_eq!(line(b"").as_deref(), Some(""));
+        assert_eq!(line(b"\0\x01\x02"), None);
+        let long = line(format!("<?xml?>{}", "é".repeat(SNIFF_LEN)).as_bytes()).unwrap();
+        assert!(long.starts_with("<?xml?>") && long.len() <= SNIFF_LEN * 3, "{}", long.len());
+        assert!(first_line(dir.path()).is_err());
     }
 
     #[test]

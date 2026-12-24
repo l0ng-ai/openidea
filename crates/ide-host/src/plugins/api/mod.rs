@@ -261,6 +261,11 @@ pub trait PluginWorkspace: Send + Sync {
     fn git_enabled(&self, _root: &Path) -> bool {
         true
     }
+    /// The configured non-Git VCS backend for `root` in the project of `client` (the calling
+    /// window), for commit drafts.
+    fn vcs_backend_at(&self, _client: Option<&str>, _root: &Path) -> Option<Arc<dyn ide_vcs::Backend>> {
+        None
+    }
     /// Marks conflicted `path` of the project at `root` resolved with its content on disk, as
     /// the built-in merge editor's Apply does (`git add`, `svn resolve --accept working`).
     /// Returns the path it marked, under the project root as the window knows the file.
@@ -2308,6 +2313,7 @@ impl PluginApi {
 /// The changes `selection` commits, diffed repository by repository.
 pub(super) fn commit_draft(
     workspace: &dyn PluginWorkspace,
+    client: Option<&str>,
     selection: CommitSelection,
     cancel: &CancellationToken,
 ) -> Result<CommitDraft, HostError> {
@@ -2317,23 +2323,31 @@ pub(super) fn commit_draft(
         if cancel.is_cancelled() {
             return Err(HostError::Cancelled);
         }
-        if !workspace.git_enabled(&repo.root.0) {
-            return Err(HostError::Failed("Git integration is disabled".into()));
-        }
-        let Some(r) = ide_vcs::Repo::discover(&repo.root.0).map_err(failed)? else {
-            return Err(HostError::NotFound(format!("{} is not in a git repository", repo.root.0.display())));
+        let configured = workspace.vcs_backend_at(client, &repo.root.0);
+        let git;
+        let backend: &dyn ide_vcs::Backend = match configured.as_deref() {
+            Some(backend) => backend,
+            None => {
+                if !workspace.git_enabled(&repo.root.0) {
+                    return Err(HostError::Failed("Git integration is disabled".into()));
+                }
+                let Some(r) = ide_vcs::Repo::discover(&repo.root.0).map_err(failed)? else {
+                    return Err(HostError::NotFound(format!("{} is not in a git repository", repo.root.0.display())));
+                };
+                // Both callers have checked that the window's project is trusted.
+                r.set_execution_allowed(true);
+                r.set_git_executable(workspace.git_executable(&repo.root.0).as_deref());
+                git = r;
+                &git
+            }
         };
-        // Both callers have checked that the window's project is trusted.
-        r.set_execution_allowed(true);
-        r.set_git_executable(workspace.git_executable(&repo.root.0).as_deref());
-        let backend = &r as &dyn ide_vcs::Backend;
         let pending = backend
             .pending_changes(&repo.options, budget, &|path| Ok(workspace.vcs_encoding(path)))
             .map_err(|e| match e.kind {
                 ide_core::error::ErrorKind::InvalidInput => HostError::Invalid(e.message),
                 _ => HostError::Failed(e.message),
             })?;
-        let root = to_ipc(r.root());
+        let root = to_ipc(backend.root());
         for c in pending {
             budget -= c.diff.as_ref().map_or(0, String::len).min(budget);
             changes.push(CommitChange {
@@ -3580,7 +3594,9 @@ impl HostApi for PluginApi {
         let answer = self.ask_commit(client, CommitRequest::Selection, cancel, COMMIT_SELECTION_TIMEOUT)?;
         match answer {
             CommitAnswer::NoRepository => Ok(None),
-            CommitAnswer::Selection { selection } => commit_draft(&*workspace, selection, cancel).map(Some),
+            CommitAnswer::Selection { selection } => {
+                commit_draft(&*workspace, Some(client), selection, cancel).map(Some)
+            }
             CommitAnswer::Done | CommitAnswer::Stale => Err(HostError::Failed("unexpected answer".into())),
         }
     }

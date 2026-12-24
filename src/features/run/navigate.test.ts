@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { findOutputLinks, jvmFrameTarget } from "./links";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { findJvmLoggerLinks, findOutputLinks, jvmFrameTarget } from "./links";
 import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
 import type { MavenModel, MavenProject } from "@/platform/ipc";
@@ -15,6 +15,8 @@ const files: Record<string, string> = {
   "/p/cypress/e2e/cart.cy.ts":
     'describe("cart", () => {\n  it("adds", () => {});\n  context("totals", () => {\n    it("adds", () => {});\n  });\n});',
 };
+const chooser = vi.hoisted(() => ({ executeAction: vi.fn() }));
+const editor = vi.hoisted(() => ({ openFile: vi.fn() }));
 const symbols = vi.hoisted(() => ({ list: [] as unknown[] }));
 /** The files read to look for a package declaration. */
 const reads = vi.hoisted(() => [] as string[]);
@@ -53,7 +55,17 @@ vi.mock("@/platform/ipc", () => ({
   },
 }));
 
-const { declarationLine, nameCandidates, resolveTarget } = await import("./navigate");
+vi.mock("@/platform/actions", async (original) => ({
+  ...(await original<typeof import("@/platform/actions")>()),
+  ...chooser,
+}));
+vi.mock("@/workbench/contributions", async (original) => ({
+  ...(await original<typeof import("@/workbench/contributions")>()),
+  editorService: () => editor,
+}));
+
+const { declarationLine, nameCandidates, openTarget, resolveJvmLoggerLinks, resolveTarget } =
+  await import("./navigate");
 
 describe("ambiguous paths in console output", () => {
   it("keeps the local name search when neither candidate exists", async () => {
@@ -74,6 +86,36 @@ describe("ambiguous paths in console output", () => {
       const [link] = findOutputLinks(text);
       if (link?.kind !== "file") throw new Error(text);
       expect(await resolveTarget(link.target, "/p")).toBe(expected);
+    } finally {
+      for (const path of paths) delete files[path];
+    }
+  });
+});
+
+it("opens the file whose folders match most for a path of another machine", async () => {
+  const paths = ["/p/packages/a/src/index.test.ts", "/p/packages/b/src/index.test.ts", "/p/src/index.test.ts"];
+  for (const path of paths) files[path] = "";
+  try {
+    const at = (path: string) => resolveTarget({ path, resolve: "path" }, "/p");
+    expect(await at("/home/runner/work/app/app/packages/b/src/index.test.ts")).toBe(paths[1]);
+    expect(await at("C:/agent/packages/b/src/index.test.ts")).toBe(paths[1]);
+    // Nothing tells them apart: the first, as before.
+    expect(await at("/elsewhere/index.test.ts")).toBe(paths[0]);
+    expect(await at("/elsewhere/none.test.ts")).toBeNull();
+  } finally {
+    for (const path of paths) delete files[path];
+  }
+});
+
+describe("a project on a network share", () => {
+  it("opens the file the output names, not another of the same name", async () => {
+    const root = "//?/UNC/nas/work/app";
+    const paths = [`${root}/old/src/net.rs`, `${root}/src/net.rs`];
+    for (const path of paths) files[path] = "";
+    try {
+      const [link] = findOutputLinks("  --> src/net.rs:10:2");
+      if (link?.kind !== "file") throw new Error("missing link");
+      expect(await resolveTarget(link.target, root)).toBe(`${root}/src/net.rs`);
     } finally {
       for (const path of paths) delete files[path];
     }
@@ -383,5 +425,64 @@ describe("JVM stack frames of a multi-module build", () => {
     } finally {
       for (const dir of ["module-a", "module-c"]) delete files[`/p/${dir}/${tail}`];
     }
+  });
+});
+
+describe("logger classes", () => {
+  const service = "/p/src/main/kotlin/com/acme/OrderService.kt";
+  const camera = "/p/src/main/java/com/tencent/camera/M.java";
+  const other = "/p/lib/src/main/java/com/third/cart/M.java";
+  const longer = "/p/src/main/java/com/acmecorp/OrderService.java";
+  const sources = {
+    [service]: "package com.acme\n\n// class OrderService\ndata class OrderService(val id: Int) {\n  class Item\n}",
+    [camera]: "package com.tencent.camera;\npublic class M {}",
+    [other]: "package com.third.cart;\nclass M {}",
+    [longer]: "package com.acmecorp;\nclass OrderService {}",
+  };
+  beforeEach(() => {
+    Object.assign(files, sources);
+    chooser.executeAction.mockClear();
+    editor.openFile.mockClear();
+  });
+  afterEach(() => {
+    for (const path of Object.keys(sources)) delete files[path];
+  });
+  const open = async (text: string) => {
+    const [link] = await resolveJvmLoggerLinks(text);
+    if (link?.kind !== "file") throw new Error("missing link");
+    await openTarget(link.target, "/p");
+  };
+
+  it("links only the classes of the project", async () => {
+    const names = async (text: string) =>
+      (await resolveJvmLoggerLinks(text)).map((link) => text.slice(link.start, link.end));
+    expect(await names("INFO com.unknown.Missing - started by com.acme.OrderService")).toEqual([
+      "com.acme.OrderService",
+    ]);
+    expect(await names("INFO c.a.OrderService : started")).toEqual(["c.a.OrderService"]);
+    expect(await names("INFO x.a.OrderService : started")).toEqual([]);
+    expect(await names("INFO a.OrderService : started")).toEqual([]);
+  });
+
+  it("opens the class at its declaration, or at the printed line", async () => {
+    await open("INFO com.acme.OrderService - started");
+    expect(editor.openFile).toHaveBeenLastCalledWith(service, { selection: { line: 3, col: 0 }, focus: true });
+    await open("INFO com.acme.OrderService$Item - started");
+    expect(editor.openFile).toHaveBeenLastCalledWith(service, { selection: { line: 4, col: 0 }, focus: true });
+    await open("INFO com.acme.OrderService.save(OrderService.kt:42) - started");
+    expect(editor.openFile).toHaveBeenLastCalledWith(service, { selection: { line: 41, col: 0 }, focus: true });
+  });
+
+  it("asks which class a shortened name means", async () => {
+    await open("INFO c.t.c.M.selectFiles - [debug,143]");
+    expect(editor.openFile).not.toHaveBeenCalled();
+    const [action, items] = chooser.executeAction.mock.lastCall!;
+    expect(action).toBe("navigate.chooseTargetFile");
+    expect(items.map((item: { path: string }) => item.path)).toEqual([camera, other]);
+  });
+
+  it("finds no class outside log lines and in stack frames", () => {
+    expect(findJvmLoggerLinks("\tat com.acme.OrderService.error(OrderService.kt:4)")).toEqual([]);
+    expect(findJvmLoggerLinks("see com.acme.OrderService")).toEqual([]);
   });
 });

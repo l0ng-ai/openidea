@@ -338,11 +338,18 @@ function ignoredFileCount(files: readonly FileStatus[]): string {
   return entries.join(" · ");
 }
 
+/**
+ * Staged Changes rows open their staged version only with the staging area on. View Options ›
+ * Group By Staging State lists them without it, and there they open the working file.
+ */
+const opensStagedVersion = (node: ChangeNode) => node.group === "staged" && stagingAreaOn();
+
 function jumpToChangeSource(node: ChangeNode) {
   if (!node.path || node.kind === "deleted") return;
   if (ignoredDirectory(node)) void executeAction("project.revealInFinder", node.path);
   else if (node.files[0]?.dir) return;
-  else if (node.group === "staged") void executeAction("vcs.showStagedVersion", node.path);
+  else if (opensStagedVersion(node)) void executeAction("vcs.showStagedVersion", node.path);
+  else if (node.files[0] && !onDisk(node.files[0])) return;
   else void editorService().openFile(node.path, { focus: true });
 }
 
@@ -363,9 +370,10 @@ export function jumpTargetsFor(nodes: readonly ChangeNode[]): JumpTarget[] {
   };
   for (const node of nodes) {
     if (node.group === "ignored") continue;
-    const staged = node.group === "staged";
+    const staged = opensStagedVersion(node);
     if (node.type === "file") {
-      if (node.path && node.kind !== "deleted" && !node.files[0]?.dir) push(node.path, staged);
+      const path = staged && node.kind !== "deleted" && !node.files[0]?.dir ? node.path : onDiskFilePath(node);
+      if (path) push(path, staged);
     } else {
       for (const file of node.files) {
         if (onDisk(file) && !file.dir && !file.path.endsWith("/")) push(file.path, staged);
@@ -770,6 +778,7 @@ function StageButton({ node, leadSelected }: { node: ChangeNode; leadSelected: b
       title={label}
       size="small"
       className={clsx(styles.stageButton, leadSelected && styles.stageButtonLead)}
+      data-row-action=""
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
@@ -1054,6 +1063,8 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
   const [collapsed, setCollapsed] = useState(() => new Set(loadCollapsed(storageKey)));
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const phone = useFormFactor((s) => s.formFactor === "phone");
+  // A clipped row breaks out on hover to show its whole content, so long-hover tooltips get in the way.
+  const expandOnHover = !phone;
   const treeRef = useRef<TreeHandle>(null);
   const viewRef = useRef<HTMLButtonElement>(null);
   // The modal dialog's tree publishes its own selection; the shared store may hold
@@ -1428,7 +1439,10 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
       >
         <Tree<ChangeNode>
           handleRef={treeRef}
-          horizontalScroll={!phone}
+          horizontalScroll={expandOnHover}
+          flushRows
+          expandOnHover={expandOnHover}
+          rowActionSelector="[data-row-action]"
           roots={roots}
           getKey={(n) => n.key}
           getLabel={nodeText}
@@ -1503,8 +1517,8 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                   n.type === "group" && n.changelist && n.active && styles.activeList,
                 )}
                 style={n.type === "file" && n.kind ? { color: KIND_COLOR[n.kind] } : undefined}
-                {...(n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
-                {...(repo && tooltipAttrs(n.label, undefined, true))}
+                {...(!expandOnHover && n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
+                {...(!expandOnHover && repo && tooltipAttrs(n.label, undefined, true))}
               >
                 {/* Speed-search matches light up as you type (IDEA's speed search);
                     without a query the plain text keeps the row's original DOM. */}
@@ -1598,7 +1612,8 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                 )}
                 {...dnd}
                 {...tooltipAttrs(n.warning)}
-                data-tooltip-clipped={n.type === "file" ? n.relPath : undefined}
+                data-no-tooltip={expandOnHover ? "" : undefined}
+                data-tooltip-clipped={!expandOnHover && n.type === "file" ? n.relPath : undefined}
               >
                 {checkable(n) && (
                   <CheckMark

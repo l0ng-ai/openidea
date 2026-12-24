@@ -1,21 +1,30 @@
 import { describe, expect, it } from "vitest";
 import {
   buildInspectionTree,
+  canResetToEmpty,
   checkState,
-  filterInspectionTree,
-  inspectionIds,
-  setEnabled,
   copyProfile,
   deleteProfile,
-  renameProfile,
-  setLevel,
-  withProfileOverrides,
+  emptyProfileOverrides,
+  exportInspectionProfile,
+  filterInspectionTree,
+  importProfile,
+  inspectionIds,
+  InspectionProfileParseError,
+  isEmptyProfile,
+  parseInspectionProfile,
   pathToInspection,
+  reconcileGroupFilter,
+  renameProfile,
+  setEnabled,
+  setLevel,
   setOption,
+  setProfileDescription,
+  withProfileOverrides,
   type InspectionNode,
 } from "../pages/editor/inspectionsModel";
 import { splitPageTarget } from "../model/staging";
-import { JAVA_SERIAL_VERSION_INSPECTION, validateInspections } from "@/platform/inspections";
+import { JAVA_SERIAL_VERSION_INSPECTION, profileDescription, validateInspections } from "@/platform/inspections";
 import { NATURAL_LANGUAGES_PAGE, SPELLING_PAGE } from "../pages/editor/spelling";
 import { INSPECTIONS_PAGE } from "../pages/editor/inspections";
 import { EDITOR_PAGES } from "../pages/editor";
@@ -106,11 +115,14 @@ describe("inspections tree", () => {
       "C/C++",
       "C#",
       "Cargo",
+      "EditorConfig",
       "General",
       "Gherkin",
+      "GitHub Actions",
       "HTTP Client",
       "Java",
       "JavaScript",
+      "Maven",
       "Other",
       "PHP",
       "Proofreading",
@@ -243,5 +255,229 @@ describe("inspection options and focus (issue #42)", () => {
     const path = pathToInspection(tree, "builtin:spelling");
     expect(path).toEqual(["group:Proofreading", "Proofreading/builtin:spelling"]);
     expect(pathToInspection(tree, "nope")).toBeNull();
+  });
+});
+
+describe("inspection profile descriptions", () => {
+  const base = validateInspections({ default: { a: { enabled: false } } });
+
+  it("edits, copies and validates descriptions of every profile", () => {
+    let s = setProfileDescription(base, "default", "Team rules");
+    expect(profileDescription(s, "default")).toBe("Team rules");
+    s = setProfileDescription(s, "project", "Project rules");
+    expect(profileDescription(s, "project")).toBe("Project rules");
+    s = copyProfile(s, "default", "Strict", "ide");
+    expect(s.ideProfiles.strict).toEqual({
+      name: "Strict",
+      description: "Team rules",
+      overrides: { a: { enabled: false } },
+    });
+    expect(withProfileOverrides(s, "ide:strict", {}).ideProfiles.strict!.description).toBe("Team rules");
+    expect(profileDescription(s, "ide:missing")).toBe("");
+    expect(setProfileDescription(base, "default", "")).toBe(base);
+    expect(setProfileDescription(base, "ide:missing", "x")).toBe(base);
+    const validated = validateInspections({
+      defaultDescription: " Team rules ",
+      projectDescription: " Project rules ",
+      ideProfiles: { strict: { name: "Strict", description: " No errors ", overrides: {} } },
+    });
+    expect(validated.defaultDescription).toBe("Team rules");
+    expect(validated.projectDescription).toBe("Project rules");
+    expect(validated.ideProfiles.strict!.description).toBe("No errors");
+  });
+
+  it("resets a profile to empty, clearing severities and options", () => {
+    const tree = buildInspectionTree(languages, seen);
+    const empty = emptyProfileOverrides(tree, {}, languages);
+    expect(empty).not.toEqual({});
+    expect(empty["lsp:ruff"]).toEqual({ enabled: false });
+    expect(empty["lsp:ruff:F401"]).toEqual({ enabled: false });
+    expect(empty["lsp:basedpyright"]).toEqual({ enabled: false });
+    expect(empty["lsp:typescript-language-server"]).toEqual({ enabled: false });
+    expect(empty["builtin:spelling"]).toEqual({ enabled: false });
+    expect(empty[JAVA_SERIAL_VERSION_INSPECTION]).toBeUndefined();
+    // The loaded language-server list alone is enough to know its producers.
+    expect(emptyProfileOverrides([], {}, languages)).toMatchObject({
+      "lsp:basedpyright": { enabled: false },
+      "lsp:ruff": { enabled: false },
+      "lsp:typescript-language-server": { enabled: false },
+      "builtin:spelling": { enabled: false },
+    });
+    // Overrides for producers absent from the tree are kept off too.
+    expect(emptyProfileOverrides(tree, { "lsp:ghost": { severity: "error" } }, languages)["lsp:ghost"]).toEqual({
+      enabled: false,
+    });
+    expect(isEmptyProfile(empty, tree, languages)).toBe(true);
+    expect(isEmptyProfile({}, tree, languages)).toBe(false);
+    expect(isEmptyProfile({ "lsp:ruff": { enabled: false } }, tree, languages)).toBe(false);
+    expect(isEmptyProfile({ ...empty, "lsp:ruff": { enabled: false, severity: "error" } }, tree, languages)).toBe(
+      false,
+    );
+    expect(
+      isEmptyProfile(
+        { ...empty, "builtin:spelling": { enabled: false, options: { processCode: false } } },
+        tree,
+        languages,
+      ),
+    ).toBe(false);
+    expect(isEmptyProfile({ ...empty, [JAVA_SERIAL_VERSION_INSPECTION]: { severity: "error" } }, tree, languages)).toBe(
+      false,
+    );
+    expect(isEmptyProfile({ ...empty, [JAVA_SERIAL_VERSION_INSPECTION]: { enabled: false } }, tree, languages)).toBe(
+      false,
+    );
+    expect(isEmptyProfile({ ...empty, "lsp:unknown": { enabled: false } }, tree, languages)).toBe(true);
+    expect(isEmptyProfile({ ...empty, "lsp:unknown": { severity: "error" } }, tree, languages)).toBe(false);
+    expect(canResetToEmpty(false, {}, tree, languages)).toBe(false);
+    expect(canResetToEmpty(true, {}, tree, languages)).toBe(true);
+    expect(canResetToEmpty(true, empty, tree, languages)).toBe(false);
+    expect(canResetToEmpty(true, { ...empty, "lsp:unknown": { severity: "error" } }, tree, languages)).toBe(true);
+    const s = validateInspections({
+      ideProfiles: {
+        strict: {
+          name: "Strict",
+          overrides: {
+            "lsp:ruff": { severity: "error" },
+            "builtin:spelling": { enabled: false, options: { processCode: false } },
+          },
+        },
+      },
+    });
+    const cleared = withProfileOverrides(s, "ide:strict", empty);
+    expect(cleared.ideProfiles.strict!.overrides["lsp:ruff"]).toEqual({ enabled: false });
+    expect(cleared.ideProfiles.strict!.overrides["builtin:spelling"]).toEqual({ enabled: false });
+  });
+});
+
+describe("inspection tree filters", () => {
+  const overrides = {
+    "lsp:ruff": { severity: "error" as const },
+    "lsp:ruff:E501": { severity: "typo" as const },
+  };
+  const tree = buildInspectionTree(languages, seen, [overrides]);
+
+  it("filters by group and keeps matching ancestors under a query", () => {
+    expect(filterInspectionTree(tree, "", { group: "Python" }).map((g) => g.name)).toEqual(["Python"]);
+    expect(filterInspectionTree(tree, "", { group: "Rust" })).toEqual([]);
+    expect(filterInspectionTree(tree, "f401", { group: "Python" }).map((g) => g.name)).toEqual(["Python"]);
+    expect(filterInspectionTree(tree, "f401", { group: "JavaScript" })).toEqual([]);
+    const python = filterInspectionTree(tree, "", { group: "Python" });
+    expect(python[0]!.children[1]!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501", "lsp:ruff:F401"]);
+    expect(filterInspectionTree(tree, "", { group: "General" }).map((g) => g.name)).toEqual(["General"]);
+  });
+
+  it("clears a group filter when its group disappears from the tree", () => {
+    expect(reconcileGroupFilter(tree, "Python")).toBe("Python");
+    expect(reconcileGroupFilter(tree, "Other")).toBe("Other");
+    expect(reconcileGroupFilter(tree, "Rust")).toBe("");
+    expect(reconcileGroupFilter(tree, "")).toBe("");
+    const withoutOther = buildInspectionTree(
+      languages,
+      seen.filter((c) => c.producer !== "custom-ls"),
+    );
+    expect(reconcileGroupFilter(withoutOther, "Other")).toBe("");
+  });
+
+  it("filters by effective severity, inheriting a server's or producer's level", () => {
+    const errors = filterInspectionTree(tree, "", { overrides, severity: "error" });
+    expect(find(errors, "Python/lsp:ruff")!.children.map((n) => n.id)).toEqual(["lsp:ruff:F401"]);
+    expect(find(errors, "Python/lsp:ruff:E501")).toBeUndefined();
+    expect(find(errors, "General/builtin:syntax")).toBeDefined();
+    expect(find(errors, "Proofreading/builtin:spelling")).toBeUndefined();
+    const typos = filterInspectionTree(tree, "", { overrides, severity: "typo" });
+    expect(find(typos, "Python/lsp:ruff")!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501"]);
+    expect(find(typos, "Proofreading/builtin:spelling")).toBeDefined();
+    const reported = filterInspectionTree(tree, "", { overrides, severity: "reported" });
+    expect(find(reported, "Python/lsp:ruff")).toBeUndefined();
+    expect(find(reported, "Other/lsp:custom-ls")!.children.map((n) => n.id)).toEqual(["lsp:custom-ls:X1"]);
+    expect(find(reported, "General/builtin:build")).toBeDefined();
+    expect(find(reported, "General/builtin:syntax")).toBeUndefined();
+  });
+});
+
+describe("inspection profile JSON export and import", () => {
+  const valid = { format: "openidea.inspection-profile", version: 1, name: "Strict", overrides: {} };
+  const profileOverrides = {
+    "lsp:ruff": { severity: "error" as const },
+    "builtin:spelling": { enabled: false, options: { processCode: false } },
+  };
+  const base = validateInspections({
+    defaultDescription: "Team rules",
+    ideProfiles: { strict: { name: "Strict", description: "No errors", overrides: profileOverrides } },
+  });
+
+  it("exports the selected profile and parses it back", () => {
+    const json = exportInspectionProfile(base, "ide:strict");
+    expect(JSON.parse(json)).toEqual({
+      format: "openidea.inspection-profile",
+      version: 1,
+      name: "Strict",
+      description: "No errors",
+      overrides: profileOverrides,
+    });
+    expect(parseInspectionProfile(json)).toEqual({
+      name: "Strict",
+      description: "No errors",
+      overrides: profileOverrides,
+    });
+    expect(JSON.parse(exportInspectionProfile(base, "default"))).toEqual({
+      format: "openidea.inspection-profile",
+      version: 1,
+      name: "Default",
+      description: "Team rules",
+      overrides: {},
+    });
+    expect(
+      parseInspectionProfile(
+        JSON.stringify({
+          ...valid,
+          name: " Strict ",
+          description: " Rules ",
+          overrides: { "lsp:ruff": { enabled: false, severity: "loud" }, empty: {} },
+        }),
+      ),
+    ).toEqual({ name: "Strict", description: "Rules", overrides: { "lsp:ruff": { enabled: false } } });
+  });
+
+  const invalidFiles: [string, RegExp][] = [
+    ["not json", /valid JSON/],
+    ["[]", /not an OpenIDEA/],
+    [JSON.stringify({ ...valid, format: "other" }), /not an OpenIDEA/],
+    [JSON.stringify({ ...valid, version: 2 }), /Unsupported inspection profile version 2/],
+    [JSON.stringify({ ...valid, name: "  " }), /no name/],
+    [JSON.stringify({ ...valid, overrides: [] }), /no inspection overrides/],
+  ];
+  it.each(invalidFiles)("rejects an invalid profile file: %s", (text, message) => {
+    expect(() => parseInspectionProfile(text)).toThrow(InspectionProfileParseError);
+    expect(() => parseInspectionProfile(text)).toThrow(message);
+  });
+
+  it("imports a profile at the chosen level, replacing or copying on a name clash", () => {
+    const incoming = {
+      name: "Strict",
+      description: " New rules ",
+      overrides: { "lsp:ruff": { enabled: false } },
+    };
+    const replaced = importProfile(base, incoming, "ide", true);
+    expect(replaced.profile).toBe("ide:strict");
+    expect(replaced.ideProfiles.strict).toEqual({
+      name: "Strict",
+      description: "New rules",
+      overrides: { "lsp:ruff": { enabled: false } },
+    });
+    const kept = importProfile(base, incoming, "ide", false);
+    expect(kept.profile).toBe("ide:strict-copy");
+    expect(kept.ideProfiles["strict-copy"]).toEqual({
+      name: "Strict copy",
+      description: "New rules",
+      overrides: { "lsp:ruff": { enabled: false } },
+    });
+    expect(kept.ideProfiles.strict).toEqual(base.ideProfiles.strict);
+    const project = importProfile(base, { name: "Team", overrides: {} }, "project");
+    expect(project.profile).toBe("project:team");
+    expect(project.projectProfiles.team).toEqual({ name: "Team", overrides: {} });
+    const defaultClash = importProfile(base, { name: "Default", overrides: {} }, "ide", true);
+    expect(defaultClash.profile).toBe("ide:default-copy");
+    expect(defaultClash.ideProfiles["default-copy"]?.name).toBe("Default copy");
   });
 });

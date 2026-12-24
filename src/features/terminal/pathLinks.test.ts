@@ -79,6 +79,60 @@ describe("findPathCandidates", () => {
     expect(candidates[0]?.path).toBe("see src/App.tsx now");
     expect(candidates.map((c) => c.path)).toContain("src/App.tsx");
   });
+
+  const located = (line: string) =>
+    findPathCandidates(line)
+      .filter((c) => c.line !== undefined)
+      .map((c) => [line.slice(c.start, c.end), c.path, c.line, c.col]);
+
+  it("reads the line and column after a name without an extension", () => {
+    expect(located("Dockerfile:12")).toEqual([["Dockerfile:12", "Dockerfile", 12, undefined]]);
+    expect(located("./bin/deploy:3:5: not found")).toEqual([["./bin/deploy:3:5", "./bin/deploy", 3, 5]]);
+    expect(located(".eslintrc:3")).toEqual([[".eslintrc:3", ".eslintrc", 3, undefined]]);
+    expect(located(String.raw`C:\p\Makefile:7`)).toEqual([
+      [String.raw`C:\p\Makefile:7`, String.raw`C:\p\Makefile`, 7, undefined],
+    ]);
+    expect(located('"my dir/Makefile:7"')).toContainEqual(["my dir/Makefile:7", "my dir/Makefile", 7, undefined]);
+  });
+
+  it("reads the line in make errors and in grep -n output, without the matched text", () => {
+    expect(located("make: *** [Makefile:12: build] Error 2")).toEqual([["Makefile:12", "Makefile", 12, undefined]]);
+    expect(located("make: *** [Makefile:12] Error 2")).toEqual([["Makefile:12", "Makefile", 12, undefined]]);
+    expect(located("Makefile:12: *** missing separator.  Stop.")).toEqual([["Makefile:12", "Makefile", 12, undefined]]);
+    expect(located("Makefile:12:CC=gcc")).toEqual([["Makefile:12", "Makefile", 12, undefined]]);
+    expect(located("Makefile:12:src/a.ts:3")).toEqual([["Makefile:12", "Makefile", 12, undefined]]);
+  });
+
+  it("reads the line in the errors of bash, ksh and dash scripts", () => {
+    expect(located("./build.sh: line 12: nosuch: command not found")).toEqual([
+      ["./build.sh: line 12", "./build.sh", 12, undefined],
+    ]);
+    expect(located("deploy: line 3: [: a: integer expression expected")).toEqual([
+      ["deploy: line 3", "deploy", 3, undefined],
+    ]);
+    expect(located("app-1  | /srv/run.sh: 7: nosuch: not found")).toEqual([
+      ["/srv/run.sh: 7", "/srv/run.sh", 7, undefined],
+    ]);
+    // The path alone stays a candidate for the cells it covers.
+    expect(findPathCandidates("a.sh: line 3: x").map((c) => c.path)).toContain("a.sh");
+  });
+
+  it("reads no script line in prose, counts and times", () => {
+    expect(located("a.sh: line 3")).toEqual([]);
+    expect(located("a.sh: 3 errors, b.sh: 12:30:05, c.sh: line 4th: x, d.sh line 5: x")).toEqual([]);
+    expect(located("-bash: line 1: x, https://a.dev/run.sh: line 2: x")).toEqual([]);
+  });
+
+  it("tries a file whose own name ends in a number after a colon first", () => {
+    expect(findPathCandidates("log:12").map((c) => [c.path, c.line])).toEqual([
+      ["log:12", undefined],
+      ["log", 12],
+    ]);
+  });
+
+  it("reads no line in times, URLs, remotes and locations that are links already", () => {
+    expect(located("22:10 22:10:05 https://a.dev:80 ws://a.dev:80 git@a.dev:22 a.rs:10:2 Makefile:12th")).toEqual([]);
+  });
 });
 
 describe("isPathLinkModifier", () => {
@@ -415,6 +469,104 @@ describe("installModifierPathLinks — hover & click interactions", () => {
     );
     await vi.waitFor(() => expect(mocks.openFile).toHaveBeenCalledWith("/repo/App.tsx", { focus: true }));
 
+    controller.dispose();
+  });
+
+  it("opens a name without an extension at its line, but no folder", async () => {
+    mocks.entryKinds.set("/repo/Makefile", "file");
+    mocks.entryKinds.set("/repo/api", "dir");
+    const { term, host, controller } = setupTerm();
+    await write(term, "[Makefile:12:3: build]  api:8080");
+    const at = (type: string, clientX: number) =>
+      host.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY: 10, metaKey: true }));
+
+    at("mousemove", 25);
+    await vi.waitFor(() => expect(liveDecorations()).toEqual([{ x: 1, width: 13, fg: "#3574f0" }]));
+    at("mousedown", 25);
+    at("mouseup", 25);
+    const opened = ["/repo/Makefile", { selection: { line: 11, col: 2 }, focus: true }] as const;
+    await vi.waitFor(() => expect(mocks.openFile).toHaveBeenCalledWith(...opened));
+
+    // A click before the hover has probed the disk.
+    mocks.openFile.mockClear();
+    controller.clearCache();
+    at("mousedown", 25);
+    at("mouseup", 25);
+    await vi.waitFor(() => expect(mocks.openFile).toHaveBeenCalledWith(...opened));
+
+    mocks.openFile.mockClear();
+    at("mousemove", 255);
+    await vi.waitFor(() => expect(commands.fsEntryKind).toHaveBeenCalledWith("/repo/api"));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(liveDecorations()).toEqual([]);
+    at("mousedown", 255);
+    at("mouseup", 255);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(mocks.openFile).not.toHaveBeenCalled();
+
+    controller.dispose();
+  });
+
+  it.each([
+    ["the line number", "see api/Makefile:1234", 18, 45, "/repo/api/Makefile"],
+    ["the path", "in services/Makefile:12", 12, 25, "/repo/Makefile"],
+  ])("offers no location when a soft wrap cuts %s", async (_name, text, cols, clientX, file) => {
+    mocks.entryKinds.set(file, "file");
+    const { term, host, controller } = setupTerm(cols);
+    await write(term, text);
+    const clientY = file === "/repo/Makefile" ? 30 : 10;
+    const at = (type: string) =>
+      host.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY, metaKey: true }));
+    at("mousemove");
+    await vi.waitFor(() => expect(commands.fsEntryKind).toHaveBeenCalled());
+    at("mousedown");
+    at("mouseup");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(liveDecorations()).toEqual([]);
+    expect(mocks.openFile).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("leaves a location grouped under its file to the terminal's own link", async () => {
+    const { term, host, controller } = setupTerm();
+    await write(term, "src/a.ts\r\n12:const x\r\nother\r\n12:const x");
+    const passed = (clientX: number, clientY: number) =>
+      host.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX, clientY, metaKey: true }),
+      );
+    expect(passed(15, 30)).toBe(true);
+    expect(passed(45, 30)).toBe(false);
+    expect(passed(15, 70)).toBe(false);
+    controller.dispose();
+  });
+
+  it("opens a location on a wrapped line that the wrap leaves whole", async () => {
+    mocks.entryKinds.set("/repo/Makefile", "file");
+    const { term, host, controller } = setupTerm(14);
+    await write(term, "Makefile:12: missing separator");
+    const at = (type: string) =>
+      host.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 25, clientY: 10, metaKey: true }));
+    at("mousedown");
+    at("mouseup");
+    await vi.waitFor(() =>
+      expect(mocks.openFile).toHaveBeenCalledWith("/repo/Makefile", { selection: { line: 11, col: 0 }, focus: true }),
+    );
+    controller.dispose();
+  });
+
+  it("opens a script at the line its error names", async () => {
+    mocks.entryKinds.set("/repo/build.sh", "file");
+    const { term, host, controller } = setupTerm();
+    await write(term, "./build.sh: line 12: nosuch: command not found");
+    const at = (type: string) =>
+      host.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 25, clientY: 10, metaKey: true }));
+    at("mousemove");
+    await vi.waitFor(() => expect(liveDecorations()).toEqual([{ x: 0, width: 19, fg: "#3574f0" }]));
+    at("mousedown");
+    at("mouseup");
+    await vi.waitFor(() =>
+      expect(mocks.openFile).toHaveBeenCalledWith("/repo/build.sh", { selection: { line: 11, col: 0 }, focus: true }),
+    );
     controller.dispose();
   });
 

@@ -7,7 +7,7 @@ description: "Run a configuration with coverage and see covered, partly covered 
 
 - **Editor gutter**: a stripe per line. Green is covered, yellow is partly covered (not every branch or block ran), red is not covered. Hover a stripe for the hit count and branch count.
 - **Project view**: a percentage of covered lines next to each file and folder.
-- **Coverage tool window**: a tree of folders and files with **Line, %** and **Branch, %** columns. Click a column header to sort; open a file from the tree. **Hide Fully Covered Files** (the filter button in its header) leaves only files with uncovered lines or branches. **Show Only Modified Files** (next to it) leaves only files with uncommitted changes in your change lists; the two filters combine.
+- **Coverage tool window**: a tree of folders and files with **Line, %** and **Branch, %** columns. Click a column header to sort; open a file from the tree. **Hide Fully Covered Files** (the filter button in its header) leaves only files with uncovered lines or branches. **Show Only Modified Files** (next to it) leaves only files with uncommitted changes in your change lists; the two filters combine. The **⋮** menu has two options, both off by default: **Always Select Opened File** selects the file of the active editor tab in the tree, and **Navigate with Single Click** opens the file you select with a click or the arrow keys and leaves the focus in the tree.
 
 ## Run with coverage
 
@@ -29,25 +29,28 @@ If the coverage tool is missing, a notification names it and offers **Install**,
 
 ## Supported runtimes
 
-| Runtime                 | Configurations                                                             | Coverage tool                                                                                             |
-| ----------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Rust                    | `cargo test`, `cargo run`, `cargo nextest`                                 | `cargo llvm-cov` (install `cargo-llvm-cov` and the `llvm-tools-preview` rustup component)                 |
-| Go                      | `go test`                                                                  | `go test -coverprofile`                                                                                   |
-| .NET                    | `dotnet test` configurations                                               | coverlet.collector or Microsoft.Testing.Extensions.CodeCoverage (see [C# and .NET](/en/languages/csharp)) |
-| Java / Kotlin (Maven)   | Maven configurations that run tests (`test`, `verify`)                     | JaCoCo Maven plugin goals                                                                                 |
-| Java / Kotlin (Gradle)  | Gradle configurations that run tests (`test`, `check`)                     | JaCoCo, applied through an init script                                                                    |
-| JavaScript / TypeScript | `package.json` test scripts that run vitest or jest (npm, pnpm, yarn, bun) | The runner's own `--coverage` (vitest needs `@vitest/coverage-v8` or `@vitest/coverage-istanbul`)         |
-| Node.js                 | `node`, `npx`, `tsx`, `ts-node` programs                                   | `c8`                                                                                                      |
-| PHP                     | Local PHPUnit and Pest configurations                                      | Xdebug or PCOV (see [PHP](/en/languages/php#run-and-test))                                                |
-| Python                  | scripts, modules, pytest                                                   | coverage.py (`coverage run --branch`) in the project's interpreter                                        |
-| Ruby                    | rspec, minitest, rake, rails and plain scripts                             | SimpleCov (in the Gemfile for Bundler projects)                                                           |
-| Swift (Xcode)           | Xcode test configurations (`xcodebuild test`)                              | `-enableCodeCoverage YES`, read from the result bundle with `xcrun xccov`                                 |
+| Runtime                     | Configurations                                                             | Coverage tool                                                                                             |
+| --------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Rust                        | `cargo test`, `cargo run`, `cargo nextest`                                 | `cargo llvm-cov` (install `cargo-llvm-cov` and the `llvm-tools-preview` rustup component)                 |
+| Go                          | `go test`; programs (Go 1.20+): `go run`, Go Build that runs the result    | `go test -coverprofile`; `-cover` and `go tool covdata` for programs                                      |
+| .NET                        | `dotnet test` configurations                                               | coverlet.collector or Microsoft.Testing.Extensions.CodeCoverage (see [C# and .NET](/en/languages/csharp)) |
+| Java / Kotlin (Maven)       | Maven configurations that run tests (`test`, `verify`)                     | JaCoCo Maven plugin goals                                                                                 |
+| Java / Kotlin (Gradle)      | Gradle configurations that run tests (`test`, `check`)                     | JaCoCo, applied through an init script                                                                    |
+| Java / Kotlin (application) | Application and Spring Boot configurations                                 | the JaCoCo agent (see [Java applications](#java-applications))                                            |
+| JavaScript / TypeScript     | `package.json` test scripts that run vitest or jest (npm, pnpm, yarn, bun) | The runner's own `--coverage` (vitest needs `@vitest/coverage-v8` or `@vitest/coverage-istanbul`)         |
+| Node.js                     | `node`, `npx`, `tsx`, `ts-node` programs                                   | `c8`                                                                                                      |
+| Deno                        | `deno test`, `deno run` and tasks that run them                            | `deno coverage`; needs Deno 2.3, and 2.4 for `deno run`                                                   |
+| PHP                         | Local PHPUnit and Pest configurations                                      | Xdebug or PCOV (see [PHP](/en/languages/php#run-and-test))                                                |
+| Python                      | scripts, modules, pytest                                                   | coverage.py (`coverage run --branch`) in the project's interpreter                                        |
+| Ruby                        | rspec, minitest, rake, rails and plain scripts                             | SimpleCov (in the Gemfile for Bundler projects)                                                           |
+| Swift (Xcode)               | Xcode test configurations (`xcodebuild test`)                              | `-enableCodeCoverage YES`, read from the result bundle with `xcrun xccov`                                 |
 
 Not supported:
 
-- Plain `java` applications: run a Maven or Gradle test configuration with coverage instead.
-- `go run`: Go coverage is collected by `go test`.
-- Deno tasks.
+- JAR Application configurations and other `java` command lines: run an Application or Spring Boot configuration, or a Maven or Gradle test configuration.
+- Deno configurations and tasks that pass `--coverage` themselves: their data goes to their own directory. Remove the option to run them with coverage.
+
+A Go program reports the packages of the main module, or of every module in `go.work`. Go saves the data when `main` returns or the program calls `os.Exit`: a program that ends with a panic or a signal, or that you stop with **Stop**, gives no coverage.
 
 <Note>
   The IDE does not add anything to your project files. For Gradle it passes a temporary init script; for Ruby projects
@@ -55,6 +58,16 @@ Not supported:
   example `bundle add simplecov --group test` or `uv add --dev coverage`) does change the project, so the IDE only runs
   it when you click **Install**.
 </Note>
+
+## Java applications
+
+**Run with Coverage** on an Application or Spring Boot configuration shows what a manual flow executes. Use the application, then exit it or press **Stop**: the coverage appears once the process has ended. A process killed before the agent has written its data, for example by a second **Stop**, leaves no coverage.
+
+- Only the project's own classes are measured: the packages of the class folders on the classpath, not libraries.
+- The IDE builds and starts the application itself, also when **Build and run using** is set to Gradle.
+- The first run downloads JaCoCo's agent and command line tool from Maven Central.
+- JaCoCo compares classes with those the application ran. A class rebuilt while the application was running shows as not covered.
+- The configuration must run on the local machine, not on a [run target](/en/guide/run).
 
 ## Import a report from CI
 
@@ -73,6 +86,16 @@ File paths recorded on another machine are mapped into the project by their long
 
 Each coverage run or imported report is a suite. The last five runs stay available as tabs in the Coverage tool window header.
 
-**Manage Coverage Reports…** (`⌘⌥F6` / `Ctrl+Alt+F6`) opens the **Coverage Reports** dialog: choose a suite and click **Show Selected**, **Delete** a suite, or **Import…** more reports. Imported reports are remembered per project.
+**Manage Coverage Reports…** (`⌘⌥F6` / `Ctrl+Alt+F6`) opens the **Coverage Reports** dialog: choose a suite and click **Show Selected**, **Delete** a suite, or **Import…** more reports. Double-clicking a suite shows it too. Imported reports are remembered per project.
+
+To see several suites together, for example unit and integration tests, select them with `⌘`/`Ctrl`-click or `⇧` and click **Show Selected**. The editor, the project view and a tab of their own in the Coverage tool window show the merged results: a line is covered if at least one of the suites executed it, and its hit counts add up. The IDE compares how many branches of a line each suite covered, not which ones, so a merged line shows the highest count: two suites that take different branches can still leave it partly covered. Click the tab of a single suite to go back to it; a new coverage run is shown on its own.
+
+## Generate an HTML report
+
+**Run › Generate Coverage Report…**, also a button in the Coverage tool window header, saves the suite you are looking at as HTML pages that you can open without the IDE. Choose the output directory (`htmlReport` in the project by default) and whether to open the report in the browser. `index.html` lists the files with their percentages, and each file of the project has a page with its source, hit counts and covered, partly covered and uncovered lines in color. Files of an imported report that are not in the project are listed without their source.
+
+If several suites are shown, the report has their merged results. The filters of the tool window don't apply to it. Generating into the same directory again replaces the earlier report; the IDE refuses a directory whose `index.html` or `sources` folder is not from a coverage report.
+
+## Hide coverage
 
 To remove the highlighting, use **Run › Hide Coverage** or the button in the Coverage tool window. **Show Coverage** brings the selected suite back. Editor stripes follow your edits until the next run.

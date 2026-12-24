@@ -3,7 +3,16 @@
  * exchange (right): status line, timing, body (pretty-printed JSON / XML /
  * HTML or raw), response headers and the request as sent.
  */
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import {
   call,
@@ -19,8 +28,10 @@ import { isWebMode } from "@/platform/webBridge";
 import { notifications } from "@/workbench/contributions";
 import {
   Button,
+  copyMenuFor,
   EmptyState,
   IconButton,
+  showContextMenu,
   SplitGroup,
   SplitHandle,
   SplitPanel,
@@ -28,6 +39,7 @@ import {
   Tabs,
   T,
   useSelectionBoundary,
+  type MenuItem,
 } from "@/ui";
 import { codeHighlighter, languageForPath } from "@/editor/lsp/markdown";
 import { tokenSpans, type SourceToken } from "@/ui/tokenSpans";
@@ -35,6 +47,7 @@ import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
 import { DEFAULT_FIND_OPTIONS, findInLines, type ConsoleMatch, type FindOptions } from "@/ui/consoleFind";
 import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { CookiesDialog } from "./CookiesDialog";
+import { COPY_RESPONSE_BODY } from "./copyResponse";
 import { bodyKind, formatMs, formatSize, prettyBody } from "./format";
 import { previewDocument } from "./htmlPreview";
 import { cancelRunning, clearHistory, refreshHistory, selectEntry, useHttpClient } from "./store";
@@ -94,8 +107,19 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
   const [preview, setPreview] = useState(false);
   const r = ex.response;
   const kind = r?.body != null ? bodyKind(r.contentType, r.body) : "text";
-  const body = useMemo(() => (r?.body == null ? null : raw ? r.body : prettyBody(kind, r.body)), [r, raw, kind]);
+  const body = useMemo(
+    () => (r?.body == null ? null : raw ? r.body : prettyBody(kind, r.body, r.contentType)),
+    [r, raw, kind],
+  );
   const page = useMemo(() => (preview && r?.body != null ? previewDocument(r.body) : null), [preview, r]);
+  const copyArg = body != null && body !== "" ? { text: body, truncated: r?.truncated ?? false } : undefined;
+  const bodyMenu = (e: MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const items: MenuItem[] = copyMenuFor(e.target) ?? [];
+    if (items.length) items.push({ kind: "separator" });
+    items.push({ kind: "action", action: COPY_RESPONSE_BODY, arg: copyArg });
+    showContextMenu(e, items);
+  };
   const [colored, setColored] = useState<{ body: string; tokens: SourceToken[] } | null>(null);
   // Syntax colours for a formatted body; Show Raw and bodies past the cap stay plain.
   useEffect(() => {
@@ -219,9 +243,9 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
           ...(ex.script || ex.preScript ? [{ id: "tests", label: testsLabel(ex.script) }] : []),
         ]}
         trailing={
-          tab === "body" && body != null ? (
+          tab === "body" ? (
             <>
-              {!preview && (
+              {body != null && !preview && (
                 <IconButton
                   icon="search"
                   title="Find…"
@@ -255,6 +279,13 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
               {kind === "html" && canOpenInBrowser() && (
                 <IconButton icon="web" title="Open in Browser" onClick={() => void openInBrowser(r!.body!)} />
               )}
+              <IconButton
+                icon="copy"
+                title="Copy Response Body"
+                action={COPY_RESPONSE_BODY}
+                actionArg={copyArg}
+                disabled={!copyArg}
+              />
             </>
           ) : undefined
         }
@@ -283,7 +314,7 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
         />
       )}
       {/* Focusable, so Select All and Copy work on the response like in a read-only editor. */}
-      <div ref={pane} className={styles.tabBody} tabIndex={0}>
+      <div ref={pane} className={styles.tabBody} tabIndex={0} onContextMenu={tab === "body" ? bodyMenu : undefined}>
         {tab === "body" &&
           (r == null ? (
             <pre className={styles.pre}>{ex.entry.error}</pre>
@@ -308,7 +339,21 @@ function ExchangeView({ ex }: { ex: HttpExchange }) {
               )}
             </pre>
           ))}
-        {tab === "headers" && r && <HeaderTable headers={r.headers} />}
+        {tab === "headers" && r && (
+          <>
+            <HeaderTable headers={r.headers} />
+            {r.headers.length > 0 && (
+              <details className={styles.rawHeaders}>
+                <summary>
+                  <T>Raw headers</T>
+                </summary>
+                <pre className={clsx(styles.pre, styles.rawHeadersText)} aria-label={tx("Raw response headers")}>
+                  {r.headers.map(([k, v]) => `${k}: ${v}`).join("\n")}
+                </pre>
+              </details>
+            )}
+          </>
+        )}
         {tab === "tests" && (ex.script || ex.preScript) && <TestsTab script={ex.script} preScript={ex.preScript} />}
         {tab === "request" && (
           <pre className={styles.pre}>

@@ -44,8 +44,6 @@ pub struct StructuralMatch {
     pub range: Range,
     /// The matched code (capped).
     pub text: String,
-    /// The first line of the match, for result rows.
-    pub line_text: String,
     pub replacement: Option<String>,
 }
 
@@ -187,12 +185,21 @@ pub fn validate_structural(syntax: &Syntax, query: &StructuralQuery) -> IdeResul
     compile(syntax, query).map(|_| ())
 }
 
-/// Matches of `query` in one text.
-fn search_text(lang: &Lang, pattern: &Pattern, replacement: Option<&str>, text: &str) -> Vec<StructuralMatch> {
+/// The first `limit` matches of `query` in one text.
+fn search_text(
+    lang: &Lang,
+    pattern: &Pattern,
+    replacement: Option<&str>,
+    text: &str,
+    limit: usize,
+    cancel: &CancellationToken,
+) -> Vec<StructuralMatch> {
     let root = lang.ast_grep(text);
     let lines = Lines::new(text);
     root.root()
         .find_all(pattern)
+        .take_while(|_| !cancel.is_cancelled())
+        .take(limit)
         .map(|m| {
             let range = m.range();
             let mut cap = range.end.min(range.start + MAX_MATCH_TEXT);
@@ -206,7 +213,6 @@ fn search_text(lang: &Lang, pattern: &Pattern, replacement: Option<&str>, text: 
             StructuralMatch {
                 range: lines.range(range.start, range.end),
                 text: text[range.start..cap].to_owned(),
-                line_text: lines.line_text(range.start).to_owned(),
                 replacement,
             }
         })
@@ -238,7 +244,8 @@ pub fn search_structurally(
         if syntax.grammar_name(&language) != Some(lang.grammar) {
             return;
         }
-        let mut matches = search_text(&lang, &pattern, replacement.as_deref(), &text);
+        // One past the limit, to tell "exactly `max`" from "more than `max`".
+        let mut matches = search_text(&lang, &pattern, replacement.as_deref(), &text, max as usize + 1, cancel);
         if matches.is_empty() {
             return;
         }
@@ -282,7 +289,7 @@ mod tests {
         let syntax = Syntax::new();
         let (l, p) = compile(&syntax, &query(lang, pattern, replacement)).unwrap();
         let replacement = replacement.map(normalize_placeholders);
-        search_text(&l, &p, replacement.as_deref(), text)
+        search_text(&l, &p, replacement.as_deref(), text, usize::MAX, &CancellationToken::new())
     }
 
     #[test]
@@ -303,7 +310,6 @@ mod tests {
         let m = matches("typescript", ts, "$a$ == $b$", None);
         assert_eq!(m.len(), 2);
         assert_eq!(m[1].range.end.line, 2);
-        assert_eq!(m[1].line_text, "if (a ==");
         let m = matches("typescript", ts, "f($$$ARGS)", None);
         assert_eq!(m.len(), 1);
     }
@@ -350,5 +356,40 @@ mod tests {
         let out = out.into_inner().unwrap();
         assert!(out.iter().all(|f| f.rel_path.ends_with(".ts")));
         assert_eq!(out.iter().map(|f| f.matches.len()).sum::<usize>(), 3);
+    }
+
+    #[test]
+    fn cancelling_while_a_file_is_searched_drops_its_matches() {
+        let syntax = Syntax::new();
+        let files = [SourceFile { path: PathBuf::from("a.ts"), rel_path: "a.ts".into() }];
+        let cancel = CancellationToken::new();
+        let load = |_: &Path| {
+            cancel.cancel();
+            Some((LanguageId::new("typescript"), "log(1);\n".to_owned()))
+        };
+        let out = Mutex::new(Vec::new());
+        let q = query("typescript", "log($v$)", None);
+        let s = search_structurally(&syntax, &files, &load, &q, &cancel, &|f| out.lock().unwrap().push(f)).unwrap();
+        assert!(out.into_inner().unwrap().is_empty());
+        assert_eq!(s.matches, 0);
+        assert!(s.cancelled);
+    }
+
+    #[test]
+    fn the_limit_within_one_file_is_hit_only_when_exceeded() {
+        let syntax = Syntax::new();
+        let files = [SourceFile { path: PathBuf::from("a.ts"), rel_path: "a.ts".into() }];
+        let q = StructuralQuery { max_matches: 3, ..query("typescript", "log($v$)", None) };
+        for (calls, limit_hit) in [(3, false), (5, true)] {
+            let load = |_: &Path| Some((LanguageId::new("typescript"), "log(1);\n".repeat(calls)));
+            let out = Mutex::new(Vec::new());
+            let s = search_structurally(&syntax, &files, &load, &q, &CancellationToken::new(), &|f| {
+                out.lock().unwrap().push(f)
+            })
+            .unwrap();
+            assert_eq!(s.matches, 3);
+            assert_eq!(s.limit_hit, limit_hit);
+            assert_eq!(out.into_inner().unwrap()[0].matches.len(), 3);
+        }
     }
 }

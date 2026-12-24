@@ -1,15 +1,15 @@
 //! Symbol information and navigation through the project's language services.
+use super::language::{Patience, ask, ask_within, not_final, stoppable, timeout_param};
 use super::tool::{Call, Output, Param, ParamType, Tool};
 use ide_core::error::ErrorKind;
-use ide_core::{
-    CancellationToken, DocId, IdeError, IdeResult, Location, OutlineItem, Pos, Range, RequestId, SymbolKind,
+use ide_core::{CancellationToken, DocId, IdeError, IdeResult, Location, OutlineItem, Pos, Range, SymbolKind};
+use ide_lsp::types::{
+    CallHierarchy, GotoKind, HierarchyDirection, HierarchyItem, Hover, References, ReferencesIncomplete,
 };
-use ide_lsp::types::{CallHierarchy, GotoKind, HierarchyDirection, HierarchyItem, ReferencesIncomplete};
 use serde::Serialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 pub fn get_symbol_info() -> Tool {
     Tool::new("get_symbol_info", "Retrieves information about the symbol at the specified position in the specified file.
@@ -24,6 +24,7 @@ Use this tool to understand symbols declaration, semantics, where it's declared,
     .param(Param::required("filePath", ParamType::String, "Path relative to the project root"))
     .param(Param::required("line", ParamType::Integer, "1-based line number"))
     .param(Param::required("column", ParamType::Integer, "1-based UTF-16 column number"))
+    .param(timeout_param())
 }
 
 async fn get_info(call: Call) -> IdeResult<Output> {
@@ -60,33 +61,26 @@ async fn get_info(call: Call) -> IdeResult<Output> {
     let pos = Pos::new((line - 1) as u32, (col - 1) as u32);
     let word = word_at(line_text, char_column(line_text, col as u32));
     let mut output = json!({"documentation":""});
-    let work = async {
-        let hover = call.project.lsp.hover(doc, pos, call.cancel.clone()).await;
-        let definitions = call.project.lsp.goto(doc, pos, GotoKind::Definition).await;
-        Ok::<_, IdeError>((hover, definitions))
-    };
-    let result = tokio::select! {
-        result = tokio::time::timeout(std::time::Duration::from_secs(20), work) => result,
-        _ = call.cancel.cancelled() => return Err(IdeError::cancelled()),
-    };
-    match result {
-        Ok(Ok((hover, definitions))) => {
-            if let Ok(Some(hover)) = hover {
-                output["documentation"] = hover.contents.value.into();
-            }
-            if let Ok(definitions) = definitions
-                && let Some(location) = definitions.iter().find(|l| l.uri.is_none())
-                && let Some(info) = symbol_info(&call, &location.path, word.clone(), location.range, 1)
-            {
-                output["symbolInfo"] = serde_json::to_value(info).map_err(|e| IdeError::internal(e.to_string()))?;
-            }
+    let lsp = &call.project.lsp;
+    let nothing = |(hover, definitions): &(Option<Hover>, Vec<Location>)| hover.is_none() && definitions.is_empty();
+    let (hover, definitions) = ask(&call, doc, "hoverProvider", nothing, |stop| async move {
+        let work = async {
+            let hover = or_nothing(lsp.hover(doc, pos, stop.clone()).await)?;
+            Ok((hover, or_nothing(lsp.goto(doc, pos, GotoKind::Definition).await)?))
+        };
+        tokio::select! {
+            found = work => found,
+            () = stop.cancelled() => Err(IdeError::cancelled()),
         }
-        Ok(Err(e)) => {
-            output["partialResultReason"] = e.message.into();
-        }
-        Err(_) => {
-            output["partialResultReason"] = "The language server did not answer in time; retry later.".into();
-        }
+    })
+    .await?;
+    if let Some(hover) = hover {
+        output["documentation"] = hover.contents.value.into();
+    }
+    if let Some(location) = definitions.iter().find(|l| l.uri.is_none())
+        && let Some(info) = symbol_info(&call, &location.path, word.clone(), location.range, 1)
+    {
+        output["symbolInfo"] = serde_json::to_value(info).map_err(|e| IdeError::internal(e.to_string()))?;
     }
     if output.get("symbolInfo").is_none()
         && let Some(word) = word
@@ -111,6 +105,12 @@ async fn get_info(call: Call) -> IdeResult<Output> {
         output["partialResultReason"] = super::util::INDEXING_PARTIAL_RESULT_REASON.into();
     }
     Ok(Output::text(output.to_string()))
+}
+
+/// Nothing for a server that can't answer (none for the file, no such feature), which leaves the
+/// IDE's index to answer; the error of an answer that is not final.
+fn or_nothing<T: Default>(found: IdeResult<T>) -> IdeResult<T> {
+    found.or_else(|e| if not_final(&e) { Err(e) } else { Ok(T::default()) })
 }
 
 /// The 1-based character index of 1-based UTF-16 `column` in `line`.
@@ -213,44 +213,81 @@ fn leads_declaration(line: &str, line_comment: Option<&str>) -> bool {
 }
 
 pub fn find_references() -> Tool {
-    Tool::new("find_references", "Find references using the language service and the IDE's project index. Positions are 1-based UTF-16. Reports incomplete results when analysis is still running.", |call| async move {
-        let path = call.resolve_readable(&call.str("filePath")?).await?;
-        let page = super::page::Page::of(&call, REFERENCES_LIMIT)?;
-        let paths = super::search::PathScope::of(&call)?;
-        let opened = open_at(&call, path).await?;
-        let request = super::tool::request_id();
-        let work = crate::ops::lsp::lsp_references(&call.host, &call.window, request, opened.doc, opened.pos, call.flag("includeDeclaration", true)?, true, false, crate::ops::Channel::new(|_| {}));
-        let result = race(&call, request, work, "references timed out; retry when analysis finishes").await?;
-        let mut value = serde_json::to_value(&result).map_err(|e| IdeError::internal(e.to_string()))?;
-        // Convert every Location range at this boundary, including declarations.
-        fn positions(value: &mut serde_json::Value) {
-            match value {
-                serde_json::Value::Object(map) => {
-                    if let (Some(line), Some(col)) = (map.get("line").and_then(|v| v.as_u64()), map.get("col").and_then(|v| v.as_u64())) {
-                        map.insert("line".into(), (line + 1).into()); map.insert("col".into(), (col + 1).into());
-                    } else { for v in map.values_mut() { positions(v); } }
+    Tool::new(
+        "find_references",
+        "Find references using the language service and the IDE's project index. Positions are 1-based UTF-16.",
+        |call| async move {
+            let path = call.resolve_readable(&call.str("filePath")?).await?;
+            let page = super::page::Page::of(&call, REFERENCES_LIMIT)?;
+            let paths = super::search::PathScope::of(&call)?;
+            let declarations = call.flag("includeDeclaration", true)?;
+            let opened = open_at(&call, path).await?;
+            let (asked, at) = (&call, &opened);
+            let nothing = |found: &References| found.locations.is_empty();
+            let mut result = ask(&call, opened.doc, "referencesProvider", nothing, |stop| async move {
+                let request = super::tool::request_id();
+                let work = crate::ops::lsp::lsp_references(
+                    &asked.host,
+                    &asked.window,
+                    request,
+                    at.doc,
+                    at.pos,
+                    declarations,
+                    true,
+                    false,
+                    crate::ops::Channel::new(|_| {}),
+                );
+                stoppable(asked, &stop, request, work).await
+            })
+            .await?;
+            result.incomplete = other_than_indexing(result.incomplete);
+            let mut value = serde_json::to_value(&result).map_err(|e| IdeError::internal(e.to_string()))?;
+            // Convert every Location range at this boundary, including declarations.
+            fn positions(value: &mut serde_json::Value) {
+                match value {
+                    serde_json::Value::Object(map) => {
+                        if let (Some(line), Some(col)) =
+                            (map.get("line").and_then(|v| v.as_u64()), map.get("col").and_then(|v| v.as_u64()))
+                        {
+                            map.insert("line".into(), (line + 1).into());
+                            map.insert("col".into(), (col + 1).into());
+                        } else {
+                            for v in map.values_mut() {
+                                positions(v);
+                            }
+                        }
+                    }
+                    serde_json::Value::Array(items) => {
+                        for v in items {
+                            positions(v);
+                        }
+                    }
+                    _ => {}
                 }
-                serde_json::Value::Array(items) => { for v in items { positions(v); } }
-                _ => {}
             }
-        }
-        positions(&mut value);
-        // `classified`, when there, goes with `locations` one to one.
-        if let serde_json::Value::Object(map) = &mut value {
-            let mut list = |key: &str| match map.remove(key) { Some(serde_json::Value::Array(items)) => items, _ => Vec::new() };
-            let (mut locations, mut classified) = (list("locations"), list("classified"));
-            if !paths.is_all() {
-                let inside = |l: &serde_json::Value| l["path"].as_str().is_some_and(|p| paths.matches_path(std::path::Path::new(p)));
-                locations.retain(inside);
-                classified.retain(|c| inside(&c["location"]));
+            positions(&mut value);
+            // `classified`, when there, goes with `locations` one to one.
+            if let serde_json::Value::Object(map) = &mut value {
+                let mut list = |key: &str| match map.remove(key) {
+                    Some(serde_json::Value::Array(items)) => items,
+                    _ => Vec::new(),
+                };
+                let (mut locations, mut classified) = (list("locations"), list("classified"));
+                if !paths.is_unset() {
+                    let inside = |l: &serde_json::Value| {
+                        l["path"].as_str().is_some_and(|p| paths.matches_path(std::path::Path::new(p)))
+                    };
+                    locations.retain(inside);
+                    classified.retain(|c| inside(&c["location"]));
+                }
+                let classified = page.take(classified, &mut serde_json::Map::new());
+                let locations = page.take(locations, map);
+                map.insert("locations".into(), locations.into());
+                map.insert("classified".into(), classified.into());
             }
-            let classified = page.take(classified, &mut serde_json::Map::new());
-            let locations = page.take(locations, map);
-            map.insert("locations".into(), locations.into());
-            map.insert("classified".into(), classified.into());
-        }
-        Output::json(value)
-    })
+            Output::json(value)
+        },
+    )
     .param(Param::required("filePath", ParamType::String, "Path relative to the project root"))
     .param(Param::required("line", ParamType::Integer, "1-based line"))
     .param(Param::required("column", ParamType::Integer, "1-based UTF-16 column"))
@@ -258,10 +295,16 @@ pub fn find_references() -> Tool {
     .param(super::search::paths_param())
     .param(Param::optional("limit", ParamType::Integer, "References to return at most (default 100)"))
     .param(Param::optional("offset", ParamType::Integer, super::page::OFFSET))
+    .param(timeout_param())
 }
 
 /// References `find_references` lists by default.
 const REFERENCES_LIMIT: usize = 100;
+
+/// Why a final answer ([`ask`]) is incomplete: background work the server reports is no reason.
+fn other_than_indexing(incomplete: Option<ReferencesIncomplete>) -> Option<ReferencesIncomplete> {
+    incomplete.filter(|reason| *reason != ReferencesIncomplete::Indexing)
+}
 
 /// A document a tool opened for the language services and the position it asked about;
 /// dropping it closes the document.
@@ -296,39 +339,12 @@ async fn open_at(call: &Call, path: PathBuf) -> IdeResult<Opened> {
     Ok(opened)
 }
 
-/// How long a tool waits for a language service request.
-const LANGUAGE_SERVICE_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// `work`, the language service `request`, until it ends; when the client cancels or
-/// [`LANGUAGE_SERVICE_TIMEOUT`] passes first, the request is cancelled and `work` runs to its end.
-async fn race<T>(
-    call: &Call,
-    request: RequestId,
-    work: impl Future<Output = IdeResult<T>>,
-    timed_out: &'static str,
-) -> IdeResult<T> {
-    tokio::pin!(work);
-    tokio::select! {
-        result = &mut work => result,
-        _ = call.cancel.cancelled() => {
-            call.host.cancel_request(request);
-            let _ = work.await;
-            Err(IdeError::cancelled())
-        }
-        _ = tokio::time::sleep(LANGUAGE_SERVICE_TIMEOUT) => {
-            call.host.cancel_request(request);
-            let _ = work.await;
-            Err(IdeError::unavailable(timed_out))
-        }
-    }
-}
-
 pub fn find_implementations() -> Tool {
     Tool::new(
         "find_implementations",
         "Find implementations of the type or method at a position using Go to Implementation. \
          Each item gives the provider's range (1-based UTF-16, exclusive end) and, when readable, \
-         a snippet of the first line. Results can change while indexing.",
+         a snippet of the first line.",
         implementations,
     )
     .param(Param::required("filePath", ParamType::String, "Project-relative or absolute file path"))
@@ -337,6 +353,7 @@ pub fn find_implementations() -> Tool {
     .param(super::search::paths_param())
     .param(Param::optional("limit", ParamType::Integer, "Items to return at most (default 100, maximum 1000)"))
     .param(Param::optional("offset", ParamType::Integer, super::page::OFFSET))
+    .param(timeout_param())
 }
 
 async fn implementations(call: Call) -> IdeResult<Output> {
@@ -344,22 +361,27 @@ async fn implementations(call: Call) -> IdeResult<Output> {
     let paths = super::search::PathScope::of(&call)?;
     let path = call.resolve_readable(&call.str("filePath")?).await?;
     let opened = open_at(&call, path).await?;
-    let request = super::tool::request_id();
-    let work = crate::ops::lsp::lsp_goto_implementation(
-        &call.host,
-        &call.window,
-        request,
-        opened.doc,
-        opened.pos,
-        crate::ops::Channel::new(|_| {}),
-    );
-    let found = race(&call, request, work, "implementation search timed out. Retry when analysis finishes.").await?;
+    let (asked, at) = (&call, &opened);
+    let nothing = |found: &Vec<Location>| found.is_empty();
+    let found = ask(&call, opened.doc, "implementationProvider", nothing, |stop| async move {
+        let request = super::tool::request_id();
+        let work = crate::ops::lsp::lsp_goto_implementation(
+            &asked.host,
+            &asked.window,
+            request,
+            at.doc,
+            at.pos,
+            crate::ops::Channel::new(|_| {}),
+        );
+        stoppable(asked, &stop, request, work).await
+    })
+    .await?;
     drop(opened);
     let (call, mut items, mut out) = call
         .host
         .clone()
         .blocking(move || {
-            let in_scope = |l: &Location| paths.is_all() || (l.uri.is_none() && paths.matches_path(&l.path.0));
+            let in_scope = |l: &Location| paths.is_unset() || (l.uri.is_none() && paths.matches_path(&l.path.0));
             let places = implementation_items(found, in_scope, |p| call.display(p), &call.cancel)?;
             let mut out = serde_json::Map::new();
             Ok((call, page.take(places, &mut out), out))
@@ -436,7 +458,7 @@ pub fn get_type_hierarchy() -> Tool {
         "List direct subtypes or supertypes of the type at the position. Each item gives the name's \
          range (1-based UTF-16, exclusive end). For another level, call again with a readable item's \
          filePath, startLine and startColumn. Virtual URIs cannot be expanded. Results depend on \
-         language server support and can change during indexing.",
+         language server support.",
         type_hierarchy,
     )
     .param(Param::required("filePath", ParamType::String, "Project-relative or absolute file path"))
@@ -446,6 +468,7 @@ pub fn get_type_hierarchy() -> Tool {
     .param(super::search::paths_param())
     .param(Param::optional("limit", ParamType::Integer, "Items to return at most (default 100, maximum 1000)"))
     .param(Param::optional("offset", ParamType::Integer, super::page::OFFSET))
+    .param(timeout_param())
 }
 
 #[derive(Serialize, Debug)]
@@ -468,15 +491,19 @@ async fn type_hierarchy(call: Call) -> IdeResult<Output> {
     let paths = super::search::PathScope::of(&call)?;
     let path = call.resolve_readable(&call.str("filePath")?).await?;
     let opened = open_at(&call, path).await?;
-    let request = super::tool::request_id();
-    let work =
-        crate::ops::lsp::lsp_type_hierarchy(&call.host, &call.window, request, opened.doc, opened.pos, direction);
-    let found = race(&call, request, work, "type hierarchy timed out. Retry when analysis finishes.").await?;
+    let (asked, at) = (&call, &opened);
+    let nothing = |found: &Vec<HierarchyItem>| found.is_empty();
+    let found = ask(&call, opened.doc, "typeHierarchyProvider", nothing, |stop| async move {
+        let request = super::tool::request_id();
+        let work = crate::ops::lsp::lsp_type_hierarchy(&asked.host, &asked.window, request, at.doc, at.pos, direction);
+        stoppable(asked, &stop, request, work).await
+    })
+    .await?;
     drop(opened);
     call.host
         .clone()
         .blocking(move || {
-            let in_scope = |i: &HierarchyItem| paths.is_all() || (i.uri.is_none() && paths.matches_path(&i.path.0));
+            let in_scope = |i: &HierarchyItem| paths.is_unset() || (i.uri.is_none() && paths.matches_path(&i.path.0));
             let items = type_items(found, in_scope, |p| call.display(p), &call.cancel)?;
             let mut out = serde_json::Map::new();
             let items = page.take(items, &mut out);
@@ -526,7 +553,7 @@ pub fn get_call_hierarchy() -> Tool {
          One level per call: to go deeper, call again with an item's filePath, startLine and startColumn \
          (items in libraries show a URI as filePath and cannot be expanded). \
          Positions are 1-based UTF-16. `root` is the symbol the hierarchy is for; each item's callSites \
-         are where the call happens. Reports incomplete results when analysis is still running.",
+         are where the call happens.",
         call_hierarchy,
     )
     .param(Param::required("filePath", ParamType::String, "Path relative to the project root"))
@@ -536,13 +563,13 @@ pub fn get_call_hierarchy() -> Tool {
     .param(super::search::paths_param())
     .param(Param::optional("limit", ParamType::Integer, "Items to return at most (default 100)"))
     .param(Param::optional("offset", ParamType::Integer, super::page::OFFSET))
+    .param(timeout_param())
 }
 
 /// Items `get_call_hierarchy` lists by default.
 const CALLS_LIMIT: usize = 100;
 /// Call sites shown per item; `callSiteCount` gives the total when there are more.
 const MAX_CALL_SITES: usize = 20;
-const CALLS_TIMED_OUT: &str = "call hierarchy timed out; retry when analysis finishes";
 
 async fn call_hierarchy(call: Call) -> IdeResult<Output> {
     let direction = match call.opt_str("direction")?.as_deref() {
@@ -554,16 +581,23 @@ async fn call_hierarchy(call: Call) -> IdeResult<Output> {
     let paths = super::search::PathScope::of(&call)?;
     let path = call.resolve_readable(&call.str("filePath")?).await?;
     let opened = open_at(&call, path).await?;
+    let asked = &call;
+    let doc = opened.doc;
+    // Shared by both questions: the call ends in time also when it asks for the enclosing function.
+    let patience = &Patience::of(&call)?;
     let hierarchy_at = |pos| {
-        let request = super::tool::request_id();
-        let work = crate::ops::lsp::lsp_call_hierarchy(&call.host, &call.window, request, opened.doc, pos, direction);
-        race(&call, request, work, CALLS_TIMED_OUT)
+        let nothing = |found: &CallHierarchy| found.items.is_empty();
+        ask_within(patience, asked, doc, "callHierarchyProvider", nothing, move |stop| async move {
+            let request = super::tool::request_id();
+            let work = crate::ops::lsp::lsp_call_hierarchy(&asked.host, &asked.window, request, doc, pos, direction);
+            stoppable(asked, &stop, request, work).await
+        })
     };
     let mut found = match hierarchy_at(opened.pos).await {
         // IDEA: inside a function body the hierarchy is the enclosing function's.
         Err(e) if e.kind == ErrorKind::NotFound => {
             let outline = tokio::select! {
-                outline = crate::ops::doc::doc_outline(&call.host, &call.window, opened.doc) => outline?,
+                outline = patience.within(crate::ops::doc::doc_outline(&call.host, &call.window, opened.doc)) => outline??,
                 _ = call.cancel.cancelled() => return Err(IdeError::cancelled()),
             };
             let at = enclosing_callable(&outline, opened.pos).map(|f| f.selection_range.start);
@@ -575,10 +609,10 @@ async fn call_hierarchy(call: Call) -> IdeResult<Output> {
         }
         result => result?,
     };
-    if !paths.is_all() {
+    if !paths.is_unset() {
         found.items.retain(|i| i.uri.is_none() && paths.matches_path(&i.path.0));
     }
-    let incomplete = found.incomplete;
+    let incomplete = other_than_indexing(found.incomplete);
     let (mut root, items) = call_items(found, |p| call.display(p));
     let mut out = serde_json::Map::new();
     let mut items = page.take(items, &mut out);

@@ -13,6 +13,8 @@ rust-analyzer 加载项目期间暂时无法回答跳转请求。OpenIDEA 会等
 
 诊断来自 rust-analyzer 自身的分析，以及每次保存后运行的 `cargo check`（或 Clippy）。
 
+在 `Cargo.toml` 中，把光标放在 `serde = "1.0"` 这样的依赖上，**显示上下文操作**（`⌥↵` / `Alt+Enter`）会提供 **展开依赖声明**，将其写成 `serde = { version = "1.0" }`，方便继续添加 features 等键。**简化依赖声明** 则把只含 `version` 的表还原为字符串。
+
 ### 安装 rust-analyzer
 
 缺少 rust-analyzer 时，OpenIDEA 会弹出 **rust-analyzer 未安装** 通知，点 **安装** 即可。也可以在 **设置 › 语言和框架 › 语言服务器** 中安装，或指定你自己的可执行文件。
@@ -39,6 +41,16 @@ rust-analyzer 加载项目期间暂时无法回答跳转请求。OpenIDEA 会等
 
 依赖的 crate 和 Rust 标准库会出现在项目视图的 **外部库** 下。
 
+### Cargo 特性
+
+在项目的 `Cargo.toml` 中，`[features]` 的每个条目旁的装订区域都有一个复选框，表示代码分析是否启用该特性。点击它，或使用上下文操作（`⌥↵` / `Alt+Enter`）中的 **在代码分析中启用特性 …**，即可启用或禁用该特性：`#[cfg(feature = "…")]` 后的代码随之获得补全、导航和诊断，或显示为灰色的非活动代码。
+
+- 默认启用 `default` 特性。启用一个特性会同时启用它列出的特性；禁用一个特性会同时禁用列出它的特性。
+- 选择按软件包保存在项目设置中，rust-analyzer 会随之重启。对于单独的 crate，保存后运行的 `cargo check` 或 Clippy 也使用该选择；在包含多个 crate 的工作区中，它们仍使用默认特性。运行配置和构建不受影响：请在那里传入 `--features`。
+- 由其他软件包或依赖项启用的特性不会显示为已勾选。
+- 使用 Cargo 的第一版依赖解析器且所打开的文件夹本身是一个软件包时，无法关闭其他工作区成员的默认特性。
+- 在附加了多个项目的窗口中不显示这些复选框。
+
 ## 运行与测试
 
 OpenIDEA 读取 `Cargo.toml`（以及 `[workspace]` 的成员），自动识别以下配置：
@@ -54,7 +66,8 @@ OpenIDEA 读取 `Cargo.toml`（以及 `[workspace]` 的成员），自动识别�
 
 - `src/main.rs`、`src/bin/*.rs` 和 `examples/*.rs` 中的 `fn main`；
 - 标注了 `#[test]`、`#[tokio::test]`、`#[async_std::test]`、`#[actix_rt::test]`、`#[rstest]` 或 `#[test_case]` 的函数；
-- `mod tests` 以及标注了 `#[cfg(test)]` 的模块，会运行其中所有测试。
+- 标注了 `#[bench]` 的函数，以 `cargo bench -- <path> --exact` 运行，不能调试（需要 nightly 工具链）；
+- `mod tests` 以及标注了 `#[cfg(test)]` 的模块，会运行其中所有测试（全部是基准测试时使用 `cargo bench`）。
 
 单个测试以 `cargo test -- <path> --exact` 运行。结果显示在测试树中，**重新运行失败的测试** 只重跑失败的用例。详见[运行配置](/zh/guide/run)和[测试](/zh/guide/testing)。
 

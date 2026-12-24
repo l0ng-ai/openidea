@@ -48,6 +48,8 @@ jobs:
     env:
       OPENIDEA_OFFICIAL_PLUGIN_KEYS: ${{ needs.plugin-keys.outputs.keys }}
       OPENIDEA_BUILD: ${{ github.sha }}
+      # The account and plugin review service. Forks' builds offer no account.
+      OPENIDEA_CLOUD_URL: ${{ github.repository == 'l0ng-ai/openidea' && 'https://api.openidea.sh' || '' }}
     strategy:
       fail-fast: false
       matrix:

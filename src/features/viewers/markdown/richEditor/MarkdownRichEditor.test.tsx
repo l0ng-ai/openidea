@@ -529,3 +529,212 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
     expect(useLiveMarkdown.getState()[PATH]?.previewAnchor).toEqual({ line: 4, offset: -20 });
   });
 });
+
+describe("untouched blocks in Live Preview", () => {
+  const richEditor = () => (screen.getByLabelText("Rich Markdown editor") as HTMLElement & { editor: Editor }).editor;
+
+  /** Runs an edit on the first node whose text is `text`, with the positions just inside it. */
+  function editBlock(text: string, edit: (editor: Editor, from: number, to: number) => void) {
+    const editor = richEditor();
+    let found: [number, number] | undefined;
+    editor.state.doc.descendants((node, pos) => {
+      if (!found && node.isTextblock && node.textContent === text) found = [pos + 1, pos + 1 + node.content.size];
+    });
+    if (!found) throw new Error(`No block with the text ${text}`);
+    const [from, to] = found;
+    act(() => edit(editor, from, to));
+  }
+
+  const append = (text: string, suffix: string) =>
+    editBlock(text, (editor, _from, to) => editor.view.dispatch(editor.state.tr.insertText(suffix, to)));
+
+  const README = [
+    "---",
+    "title: Guide",
+    "---",
+    "Guide",
+    "=====",
+    "See https://example.com/a_b and `snake_case` or snake_case.",
+    "",
+    "",
+    "* one",
+    "* two",
+    "",
+    "| a | b |",
+    "|---|:-:|",
+    "| 1 | 2 |",
+    "",
+    "Edit me",
+    "***",
+    "> [!NOTE]",
+    "> Mind the gap[^1].",
+    "",
+    "- plain",
+    "- [ ] task",
+    "",
+    "- loose",
+    "",
+    "- list",
+    "",
+    "    indented code",
+    "",
+    "[^1]: A note",
+    "",
+    "",
+  ].join("\n");
+
+  it("writes only the edited block and keeps the rest of the file as it was", () => {
+    const { view } = mountBackedEditor(README);
+    append("Edit me", " now");
+    expect(view.state.doc.toString()).toBe(README.replace("Edit me", "Edit me now"));
+    append("Edit me now", "!");
+    expect(view.state.doc.toString()).toBe(README.replace("Edit me", "Edit me now!"));
+  });
+
+  it("restores the source of a block when its edit is undone", () => {
+    const { view } = mountBackedEditor(README);
+    append("one", " more");
+    expect(view.state.doc.toString()).toBe(README.replace("* one\n* two", "- one more\n- two"));
+    act(() => void richEditor().commands.undo());
+    expect(view.state.doc.toString()).toBe(README);
+  });
+
+  it("keeps the other blocks when one is split, added or deleted", () => {
+    const { view } = mountBackedEditor(README);
+    editBlock("Edit me", (editor, from) =>
+      editor
+        .chain()
+        .setTextSelection(from + 4)
+        .splitBlock()
+        .run(),
+    );
+    expect(view.state.doc.toString()).toBe(README.replace("Edit me\n", "Edit\n\n me\n\n"));
+    act(() => void richEditor().commands.undo());
+    expect(view.state.doc.toString()).toBe(README);
+    editBlock("Edit me", (editor, from, to) => editor.commands.deleteRange({ from: from - 1, to: to + 1 }));
+    expect(view.state.doc.toString()).toBe(README.replace("Edit me\n", ""));
+  });
+
+  it("keeps the source of blocks loaded by a change made outside Live Preview", async () => {
+    const { view } = mountBackedEditor("Old\n");
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: README } });
+      useLiveMarkdown.setState((s) => ({ [PATH]: { ...s[PATH]!, text: view.state.doc } }));
+    });
+    append("Edit me", " now");
+    expect(view.state.doc.toString()).toBe(README.replace("Edit me", "Edit me now"));
+  });
+
+  /** Deletes the top-level blocks from `first` up to `end`. */
+  function deleteBlocks(first: number, end: number) {
+    const editor = richEditor();
+    const starts: number[] = [];
+    editor.state.doc.forEach((_node, offset) => starts.push(offset));
+    const range = { from: starts[first]!, to: starts[end] ?? editor.state.doc.content.size };
+    act(() => void editor.commands.deleteRange(range));
+  }
+
+  it.each(["[ref]: https://example.com", "> [ref]: https://example.com", "- [ref]: https://example.com"])(
+    "writes reference links inline once their definition is deleted: %s",
+    (definition) => {
+      const { view } = mountBackedEditor(`* A [link][Ref]\n\n* * *\n\n${definition}\n`);
+      deleteBlocks(2, 3);
+      expect(view.state.doc.toString()).toBe("- A [link](https://example.com)\n\n* * *\n");
+    },
+  );
+
+  it("keeps reference links whose definition gets another URL", () => {
+    const { view } = mountBackedEditor("* A [link][ref]\n\n[ref]: https://example.com\n");
+    const editor = richEditor();
+    const pos = editor.state.doc.child(0).nodeSize;
+    act(() => editor.view.dispatch(editor.state.tr.setNodeAttribute(pos, "raw", "[ref]: https://example.org")));
+    expect(view.state.doc.toString()).toBe("* A [link][ref]\n\n[ref]: https://example.org\n");
+  });
+
+  it("does not turn a rule that becomes the first line into front matter", () => {
+    const { view } = mountBackedEditor("Intro\n\n---\nNote: x\n---\n\nend\n");
+    deleteBlocks(0, 1);
+    expect(view.state.doc.toString()).toBe("***\nNote: x\n---\n\nend\n");
+  });
+
+  it.each([
+    // A rewritten list whose first item is empty would underline the paragraph above it.
+    { source: "Items\n* a\n* b\n", block: "a", expected: "Items\n\n- \n- b\n" },
+    { source: "Items\n* a\n* b\n", block: "Items", expected: "\n\n* a\n* b\n" },
+  ])("separates $block from its neighbor when emptying it would join them", ({ source, block, expected }) => {
+    const { view } = mountBackedEditor(source);
+    editBlock(block, (editor, from, to) => editor.view.dispatch(editor.state.tr.delete(from, to)));
+    expect(view.state.doc.toString()).toBe(expected);
+  });
+
+  it.each([
+    { edit: "deleted", expected: "    one\n\n```\ntwo\n```\n\nend\n" },
+    { edit: "emptied", expected: "    one\n\n\n\n```\ntwo\n```\n\nend\n" },
+  ])("keeps two indented code blocks apart when the text between them is $edit", ({ edit, expected }) => {
+    const { view } = mountBackedEditor("    one\n\ntext\n\n    two\n\nend\n");
+    const around = edit === "deleted" ? 1 : 0;
+    editBlock("text", (editor, from, to) => editor.view.dispatch(editor.state.tr.delete(from - around, to + around)));
+    expect(view.state.doc.toString()).toBe(expected);
+  });
+
+  it("keeps a list spaced out when an item is added to it", () => {
+    const { view } = mountBackedEditor("- one\n\n- two\n");
+    editBlock("two", (editor, _from, to) => editor.chain().setTextSelection(to).splitListItem("listItem").run());
+    append("", "three");
+    expect(view.state.doc.toString()).toBe("- one\n\n- two\n\n- three\n");
+  });
+
+  it("keeps the text of extra table cells when the table is edited", () => {
+    const { view } = mountBackedEditor("| a |\n| --- |\n| 1 | lost |\n");
+    append("1", "0");
+    expect(view.state.doc.toString()).toBe("| a |\n| --- |\n| 10 | lost |\n");
+    editBlock("10", (editor, _from, to) => editor.chain().setTextSelection(to).addRowAfter().run());
+    act(() => void richEditor().commands.addColumnAfter());
+    expect(view.state.doc.toString()).toBe("| a |  |\n| --- | --- |\n| 10 |  | lost |\n|  |  |\n");
+  });
+
+  it.each([
+    ["| 1 | lost |", "| --- | --- |"],
+    ["| 1 | | lost |", "| --- | --- | --- |"],
+  ])("keeps a table whose new header has extra cells: %s", (header, delimiters) => {
+    const { view } = mountBackedEditor(`| a |\n| --- |\n${header}\n| 2 |\n`);
+    editBlock("a", (editor, from) => {
+      const table = editor.state.doc.firstChild!;
+      editor.view.dispatch(editor.state.tr.delete(from - 3, from - 3 + table.firstChild!.nodeSize));
+    });
+    expect(view.state.doc.toString()).toBe(`${header}\n${delimiters}\n| 2 |\n`);
+  });
+
+  it("writes a link inline when deleting its definition would leave it to a repeated one", () => {
+    const { view } = mountBackedEditor("* A [link][ref]\n\n[ref]: a.md\n[ref]: b.md\n[ref]: c.md\n");
+    deleteBlocks(1, 3);
+    expect(view.state.doc.toString()).toBe("- A [link](a.md)\n\n[ref]: c.md\n");
+  });
+
+  it("escapes a typed footnote label but not one that was in the file", () => {
+    const { view } = mountBackedEditor("Text[^1]\n");
+    append("Text[^1]", "(aside) [^2]");
+    expect(view.state.doc.toString()).toBe("Text[^1]&#40;aside) \\[^2]\n");
+  });
+
+  it("keeps the rest of a file that defines a link twice", () => {
+    const source = "* A [link][ref]\n\nEdit me\n\n[ref]: a.md\n[ref]: b.md\n";
+    const { view } = mountBackedEditor(source);
+    append("Edit me", " now");
+    expect(view.state.doc.toString()).toBe(source.replace("Edit me", "Edit me now"));
+  });
+
+  it("does not let a moved or added block absorb the code next to it", () => {
+    const { view } = mountBackedEditor("1. a\n\n<!-- -->\n\n    code\n\n~~~\nopen");
+    deleteBlocks(1, 2);
+    expect(view.state.doc.toString()).toBe("1. a\n\n```\ncode\n```\n\n~~~\nopen");
+    act(() => {
+      const editor = richEditor();
+      editor.commands.insertContentAt(editor.state.doc.content.size, {
+        type: "paragraph",
+        content: [{ type: "text", text: "after" }],
+      });
+    });
+    expect(view.state.doc.toString()).toBe("1. a\n\n```\ncode\n```\n\n```\nopen\n```\n\nafter");
+  });
+});

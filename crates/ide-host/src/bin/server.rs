@@ -386,7 +386,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
     match mode {
         Mode::Stdio => {
             let peer = Arc::new(OnceLock::new());
-            let sink_peer = peer.clone();
+            let sinks = rpc::window_sinks(peer.clone(), tokio::runtime::Handle::current());
             let plugins_data = data_dir.clone();
             let host = Host::new(HostConfig {
                 config_dir,
@@ -394,7 +394,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
                 data_dir,
                 languages,
                 syntax: Arc::default(),
-                sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
+                sink_for: Box::new(move |window| sinks.sink(window)),
                 owner: |w| w,
                 runtime: tokio::runtime::Handle::current(),
                 project_environment: true,
@@ -473,7 +473,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
         }
         Mode::Daemon(socket, build, serve_mode) => {
             let clients = Arc::new(ide_host::clients::Clients::default());
-            let sink_clients = clients.clone();
+            let sinks = ide_host::clients::Clients::window_sinks(&clients, tokio::runtime::Handle::current());
             let plugins_data = data_dir.clone();
             let upgrade_data = data_dir.clone();
             let phones = ide_host::phones::HostPhones::new(&config_dir, &data_dir);
@@ -487,7 +487,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
                 data_dir,
                 languages,
                 syntax: Arc::default(),
-                sink_for: Box::new(move |window| sink_clients.sink(window.to_owned())),
+                sink_for: Box::new(move |window| sinks.sink(window)),
                 owner: |w| w,
                 runtime: tokio::runtime::Handle::current(),
                 project_environment: true,

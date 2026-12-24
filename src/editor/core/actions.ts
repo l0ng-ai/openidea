@@ -9,7 +9,6 @@ import {
   cursorDocEnd,
   cursorDocStart,
   cursorLineBoundaryBackward,
-  cursorLineBoundaryForward,
   cursorLineStart,
   indentSelection,
   moveLineDown,
@@ -26,7 +25,7 @@ import { syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action, type ActionContext } from "@/platform/actions";
 import { getContext, type ContextKeys } from "@/platform/context";
-import { focusedCellEditor, focusedDiffPane } from "@/editor/api";
+import { activeEditor, focusedCellEditor, focusedDiffPane } from "@/editor/api";
 import { focusedSoftWrapSurface } from "@/workbench/softWrap";
 import { resetSurfaceFontZoom, stepFocusedSurfaceFontZoom, stepSurfaceFontZoomIn } from "@/workbench/contributions";
 import { editorController, useGotoLine, useTabs } from "./controller";
@@ -97,6 +96,9 @@ import {
   unfoldAtCaret,
 } from "./cm/folding";
 import { fillParagraph } from "./cm/fillParagraph";
+import { markdownLinkChange, toggleMarkdownLink } from "./cm/markdownLink";
+import { markdownStyleChange, toggleMarkdownStyle, type MarkdownStyle } from "./cm/markdownStyle";
+import { cursorLineEnd } from "./cm/smartKeys";
 import { convertIndentsToSpaces, convertIndentsToTabs, reverseLines, sortLines, uniqueLines } from "./cm/lines";
 import { canEscapeEntities, escapeEntities } from "./cm/escapeEntities";
 import { hardWrapAt } from "./cm/setup";
@@ -105,6 +107,7 @@ import { toggleRenderedViewAtCaret } from "./cm/renderedDocs";
 import { enclosingHeaders } from "./cm/stickyScroll";
 import { moveElementLeft, moveElementRight } from "./cm/moveElement";
 import { caretAnchor, openPopup, updatePopup, useLspPopup } from "@/editor/lsp/popupStore";
+import { stepUsagesInFile } from "@/editor/lsp/navigation";
 import { copyPathPopup } from "./copyPathChooser";
 import {
   cursorCodeBlockEnd,
@@ -173,7 +176,7 @@ import {
 } from "./cm/prefs";
 import { useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
-import { editorPrefs } from "@/platform/editorSettings";
+import { editorPrefs, wordMoveMode } from "@/platform/editorSettings";
 import { notifications } from "@/workbench/contributions";
 import {
   canSelectAdjacentContent,
@@ -237,6 +240,11 @@ const GO_TO_TAB_TITLES = [
 function activeSlot(): EditorSlot | null {
   const slot = editorController().activeSlot;
   return slot && !slot.disposed ? slot : null;
+}
+
+/** The editor Find Next / Previous Occurrence steps in, matching the editor Find Usages in File runs in. */
+function activeFindView(): EditorView | null {
+  return focusedCellEditor() ?? activeEditor()?.view ?? activeSlot()?.view ?? null;
 }
 
 /** `run` on the focused pane while a diff or a preview has focus, otherwise on the active editor. */
@@ -1040,6 +1048,33 @@ export function registerEditorActions(): () => void {
     });
   const edit = diffText(true);
   const caret = diffText(false);
+  /** Disabled where it cannot apply, such as in code: the shortcut is left to Go to Declaration and the like. */
+  const markdownAction = (
+    id: string,
+    title: string,
+    run: (view: EditorView) => unknown,
+    applies: (state: EditorState) => boolean,
+    keywords: string[],
+  ) =>
+    text(id, title, run, {
+      category: "Markdown",
+      when: `(${TEXT_WHEN}) && editorLangId == markdown`,
+      // Ahead of the actions with the same shortcut.
+      keyWhen: "editorTextFocus",
+      keywords: ["markdown", ...keywords],
+      enabled: () => {
+        const view = focusedCellEditor() ?? activeSlot()?.view;
+        return !!view && applies(view.state);
+      },
+    });
+  const markdownStyle = (id: string, title: string, style: MarkdownStyle, keywords: string[]) =>
+    markdownAction(
+      id,
+      title,
+      (view) => toggleMarkdownStyle(view, style),
+      (state) => markdownStyleChange(state, style) !== null,
+      keywords,
+    );
   const completionOpen = (view: EditorView) => completionStatus(view.state) === "active";
   const lineStart = (view: EditorView, select: boolean) => {
     if (!editorPrefs().smartKeys.smartHome) return (select ? selectLineStart : cursorLineStart)(view);
@@ -1229,13 +1264,13 @@ export function registerEditorActions(): () => void {
     edit(
       "code.deleteToWordStartInDifferentHumpsMode",
       'Delete to Word Start in Different "CamelHumps" Mode',
-      (v) => inDifferentHumpsMode("deleteToStart", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode("deleteToStart", wordMoveMode())(v),
       { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus" },
     ),
     edit(
       "code.deleteToWordEndInDifferentHumpsMode",
       'Delete to Word End in Different "CamelHumps" Mode',
-      (v) => inDifferentHumpsMode("deleteToEnd", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode("deleteToEnd", wordMoveMode())(v),
       { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus" },
     ),
     edit("code.moveLineUp", "Move Line Up", (v) => moveLineUp(v)),
@@ -1458,10 +1493,12 @@ export function registerEditorActions(): () => void {
     caret(
       "editor.lineEnd",
       "Move Caret to Line End",
-      (v) => (isStickySelection(v.state) ? selectLineBoundaryForward : cursorLineBoundaryForward)(v),
+      (v) => (isStickySelection(v.state) ? selectLineBoundaryForward : cursorLineEnd)(v),
       {
         category: "Editor Actions",
         keywords: ["line end", "end", "cursorEnd"],
+        // It edits a blank line (Smart Keys).
+        enabled: (c) => !otherEditorFocused(c.ctx),
       },
     ),
     caret("editor.upWithSelection", "Move Caret Up with Selection", (v) => selectLineUp(v), {
@@ -1587,30 +1624,25 @@ export function registerEditorActions(): () => void {
     caret(
       "editor.nextWordInDifferentHumpsMode",
       'Move Caret to Next Word in Different "CamelHumps" Mode',
-      (v) =>
-        inDifferentHumpsMode(
-          isStickySelection(v.state) ? "selectRight" : "right",
-          editorPrefs().smartKeys.camelHumps,
-        )(v),
+      (v) => inDifferentHumpsMode(isStickySelection(v.state) ? "selectRight" : "right", wordMoveMode())(v),
       { category: "Editor Actions" },
     ),
     caret(
       "editor.previousWordInDifferentHumpsMode",
       'Move Caret to Previous Word in Different "CamelHumps" Mode',
-      (v) =>
-        inDifferentHumpsMode(isStickySelection(v.state) ? "selectLeft" : "left", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode(isStickySelection(v.state) ? "selectLeft" : "left", wordMoveMode())(v),
       { category: "Editor Actions" },
     ),
     caret(
       "editor.nextWordInDifferentHumpsModeWithSelection",
       'Move Caret to Next Word in Different "CamelHumps" Mode with Selection',
-      (v) => inDifferentHumpsMode("selectRight", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode("selectRight", wordMoveMode())(v),
       { category: "Editor Actions" },
     ),
     caret(
       "editor.previousWordInDifferentHumpsModeWithSelection",
       'Move Caret to Previous Word in Different "CamelHumps" Mode with Selection',
-      (v) => inDifferentHumpsMode("selectLeft", editorPrefs().smartKeys.camelHumps)(v),
+      (v) => inDifferentHumpsMode("selectLeft", wordMoveMode())(v),
       { category: "Editor Actions" },
     ),
     text("editor.contextInfo", "Context Info", (v) => showContextInfo(v), {
@@ -1714,6 +1746,17 @@ export function registerEditorActions(): () => void {
         category: "Edit",
         keywords: ["wrap", "reflow", "rewrap comment"],
       },
+    ),
+    markdownStyle("markdown.toggleBold", "Bold", "bold", ["strong"]),
+    markdownStyle("markdown.toggleItalic", "Italic", "italic", ["emphasis"]),
+    markdownStyle("markdown.toggleStrikethrough", "Strikethrough", "strikethrough", []),
+    markdownStyle("markdown.toggleCodeSpan", "Code", "code", ["inline code", "code span"]),
+    markdownAction(
+      "markdown.createLink",
+      "Create Link",
+      toggleMarkdownLink,
+      (state) => markdownLinkChange(state) !== null,
+      ["remove link", "insert link", "url"],
     ),
     edit("code.convertIndentsToSpaces", "Convert Indents to Spaces", (v) => convertIndentsToSpaces(v), {
       category: "Edit",
@@ -1905,7 +1948,11 @@ export function registerEditorActions(): () => void {
       category: "Find",
       icon: "arrow-down",
       when: SOURCE_SEARCH_WHEN,
-      run: () => findAgain(useTabs.getState().activePane, true),
+      run: () => {
+        const view = activeFindView();
+        if (view && stepUsagesInFile(view, 1)) return;
+        findAgain(useTabs.getState().activePane, true);
+      },
     },
     {
       id: "find.previous",
@@ -1913,7 +1960,11 @@ export function registerEditorActions(): () => void {
       category: "Find",
       icon: "arrow-up",
       when: SOURCE_SEARCH_WHEN,
-      run: () => findAgain(useTabs.getState().activePane, false),
+      run: () => {
+        const view = activeFindView();
+        if (view && stepUsagesInFile(view, -1)) return;
+        findAgain(useTabs.getState().activePane, false);
+      },
     },
     {
       id: "find.wordAtCaret",

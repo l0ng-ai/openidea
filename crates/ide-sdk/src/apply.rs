@@ -952,6 +952,18 @@ pub fn maven_user_settings_for_m2e(root: &Path, s: &Settings) -> Option<PathBuf>
     maven_user_settings_for_m2e_in(root, s, &crate::home_dir().unwrap_or_default())
 }
 
+/// The user `settings.xml` java-analyzer should use for Maven imports. When the IDE overrides
+/// the local repository, use the derived settings file that preserves mirrors and credentials
+/// while pointing Maven at that repository; otherwise pass through the settings file selected
+/// by Settings or `.mvn/maven.config`.
+pub fn maven_user_settings_for_java_analyzer(root: &Path, s: &Settings) -> Option<PathBuf> {
+    if setting_path(root, &s.languages.java.maven.local_repository).is_some() {
+        maven_user_settings_for_m2e(root, s)
+    } else {
+        maven_user_settings(root, &s.languages.java.maven)
+    }
+}
+
 pub(crate) fn maven_user_settings_for_m2e_in(root: &Path, s: &Settings, home: &Path) -> Option<PathBuf> {
     let m = &s.languages.java.maven;
     setting_path(root, &m.local_repository)?;
@@ -1643,6 +1655,9 @@ pub fn configure_server_with_trust(
         if !layer.is_empty() {
             merge_init_options(cfg, Value::Object(layer));
         }
+        if let Some(features) = crate::cargo_features::analysis_options(root, server_root, s) {
+            merge_init_options(cfg, features);
+        }
         if let Some((bin, toolchain)) = rust_bin(root, s) {
             path_dirs.push(bin);
             if let Some(t) = toolchain {
@@ -1697,8 +1712,9 @@ pub fn configure_server_with_trust(
     }
 
     // These import the build by running `mvn` and `gradle` from `PATH` when the project has no
-    // wrapper: give them the ones the IDE's own builds use.
-    if trusted && ["kotlin-lsp", "kotlin-language-server", "metals"].contains(&name) {
+    // wrapper: give them the ones the IDE's own builds use. java-analyzer uses the same Maven
+    // lookup when it needs to fetch a dependency during import.
+    if trusted && ["java-analyzer", "kotlin-lsp", "kotlin-language-server", "metals"].contains(&name) {
         let gradle = resolve_gradle_command(root, server_root, s, false);
         let tools = [plain_maven(root, s), Some(gradle).filter(|p| p.is_file())];
         path_dirs.extend(tools.iter().flatten().filter_map(|tool| tool.parent()).map(Path::to_path_buf));

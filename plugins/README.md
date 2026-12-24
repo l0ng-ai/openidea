@@ -110,6 +110,11 @@ plugin gets the generic plugin icon. `icon` is new in API 1.2: IDEs before it
 refuse the manifest, so a package with one declares `engines.openidea = "^1.2"`
 (`check` and installing refuse it otherwise).
 
+`[[screenshots]]` (API 1.26) lists up to five pictures for the plugin page, each
+with a `path` (PNG, JPEG or WebP, at most 1 MiB and 4096 pixels a side) and an
+`alt` saying what it shows. They are optional, part of the signed package, and
+shown before installing from copies the marketplace index publishes.
+
 All paths are relative to the package directory and may not leave it. A
 manifest is validated as a whole: if one contribution is invalid, nothing is
 installed or loaded. Contribution types the IDE does not know (a newer API) are
@@ -483,6 +488,12 @@ not dropped by the event queue cap.
 
 [`[[contributes.caretEffects]]`](#caret-effects) lets a package web page draw
 the visible carets in each text editor using `openidea.caret.render`.
+
+**File language in binary editors.** `openidea.document.resolveLanguage()` in the page of a
+`binary = true` custom editor returns the id of the language the text editor would use for the
+open file (`xml`, `plaintext`…): the user's file types and overrides, then the name, then the
+start of the first line. Only the head of the file is read. Earlier versions lack the
+function, so check for it when the plugin also supports them.
 
 **Typography overrides.** `host::set_font_decorations` (`decorations.set-fonts`,
 `project.read`) and `host::set_font_labels` (`decorations.set-label-fonts`, `project.read`)
@@ -1950,6 +1961,9 @@ Mode. Every `destructive = true` call asks the project's window for confirmation
 through the same UI as built-in run tools; rejection, cancellation or a missing
 window fails closed. A tool has the project's invocation context, but is not a
 user command/event: APIs explicitly reserved to commands/events remain invalid.
+The exception (API 1.26): a tool with `destructive = true` and `readOnly = false` may run
+the plugin's own `pluginExecutor.<plugin id>.run` / `.debug` through `command-runner.execute`
+in an open project window, with `ide.commands`.
 The built-in server currently serves local projects; remote project tool calls
 retain its documented “not supported for remote projects yet” response.
 
@@ -4573,7 +4587,7 @@ jdk = "jetbrains"                          # optional: only those VM options on 
   run target is refused the same way.
   A plugin's own command can start a configuration through its executor with
   `commands.execute("pluginExecutor.<plugin id>.run", <configuration id>)` (`.debug` to
-  debug; needs `ide.commands`). A `services.context` or `services.toolbar` command can
+  debug; needs `ide.commands`), and so can its confirmed `destructive` MCP tool (API 1.26). A `services.context` or `services.toolbar` command can
   pass its own argument as it came: the first selected service's configuration runs.
 
   ```toml

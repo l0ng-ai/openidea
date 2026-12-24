@@ -272,17 +272,23 @@ pub struct TableDetails {
     #[serde(default)]
     #[specta(optional)]
     pub owner: Option<String>,
-    /// The table's tablespace, the database's default one when it names none (PostgreSQL).
+    /// The table's tablespace. When it names none: the database's default one (PostgreSQL), or
+    /// empty (MySQL).
     #[serde(default)]
     #[specta(optional)]
     pub tablespace: Option<String>,
-    /// The table access method (PostgreSQL's `heap`, …); `None` for a partitioned table, and on
-    /// the engines without one.
+    /// The table access method (PostgreSQL's `heap`, …) or storage engine (MySQL's `InnoDB`, …);
+    /// `None` for PostgreSQL's partitioned tables, and on the engines without one.
     #[serde(default)]
     #[specta(optional)]
     pub access_method: Option<String>,
+    /// The storage engines the server offers for a table (MySQL).
+    #[serde(default)]
+    #[specta(optional)]
+    pub engines: Option<Vec<String>>,
     /// The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
-    /// its TOAST table's prefixed `toast.`. `None` on the engines without any.
+    /// its TOAST table's prefixed `toast.`; MySQL's row format and create options. `None` on the
+    /// engines without any.
     #[serde(default)]
     #[specta(optional)]
     pub storage_options: Option<Vec<(String, String)>>,
@@ -531,7 +537,29 @@ async fn catalog_rows(pool: &Pool, q: &str) -> IdeResult<Vec<Vec<Option<String>>
     }
 }
 
-/// One [`sql::table_properties`] row into `details`.
+/// MySQL's [`sql::table_properties`] row and `SHOW CREATE TABLE` into `details`.
+fn read_mysql_properties(details: &mut TableDetails, row: Vec<Option<String>>, ddl: Option<&str>) {
+    let mut it = row.into_iter().map(|v| v.filter(|v| !v.is_empty()));
+    let mut next = || it.next().flatten();
+    details.access_method = next();
+    details.engines = next().map(|engines| engines.split(',').map(str::to_owned).collect());
+    // The format in use, which `create_options` has only when the table names one.
+    let mut options: Vec<_> =
+        next().map(|format| ("row_format".to_owned(), format.to_ascii_lowercase())).into_iter().collect();
+    options.extend(
+        sql::mysql_create_options(&next().unwrap_or_default()).into_iter().filter(|(name, _)| name != "row_format"),
+    );
+    details.storage_options = Some(options);
+    let names_tablespace = next().is_some();
+    details.comment = next();
+    if let Some(ddl) = ddl {
+        let (tablespace, partitioning) = sql::mysql_ddl_properties(ddl);
+        details.tablespace = names_tablespace.then(|| tablespace.unwrap_or_default());
+        details.partitioning = partitioning;
+    }
+}
+
+/// PostgreSQL's [`sql::table_properties`] row into `details`.
 fn read_table_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
     let mut it = row.into_iter().map(|v| v.filter(|v| !v.is_empty()));
     let mut next = || it.next().flatten();
@@ -1624,7 +1652,9 @@ impl DbManager {
             sql::table_foreign_keys(driver, schema, table),
             sql::triggers(driver, schema, table),
         );
-        let (index_rows, fk_rows, trigger_rows, check_rows, comment_rows, property_rows) = futures::join!(
+        let ddl_q =
+            (driver == DbDriver::Mysql).then(|| format!("SHOW CREATE TABLE {}", sql::qualified(driver, schema, table)));
+        let (index_rows, fk_rows, trigger_rows, check_rows, comment_rows, property_rows, ddl_rows) = futures::join!(
             pool.rows(&index_q, MAX_META_ROWS),
             async {
                 if !keys {
@@ -1657,8 +1687,7 @@ impl DbManager {
                 }
             },
             async {
-                // PostgreSQL reads it with the properties above; the engines without a
-                // `table_properties` query ask for it here.
+                // The engines with a `table_properties` query read it there.
                 match sql::table_comment(driver, schema, table) {
                     Some(q) if sql::table_properties(driver, schema, table).is_none() => pool.rows(&q, 1).await,
                     _ => Ok::<Rows, IdeError>(Vec::new()),
@@ -1667,6 +1696,12 @@ impl DbManager {
             async {
                 match sql::table_properties(driver, schema, table) {
                     Some(q) => catalog_rows(pool, &q).await,
+                    None => Ok::<Rows, IdeError>(Vec::new()),
+                }
+            },
+            async {
+                match &ddl_q {
+                    Some(q) => pool.rows(q, 1).await,
                     None => Ok::<Rows, IdeError>(Vec::new()),
                 }
             },
@@ -1739,7 +1774,16 @@ impl DbManager {
         match property_rows {
             Ok(rows) => {
                 if let Some(row) = rows.into_iter().next() {
-                    read_table_properties(&mut details, row);
+                    if driver == DbDriver::Mysql {
+                        let ddl = ddl_rows.unwrap_or_else(|e| {
+                            tracing::warn!("table definition: {}", e.message);
+                            Vec::new()
+                        });
+                        let ddl = ddl.first().and_then(|r| r.get(1)).and_then(|d| d.as_deref());
+                        read_mysql_properties(&mut details, row, ddl);
+                    } else {
+                        read_table_properties(&mut details, row);
+                    }
                 }
             }
             Err(e) => tracing::warn!("table properties: {}", e.message),

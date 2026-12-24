@@ -89,7 +89,7 @@ describe("Git plugin branch menus", () => {
       const local = { ...remote, name: branch.name, remote: false, current: true };
       const menu = mergedBranchMenu(local, branch, [first, second, svn], branch.name, [
         { repo: first, branch: local },
-        { repo: second, branch: { ...local, name: "another-branch" } },
+        { repo: second, branch: local },
       ]);
       const item = menu.find((i) => i.kind === "action" && i.action === id);
       resolveMenuItems(item ? [item] : [])[0]?.run?.();

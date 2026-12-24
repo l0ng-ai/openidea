@@ -18,6 +18,7 @@ import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { Icon, showContextMenu } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
+import { DOTNET_MESSAGE_INDENT, opensDotnetEntry } from "@/platform/logLevels";
 import { detectLogLevel, logLineColor, type LogLevel } from "@/ui/logColors";
 import {
   compileConsoleLinks,
@@ -33,6 +34,7 @@ import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator
 import type { ConsoleLine, ConsoleModel } from "./console";
 import { findOutputLinks, type FileTarget, type OutputLink } from "./links";
 import { debugConsoleUrl, findByName, openTarget, openUrl } from "./navigate";
+import { useLoggerLinks } from "./useLoggerLinks";
 import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
 import { useConsoleSelection } from "@/ui/useConsoleSelection";
@@ -56,6 +58,21 @@ export function consoleLineLevel(line: ConsoleLine): LogLevel | null {
   if (line.level) return line.level;
   return line.kind === "system" ? null : detectLogLevel(line.text);
 }
+
+/** Keeps the lines of the chosen levels and those without one. A .NET message goes with its header line. */
+function levelFilter(levels: ReadonlySet<LogLevel>) {
+  // stdout and stderr interleave, so each stream has its own open entry
+  const streams = new Map<ConsoleLine["kind"], { header: ConsoleLine | null; cut: boolean }>();
+  return (line: ConsoleLine) => {
+    const last = streams.get(line.kind);
+    let header = last && (last.cut || line.text.startsWith(DOTNET_MESSAGE_INDENT)) ? last.header : null;
+    if (!header && line.kind !== "system" && opensDotnetEntry(line.text)) header = line;
+    streams.set(line.kind, { header, cut: cut(line) });
+    const level = consoleLineLevel(header ?? line);
+    return !level || levels.has(level);
+  };
+}
+
 const MARK_COLOR = "var(--bg-search-match)";
 const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
 /** A wheel gesture's events arrive closer together than this; a pause starts a new one. */
@@ -90,6 +107,7 @@ const Line = memo(
     rules?: ConsoleRuleMatch;
     pluginLinks: readonly PluginConsoleLinkMatch[];
     library: boolean;
+    text: string;
     length: number;
     cwd: string;
     /** The run's owning module, which picks between same-named files of a multi-module build. */
@@ -99,10 +117,11 @@ const Line = memo(
     /** Start of the link Previous / Next Occurrence stepped to on this line. */
     currentLink?: number;
   }) {
-    // Not memoised: the open (last) line mutates in place; `memo` below re-renders on length changes only.
+    // Not memoised: the open (last) line mutates in place; `memo` below re-renders when the text or its length changes.
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
     const { links: outputLinks, frame } = lineLinks(line);
-    const links = line.kind === "system" ? [] : mergeSegmentLinks(outputLinks, pluginLinks);
+    const { links: allLinks, hover } = useLoggerLinks(line.text, outputLinks, module);
+    const links = line.kind === "system" ? [] : mergeSegmentLinks(allLinks, pluginLinks);
     const segments = segmentLine(spans, links, marks);
     const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
@@ -150,18 +169,19 @@ const Line = memo(
               onClick={(e) => activate(e, seg.link!)}
               role="link"
               tabIndex={-1}
+              {...hover}
               {...marked}
             >
               {seg.text}
             </a>
           ) : seg.mark ? (
             // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position in an immutable line is stable
-            <mark key={i} className={styles.match} style={style} {...marked}>
+            <mark key={i} className={styles.match} style={style} {...hover} {...marked}>
               {seg.text}
             </mark>
           ) : (
             // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position in an immutable line is stable
-            <span key={i} style={style}>
+            <span key={i} style={style} {...hover}>
               {seg.text}
             </span>
           );
@@ -172,6 +192,8 @@ const Line = memo(
   (a, b) =>
     a.line === b.line &&
     a.length === b.length &&
+    // Equal-length \r overwrites mutate the open line without changing length (#12648).
+    a.text === b.text &&
     a.cwd === b.cwd &&
     a.module === b.module &&
     a.library === b.library &&
@@ -503,13 +525,7 @@ export function ConsoleView({
   const paused = model.paused;
   const allLines = paused ?? model.lines;
   const lines = useMemo(
-    () =>
-      levels
-        ? allLines.filter((line) => {
-            const level = consoleLineLevel(line);
-            return !level || levels.has(level);
-          })
-        : allLines,
+    () => (levels ? allLines.filter(levelFilter(levels)) : allLines),
     [allLines, levels, version], // eslint-disable-line react-hooks/exhaustive-deps -- `version` marks in-place appends
   );
   const setPaused = (snapshot: readonly ConsoleLine[] | null) => {
@@ -1343,6 +1359,7 @@ export function ConsoleView({
                   rules={ruled}
                   pluginLinks={pluginLinks}
                   library={cache.classes.get(lineLinks(line).frame?.className ?? "") === true}
+                  text={line.text}
                   length={line.text.length}
                   cwd={cwd}
                   module={module}
