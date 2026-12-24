@@ -77,6 +77,9 @@ pub struct WebServerConfig {
     /// Username and password the sign-in form accepts besides the token; `None` keeps the
     /// token-only form. Only consulted while `auth_token` is set.
     pub credentials: Option<WebCredentials>,
+    /// Host names a request may address the server by while authentication is off, besides
+    /// `localhost` and IP addresses. See [`parse_allowed_hosts`].
+    pub allowed_hosts: Vec<String>,
 }
 
 /// Username/password accepted by the web login form.
@@ -320,6 +323,7 @@ struct ServerState {
     base_path: Option<String>,
     auth_token: Option<String>,
     credentials: Option<WebCredentials>,
+    allowed_hosts: Vec<String>,
     login_attempts: LoginAttempts,
     /// Per-run session credential issued by password sign-in: unlike the fixed
     /// `auth_token`, it dies with this server instance, so a cookie from before a
@@ -412,6 +416,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         base_path: config.base_path.as_deref().and_then(normalize_base_path),
         auth_token: config.auth_token,
         credentials: config.credentials,
+        allowed_hosts: config.allowed_hosts,
         login_attempts: LoginAttempts::default(),
         session: generate_token()[..32].to_owned(),
         instance: generate_token()[..16].to_owned(),
@@ -819,6 +824,40 @@ fn normalize_authority(raw: &str, default_port: Option<&str>) -> String {
     trimmed
 }
 
+/// The host of an authority (`name:port`, `[::1]:port`), lower case and without the port.
+fn host_name(authority: &str) -> String {
+    let authority = authority.trim();
+    let host = match authority.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// The comma-separated host names of `--allowed-host`.
+pub fn parse_allowed_hosts(raw: &str) -> Result<Vec<String>, String> {
+    let names = raw.split(',').map(str::trim).filter(|name| !name.is_empty());
+    let hosts = names
+        .map(|name| {
+            let host = host_name(name);
+            let valid = !host.is_empty() && !name.contains(['/', '*', '@']) && !name.contains(char::is_whitespace);
+            valid
+                .then_some(host)
+                .ok_or_else(|| format!("invalid allowed host: {name} (expected a name like ide.example.com)"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if hosts.is_empty() { Err("missing host name for --allowed-host".to_owned()) } else { Ok(hosts) }
+}
+
+/// Whether `host` (the `Host` header) names this server when it has no authentication: any web
+/// page can point its own domain at this machine's address (DNS rebinding), and is then
+/// same-origin with the server. An IP address or `localhost` can't be pointed elsewhere.
+fn is_known_host(host: Option<&str>, allowed: &[String]) -> bool {
+    let Some(host) = host else { return true };
+    let name = host_name(host);
+    name == "localhost" || name.parse::<IpAddr>().is_ok() || allowed.contains(&name)
+}
+
 /// Validates that a browser WebSocket upgrade request comes from the same host/authority
 /// (preventing Cross-Site WebSocket Hijacking). Requests without an `Origin` header (such as
 /// CLI tools or tests) are allowed.
@@ -879,6 +918,19 @@ async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<S
             "protocol": rpc::PROTOCOL_VERSION,
         });
         return text_response(StatusCode::OK, "application/json", body.to_string());
+    }
+
+    if state.auth_token.is_none() {
+        let host = req.headers().get(header::HOST).map(|v| v.to_str().unwrap_or(""));
+        if !is_known_host(host, &state.allowed_hosts) {
+            tracing::warn!("rejected a request for host {host:?}; allow the name with --allowed-host");
+            return text_response(
+                StatusCode::FORBIDDEN,
+                "text/plain; charset=utf-8",
+                "This host name is not allowed. Without authentication, OpenIDEA answers only to localhost and IP \
+                 addresses. Start openidea-server with --allowed-host <name> to allow another name.",
+            );
+        }
     }
 
     // Token login POST endpoint when auth is enabled.
@@ -1796,6 +1848,7 @@ mod tests {
                 trust_project: true,
                 auth_token: None,
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -1922,6 +1975,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("secret-token-123".into()),
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -1989,6 +2043,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("server-token".into()),
                 credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2046,6 +2101,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("server-token".into()),
                 credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2081,6 +2137,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("server-token".into()),
                 credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2138,6 +2195,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("server-token".into()),
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2202,6 +2260,7 @@ mod tests {
                 trust_project: true,
                 auth_token: None,
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2250,6 +2309,7 @@ mod tests {
                 trust_project: true,
                 auth_token: None,
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2315,6 +2375,7 @@ mod tests {
                 trust_project: true,
                 auth_token: None,
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2338,6 +2399,72 @@ mod tests {
         server.shutdown().await;
     }
 
+    /// The status of `GET path` with the header `Host: host`.
+    async fn status_for_host(addr: SocketAddr, path: &str, host: &str, extra: &str) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Connection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        String::from_utf8_lossy(&buf).split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn without_authentication_only_known_host_names_are_answered() {
+        let start_with = async |auth_token: Option<String>, home: &Path| {
+            let web_dir = home.join("dist");
+            std::fs::create_dir_all(&web_dir).unwrap();
+            std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>")
+                .unwrap();
+            let config = WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: true,
+                auth_token,
+                credentials: None,
+                allowed_hosts: parse_allowed_hosts("IDE.example.com").unwrap(),
+            };
+            start(config, home.join("home")).await.unwrap()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let server = start_with(None, tmp.path()).await;
+        let port = server.addr.port();
+        for host in ["localhost", "LOCALHOST:9000", "192.168.1.20:8080", "[::1]:8080", "ide.example.com"] {
+            assert_eq!(status_for_host(server.addr, "/", host, "").await, 200, "{host}");
+        }
+        // A page of another site whose name now resolves to this machine is same-origin with the server.
+        let evil = format!("evil.example:{port}");
+        assert_eq!(status_for_host(server.addr, "/", &evil, "").await, 403);
+        let upgrade = format!(
+            "Origin: http://{evil}\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        );
+        assert_eq!(status_for_host(server.addr, "/api/ws", &evil, &upgrade).await, 403);
+        assert_eq!(status_for_host(server.addr, "/", "127.0.0.1.evil.example", "").await, 403);
+        assert_eq!(status_for_host(server.addr, "/api/health", &evil, "").await, 200);
+        server.shutdown().await;
+
+        // With a token the name does not matter: the page can't have the credential.
+        let tmp = tempfile::tempdir().unwrap();
+        let server = start_with(Some("secret-token-123".into()), tmp.path()).await;
+        assert_eq!(
+            status_for_host(server.addr, "/", "other.example", "Authorization: Bearer secret-token-123\r\n").await,
+            200
+        );
+        server.shutdown().await;
+    }
+
+    #[test]
+    fn allowed_hosts_are_names_without_a_port() {
+        assert_eq!(parse_allowed_hosts("ide.example.com, Box:8443").unwrap(), ["ide.example.com", "box"]);
+        for bad in ["", " , ", "https://ide.example.com", "*.example.com", "a b"] {
+            assert!(parse_allowed_hosts(bad).is_err(), "{bad:?}");
+        }
+    }
+
     #[tokio::test]
     async fn supersedes_previous_tab_on_same_window_without_affecting_other_windows() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2356,6 +2483,7 @@ mod tests {
                 trust_project: true,
                 auth_token: None,
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2412,6 +2540,7 @@ mod tests {
                 trust_project: false,
                 auth_token: Some("server-token".into()),
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2453,6 +2582,7 @@ mod tests {
                 trust_project: false,
                 auth_token: Some("server-token".into()),
                 credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2512,6 +2642,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("tok-abc".into()),
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2549,6 +2680,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("token-run-1".into()),
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir.clone(),
         )
@@ -2600,6 +2732,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("token-run-2".into()),
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2666,6 +2799,7 @@ mod tests {
             base_path: None,
             auth_token: None,
             credentials: None,
+            allowed_hosts: Vec::new(),
             login_attempts: LoginAttempts::default(),
             session: "test-session".into(),
             instance: "test-instance".into(),
@@ -2827,6 +2961,7 @@ mod tests {
             base_path: None,
             auth_token: None,
             credentials: None,
+            allowed_hosts: Vec::new(),
             login_attempts: LoginAttempts::default(),
             session: "test-session".into(),
             instance: "test-instance".into(),

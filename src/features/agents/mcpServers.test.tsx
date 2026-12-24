@@ -431,6 +431,46 @@ describe("McpServersPage & IdeMcpServerPage (Agents › MCP)", () => {
     await waitFor(() => expect(backend.removed).toEqual(["user::slack-official"]));
   });
 
+  const configure = async (partial: Partial<McpServer>) => {
+    const backend = new FakeMcpBackend();
+    backend.servers = [
+      server({
+        id: "user::files",
+        name: "files",
+        scope: "user",
+        transport: "stdio",
+        command: "npx",
+        url: null,
+        ...partial,
+      }),
+    ];
+    render(<McpServersPage backend={backend} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Configure…" }));
+    const dialog = screen.getByRole("dialog", { name: "Configure MCP Server" });
+    return { backend, dialog, save: () => fireEvent.click(within(dialog).getByRole("button", { name: "Save" })) };
+  };
+
+  it("keeps the arguments and environment of a server saved without editing them", async () => {
+    const args = ["-y", "server", "/Users/dev/My Projects", '{"readOnly": true}', "it's", "", "C:\\data\\"];
+    const env = [
+      { name: "KEY", value: "-----BEGIN KEY-----\nabc=\n-----END KEY-----\n" },
+      { name: "SEP", value: " " },
+      { name: "MODE", value: "a;b" },
+    ];
+    const { backend, save } = await configure({ args, env });
+    save();
+    await waitFor(() => expect(backend.saved).toHaveLength(1));
+    expect(backend.saved[0]).toMatchObject({ args, env });
+  });
+
+  it("does not save arguments with an unclosed quote", async () => {
+    const { backend, dialog, save } = await configure({ args: ["server"] });
+    fireEvent.change(within(dialog).getByLabelText("Arguments:"), { target: { value: "server 'My Projects" } });
+    save();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Close the quoted argument");
+    expect(backend.saved).toEqual([]);
+  });
+
   it("imports a detected external server into the active Settings scope", async () => {
     useProject.setState({ project: { root: "/repo", name: "repo", trusted: true, isGit: true } as ProjectInfo });
     const backend = new FakeMcpBackend();

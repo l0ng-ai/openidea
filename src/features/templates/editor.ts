@@ -61,7 +61,7 @@ import { inCommentOrString, templateFunctions } from "./editorContext";
 import {
   candidatesFor,
   findPostfixTarget,
-  isCompound,
+  needsParentheses,
   postfixTemplatesFor,
   type PostfixTarget,
   type PostfixTemplate,
@@ -703,7 +703,7 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
     // The snippet indents every line after the first, but not to the level `$EXPR$` has in the body.
     const indent = /^[ \t]*/.exec(view.state.doc.lineAt(c.from).text)![0];
     const text = c.text.replaceAll(`\n${indent}`, `\n${/^([ \t]*).*\$EXPR\$/m.exec(t.body)?.[1] ?? ""}`);
-    const expr = t.wrapCompound && isCompound(c.text) ? `(${text})` : text;
+    const expr = needsParentheses(t, c.text) ? `(${text})` : text;
     // The key may have grown since the target was computed (completion).
     const end = Math.max(target.end, view.state.selection.main.head);
     if (withAction) {
