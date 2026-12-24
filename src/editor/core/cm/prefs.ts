@@ -1113,6 +1113,7 @@ const PYTHON_PREFIXES = ["f", "r", "u", "b", "fr", "rf", "br", "rb"].flatMap((p)
 /** The quotes that pair in `language`, and the string prefixes that may come before them. */
 function languageQuotes(language: string | undefined): { quotes: string[]; prefixes?: string[] } {
   if (language === "python") return { quotes: ["'", '"', "'''", '"""'], prefixes: PYTHON_PREFIXES };
+  if (language === "r") return { quotes: ["'", '"'], prefixes: ["r", "R"] };
   const quotes = BACKTICK_LANGS.has(language ?? "") ? ["'", '"', "`"] : ["'", '"'];
   // A definition's `[editing]` pairs (plugin languages): triple quotes and string prefixes.
   const editing = language ? languageInfo(language)?.editing : undefined;
