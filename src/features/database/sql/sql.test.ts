@@ -1054,6 +1054,14 @@ describe("resolve", () => {
     expect(problems("select nope from users;")).toEqual(["nope: Unable to resolve column 'nope'"]);
     expect(problems("insert into users (emial) values (1);")).toEqual(["emial: Unable to resolve column 'emial'"]);
     expect(problems("update users set nme = 1;")).toEqual(["nme: Unable to resolve column 'nme'"]);
+    expect(problems("select id as n from users order by nope;")).toEqual(["nope: Unable to resolve column 'nope'"]);
+  });
+
+  it("accepts output aliases defined without AS", () => {
+    expect(problems("select id n from users order by n;")).toEqual([]);
+    expect(problems('select id "n" from users order by n;')).toEqual([]);
+    expect(problems('select "id" "n" from users order by n;')).toEqual([]);
+    expect(problems("select email, id n from users group by email having n > 1;")).toEqual([]);
   });
 
   it("leaves names alone when it cannot judge them", () => {
