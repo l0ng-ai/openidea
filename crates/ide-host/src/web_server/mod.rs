@@ -6,6 +6,7 @@
 
 pub mod commands;
 
+use crate::coalesce::{Room, WindowSinks};
 use crate::plugins::remote::{RemotePluginLanguages, SYNC_COMMAND};
 use crate::rpc::{self, ChannelSignal, Dispatcher, ServerInfo};
 use crate::{Host, HostConfig};
@@ -197,6 +198,11 @@ impl SessionOut {
         true
     }
 
+    /// Whether what can wait should be sent now (see `ide_jsonrpc::Peer::has_write_room`).
+    fn has_room(&self) -> bool {
+        self.stop.is_cancelled() || self.slots.available_permits() > WS_WRITE_SLOTS / 2
+    }
+
     /// Reserves `bytes` against the session budget. Overflow cancels the session.
     fn acquire(&self, bytes: usize) -> Option<tokio::sync::OwnedSemaphorePermit> {
         if self.stop.is_cancelled() {
@@ -276,6 +282,22 @@ impl WebEventHub {
     fn sink_for(self: &Arc<Self>, window: String) -> SharedSink {
         Arc::new(HubSink { hub: self.clone(), window })
     }
+
+    fn has_room(&self, window: &str) -> bool {
+        self.subscribers.read().get(window).is_none_or(|list| list.iter().all(|(_, tx)| tx.has_room()))
+    }
+
+    /// [`Self::sink_for`] for every window, with diagnostics that wait while the window's
+    /// browser has a busy queue (see [`crate::coalesce`]).
+    fn window_sinks(hub: &Arc<Self>, runtime: tokio::runtime::Handle) -> WindowSinks {
+        let hub = hub.clone();
+        WindowSinks::new(runtime, move |window| {
+            let sink = hub.sink_for(window.to_owned());
+            let (hub, window) = (hub.clone(), window.to_owned());
+            let room: Room = Box::new(move || hub.has_room(&window));
+            (sink, room)
+        })
+    }
 }
 
 struct HubSink {
@@ -333,14 +355,14 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
     languages.attach_plugins(plugin_languages.store().clone());
 
     let hub = Arc::new(WebEventHub::default());
-    let sink_hub = hub.clone();
+    let sinks = WebEventHub::window_sinks(&hub, tokio::runtime::Handle::current());
     let host = Arc::new(Host::new(HostConfig {
         config_dir: config_dir.clone(),
         local_data_dir: data_dir.clone(),
         data_dir,
         languages,
         syntax: Arc::default(),
-        sink_for: Box::new(move |window| sink_hub.sink_for(window.to_owned())),
+        sink_for: Box::new(move |window| sinks.sink(window)),
         owner: |w| w,
         runtime: tokio::runtime::Handle::current(),
         project_environment: true,
@@ -2782,5 +2804,70 @@ mod tests {
         }
         write.await.unwrap();
         assert_eq!(received, vec![b'x'; len]);
+    }
+
+    /// The sink web mode gives a window.
+    fn sink_under_test(hub: &Arc<WebEventHub>) -> SharedSink {
+        WebEventHub::window_sinks(hub, tokio::runtime::Handle::current()).sink("main")
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_diagnostics_does_not_disconnect_a_slow_browser() {
+        const FILES: usize = 5_000;
+        let tmp = tempfile::tempdir().unwrap();
+        let hub = Arc::new(WebEventHub::default());
+        let host = Arc::new(Host::new(HostConfig::for_test(tmp.path())));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let state = Arc::new(ServerState {
+            host,
+            dispatcher: Dispatcher::default(),
+            shell: Arc::new(commands::WebShellState::new(tmp.path(), None, false)),
+            hub: hub.clone(),
+            web_dir: tmp.path().to_path_buf(),
+            base_path: None,
+            auth_token: None,
+            credentials: None,
+            login_attempts: LoginAttempts::default(),
+            session: "test-session".into(),
+            instance: "test-instance".into(),
+            shutdown: shutdown_rx,
+        });
+
+        let (client_io, server_io) = tokio::io::duplex(64);
+        let session = tokio::spawn(serve_ws_session(server_io, state));
+        let mut client = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+        client.send(WsMessage::Text(json!({ "type": "hello", "window": "main" }).to_string().into())).await.unwrap();
+        let ready: Value = serde_json::from_str(&next_text(&mut client).await).unwrap();
+        assert_eq!(ready["type"], "ready");
+
+        let sink = sink_under_test(&hub);
+        for file in 0..FILES {
+            sink.emit(IdeEvent::Diagnostics {
+                path: format!("/p/{file}.rs").as_str().into(),
+                source: "rust-analyzer".into(),
+                items: Vec::new(),
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(window_subscribers(&hub, "main"), 1, "a client that is only slow was disconnected");
+
+        let mut received = HashSet::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while received.len() < FILES {
+                let message: Value = serde_json::from_str(&next_text(&mut client).await).unwrap();
+                if message["type"] != "event" {
+                    continue;
+                }
+                let event: IdeEvent = serde_json::from_value(message["event"].clone()).unwrap();
+                if let IdeEvent::Diagnostics { path, .. } = event {
+                    received.insert(path);
+                }
+            }
+        })
+        .await
+        .expect("diagnostics of every file");
+        drop(client);
+        drop(shutdown_tx);
+        session.abort();
     }
 }

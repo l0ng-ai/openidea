@@ -169,7 +169,7 @@ function delegated(
   id: string,
   arg: unknown,
   label: string,
-  extra: { icon?: string; shortcut?: string } = {},
+  extra: { icon?: string; shortcut?: string; shortcutAction?: string } = {},
 ): MenuItem | null {
   if (!getAction(id)) return null;
   return { id, label, ...extra, shortcut: extra.shortcut ?? shortcutLabel(id), run: () => void delegate(id, arg) };
@@ -491,7 +491,7 @@ export function contextMenuItems(
     push(
       delegated(compare.action, compare.arg, compare.label, {
         icon: "diff",
-        shortcut: keyLabel("project.compareWith"),
+        shortcutAction: "project.compareWith",
       }),
     );
   const editorPath = getContext().editorPath;

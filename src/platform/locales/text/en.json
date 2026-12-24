@@ -4313,6 +4313,7 @@
   "No token counts reported": "No token counts reported",
   "No tool calls recorded in this window.": "No tool calls recorded in this window.",
   "No tracked tasks yet.": "No tracked tasks yet.",
+  "No tracking branch": "No tracking branch",
   "No unchanged files are opened": "No unchanged files are opened",
   "No unit test task runs {className}. Run a test in src/androidTest from the editor: it needs a device.": "No unit test task runs {className}. Run a test in src/androidTest from the editor: it needs a device.",
   "No unused MCP overhead": "No unused MCP overhead",

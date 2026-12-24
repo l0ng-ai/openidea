@@ -30,6 +30,27 @@ describe("usages", () => {
     expect(groups[0]!.usages[0]!.text).toBe("");
     expect(trimPreview(groups[1]!.usages[1]!)).toEqual({ text: "const x = foo();", textCol: 2, from: 10, to: 13 });
   });
+
+  it("groups the same usages from whole-file lines and from only the needed lines", () => {
+    const locs = [loc("/p/b.ts", 1, 12, 15), loc("/p/a.ts", 4, 0, 3), loc("/p/b.ts", 0, 0, 0)];
+    const whole = new Map<string, string[] | null>([
+      ["/p/b.ts", ["", "  const x = foo();", "unused"]],
+      ["/p/a.ts", null],
+    ]);
+    const needed = new Map<string, string[] | null>([
+      [
+        "/p/b.ts",
+        (() => {
+          const lines: string[] = [];
+          lines[0] = "";
+          lines[1] = "  const x = foo();";
+          return lines;
+        })(),
+      ],
+      ["/p/a.ts", null],
+    ]);
+    expect(groupUsages(locs, needed)).toEqual(groupUsages(locs, whole));
+  });
 });
 
 describe("serversSummary", () => {

@@ -10,6 +10,7 @@ mod build_problems;
 pub mod catalogue;
 pub mod clients;
 pub(crate) mod clone;
+pub mod coalesce;
 #[cfg(unix)]
 pub mod daemon;
 pub mod data_dirs;
