@@ -47,15 +47,6 @@ brew install --cask l0ng-ai/tap/openidea
 
 <div dir="rtl">
 
-## الرعاة
-
-<table>
-  <tr>
-    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="150"></a></td>
-    <td>شكرًا لـ <strong>HuaLongAI</strong> على رعاية هذا المشروع!<br>HuaLongAI خدمة وسيطة (relay) مستقرة وفعّالة لواجهات API الخاصة بنماذج Codex وDeepSeek وClaude، توفّر وصولًا مباشرًا بنسبة 100% إلى المصادر الرسمية، ونماذج غير منقوصة، ومستوى خدمة (SLA) يتجاوز متوسطه 99.2%. وتقدّم فوترة شفافة على مستوى الرمز (token) يمكنك التحقق منها سطرًا بسطر، إضافة إلى عقود للمؤسسات وفواتير. <a href="https://openidea.hualong-ai.com/">سجّل عبر OpenIDEA لتحصل على رصيد مجاني بقيمة دولارين ($2).</a></td>
-  </tr>
-</table>
-
 ## قياس الأداء
 
 فتح مشروع [freqtrade](https://github.com/freqtrade/freqtrade) (بلغة Python، نحو 770 ملفًا)

@@ -41,15 +41,6 @@ macOS では Homebrew を使ってインストールすることもできます�
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-## スポンサー
-
-<table>
-  <tr>
-    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="150"></a></td>
-    <td><strong>HuaLongAI</strong> による本プロジェクトへのスポンサーシップに感謝します！<br>HuaLongAI は Codex、DeepSeek、Claude モデル向けの安定した高効率 API リレーサービスで、公式ソースへの 100% 直接アクセス、劣化のないモデル、99.2% 以上の平均 SLA を提供しています。1 行単位で確認可能な透明性の高いトークン従量課金に加え、法人契約や請求書発行にも対応しています。<a href="https://openidea.hualong-ai.com/">OpenIDEA 経由で登録すると $2 分の無料クレジットを獲得できます。</a></td>
-  </tr>
-</table>
-
 ## ベンチマーク
 
 キャッシュが温まった状態で [freqtrade](https://github.com/freqtrade/freqtrade)（Python、約 770 ファイル）を
