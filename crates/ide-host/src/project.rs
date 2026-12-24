@@ -1000,6 +1000,7 @@ impl Host {
                     watched_files_changed(&lsp, batch);
                     if composer_changed(&root, changed.iter().chain(&batch.removed))
                         || ts_config_changed(changed.iter().chain(&batch.removed))
+                        || cargo_manifest_changed(changed.iter().chain(&batch.removed))
                     {
                         lsp.reconfigure_soon();
                     }
@@ -3778,6 +3779,7 @@ fn content_root_watcher(
             // A workspace member's PHP language level follows its own composer.json.
             if composer_changed(&root, changed.iter().chain(&batch.removed))
                 || ts_config_changed(changed.iter().chain(&batch.removed))
+                || cargo_manifest_changed(changed.iter().chain(&batch.removed))
             {
                 lsp.reconfigure_soon();
             }
@@ -3816,6 +3818,11 @@ fn ts_config_changed<'a>(mut paths: impl Iterator<Item = &'a PathBuf>) -> bool {
             && (name.starts_with("tsconfig") || name.starts_with("jsconfig"))
             && name.ends_with(".json")
     })
+}
+
+/// A Cargo.toml changed: rust-analyzer's configuration names the features it has (`languages.rust.cargoFeatures`).
+fn cargo_manifest_changed<'a>(mut paths: impl Iterator<Item = &'a PathBuf>) -> bool {
+    paths.any(|p| p.file_name().is_some_and(|name| name == "Cargo.toml"))
 }
 
 /// Whether the `composer.json` of `root` is among `paths`: the PHP language level follows it
@@ -5610,7 +5617,7 @@ mod agent_worktree_tests {
 
 #[cfg(test)]
 mod composer_tests {
-    use super::{composer_changed, ts_config_changed};
+    use super::{cargo_manifest_changed, composer_changed, ts_config_changed};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -5622,6 +5629,13 @@ mod composer_tests {
         for no in ["/p/package.json", "/p/tsconfig.ts", "/p/node_modules/x/tsconfig.json"] {
             assert!(!changed(no), "{no}");
         }
+    }
+
+    #[test]
+    fn a_manifest_of_any_crate_counts() {
+        let changed = |p: &str| cargo_manifest_changed([PathBuf::from(p)].iter());
+        assert!(changed("/p/Cargo.toml") && changed("/p/crates/a/Cargo.toml"));
+        assert!(!changed("/p/Cargo.lock") && !changed("/p/Cargo.toml/x") && !changed("/p/rust-toolchain.toml"));
     }
 
     #[test]

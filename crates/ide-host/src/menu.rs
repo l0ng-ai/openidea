@@ -886,6 +886,8 @@ pub fn spec(os: Os) -> Vec<Entry> {
             ],
         ),
         SEP,
+        sub("xmlActions", "XML Actions", vec![act("xml.generateDtd", "Generate DTD from XML File")]),
+        SEP,
         act("vim.toggle", "Vim"),
         Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS),
     ];

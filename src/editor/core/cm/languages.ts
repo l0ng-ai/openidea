@@ -187,6 +187,10 @@ const OWN_MODES = [
     load: async () => new LanguageSupport((await import("./cmake")).cmakeLanguage),
   }),
   LanguageDescription.of({
+    name: "Dockerfile",
+    load: () => import("./dockerfile").then((m) => new LanguageSupport(m.dockerfileLanguage)),
+  }),
+  LanguageDescription.of({
     name: "AsciiDoc",
     extensions: ["adoc", "asciidoc"],
     load: () => import("./asciidoc").then((m) => new LanguageSupport(m.asciidocLanguage)),
@@ -309,6 +313,7 @@ const OWN_MODES = [
     load: () => import("./freemarker").then((m) => m.freemarker()),
   }),
   LanguageDescription.of({ name: "JSP", load: () => import("./jsp").then((m) => m.jsp()) }),
+  LanguageDescription.of({ name: "GSP", load: () => import("./gsp").then((m) => m.gsp()) }),
   LanguageDescription.of({
     name: "Razor",
     alias: ["razor", "cshtml", "aspnetcorerazor"],

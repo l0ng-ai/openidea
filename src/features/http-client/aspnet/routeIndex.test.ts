@@ -138,6 +138,22 @@ describe("the request address", () => {
     expect(applicationUrl(JSON.stringify({ profiles }))).toBe(expected);
   });
 
+  it("reads a settings file with comments and trailing commas", () => {
+    const settings = `// Local profiles
+{
+  "profiles": {
+    // "old": { "commandName": "Project", "applicationUrl": "http://localhost:1" },
+    "http": {
+      "commandName": "Project", /* Kestrel */
+      "applicationUrl": "https://localhost:7180;http://localhost:5180",
+    },
+  },
+}
+`;
+    expect(applicationUrl(settings)).toBe("http://localhost:5180");
+    expect(applicationUrl(settings.replaceAll("\n", "\r\n"))).toBe("http://localhost:5180");
+  });
+
   it("is null for a settings file that doesn't parse", () => {
     expect(applicationUrl("{ nope")).toBeNull();
   });

@@ -53,7 +53,9 @@ const FRAME_SCOPES = new Set([
   "ClassExpression",
 ]);
 const MODULE_SCOPES = new Set(["Program", "Script", "SourceFile"]);
-const NOT_CODE = /comment|string|regexp/i;
+/** Where a quote is not the start of a literal: `don't`, `/'/`, `'static`, `'outer:`, `1'000`. */
+const PLAIN_QUOTE = /comment|regexp|^(Lifetime|LoopLabel|JSXText|Number)$/i;
+const NOT_CODE = new RegExp(`string|${PLAIN_QUOTE.source}`, "i");
 
 function frameAt(tree: Tree, pos: number): SyntaxNode | null {
   for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
@@ -71,6 +73,13 @@ function inFrame(tree: Tree, pos: number, frame: SyntaxNode | null): boolean {
   return frame === null;
 }
 
+function opensLiteral(tree: Tree, pos: number): boolean {
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, 1); node; node = node.parent) {
+    if (PLAIN_QUOTE.test(node.name)) return false;
+  }
+  return true;
+}
+
 function frameIdentifiers(
   text: string,
   from: number,
@@ -79,7 +88,8 @@ function frameIdentifiers(
   values: Record<string, string>,
 ): string[] {
   const names = new Set<string>();
-  for (const { name, offset } of identifierOccurrences(text)) {
+  const quotes = tree ? (offset: number) => opensLiteral(tree, from + offset) : undefined;
+  for (const { name, offset } of identifierOccurrences(text, quotes)) {
     if (!Object.hasOwn(values, name) || names.has(name)) continue;
     if (!tree || inFrame(tree, from + offset, frame)) names.add(name);
   }
