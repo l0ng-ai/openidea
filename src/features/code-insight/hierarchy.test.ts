@@ -664,6 +664,35 @@ describe("a type hierarchy opened where a type is used", () => {
     expect(useHierarchy.getState().root).toMatchObject({ name: "Store", path: "/p/Orders$Store.java" });
   });
 
+  it("moves a root jdtls gives no place to its declaration once the tree is shown", async () => {
+    const path = "jdt://contents/lib.jar/p/Orders.java?=demo/lib%5C/lib.jar%3Cp%28Orders.class";
+    typeRoot = () => ({ ...declared("Orders"), path, selectionRange: range(0, 0, 0, 0) });
+    let outlined: (items: OutlineItem[]) => void = () => {};
+    docOutline = () => new Promise((resolve) => (outlined = resolve));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await open(4, "Orders");
+      expect(shown()).toEqual([path, "Orders", ["SqlOrderStore"]]);
+      // Nobody waits for it: a class slow to decompile still gets its line.
+      await vi.advanceTimersByTimeAsync(10_000);
+      vi.useRealTimers();
+      expect(useHierarchy.getState().root).toMatchObject({ line: 0, col: 0 });
+      outlined(OUTLINE);
+      const at = OUTLINE[0]!.selection_range.start;
+      await vi.waitFor(() => expect(useHierarchy.getState().root).toMatchObject({ path, ...at }));
+      // Another type's tree is shown by the time the outline comes.
+      await open(4, "Orders");
+      typeRoot = () => declared("Shop");
+      await open(9, "Shop");
+      outlined(OUTLINE);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(useHierarchy.getState().root).toMatchObject({ path: "/p/Shop.java", line: 3, col: 17 });
+    } finally {
+      vi.useRealTimers();
+      docOutline = outlineOf;
+    }
+  });
+
   it.each([
     ["the type", (pos: { line: number }) => declared(nameAt(pos))],
     ["only its subtypes", () => null],
