@@ -2172,11 +2172,23 @@ export function usagesStatusText(count: number, name: string, toggleKeys: string
   return `${count} ${count === 1 ? "usage" : "usages"} of ${name} found (${again}Escape to remove all highlighting)`;
 }
 
+/**
+ * Whether the caret is still where it was and sits in one of the highlights currently shown: a
+ * later empty or failed lookup at the same position must not blink them off (#13466).
+ */
+function stillOnShownHighlight(view: EditorView, doc: Text, head: number): boolean {
+  const st = view.state.field(highlightField, false);
+  return (
+    view.state.doc === doc &&
+    view.state.selection.main.head === head &&
+    !!st?.ranges.some(({ from, to }) => from <= head && head <= to)
+  );
+}
+
 function clearHighlights(view: EditorView) {
   view.dispatch({ effects: setHighlights.of({ items: [], sticky: false }) });
   if (useUsagesStatus.getState().owner === view) setUsagesStatus(null, null);
 }
-
 /** IDEA's status bar text while Find Usages in File shows its occurrences. */
 export function usagesInFileStatusText(count: number): string {
   return count === 1 ? tx("1 usage in file") : tx`${count} usages in file`;
@@ -2455,6 +2467,9 @@ async function fetchHighlights(view: EditorView, sticky: boolean) {
   if (result.kind === "stale") return;
   if (result.kind === "lsp") {
     if (sticky && !result.items.length) showHint(view, "No usages found in file");
+    // A server that analyses asynchronously can answer empty again right after it found the usages
+    // (PHPantom on `use` imports): keep what is shown instead of blinking it off (#13466).
+    if (!sticky && !result.items.length && stillOnShownHighlight(view, state.doc, head)) return;
     apply(result.items);
     return;
   }
@@ -2465,8 +2480,9 @@ async function fetchHighlights(view: EditorView, sticky: boolean) {
   }
   if (result.error) reportLspError(view, result.error, sticky);
   else if (sticky) showHint(view, NO_SERVER);
-  // Drop stale marks from an earlier caret position.
-  if (view.state.field(highlightField).ranges.length) apply([]);
+  // Drop stale marks from an earlier caret position, unless they still cover the caret and the
+  // answer just failed or came back empty at the same spot (#13466).
+  if (view.state.field(highlightField).ranges.length && !stillOnShownHighlight(view, state.doc, head)) apply([]);
 }
 
 /** ⌘⇧F7: highlight usages of the symbol at the caret until Escape; again on a highlighted usage removes them. */
