@@ -161,12 +161,7 @@ fn secure_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn auth_proof(
-    secret: &[u8; 32],
-    label: &[u8],
-    parent_challenge: &[u8; 32],
-    helper_challenge: &[u8; 32],
-) -> [u8; 32] {
+fn auth_proof(secret: &[u8; 32], label: &[u8], parent_challenge: &[u8; 32], helper_challenge: &[u8; 32]) -> [u8; 32] {
     let mut data = Vec::with_capacity(label.len() + 64);
     data.extend_from_slice(label);
     data.extend_from_slice(parent_challenge);
@@ -676,7 +671,8 @@ fn helper_main(port: u16, secret_path: &Path) -> i32 {
     let request: LaunchRequest = match serde_json::from_str(&request_line) {
         Ok(request) => request,
         Err(e) => {
-            let _ = send_response(&mut stream, &HelperResponse { pid: None, error: Some(format!("invalid request: {e}")) });
+            let _ =
+                send_response(&mut stream, &HelperResponse { pid: None, error: Some(format!("invalid request: {e}")) });
             return 1;
         }
     };
@@ -1173,9 +1169,7 @@ mod tests {
         std::thread::spawn(move || {
             let _ = tx.send(helper.join().unwrap());
         });
-        let code = rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("helper did not exit after the IDE disconnected");
+        let code = rx.recv_timeout(Duration::from_secs(10)).expect("helper did not exit after the IDE disconnected");
         assert_eq!(code, 0);
         assert!(started.elapsed() < Duration::from_secs(8), "child tree was not terminated promptly");
     }
