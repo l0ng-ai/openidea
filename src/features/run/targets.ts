@@ -33,6 +33,7 @@ import {
   type SpecName,
 } from "./minitestSpecs";
 import { withNodeTestNamePattern } from "./testing/nodeTest";
+import { cargoBenchArgs } from "./testing/cargoRerun";
 import { cypressSelection, cypressSpecs } from "./testing/cypress";
 
 export type TargetKind = "main" | "test" | "suite" | "generate";
@@ -65,6 +66,8 @@ export interface RunTarget {
   rubyTest?: string;
   /** C++: regexp source over the full names of the tests a parameterized, typed or template test registers. */
   cppInstances?: string;
+  /** Rust: a `#[bench]` function, or a module whose tests are all benchmarks (run with `cargo bench`). */
+  bench?: boolean;
   pest?: boolean;
   /** JVM: a JUnit `@Test` method (sbt's JUnit interfaces select one test by its name). */
   junit?: boolean;
@@ -114,6 +117,7 @@ function rustModulePrefix(relPath: string): string[] {
 }
 
 const RUST_TEST_ATTR = /^#\[(?:(?:[\w:]+::)?(?:test|rstest)|test_case(?:::\w+)?)\s*[\](]/;
+const RUST_BENCH_ATTR = /^#\[\s*bench\s*\]/;
 const RUST_FN = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/;
 /** The start of an item, which no line inside an attribute's arguments looks like. */
 const RUST_ITEM =
@@ -136,6 +140,7 @@ function rustTargets(
   const mods: Array<{ name: string; depth: number }> = [];
   let depth = 0;
   let pendingTest = false;
+  let pendingBench = false;
   let pendingCfgTest = false;
   /** Unclosed `[` of an attribute that spans lines. */
   let brackets = 0;
@@ -149,6 +154,7 @@ function rustTargets(
     let item = trimmed;
     while (brackets > 0 || item.startsWith("#[")) {
       if (!brackets && RUST_TEST_ATTR.test(item)) pendingTest = true;
+      if (!brackets && RUST_BENCH_ATTR.test(item)) pendingBench = true;
       if (!brackets && /^#\[cfg\(test\)\]/.test(item)) pendingCfgTest = true;
       let end = 0;
       while (end < item.length) {
@@ -163,18 +169,23 @@ function rustTargets(
     const mod = RUST_MOD.exec(item);
     if (fn) {
       const modPath = [...prefix, ...mods.map((m) => m.name)];
-      if (pendingTest) out.push({ line: i, kind: "test", name: fn[1]!, path: [...modPath, fn[1]!] });
+      const test = { line: i, kind: "test" as const, name: fn[1]!, path: [...modPath, fn[1]!] };
+      if (pendingBench) out.push({ ...test, bench: true });
+      else if (pendingTest) out.push(test);
       else if (fn[1] === "main" && depth === 0 && main) out.push({ line: i, kind: "main", name: "main", path: [] });
       pendingTest = false;
+      pendingBench = false;
       pendingCfgTest = false;
     } else if (mod) {
       const modPath = [...prefix, ...mods.map((m) => m.name), mod[1]!];
       if (pendingCfgTest || mod[1] === "tests") out.push({ line: i, kind: "suite", name: mod[1]!, path: modPath });
       mods.push({ name: mod[1]!, depth });
       pendingTest = false;
+      pendingBench = false;
       pendingCfgTest = false;
     } else if (RUST_ITEM.test(item) || (item && item === trimmed && !item.startsWith("//"))) {
       pendingTest = false;
+      pendingBench = false;
       if (!/^#/.test(item)) pendingCfgTest = false;
     }
     for (const ch of line) {
@@ -185,12 +196,15 @@ function rustTargets(
       }
     }
   }
-  // A suite that contains no tests is noise.
-  return out.filter(
-    (t) =>
-      t.kind !== "suite" ||
-      out.some((o) => o.kind === "test" && o.path.length > t.path.length && t.path.every((p, k) => o.path[k] === p)),
-  );
+  return out.flatMap((t) => {
+    if (t.kind !== "suite") return [t];
+    const tests = out.filter(
+      (o) => o.kind === "test" && o.path.length > t.path.length && t.path.every((p, k) => o.path[k] === p),
+    );
+    // A suite that contains no tests is noise.
+    if (!tests.length) return [];
+    return [tests.every((o) => o.bench) ? { ...t, bench: true } : t];
+  });
 }
 
 const PHP_STRING = /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g;
@@ -785,7 +799,9 @@ export function jsNamePattern(target: RunTarget, separator = " "): string {
   const pattern = target.path
     // `test.each` placeholders (%s, $name, $user.name, ${…}) match anything.
     .map((name) => escapeRegExp(name).replace(/%[sdifjo#p]|\\\$\\\{[^}]*\\\}|\\\$\w+(?:\\\.\w+)*/g, ".*"))
-    .join(separator);
+    .join(separator)
+    // A NUL can't be passed in an argument, nor a line break to npm's `.cmd` script on Windows.
+    .replace(/\p{Cc}/gu, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
   return target.kind === "suite" ? `^${pattern}` : `^${pattern}$`;
 }
 
@@ -893,8 +909,12 @@ export function targetConfig(
     detected: true,
   });
   // Cypress has no name filter of its own: `@cypress/grep` reads the full title (see `testing/cypress.ts`).
-  if (frameworkFor(file) === "cypress")
-    return { ...named([]), ...cypressSelection(file, cypressSpecs(file.args), { grep: [target.path.join(" ")] }) };
+  if (frameworkFor(file) === "cypress") {
+    const title = target.path.join(" ");
+    // An environment variable can't hold a NUL.
+    if (title.includes("\0")) return null;
+    return { ...named([]), ...cypressSelection(file, cypressSpecs(file.args), { grep: [title] }) };
+  }
   // Playwright selects by declaration line (`file:line`), which also covers a describe block.
   if (frameworkFor(file) === "playwright") return named(withLast(file.args, (f) => `${f}:${target.line + 1}`));
   // node:test selects by full name, through NODE_OPTIONS (see `nodeTest.ts`).
@@ -989,7 +1009,14 @@ export function targetConfig(
     }
     case "cargo": {
       const path = target.path.join("::");
-      return named(target.kind === "suite" ? [...file.args, "--", `${path}::`] : [...file.args, "--", path, "--exact"]);
+      const filter = target.kind === "suite" ? [`${path}::`] : [path, "--exact"];
+      if (!target.bench) return named([...file.args, "--", ...filter]);
+      // A folder of that name inside `src` holds modules.
+      const [, dir, binary] = /^(?!(?:.*\/)?src\/)(?:.*\/)?(benches|tests)\/([^/]+)\.rs$/.exec(relPath) ?? [];
+      const only = binary ? [dir === "tests" ? "--test" : "--bench", binary] : [];
+      const args = [...cargoBenchArgs(file.args), ...only, "--", ...filter];
+      const config = named(args);
+      return { ...config, id: `${config.id}:bench`, debugAdapter: null };
     }
     case "gradle":
       return named(

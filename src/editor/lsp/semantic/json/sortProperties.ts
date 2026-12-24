@@ -10,10 +10,12 @@ import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 
 /** The light bulb parses the text after each pause in typing, on the UI thread. */
-const MAX_CHARS = 1_000_000;
+export const MAX_CHARS = 1_000_000;
 
 interface JsonProperty {
   name: string;
+  nameFrom: number;
+  valueFrom: number;
   /** Its text with the comment lines right above it, up to the value and block comments before the comma. */
   from: number;
   to: number;
@@ -26,7 +28,7 @@ interface JsonProperty {
   children: JsonObject[];
 }
 
-interface JsonObject {
+export interface JsonObject {
   from: number;
   to: number;
   properties: JsonProperty[];
@@ -136,11 +138,13 @@ function parseObjects(text: string): JsonObject[] {
     for (;;) {
       const from = skipToLead();
       if (text[pos] === "}") break;
+      const nameFrom = pos;
       const name = nameOf(string() || match(WORD) || fail());
       skipTrivia();
       if (text[pos] !== ":") fail();
       pos++;
       skipTrivia();
+      const valueFrom = pos;
       const children: JsonObject[] = [];
       value(children);
       let to = pos;
@@ -164,7 +168,7 @@ function parseObjects(text: string): JsonObject[] {
       else fail();
       const tailFrom = pos;
       const cutsLine = skipLineEnd();
-      found.properties.push({ name, from, to, tailFrom, tailTo: pos, cutsLine, children });
+      found.properties.push({ name, nameFrom, valueFrom, from, to, tailFrom, tailTo: pos, cutsLine, children });
       if (!comma) {
         skipTrivia();
         break;
@@ -179,7 +183,7 @@ function parseObjects(text: string): JsonObject[] {
   return roots;
 }
 
-const childrenOf = (object: JsonObject) => object.properties.flatMap((p) => p.children);
+export const childrenOf = (object: JsonObject) => object.properties.flatMap((p) => p.children);
 
 /** The object at `from`, or with a selection every object it touches inside the one around it. */
 function objectsAt(roots: JsonObject[], from: number, to: number): Set<JsonObject> {
@@ -255,7 +259,7 @@ function movedCaret(
 const parsed = new WeakMap<Text, { text: string; roots: JsonObject[] }>();
 
 /** The objects of `doc`, none when it can't be parsed; kept until the next edit, as the bulb asks on each caret move. */
-function objectsOf(doc: Text): { text: string; roots: JsonObject[] } {
+export function objectsOf(doc: Text): { text: string; roots: JsonObject[] } {
   let found = parsed.get(doc);
   if (!found) {
     const text = doc.toString();
