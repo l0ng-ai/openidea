@@ -39,10 +39,12 @@ export function csharpTargets(text: string): RunTarget[] {
       test = false;
     } else if (match[4]) {
       if (/[\w)?]/.test(code[match.index - 1] ?? "")) continue; // an index, `all[Kind.Test]`
-      let names = code.slice(match.index, match.index + value.length);
+      let names = code.slice(match.index + 1, match.index + value.length - 1);
       for (let all = ""; all !== names;) [all, names] = [names, names.replace(/\([^()]*\)/g, "")];
+      names = names.replace(/<[^<>]*>|\([\s\S]*/g, ""); // type arguments, and arguments with an unpaired bracket
+      // xUnit is extended by deriving from `Fact` and `Theory`: `[SkippableFact]`, `[WpfTheory]`, a project's own `[DockerFact]`.
       test ||=
-        /[[.,\s](?:Fact|Theory|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod|UnityTest)(?:Attribute)?\b/.test(
+        /(?:^|[.,\s])(?:(?:[A-Z]\w*)?(?:Fact|Theory)|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod|UnityTest)(?:Attribute)?\s*(?:[,[]|$)/.test(
           names,
         );
     } else if (match[5]) {

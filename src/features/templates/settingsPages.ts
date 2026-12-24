@@ -1,7 +1,7 @@
 import { lazyComponent } from "@/ui";
 import { registerSettingsPages } from "@/workbench/contributions";
 
-/** Live / postfix / file template pages (also used by the Settings window). */
+/** Live / postfix / Emmet / file template pages (also used by the Settings window). */
 export function activateSettingsPages(): () => void {
   return registerSettingsPages([
     {
@@ -20,6 +20,33 @@ export function activateSettingsPages(): () => void {
       order: 7,
       keywords: ["postfix", "template", ".if", ".var", ".for"],
       component: lazyComponent(() => import("./settings/PostfixPage").then((m) => m.PostfixPage)),
+    },
+    {
+      // IDEA: Editor › General › Emmet.
+      id: "editor.general.emmet",
+      title: "Emmet",
+      group: "Editor",
+      order: 11,
+      keywords: [
+        "emmet",
+        "abbreviation",
+        "expand abbreviation",
+        "zen coding",
+        "html",
+        "css",
+        "scss",
+        "less",
+        "sass",
+        "jsx",
+        "tsx",
+        "markup",
+        "stylesheet",
+        "tab",
+        "enter",
+        "unknown properties",
+        "snippet",
+      ],
+      component: lazyComponent(() => import("./settings/EmmetPage").then((m) => m.EmmetPage)),
     },
     {
       id: "editor.fileTemplates",

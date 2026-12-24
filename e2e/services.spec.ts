@@ -1767,3 +1767,68 @@ test("Exec… runs a typed command in the container, or one run before", async (
       [...prefix, "ls", "-la", "/my dir"],
     ]);
 });
+
+test("Create Container… runs the image under a name no container has", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const snapshot = {
+      availability: { kind: "ready", clientVersion: "27.3.1", serverVersion: "27.3.1", context: null },
+      executable: "/usr/local/bin/docker",
+      containers: [
+        {
+          id: "c1",
+          name: "postgres",
+          image: "postgres:16",
+          state: "running",
+          status: "Up",
+          ports: "",
+          composeFiles: [],
+        },
+      ],
+      images: [{ id: "sha256:0a1b2c", repository: "postgres", tag: "16", size: "432MB", createdSince: "2 weeks ago" }],
+      volumes: [],
+      networks: [],
+      errors: [],
+    };
+    const settings = { connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }], registries: [] };
+    window.__ipc.handlers.docker_settings = () => settings;
+    window.__ipc.handlers.docker_snapshot = () => snapshot;
+    window.__ipc.handlers.docker_inspect = () => "[]";
+    window.__ipc.handlers.docker_events = () => new Promise(() => {});
+    window.__ipc.handlers.docker_run_env = () => ({ DOCKER_HOST: "tcp://box.example.com:2375" });
+    window.__ipc.handlers.cancel_request = () => null;
+    window.__ipc.handlers.run_start = ({ config }) => ({ id: 1, configId: (config as { id: string }).id, pid: 1 });
+    const storeModule = "/src/features/services/store.ts";
+    const treeModule = "/src/features/services/tree.ts";
+    const { useServices } = await import(/* @vite-ignore */ storeModule);
+    const { useServicesTree } = await import(/* @vite-ignore */ treeModule);
+    useServices.setState({
+      settings,
+      conns: { local: { snapshot, loading: false, error: null } },
+      detailTab: "dashboard",
+    });
+    useServicesTree.setState({ expanded: new Set(["docker:local", "docker:local:group:images"]) });
+  });
+  await page.keyboard.press("Meta+8");
+  await page.getByRole("treeitem", { name: /^postgres/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Create Container…", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Create Container" });
+  const name = dialog.getByLabel("Container name");
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("postgres-2");
+  await name.fill("postgres");
+  await expect(dialog.getByRole("alert")).toHaveText("A container named 'postgres' already exists.");
+  await expect(dialog.getByRole("button", { name: "Run" })).toBeDisabled();
+  await name.fill("orders-db");
+  await dialog.getByLabel("Bind ports").fill("5432:5432");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect.poll(async () => (await ipcCalls(page, "run_start")).length).toBe(1);
+  expect((await ipcCalls(page, "run_start"))[0]).toMatchObject({
+    config: {
+      name: "orders-db",
+      command: "docker run -d --name orders-db -p 5432:5432 postgres:16",
+      env: { DOCKER_HOST: "tcp://box.example.com:2375" },
+    },
+  });
+});

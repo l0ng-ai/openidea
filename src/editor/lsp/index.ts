@@ -29,7 +29,7 @@ import { registerKeyClaim } from "@/platform/keymap";
 import { completionExtension, lookupTabClaim } from "./completion";
 import { inplaceRenameExtension } from "./inplaceRename";
 import { diagnosticsExtension, installDiagnosticsEvents } from "./diagnostics";
-import { hoverExtension } from "./hover";
+import { hoverExtension, installDocumentationAutoUpdate } from "./hover";
 import { parameterTabKeys, signatureExtension } from "./signature";
 import { navigationExtension, workingCopyNavigation } from "./navigation";
 import { intentionsExtension, registerClientCommand } from "./intentions";
@@ -68,6 +68,8 @@ import {
   recursionGutter,
   lambdaGutter,
   springBeanGutter,
+  PythonCreateTestDialog,
+  PYTHON_CREATE_TEST_DIALOG_ID,
 } from "@/editor/navigation";
 import {
   ChangeSignatureDialog,
@@ -204,6 +206,7 @@ export function activate(): () => void {
     installDiagnosticsEvents(),
     installAvailabilityEvents(),
     installConfigurationNavigationEvents(),
+    installDocumentationAutoUpdate(),
     registerEditorContribution({
       id: "lsp",
       order: 50,
@@ -235,6 +238,7 @@ export function activate(): () => void {
     registerOverlay({ id: "editor-lsp.extractInterfaceDialog", component: ExtractInterfaceDialog }),
     registerOverlay({ id: "editor-lsp.pythonMoveDialog", component: PythonMoveDialog }),
     registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
+    registerOverlay({ id: PYTHON_CREATE_TEST_DIALOG_ID, component: PythonCreateTestDialog }),
     registerOverlay({
       id: "editor-lsp.goTypeFromJson",
       component: lazyWhen(useTypeFromJsonOpen, () =>

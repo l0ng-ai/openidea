@@ -95,8 +95,10 @@ export interface CellReveal {
   selection?: { line: number; col: number };
   /** Where the cell lands in the viewport: at the top, or scrolled only as far as needed. */
   align?: "start" | "auto";
-  /** What takes focus: the cell's text (default), or the cell itself, selected without editing it. */
+  /** What is shown: the cell's text (default), or the cell itself, selected without editing it. */
   target?: "cell";
+  /** Whether showing it takes keyboard focus (default); false keeps focus where it is, as in Structure selection. */
+  focus?: boolean;
   /** The only editor to act on it; every one when absent. */
   view?: NotebookView;
   seq: number;
@@ -393,7 +395,7 @@ export class NotebookSession {
     cell: string,
     selection?: { line: number; col: number },
     align: CellReveal["align"] = "start",
-    options?: Pick<CellReveal, "target" | "view">,
+    options?: Pick<CellReveal, "target" | "view" | "focus">,
   ) {
     this.selectedCell = cell;
     this.publish({ reveal: { cell, selection, align, ...options, seq: ++this.revealSeq } });

@@ -157,7 +157,8 @@ function signatureTooltip(s: SigState): Tooltip {
       });
       const doc = signatures[activeSignature]?.documentation;
       if (doc && !isEmptyMarkup(doc) && signatures.length === 1) {
-        const d = renderMarkup(doc);
+        const context = docOf(view);
+        const d = renderMarkup(doc, context?.uiMode ?? context?.language ?? null);
         d.classList.add("cm-lsp-signature-doc");
         dom.appendChild(d);
       }

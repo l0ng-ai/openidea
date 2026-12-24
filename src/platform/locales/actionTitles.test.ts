@@ -83,6 +83,7 @@ it("has a Chinese entry for every literal action title, including action factory
   // Ensure the helper-argument regression cannot disappear through a scanner change.
   expect(titles.has("Go to Declaration or Usages")).toBe(true);
   expect(titles.has("Next Result")).toBe(true);
+  expect(titles.has("Invert Boolean…")).toBe(true);
   const catalog: Record<string, string> = zh;
   expect(
     [...titles]

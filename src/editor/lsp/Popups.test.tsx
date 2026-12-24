@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Location } from "@/bindings";
 import { registerAction } from "@/platform/actions";
-import { useI18n } from "@/platform/i18n";
+import {
+  DEFAULT_DOCUMENTATION_SETTINGS,
+  DOCUMENTATION_SETTINGS_KEY,
+  useDocumentationSettings,
+} from "@/platform/documentationSettings";
+import { tx, useI18n } from "@/platform/i18n";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import * as openUrl from "@/platform/openUrl";
 import * as clipboard from "@/platform/clipboard";
@@ -23,7 +28,8 @@ vi.mock("@/workbench/contributions", async (orig) => {
 
 const { LspPopups, DocumentationWindow } = await import("./Popups");
 const { closePopup, focusPopup, openPopup, updatePopup, useLspPopup } = await import("./popupStore");
-const { useDocWindow, hoverDoc, pushHistory, stepHistory, hoverCandidates } = await import("./docs");
+const { useDocWindow, useDocWindowOptions, hoverDoc, pushHistory, stepHistory, hoverCandidates, setDocWindowPinned } =
+  await import("./docs");
 const { mountHoverDoc } = await import("./DocView");
 const { hoverSource } = await import("./hover");
 import type { ListPopupItem, ListPreview, LspPopup } from "./popupStore";
@@ -41,7 +47,9 @@ const loc = (path: string, line: number): Location => ({
 afterEach(() => {
   act(() => {
     closePopup();
+    setDocWindowPinned(false);
     useDocWindow.setState({ entries: [], index: 0, themeClasses: "" });
+    useDocumentationSettings.setState(DEFAULT_DOCUMENTATION_SETTINGS, true);
   });
   localStorage.clear();
   vi.restoreAllMocks();
@@ -605,6 +613,44 @@ describe("documentation", () => {
     expect(example!.textContent).toBe(signature);
   });
 
+  it("renders structured Python docstrings and Sphinx links in Quick Documentation", async () => {
+    const markup = {
+      kind: "markdown" as const,
+      value: [
+        "```python",
+        "def load(path: str) -> bytes",
+        "```",
+        "",
+        "Load a file.",
+        "",
+        ":param path: read :func:`os.path.join`",
+        ":type path: str",
+        ":returns: file bytes",
+        ":rtype: bytes",
+        ":raises OSError: unreadable",
+      ].join("\n"),
+    };
+    openPopup({
+      kind: "doc",
+      anchor: { x: 0, y: 0 },
+      entries: [{ markup, language: "Python" }],
+      index: 0,
+      themeClasses: "",
+    });
+    render(<LspPopups />);
+    await vi.waitFor(() => expect(document.querySelectorAll("[data-lsp-doc] h4")).toHaveLength(3));
+    const doc = document.querySelector("[data-lsp-doc]")!;
+    expect([...doc.querySelectorAll("h4")].map((heading) => heading.textContent)).toEqual([
+      tx("Parameters"),
+      tx("Returns"),
+      tx("Raises"),
+    ]);
+    const join = doc.querySelector("li a.cm-lsp-doc-role");
+    expect(join?.textContent).toBe("os.path.join");
+    expect(join?.getAttribute("href")).toContain("docs.python.org");
+    expect(doc.querySelector("li code")?.textContent).toBe("path");
+  });
+
   it("scrolls the focused documentation popup by line and page without claiming modified keys", () => {
     openPopup({
       kind: "doc",
@@ -808,6 +854,79 @@ describe("documentation", () => {
     } finally {
       act(() => useI18n.setState({ texts: before }));
     }
+  });
+
+  it("pins the Documentation tool window without disturbing its history, position or theme", () => {
+    const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }, language: null });
+    useDocWindow.setState({
+      entries: [text("First document"), text("Second document")],
+      index: 1,
+      themeClasses: "cm-theme-dark",
+    });
+    render(<DocumentationWindow />);
+    const pin = screen.getByRole("button", { name: "Keep This Documentation" });
+    expect(pin).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(pin);
+    expect(pin).toHaveAttribute("aria-pressed", "true");
+    expect(useDocWindowOptions.getState().pinned).toBe(true);
+    expect(useDocWindow.getState()).toEqual({
+      entries: [text("First document"), text("Second document")],
+      index: 1,
+      themeClasses: "cm-theme-dark",
+    });
+
+    fireEvent.click(pin);
+    expect(pin).toHaveAttribute("aria-pressed", "false");
+    expect(useDocWindowOptions.getState().pinned).toBe(false);
+  });
+
+  it("toggles Auto-Update from the Documentation tool window toolbar and saves it", () => {
+    const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }, language: null });
+    useDocWindow.setState({ entries: [text("Documentation")], index: 0, themeClasses: "" });
+    render(<DocumentationWindow />);
+    const autoUpdate = screen.getByRole("button", { name: "Auto-Update" });
+    expect(autoUpdate).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(autoUpdate);
+    expect(autoUpdate).toHaveAttribute("aria-pressed", "false");
+    expect(useDocumentationSettings.getState().autoUpdate).toBe(false);
+    expect(JSON.parse(localStorage.getItem(DOCUMENTATION_SETTINGS_KEY)!)).toEqual({
+      openInPopup: false,
+      autoUpdate: false,
+    });
+
+    fireEvent.click(autoUpdate);
+    expect(autoUpdate).toHaveAttribute("aria-pressed", "true");
+    expect(useDocumentationSettings.getState().autoUpdate).toBe(true);
+  });
+
+  it("offers the popup-first preference in More Actions without closing the menu", () => {
+    const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }, language: null });
+    openPopup({
+      kind: "doc",
+      anchor: { x: 0, y: 0 },
+      entries: [text("Documentation")],
+      index: 0,
+      themeClasses: "",
+    });
+    render(<LspPopups />);
+    fireEvent.click(screen.getByRole("button", { name: "More Actions" }));
+    const toggle = () => screen.getByRole("menuitemcheckbox", { name: "Open quick documentation in popup" });
+    expect(toggle()).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(toggle());
+    expect(toggle()).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    expect(useDocumentationSettings.getState().openInPopup).toBe(true);
+    expect(JSON.parse(localStorage.getItem(DOCUMENTATION_SETTINGS_KEY)!)).toEqual({
+      openInPopup: true,
+      autoUpdate: true,
+    });
+
+    fireEvent.click(toggle());
+    expect(toggle()).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
   });
 
   it("finds and navigates matches only in the Documentation tool window", () => {
