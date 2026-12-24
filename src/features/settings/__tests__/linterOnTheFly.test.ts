@@ -36,7 +36,7 @@ it("saves once a moment after typing in a Rust file stops", () => {
   expect(executeAction).not.toHaveBeenCalled();
   vi.advanceTimersByTime(100);
   expect(executeAction).toHaveBeenCalledTimes(1);
-  expect(executeAction).toHaveBeenCalledWith("file.save");
+  expect(executeAction).toHaveBeenCalledWith("file.save", { skipUntitled: true });
 });
 
 it("leaves other files and a turned-off setting alone", () => {
