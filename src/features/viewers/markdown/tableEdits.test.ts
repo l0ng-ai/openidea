@@ -13,6 +13,10 @@ const ALIGN = "Set column alignment";
 const MOVE_LEFT = "Move column left";
 const MOVE_RIGHT = "Move column right";
 const COLUMN = "Remove column";
+const ABOVE = "Insert row above";
+const BELOW = "Insert row below";
+const UP = "Move row up";
+const DOWN = "Move row down";
 const ROW = "Remove row";
 
 let view: EditorView | null = null;
@@ -121,6 +125,59 @@ describe("Markdown table edits", () => {
     expect(apply(ROW, "a|b", "-|-", "^1|2", "3|4")).toEqual(["a|b", "-|-", "^3|4"]);
   });
 
+  it("inserts an empty row as wide as the header and keeps the caret in its cell", () => {
+    const [head, line, empty] = ["| name | b   |", "| ---- | :-: |", "|      |     |"];
+    for (const row of ["| 1    | ^2   |", "^| 1    | 2   |", "| 1    | 2   |^"]) {
+      expect(apply(ABOVE, head, line, row, "", "text")).toEqual([head, line, empty, row, "", "text"]);
+      expect(apply(BELOW, head, line, row, "", "text")).toEqual([head, line, row, empty, "", "text"]);
+      expect(apply(BELOW, head, line, row)).toEqual([head, line, row, empty]);
+    }
+  });
+
+  it("inserts the first row from the header and the delimiter row", () => {
+    expect(apply(BELOW, "|a^|", "|-|", "|1|")).toEqual(["|a^|", "|-|", "| |", "|1|"]);
+    expect(apply(BELOW, "|a|", "|-|^")).toEqual(["|a|", "|-|^", "| |"]);
+    expect(offered(["|^a|", "|-|", "|1|"])).not.toContain(ABOVE);
+    expect(offered(["|a|", "|^-|", "|1|"])).not.toContain(ABOVE);
+  });
+
+  it("moves a row with the caret in it, short and long rows as they are", () => {
+    const table = ["|a|b|", "|-|-|"];
+    for (const row of ["^|long|2|", "|lo^ng|2|", "|long|2|^", "|1^|", "|1|2|3^|"]) {
+      expect(apply(DOWN, ...table, row, "|3|4|", "|5|6|")).toEqual([...table, "|3|4|", row, "|5|6|"]);
+      expect(apply(DOWN, ...table, row, "|3|4|")).toEqual([...table, "|3|4|", row]);
+      expect(apply(UP, ...table, "|3|4|", row, "|5|6|")).toEqual([...table, row, "|3|4|", "|5|6|"]);
+      expect(apply(UP, ...table, "|3|4|", row)).toEqual([...table, row, "|3|4|"]);
+    }
+  });
+
+  it("moves no row past the header or the end of the table", () => {
+    const table = ["|a|b|", "|-|-|"];
+    expect(offered([...table, "|^1|2|", "|3|4|"])).not.toContain(UP);
+    expect(offered([...table, "|1|2|", "|^3|4|", "", "text"])).not.toContain(DOWN);
+    expect(offered([...table, "|1|2|", "|^3|4|", "    x = p | q"])).not.toContain(DOWN);
+    for (const lines of [
+      ["|^a|b|", "|-|-|"],
+      ["|a|b|", "|^-|-|"],
+    ]) {
+      const labels = offered([...lines, "|1|2|", "|3|4|"]);
+      expect(labels).not.toContain(UP);
+      expect(labels).not.toContain(DOWN);
+    }
+  });
+
+  it("keeps the selected text of a moved row selected", () => {
+    for (const label of [UP, DOWN]) {
+      const v = open(["|a|", "|-|", "|1|", "|^word|", "|2|"]);
+      const { head } = v.state.selection.main;
+      v.dispatch({ selection: { anchor: head + 4, head } });
+      run(v, label);
+      const { from, to, anchor } = v.state.selection.main;
+      expect(v.state.sliceDoc(from, to)).toBe("word");
+      expect(anchor).toBe(to);
+    }
+  });
+
   it("doesn't put the caret inside an emoji or a combined character", () => {
     const table = ["|a|b|", "|-|-|"];
     for (const text of ["🚀", "e\u0301", "👩‍💻"]) {
@@ -135,10 +192,10 @@ describe("Markdown table edits", () => {
       v.dispatch({ selection: { anchor, head } });
       return tableEditIntentions(v).map((i) => i.label);
     };
-    expect(labels(13, 14)).toEqual([ALIGN, LEFT, RIGHT, MOVE_RIGHT, COLUMN, ROW]);
-    expect(labels(14, 13)).toEqual([ALIGN, LEFT, RIGHT, MOVE_RIGHT, COLUMN, ROW]);
+    expect(labels(13, 14)).toEqual([ALIGN, LEFT, RIGHT, MOVE_RIGHT, COLUMN, ABOVE, BELOW, DOWN, ROW]);
+    expect(labels(14, 13)).toEqual([ALIGN, LEFT, RIGHT, MOVE_RIGHT, COLUMN, ABOVE, BELOW, DOWN, ROW]);
     // Two cells, then the whole line with its line break, then two rows from either end.
-    expect(labels(13, 16)).toEqual([ROW]);
+    expect(labels(13, 16)).toEqual([ABOVE, BELOW, DOWN, ROW]);
     expect(labels(12, 18)).toEqual([]);
     expect(labels(13, 19)).toEqual([]);
     expect(labels(19, 13)).toEqual([]);
@@ -148,6 +205,11 @@ describe("Markdown table edits", () => {
     const quote = ["> |a|b|", "> |-|-|", "> |1|^2|", "> |3|4|"];
     expect(apply(COLUMN, ...quote)).toEqual(["> |a|", "> |-|", "> |1^|", "> |3|"]);
     expect(apply(ROW, ...quote)).toEqual(["> |a|b|", "> |-|-|", "> |3|^4|"]);
+    expect(apply(ABOVE, ...quote)).toEqual([quote[0], quote[1], "> | | |", quote[2], quote[3]]);
+    expect(apply(BELOW, ...quote)).toEqual([quote[0], quote[1], quote[2], "> | | |", quote[3]]);
+    expect(apply(DOWN, ...quote)).toEqual([quote[0], quote[1], quote[3], quote[2]]);
+    expect(apply(UP, "> |a|", "> |-|", "> |1|", ">|^2|")).toEqual(["> |a|", "> |-|", "> |^2|", ">|1|"]);
+    expect(apply(BELOW, "- |^a|", "  |-|", "  |1|")).toEqual(["- |^a|", "  |-|", "  | |", "  |1|"]);
     expect(apply(LEFT, "- |^a|", "  |-|", "  |1|")).toEqual(["- |     |^a|", "  | --- |-|", "  |     |1|"]);
   });
 
@@ -159,8 +221,8 @@ describe("Markdown table edits", () => {
   });
 
   it("is offered only where it applies", () => {
-    expect(offered(["|a|b|", "|-|-|", "|^1|2|"])).toEqual([ALIGN, LEFT, RIGHT, MOVE_RIGHT, COLUMN, ROW]);
-    expect(offered(["|a|b|", "|-|-|", "|1|^2|"])).toEqual([ALIGN, LEFT, RIGHT, MOVE_LEFT, COLUMN, ROW]);
+    expect(offered(["|a|b|", "|-|-|", "|^1|2|"])).toEqual([ALIGN, LEFT, RIGHT, MOVE_RIGHT, COLUMN, ABOVE, BELOW, ROW]);
+    expect(offered(["|a|b|", "|-|-|", "|1|^2|"])).toEqual([ALIGN, LEFT, RIGHT, MOVE_LEFT, COLUMN, ABOVE, BELOW, ROW]);
     expect(offered(["|a|b|c|", "|-|-|-|", "|1|^2|3|"])).toEqual([
       ALIGN,
       LEFT,
@@ -168,18 +230,20 @@ describe("Markdown table edits", () => {
       MOVE_LEFT,
       MOVE_RIGHT,
       COLUMN,
+      ABOVE,
+      BELOW,
       ROW,
     ]);
-    expect(offered(["|^a|b|", "|-|-|", "|1|2|"])).toEqual([ALIGN, LEFT, RIGHT, MOVE_RIGHT, COLUMN]);
+    expect(offered(["|^a|b|", "|-|-|", "|1|2|"])).toEqual([ALIGN, LEFT, RIGHT, MOVE_RIGHT, COLUMN, BELOW]);
     // The last column stays.
-    expect(offered(["|a|", "|-|", "|^1|"])).toEqual([ALIGN, LEFT, RIGHT, ROW]);
+    expect(offered(["|a|", "|-|", "|^1|"])).toEqual([ALIGN, LEFT, RIGHT, ABOVE, BELOW, ROW]);
     // Outside the outer pipes and past the last column there is no column.
-    expect(offered(["|a|b|", "|-|-|", "^|1|2|"])).toEqual([ROW]);
-    expect(offered(["|a|b|", "|-|-|", "|1|2|^"])).toEqual([ROW]);
-    expect(offered(["|a|b|", "|-|-|", "|1|2|^3|"])).toEqual([ROW]);
+    expect(offered(["|a|b|", "|-|-|", "^|1|2|"])).toEqual([ABOVE, BELOW, ROW]);
+    expect(offered(["|a|b|", "|-|-|", "|1|2|^"])).toEqual([ABOVE, BELOW, ROW]);
+    expect(offered(["|a|b|", "|-|-|", "|1|2|^3|"])).toEqual([ABOVE, BELOW, ROW]);
     // Without the outer pipes, Reformat table comes first.
-    expect(offered(["a|b", "-|-", "^1|2"])).toEqual([ROW]);
-    expect(offered(["|a|b|", "|-|-|", "|^1|2|", "3|4"])).toEqual([ROW]);
+    expect(offered(["a|b", "-|-", "^1|2"])).toEqual([ABOVE, BELOW, ROW]);
+    expect(offered(["|a|b|", "|-|-|", "|^1|2|", "3|4"])).toEqual([ABOVE, BELOW, DOWN, ROW]);
     expect(offered(["^text", "", "|a|b|", "|-|-|"])).toEqual([]);
     expect(offered(["```", "|^a|b|", "|-|-|", "```"])).toEqual([]);
     expect(offered(["|a|b|", "|-|-|", "|^1|2|"], EditorState.readOnly.of(true))).toEqual([]);
@@ -262,10 +326,10 @@ describe("Markdown table edits", () => {
   });
 
   it("is undone in one step", () => {
-    for (const label of [LEFT, RIGHT, MOVE_RIGHT, COLUMN, ROW]) {
-      apply(label, "|a|b|", "|-|-|", "|^1|2|");
+    for (const label of [LEFT, RIGHT, MOVE_RIGHT, COLUMN, ABOVE, BELOW, DOWN, ROW]) {
+      apply(label, "|a|b|", "|-|-|", "|^1|2|", "|3|4|");
       undo(view!);
-      expect(view!.state.doc.toString()).toBe("|a|b|\n|-|-|\n|1|2|");
+      expect(view!.state.doc.toString()).toBe("|a|b|\n|-|-|\n|1|2|\n|3|4|");
     }
   });
 

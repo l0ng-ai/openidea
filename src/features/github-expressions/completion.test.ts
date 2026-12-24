@@ -3,11 +3,24 @@ import { languages } from "@codemirror/language-data";
 import type { LanguageSupport } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
-import type { EditorDocContext } from "@/editor/api";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { type EditorDocContext, type TextEditorHandle, useEditorRegistry } from "@/editor/api";
 import { useProject } from "@/platform/project";
-import { writtenNames } from "./completion";
-import { expressionsExtension } from "./index";
+
+/** The files of the repository, by path. */
+const files = vi.hoisted(() => new Map<string, string>());
+vi.mock("@/platform/ipc", async (orig) => {
+  const real = await orig<typeof import("@/platform/ipc")>();
+  const missing = { status: "error" as const, error: { kind: "notFound", message: "no such file" } };
+  const fsEntryKind = async (path: string) =>
+    files.has(path) ? { status: "ok" as const, data: path.endsWith("/.git") ? "dir" : "file" } : missing;
+  const fsReadText = async (path: string) =>
+    files.has(path) ? { status: "ok" as const, data: files.get(path)! } : missing;
+  return { ...real, isTauri: () => true, commands: { ...real.commands, fsEntryKind, fsReadText } };
+});
+
+const { writtenNames } = await import("./completion");
+const { expressionsExtension } = await import("./index");
 
 const WORKFLOW = "/dev/acme-api/.github/workflows/release.yml";
 const ACTION = "/dev/acme-api/.github/actions/setup/action.yml";
@@ -382,6 +395,88 @@ runs:
 
   it("reads an unfinished file", () => {
     expect(offered("jobs:\n  j:\n    steps:\n      - id: a\n      - run: ${{ steps.|>\n      - \n  k")).toEqual(["a"]);
+  });
+});
+
+describe("outputs of local actions and reusable workflows", () => {
+  const SETUP = "outputs:\n  cache-hit:\n    value: x\n  'version':\n    description: The version\n";
+  beforeEach(() => files.clear());
+
+  /** The labels offered at `|>`, read from other files. */
+  async function used(marked: string, path = WORKFLOW) {
+    const pos = marked.indexOf("|>");
+    const doc = marked.replace("|>", "");
+    const extensions = [yaml, expressionsExtension({ path, virtual: false } as EditorDocContext)];
+    const state = EditorState.create({ doc, extensions });
+    const [source] = state.languageDataAt<CompletionSource>("openideaCompletion", pos);
+    const result = await source!(new CompletionContext(state, pos, false));
+    return result?.options.map((option) => option.label) ?? null;
+  }
+  const step = (uses: string, reference = "steps.setup.outputs.") =>
+    `jobs:\n  j:\n    steps:\n      - id: setup\n        uses: ${uses}\n      - run: echo \${{ ${reference}|> }}\n`;
+
+  it.each(["action.yml", "action.yaml"])("offers what the %s of a step's action declares", async (name) => {
+    files.set(`/dev/acme-api/.github/actions/setup/${name}`, SETUP);
+    expect(await used(step("./.github/actions/setup"))).toEqual(["cache-hit", "version"]);
+    expect(await used(step("'./.github/actions/setup/' # local"))).toEqual(["cache-hit", "version"]);
+    expect(await used(step("./.github/actions/setup", "steps['SETUP'].Outputs.ver"))).toEqual(["cache-hit", "version"]);
+  });
+
+  it("reads an action next to the workflows", async () => {
+    files.set("/dev/acme-api/.github/workflows/action.yml", SETUP);
+    expect(await used(step("./.github/workflows"))).toEqual(["cache-hit", "version"]);
+  });
+
+  it("reads a file with Windows line endings", async () => {
+    files.set("/dev/acme-api/setup/action.yml", SETUP.replaceAll("\n", "\r\n"));
+    expect(await used(step("./setup"))).toEqual(["cache-hit", "version"]);
+  });
+
+  it("reads what is typed in an open editor", async () => {
+    const path = "/dev/acme-api/setup/action.yml";
+    files.set(path, SETUP);
+    const view = new EditorView({ doc: "outputs:\n  typed:\n    value: x\n" });
+    useEditorRegistry.setState({ editors: new Set([{ view, ctx: { path } } as TextEditorHandle]) });
+    onTestFinished(() => {
+      useEditorRegistry.setState({ editors: new Set() });
+      view.destroy();
+    });
+    expect(await used(step("./setup"))).toEqual(["typed"]);
+  });
+
+  it("finds the action from another action's file", async () => {
+    files.set("/dev/acme-api/.git", "").set("/dev/acme-api/setup/action.yml", SETUP);
+    const text =
+      "outputs:\n  v:\n    value: ${{ steps.s.outputs.|> }}\nruns:\n  steps:\n    - id: s\n      uses: ./setup\n";
+    expect(await used(text, ACTION)).toEqual(["cache-hit", "version"]);
+  });
+
+  it("offers what a reusable workflow declares, not the outputs of its jobs", async () => {
+    files.set(
+      "/dev/acme-api/.github/workflows/build.yml",
+      "on:\n  workflow_call:\n    outputs:\n      image: { value: x }\njobs:\n  b:\n    outputs:\n      inner: 1\n",
+    );
+    const jobs = "jobs:\n  build:\n    uses: ./.github/workflows/build.yml\n";
+    expect(await used(`${jobs}  j:\n    needs: build\n    if: needs.build.outputs.|>`)).toEqual(["image"]);
+    expect(
+      await used(
+        `on:\n  workflow_call:\n    outputs:\n      v:\n        value: \${{ jobs.build.outputs.|> }}\n${jobs}`,
+      ),
+    ).toEqual(["image"]);
+  });
+
+  it("offers nothing without a file, without outputs and for actions of other repositories", async () => {
+    files.set("/dev/acme-api/setup/action.yml", "name: Setup\nruns:\n  using: composite\n");
+    files.set("/dev/acme-api/image/Dockerfile", "FROM scratch\n");
+    files.set("/dev/acme-api/actions/cache@v4/action.yml", SETUP);
+    const uses = ["./gone", "./setup", "./image", "actions/cache@v4", "docker://alpine:3"];
+    expect(await Promise.all(uses.map((value) => used(step(value))))).toEqual(uses.map(() => null));
+  });
+
+  it("keeps the other properties of the step", async () => {
+    files.set("/dev/acme-api/setup/action.yml", SETUP);
+    expect(await used(step("./setup", "steps.setup."))).toEqual(["conclusion", "outcome", "outputs"]);
+    expect(await used(step("./setup", "steps.setup.outputs.version."))).toBeNull();
   });
 });
 

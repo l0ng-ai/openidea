@@ -4,6 +4,7 @@ import { completedSyntaxState } from "@/test/syntax";
 import { findLanguageDescription } from "@/editor/core/cm/languages";
 import {
   POSTFIX_TEMPLATES,
+  bindsLooserThanComparison,
   candidatesFor,
   findPostfixTarget,
   isCompound,
@@ -66,6 +67,46 @@ describe("expression scanning", () => {
     expect(isCompound("p-- > 0")).toBe(true);
     expect(isCompound("x > 0")).toBe(true);
   });
+
+  it.each([
+    "a ?? b",
+    "a || b",
+    "ok ? a : b",
+    "ok?a:b",
+    "a?.b ?? c",
+    "a ?: b",
+    "a == b",
+    "a < b",
+    "a<b",
+    "a & mask",
+    "line = r.readLine()",
+    "x as Foo",
+    "a or b",
+    "a if ok else b",
+    "not a",
+    "x instanceof Foo",
+  ])("%s needs parentheses next to a comparison", (expr) => expect(bindsLooserThanComparison(expr)).toBe(true));
+
+  it.each([
+    "a",
+    "a?.b?.[0]",
+    "rows?[0]",
+    "f(a ?? b)[i || j]",
+    'f("a || b")',
+    '"a or b"',
+    "a + b * 2",
+    "1 << n",
+    "n >> 1",
+    "<-ch",
+    "p->next",
+    "await load()",
+    "new Map<String, List<T>>()",
+    "load<T>(x)",
+    "this.is.as(x)",
+    "not_found",
+    "user!!",
+    "(a || b)",
+  ])("%s needs none", (expr) => expect(bindsLooserThanComparison(expr)).toBe(false));
 });
 
 describe("postfix target", () => {

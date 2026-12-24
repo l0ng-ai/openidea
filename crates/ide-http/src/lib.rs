@@ -20,7 +20,7 @@ mod import_run;
 #[cfg(target_os = "macos")]
 mod pac;
 #[cfg(target_os = "macos")]
-pub use pac::system_pac_route;
+pub use pac::system_route;
 pub mod parse;
 mod script;
 pub mod tunnel;

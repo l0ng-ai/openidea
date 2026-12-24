@@ -28,7 +28,8 @@ function mount(marked: string, readOnly = false) {
   return view;
 }
 
-const intentions = (view: EditorView) => languageSemantics("markdown")?.intentions?.(view) ?? [];
+const intentions = (view: EditorView) =>
+  (languageSemantics("markdown")?.intentions?.(view) ?? []).filter((i) => i.id === "markdown.fixListNumbering");
 
 /** The text after the fix, or null when it is not offered. */
 function fix(marked: string): string | null {

@@ -64,7 +64,10 @@ export const Kbd = ({ children }) => <span className="oi-kbd">{children}</span>;
     Sponsors
   </h2>
   <div className="oi-sponsor-row">
-    <img src="/images/hualong.png" alt="" width="64" height="64" noZoom />
+    <span className="oi-sponsor-logo">
+      <img className="oi-sponsor-logo-light" src="/images/hualong.png" alt="" width="64" height="64" noZoom />
+      <img className="oi-sponsor-logo-dark" src="/images/hualong-dark.png" alt="" width="64" height="64" noZoom />
+    </span>
     <div>
       <h3>HuaLongAI</h3>
       <p>API access to Codex, DeepSeek and Claude models.</p>

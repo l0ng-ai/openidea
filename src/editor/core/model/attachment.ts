@@ -219,7 +219,9 @@ export async function attachDocument(
             model.onLocal(tr.changes, target, restoresVcsText(tr));
       }),
     ],
-    save: (options) => model.save(options?.exact ? "exact" : "explicit"),
+    save: async (options) => {
+      await model.save(options?.exact ? "exact" : "explicit");
+    },
     synced: () => model.sync.whenIdle(),
     flushDraft: () => model.sync.flushDraft(),
     dirty: () => model.getMeta().dirty,

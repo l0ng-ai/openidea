@@ -54,7 +54,7 @@ export function activateDeploymentWindow(parent: string): () => void {
     openInput: (input, options) => (input.path ? openDeploymentSource(parent, input.path, options) : Promise.resolve()),
     activePath: () => null,
     activeCursor: () => null,
-    saveAll: documents.save,
+    saveAll: (opts) => documents.save(opts?.written),
   });
   saveSyncDocuments = (steps) => {
     const root = useProject.getState().project?.root;

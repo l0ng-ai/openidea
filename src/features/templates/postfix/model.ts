@@ -39,8 +39,11 @@ export interface PostfixTemplate {
   statement?: boolean;
   /** Only offered when a candidate expression is one of these kinds (any when absent). */
   expressionTypes?: PostfixExpressionType[];
-  /** Wrap compound expressions (`a + b`) in parentheses for `$EXPR$`. */
-  wrapCompound?: boolean;
+  /**
+   * Wrap compound expressions (`a + b`) in parentheses for `$EXPR$`; "loose" leaves alone
+   * those that bind tighter than the body's comparison (`a + b`, `new T()`).
+   */
+  wrapCompound?: boolean | "loose";
   /**
    * An editor action run on the selected expression instead of inserting `body`
    * (IDEA's `.var` is Introduce Variable); `body` remains for when it isn't available.
@@ -102,18 +105,37 @@ const tsLike = set("ts", TS_LANGS, [
     description: "for (let i = 0; i < expr; i++)",
     body: "for (let $I$ = 0; $I$ < $EXPR$; $I$++) {\n\t$END$\n}",
     statement: true,
+    wrapCompound: "loose",
     variables: [I],
   },
-  { key: "nn", description: "if (expr != null)", body: "if ($EXPR$ != null) {\n\t$END$\n}", statement: true },
-  { key: "notnull", description: "if (expr != null)", body: "if ($EXPR$ != null) {\n\t$END$\n}", statement: true },
-  { key: "null", description: "if (expr == null)", body: "if ($EXPR$ == null) {\n\t$END$\n}", statement: true },
+  {
+    key: "nn",
+    description: "if (expr != null)",
+    body: "if ($EXPR$ != null) {\n\t$END$\n}",
+    statement: true,
+    wrapCompound: "loose",
+  },
+  {
+    key: "notnull",
+    description: "if (expr != null)",
+    body: "if ($EXPR$ != null) {\n\t$END$\n}",
+    statement: true,
+    wrapCompound: "loose",
+  },
+  {
+    key: "null",
+    description: "if (expr == null)",
+    body: "if ($EXPR$ == null) {\n\t$END$\n}",
+    statement: true,
+    wrapCompound: "loose",
+  },
   {
     key: "try",
     description: "try { expr } catch",
     body: "try {\n\t$EXPR$;$END$\n} catch (e) {\n\t\n}",
     statement: true,
   },
-  { key: "cast", description: "(expr as Type)", body: "($EXPR$ as $TYPE$)$END$" },
+  { key: "cast", description: "(expr as Type)", body: "($EXPR$ as $TYPE$)$END$", wrapCompound: "loose" },
   { key: "typeof", description: "typeof expr", body: "typeof $EXPR$$END$", wrapCompound: true },
   { key: "throw", description: "throw expr", body: "throw $EXPR$;$END$", statement: true },
 ]);
@@ -173,10 +195,34 @@ const python = set(
   ["python"],
   [
     { key: "if", description: "if expr:", body: "if $EXPR$:\n\t$END$", statement: true },
-    { key: "ifn", description: "if expr is None:", body: "if $EXPR$ is None:\n\t$END$", statement: true },
-    { key: "ifnn", description: "if expr is not None:", body: "if $EXPR$ is not None:\n\t$END$", statement: true },
-    { key: "nn", description: "if expr is not None:", body: "if $EXPR$ is not None:\n\t$END$", statement: true },
-    { key: "null", description: "if expr is None:", body: "if $EXPR$ is None:\n\t$END$", statement: true },
+    {
+      key: "ifn",
+      description: "if expr is None:",
+      body: "if $EXPR$ is None:\n\t$END$",
+      statement: true,
+      wrapCompound: "loose",
+    },
+    {
+      key: "ifnn",
+      description: "if expr is not None:",
+      body: "if $EXPR$ is not None:\n\t$END$",
+      statement: true,
+      wrapCompound: "loose",
+    },
+    {
+      key: "nn",
+      description: "if expr is not None:",
+      body: "if $EXPR$ is not None:\n\t$END$",
+      statement: true,
+      wrapCompound: "loose",
+    },
+    {
+      key: "null",
+      description: "if expr is None:",
+      body: "if $EXPR$ is None:\n\t$END$",
+      statement: true,
+      wrapCompound: "loose",
+    },
     { key: "not", description: "not expr", body: "not $EXPR$$END$", wrapCompound: true },
     { key: "var", description: "name = expr", body: "$NAME$ = $EXPR$$END$", statement: true, variables: [NAME] },
     { key: "return", description: "return expr", body: "return $EXPR$$END$", statement: true },
@@ -254,12 +300,37 @@ const go = set(
       description: "for i := 0; i < expr; i++",
       body: "for $I$ := 0; $I$ < $EXPR$; $I$++ {\n\t$END$\n}",
       statement: true,
+      wrapCompound: "loose",
       variables: [I],
     },
-    { key: "nn", description: "if expr != nil", body: "if $EXPR$ != nil {\n\t$END$\n}", statement: true },
-    { key: "null", description: "if expr == nil", body: "if $EXPR$ == nil {\n\t$END$\n}", statement: true },
-    { key: "notnil", description: "if expr != nil", body: "if $EXPR$ != nil {\n\t$END$\n}", statement: true },
-    { key: "nil", description: "if expr == nil", body: "if $EXPR$ == nil {\n\t$END$\n}", statement: true },
+    {
+      key: "nn",
+      description: "if expr != nil",
+      body: "if $EXPR$ != nil {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
+    {
+      key: "null",
+      description: "if expr == nil",
+      body: "if $EXPR$ == nil {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
+    {
+      key: "notnil",
+      description: "if expr != nil",
+      body: "if $EXPR$ != nil {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
+    {
+      key: "nil",
+      description: "if expr == nil",
+      body: "if $EXPR$ == nil {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
     { key: "rr", ...returnError },
     { key: "reterr", ...returnError },
     {
@@ -312,7 +383,13 @@ const zig = set(
       statement: true,
       variables: [ITEM],
     },
-    { key: "null", description: "if (expr == null)", body: "if ($EXPR$ == null) {\n\t$END$\n}", statement: true },
+    {
+      key: "null",
+      description: "if (expr == null)",
+      body: "if ($EXPR$ == null) {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
     { key: "switch", description: "switch (expr)", body: "switch ($EXPR$) {\n\t$END$\n}", statement: true },
     {
       key: "print",
@@ -369,6 +446,7 @@ const java = set(
       description: "for (int i = 0; i < expr; i++)",
       body: "for (int $I$ = 0; $I$ < $EXPR$; $I$++) {\n\t$END$\n}",
       statement: true,
+      wrapCompound: "loose",
       variables: [I],
     },
     {
@@ -379,9 +457,27 @@ const java = set(
       wrapCompound: true,
       variables: [I],
     },
-    { key: "nn", description: "if (expr != null)", body: "if ($EXPR$ != null) {\n\t$END$\n}", statement: true },
-    { key: "notnull", description: "if (expr != null)", body: "if ($EXPR$ != null) {\n\t$END$\n}", statement: true },
-    { key: "null", description: "if (expr == null)", body: "if ($EXPR$ == null) {\n\t$END$\n}", statement: true },
+    {
+      key: "nn",
+      description: "if (expr != null)",
+      body: "if ($EXPR$ != null) {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
+    {
+      key: "notnull",
+      description: "if (expr != null)",
+      body: "if ($EXPR$ != null) {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
+    {
+      key: "null",
+      description: "if (expr == null)",
+      body: "if ($EXPR$ == null) {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
     { key: "while", description: "while (expr)", body: "while ($EXPR$) {\n\t$END$\n}", statement: true },
     { key: "switch", description: "switch (expr)", body: "switch ($EXPR$) {\n\t$END$\n}", statement: true },
     {
@@ -459,14 +555,27 @@ const kotlin = set(
       description: "for (i in 0 until expr)",
       body: "for ($I$ in 0 until $EXPR$) {\n\t$END$\n}",
       statement: true,
+      wrapCompound: true,
       variables: [I],
     },
-    { key: "nn", description: "if (expr != null)", body: "if ($EXPR$ != null) {\n\t$END$\n}", statement: true },
-    { key: "null", description: "if (expr == null)", body: "if ($EXPR$ == null) {\n\t$END$\n}", statement: true },
+    {
+      key: "nn",
+      description: "if (expr != null)",
+      body: "if ($EXPR$ != null) {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
+    {
+      key: "null",
+      description: "if (expr == null)",
+      body: "if ($EXPR$ == null) {\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
     { key: "let", description: "expr?.let { }", body: "$EXPR$?.let {\n\t$END$\n}", wrapCompound: true },
     { key: "while", description: "while (expr)", body: "while ($EXPR$) {\n\t$END$\n}", statement: true },
     { key: "par", description: "(expr)", body: "($EXPR$)$END$" },
-    { key: "cast", description: "(expr as Type)", body: "($EXPR$ as $TYPE$)$END$" },
+    { key: "cast", description: "(expr as Type)", body: "($EXPR$ as $TYPE$)$END$", wrapCompound: true },
     {
       key: "try",
       description: "try { expr } catch",
@@ -493,9 +602,27 @@ const csharp = set(
       wrapCompound: true,
     },
     { key: "not", description: "!expr", body: "!$EXPR$$END$", wrapCompound: true },
-    { key: "null", description: "if (expr == null)", body: "if ($EXPR$ == null)\n{\n\t$END$\n}", statement: true },
-    { key: "notnull", description: "if (expr != null)", body: "if ($EXPR$ != null)\n{\n\t$END$\n}", statement: true },
-    { key: "nn", description: "if (expr != null)", body: "if ($EXPR$ != null)\n{\n\t$END$\n}", statement: true },
+    {
+      key: "null",
+      description: "if (expr == null)",
+      body: "if ($EXPR$ == null)\n{\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
+    {
+      key: "notnull",
+      description: "if (expr != null)",
+      body: "if ($EXPR$ != null)\n{\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
+    {
+      key: "nn",
+      description: "if (expr != null)",
+      body: "if ($EXPR$ != null)\n{\n\t$END$\n}",
+      statement: true,
+      wrapCompound: "loose",
+    },
     {
       key: "var",
       description: "var name = expr;",
@@ -717,7 +844,7 @@ export interface CustomPostfixTemplate extends PostfixTemplateFields {
   /** Built-in template this copy was duplicated from, keeping its `values`. */
   sourceId?: string;
   /** Wrap compound expressions when duplicated from a built-in that does. */
-  wrapCompound?: boolean;
+  wrapCompound?: PostfixTemplate["wrapCompound"];
   /** Editor action run on the expression when duplicated from a built-in that has one. */
   action?: string;
 }
@@ -1080,8 +1207,8 @@ function isFunctionLiteral(text: string): boolean {
   return text.startsWith("{") && text.endsWith("}") && /->/.test(text);
 }
 
-/** An operator that makes a binary or unary expression boolean, at the top level. */
-function hasTopLevelBooleanOperator(text: string): boolean {
+/** `text` with strings and bracketed parts blanked: what is left are its top-level operators and names. */
+function topLevelSurface(text: string): string {
   let surface = "";
   let depth = 0;
   for (let i = 0; i < text.length; i++) {
@@ -1115,6 +1242,12 @@ function hasTopLevelBooleanOperator(text: string): boolean {
     }
     if (depth === 0) surface += c;
   }
+  return surface;
+}
+
+/** An operator that makes a binary or unary expression boolean, at the top level. */
+function hasTopLevelBooleanOperator(text: string): boolean {
+  const surface = topLevelSurface(text);
   if (/(?:^|[^=!<>])(?:===|!==|==|!=|&&|\|\|)(?:[^=]|$)/.test(surface)) return true;
   if (/(?:^|[^<>])(?:<=|>=)(?:[^=]|$)/.test(surface)) return true;
   if (/\s(?:and|or|is|in|instanceof)\s/.test(surface)) return true;
@@ -1482,6 +1615,26 @@ export function isCompound(expr: string): boolean {
       return true;
   }
   return false;
+}
+
+/** `a ?? b`, `a == b`, `a as T` → needs parentheses next to a comparison; `a + b`, `new T()` don't. */
+export function bindsLooserThanComparison(expr: string): boolean {
+  // Not an operator: the `?` of `a?.b` and `a?[0]`.
+  let surface = topLevelSurface(expr.replace(/\?(?=\.\D|\[)/g, ""));
+  if (/[?&|^=]/.test(surface)) return true;
+  if (/(?:^|[^\p{L}\p{N}_$.])(?:and|or|not|in|is|as|satisfies|instanceof|if|lambda)(?![\p{L}\p{N}_$])/u.test(surface))
+    return true;
+  // Type arguments: `new Map<String, List<T>>()`.
+  for (let next = ""; next !== surface;) {
+    next = surface;
+    surface = surface.replace(/([\p{L}\p{N}_$])<[^<>]*>/gu, "$1");
+  }
+  return /(?:^|[^<>-])[<>](?![<>-])/.test(surface);
+}
+
+/** Whether `expr` goes into the template's body in parentheses. */
+export function needsParentheses(t: PostfixTemplate, expr: string): boolean {
+  return t.wrapCompound === "loose" ? bindsLooserThanComparison(expr) : !!t.wrapCompound && isCompound(expr);
 }
 
 /**

@@ -599,6 +599,7 @@ const ICONS = {
   warning: "status/warning",
   info: "status/info",
   success: "status/success",
+  typo: "general/inspectionsTypos",
   // Run / debug
   run: "run/run",
   "test-passed": "run/testPassed",

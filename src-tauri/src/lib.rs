@@ -36,6 +36,7 @@ mod relaunch;
 mod remote_container;
 mod remote_dev;
 mod remote_iroh;
+mod remote_windows;
 mod remote_wsl;
 mod system_notifications;
 
@@ -46,6 +47,8 @@ mod titlebar;
 mod tray;
 mod updates;
 mod web_server;
+#[cfg(target_os = "macos")]
+mod wheel_speed;
 #[cfg(any(windows, test))]
 mod window_display;
 mod window_groups;
@@ -289,6 +292,8 @@ pub fn run() {
         macos::intercept_system_quit(app.handle());
         #[cfg(target_os = "macos")]
         dock_menu::install(app.handle());
+        #[cfg(target_os = "macos")]
+        wheel_speed::install(app.handle());
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             macos::prepare_window_tabbing(mtm);

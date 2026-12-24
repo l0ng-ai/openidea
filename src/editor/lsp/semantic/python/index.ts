@@ -24,10 +24,12 @@ import { pythonDocstringIntentions } from "./docstring";
 import { pythonInvertIfIntentions } from "./invertIf";
 import { pythonDeMorganIntentions } from "./deMorgan";
 import { pythonFlipComparisonIntentions } from "./flipComparison";
+import { pythonNegateComparisonIntentions } from "./negateComparison";
 import { pythonConditionalIntentions } from "./conditional";
 import { pythonSplitIfIntentions } from "./splitIf";
 import { pythonLambdaIntentions } from "./lambdaToFunction";
 import { pythonLibraryImports } from "./libraryImports";
+import { pythonYieldFromIntentions } from "./yieldFrom";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
 const VARIABLE_KINDS = new Set<PythonSymbolKind>([
@@ -80,9 +82,11 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonInvertIfIntentions(view),
       ...pythonDeMorganIntentions(view),
       ...pythonFlipComparisonIntentions(view),
+      ...pythonNegateComparisonIntentions(view),
       ...pythonConditionalIntentions(view),
       ...pythonSplitIfIntentions(view),
       ...pythonLambdaIntentions(view),
+      ...pythonYieldFromIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,
