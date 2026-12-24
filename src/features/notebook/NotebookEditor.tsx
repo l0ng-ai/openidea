@@ -30,12 +30,7 @@ import {
   textFieldMenuFor,
   type SelectOption,
 } from "@/ui";
-import {
-  setEditorOutline,
-  useEditorTabId,
-  type EditorInput,
-  type EditorOutlineNode,
-} from "@/workbench/contributions";
+import { setEditorOutline, useEditorTabId, type EditorInput, type EditorOutlineNode } from "@/workbench/contributions";
 import { CellEditor } from "./CellEditor";
 import { CellTiming } from "./CellTiming";
 import { debugCell } from "./debugCell";
