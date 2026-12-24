@@ -2223,6 +2223,25 @@ mod metric_tests {
         index.scan(None, &[], Some(found), SystemTime::now()).unwrap()
     }
 
+    /// The two share one cache folder, which is named from the lossy text.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn projects_whose_names_read_alike_do_not_share_saved_symbols() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let first = project_at(dir.path().join(std::ffi::OsStr::from_bytes(b"p\xff")), &[]);
+        let second = project_at(dir.path().join("p\u{fffd}"), &[]);
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        write_at(&first.join("main.rs"), "fn one() {}\n", time);
+        write_at(&second.join("main.rs"), "fn two() {}\n", time);
+        let cache = dir.path().join("cache");
+        let _ = scanned(first, cache.clone());
+        let mut index = shared(&second);
+        index.store = Some(Store::open(&cache, &second, "metrics-test").unwrap());
+        fallback_start(&index);
+        assert_eq!(symbol_names(&index.data.read(), &second.join("main.rs")), ["two"]);
+    }
+
     /// An indexed container `w` whose members `api` and `group/api` are both shown as `api/`,
     /// each with an `x.rs` of equal size and time. `group/api/x.rs` is written after the first
     /// scan, so it comes second in the snapshot. Returns both files and a way to reopen.
