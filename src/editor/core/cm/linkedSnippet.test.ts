@@ -37,6 +37,38 @@ describe("linked snippets", () => {
     expect(doc()).toBe("name/name label/label");
   });
 
+  it("keeps attributes out of the closing tag", () => {
+    expand("<${1:div}>text</${1:div}>${0}");
+    type("a");
+    for (const c of ' href="x y"') type(c);
+    expect(doc()).toBe('<a href="x y">text</a>');
+    view.dispatch({ changes: { from: 1, to: 2, insert: "link" } });
+    expect(doc()).toBe('<link href="x y">text</link>');
+    expect(press("Tab")).toBe(true);
+    expect(view.state.selection.main.head).toBe(doc().length);
+  });
+
+  it.each(["{{ level }}", "{% if big %}1{% else %}2{% endif %}", "<%= level %>", "<?= $level ?>"])(
+    "repeats %s in a tag name whole",
+    (level) => {
+      expand("<${1:div}>text</${1:div}>${0}");
+      for (const c of `h${level} class="a"`) type(c);
+      expect(doc()).toBe(`<h${level} class="a">text</h${level}>`);
+    },
+  );
+
+  it("keeps JSX type arguments out of the closing tag", () => {
+    expand("<${1:div}>text</${1:div}>${0}");
+    for (const c of "Map<string, number> value={v}") type(c);
+    expect(doc()).toBe("<Map<string, number> value={v}>text</Map>");
+  });
+
+  it("mirrors spaces outside closing tags", () => {
+    expand("<${1:x}> / ${1:x}${0}");
+    type("a b");
+    expect(doc()).toBe("<a b> / a b");
+  });
+
   it("tracks adjacent empty occurrences and the next variable independently", () => {
     expand("${1}${1}${2:end}${0}");
     expect(selected()).toEqual([""]);

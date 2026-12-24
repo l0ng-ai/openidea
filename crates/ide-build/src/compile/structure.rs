@@ -1075,6 +1075,8 @@ fn build_structure_set(
             cwd: ctx.root.to_path_buf(),
             sources,
             output: out.to_path_buf(),
+            maven_build_dir: None,
+            resource_classes: BTreeSet::new(),
             options,
             libraries,
             upstream_states,

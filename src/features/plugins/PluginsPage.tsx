@@ -80,6 +80,7 @@ import { useSettingsHeaderSlot, useSettingsPageFocus } from "@/workbench/contrib
 import { createPortal } from "react-dom";
 import styles from "./PluginsPage.module.css";
 import { pluginsBackend } from "./backend";
+import { confirmProgram } from "./permissionPrompt";
 import { confirm } from "@/workbench/messages";
 import { tx, useI18n, useTx } from "@/platform/i18n";
 import { PluginMarkdown, localizePluginText } from "./pluginMarkdown";
@@ -624,18 +625,7 @@ function ProgramPermission({ plugin, cap, disabled }: { plugin: PluginInfo; cap:
     try {
       const selected = reset ? null : await pluginsBackend().pickProgram();
       if (!reset && !selected) return;
-      const message = reset
-        ? tx("Revalidate the default executable? If it is unavailable, this permission will be revoked.")
-        : tx`Allow ${plugin.name} to run ${selected}? This is equivalent to running arbitrary code on this machine.`;
-      if (
-        !(await confirm({
-          title: tx("Approve plugin executable"),
-          message,
-          ok: tx("Allow"),
-          icon: "warning",
-        }))
-      )
-        return;
+      if (!(await confirmProgram(plugin.name, selected))) return;
       await pluginsBackend().chooseProgram(plugin.id, cap.id, scope, selected);
       await refreshPlugins();
     } catch (e) {

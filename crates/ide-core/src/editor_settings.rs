@@ -100,6 +100,8 @@ pub struct EditorAppearanceSettings {
     /// Right margin and visual guides from Code Style.
     pub hard_wrap_guides: bool,
     pub intention_bulb: bool,
+    /// The Send to Agent button at the end of a selection.
+    pub agent_selection_button: bool,
     /// Draw doc comments (Javadoc, KDoc, JSDoc, rustdoc) as rendered documentation
     /// instead of their source, as IDEA's option of the same name. View › Active
     /// Editor › Render Documentation Comments overrides this for one editor.
@@ -129,6 +131,7 @@ impl Default for EditorAppearanceSettings {
             rainbow_indent_guides_fill: false,
             hard_wrap_guides: true,
             intention_bulb: true,
+            agent_selection_button: true,
             render_doc_comments: false,
             distraction_free_width: 80,
         }

@@ -42,7 +42,15 @@ impl server::Handler for Sshd {
     type Error = russh::Error;
 
     async fn auth_none(&mut self, user: &str) -> Result<Auth, Self::Error> {
-        Ok(if user == "coder" { Auth::Accept } else { Auth::reject() })
+        use russh::MethodKind::{GssapiWithMic, PublicKey};
+        Ok(match user {
+            "coder" => Auth::Accept,
+            "kerberos" | "fallback" => {
+                let methods = if user == "kerberos" { &[GssapiWithMic][..] } else { &[GssapiWithMic, PublicKey][..] };
+                Auth::Reject { proceed_with_methods: Some(methods.into()), partial_success: false }
+            }
+            _ => Auth::reject(),
+        })
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
@@ -64,7 +72,7 @@ impl server::Handler for Sshd {
                 partial_success: true,
             });
         }
-        let accept = user == "dev" && key.public_key.key_data() == self.client_key.key_data();
+        let accept = matches!(user, "dev" | "fallback") && key.public_key.key_data() == self.client_key.key_data();
         Ok(if accept { Auth::Accept } else { Auth::reject() })
     }
 
@@ -428,6 +436,26 @@ impl Env {
             other => other,
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn rejected_kerberos_only_falls_back_when_the_host_offers_keys() {
+    let mut env = env().await;
+    let mut target = env.target(SshAuth::OpenSsh);
+    let config = env._tmp.path().join("config");
+    let key = fixture("client");
+    std::fs::write(
+        &config,
+        format!("GSSAPIAuthentication yes\nIdentityAgent none\nIdentityFile \"{}\"\n", key.display()),
+    )
+    .unwrap();
+    env.files.config = Some(config);
+    target.user = "kerberos".into();
+    let message = denied(env.connect_trusted(&target, None).await);
+    assert!(message.contains("Kerberos"), "{message}");
+    target.user = "fallback".into();
+    env.connect(&target, None).await.expect("the server still accepts public keys");
 }
 
 /// Each encrypted identity file's passphrase is asked for in turn, naming the key (#8881).

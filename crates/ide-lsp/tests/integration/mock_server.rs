@@ -1997,8 +1997,11 @@ async fn unsupported_feature_names_the_running_servers_that_lack_it() {
     let e = h.mgr.inline_completion(doc, Pos::new(0, 10), false, Default::default()).await.unwrap_err();
     assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
     assert_eq!(e.message, "plain, other doesn't support inline completion");
-    let e =
-        h.mgr.type_hierarchy(doc, Pos::new(0, 4), HierarchyDirection::Incoming, Default::default()).await.unwrap_err();
+    let e = h
+        .mgr
+        .type_hierarchy(doc, Pos::new(0, 4), HierarchyDirection::Incoming, true, Default::default())
+        .await
+        .unwrap_err();
     assert_eq!(e.message, "plain, other doesn't support type hierarchy");
 }
 
@@ -5027,6 +5030,29 @@ async fn exception_breakpoints_send_the_whole_list_and_decode_states() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn class_redefiner_sends_the_files_and_decodes_the_refusal() {
+    use ide_jvm_inspect::{ClassRedefiner, RedefinedClasses};
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    let (_, path) = h.open("Sample.java", "class Sample {}");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let client = ide_lsp::JdtClassRedefiner::new(h.mgr.clone(), path);
+    let files = [PathBuf::from("/out/A.class")];
+    s.respond("workspace/executeCommand", json!({"ok": {"classes": ["a.A"]}}));
+    let reloaded = client.redefine(&stream_launch_target(), &files).await.unwrap();
+    assert_eq!(reloaded, RedefinedClasses { classes: vec!["a.A".into()], error: None });
+    let asked = s.requested("workspace/executeCommand");
+    assert_eq!(asked[0]["command"], "openidea.jvm.redefine");
+    assert_eq!(
+        asked[0]["arguments"],
+        json!([{"pid": 42, "host": null, "port": null, "generation": 3}, {"files": ["/out/A.class"]}])
+    );
+    s.respond("workspace/executeCommand", json!({"ok": {"classes": ["a.A"], "error": "Add method not implemented"}}));
+    let refused = client.redefine(&stream_launch_target(), &files).await.unwrap();
+    assert_eq!(refused.error.as_deref(), Some("Add method not implemented"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn exception_class_at_asks_the_extension_and_is_none_without_it() {
     let mut caps = incremental_caps();
     caps["executeCommandProvider"] = json!({"commands": ["openidea.java.exceptionType"]});
@@ -6579,7 +6605,7 @@ async fn a_cancelled_type_hierarchy_stops_the_servers_subtypes_search() {
     let cancel = ide_core::CancellationToken::new();
     let search = tokio::spawn({
         let (mgr, cancel) = (h.mgr.clone(), cancel.clone());
-        async move { mgr.type_hierarchy(doc, Pos::new(0, 6), HierarchyDirection::Outgoing, cancel).await }
+        async move { mgr.type_hierarchy(doc, Pos::new(0, 6), HierarchyDirection::Outgoing, true, cancel).await }
     });
     eventually(|| gate.entered()).await;
     cancel.cancel();
@@ -6625,10 +6651,25 @@ async fn virtual_locations_and_text_document_content() {
         "typeHierarchy/supertypes",
         json!([{ "name": "Base", "kind": 5, "uri": lib, "range": r(1,0,3,1), "selectionRange": r(1,6,1,10) }]),
     );
-    let supers =
-        h.mgr.type_hierarchy(doc, Pos::new(0, 5), HierarchyDirection::Incoming, Default::default()).await.unwrap();
+    let hierarchy = h
+        .mgr
+        .type_hierarchy(doc, Pos::new(0, 5), HierarchyDirection::Incoming, true, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(hierarchy.root.unwrap().name, "Thing");
+    let supers = hierarchy.items;
     assert_eq!(supers[0].uri.as_deref(), Some(lib));
     assert_eq!(supers[0].selection_range, rng(1, 6, 1, 10));
+    let candidate =
+        json!({ "name": "Thing", "kind": 5, "uri": uri_of(&path), "range": r(0,0,0,1), "selectionRange": r(0,0,0,1) });
+    s.respond("textDocument/prepareTypeHierarchy", json!([candidate, candidate]));
+    let several = h
+        .mgr
+        .type_hierarchy(doc, Pos::new(0, 5), HierarchyDirection::Incoming, true, Default::default())
+        .await
+        .unwrap();
+    assert!(several.root.is_none());
+    assert!(!several.items.is_empty());
 
     // Contents come from `workspace/textDocumentContent` and are cached.
     s.respond("workspace/textDocumentContent", json!({ "text": "// lib\npub struct Base;\npub struct Thing;\n" }));
@@ -8992,6 +9033,7 @@ async fn a_library_class_keeps_its_uri_when_jdtls_answers_from_another_project()
     let mut caps = incremental_caps();
     caps["definitionProvider"] = json!(true);
     caps["callHierarchyProvider"] = json!(true);
+    caps["typeHierarchyProvider"] = json!(true);
     caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
@@ -9017,9 +9059,29 @@ async fn a_library_class_keeps_its_uri_when_jdtls_answers_from_another_project()
     assert_eq!(usages.classified[0].location, usages.locations[0]);
 
     let item = json!([{"name": "Lib", "kind": 5, "uri": uri("core", "Lib"), "range": range, "selectionRange": range}]);
-    s.respond("textDocument/prepareCallHierarchy", item);
+    s.respond("textDocument/prepareCallHierarchy", item.clone());
     let calls = h.mgr.call_hierarchy(doc, pos, HierarchyDirection::Outgoing, Default::default()).await.unwrap();
     assert_eq!(calls.root.unwrap().uri.unwrap(), uri("app", "Lib"));
+    s.respond("textDocument/prepareTypeHierarchy", item);
+    let types = h.mgr.type_hierarchy(doc, pos, HierarchyDirection::Outgoing, true, Default::default()).await.unwrap();
+    assert_eq!(types.root.unwrap().uri.unwrap(), uri("app", "Lib"));
+
+    // `new Lib()`: jdtls names the type and gives the constructor's place.
+    let member = json!({"start":{"line":3,"character":4},"end":{"line":3,"character":7}});
+    let symbol = |kind: u32, selection: &Value, children: Value| json!({"name": "Lib", "kind": kind, "range": selection, "selectionRange": selection, "children": children});
+    s.respond(
+        "textDocument/prepareTypeHierarchy",
+        json!([{"name": "Lib", "kind": 5, "uri": uri("core", "Lib"), "range": member, "selectionRange": member,
+            "data": {"method": "=core/<p(Lib.class[Lib~Lib"}}]),
+    );
+    s.respond("textDocument/documentSymbol", json!([symbol(5, &range, json!([symbol(9, &member, json!([]))]))]));
+    let types = h.mgr.type_hierarchy(doc, pos, HierarchyDirection::Outgoing, true, Default::default()).await.unwrap();
+    let root = types.root.unwrap();
+    assert_eq!((root.uri.unwrap(), root.selection_range), (uri("app", "Lib"), rng(0, 6, 0, 9)));
+    let symbols = s.requested("textDocument/documentSymbol").len();
+    let list = h.mgr.type_hierarchy(doc, pos, HierarchyDirection::Outgoing, false, Default::default()).await.unwrap();
+    assert!(list.root.is_none());
+    assert_eq!(s.requested("textDocument/documentSymbol").len(), symbols);
 }
 
 /// java-analyzer searches the dependencies but not the JDK: its classes that mention a JDK

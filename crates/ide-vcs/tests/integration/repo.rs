@@ -2677,6 +2677,53 @@ fn utf16_and_utf8_boms_survive_partial_staging() {
 }
 
 #[test]
+fn a_part_of_a_file_with_a_clean_filter_is_not_staged_unfiltered() {
+    let fx = Fixture::new();
+    fx.write(".gitattributes", "*.secret filter=mask\n*.off filter=missing\n");
+    fx.git(&["config", "filter.mask.clean", "tr a-y b-z"]);
+    let (old, new) = ("one\ntwo\n", "one\nchanged\n");
+    for name in ["a.secret", "a.off"] {
+        fx.write(name, old);
+    }
+    fx.commit_all("base");
+    let repo = fx.repo();
+    let staged = |name: &str| fx.git(&["show", &format!(":{name}")]);
+    let masked = staged("a.secret");
+    assert_ne!(masked.trim(), old.trim(), "the filter ran");
+    let utf8 = |_: &Path| Ok(encoding_rs::UTF_8);
+    for name in ["a.secret", "new.secret"] {
+        let path = fx.path(name);
+        fx.write(name, new);
+        let patch = build_partial_patch(name, "", new, &[0]);
+        let options = CommitOptions {
+            partial: vec![PartialCommitFile {
+                path: path.clone().into(),
+                hunks: vec![range(&diff_hunks(old, new)[0])],
+                line_hunks: Vec::new(),
+                prepared: None,
+            }],
+            ..Default::default()
+        };
+        for refused in [
+            repo.stage_hunks(&path, new, &[0], encoding_rs::UTF_8).unwrap_err(),
+            repo.stage_patch(&patch, &utf8).unwrap_err(),
+            repo.commit_with("partial", &options, &utf8).unwrap_err(),
+        ] {
+            assert!(refused.message.contains("Git filter `mask`"), "{name}: {}", refused.message);
+        }
+    }
+    assert_eq!(staged("a.secret"), masked);
+    assert_eq!(fx.git(&["ls-files", "new.secret"]), "");
+    assert_eq!(fx.git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+    // The whole file goes through the filter, and a filter that isn't set up doesn't count.
+    repo.stage(&[fx.path("a.secret")]).unwrap();
+    assert!(!staged("a.secret").contains("changed"));
+    fx.write("a.off", new);
+    repo.stage_hunks(&fx.path("a.off"), new, &[0], encoding_rs::UTF_8).unwrap();
+    assert_eq!(staged("a.off").trim(), new.trim());
+}
+
+#[test]
 fn gbk_text_patch_keeps_utf8_paths_and_encoded_payload() {
     let fx = Fixture::new();
     let path = fx.path("中文.java");

@@ -32,6 +32,12 @@ describe("disambiguateTitles", () => {
     expect(paths.map((path) => labels.get(path))).toEqual(["prod/shared", "shared/prod", "test"]);
   });
 
+  it("distinguishes equal contributed names within one directory", () => {
+    const paths = ["/p/module.yaml", "/p/libs.catalog"];
+    const m = disambiguateTitles(paths, () => "module: app");
+    expect(m.get(paths[0]!)).not.toBe(m.get(paths[1]!));
+  });
+
   it("ignores duplicates of the same path", () => {
     expect(disambiguateTitles(["/p/a/x.ts", "/p/a/x.ts"]).size).toBe(0);
   });

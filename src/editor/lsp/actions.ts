@@ -633,6 +633,7 @@ export function registerLspActions(): () => void {
       (v) =>
         runKindAction(v, "", {
           predicate: isGenerateAction,
+          range: languageSemantics(docOf(v)?.language)?.generateRange,
           none: "Nothing to generate here",
           label: tx("Generate"),
           compact: true,
