@@ -15,6 +15,8 @@ gopls 负责 `.go`、`go.mod` 和 `go.work` 文件。工作区从最近的 `go.w
 
 `.gohtml` 和 `.html.gotmpl` 文件以 Go HTML 模板打开。模板动作在 HTML 之上高亮，块（`{{ if }}`、`{{ range }}`、`{{ with }}`、`{{ define }}`、`{{ block }}`）可以折叠、缩进其内容，并与对应的 `{{ end }}` 匹配。标记部分与 HTML 文件一样有补全、Emmet 和成对标签编辑。模板动作由 gopls 提供服务，标记由 HTML 语言服务器提供服务。**使用行注释** 会用 `{{/* */}}`。
 
+输入块动作结尾的 `}}` 时，会在光标后补上它的 `{{ end }}`（该块已有时除外）；在两者之间按 Enter 会在块内另起一行。`.tmpl`、`.gotmpl` 文件和 Helm 模板同样如此。
+
 `.html` 和 `.html.tmpl` 文件以 HTML 打开。要把其中某个文件当作模板，请在它的上下文菜单中用 **覆盖文件类型** 选择 **Go HTML Template**。
 
 ## 环境配置
@@ -103,6 +105,7 @@ Go 会按对齐要求填充结构体字段，因此字段顺序可能让结构�
 Go 调试使用 Delve（`dlv dap`）。开始调试时如果缺少 Delve，OpenIDEA 会提示通过 `go install github.com/go-delve/delve/cmd/dlv@latest` 把它装进工具文件夹。自动识别的 `go run`、`go test` 配置和左侧栏图标都可以直接调试。
 
 - **附加到进程…**（`⌥⇧F5` / `Ctrl+Alt+F5`）会在 **Go (Delve)** 分组下列出本机的 Go 进程。
+- **运行 › 打开核心转储…** 根据可执行文件和核心转储查看崩溃的 Go 程序，见[打开核心转储](/zh/guide/debugging#打开核心转储)。
 - **Go 远程** 配置可以附加到本机或其他机器上的 Delve 服务器（`dlv --headless`，Delve 1.7.3 及以上），并支持本地与远程根目录映射。表单中会给出启动远程端的命令。
 - **运行于** 设为 SSH 主机或 Docker、Compose 目标的 `go run`、`go test` 配置会在目标上调试：程序在 `dlv debug` / `dlv test` 下启动，无头服务器监听转发或发布的端口，调试器连上后按项目文件夹映射路径。`go test` 需要指定一个包（不能是 `./...`）。主机或镜像里没有 `dlv` 时，会先用 `go install` 在那里安装。
 

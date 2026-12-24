@@ -15,7 +15,7 @@ const files: Record<string, string> = {
   "/p/cypress/e2e/cart.cy.ts":
     'describe("cart", () => {\n  it("adds", () => {});\n  context("totals", () => {\n    it("adds", () => {});\n  });\n});',
 };
-const popup = vi.hoisted(() => ({ openPopup: vi.fn() }));
+const chooser = vi.hoisted(() => ({ executeAction: vi.fn() }));
 const editor = vi.hoisted(() => ({ openFile: vi.fn() }));
 const symbols = vi.hoisted(() => ({ list: [] as unknown[] }));
 /** The files read to look for a package declaration. */
@@ -55,8 +55,10 @@ vi.mock("@/platform/ipc", () => ({
   },
 }));
 
-vi.mock("@/editor/lsp/navigation", () => ({ locationItems: async (items: unknown[]) => items }));
-vi.mock("@/editor/lsp/popupStore", () => popup);
+vi.mock("@/platform/actions", async (original) => ({
+  ...(await original<typeof import("@/platform/actions")>()),
+  ...chooser,
+}));
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   editorService: () => editor,
@@ -88,6 +90,21 @@ describe("ambiguous paths in console output", () => {
       for (const path of paths) delete files[path];
     }
   });
+});
+
+it("opens the file whose folders match most for a path of another machine", async () => {
+  const paths = ["/p/packages/a/src/index.test.ts", "/p/packages/b/src/index.test.ts", "/p/src/index.test.ts"];
+  for (const path of paths) files[path] = "";
+  try {
+    const at = (path: string) => resolveTarget({ path, resolve: "path" }, "/p");
+    expect(await at("/home/runner/work/app/app/packages/b/src/index.test.ts")).toBe(paths[1]);
+    expect(await at("C:/agent/packages/b/src/index.test.ts")).toBe(paths[1]);
+    // Nothing tells them apart: the first, as before.
+    expect(await at("/elsewhere/index.test.ts")).toBe(paths[0]);
+    expect(await at("/elsewhere/none.test.ts")).toBeNull();
+  } finally {
+    for (const path of paths) delete files[path];
+  }
 });
 
 describe("a project on a network share", () => {
@@ -424,7 +441,7 @@ describe("logger classes", () => {
   };
   beforeEach(() => {
     Object.assign(files, sources);
-    popup.openPopup.mockClear();
+    chooser.executeAction.mockClear();
     editor.openFile.mockClear();
   });
   afterEach(() => {
@@ -459,8 +476,8 @@ describe("logger classes", () => {
   it("asks which class a shortened name means", async () => {
     await open("INFO c.t.c.M.selectFiles - [debug,143]");
     expect(editor.openFile).not.toHaveBeenCalled();
-    const { title, items } = popup.openPopup.mock.lastCall![0];
-    expect(title).toBe("Choose Target File");
+    const [action, items] = chooser.executeAction.mock.lastCall!;
+    expect(action).toBe("navigate.chooseTargetFile");
     expect(items.map((item: { path: string }) => item.path)).toEqual([camera, other]);
   });
 

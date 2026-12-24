@@ -93,6 +93,7 @@ export function targetTitle(t: RunTarget): string {
   if (t.kind === "generate") return tx`Run Go Generate`;
   if (t.kind === "main") return "Run";
   if (t.doctest) return "Run doctests";
+  if (t.bench) return t.kind === "suite" ? tx`Run benchmarks` : tx`Run benchmark`;
   if (t.kind === "suite") return "Run tests";
   return "Run test";
 }
@@ -203,6 +204,7 @@ class RunMarker extends GutterMarker {
       other instanceof RunMarker &&
       other.target.kind === this.target.kind &&
       other.target.name === this.target.name &&
+      other.target.bench === this.target.bench &&
       other.path === this.path &&
       other.state === this.state
     );
@@ -310,6 +312,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
                 t.pos === found[i]!.pos &&
                 t.name === found[i]!.name &&
                 t.kind === found[i]!.kind &&
+                t.bench === found[i]!.bench &&
                 t.cppInstances === found[i]!.cppInstances &&
                 t.rubyTest === found[i]!.rubyTest,
             );
