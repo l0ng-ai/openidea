@@ -127,14 +127,22 @@ function trimEnd(state: EditorState, s: Span): Span {
   return { from: s.from, to: s.from + text.trimEnd().length };
 }
 
-/** The node starts its line and nothing but `;`, `,` or a comment follows it on its last line. */
+const commentTokens = (state: EditorState, pos: number) =>
+  state.languageDataAt<{ line?: string; block?: BlockTokens }>("commentTokens", pos)[0];
+
+/** The node starts its line and nothing but `;`, `,` or a comment that ends there follows it on its last line. */
 function ownsLines(state: EditorState, s: Span): boolean {
   const first = state.doc.lineAt(s.from);
   if (state.sliceDoc(first.from, s.from).trim()) return false;
   const last = state.doc.lineAt(s.to);
   const rest = state.sliceDoc(s.to, last.to);
   const token = lineCommentToken(state, s.to);
-  const code = rest.slice(0, codeEnd(rest, token)).trim();
+  const end = codeEnd(rest, token);
+  // Lua's `--[[` starts with the line token, but its comment may go on below.
+  const block = commentTokens(state, s.to)?.block;
+  const comment = rest.slice(end).trimStart();
+  if (block && comment.startsWith(block.open) && !comment.includes(block.close)) return false;
+  const code = rest.slice(0, end).trim();
   return code === "" || code === ";" || code === ",";
 }
 
@@ -163,14 +171,14 @@ function blockCommentStart(state: EditorState, last: Line, block: BlockTokens): 
     if (to - from < block.open.length + block.close.length || !line.text.startsWith(block.open, from - line.from))
       continue;
     const text = state.sliceDoc(from, to);
-    return onlyBlockComments(text, block, false) || onlyBlockComments(text, block, true) ? line : null;
+    if (onlyBlockComments(text, block, false) || onlyBlockComments(text, block, true)) return line;
   }
   return null;
 }
 
 /** Whole lines of `s`, extended upwards over the comment lines directly above it (doc comments move along). */
 function lineSpan(state: EditorState, s: Span): Span {
-  const tokens = state.languageDataAt<{ line?: string; block?: BlockTokens }>("commentTokens", s.from)[0];
+  const tokens = commentTokens(state, s.from);
   let first = state.doc.lineAt(s.from);
   const isLineComment = (t: string) => !!tokens?.line && t.startsWith(tokens.line);
   for (let guard = 0; first.number > 1 && guard < 500; guard++) {

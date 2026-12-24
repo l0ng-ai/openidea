@@ -267,6 +267,7 @@ describe("planMoveStatement", () => {
       ["with an opening token in its text", "  /**\n   * src/**b\n   */\n"],
       ["with nested comments", "  /* b /* inner */ */\n"],
       ["with a nested comment on a line of its own", "  /* b\n    x /* inner */\n  */\n"],
+      ["with a nested comment starting a line", "  /* b\n  /* inner */\n  */\n"],
       ["two on a line", "  /* b */ /* more */\n"],
       ["after a line comment", "  // b\n  /* more */\n"],
     ])("moves a comment of its own along: %s", (_name, comment) => {
@@ -274,6 +275,20 @@ describe("planMoveStatement", () => {
         inFunction(`  val a = 1\n  val c = 3\n${comment}  val b = 2\n`),
       );
     });
+  });
+
+  it("keeps a Lua statement whose comment goes on below in place", () => {
+    const lua = (doc: string, prev: string) => {
+      const s = state(doc.replace("local b", "local b|"), comments("--", ["--[[", "]]"]));
+      return {
+        s,
+        up: planMoveStatement(s, ranges({ statement: node(s, "local b = 2"), prevStatement: node(s, prev) }), true),
+      };
+    };
+    const header = "--[[ License ]]\n\n";
+    expect(lua(`${header}local a = 1 --[[ one\n more ]]\nlocal b = 2`, "local a = 1").up).toEqual({ kind: "noop" });
+    const { s, up } = lua(`${header}local a = 1 --[[ one ]]\nlocal b = 2`, "local a = 1");
+    expect(withCaret(s, up.kind === "move" ? up.spec : null)).toBe(`${header}local b| = 2\nlocal a = 1 --[[ one ]]`);
   });
 
   it("does nothing when the sibling shares its lines with other code", () => {
