@@ -397,17 +397,14 @@ fn git_diff() -> Tool {
         call.host.ensure_git_enabled(&call.window)?;
         let wanted = call.opt_str("repositoryPathRelativeToProject")?;
         let file = call.opt_str("filePath")?.map(|p| call.resolve_inside(&p)).transpose()?;
-        let root = match (&wanted, &file) {
-            (Some(wanted), _) => find_git_root(call.root(), &call.resolve_inside(wanted)?),
-            // An absolute path may name a file of another trusted project, outside the call's root.
-            (None, Some(file)) => find_git_root(call.root(), file)
-                .or_else(|| call.trusted_attachments().iter().find_map(|root| find_git_root(root, file))),
-            (None, None) => find_git_root(call.root(), call.root()),
-        }
-        .ok_or_else(|| IdeError::not_found("No git repository found"))?;
+        // Without a repository named, the one that holds the file: it may be nested in the project's.
+        let folder = file.as_deref().and_then(Path::parent).filter(|dir| dir.starts_with(canonical(call.root())));
+        let start = match &wanted {
+            Some(wanted) => call.resolve_inside(wanted)?,
+            None => folder.unwrap_or(call.root()).to_path_buf(),
+        };
+        let root = find_git_root(call.root(), &start).ok_or_else(|| IdeError::not_found("No git repository found"))?;
         if file.as_ref().is_some_and(|p| !p.starts_with(&root)) { return Err(IdeError::invalid("file is outside the repository")); }
-        // git refuses the empty path that the folder of the repository itself would be.
-        let file = file.filter(|p| wanted.is_some() || *p != root);
         let staged = call.flag("staged", false)?;
         let git = git_executable(&call);
         let cancel = call.cancel.clone();

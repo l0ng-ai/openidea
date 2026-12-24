@@ -85,7 +85,7 @@ impl Call {
         })
     }
     /// The other projects of the workspace that the user trusts (each is trusted on its own).
-    pub fn trusted_attachments(&self) -> Vec<PathBuf> {
+    fn trusted_attachments(&self) -> Vec<PathBuf> {
         trusted_neighbours(&self.host.trust, &self.project.root, self.root())
     }
     /// Whether the call names a project attached to the one whose window it runs in.

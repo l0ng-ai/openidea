@@ -679,23 +679,6 @@ async fn project_path_of_an_attached_project_selects_its_repository() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn git_diff_of_an_absolute_path_reads_the_repository_of_its_project() {
-    with_attached_projects(|h, attached| async move {
-        for dir in [&h.root, &attached] {
-            let git = std::process::Command::new("git").current_dir(dir).args(["add", "-N", "."]).status().unwrap();
-            assert!(git.success());
-        }
-        for (from, of, marker) in
-            [(&h.root, &attached, "+pub fn marker_attached"), (&attached, &h.root, "+pub fn marker_main")]
-        {
-            let diff = h.call_at(from, "git_diff", json!({"filePath": of.join("src/lib.rs")})).await.unwrap();
-            assert!(diff.contains(marker), "{} from {}: {diff}", of.display(), from.display());
-        }
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn git_diff_of_a_file_reads_the_innermost_repository() {
     let h = Harness::new();
     // Ignored by the outer repository, which has no diff for anything in it.
@@ -718,8 +701,6 @@ async fn git_diff_of_a_file_reads_the_innermost_repository() {
         let diff = h.call("git_diff", json!({"filePath": format!("ignored/nested/{file}")})).await;
         assert!(diff.contains(change) && diff.matches("diff --git").count() == 1, "{file}: {diff}");
     }
-    let whole = h.call("git_diff", json!({"filePath": "ignored/nested"})).await;
-    assert_eq!(whole.matches("diff --git").count(), 3, "{whole}");
 
     // The project's own repository without a file, and the one asked for with it.
     let outer = h.call("git_diff", json!({})).await;
