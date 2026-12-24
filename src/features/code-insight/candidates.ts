@@ -8,16 +8,28 @@ export interface CandidateFiles {
   limitHit: boolean;
 }
 
-export function filesMentioning(request: RequestId, word: string): Promise<CandidateFiles> {
+export function filesMentioning(
+  request: RequestId,
+  word: string,
+  include: readonly string[] = [],
+  signal?: AbortSignal,
+): Promise<CandidateFiles> {
+  if (signal?.aborted) return Promise.reject(new IpcError({ kind: "cancelled", message: "cancelled" }));
   return new Promise((resolve, reject) => {
     const paths: string[] = [];
     let settled = false;
+    const onAbort = () => {
+      void commands.cancelRequest(request).catch(() => {});
+      finish(false, true);
+    };
     const finish = (limitHit: boolean, cancelled = false) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener("abort", onAbort);
       if (cancelled) reject(new IpcError({ kind: "cancelled", message: "cancelled" }));
       else resolve({ paths, limitHit });
     };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const channel = new Channel<SearchEvent>();
     channel.onmessage = (ev) => {
       if (settled) return;
@@ -29,7 +41,7 @@ export function filesMentioning(request: RequestId, word: string): Promise<Candi
       isRegex: false,
       caseSensitive: true,
       wholeWord: true,
-      include: [],
+      include: [...include],
       exclude: [],
       scope: { kind: "project" as const },
       maxMatches: 0,
@@ -41,6 +53,7 @@ export function filesMentioning(request: RequestId, word: string): Promise<Candi
       (e) => {
         if (settled) return;
         settled = true;
+        signal?.removeEventListener("abort", onAbort);
         reject(e);
       },
     );

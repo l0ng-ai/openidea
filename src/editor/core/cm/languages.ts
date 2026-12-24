@@ -29,7 +29,7 @@ import type { DocBackend, LanguageInfo } from "../backend";
 import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
 import { customFileTypes, isCustomFileType, withCustomFileTypes } from "@/platform/customFileTypes";
-import { wildcardMatch } from "@/platform/fileTypes";
+import { effectivePatterns, wildcardMatch, type FileTypeAssociations } from "@/platform/fileTypes";
 import { CSS_TAGS } from "./cssTags";
 import { customFileTypeMode } from "./customFileType";
 import { jsChainIndent } from "./jsChains";
@@ -62,6 +62,38 @@ export function loadLanguageInfos(backend: DocBackend): Promise<Map<string, Lang
 
 export function languageInfo(id: string): LanguageInfo | undefined {
   return infos?.get(id);
+}
+
+/** Languages whose symbols regularly cross-reference each other in syntax fallback searches. */
+const SYNTAX_FAMILIES: readonly (readonly string[])[] = [
+  ["typescript", "typescriptreact", "javascript", "javascriptreact"],
+  ["c", "cpp"],
+  ["csharp", "razor"],
+];
+
+/** Rejects patterns `FileMask::new` would split, negate, or reject as invalid glob syntax. */
+const isSafeIncludeMask = (pattern: string) =>
+  pattern.length > 0 && !pattern.startsWith("!") && !/[,[\]{}\\]/.test(pattern);
+
+/**
+ * Search `include` file masks covering `id` (and closely paired syntax languages such as
+ * C# + Razor or TypeScript + TSX + JavaScript), respecting user File Types settings, so
+ * text-based usage fallbacks only scan code files rather than project assets. Empty when
+ * the language list is not loaded or defines no usable patterns.
+ */
+export function languageFileMasks(id: string, assoc: FileTypeAssociations = {}): string[] {
+  if (!infos?.has(id)) return [];
+  const family = SYNTAX_FAMILIES.find((group) => group.includes(id)) ?? [id];
+  const masks = new Set<string>();
+  for (const langId of family) {
+    const info = infos.get(langId);
+    if (!info) continue;
+    for (const { pattern } of effectivePatterns(info, assoc)) {
+      const trimmed = pattern.trim();
+      if (isSafeIncludeMask(trimmed)) masks.add(trimmed);
+    }
+  }
+  return [...masks];
 }
 
 let syntaxOf: { infos: Map<string, LanguageInfo> | null; syntax: BracketSyntax } | null = null;
