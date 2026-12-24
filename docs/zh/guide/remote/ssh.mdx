@@ -11,8 +11,8 @@ OpenIDEA 通过 SSH 连接；在 Windows 上也可以直接连入 WSL 发行版�
 
 ## 前提条件
 
-- SSH 主机运行 Linux（x86_64 或 aarch64）或 macOS（Apple 芯片或 Intel）。不支持 Windows 主机。
-- 主机上有 POSIX shell 以及 `uname`、`gzip`、`mkdir`、`chmod`、`mv`、`find`，并启用了 SFTP 子系统（安装服务端和连接对话框里的**浏览**都要用到）。
+- SSH 主机运行 Linux（x86_64 或 aarch64）、macOS（Apple 芯片或 Intel）或 [Windows](#连接-windows-主机)（x64 或 ARM64）。
+- Linux 和 macOS 主机上有 POSIX shell 以及 `uname`、`gzip`、`mkdir`、`chmod`、`mv`、`find`，并启用了 SFTP 子系统（安装服务端和连接对话框里的**浏览**都要用到）。
 - 首次连接时，本机会下载对应版本的 `openidea-server` 发布构建，再上传到主机。本机无法联网时，见[离线安装](/zh/guide/remote/server#离线安装)。
 
 ## 添加 SSH 配置
@@ -123,6 +123,13 @@ devshell），重新加载环境时也会再次加载；见 [direnv 和 Nix flak
 Shell。IDE 内置的 SSH 客户端会使用配置里保存的密码、密钥或代理连接；密码或密码短语没有保存时会询问，遇到未知的主机密钥会询问是否信任。
 不需要本机安装 OpenSSH 客户端。它不会打开远程项目。
 
+## 连接 Windows 主机
+
+主机需要启用 Windows 10、Windows 11 或 Windows Server 2019 及更高版本的可选功能 **OpenSSH 服务器**，并启用 SFTP 子系统（默认已启用）。
+终端、运行、调试和语言服务器使用主机上安装的 Windows 工具。项目文件夹可以写成 `C:\src\app` 或 `C:/src/app`，也可以用**浏览**选择：`/` 下列出各个驱动器。
+
+与其他主机一样，关闭窗口或连接中断后，后端会继续运行，见[关闭窗口或停止远程后端](/zh/guide/remote/server#关闭窗口或停止远程后端)。Windows 重启后，后端随之结束。
+
 ## 连接 WSL（Windows）
 
 在 Windows 上，只要装有至少一个 WSL 发行版，连接对话框就会出现**连接方式：**，可选 **SSH** 或 **WSL**。选择 **WSL**，
@@ -150,4 +157,4 @@ WSL 窗口中也可以使用**端口**工具窗口。由于发行版与本机的
 ## 限制
 
 - 一个远程窗口只对应一个项目：远程项目不能附加到其他窗口的项目中。
-- SSH 主机必须是 x86_64 或 aarch64 上的 Linux 或 macOS。
+- SSH 主机必须是 x86_64 或 aarch64 上的 Linux、macOS 或 Windows。

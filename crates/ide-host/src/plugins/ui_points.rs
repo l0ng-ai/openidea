@@ -1509,7 +1509,7 @@ fn default_layout() -> String {
 }
 
 /// File name globs (`*.csv`, `{a,b}.json`): no directories.
-fn file_patterns(patterns: &[String], what: &str) -> Result<(), String> {
+pub(super) fn file_patterns(patterns: &[String], what: &str) -> Result<(), String> {
     if patterns.is_empty() || patterns.len() > MAX_PATTERNS {
         return Err(format!("{what}: 1–{MAX_PATTERNS} file name `patterns`"));
     }

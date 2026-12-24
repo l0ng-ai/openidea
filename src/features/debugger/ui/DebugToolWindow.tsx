@@ -53,7 +53,7 @@ import {
 } from "../state";
 import { ContributedToolbar } from "@/workbench/ContributedToolbar";
 import { remoteWaitingNote } from "../remote";
-import { sessionTabs } from "./sessionTabs";
+import { sessionTabGroups } from "./sessionTabs";
 import { debugTabMenu } from "../tabActions";
 import { stopNote } from "../js/eventBreakpoints";
 import { NetworkView } from "../js/NetworkView";
@@ -157,15 +157,15 @@ function statusText(s: DebugSession): string {
   return s.status === "paused" ? "Suspended" : "Running";
 }
 
-/** Tool window header: one tab per debug session (`main ×`), like IDEA's content tabs. */
+/** Tool window header: one tab per root debug session (`main ×`), like IDEA's content tabs. */
 export function DebugTabs() {
   const sessions = useDebug((s) => s.sessions);
   const active = useDebug((s) => s.active);
   const list = Object.values(sessions);
   if (!list.length) return null;
-  const tabs = sessionTabs(list);
-  const ownerOf = (id: string) => tabs.find((t) => t.session.id === +id)?.owner ?? +id;
-  const items: TabItem[] = tabs.map(({ session: s, child, owner }) => ({
+  const groups = sessionTabGroups(list);
+  const ownerOf = (id: string) => groups.find((g) => g.tab.session.id === +id)?.tab.owner ?? +id;
+  const items: TabItem[] = groups.map(({ tab: { session: s, child, owner } }) => ({
     id: String(s.id),
     label: child ? tx`${s.name} (child)` : s.name,
     text: s.name,
@@ -177,24 +177,59 @@ export function DebugTabs() {
     tooltip: statusText(s),
   }));
   // A browser launch's own session has no tab: its page's tab stands for it.
-  const shown = tabs.find((t) => t.session.id === active) ?? tabs.find((t) => t.owner === active);
+  const activeGroup =
+    groups.find((g) => g.tab.session.id === active || g.tab.owner === active) ??
+    groups.find((g) => g.children.some((c) => c.session.id === active || c.owner === active));
+  const activeChild = activeGroup?.children.find((c) => c.session.id === active || c.owner === active);
+  const children = activeGroup?.children ?? [];
+  const childOptions: SelectOption[] = children.map(({ session: child }) => ({
+    value: String(child.id),
+    label: child.name,
+    verbatim: true,
+    icon: "debug",
+    tree: { depth: childDepth(child, activeGroup!.tab.session.id, sessions) },
+  }));
+  const shown = activeGroup?.tab.session.id;
   return (
-    <Tabs
-      variant="compact"
-      className={styles.sessionTabs}
-      aria-label="Debug sessions"
-      items={items}
-      activeId={shown ? String(shown.session.id) : null}
-      onSelect={(id) => selectSession(+id)}
-      onClose={(id) => void closeSessionTab(ownerOf(id))}
-      onTogglePin={(id) => void executeAction("debug.pinTab", ownerOf(id))}
-      onContextMenu={(id, e) => {
-        e.preventDefault();
-        showContextMenu(e, debugTabMenu(ownerOf(id)), { owner: e.currentTarget });
-      }}
-      panelIdPrefix="openidea-debug"
-    />
+    <div className={styles.sessionHeader}>
+      <Tabs
+        variant="compact"
+        className={styles.sessionTabs}
+        aria-label="Debug sessions"
+        items={items}
+        activeId={shown != null ? String(shown) : null}
+        onSelect={(id) => selectSession(+id)}
+        onClose={(id) => void closeSessionTab(ownerOf(id))}
+        onTogglePin={(id) => void executeAction("debug.pinTab", ownerOf(id))}
+        onContextMenu={(id, e) => {
+          e.preventDefault();
+          showContextMenu(e, debugTabMenu(ownerOf(id)), { owner: e.currentTarget });
+        }}
+        panelIdPrefix="openidea-debug"
+      />
+      {children.length > 0 && (
+        <Select
+          variant="ghost"
+          className={styles.sessionChildren}
+          aria-label={tx("Processes")}
+          title={tx("Processes")}
+          placeholder={tx("Processes")}
+          value={activeChild ? String(activeChild.session.id) : null}
+          options={childOptions}
+          onChange={(id) => selectSession(+id)}
+          searchable={children.length > 5}
+        />
+      )}
+    </div>
   );
+}
+
+/** Indentation of a child session under its root tab: direct children at 1. */
+function childDepth(session: DebugSession, root: number, sessions: Record<number, DebugSession>): number {
+  let depth = 1;
+  for (let parent = session.parent; parent != null && parent !== root; parent = sessions[parent]?.parent ?? null)
+    depth++;
+  return depth;
 }
 
 /**

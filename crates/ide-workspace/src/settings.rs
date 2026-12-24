@@ -88,6 +88,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "resumeInterrupted"],
     &["agents", "confirmTerminateOnClose"],
     &["agents", "idleReleaseMinutes"],
+    // Where MCP servers are listed and installed from.
+    &["agents", "mcpRegistryUrl"],
     // Only the user can allow the host to run the command from Claude Code settings.
     // Projects cannot override that permission.
     &["agents", "showClaudeStatusLine"],
@@ -1530,6 +1532,25 @@ mod tests {
         assert_eq!(store.reload().agents.swarm.member_efforts["codex"], "high");
         store.set(SettingsScope::Global, key, json!({})).unwrap();
         assert!(store.reload().agents.swarm.member_efforts.is_empty());
+    }
+
+    #[test]
+    fn a_project_cannot_choose_the_mcp_registry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, project) = (tmp.path().join("config"), tmp.path().join("project"));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        let key = "agents.mcpRegistryUrl";
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[agents]\nmcpRegistryUrl = \"https://project.example.com\"\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(&config, Some(&project));
+        assert!(store.effective().agents.mcp_registry_url.is_empty());
+        assert!(store.set(SettingsScope::Project, key, json!("https://project.example.com")).is_err());
+        let saved = store.set(SettingsScope::Global, key, json!("https://mcp.example.com")).unwrap();
+        assert_eq!(saved.agents.mcp_registry_url, "https://mcp.example.com");
     }
 
     #[test]

@@ -191,6 +191,28 @@ interface process {
     use types.{error};
     use workspace.{project};
 
+    /// Approval of this plugin's process grant on the plugin host (API 1.26).
+    enum program-status {
+        /// An approved executable still matches its pin.
+        ready,
+        /// Undeclared or refused.
+        not-granted,
+        /// Granted before the program was installed.
+        not-approved,
+        /// The approved file changed or disappeared.
+        changed,
+    }
+
+    /// Checks the same project override and global pin as run and start. Does
+    /// not start a process, look up a new file, prompt or return a path.
+    program-state: func(program: string, cwd: option<borrow<project>>) -> result<program-status, error>;
+
+    /// From a window command or user action, ask the user to confirm the
+    /// executable now on the host's PATH for a not-approved global grant.
+    /// Returns ready on approval, not-found if missing, cancelled on refusal.
+    /// Never replaces a pin or grants a permission (API 1.26).
+    approve-program: func(program: string) -> result<program-status, error>;
+
     record output {
         /// `none` when killed by a signal.
         status: option<s32>,

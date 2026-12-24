@@ -24,6 +24,7 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
+import { Channel } from "@tauri-apps/api/core";
 import { syntaxTree } from "@codemirror/language";
 import {
   ChangeSet,
@@ -1024,6 +1025,24 @@ interface RichCompletion extends Completion {
 /** Documents the server could not complete in, so typing doesn't ask again until a server is ready. */
 const completionBackoff = featureBackoff();
 
+interface ServerList {
+  isIncomplete: boolean;
+  items: CompletionItem[];
+}
+
+/** An answer still on its way for a caret whose list shows only the plugins' items so far. */
+interface Remainder {
+  doc: Text;
+  pos: number;
+  id: number;
+  sent: { text: Text; pos: number };
+  list: Promise<ServerList>;
+}
+
+const remainders = new WeakMap<EditorView, Remainder>();
+/** Results made of the plugins' items alone; the language server's follow. */
+const earlyResults = new WeakSet<CompletionResult>();
+
 async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionResult | null> {
   const doc = ctx.state.facet(lspDoc);
   if (!doc || doc.readOnly) return null;
@@ -1043,18 +1062,22 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   if (!occurrence && !ctx.explicit && word && !trigger && /^\d/.test(word.text)) return null;
   const smart = ctx.state.field(smartLookup, false) ?? false;
   if (!occurrence && !ctx.explicit && completionBackoff.active(doc.doc)) return smart ? null : fallback(ctx);
-  cancelInflight();
-  const id = nextRequestId();
+  const pending = ctx.view && remainders.get(ctx.view);
+  const remainder = pending && pending.doc === ctx.state.doc && pending.pos === ctx.pos ? pending : null;
+  if (ctx.view) remainders.delete(ctx.view);
+  if (!remainder) cancelInflight();
+  const id = remainder?.id ?? nextRequestId();
   inflight = id;
   ctx.addEventListener("abort", () => {
     if (inflight === id) cancelInflight();
   });
   // The server answers from the document as synced when the request goes out, which may
   // already hold edits made since this source was asked (an import added above the caret).
-  let sent = { text: ctx.state.doc, pos: ctx.pos };
+  let sent = remainder?.sent ?? { text: ctx.state.doc, pos: ctx.pos };
   let fstringRequest: FStringVirtualRequest | null = null;
-  let list: { isIncomplete: boolean; items: CompletionItem[] };
+  let list: ServerList;
   let superseded = false;
+  let early = false;
   try {
     if (occurrence) {
       // The virtual document carries the `f` prefix and closing `}` the real one lacks; the
@@ -1066,16 +1089,30 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
         () => inflight === id,
       );
       list = { isIncomplete: false, items };
+    } else if (remainder) {
+      list = await remainder.list;
     } else {
-      list = await lspRequest(
+      let showEarly: (list: ServerList) => void = () => {};
+      const first = new Promise<ServerList>((resolve) => (showEarly = resolve));
+      const all = lspRequest(
         () => {
           const now = ctx.view?.state;
           const since = now ? changesSince(now, ctx.state.doc) : null;
           if (now && since) sent = { text: now.doc, pos: since.mapPos(ctx.pos, 1) };
-          return commands.lspCompletion(id, doc.doc, offsetToPos(sent.text, sent.pos), trigger);
+          const onEarly = new Channel<ServerList>();
+          // Smart Type picks from the whole list.
+          if (ctx.view && !smart) onEarly.onmessage = showEarly;
+          return commands.lspCompletion(id, doc.doc, offsetToPos(sent.text, sent.pos), trigger, onEarly);
         },
         () => inflight === id,
       );
+      list = await Promise.race([all, first.then((items) => ((early = true), items))]);
+      if (early && ctx.view) {
+        all.catch(() => {});
+        remainders.set(ctx.view, { doc: ctx.state.doc, pos: ctx.pos, id, sent, list: all });
+        // The only item so far need not be the only one.
+        explicitPending.delete(ctx.view);
+      }
     }
     completionBackoff.clear(doc.doc);
   } catch (e) {
@@ -1086,7 +1123,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     return null;
   } finally {
     superseded = inflight !== id;
-    if (inflight === id) inflight = null;
+    if (inflight === id && !early) inflight = null;
   }
   // Guard against a newer completion request (re-entrancy) superseding this f-string one.
   if (ctx.aborted || (occurrence && superseded)) return occurrence || list.items.length || smart ? null : fallback(ctx);
@@ -1174,6 +1211,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     filter: true,
   };
   if (list.isIncomplete && result.validFor) incompleteResults.add(result);
+  if (early) earlyResults.add(result);
   return result;
 }
 
@@ -1221,12 +1259,18 @@ function refreshing(
   };
 }
 
-/** Asks the server again for the editor's current text, unless already asked for it. */
-function askAgain(view: EditorView, explicit: boolean, source: CompletionSource) {
+/**
+ * Asks the server again for the editor's current text, unless already asked for it. After an early
+ * list, `source` answers with the rest of the same request instead.
+ */
+function askAgain(view: EditorView, explicit: boolean, source: CompletionSource, afterEarly = false) {
   const { state } = view;
   const pos = state.selection.main.head;
   const asked = refreshes.get(view);
-  if (asked && asked.doc === state.doc && asked.pos === pos) return;
+  if (afterEarly) {
+    const rest = remainders.get(view);
+    if (!rest || rest.doc !== state.doc || rest.pos !== pos) return;
+  } else if (asked && asked.doc === state.doc && asked.pos === pos) return;
   if (!completionStatus(state)) return;
   const refresh: Refresh = { doc: state.doc, pos };
   refreshes.set(view, refresh);
@@ -1240,7 +1284,18 @@ function askAgain(view: EditorView, explicit: boolean, source: CompletionSource)
       if (!completionStatus(view.state) || (selectedCompletionIndex(view.state) ?? 0) > 0) return;
       refresh.fresh = result;
       // A typing transaction with no change makes the list consult `update`, which hands it over.
-      view.dispatch({ annotations: [Transaction.userEvent.of("input.type"), Transaction.addToHistory.of(false)] });
+      const swapIn = () =>
+        view.dispatch({ annotations: [Transaction.userEvent.of("input.type"), Transaction.addToHistory.of(false)] });
+      swapIn();
+      if (!afterEarly) return;
+      // The early list may not be on screen yet (another source is still pending): offer it again.
+      let tries = 20;
+      const retry = () => {
+        if (!refresh.fresh || !tries-- || !current() || !view.dom.isConnected || !completionStatus(view.state)) return;
+        swapIn();
+        setTimeout(retry, 50);
+      };
+      setTimeout(retry, 50);
     },
     () => {},
   );
@@ -1565,6 +1620,13 @@ function gated(source: CompletionSource, exact = false): CompletionSource {
     return Promise.resolve(source(ctx)).then((r) => {
       if (!r) return r;
       const sorted = sort(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos));
+      const { view } = ctx;
+      if (view && earlyResults.has(r)) {
+        // Nothing the plugins sent matches what is typed: there is no list to add to, so wait.
+        if (!sorted.options.length) return gatedSelf(ctx);
+        setTimeout(() => askAgain(view, ctx.explicit, gatedSelf, true), 0);
+        return refreshing(sorted, view, ctx.explicit, gatedSelf);
+      }
       if (!incompleteResults.has(r)) return sorted;
       return ctx.view ? refreshing(sorted, ctx.view, ctx.explicit, gatedSelf) : { ...sorted, update: undefined };
     });

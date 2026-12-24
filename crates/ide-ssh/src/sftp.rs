@@ -162,6 +162,9 @@ impl SftpFs {
         if let Some(rest) = path.strip_prefix("~/") {
             return Ok(join(&self.home().await?, rest));
         }
+        if let Some(path) = crate::windows::drive_path(path) {
+            return Ok(path);
+        }
         if path.starts_with('/') {
             return Ok(path.to_owned());
         }
@@ -206,12 +209,17 @@ impl SftpFs {
         Ok(buf)
     }
 
-    /// Writes `data`, creating missing parent folders.
-    pub async fn write(&self, path: &str, data: &[u8], mtime: Option<u32>) -> IdeResult<()> {
+    /// An empty file at `path` to write to, creating missing parent folders.
+    pub async fn create(&self, path: &str) -> IdeResult<russh_sftp::client::fs::File> {
         if let Some(dir) = parent(path) {
             self.mkdir_all(dir).await?;
         }
-        let mut file = self.sftp.create(path).await.map_err(|e| err(path, e))?;
+        self.sftp.create(path).await.map_err(|e| err(path, e))
+    }
+
+    /// Writes `data`, creating missing parent folders.
+    pub async fn write(&self, path: &str, data: &[u8], mtime: Option<u32>) -> IdeResult<()> {
+        let mut file = self.create(path).await?;
         file.write_all(data).await?;
         file.shutdown().await?;
         if let Some(t) = mtime {

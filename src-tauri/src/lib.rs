@@ -36,6 +36,7 @@ mod relaunch;
 mod remote_container;
 mod remote_dev;
 mod remote_iroh;
+mod remote_windows;
 mod remote_wsl;
 mod system_notifications;
 
