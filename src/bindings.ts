@@ -2688,6 +2688,12 @@ export const commands = {
 	recentProjects: () => __TAURI_INVOKE<RecentProject[]>("recent_projects"),
 	redoWorkspaceEdit: (id: number) => typedError<null, IdeError>(__TAURI_INVOKE("redo_workspace_edit", { id })),
 	/**
+	 *  Copies files and folders. Java files among them get the package of their new folder and the
+	 *  imports it takes, as a move would; the originals and every other file stay as they are.
+	 *  Returns why each one could not be copied, in order.
+	 */
+	refactorCopyFiles: (copies: FileMove[]) => typedError<(IdeError | null)[], IdeError>(__TAURI_INVOKE("refactor_copy_files", { copies })),
+	/**
 	 *  `workspace/willRenameFiles` on every interested server (before the move), plus the
 	 *  Python import updates the IDE makes itself. Cancellable.
 	 */

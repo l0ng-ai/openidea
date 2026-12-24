@@ -2,7 +2,7 @@
  * File system access for the project view. Uses the backend in the desktop
  * app; plain-browser development (and tests) use an in-memory file system.
  */
-import type { FileEntry } from "@/bindings";
+import type { FileEntry, FileMove, IdeError } from "@/bindings";
 import { notifyFileOperation } from "@/platform/fileOps";
 import { toBase64 } from "@/platform/base64";
 import { call, commands, emitLocalIdeEvent, isTauri, IpcError, nextRequestId } from "@/platform/ipc";
@@ -26,6 +26,11 @@ export interface ProjectFs {
    */
   delete(path: string, permanently?: boolean): Promise<() => Promise<string[]>>;
   copy(from: string, to: string): Promise<void>;
+  /**
+   * Copies project files and folders together: copied Java files get the package of their new folder.
+   * Resolves why each one could not be copied, in order.
+   */
+  copyAll(copies: FileMove[]): Promise<(IdeError | null)[]>;
   /** Whether both paths, on the project's machine, reach the same file; rejects when either is missing. */
   sameFile(a: string, b: string): Promise<boolean>;
   importLocal(from: string, to: string, upload?: LocalImport): Promise<string[]>;
@@ -34,6 +39,24 @@ export interface ProjectFs {
    * so the index and the language servers catch up.
    */
   refresh(paths: string[]): Promise<void>;
+}
+
+async function copyEach(fs: ProjectFs, copies: FileMove[]): Promise<(IdeError | null)[]> {
+  const failed: (IdeError | null)[] = [];
+  for (const { from, to } of copies) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- files are copied in order
+      await fs.copy(from, to);
+      failed.push(null);
+    } catch (e) {
+      failed.push(
+        e instanceof IpcError
+          ? { kind: e.kind, message: e.message, data: e.data }
+          : { kind: "internal", message: String(e) },
+      );
+    }
+  }
+  return failed;
 }
 
 export const tauriFs: ProjectFs = {
@@ -61,6 +84,25 @@ export const tauriFs: ProjectFs = {
   copy: async (from, to) => {
     await call(commands.fsCopy(from, to));
     notifyFileOperation({ kind: "created", paths: [to] });
+  },
+  copyAll: async (copies) => {
+    // A remote host built before `refactor_copy_files` copies the files as they are.
+    if (!hostSupports("refactor_copy_files")) return copyEach(tauriFs, copies);
+    let failed: (IdeError | null)[];
+    try {
+      failed = await call(commands.refactorCopyFiles(copies));
+    } catch (error) {
+      // The desktop advertises its own command list. Only a missing method guarantees nothing ran.
+      if (
+        error instanceof IpcError &&
+        (error.kind === "protocol" || error.kind === "unavailable") &&
+        error.message.includes("command refactor_copy_files is not available remotely")
+      )
+        return copyEach(tauriFs, copies);
+      throw error;
+    }
+    for (const [i, { to }] of copies.entries()) if (!failed[i]) notifyFileOperation({ kind: "created", paths: [to] });
+    return failed;
   },
   sameFile: (a, b) => call(commands.fsSameFile(a, b)),
   // A remote host built before `fs_refresh` re-reads the listings only.
@@ -285,6 +327,10 @@ export class MemoryFs implements ProjectFs {
       this.nodes.set(to + p.slice(from.length), { ...this.nodes.get(p)! });
     }
     this.emit({ created: [to] });
+  }
+
+  copyAll(copies: FileMove[]) {
+    return copyEach(this, copies);
   }
 
   /** Changes are reported as they happen: nothing is ever missed. */

@@ -83,6 +83,62 @@ describe("client file routing", () => {
   });
 });
 
+describe("copies within the project", () => {
+  const copies = [
+    { from: "/p/a", to: "/p/b/a" },
+    { from: "/p/c.txt", to: "/p/b/c.txt" },
+  ];
+  const denied = { kind: "permissionDenied" as const, message: "denied" };
+
+  it("copies together and reports the created ones", async () => {
+    useRemote.setState({ session: null });
+    const copyFiles = vi.spyOn(commands, "refactorCopyFiles").mockResolvedValue({ status: "ok", data: [null, denied] });
+    const operation = vi.fn();
+    const off = onFileOperation(operation);
+    expect(await tauriFs.copyAll(copies)).toEqual([null, denied]);
+    off();
+    expect(copyFiles).toHaveBeenCalledExactlyOnceWith(copies);
+    expect(operation.mock.calls).toEqual([[{ kind: "created", paths: ["/p/b/a"] }]]);
+  });
+
+  it("copies one by one on a host without the command", async () => {
+    const copyFiles = vi.spyOn(commands, "refactorCopyFiles");
+    vi.spyOn(commands, "fsCopy")
+      .mockResolvedValueOnce({ status: "error", error: denied })
+      .mockResolvedValueOnce({ status: "ok", data: null });
+    expect(await tauriFs.copyAll(copies)).toEqual([expect.objectContaining(denied), null]);
+    expect(copyFiles).not.toHaveBeenCalled();
+  });
+});
+
+describe("copies on a remote host older than the desktop", () => {
+  const copies = [{ from: "/p/a", to: "/p/b/a" }];
+  const session = () => {
+    const session = useRemote.getState().session!;
+    useRemote.setState({ session: { ...session, commands: [...session.commands, "refactor_copy_files"] } });
+  };
+
+  it.each(["unavailable", "protocol"] as const)("copies one by one when the command is missing (%s)", async (kind) => {
+    session();
+    const message = "-32601: command refactor_copy_files is not available remotely";
+    vi.spyOn(commands, "refactorCopyFiles").mockResolvedValue({ status: "error", error: { kind, message } });
+    const copy = vi.spyOn(commands, "fsCopy").mockResolvedValue({ status: "ok", data: null });
+    expect(await tauriFs.copyAll(copies)).toEqual([null]);
+    expect(copy).toHaveBeenCalledExactlyOnceWith("/p/a", "/p/b/a");
+  });
+
+  it.each([
+    { kind: "timedOut" as const, message: "refactor_copy_files timed out" },
+    { kind: "unavailable" as const, message: "the connection was lost" },
+  ])("doesn't copy again when the copy may have run ($message)", async (error) => {
+    session();
+    vi.spyOn(commands, "refactorCopyFiles").mockResolvedValue({ status: "error", error });
+    const copy = vi.spyOn(commands, "fsCopy");
+    await expect(tauriFs.copyAll(copies)).rejects.toThrow(error.message);
+    expect(copy).not.toHaveBeenCalled();
+  });
+});
+
 describe("Undo of a delete", () => {
   it.each([
     [[], [["/p/a.txt"]]],
