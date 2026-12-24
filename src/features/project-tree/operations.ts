@@ -1005,6 +1005,7 @@ export async function transfer(
   let conflictsLeft = conflicts.length - own.size;
   const trash: TrashSupport = conflictsLeft > 0 ? await hostTrash() : "trash";
   let forAll: ConflictChoice | null = null;
+  const copies: { from: string; to: string; dir: boolean }[] = [];
   try {
     for (const src of paths) {
       if (upload?.cancelled) break;
@@ -1044,14 +1045,10 @@ export async function transfer(
           errors.push(...skipped);
           if (replace && skipped.length) continue;
         } else {
-          // oxlint-disable-next-line no-await-in-loop -- copies pick conflict-free names from the shared taken set
-          await fs.copy(src, to);
-          if (!srcIsDir)
-            // oxlint-disable-next-line no-await-in-loop -- the Java type rename follows this copy, before the next source
-            await renameCopiedJavaType(src, to).catch(() => undefined);
+          copies.push({ from: src, to, dir: srcIsDir });
         }
         taken.add(caseInsensitive ? finalName.toLowerCase() : finalName);
-        first ??= to;
+        if (local) first ??= to;
       } catch (e) {
         if (isCancelled(e)) break;
         errors.push(`${name}: ${errorMessage(e)}`);
@@ -1059,6 +1056,23 @@ export async function transfer(
     }
   } finally {
     upload?.finish();
+  }
+  if (copies.length) {
+    try {
+      const failed = await fs.copyAll(copies.map(({ from, to }) => ({ from, to })));
+      for (const [i, { from, to, dir }] of copies.entries()) {
+        const error = failed[i];
+        if (error) {
+          errors.push(`${nameOf(from)}: ${error.message}`);
+          continue;
+        }
+        // oxlint-disable-next-line no-await-in-loop -- one copied type is renamed at a time
+        if (!dir) await renameCopiedJavaType(from, to).catch(() => undefined);
+        first ??= to;
+      }
+    } catch (e) {
+      errors.push(errorMessage(e));
+    }
   }
   if (errors.length)
     notifications().notify({ level: "error", title: "Some items could not be copied", body: errors.join("\n") });
