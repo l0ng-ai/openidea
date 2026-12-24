@@ -854,7 +854,7 @@ export function requestSync(tool: BuildTool, buildDir: string | null = null) {
 
 /**
  * Reloads one Maven workspace member / linked Gradle build, or all builds when `buildDir` is null.
- * `changedOnly` lets Maven skip the top-level projects nothing changed for.
+ * `changedOnly` lets Maven skip the top-level projects whose files are the same as in a recent sync.
  */
 export async function syncTool(
   tool: BuildTool,

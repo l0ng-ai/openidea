@@ -277,7 +277,7 @@ pub struct TableDetails {
     #[specta(optional)]
     pub owner: Option<String>,
     /// The table's tablespace. When it names none: the database's default one (PostgreSQL), or
-    /// empty (MySQL).
+    /// empty (MySQL). On SQL Server the filegroup, `None` for a partitioned table.
     #[serde(default)]
     #[specta(optional)]
     pub tablespace: Option<String>,
@@ -291,12 +291,14 @@ pub struct TableDetails {
     #[specta(optional)]
     pub engines: Option<Vec<String>>,
     /// The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
-    /// its TOAST table's prefixed `toast.`; MySQL's row format and create options. `None` on the
-    /// engines without any.
+    /// its TOAST table's prefixed `toast.`; MySQL's row format and create options; SQL Server's
+    /// `data_compression`, `mixed` or `mixed columnstore` when the partitions differ. `None` on
+    /// the engines without any.
     #[serde(default)]
     #[specta(optional)]
     pub storage_options: Option<Vec<(String, String)>>,
-    /// The partition key (`RANGE (created)`); `None` when the table isn't partitioned.
+    /// The partition key (`RANGE (created)`), or SQL Server's partition scheme and column
+    /// (`by_year (created)`); `None` when the table isn't partitioned.
     #[serde(default)]
     #[specta(optional)]
     pub partitioning: Option<String>,
@@ -560,6 +562,22 @@ fn read_mysql_properties(details: &mut TableDetails, row: Vec<Option<String>>, d
         let (tablespace, partitioning) = sql::mysql_ddl_properties(ddl);
         details.tablespace = names_tablespace.then(|| tablespace.unwrap_or_default());
         details.partitioning = partitioning;
+    }
+}
+
+/// SQL Server's [`sql::table_properties`] row into `details`.
+fn read_sqlserver_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
+    let mut it = row.into_iter();
+    let mut next = || it.next().flatten();
+    details.tablespace = next();
+    details.partitioning = next();
+    if let (Some(lowest), Some(highest)) = (next(), next()) {
+        let compression = match (lowest == highest, lowest.starts_with("COLUMNSTORE")) {
+            (true, _) => lowest.to_ascii_lowercase(),
+            (false, true) => "mixed columnstore".to_owned(),
+            (false, false) => "mixed".to_owned(),
+        };
+        details.storage_options = Some(vec![("data_compression".to_owned(), compression)]);
     }
 }
 
@@ -1779,7 +1797,9 @@ impl DbManager {
         match property_rows {
             Ok(rows) => {
                 if let Some(row) = rows.into_iter().next() {
-                    if driver == DbDriver::Mysql {
+                    if driver == DbDriver::SqlServer {
+                        read_sqlserver_properties(&mut details, row);
+                    } else if driver == DbDriver::Mysql {
                         let ddl = ddl_rows.unwrap_or_else(|e| {
                             tracing::warn!("table definition: {}", e.message);
                             Vec::new()

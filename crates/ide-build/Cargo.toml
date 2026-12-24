@@ -10,6 +10,7 @@ blake3.workspace = true
 chardetng.workspace = true
 dunce.workspace = true
 encoding_rs.workspace = true
+flate2.workspace = true
 ide-core.workspace = true
 rayon.workspace = true
 zip.workspace = true

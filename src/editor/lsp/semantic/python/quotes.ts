@@ -19,7 +19,7 @@ const flip = (quote: string) => (quote === "'" ? '"' : "'");
  * The `t`, `rt` or `tr` in front of a template string (Python 3.14), or "". The parser doesn't know the
  * prefix: it reads a name followed by a plain string, without replacement fields.
  */
-function templatePrefix(state: EditorState, node: SyntaxNode): string {
+export function templatePrefix(state: EditorState, node: SyntaxNode): string {
   if (node.name !== "String") return "";
   return /(?:^|\W)(t|rt|tr)$/i.exec(state.sliceDoc(Math.max(0, node.from - 3), node.from))?.[1] ?? "";
 }
@@ -158,7 +158,7 @@ function stringAt(state: EditorState, pos: number): SyntaxNode | null {
 }
 
 /** Whether `literal` (a string or an implicit concatenation) is the docstring of a module, class or function. */
-function isDocstring(state: EditorState, literal: SyntaxNode): boolean {
+export function isDocstring(state: EditorState, literal: SyntaxNode): boolean {
   const parts = literal.name === "ContinuedString" ? literal.getChildren("String") : [literal];
   // Bytes and f-strings never become `__doc__`.
   if (literal.getChildren("FormatString").length || literal.name === "FormatString") return false;

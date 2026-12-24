@@ -166,6 +166,10 @@ With the caret in a `lambda`, `⌥⏎` / `Alt+Enter` offers **Convert lambda to 
 
 With the caret in a simple `for` loop, `⌥⏎` / `Alt+Enter` offers **Transform explicit iterations with 'yield' into 'yield from' expressions**: a loop over `items` whose body is just `yield x` becomes `yield from items`. The action is offered only when the loop has a single target, no `else` part, and a body that is exactly one plain `yield x` of the same name. It is not offered when the loop contains comments, has a tuple target, or yields an attribute, call or parenthesized value.
 
+### Triple-quoted strings
+
+With the caret inside a triple-quoted string that is not a docstring, `⌥⏎` / `Alt+Enter` offers **Convert triple-quoted string to single-quoted string**. A single-line `"""abc"""` becomes `"abc"`. A multi-line string splits into adjacent quoted strings with `\n` escapes inside parentheses: `"""a\nb"""` becomes `("a\n"\n"b")`. Raw strings split into chunks that alternate the quote character and join the lines with non-raw `'\n'` separators; a raw line ending with an odd number of backslashes is left alone. Implicit concatenations convert all their parts. Docstrings and template strings are not converted, and neither are raw f-strings with replacement fields.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
@@ -231,7 +235,7 @@ See [Debugging](/en/guide/debugging) for breakpoints, stepping and the debugger 
 
 ## Framework support
 
-Django has the `manage.py runserver` and `manage.py test` configurations, the **Django tests** configuration type (target, settings module, options), running single `TestCase` tests from the gutter, and Django mode in the debugger. In a query such as `Product.objects.filter(`, the keywords complete with the model's fields, relations (`brand__name`) and lookups, read from each app's `models.py` or `models` package. Other frameworks run as ordinary scripts or console scripts, except Flask and FastAPI below.
+Django has the `manage.py runserver` and `manage.py test` configurations, the **Django tests** configuration type (target, settings module, options), running single `TestCase` tests from the gutter, and Django mode in the debugger. In a query such as `Product.objects.filter(`, the keywords complete with the model's fields, relations (`brand__name`) and lookups, read from each app's `models.py` or `models` package. When `settings` is imported from `django.conf` (through `from django.conf import settings`, `from django import conf`, or `import django.conf`, aliases included), typing `settings.` completes the module-level constants assigned in the project's `settings.py` files and `settings` packages, and **Go to Declaration** on `settings.NAME` opens the assignment (several declarations show a chooser). Other frameworks run as ordinary scripts or console scripts, except Flask and FastAPI below.
 
 ### Flask and FastAPI
 

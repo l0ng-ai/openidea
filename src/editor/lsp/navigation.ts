@@ -83,6 +83,13 @@ import { offsetToPos, offsetsToRange, rangeContains, rangeToOffsets } from "./po
 import { componentRegistration, globalComponentRegistration, tagNameAt } from "./vueComponentRegistration";
 import { cancelRequest, streamSearch } from "@/platform/textSearch";
 import { javaPackageAt, javaPackageDir } from "./javaPackageNavigation";
+import {
+  javaModuleNameAt,
+  javaModuleTarget,
+  javaModuleTargetCached,
+  warmJavaModuleNavigation,
+} from "./javaModuleNavigation";
+import { javaServiceTypeAt, javaServiceTypeProbe, javaServiceTypeTarget } from "./javaServiceTypeNavigation";
 import { propertyKeyAt, propertyKeyTargets } from "./propertyKeyNavigation";
 import { STRING_KEY_LANGUAGES, stringKeyTargets } from "./stringKeyNavigation";
 import {
@@ -985,13 +992,36 @@ async function gotoResolved(
   let fromSyntax = false;
   let syntaxNote = SYNTAX_NOTE;
   const declaration = kind === "definition" || kind === "declaration";
-  // A package segment of a Java `package` / `import` line: IDEA selects the package in the Project view.
+  // A package segment of a Java `package` / `import` line or `module-info` directive: select in the Project view.
   const javaPackage = declaration && doc.language === "java" ? javaPackageAt(view, offset) : null;
   if (javaPackage) {
     const dir = await javaPackageDir(view, doc.path, javaPackage);
     if (superseded()) return;
     if (dir) {
       void executeAction("navigate.selectInProjectView", dir);
+      return;
+    }
+  }
+  // `requires` / `exports ... to` / `opens ... to` in module-info.java: open the module's descriptor.
+  const javaModule = declaration && doc.language === "java" ? javaModuleNameAt(view, offset) : null;
+  if (javaModule) {
+    const target = await javaModuleTarget(javaModule.name, doc.path);
+    if (superseded()) return;
+    if (target) {
+      if (target.select) void executeAction("navigate.selectInProjectView", target.path);
+      else if (target.line === undefined) await openCodeLocation(target.path);
+      else await openCodeLocation(target.path, { line: target.line, col: 0 });
+      return;
+    }
+  }
+  // `uses` / `provides ... with` in module-info.java: open the service type's declaration.
+  const javaServiceType = declaration && doc.language === "java" ? javaServiceTypeAt(view, offset) : null;
+  if (javaServiceType) {
+    const target = await javaServiceTypeTarget(view, doc.path, javaServiceType);
+    if (superseded()) return;
+    if (target) {
+      if (target.line === undefined) await openCodeLocation(target.path);
+      else await openCodeLocation(target.path, { line: target.line, col: target.col ?? 0 });
       return;
     }
   }
@@ -1521,7 +1551,13 @@ function linkAt(view: EditorView, x: number, y: number): { from: number; to: num
     const own = definition.referenceAt?.(view.state, pos);
     if (own) return { from: own.from, to: own.to, link: false };
   }
+  const module = javaModuleNameAt(view, pos);
+  if (module) return { from: module.from, to: module.to, link: false };
   const doc = docOf(view);
+  if (doc?.language === "java" && !javaPackageAt(view, pos)) {
+    const serviceType = javaServiceTypeAt(view, pos);
+    if (serviceType) return { from: serviceType.from, to: serviceType.to, link: false };
+  }
   const text =
     (doc && !doc.virtual && workflowUsesAt(view.state.doc, pos, doc.path)) || textReference(view.state.doc, pos);
   if (text) return { from: text.from, to: text.to, link: true };
@@ -1545,6 +1581,12 @@ async function probeNavigation(
   );
   const javaPackage = doc?.language === "java" ? javaPackageAt(view, offset) : null;
   if (!navigable && doc && javaPackage) navigable = !!(await javaPackageDir(view, doc.path, javaPackage));
+  const javaModule = doc?.language === "java" ? javaModuleNameAt(view, offset) : null;
+  if (!navigable && javaModule) navigable = !!(await javaModuleTargetCached(javaModule.name, doc?.path ?? ""));
+  const javaServiceType = doc?.language === "java" ? javaServiceTypeAt(view, offset) : null;
+  if (!navigable && doc && javaServiceType) navigable = await javaServiceTypeProbe(view, doc.path, javaServiceType);
+  // Warm the index in the background; if it was empty, invalidation retries this probe.
+  if (javaModule || javaServiceType) warmJavaModuleNavigation(doc?.path ?? "");
   if (!navigable && doc) {
     const pos = offsetToPos(view.state.doc, offset);
     let fromSyntax = false;
