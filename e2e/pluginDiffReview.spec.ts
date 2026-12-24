@@ -77,7 +77,7 @@ test("a plugin diff keeps failed comments and accepts replies and resolution on 
   await send.click();
   await expect(pane.getByText("Try again")).toBeVisible();
   await expect(field).toHaveText("Why two?");
-  await send.click();
+  await field.press("Meta+Enter");
   const thread = pane.locator('[data-thread-inlay="one"]');
   await expect(thread.getByText("Why two?")).toBeVisible();
   await expect(field).toHaveCount(0);
