@@ -211,12 +211,15 @@ export function exposeHunkButtons(view: EditorView) {
   }
 }
 
+export const APPLY_RIGHT = "Apply change to the right (Replace ›››)";
+export const APPLY_LEFT = "Apply change to the left (‹‹‹ Replace)";
+
 /** A ">>" / "<<" button; the chunk index comes from the nearest `data-chunk` (itself included). */
-export function arrowButton(dir: "a-to-b" | "b-to-a", run: (chunkIndex: number) => void): HTMLButtonElement {
+function arrowButton(dir: "a-to-b" | "b-to-a", run: (chunkIndex: number) => void): HTMLButtonElement {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = `cm-diffArrow cm-diffArrow-${dir}`;
-  const label = dir === "a-to-b" ? "Apply change to the right (Replace ›››)" : "Apply change to the left (‹‹‹ Replace)";
+  const label = tx(dir === "a-to-b" ? APPLY_RIGHT : APPLY_LEFT);
   btn.setAttribute("aria-label", label);
   btn.title = label;
   btn.innerHTML = iconMarkup(dir === "a-to-b" ? "diff-arrow-right" : "diff-arrow-left", 14) ?? "";

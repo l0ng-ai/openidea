@@ -201,6 +201,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     rainbowIndentGuidesFill: false,
     hardWrapGuides: true,
     intentionBulb: true,
+    agentSelectionButton: true,
     renderDocComments: false,
     distractionFreeWidth: 80,
   },

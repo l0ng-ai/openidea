@@ -31,8 +31,14 @@ impl ReleaseSource {
 }
 
 /// Host platforms with a published server (Rust's `OS`-`ARCH` names).
-pub const PLATFORMS: &[(&str, &str)] =
-    &[("linux", "x86_64"), ("linux", "aarch64"), ("macos", "aarch64"), ("macos", "x86_64")];
+pub const PLATFORMS: &[(&str, &str)] = &[
+    ("linux", "x86_64"),
+    ("linux", "aarch64"),
+    ("macos", "aarch64"),
+    ("macos", "x86_64"),
+    ("windows", "x86_64"),
+    ("windows", "aarch64"),
+];
 
 /// The release asset of the server for `os`-`arch` (gzip-compressed binary).
 pub fn asset_name(os: &str, arch: &str) -> String {

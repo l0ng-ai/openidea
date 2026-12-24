@@ -16,6 +16,7 @@ import {
   remapExcluded,
   replacePreviewLines,
   replaceTargets,
+  replacedText,
   skipTargets,
   startReplace,
   summaryText,
@@ -94,7 +95,7 @@ describe("Find exclusions after replacement", () => {
     const next = remapExcluded(marks, [{ path, edits: [change] }]);
     expect(groupState(refreshed, next)).toBe("excluded");
     expect(next.excluded.size).toBe(1);
-    expect(replaceTargets(pendingUsages([refreshed], next))).toEqual([]);
+    expect(replaceTargets(pendingUsages([refreshed], next), () => undefined)).toEqual([]);
   });
 
   it("composes edits before and between exclusions and keeps skips outside refreshed results", () => {
@@ -144,7 +145,7 @@ describe("replace flow model", () => {
   it("builds one target per file with explicit positions", () => {
     const usages = pendingUsages(rows, NO_MARKS);
     expect(countUsages(usages)).toEqual({ usages: 4, files: 2 });
-    expect(replaceTargets(usages)).toEqual([
+    expect(replaceTargets(usages, (path) => files.find((f) => f.path === path))).toEqual([
       {
         path: "/p/a.ts",
         only: [
@@ -152,8 +153,9 @@ describe("replace flow model", () => {
           { line: 0, col: 4 },
           { line: 3, col: 4 },
         ],
+        found: files[0]!.matches,
       },
-      { path: "/p/b.ts", only: [{ line: 1, col: 10 }] },
+      { path: "/p/b.ts", only: [{ line: 1, col: 10 }], found: files[1]!.matches },
     ]);
   });
 
@@ -195,19 +197,16 @@ describe("replace flow model", () => {
     );
   });
 
-  it("translates only the unsaved summaries, and no other text (zh-TW catalog)", () => {
+  it("translates the replace summaries, and no other text (zh-TW catalog)", () => {
     const previous = useI18n.getState().texts;
-    const added = (key: string) => key.includes("not saved: changed on disk");
+    const added = (key: string) => /^(Replaced|Stopped after replacing) .* occurrence|^\{replaced\}/.test(key);
     const before = Object.fromEntries(Object.entries(zhTW).filter(([key]) => !added(key)));
     const summary = (over: Partial<ReplaceSummary>) =>
       summaryText({ files: 3, replacements: 3, failed: 0, unsaved: 0, cancelled: false, elapsedMs: 3, ...over });
     const unchanged = [
-      summary({}),
-      summary({ files: 1, replacements: 1 }),
-      summary({ failed: 1 }),
-      summary({ cancelled: true, failed: 1 }),
       "Replaced notes.txt",
       "build (1 failed)",
+      "build (compile failed)",
       "x (1 not saved: changed on disk)",
     ];
     try {
@@ -216,6 +215,19 @@ describe("replace flow model", () => {
         return txTemplate(text);
       };
       for (const text of unchanged) expect(shown(zhTW, text), text).toBe(shown(before, text));
+      const skipped = { files: 2, replacements: 3, failed: 0, unsaved: 0, skipped: 1, cancelled: false, elapsedMs: 3 };
+      useI18n.setState({ texts: zhTW });
+      expect(replacedText(skipped)).toBe("已取代 2 個檔案中的 3 處相符項目，略過 1 處：檔案已變更");
+      expect(replacedText({ ...skipped, failed: 1, cancelled: true })).toBe(
+        "已停止，已取代 2 個檔案中的 3 處相符項目（1 個失敗），略過 1 處：檔案已變更",
+      );
+      expect(replacedText({ ...skipped, unsaved: 1 })).toBe(
+        "已取代 2 個檔案中的 3 處相符項目（1 個未儲存：已在磁碟上更改），略過 1 處：檔案已變更",
+      );
+      expect(shown(zhTW, summary({}))).toBe("已取代 3 個檔案中的 3 處相符項目");
+      expect(shown(zhTW, summary({ cancelled: true, failed: 1 }))).toBe(
+        "已停止，已取代 3 個檔案中的 3 處相符項目（1 個失敗）",
+      );
       expect(shown(zhTW, summary({ unsaved: 1 }))).toBe(
         "已取代 3 個檔案中的 3 處相符項目（1 個未儲存：已在磁碟上更改）",
       );

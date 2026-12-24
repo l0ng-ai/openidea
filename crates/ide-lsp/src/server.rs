@@ -33,6 +33,13 @@ pub struct Running {
     pub documents: Arc<RwLock<crate::doc_selectors::DocumentSelectors>>,
     /// Roslyn projects opened after startup or started with missing references.
     pub opened_projects: Arc<Mutex<std::collections::BTreeSet<PathBuf>>>,
+    /// Whether Roslyn has workspace solutions/projects (`.sln`/`.slnx`/`.csproj`/`.vbproj`)
+    /// under its root, detected off the async runtime at startup or when projects are created.
+    pub workspace_projects: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether Roslyn has reported `workspace/projectInitializationComplete` for this run.
+    /// Until it arrives (and while Roslyn is actively reporting `$/progress`), passive background
+    /// queries and usage probes avoid contending with solution load.
+    pub roslyn_projects_loaded: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Running {
@@ -193,7 +200,8 @@ pub struct Server {
     pushed: Mutex<HashMap<PathBuf, Vec<lsp::Diagnostic>>>,
     /// `textDocument/diagnostic` reports per path, and the latest pull asked for each.
     pulled: Mutex<HashMap<PathBuf, Pulled>>,
-    pulls: Mutex<HashMap<PathBuf, u64>>,
+    /// Latest pull-diagnostics request per file; a newer pull or close cancels the previous one.
+    pulls: Mutex<HashMap<PathBuf, (u64, CancellationToken)>>,
     /// The latest edit that asked for the other open files to be pulled once typing pauses.
     pub(crate) dependents_pull: std::sync::atomic::AtomicU64,
     /// Per path, the pull whose request is waiting for an answer.
@@ -644,6 +652,11 @@ impl Server {
         .flatten()
     }
 
+    /// Whether a start or a planned restart is under way, which [`Server::wait_ready`] waits for.
+    pub fn is_coming_up(&self) -> bool {
+        *self.phase.borrow() == Phase::Starting
+    }
+
     /// Ready → Stopping, returning the instance to shut down. An in-flight
     /// start is abandoned instead.
     pub fn begin_stop(&self, sink: &SharedSink, final_stop: bool) -> Option<Running> {
@@ -1013,6 +1026,19 @@ impl Server {
         }
     }
 
+    /// Whether Roslyn is actively loading workspace projects (`$/progress` before
+    /// `workspace/projectInitializationComplete`), so passive background pulls, hints, lenses,
+    /// semantic tokens, and usage probes should wait or fast-fallback.
+    ///
+    /// Gated on `is_busy()` so a server that never sends `projectInitializationComplete`
+    /// unlocks automatically once progress finishes or goes stale (`PROGRESS_STALE`).
+    pub(crate) fn roslyn_loading_workspace(&self, run: &Running) -> bool {
+        self.name == crate::roslyn::NAME
+            && run.workspace_projects.load(std::sync::atomic::Ordering::Acquire)
+            && !run.roslyn_projects_loaded.load(std::sync::atomic::Ordering::Acquire)
+            && self.is_busy()
+    }
+
     /// Whether an empty search answer may only mean the server has not indexed the project
     /// yet. jdtls' searches wait for its index themselves, and the progress it reports once
     /// the project is imported is background work (builds, validation): only the import counts.
@@ -1021,6 +1047,14 @@ impl Server {
             return self.is_busy() && !self.java_ready.load(std::sync::atomic::Ordering::Acquire);
         }
         self.is_busy()
+    }
+
+    /// Whether an empty answer may only mean the server has not loaded the project yet. Its
+    /// `serverStatus` decides when it sends one: its `$/progress` then also covers work that
+    /// changes no answer (rust-analyzer's `cargo check`).
+    pub fn is_unsettled(&self) -> bool {
+        let reports_loading = self.loading.lock().is_some();
+        self.is_loading() || (!reports_loading && self.indexing())
     }
 
     /// Records jdtls' `ServiceReady`.
@@ -1118,6 +1152,31 @@ impl Server {
                 () = notified => {}
                 () = tokio::time::sleep_until(deadline) => return !self.is_busy(),
                 () = cancel.cancelled() => return false,
+            }
+        }
+    }
+
+    /// Waits until [`Server::is_loading`] ends, with `settled` until [`Server::is_unsettled`]
+    /// does, and until Roslyn has loaded the projects; false when it still lasts at `deadline`. A server that is down is not waited for.
+    pub async fn wait_loaded(&self, settled: bool, deadline: tokio::time::Instant) -> bool {
+        /// For phases that end without a notification (a stalled task).
+        const POLL: Duration = Duration::from_secs(3);
+        let waiting = || {
+            let unsettled = if settled { self.is_unsettled() } else { self.is_loading() };
+            unsettled || self.running().is_some_and(|run| self.roslyn_loading_workspace(&run))
+        };
+        loop {
+            let notified = self.phase_notify.notified();
+            if !waiting() || self.running().is_none() {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            tokio::select! {
+                () = notified => {}
+                () = tokio::time::sleep_until(deadline.min(now + POLL)) => {}
             }
         }
     }
@@ -1308,7 +1367,9 @@ impl Server {
 
     /// Forgets the pulled report of a closed file; `None` when there was none.
     pub fn clear_pulled(&self, path: &Path) -> Option<Vec<lsp::Diagnostic>> {
-        self.pulls.lock().remove(path);
+        if let Some((_, prev)) = self.pulls.lock().remove(path) {
+            prev.cancel();
+        }
         self.pulled.lock().remove(path)?;
         Some(self.combine(path.to_owned()))
     }
@@ -1318,16 +1379,19 @@ impl Server {
         self.pulled.lock().get(path).and_then(|p| p.result_id.clone())
     }
 
-    /// Starts a pull for `path`, superseding earlier ones; see [`Server::is_latest_pull`].
-    pub fn next_pull(&self, path: &Path) -> u64 {
+    /// Starts a pull for `path`, cancelling and superseding any earlier one; see [`Server::is_latest_pull`].
+    pub fn next_pull(&self, path: &Path) -> (u64, CancellationToken) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.pulls.lock().insert(path.to_owned(), id);
-        id
+        let cancel = CancellationToken::new();
+        if let Some((_, prev)) = self.pulls.lock().insert(path.to_owned(), (id, cancel.clone())) {
+            prev.cancel();
+        }
+        (id, cancel)
     }
 
     pub fn is_latest_pull(&self, path: &Path, id: u64) -> bool {
-        self.pulls.lock().get(path) == Some(&id)
+        self.pulls.lock().get(path).is_some_and(|(cur, _)| *cur == id)
     }
 
     fn combine(&self, path: PathBuf) -> Vec<lsp::Diagnostic> {
@@ -1381,7 +1445,9 @@ impl Server {
         self.published.lock().clear();
         self.pushed.lock().clear();
         self.pulled.lock().clear();
-        self.pulls.lock().clear();
+        for (_, (_, cancel)) in self.pulls.lock().drain() {
+            cancel.cancel();
+        }
         self.diagnostics.lock().drain().map(|(p, _)| p).collect()
     }
 }

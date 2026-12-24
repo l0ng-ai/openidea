@@ -54,6 +54,7 @@ mod plugin_agent_limits;
 mod plugin_clipboard;
 mod plugin_code_semantics;
 mod plugin_commit;
+mod plugin_commit_svn;
 mod plugin_completion_list;
 mod plugin_completion_resolve;
 mod plugin_data_tools;
@@ -100,6 +101,7 @@ mod remote_daemon;
 #[cfg(unix)]
 mod remote_plugins;
 mod replace_all;
+mod replace_stale;
 mod roslyn_doc_comment;
 mod roslyn_editorconfig;
 mod roslyn_hints;
@@ -143,6 +145,8 @@ mod vcs_shelf_roots;
 mod vcs_watcher_moved_repository;
 mod vcs_worktrees;
 mod web_content_refs;
+#[cfg(windows)]
+mod windows_host;
 mod workspace_edits;
 mod workspace_framework_modes;
 mod workspaces;

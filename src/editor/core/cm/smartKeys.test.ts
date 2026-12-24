@@ -746,6 +746,98 @@ describe("Rust lifetimes", () => {
   });
 });
 
+describe("changing quotes by typing over them", () => {
+  const TS = javascript({ typescript: true, jsx: true });
+
+  /** Types `ch` over the selections marked `[…]` in `text`; the result marks selections the same way, carets as `|`. */
+  const over = (
+    text: string,
+    ch: string,
+    { language = "typescriptreact", support = TS as Extension, smartKeys = {} as Record<string, unknown> } = {},
+  ) => {
+    const ranges: { anchor: number; head: number }[] = [];
+    let doc = "";
+    let start = 0;
+    for (const c of text) {
+      if (c === "[") start = doc.length;
+      else if (c === "]") ranges.push({ anchor: start, head: doc.length });
+      else doc += c;
+    }
+    const v = make(doc, [
+      support,
+      EditorState.allowMultipleSelections.of(true),
+      closeBrackets(),
+      prefsExtension({
+        prefs: validateEditorExtras({ smartKeys }),
+        path: "",
+        showWhitespace: false,
+        hardWrapAt: 120,
+        readOnly: false,
+        language,
+      }),
+    ]);
+    v.dispatch({ selection: EditorSelection.create(ranges.map((r) => EditorSelection.range(r.anchor, r.head))) });
+    const { from, to } = v.state.selection.main;
+    const insert = () => v.state.update(v.state.replaceSelection(ch), { userEvent: "input.type" });
+    if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, from, to, ch, insert))) v.dispatch(insert());
+    let out = v.state.doc.toString();
+    for (const r of [...v.state.selection.ranges].reverse())
+      out = r.empty
+        ? `${out.slice(0, r.head)}|${out.slice(r.head)}`
+        : `${out.slice(0, r.from)}[${out.slice(r.from, r.to)}]${out.slice(r.to)}`;
+    return out;
+  };
+
+  it("changes both quotes when one of them is selected", () => {
+    expect(over("x = [']test';", "`")).toBe("x = `|test`;");
+    expect(over("x = 'test['];", "`")).toBe("x = `test`|;");
+    expect(over("x = [`]a ${b} c`;", '"')).toBe('x = "|a ${b} c";');
+    expect(over("x = ['][']", '"')).toBe('x = "|"|');
+    expect(over("f([']a', 'b')", '"')).toBe("f(\"|a\", 'b')");
+  });
+
+  it("changes the quotes of a selected string and keeps its text selected", () => {
+    expect(over("x = ['test'];", '"')).toBe('x = "[test]";');
+    expect(over("x = ['test'];", "'")).toBe("x = '[test]';");
+    expect(over("// ['test'] it", "`")).toBe("// `[test]` it");
+  });
+
+  it("escapes and unescapes the quotes inside a string", () => {
+    expect(over(`x = [']say "hi"';`, '"')).toBe(String.raw`x = "|say \"hi\"";`);
+    expect(over(String.raw`x = 'it\'s['];`, '"')).toBe(`x = "it's"|;`);
+    expect(over(`x = ['"a"'];`, '"')).toBe(String.raw`x = "[\"a\"]";`);
+  });
+
+  it("still wraps a selection that is not one quoted text", () => {
+    expect(over("x = ['a' + 'b'];", "`")).toBe("x = `['a' + 'b']`;");
+    expect(over("x = [test];", "'")).toBe("x = '[test]';");
+    expect(over("// don[']t", '"')).toBe('// don"[\']"t');
+    expect(over('x = [`]a ${b.c} "`;', '"')).toBe('x = "[`]"a ${b.c} "`;');
+  });
+
+  it("changes attribute quotes, but not around a quote it cannot escape", () => {
+    expect(over("x = <a b=[']c' />;", '"')).toBe('x = <a b="|c" />;');
+    expect(over(`x = <a b=[']c "d"' />;`, '"')).toBe(`x = <a b="[']"c "d"' />;`);
+  });
+
+  it("changes every selected string, once when both its quotes are selected", () => {
+    expect(over("f([']a', [']b')", '"')).toBe('f("|a", "|b")');
+    expect(over("f([']a['])", '"')).toBe('f("|a"|)');
+  });
+
+  it("works in modes without a Lezer grammar, and with a string prefix", () => {
+    const opts = { language: "python", support: StreamLanguage.define(python) };
+    expect(over("x = [']test'", '"', opts)).toBe('x = "|test"');
+    expect(over("x = b[']test'", '"', opts)).toBe('x = b"|test"');
+  });
+
+  it("follows the Insert pair quote and Surround selection options", () => {
+    expect(over("x = [']a';", '"', { smartKeys: { pairQuotes: false, surroundSelection: false } })).toBe(`x = "|a';`);
+    expect(over("x = [']a';", '"', { smartKeys: { surroundSelection: false } })).toBe('x = "|a";');
+    expect(over("x = ['a'];", '"', { smartKeys: { surroundSelection: false } })).toBe('x = "|;');
+  });
+});
+
 describe("smart angle brackets", () => {
   /** The real wiring: prefsExtension attaches the `<` handler for the document's language. */
   const prefs = (language: string | undefined, smartKeys: Record<string, unknown> = {}) =>

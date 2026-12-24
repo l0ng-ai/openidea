@@ -55,7 +55,21 @@ const codeActionBackoff = featureBackoff();
 
 const isQuickFix = (a: CodeAction) => !!a.kind && (a.kind === "quickfix" || a.kind.startsWith("quickfix."));
 
-/** The red bulb is reserved for errors; other inspections use the ordinary bulb. */
+/**
+ * The red bulb is reserved for fixes of errors. An action is judged by the problems it says it
+ * fixes, at the severity the editor shows them with; when there are none, by the caret line.
+ */
+function fixesError(view: EditorView, a: CodeAction): boolean {
+  if (!isQuickFix(a)) return false;
+  const fixed: string[] = [];
+  if (a.diagnostics?.length)
+    forEachDiagnostic(view.state, (d: EditorDiagnostic) => {
+      if (d.problem && actionsForDiagnostic([a], d.problem).length) fixed.push(d.severity);
+    });
+  return fixed.length ? fixed.includes("error") : quickFixIcon(view) === "bulb-fix";
+}
+
+/** The red bulb when the caret line has an error, else the ordinary one. */
 export function quickFixIcon(view: EditorView): "bulb" | "bulb-fix" {
   const sel = view.state.selection.main;
   const line = view.state.doc.lineAt(sel.head);
@@ -71,12 +85,14 @@ const isFixItem = (item: ListPopupItem) => item.quickFix ?? item.icon === "bulb-
 /** Local and language-server fixes share icons and are grouped separately from other actions. */
 export function listedIntentions(view: EditorView, items: ListPopupItem[]): ListPopupItem[] {
   const rank = (item: ListPopupItem) => (item.disabled ? 4 : 0) + (isFixItem(item) ? 0 : 2) + (item.emphasis ? 0 : 1);
+  const lineIcon = quickFixIcon(view);
+  const icon = (item: ListPopupItem) => (item.errorFix === undefined ? lineIcon : item.errorFix ? "bulb-fix" : "bulb");
   return items
     .map((item) => {
       const fix = isFixItem(item);
       return {
         ...item,
-        ...(fix && { quickFix: true, icon: quickFixIcon(view) }),
+        ...(fix && { quickFix: true, icon: icon(item) }),
         section: item.section ?? { id: item.disabled ? "unavailable" : fix ? "quick-fixes" : "intentions" },
       };
     })
@@ -454,8 +470,9 @@ function actionItems(
   return listedCodeActions(actions).map((a, i) => ({
     id: `lsp:${i}`,
     label: a.title,
-    icon: actionIcon?.(a) ?? (isQuickFix(a) ? quickFixIcon(view) : "bulb"),
+    icon: actionIcon?.(a) ?? (fixesError(view, a) ? "bulb-fix" : "bulb"),
     quickFix: isQuickFix(a),
+    errorFix: fixesError(view, a),
     emphasis: a.isPreferred,
     disabled: a.disabledReason,
     // The edit the preview already resolved is applied as is.
@@ -816,7 +833,8 @@ const bulbPlugin = ViewPlugin.fromClass(
           any
             ? {
                 line,
-                quickFix: (typoFix || ownFix || actions.some(isQuickFix)) && quickFixIcon(this.view) === "bulb-fix",
+                quickFix:
+                  (ownFix && quickFixIcon(this.view) === "bulb-fix") || actions.some((a) => fixesError(this.view, a)),
               }
             : null,
         ),

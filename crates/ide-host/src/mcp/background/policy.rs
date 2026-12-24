@@ -65,6 +65,28 @@ pub(crate) fn resolve(
     innermost(&candidates, &path).cloned()
 }
 
+/// Why [`resolve`] found no folder for the existing `path`, and what to ask the user for.
+pub(crate) fn refusal(mode: McpBackgroundProjects, decisions: &TrustDecisions, path: &Path) -> &'static str {
+    match mode {
+        McpBackgroundProjects::Off => {
+            "Only projects open in a window are served: ask the user to open this folder in OpenIDEA."
+        }
+        McpBackgroundProjects::Listed => {
+            "Without a window only the folders listed there are served: ask the user to open this one in OpenIDEA or \
+             to list it."
+        }
+        McpBackgroundProjects::Trusted => {
+            let path = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            if trusted_here(decisions, &path) {
+                "It is trusted but no project (it has no .git, .jj or .openidea): ask the user to open it in OpenIDEA \
+                 or to list it there."
+            } else {
+                "It is not trusted: ask the user to open it in OpenIDEA and trust it."
+            }
+        }
+    }
+}
+
 /// The entry with the most components among those of `entries` that contain `path`.
 fn innermost<'a>(entries: impl IntoIterator<Item = &'a PathBuf>, path: &Path) -> Option<&'a PathBuf> {
     entries.into_iter().filter(|entry| path.starts_with(entry)).max_by_key(|entry| entry.components().count())
@@ -181,6 +203,25 @@ mod tests {
             let found =
                 resolve(*mode, &paths(listed), &decisions, &paths(recents), Some(&home), &base.join(path), None);
             assert_eq!(found, expected.map(|root| base.join(root)), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_the_reason() {
+        let (_tmp, base) = tree();
+        let at = |folder: &str| vec![base.join(folder)];
+        let code = TrustDecisions { locations: at("code"), ..Default::default() };
+        let restricted = TrustDecisions { restricted: at("code/app"), ..code.clone() };
+        let nobody = TrustDecisions::default();
+        for (what, mode, decisions, path, reason) in [
+            ("no window", Off, &code, "code/app", "open in a window"),
+            ("not listed", Listed, &code, "code/app", "listed"),
+            ("nobody trusted it", Trusted, &nobody, "code/app/src", "not trusted"),
+            ("restricted", Trusted, &restricted, "code/app/src", "not trusted"),
+            ("trusted without a marker", Trusted, &code, "code/plain", "no project"),
+        ] {
+            let refusal = refusal(mode, decisions, &base.join(path));
+            assert!(refusal.contains(reason) && refusal.contains("ask the user"), "{what}: {refusal}");
         }
     }
 
