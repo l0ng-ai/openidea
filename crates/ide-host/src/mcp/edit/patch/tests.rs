@@ -122,11 +122,11 @@ fn codex_errors() {
     );
     fails(
         &["*** Begin Patch", "*** Delete File: bad\\npath.txt", "*** End Patch"],
-        "Delete File path contains control",
+        "Delete File path contains a literal `\\n`",
     );
     fails(
         &["*** Begin Patch", "*** Add File: bad\\npath.txt", "+alpha", "*** End Patch"],
-        "Add File path contains control characters or escape sequences",
+        "Add File path contains a literal `\\n`, which may be a mistyped escape sequence; use `/` as the path separator",
     );
     fails(&["*** Begin Patch", "*** Update File: bad\\npath.txt", "*** End Patch"], "Update File path contains");
     fails(
@@ -134,6 +134,62 @@ fn codex_errors() {
         "Move to path contains",
     );
     fails(&["*** Begin Patch", "*** Update File: a", "-x", "*** End of File", "-y", "*** End Patch"], "Expected @@");
+}
+
+/// One patch per kind of header, with `path` in it.
+fn headers_with(path: &str) -> Vec<String> {
+    let codex = [
+        format!("*** Add File: {path}\n+x"),
+        format!("*** Delete File: {path}"),
+        format!("*** Update File: {path}\n-x\n+y"),
+        format!("*** Update File: s.txt\n*** Move to: {path}"),
+    ];
+    let diffs = [
+        format!("--- /dev/null\n+++ {path}\n@@ -0,0 +1 @@\n+x\n"),
+        format!("--- {path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"),
+        format!("--- {path}\n+++ {path}\n@@ -1 +1 @@\n-x\n+y\n"),
+        format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-x\n+y\n"),
+        format!("diff --git a/s.txt b/{path}\nrename from s.txt\nrename to {path}\n"),
+        format!("diff --git a/{path} b/s.txt\nrename from {path}\nrename to s.txt\n"),
+    ];
+    codex.iter().map(|c| format!("*** Begin Patch\n{c}\n*** End Patch\n")).chain(diffs).collect()
+}
+
+#[test]
+fn ambiguous_backslashes_and_control_characters_are_refused_in_every_header() {
+    for (path, escape) in [("src\\new.txt", "\\n"), ("src\\repo.txt", "\\r"), ("src\\tests.txt", "\\t")] {
+        for patch in headers_with(path) {
+            let e = parse(&patch).unwrap_err();
+            assert!(e.contains(&format!("contains a literal `{escape}`")) && e.contains("use `/`"), "{patch}: {e}");
+        }
+    }
+    // Relative to the current folder of the drive, not absolute.
+    assert!(parse("*** Begin Patch\n*** Delete File: D:src\\new.txt\n*** End Patch").is_err());
+    for path in ["src/a\u{1}.txt", "D:\\work\\repo\\a\u{1}.txt"] {
+        for patch in headers_with(path) {
+            let e = parse(&patch).unwrap_err();
+            assert!(e.ends_with("path contains control characters"), "{patch}: {e}");
+        }
+    }
+    for patch in headers_with("src\\lib.rs") {
+        parse(&patch).unwrap_or_else(|e| panic!("{patch}: {e}"));
+    }
+}
+
+#[test]
+fn backslashes_separate_folders_after_a_windows_drive() {
+    let path = "D:\\work\\repo\\nested\\tests\\a.txt";
+    for patch in headers_with(path) {
+        let parsed = parse(&patch);
+        if cfg!(windows) {
+            let ops = parsed.unwrap_or_else(|e| panic!("{patch}: {e}"));
+            let moved = matches!(&ops[0], FileOp::Update { move_to: Some(to), .. } if to == path);
+            assert!(ops[0].path() == path || moved, "{patch}: {ops:?}");
+        } else {
+            // There the backslash is part of a file name, so the escape is as likely.
+            assert!(parsed.unwrap_err().contains("contains a literal"), "{patch}");
+        }
+    }
 }
 
 #[test]
