@@ -17475,6 +17475,11 @@ preview?: boolean | null } | { type: "agentRun"; name: string; command: string; 
 /**  Start a run configuration in Debug mode as the IDE's Debug action would. */
 { type: "debugConfiguration"; config: unknown } | 
 /**
+ *  The run points of a file (the gutter's Run icons), or the one at `line` (1-based), answered
+ *  with a JSON array of `{ line, elementText, config }`.
+ */
+{ type: "runPoints"; path: IpcPath; text: string; line: number | null } | 
+/**
  *  Sets one line breakpoint in the window's own list, by absolute editor path. The window
  *  applies the edit to its current list, so a user's pending edit is not overwritten.
  */

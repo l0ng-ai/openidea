@@ -76,6 +76,22 @@ export async function handleMcpRequest(
     }
     return;
   }
+  if (request.type === "runPoints") {
+    try {
+      const { path, text, line } = request;
+      let points: unknown[] = [];
+      await executeActionOrThrow("run.mcpPoints", {
+        path,
+        text,
+        line,
+        onFound: (found: unknown[]) => (points = found),
+      });
+      await respondValue(id, true, null, JSON.stringify(points));
+    } catch (error) {
+      await respondValue(id, false, error instanceof Error ? error.message : String(error), null).catch(() => {});
+    }
+    return;
+  }
   if (request.type === "setBreakpoint") {
     try {
       await executeActionOrThrow("debug.mcpSetBreakpoint", request);
