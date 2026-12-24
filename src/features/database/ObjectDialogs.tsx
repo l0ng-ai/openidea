@@ -58,6 +58,7 @@ import {
   keyName,
   keySupport,
   propertySupport,
+  sqlServerCompressions,
   referenceableColumns,
   referentialActionSql,
   referentialActions,
@@ -1726,7 +1727,7 @@ const PERSISTENCE: Record<DbPersistence, string> = {
 /**
  * The Modify Table dialog's Properties tab: the owner, tablespace, storage options and
  * persistence the engine reports, and its access method or MySQL engine (editable per
- * `propertySupport`); its partition key read-only.
+ * `propertySupport`); SQL Server's data compression; its partition key read-only.
  */
 function PropertiesPanel({
   driver,
@@ -1785,7 +1786,7 @@ function PropertiesPanel({
       {reported(details?.tablespace) && (
         <>
           <label className={styles.formLabel} htmlFor="db-table-tablespace">
-            <T>Tablespace</T>
+            {driver === "sqlServer" ? <T>Filegroup</T> : <T>Tablespace</T>}
           </label>
           <Input
             id="db-table-tablespace"
@@ -1822,7 +1823,20 @@ function PropertiesPanel({
           />
         </>
       )}
-      {reported(details?.storageOptions) && (
+      {!!value.compression && (
+        <>
+          <label className={styles.formLabel} htmlFor="db-table-compression">
+            <T>Data compression</T>
+          </label>
+          <Select
+            id="db-table-compression"
+            value={value.compression}
+            options={sqlServerCompressions(tablePropertiesOf(details).compression).map((c) => ({ value: c, label: c }))}
+            onChange={(compression) => onChange({ compression })}
+          />
+        </>
+      )}
+      {support.storageOptions && reported(details?.storageOptions) && (
         <>
           <label className={styles.formLabel} htmlFor="db-table-options">
             <T>Storage options</T>
