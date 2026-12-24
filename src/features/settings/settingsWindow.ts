@@ -5,6 +5,7 @@
  */
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { registerActions } from "@/platform/actions";
+import { syncDocumentationSettingsFromStorage } from "@/platform/documentationSettings";
 import { logError } from "@/platform/errorLog";
 import { isImeKey } from "@/platform/ime";
 import { commands } from "@/platform/ipc";
@@ -198,6 +199,7 @@ export function activateSettingsWindow(parent: string): () => void {
   bootstrap.catch((e) => logError("settings window startup failed", e));
   const disposers = [
     trackRuntimeSettings({ registerQuickLists: false }),
+    syncDocumentationSettingsFromStorage(),
     trackIconThemePages(),
     unloadBuiltinPages,
     registerActions(settingsActions((page, newProjects) => relaunchSettings({ page, newProjects: !!newProjects }))),

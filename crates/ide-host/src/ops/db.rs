@@ -15,7 +15,7 @@ use ide_db::{
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[command(trust = trusted)]
 pub async fn db_workspace_join(
@@ -882,62 +882,73 @@ pub async fn db_apply_edits(
 }
 
 #[command(trust = always)]
-pub fn db_console_path(host: &Host, id: String) -> IdeResult<IpcPath> {
+pub async fn db_console_path(host: &Host, id: String) -> IdeResult<IpcPath> {
     // The query console file of data source `id` (`<dataDir>/consoles/db/<id>/console.sql`),
     // created on first use. Consoles are files of the project, so a remote
     // window resolves it on the host the project runs on.
-    let file = console_dir(host, &id)?.join("console.sql");
-    if !file.exists() {
-        std::fs::write(&file, "")?;
-    }
-    Ok(file.into())
+    let data_dir = host.data_dir.clone();
+    host.blocking(move || {
+        let file = console_dir(&data_dir, &id)?.join("console.sql");
+        create_empty(&file)?;
+        Ok(file.into())
+    })
+    .await
 }
 
 /// The query consoles of data source `id`; `create` adds the next one first.
 #[command(trust = always)]
-pub fn db_consoles(host: &Host, id: String, create: bool) -> IdeResult<Vec<IpcPath>> {
+pub async fn db_consoles(host: &Host, id: String, create: bool) -> IdeResult<Vec<IpcPath>> {
     // The default `console.sql`, then `console_1.sql`, `console_2.sql`… in order
     // (`create`: DataGrip's New › Query Console).
-    let dir = console_dir(host, &id)?;
-    let default = dir.join("console.sql");
-    let mut numbered: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)?
-        .filter_map(|e| {
-            let path = e.ok()?.path();
-            let n = path.file_name()?.to_str()?.strip_prefix("console_")?.strip_suffix(".sql")?.parse().ok()?;
-            Some((n, path))
-        })
-        .collect();
-    numbered.sort();
-    if create {
+    let data_dir = host.data_dir.clone();
+    host.blocking(move || {
+        let dir = console_dir(&data_dir, &id)?;
+        let default = dir.join("console.sql");
+        let mut numbered: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)?
+            .filter_map(|e| {
+                let path = e.ok()?.path();
+                let n = path.file_name()?.to_str()?.strip_prefix("console_")?.strip_suffix(".sql")?.parse().ok()?;
+                Some((n, path))
+            })
+            .collect();
+        numbered.sort();
         // The default console comes first; once it exists, the next number.
-        if !default.exists() {
-            std::fs::write(&default, "")?;
-        } else {
-            let n = numbered.last().map_or(1, |(n, _)| n + 1);
-            let file = dir.join(format!("console_{n}.sql"));
-            std::fs::write(&file, "")?;
-            numbered.push((n, file));
+        if create && !create_empty(&default)? {
+            let mut n = numbered.last().map_or(1, |(n, _)| n + 1);
+            loop {
+                let file = dir.join(format!("console_{n}.sql"));
+                // Another call may have taken the number since the directory was read.
+                if create_empty(&file)? {
+                    numbered.push((n, file));
+                    break;
+                }
+                n += 1;
+            }
         }
-    }
-    let mut out: Vec<IpcPath> = Vec::new();
-    if default.exists() {
-        out.push(default.into());
-    }
-    out.extend(numbered.into_iter().map(|(_, p)| p.into()));
-    Ok(out)
+        let mut out: Vec<IpcPath> = Vec::new();
+        if default.exists() {
+            out.push(default.into());
+        }
+        out.extend(numbered.into_iter().map(|(_, p)| p.into()));
+        Ok(out)
+    })
+    .await
 }
 
 /// The project view root for every data source's query consoles (`<dataDir>/consoles/db`).
 #[command(trust = always)]
-pub fn db_consoles_dir(host: &Host) -> IdeResult<IpcPath> {
+pub async fn db_consoles_dir(host: &Host) -> IdeResult<IpcPath> {
     let dir = host.data_dir.join("consoles").join("db");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir.into())
+    host.blocking(move || {
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir.into())
+    })
+    .await
 }
 
 /// `<dataDir>/consoles/db/<id>`: `<id>` for the default database,
 /// `<id>.<database>` for the others.
-fn console_dir(host: &Host, id: &str) -> IdeResult<PathBuf> {
+fn console_dir(data_dir: &Path, id: &str) -> IdeResult<PathBuf> {
     let (source, database) = ide_db::split_target(id);
     if source.is_empty() || !source.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err(IdeError::invalid("invalid data source id"));
@@ -950,9 +961,19 @@ fn console_dir(host: &Host, id: &str) -> IdeResult<PathBuf> {
         }
         None => source.to_owned(),
     };
-    let dir = host.data_dir.join("consoles").join("db").join(&name);
+    let dir = data_dir.join("consoles").join("db").join(&name);
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// Creates `path` empty unless it exists; whether it did. Two calls can run at once, and a
+/// console that already has text must not be truncated.
+fn create_empty(path: &Path) -> std::io::Result<bool> {
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Runs a client tool against target `id` until it exits or the request is cancelled.

@@ -1078,9 +1078,15 @@ fn script_config_for(rel: &str, configs: &[RunConfig]) -> Option<RunConfig> {
     let script = |command: &str, args: Vec<String>| blank(id.clone(), name, "shell", command.to_owned(), args);
     if rel.ends_with(".py") {
         // Reuse the project's interpreter (venv / uv / poetry) when detected.
-        let (command, mut args) = project_python(configs).unwrap_or_else(|| ("python3".into(), Vec::new()));
-        args.push(rel.to_owned());
+        let (mut command, mut args) = project_python(configs).unwrap_or_else(|| ("python3".into(), Vec::new()));
+        args.push(name.to_owned());
+        // The script runs in its own folder; a venv's interpreter is relative to the project.
+        let dir = dir_of(rel);
+        if !dir.is_empty() && command.contains(['/', '\\']) && Path::new(&command).is_relative() {
+            command = "../".repeat(dir.split('/').count()) + &command;
+        }
         let mut c = blank(id, name, "python", command, args);
+        c.cwd = (!dir.is_empty()).then(|| dir.into());
         c.debug_adapter = Some("debugpy".into());
         return Some(c);
     }
@@ -1218,6 +1224,28 @@ mod tests {
 
     fn pick(ts: &[Target]) -> Vec<(usize, Kind, String)> {
         ts.iter().map(|t| (t.line, t.kind, t.path.join("/"))).collect()
+    }
+
+    #[test]
+    fn a_python_script_runs_in_its_folder() {
+        let config = |command: &str, args: &[&str]| {
+            blank("app".into(), "app", "python", command.into(), args.iter().map(|a| (*a).to_owned()).collect())
+        };
+        let run = |rel: &str, base: RunConfig| {
+            let c = script_config_for(rel, &[base]).unwrap();
+            (c.command, c.args, c.cwd.map(|d| d.to_string_lossy().into_owned()))
+        };
+        let owned = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        let venv = || config(".venv/bin/python", &["-m", "app"]);
+        assert_eq!(
+            run("jobs/daily/demo.py", venv()),
+            ("../../.venv/bin/python".into(), owned(&["demo.py"]), Some("jobs/daily".into()))
+        );
+        assert_eq!(run("demo.py", venv()), (".venv/bin/python".into(), owned(&["demo.py"]), None));
+        assert_eq!(
+            run("jobs/demo.py", config("uv", &["run", "python", "-m", "app"])),
+            ("uv".into(), owned(&["run", "python", "demo.py"]), Some("jobs".into()))
+        );
     }
 
     #[test]

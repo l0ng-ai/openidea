@@ -393,6 +393,9 @@ it("marks a configuration recent when a run or debug session starts", async () =
   // A rerun reuses the session with a new start time.
   useRun.setState({ sessions: [session("build", 3)] });
   expect(useRun.getState().recent).toEqual(["build", "App"]);
+  // A one-off run without a configuration takes no place in the list.
+  useRun.setState({ sessions: [session("not-listed", 4)] });
+  expect(useRun.getState().recent).toEqual(["build", "App"]);
   off();
   useDebugRunSessions.setState({ sessions: [] });
   for (let i = 0; i < MAX_RECENT + 2; i++) markRecent(`c${i}`);

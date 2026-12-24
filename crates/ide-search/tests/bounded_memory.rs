@@ -147,6 +147,13 @@ fn searching_a_big_file_holds_a_bounded_part_of_it() {
         expected.push((name, summary.matches, one));
     }
 
+    // Lone `\r`s, which end lines too, are counted, not kept.
+    let one = tempfile::tempdir_in(dir.path()).unwrap();
+    write_repeated(&one.path().join("cr.log"), b"", b"a\rb\n", 32 * MIB);
+    let (files, _, held) = measured(one.path(), SearchContext::Any, None);
+    assert!(files.is_empty());
+    assert!(held < BOUND, "lone carriage returns: held {} MiB", held / MIB);
+
     // Searching with a context reads a file whole only to find its comments and strings, and
     // past the parser's limit it has none: the file is searched as it is read.
     for (name, matches, one) in &expected {

@@ -39,6 +39,7 @@ import { dockerGutter } from "./dockerGutter";
 import { pullImageIntention, type ImageReference } from "./imageReference";
 import { gutterActions, registerDockerRunTypes } from "./runTypes";
 import { ServicesDialogHost } from "./dialogs";
+import { openCreateContainerDialog } from "./createContainer";
 import { dockerProvider, selectedTarget } from "./docker";
 import { DOCKER_LOG_EDITOR_KIND, DockerLogEditor, dockerLogEditorTitle, openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
@@ -370,6 +371,20 @@ export function activate(): () => void {
         keywords: ["exec"],
         when: PROJECT,
         run: () => execPrompt(selectedTarget()),
+      },
+      {
+        id: "docker.createContainer",
+        title: "Create Container…",
+        description: "Run a container from the image selected in the Services tool window",
+        category: "Docker",
+        icon: "plus",
+        keywords: ["docker run", "run image"],
+        when: PROJECT,
+        enabled: () => selectedTarget()?.node.kind === "image",
+        run: () => {
+          const t = selectedTarget();
+          if (t?.node.kind === "image") openCreateContainerDialog(t.conn, t.node.image);
+        },
       },
       {
         id: "docker.pullImage",

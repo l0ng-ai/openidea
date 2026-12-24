@@ -122,6 +122,7 @@ const deferred: Feature[] = [
   { name: "thymeleaf", load: () => import("./thymeleaf") },
   { name: "jni", load: () => import("./jni") },
   { name: "jshell", load: () => import("./jshell") },
+  { name: "javadoc", load: () => import("./javadoc") },
   { name: "xml-java", load: () => import("./xml-java") },
   { name: "database", load: () => import("./database") },
   { name: "graphql", load: () => import("./graphql") },

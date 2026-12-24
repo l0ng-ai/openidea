@@ -55,7 +55,7 @@ export interface TestNavDeps {
   /** Create New Test… in `directory` (file templates), or a Rust test module in the file itself. */
   createTest: (req: { directory: string; name: string; extension: string; subject: string }) => void;
   createRustTestModule: () => void;
-  /** Create Test for a Python module: pytest stubs added to `existing` (its test file), else to a new file at `path`. */
+  /** Create Test for a Python module: the dialog writes stubs to `existing`, else to a new file at `path`. */
   createPythonTest?: (req: { existing: string | null; path: string }) => void;
   /** Name of the top-level class, interface, enum or object around the caret, if any. */
   classAtCaret?: () => Promise<string | null>;

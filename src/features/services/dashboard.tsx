@@ -52,6 +52,7 @@ import {
   stop,
   targetBusy,
 } from "./ops";
+import { openCreateContainerDialog } from "./createContainer";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToContainerComposeSource, openComposeFile } from "./composeSource";
 import {
@@ -1621,6 +1622,9 @@ export function ImageDashboard({
   return (
     <div className={styles.dashboard} tabIndex={0} onKeyDown={copySelectionOnKeyDown}>
       <div className={styles.dashboardActions}>
+        <Button size="small" onClick={() => openCreateContainerDialog(conn, image)}>
+          Create Container…
+        </Button>
         <Button size="small" onClick={() => showDetail("layers")}>
           Show Layers
         </Button>

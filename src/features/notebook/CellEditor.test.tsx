@@ -115,6 +115,34 @@ describe("cell editor focus", () => {
     expect(session.focusedCell).toBeNull();
     await session.close();
   });
+
+  it("shows a revealed location without taking focus when the reveal says not to", async () => {
+    const session = makeSession();
+    await session.load();
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    try {
+      const { container, unmount } = render(
+        <CellEditor
+          session={session}
+          id="cell-a"
+          source="typed text"
+          type="code"
+          frozen={false}
+          reveal={{ cell: "cell-a", selection: { line: 0, col: 2 }, focus: false, seq: 1 }}
+        />,
+      );
+      const view = EditorView.findFromDOM(container.querySelector(".cm-editor")!)!;
+      expect(document.activeElement).toBe(outside);
+      expect(view.hasFocus).toBe(false);
+      expect(view.state.selection.main.head).toBe(2);
+      unmount();
+    } finally {
+      outside.remove();
+      await session.close();
+    }
+  });
 });
 
 describe("cell editor context keys", () => {

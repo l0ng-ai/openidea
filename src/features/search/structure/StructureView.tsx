@@ -19,7 +19,12 @@ import { useRowHeight } from "@/ui/density";
 import type { OutlineItem } from "@/platform/ipc";
 import { useShownLine } from "@/editor/api";
 import { useTabs } from "@/editor/core/controller";
-import { type EditorOutline, type EditorOutlineNode, useEditorOutlines } from "@/workbench/contributions";
+import {
+  type EditorOutline,
+  type EditorOutlineNode,
+  useEditorOutlines,
+  useFileDecoration,
+} from "@/workbench/contributions";
 import { badgeKind, basename, openLocation } from "../common/open";
 import { useTracking } from "../common/tracking";
 import {
@@ -74,6 +79,12 @@ function viewOptionItems(
       checked: o.sortByVisibility,
       run: () => useStructureOptions.setState({ sortByVisibility: !o.sortByVisibility }),
     });
+  if (python || inheritedSupported)
+    sort.push({
+      label: "Methods by Defining Type",
+      checked: o.methodsByDefiningType,
+      run: () => useStructureOptions.setState({ methodsByDefiningType: !o.methodsByDefiningType }),
+    });
   const filters: MenuItem[] = [];
   if (python || hasFields(items) || !o.showFields)
     filters.push({
@@ -112,6 +123,11 @@ function WidgetBadge({ name }: { name: string }) {
 }
 
 const navigate = (path: string, node: OutlineNode, focus: boolean) => {
+  if (node.group) {
+    const p = node.group.selection ?? node.children[0]?.item.selection_range.start;
+    if (p) void openLocation(node.group.path, { line: p.line, col: p.col }, { focus });
+    return;
+  }
   const p = node.item.selection_range.start;
   void openLocation(node.inherited?.path ?? path, { line: p.line, col: p.col }, { focus });
 };
@@ -130,13 +146,15 @@ function SymbolRow({
 }) {
   const path = useOutline((s) => s.path);
   const markdown = useOutline(isMarkdownOutline);
+  const decoration = useFileDecoration(path ?? "");
+  const color = !dim && !node.inherited && !node.group ? decoration.color : undefined;
   return (
     <span className={clsx(styles.node, dim && styles.ancestor, node.inherited && styles.inherited)}>
       {markdown ? null : node.item.kind === "widget" ? (
         <WidgetBadge name={node.item.name} />
       ) : (
         <SymbolBadge
-          kind={badgeKind(node.item.kind, node.inherited?.path ?? path, node.item.flavor)}
+          kind={badgeKind(node.item.kind, node.group?.path ?? node.inherited?.path ?? path, node.item.flavor)}
           className={styles.badge}
         />
       )}
@@ -145,6 +163,7 @@ function SymbolRow({
         text={node.item.name}
         indices={indices}
         tone={selected ? "accent" : "strong"}
+        style={color ? { color } : undefined}
       />
       {node.item.detail && <span className={styles.detail}>{node.item.detail}</span>}
       {node.inherited && <span className={styles.detail}>{`↑${node.inherited.owner}`}</span>}
@@ -154,11 +173,25 @@ function SymbolRow({
 
 function useCustomOutline() {
   const tabId = useTabs((s) => s.panes[s.activePane]?.active ?? null);
+  const path = useTabs((s) => {
+    const pane = s.panes[s.activePane];
+    if (!pane) return null;
+    return pane.tabs.find((tab) => tab.id === pane.active)?.input.path ?? null;
+  });
   const outline = useEditorOutlines((s) => (tabId ? s.byTab.get(tabId) : undefined));
-  return { tabId, outline };
+  return { tabId, outline, path };
 }
 
-function CustomStructureTree({ outline, onActivate }: { outline: EditorOutline; onActivate?: () => void }) {
+function CustomStructureTree({
+  outline,
+  path,
+  onActivate,
+}: {
+  outline: EditorOutline;
+  path: string | null;
+  onActivate?: () => void;
+}) {
+  const decoration = useFileDecoration(path ?? "");
   if (!outline.nodes.length)
     return (
       <EmptyState>
@@ -179,10 +212,10 @@ function CustomStructureTree({ outline, onActivate }: { outline: EditorOutline; 
       activateExpandable
       autoFocus={!!onActivate}
       onSelectionChange={(_next, lead) => {
-        if (lead && !onActivate && useStructureOptions.getState().autoscrollToSource) outline.navigate(lead.id);
+        if (lead && !onActivate && useStructureOptions.getState().autoscrollToSource) outline.navigate(lead.id, false);
       }}
       onActivate={(node) => {
-        outline.navigate(node.id);
+        outline.navigate(node.id, true);
         onActivate?.();
       }}
       renderNode={(node, state) => (
@@ -192,6 +225,7 @@ function CustomStructureTree({ outline, onActivate }: { outline: EditorOutline; 
             text={node.label}
             indices={state.matches}
             tone={state.selected ? "accent" : "strong"}
+            style={decoration.color ? { color: decoration.color } : undefined}
           />
           {node.detail && <span className={styles.detail}>{node.detail}</span>}
         </span>
@@ -201,8 +235,8 @@ function CustomStructureTree({ outline, onActivate }: { outline: EditorOutline; 
 }
 
 export function StructureView() {
-  const { tabId, outline } = useCustomOutline();
-  return outline ? <CustomStructureTree key={tabId} outline={outline} /> : <TextStructureView />;
+  const { tabId, outline, path } = useCustomOutline();
+  return outline ? <CustomStructureTree key={tabId} outline={outline} path={path} /> : <TextStructureView />;
 }
 
 function TextStructureView() {
@@ -352,7 +386,7 @@ export { useFileStructurePopup };
 
 export function FileStructureOverlay() {
   const open = useFileStructurePopup((s) => s.open);
-  const { tabId, outline } = useCustomOutline();
+  const { tabId, outline, path } = useCustomOutline();
   if (!open) return null;
   if (!outline) return <FileStructureDialog />;
   const close = () => useFileStructurePopup.setState({ open: false });
@@ -367,7 +401,7 @@ export function FileStructureOverlay() {
       title={tx("File Structure")}
     >
       <div className={styles.customPopupTree}>
-        <CustomStructureTree key={tabId} outline={outline} onActivate={close} />
+        <CustomStructureTree key={tabId} outline={outline} path={path} onActivate={close} />
       </div>
     </Dialog>
   );
@@ -411,6 +445,7 @@ function FileStructureDialog() {
   const showFields = useStructureOptions((s) => s.showFields);
   const showNonPublic = useStructureOptions((s) => s.showNonPublic);
   const showInherited = useStructureOptions((s) => s.showInherited);
+  const methodsByDefiningType = useStructureOptions((s) => s.methodsByDefiningType);
   const inheritedSupported = useOutline((s) => s.inheritedSupported);
   const [query, setQuery] = useState("");
   const [autoFilters, setAutoFilters] = useState<AutoFilter[]>([]);
@@ -635,6 +670,15 @@ function FileStructureDialog() {
                     checked: alphabetical,
                     run: () => useStructureOptions.setState({ alphabetical: !alphabetical }),
                   },
+                  ...(python || inheritedSupported
+                    ? ([
+                        {
+                          label: "Methods by Defining Type",
+                          checked: methodsByDefiningType,
+                          run: () => useStructureOptions.setState({ methodsByDefiningType: !methodsByDefiningType }),
+                        },
+                      ] satisfies MenuItem[])
+                    : []),
                   { kind: "separator" },
                 ] satisfies MenuItem[])
               : []),
