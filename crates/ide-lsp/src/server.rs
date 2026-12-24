@@ -1157,11 +1157,14 @@ impl Server {
     }
 
     /// Waits until [`Server::is_loading`] ends, with `settled` until [`Server::is_unsettled`]
-    /// does; false when it still lasts at `deadline`. A server that is down is not waited for.
+    /// does, and until Roslyn has loaded the projects; false when it still lasts at `deadline`. A server that is down is not waited for.
     pub async fn wait_loaded(&self, settled: bool, deadline: tokio::time::Instant) -> bool {
         /// For phases that end without a notification (a stalled task).
         const POLL: Duration = Duration::from_secs(3);
-        let waiting = || if settled { self.is_unsettled() } else { self.is_loading() };
+        let waiting = || {
+            let unsettled = if settled { self.is_unsettled() } else { self.is_loading() };
+            unsettled || self.running().is_some_and(|run| self.roslyn_loading_workspace(&run))
+        };
         loop {
             let notified = self.phase_notify.notified();
             if !waiting() || self.running().is_none() {

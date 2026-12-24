@@ -16351,11 +16351,19 @@ async fn roslyn_defers_background_queries_and_fast_fallbacks_until_projects_load
     assert!(scoped.locations.is_empty());
     assert_eq!(scoped.incomplete, Some(ide_lsp::types::ReferencesIncomplete::Indexing));
     assert!(s.requested("textDocument/references").is_empty());
+    // The MCP tools wait for the projects instead.
+    let wait = |timeout| {
+        let cancel = CancellationToken::new();
+        let mgr = &h.mgr;
+        async move { mgr.wait_loaded(doc, "referencesProvider", false, timeout, &cancel).await.unwrap() }
+    };
+    assert_eq!(wait(Duration::from_millis(50)).await, [ROSLYN]);
 
     // Failsafe: if progress ends even without `projectInitializationComplete`, Roslyn is not permanently locked out.
     peer.notify("$/progress", json!({ "token": "load", "value": { "kind": "end" } })).unwrap();
     h.wait_status(ROSLYN, ServerStatus::Ready).await;
     assert!(h.mgr.semantic_tokens(doc).await.unwrap().is_some());
+    assert!(wait(Duration::from_secs(5)).await.is_empty());
 
     // Phase 2: `projectInitializationComplete` refreshes diagnostics/hints/lenses/tokens and prevents later
     // `$/progress` spells from deferring background queries or fast-failing references again.
