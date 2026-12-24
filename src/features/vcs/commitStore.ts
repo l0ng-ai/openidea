@@ -586,7 +586,10 @@ function amendedRepositories(): Array<string | null> {
   return plan.included.length ? plan.repositories : [];
 }
 
-function resetAmendDraft() {
+/** Ends Amend with its message replaced: one edited meanwhile is kept in the message history. */
+function resetAmendDraft(root = useVcs.getState().root) {
+  const { message } = useCommit.getState();
+  if (amendData && message !== amendData.amend) rememberMessage(message, root);
   const author = amendAuthor?.before;
   amendData = null;
   amendAuthor = null;
@@ -819,6 +822,12 @@ export function installCommitMessages(): () => void {
   watchMessages(useVcs.getState());
   const offLists = useChangelists.subscribe((s, prev) => {
     if (s.loaded !== prev.loaded) syncAppliedCommit();
+    if (s.root && s.root === prev.root && s.loaded && prev.loaded && s.state.lists !== prev.state.lists) {
+      // The message of a list that is gone stays reachable in the message history.
+      flushDraft();
+      for (const { id } of prev.state.lists)
+        if (!s.state.lists.some((item) => item.id === id)) rememberMessage(savedDraft(s.root, id), s.root);
+    }
     syncChangelist();
     if (s.root !== prev.root || s.state.lists !== prev.state.lists) applyCommitMessages();
   });
@@ -855,7 +864,7 @@ export function installCommitMessages(): () => void {
       const list = includedChangelist(inclusion.checks);
       checkedList = list;
       displayCommitDraft({
-        ...resetAmendDraft(),
+        ...resetAmendDraft(prev.root),
         ...savedCommitAuthor(s.root, list),
         messageChangelist: list,
         message: s.root ? savedDraft(s.root, list) : "",

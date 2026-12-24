@@ -293,6 +293,9 @@ async fn sqlserver_introspection_works_under_a_case_sensitive_collation() {
     assert_eq!(cells(pool.rows(sql::foreign_keys(d), 100).await.unwrap()), [fk]);
     assert_eq!(cells(pool.rows(&sql::completion_columns(d, sql::CompletionScope::All), 100).await.unwrap()).len(), 4);
     assert_eq!(cells(pool.rows(&sql::routines(d, "dbo").unwrap(), 100).await.unwrap())[0][..2], ["Touch", "procedure"]);
+    let properties = cells(pool.rows(&sql::table_properties(d, "dbo", "Child").unwrap(), 100).await.unwrap());
+    assert_eq!(properties, [["PRIMARY", "", "NONE", "NONE"]]);
+    assert!(pool.rows(&sql::table_properties(d, "dbo", "Kids").unwrap(), 100).await.unwrap().is_empty());
     drop(pool);
     master
         .rows(&format!("ALTER DATABASE {name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {name}"), 1)
@@ -449,6 +452,8 @@ async fn sqlserver_columns_are_read_with_their_full_type_and_changed() {
         &format!("alter table oi_columns.orders drop constraint {qty_default};"),
         "alter table oi_columns.orders drop column qty;",
         "alter table oi_columns.orders add note varchar(20) default 'x' not null;",
+        "alter table oi_columns.orders add extra int constraint [extra]]df] default 0;",
+        "alter table oi_columns.orders drop constraint [extra]]df], column extra;",
         "exec sp_rename N'oi_columns.orders', N'sales';",
     ])
     .await;
@@ -459,4 +464,57 @@ async fn sqlserver_columns_are_read_with_their_full_type_and_changed() {
     assert_eq!((sales[3].0.as_str(), sales[3].1.as_str(), sales[3].2), ("note", "varchar(20)", false));
     assert_eq!(sales.len(), 4);
     run(&["DROP TABLE oi_columns.sales", "DROP TABLE oi_columns.types", "DROP SCHEMA oi_columns"]).await;
+}
+
+/// Modify Table's properties: filegroup, partition scheme and data compression are read, and the
+/// statement the dialog generates changes the compression of every partition and keeps the rows.
+#[tokio::test]
+async fn sqlserver_table_properties_are_read_and_the_compression_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let name = format!("oi_props_{}", std::process::id());
+    let run = async |statement: String| {
+        db.execute("s", &statement, 10, &c).await.unwrap_or_else(|e| panic!("{statement}: {}", e.message))
+    };
+    // Filegroup, partitioning and data compression.
+    let read = async |table: &str| {
+        let d = db.table_details("s", &name, table).await.unwrap();
+        let options = d.storage_options.map(|o| o.into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>());
+        (d.tablespace, d.partitioning, options.map(|o| o.join(",")))
+    };
+    let some = |v: &str| Some(v.to_owned());
+    for statement in [
+        format!("create schema {name}"),
+        format!("create partition function {name}_f (int) as range right for values (10, 20)"),
+        format!("create partition scheme {name}_s as partition {name}_f all to ([primary])"),
+        format!("create table {name}.heap (id int)"),
+        format!("create table {name}.split (id int not null primary key, at int) on {name}_s (id)"),
+        format!("create table {name}.packed (id int, index packed_cs clustered columnstore) on {name}_s (id)"),
+        format!("create view {name}.seen as select id from {name}.heap"),
+        format!("insert into {name}.split values (1, 1), (15, 1), (25, 1)"),
+        format!("alter table {name}.split rebuild partition = 2 with (data_compression = page)"),
+        format!("alter table {name}.packed rebuild partition = 2 with (data_compression = columnstore_archive)"),
+    ] {
+        run(statement).await;
+    }
+    let scheme = some(&format!("{name}_s (id)"));
+    assert_eq!(read("heap").await, (some("PRIMARY"), None, some("data_compression=none")));
+    assert_eq!(read("split").await, (None, scheme.clone(), some("data_compression=mixed")));
+    assert_eq!(read("packed").await, (None, scheme.clone(), some("data_compression=mixed columnstore")));
+    assert_eq!(read("seen").await, (None, None, None));
+    for (table, compression) in [("heap", "page"), ("split", "row"), ("packed", "columnstore")] {
+        run(format!("alter table {name}.{table} rebuild with (data_compression = {compression});")).await;
+        assert_eq!(read(table).await.2, Some(format!("data_compression={compression}")));
+    }
+    assert_eq!(run(format!("select count(*) from {name}.split")).await.rows[0][0], some("3"));
+    for statement in [
+        format!("drop view {name}.seen"),
+        format!("drop table {name}.heap, {name}.split, {name}.packed"),
+        format!("drop partition scheme {name}_s"),
+        format!("drop partition function {name}_f"),
+        format!("drop schema {name}"),
+    ] {
+        run(statement).await;
+    }
 }

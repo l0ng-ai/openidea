@@ -5,12 +5,13 @@ import { eachColoredText } from "@/editor/core/cm/prefs";
 /** Longest wait for the parser; what it has not reached by then is exported without colours. */
 const PARSE_LIMIT_MS = 10_000;
 
-/** Parses up to `to` in short steps: the editor itself only parses around the visible lines. */
-export async function parseUpTo(view: EditorView, to: number): Promise<void> {
+/** Parses up to `to` in short steps, stopping early when `cancelled` says so: the editor itself only parses around the visible lines. */
+export async function parseUpTo(view: EditorView, to: number, cancelled?: () => boolean): Promise<void> {
   if (!view.state.facet(language)) return;
   const deadline = Date.now() + PARSE_LIMIT_MS;
-  // oxlint-disable-next-line no-await-in-loop -- one step after another, letting the UI run in between
-  while (!forceParsing(view, to, 50) && Date.now() < deadline) await new Promise((r) => setTimeout(r));
+  while (!cancelled?.() && !forceParsing(view, to, 50) && Date.now() < deadline)
+    // oxlint-disable-next-line no-await-in-loop -- one step after another, letting the UI run in between
+    await new Promise((r) => setTimeout(r));
 }
 
 const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

@@ -159,7 +159,7 @@ An external tool's file macros (`$FilePath$`, `$FileDir$`, `$FileName$` …) use
 
 For Java, Maven and Gradle configurations, the **Build** option picks how the project is built first: **Automatic (incremental)**, **Build (Make)**, **Rebuild**, **No build** or **Build, no error check**.
 
-Maven modules are built by jdtls (ECJ) for **Automatic** and **Build (Make)**, and by Maven for **Rebuild**. Turn on **Settings › Build, Execution, Deployment › Maven › Delegate IDE build/run actions to Maven** to build them with Maven (the project's `javac`) every time; editor **Problems** still come from jdtls.
+Maven modules are built by the IDE's own Java build, which runs `javac` with the configuration Maven gives it and writes to the module's `target/classes` and `target/test-classes`. Modules it can't build (Kotlin, for example) are built by Maven. Turn on **Settings › Build, Execution, Deployment › Maven › Delegate IDE build/run actions to Maven** to build every module with Maven; editor **Problems** still come from jdtls.
 
 ### Compound configurations
 

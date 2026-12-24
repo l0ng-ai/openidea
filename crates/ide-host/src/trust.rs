@@ -193,15 +193,18 @@ impl TrustStore {
         Ok(None)
     }
 
+    /// Whether the window of `root` may run things, which decides for all of its projects. A project
+    /// attached to another one has to be trusted itself. Trusting a workspace folder covers the
+    /// projects in it, except one the user put in Restricted Mode.
     pub fn window_trusted(&self, root: &Path) -> IdeResult<bool> {
         if !self.trusted(root)? {
             return Ok(false);
         }
-        if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)?
-            && !workspace.is_container(root)
-        {
+        if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)? {
+            let container = workspace.is_container(root);
             for member in workspace.projects.iter().filter(|p| *p != root && p.exists()) {
-                if !self.trusted(member)? {
+                let status = self.status(member)?;
+                if !status.trusted && (!container || status.decided) {
                     return Ok(false);
                 }
             }
@@ -485,8 +488,8 @@ impl crate::Host {
             let trusted = self.trust.window_trusted(&project.root).unwrap_or(false);
             let roots = project.content_roots();
             let previous = project.trusted.swap(trusted, std::sync::atomic::Ordering::AcqRel);
-            // Notify workspace windows when an attached-only member's trust changes, even if the
-            // container window's own `window_trusted` boolean did not flip.
+            // Notify workspace windows when a member's trust changes, even if the window's own
+            // `window_trusted` boolean did not flip.
             let mut member_trust_changed = false;
             if let Ok(Some(workspace)) = Self::in_place(|| ide_workspace::workspace::Workspace::load(&project.root)) {
                 let mut known = project.member_trust.write();

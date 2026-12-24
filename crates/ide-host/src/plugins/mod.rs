@@ -4810,6 +4810,7 @@ fn placeholder_manifest(dir: &Path) -> Manifest {
         capabilities: Default::default(),
         depends: Vec::new(),
         extension_points: Vec::new(),
+        exports: Vec::new(),
         contributes: Default::default(),
     }
 }

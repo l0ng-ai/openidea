@@ -29,6 +29,7 @@ import { offsetsToRange } from "./positions";
 import { showHint } from "./hint";
 import { formatLines } from "./format";
 import { languageSemantics } from "./semantic";
+import type { LanguageSemantics } from "./semantic/languages";
 import {
   caretAnchor,
   closePopup,
@@ -125,15 +126,22 @@ export function actionsForDiagnostic(actions: readonly CodeAction[], problem: Di
   );
 }
 
-async function fetchActions(view: EditorView, only: string[], whole = false): Promise<CodeAction[]> {
+async function fetchActions(
+  view: EditorView,
+  only: string[],
+  whole = false,
+  rangeOf?: LanguageSemantics["generateRange"],
+): Promise<CodeAction[]> {
   const doc = docOf(view);
   if (!doc) return [];
   await whenSynced(view);
-  const sel = view.state.selection.main;
+  const target = rangeOf?.(view.state);
+  const sel = target ?? view.state.selection.main;
   const range = whole
     ? offsetsToRange(view.state.doc, 0, view.state.doc.length)
     : offsetsToRange(view.state.doc, sel.from, sel.to);
-  return lspRequest(() => commands.lspCodeActions(doc.doc, range, only));
+  const actions = await lspRequest(() => commands.lspCodeActions(doc.doc, range, only));
+  return target?.prepare ? target.prepare(view, actions) : actions;
 }
 
 interface PlacedProblem {
@@ -686,6 +694,7 @@ export async function runKindAction(
     title?: RegExp;
     predicate?: (action: CodeAction) => boolean;
     whole?: boolean;
+    range?: LanguageSemantics["generateRange"];
     none: string;
     label: string;
     compact?: boolean;
@@ -702,7 +711,7 @@ export async function runKindAction(
   let actions: CodeAction[];
   try {
     // An empty kind asks for every action (filtered by title only).
-    actions = await foreground(() => fetchActions(view, kind ? [kind] : [], opts.whole));
+    actions = await foreground(() => fetchActions(view, kind ? [kind] : [], opts.whole, opts.range));
   } catch (e) {
     if (!isCancelled(e) && opts.fallback && (await opts.fallback(isUnavailable(e) ? "notReady" : "error"))) return;
     reportLspError(view, e, true);

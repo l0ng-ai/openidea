@@ -340,6 +340,34 @@ Only the declaring plugin can read a point. Contributions arrive in the order th
 IntelliJ's `order="first|last|before X"` there is no ordering attribute, and the
 declaring plugin is told that a point changed, not which contribution.
 
+### Exposing an API to other plugins (API 1.26)
+
+A plugin with code can declare APIs for other plugins, and a plugin can declare which
+of them it calls. **Only the declarations exist so far**: they are checked when the
+plugin is installed and by `openidea-plugin check`, but there is no way to make or
+answer a call yet, and no permission is asked for one.
+
+```toml
+# acme.orm
+[[exports]]
+id = "acme.orm.entities"               # must be "<this plugin's id>.<name>"
+version = "1.0"                        # the API's own version
+description = "Entities of the project and their attributes"
+methods = ["list", "describe"]
+uses = ["project.read"]                # capabilities it needs to answer a call
+risk = "medium"                        # optional: low, medium or high
+
+# In a plugin that calls it:
+[[depends]]
+id = "acme.orm"
+optional = true
+apis = { "acme.orm.entities" = "^1.0" }  # API id = semver requirement on its version
+```
+
+`uses` may only list capabilities the plugin itself has. The API's risk is the highest
+risk among them; `risk` can raise it, and a value below it is refused. A plugin may
+only list APIs under the `[[depends]]` entry of the plugin that exposes them.
+
 ### Activation
 
 Code is instantiated lazily: when one of the plugin's commands runs, or when

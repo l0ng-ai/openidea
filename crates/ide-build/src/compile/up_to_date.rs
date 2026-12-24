@@ -19,6 +19,31 @@ struct Record {
     /// unchanged, so a build is skipped only while they are all still there.
     #[serde(default)]
     outputs: Vec<PathBuf>,
+    /// [`class_files_stamp`] of `outputs`.
+    #[serde(default)]
+    class_files: Option<String>,
+}
+
+/// Fingerprint of the names and sizes of the class files in `dirs`. Several builds write a
+/// project's output folders, and one that failed leaves classes out.
+pub fn class_files_stamp(dirs: &[PathBuf]) -> String {
+    let mut files = Vec::new();
+    for (i, dir) in dirs.iter().enumerate() {
+        let mut pending = vec![dir.clone()];
+        while let Some(folder) = pending.pop() {
+            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|e| e == "class") {
+                    let len = entry.metadata().map_or(0, |m| m.len());
+                    files.push(format!("{i}\0{}\0{len}\n", path.strip_prefix(dir).unwrap_or(&path).display()));
+                }
+            }
+        }
+    }
+    files.sort_unstable();
+    blake3::hash(files.concat().as_bytes()).to_hex().to_string()
 }
 
 /// The build's output folders that exist now, relative to `root`.
@@ -83,7 +108,8 @@ pub fn menu_up_to_date(
         restamp(root, &record.fingerprint.mtime_preserved_edits(&current));
         return false;
     }
-    record.outputs.iter().all(|out| root.join(out).is_dir())
+    let outputs: Vec<PathBuf> = record.outputs.iter().map(|out| root.join(out)).collect();
+    outputs.iter().all(|out| out.is_dir()) && record.class_files == Some(class_files_stamp(&outputs))
 }
 
 /// Records a successful menu build as the baseline for future up-to-date
@@ -106,7 +132,9 @@ pub fn record_menu_build(
         return;
     }
     let outputs = existing_outputs(root, &current);
-    let bytes = match serde_json::to_vec(&Record { fingerprint: current, outputs }) {
+    let folders: Vec<PathBuf> = outputs.iter().map(|out| root.join(out)).collect();
+    let class_files = Some(class_files_stamp(&folders));
+    let bytes = match serde_json::to_vec(&Record { fingerprint: current, outputs, class_files }) {
         Ok(bytes) => bytes,
         _ => return,
     };
@@ -183,6 +211,24 @@ mod tests {
         assert!(!menu_up_to_date(&cache, root, &model, None, &cancel));
         fs::create_dir_all(root.join("lib/target/classes")).unwrap();
         assert!(menu_up_to_date(&cache, root, &model, None, &cancel));
+    }
+
+    #[test]
+    fn a_class_another_build_removed_or_replaced_invalidates_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root);
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+        write(root, "lib/target/classes/t/L.class", "class L");
+        write(root, "lib/target/classes/t/M.class", "class M");
+        record_menu_build(&cache, root, &model, None, &cancel);
+        assert!(menu_up_to_date(&cache, root, &model, None, &cancel));
+        write(root, "lib/target/classes/t/L.class", "class L with more");
+        assert!(!menu_up_to_date(&cache, root, &model, None, &cancel));
+        write(root, "lib/target/classes/t/L.class", "class L");
+        fs::remove_file(root.join("lib/target/classes/t/M.class")).unwrap();
+        assert!(!menu_up_to_date(&cache, root, &model, None, &cancel));
     }
 
     #[test]
