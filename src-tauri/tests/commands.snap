@@ -245,9 +245,9 @@ db_catalog_table_page                        trusted            project_host bin
 db_completion                                trusted            project_host bindings async
 db_connect                                   trusted            project_host bindings async
 db_connected                                 trusted            project_host bindings sync
-db_console_path                              always             project_host bindings sync
-db_consoles                                  always             project_host bindings sync
-db_consoles_dir                              always             project_host bindings sync
+db_console_path                              always             project_host bindings async
+db_consoles                                  always             project_host bindings async
+db_consoles_dir                              always             project_host bindings async
 db_create_database                           trusted            project_host bindings async
 db_create_ducklake                           trusted            project_host bindings async
 db_database_catalog                          trusted            project_host bindings async
@@ -450,7 +450,7 @@ flutter_widget_preview_url                   trusted            project_host bin
 fs_canonicalize                              always             project_host bindings async
 fs_compare_directories                       always             project_host bindings async
 fs_copy                                      always             project_host bindings async
-fs_create_dir                                always             project_host bindings sync
+fs_create_dir                                always             project_host bindings async
 fs_create_file                               always             project_host bindings async
 fs_create_file_bytes                         always             project_host bindings async
 fs_delete                                    always             project_host bindings async
@@ -474,7 +474,7 @@ fs_refresh                                   always             project_host bin
 fs_rename                                    always             project_host bindings async
 fs_resolve_reference                         always             project_host bindings async
 fs_same_file                                 always             project_host bindings async
-fs_scratches_dir                             always             project_host bindings sync
+fs_scratches_dir                             always             project_host bindings async
 fs_set_writable                              always             project_host bindings async
 fs_synchronize_directories                   always             project_host bindings async
 fs_undo_delete                               always             project_host bindings async
@@ -499,7 +499,7 @@ gtk_pick_paths                               always             desktop      bin
 history_content                              always             project_host bindings async
 history_list                                 always             project_host bindings async
 history_list_dir                             always             project_host bindings async
-history_put_label                            always             project_host bindings sync
+history_put_label                            always             project_host bindings async
 history_restore                              always             project_host bindings async
 host_end_process                             trusted            project_host bindings async
 host_metrics                                 always             project_host bindings async
@@ -1051,7 +1051,7 @@ system_font_families                         always             desktop      bin
 system_probe_hotkeys                         always             desktop      bindings sync
 term_agents                                  always             project_host bindings async
 term_attach                                  always             project_host bindings async
-term_available_shells                        always             project_host bindings sync
+term_available_shells                        always             project_host bindings async
 term_default_shell                           always             project_host bindings sync
 term_is_busy                                 always             project_host bindings async
 term_kill                                    always             project_host bindings sync
@@ -1127,7 +1127,7 @@ vcs_delete_branch                            trusted            project_host bin
 vcs_delete_merged_branch                     trusted            project_host bindings async
 vcs_delete_tag                               trusted            project_host bindings async
 vcs_delete_tracking_branch                   trusted            project_host bindings async
-vcs_detected_git                             always             project_host bindings sync
+vcs_detected_git                             always             project_host bindings async
 vcs_detected_roots                           always             project_host bindings async
 vcs_diff_entries                             always             project_host bindings async
 vcs_diff_hunks                               always             project_host bindings async
@@ -1306,7 +1306,7 @@ wsl_distros                                  always             desktop      bin
 wsl_resolve                                  always             desktop      bindings sync
 xcode_app_icon                               always             desktop      bindings async
 xcode_bsp_generate                           trusted            project_host bindings async
-xcode_bsp_setup                              trusted            project_host bindings sync
+xcode_bsp_setup                              trusted            project_host bindings async
 xcode_delete_derived_data                    trusted            project_host bindings async
 xcode_derived_data                           trusted            project_host bindings async
 xcode_file_sync                              trusted            project_host bindings async
