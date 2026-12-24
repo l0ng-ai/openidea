@@ -55,7 +55,7 @@ Lines and UTF-16 columns are 1-based.",
 /// [`Call::needs_window`] for the Problems view, which `check_files` stands in for.
 fn problems_reported_by_a_window(call: &Call) -> IdeResult<()> {
     call.needs_window().map_err(|mut error| {
-        error.message.push_str(" Use check_files for diagnostics.");
+        error.message.push_str(" Or use check_files for diagnostics.");
         error
     })
 }

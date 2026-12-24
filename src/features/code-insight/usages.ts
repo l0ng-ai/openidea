@@ -290,6 +290,7 @@ export async function fetchUsages(
   request: RequestId = nextRequestId(),
   onPartial?: (found: FetchedUsages) => void,
   libraries = false,
+  signal?: AbortSignal,
 ): Promise<FetchedUsages> {
   // Usage lines are read afresh: so are the files their syntax colours come from.
   clearLineTokens();
@@ -393,10 +394,10 @@ export async function fetchUsages(
     }
     if (inherited.length) locs = dedupeLocations(locs);
   } catch (e) {
-    if (isCancelled(e)) throw e;
+    if (isCancelled(e) || signal?.aborted) throw new IpcError({ kind: "cancelled", message: "cancelled" });
     let fb = null;
     try {
-      fb = await syntaxUsages(c);
+      fb = await syntaxUsages(c, request, signal);
     } catch (fe) {
       if (isCancelled(fe)) throw fe;
       console.debug("[syntax] usages fallback", fe);
@@ -405,6 +406,7 @@ export async function fetchUsages(
     locs = fb.locs;
     note = fb.note;
   }
+  if (signal?.aborted) throw new IpcError({ kind: "cancelled", message: "cancelled" });
   if (!indexed) note ??= tx("May be incomplete: plugin indexes are still updating");
   const needed = locationsToRead(locs, classified);
   // The search's request only now that the server has answered: reusing it sooner would cancel the search.
@@ -413,8 +415,9 @@ export async function fetchUsages(
 }
 
 /** In-flight server requests: of tool window searches by search id, and of the popup. */
-const inflight = new Map<number, RequestId>();
+const inflight = new Map<number, { request: RequestId; abort: AbortController }>();
 let popupRequest: RequestId | null = null;
+let popupAbort: AbortController | null = null;
 let popupSearch: {
   request: RequestId;
   caret: CaretContext;
@@ -424,17 +427,24 @@ let popupSearch: {
 } | null = null;
 
 function cancelSearch(id: number) {
-  const request = inflight.get(id);
-  if (request === undefined) return;
+  const active = inflight.get(id);
+  if (active === undefined) return;
   inflight.delete(id);
-  void commands.cancelRequest(request).catch(() => {});
+  active.abort.abort();
+  void commands.cancelRequest(active.request).catch(() => {});
+}
+
+function cancelPopupRequest() {
+  popupAbort?.abort();
+  popupAbort = null;
+  if (popupRequest !== null) void commands.cancelRequest(popupRequest).catch(() => {});
+  popupRequest = null;
 }
 
 /** The window switched projects: results (and in-flight searches) of the previous one are dropped. */
 export function resetUsages() {
   for (const id of [...inflight.keys()]) cancelSearch(id);
-  if (popupRequest !== null) void commands.cancelRequest(popupRequest).catch(() => {});
-  popupRequest = null;
+  cancelPopupRequest();
   useUsages.setState({ tabs: [], active: null });
   recentSearches = [];
   useUsagesPopup.setState({ open: false, symbol: null, groups: [], note: null, loading: false, scope: null });
@@ -510,7 +520,8 @@ async function searchUsages(
     if (prev === null || !replaceUsageTab(prev, loading)) openUsageTab(loading);
     toolWindowService().show("usages");
     const request = nextRequestId();
-    inflight.set(id, request);
+    const abort = new AbortController();
+    inflight.set(id, { request, abort });
     try {
       const found = await foreground(() =>
         inDocument((caret) =>
@@ -518,7 +529,7 @@ async function searchUsages(
             caret,
             request,
             (found) => {
-              if (inflight.get(id) !== request) return;
+              if (inflight.get(id)?.request !== request) return;
               const scope = searchedScope(libraries, found, widenable);
               replaceUsageTab(id, {
                 ...loading,
@@ -528,6 +539,7 @@ async function searchUsages(
               });
             },
             libraries,
+            abort.signal,
           ),
         ),
       );
@@ -540,7 +552,7 @@ async function searchUsages(
       if (!replaceUsageTab(id, { ...base, loading: false, groups: [], error: message, note: null })) return;
       reportError(e);
     } finally {
-      if (inflight.get(id) === request) inflight.delete(id);
+      if (inflight.get(id)?.request === request) inflight.delete(id);
     }
   };
   await run(null, libraries, widenable);
@@ -576,8 +588,7 @@ export async function showUsageResults(arg: unknown) {
 }
 
 export function dismissUsagesPopup() {
-  if (popupRequest !== null) void commands.cancelRequest(popupRequest).catch(() => {});
-  popupRequest = null;
+  cancelPopupRequest();
   useUsagesPopup.setState({ open: false, loading: false });
 }
 
@@ -649,8 +660,10 @@ async function runPopupSearch(c: CaretContext, libraries: boolean, widenable: bo
   popupTarget = { c, widenable, hintUntil: 0 };
   const reopened = useUsagesPopup.getState().open;
   if (reopened) useUsagesPopup.setState({ loading: true, scope: libraries ? "libraries" : "project" });
-  if (popupRequest !== null) void commands.cancelRequest(popupRequest).catch(() => {});
+  cancelPopupRequest();
+  const abort = new AbortController();
   popupRequest = request;
+  popupAbort = abort;
   // Opened while the search goes on when it takes a while, with the usages found so far;
   // once it showed some, it stays open, even when they were all. A search that ends with
   // none or one closes a popup that showed none yet and answers with the hint or the jump.
@@ -689,6 +702,7 @@ async function runPopupSearch(c: CaretContext, libraries: boolean, widenable: bo
           if (early) openEarly();
         },
         libraries,
+        abort.signal,
       ),
     ).finally(() => {
       clearTimeout(timer);
@@ -755,7 +769,10 @@ async function runPopupSearch(c: CaretContext, libraries: boolean, widenable: bo
     else if (early || reopened) useUsagesPopup.setState({ loading: false });
     if (!isCancelled(e)) reportError(e);
   } finally {
-    if (popupRequest === request) popupRequest = null;
+    if (popupRequest === request) {
+      popupRequest = null;
+      popupAbort = null;
+    }
   }
 }
 

@@ -43,10 +43,10 @@ fn file_url(path: &Path) -> String {
     if text.starts_with('/') { format!("file://{text}") } else { format!("file:///{text}") }
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     _temp: tempfile::TempDir,
-    base: PathBuf,
-    url: String,
+    pub(crate) base: PathBuf,
+    pub(crate) url: String,
 }
 
 /// A configuration folder of svn's for the test (no password stores, nothing remembered), and
@@ -66,7 +66,7 @@ fn private_svn_config(base: &Path) {
 
 /// A repository with `trunk` and `branches`, and an `svn` that never reads the user's own
 /// configuration or stores a login.
-fn fixture() -> Option<Fixture> {
+pub(crate) fn fixture() -> Option<Fixture> {
     if !have_svn() {
         return None;
     }
@@ -82,7 +82,7 @@ fn fixture() -> Option<Fixture> {
 }
 
 impl Fixture {
-    fn svn(&self, cwd: &Path, args: &[&str]) -> String {
+    pub(crate) fn svn(&self, cwd: &Path, args: &[&str]) -> String {
         let out = Command::new("svn")
             .args(args)
             .args(["--non-interactive", "--config-dir"])
@@ -96,7 +96,7 @@ impl Fixture {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    fn checkout(&self, name: &str) -> PathBuf {
+    pub(crate) fn checkout(&self, name: &str) -> PathBuf {
         let dest = self.base.join(name);
         self.svn(&self.base, &["checkout", "-q", &format!("{}/trunk", self.url), dest.to_str().unwrap()]);
         dest

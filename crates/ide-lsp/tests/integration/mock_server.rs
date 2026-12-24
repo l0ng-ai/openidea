@@ -9534,6 +9534,128 @@ async fn rename_and_callers_can_be_cancelled() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn failing_initial_references_cancels_the_candidate_search() {
+    let (h, s) = scope_harness();
+    let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let entered_hook = entered.clone();
+    let seen = cancelled.clone();
+    h.mgr.set_candidates_hook(Box::new(move |_, cancel| {
+        entered_hook.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !cancel.is_cancelled() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        seen.store(cancel.is_cancelled(), Ordering::SeqCst);
+        ide_lsp::CandidateFiles::default()
+    }));
+    let entered_resp = entered.clone();
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method == "textDocument/references" {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !entered_resp.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            return Some(json!("invalid-references-payload"));
+        }
+        None
+    }));
+    let (doc, _) = h.open("a.mk", "def target\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let err =
+        h.mgr.references_streaming(doc, Pos::new(0, 5), true, true, true, Default::default(), None).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Protocol);
+    assert!(entered.load(Ordering::SeqCst), "candidate search must have started before the error");
+    assert!(cancelled.load(Ordering::SeqCst), "candidate search must stop when initial references fail");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_skips_candidate_widening_when_workspace_solution_is_present() {
+    for setup in ["root-slnx", "subdir-csproj", "razor-with-slnx"] {
+        let h = if setup == "razor-with-slnx" {
+            harness_for("razor", "cshtml", &[(ROSLYN, incremental_caps())], &[])
+        } else {
+            harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[])
+        };
+        match setup {
+            "root-slnx" | "razor-with-slnx" => std::fs::write(h.root.join("App.slnx"), "<Solution />").unwrap(),
+            "subdir-csproj" => {
+                std::fs::create_dir_all(h.root.join("src/App")).unwrap();
+                std::fs::write(h.root.join("src/App/App.csproj"), "<Project />").unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let other = h.root.join("Other.cs");
+        std::fs::write(&other, "class Other { void M() => Target(); }\n").unwrap();
+        let hook_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called = hook_called.clone();
+        h.mgr.set_candidates_hook(Box::new(move |_, _| {
+            called.store(true, Ordering::SeqCst);
+            ide_lsp::CandidateFiles { files: vec![other.clone()], limit_hit: false }
+        }));
+        let (doc, path) = if setup == "razor-with-slnx" {
+            h.open("Index.cshtml", "<p>@Target</p>\n")
+        } else {
+            h.open("Main.cs", "class Main { void Target() {} }\n")
+        };
+        h.wait_status(ROSLYN, ServerStatus::Ready).await;
+        let s = h.launcher.state(ROSLYN);
+        let col = if setup == "razor-with-slnx" { 4 } else { 18 };
+        s.respond(
+            "textDocument/references",
+            json!([{
+                "uri": uri_of(&path),
+                "range": { "start": { "line": 0, "character": col }, "end": { "line": 0, "character": col + 6 } }
+            }]),
+        );
+        let refs = h
+            .mgr
+            .references_streaming(doc, Pos::new(0, col), true, true, false, Default::default(), None)
+            .await
+            .unwrap();
+        assert_eq!(refs.locations.len(), 1, "{setup}");
+        assert!(
+            !hook_called.load(Ordering::SeqCst),
+            "{setup}: solution/project-backed Roslyn search must not scan disk candidates"
+        );
+        assert_eq!(s.requested("textDocument/references").len(), 1, "{setup}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_widens_loose_csharp_files_without_workspace_projects() {
+    for has_fsproj in [false, true] {
+        let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+        if has_fsproj {
+            std::fs::write(h.root.join("Tool.fsproj"), "<Project />").unwrap();
+        }
+        let other = h.root.join("Other.cs");
+        std::fs::write(&other, "class Other { void M() => Target(); }\n").unwrap();
+        let hook_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called = hook_called.clone();
+        h.mgr.set_candidates_hook(Box::new(move |_, _| {
+            called.store(true, Ordering::SeqCst);
+            ide_lsp::CandidateFiles { files: vec![other.clone()], limit_hit: false }
+        }));
+        let (doc, path) = h.open("Main.cs", "class Main { void Target() {} }\n");
+        h.wait_status(ROSLYN, ServerStatus::Ready).await;
+        let s = h.launcher.state(ROSLYN);
+        s.respond(
+            "textDocument/references",
+            json!([{
+                "uri": uri_of(&path),
+                "range": { "start": { "line": 0, "character": 18 }, "end": { "line": 0, "character": 24 } }
+            }]),
+        );
+        let _ = h.mgr.references_streaming(doc, Pos::new(0, 18), true, true, false, Default::default(), None).await;
+        assert!(
+            hook_called.load(Ordering::SeqCst),
+            "loose C# workspace (fsproj={has_fsproj}) should still widen candidates"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cancelling_a_references_search_stops_the_candidate_search_and_closes_files() {
     let (h, s) = scope_harness();
     h.mgr.set_candidates_hook(Box::new(|_, cancel| {
@@ -16151,4 +16273,120 @@ async fn document_schemas_need_a_json_or_yaml_server() {
     let (doc, _) = h.open("a.mk", "");
     h.wait_status("mock", ServerStatus::Ready).await;
     assert_eq!(h.mgr.document_schemas(doc).await.unwrap_err().kind, ide_core::error::ErrorKind::Unavailable);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_defers_background_queries_and_fast_fallbacks_until_projects_load() {
+    let caps = json!({
+        "textDocumentSync": 2,
+        "referencesProvider": true,
+        "inlayHintProvider": true,
+        "codeLensProvider": true,
+        "documentHighlightProvider": true,
+        "codeActionProvider": true,
+        "semanticTokensProvider": {
+            "legend": { "tokenTypes": ["class"], "tokenModifiers": [] },
+            "full": true,
+            "range": true,
+        },
+        "diagnosticProvider": { "interFileDependencies": true, "workspaceDiagnostics": false },
+    });
+    let h = harness_for("csharp", "cs", &[(ROSLYN, caps)], &[]);
+    std::fs::write(h.root.join("Game.slnx"), "<Solution />").unwrap();
+    let (doc, _) = h.open("Program.cs", "public static class App {\n    public const string Key = \"k\";\n}\n");
+    h.wait_status(ROSLYN, ServerStatus::Ready).await;
+
+    let s = h.launcher.state(ROSLYN);
+    let peer = s.peer();
+    let uri = uri_of(&h.root.join("Program.cs"));
+    s.respond(
+        "textDocument/references",
+        json!([{
+            "uri": uri,
+            "range": { "start": { "line": 1, "character": 24 }, "end": { "line": 1, "character": 27 } },
+        }]),
+    );
+    s.respond("textDocument/diagnostic", json!({ "kind": "full", "items": [] }));
+    s.respond("textDocument/semanticTokens/full", json!({ "data": [0, 20, 3, 0, 0] }));
+    s.respond("textDocument/semanticTokens/range", json!({ "data": [0, 20, 3, 0, 0] }));
+    s.respond(
+        "textDocument/documentHighlight",
+        json!([{ "range": { "start": { "line": 1, "character": 24 }, "end": { "line": 1, "character": 27 } } }]),
+    );
+    s.respond("textDocument/codeAction", json!([{ "title": "Quick fix" }]));
+
+    // Phase 1: Roslyn is actively loading the solution (`$/progress` active, before `projectInitializationComplete`).
+    peer.notify("$/progress", json!({ "token": "load", "value": { "kind": "begin", "title": "Loading Game.slnx" } }))
+        .unwrap();
+    h.wait_status(ROSLYN, ServerStatus::Busy).await;
+    let diag_before = s.requested("textDocument/diagnostic").len();
+
+    // Passive background queries are deferred while projects load.
+    let full_range = Range { start: Pos { line: 0, col: 0 }, end: Pos { line: 2, col: 0 } };
+    assert!(h.mgr.inlay_hints(doc, full_range).await.unwrap().is_empty());
+    assert!(h.mgr.code_lens(doc, true).await.unwrap().is_empty());
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().is_none());
+    assert!(h.mgr.semantic_tokens_range(doc, full_range, CancellationToken::new()).await.unwrap().is_none());
+    assert!(s.requested("textDocument/inlayHint").is_empty());
+    assert!(s.requested("textDocument/codeLens").is_empty());
+    assert!(s.requested("textDocument/semanticTokens/full").is_empty());
+    assert!(s.requested("textDocument/semanticTokens/range").is_empty());
+    // Explicit user actions (highlights / Alt+Enter code actions) are not swallowed.
+    assert_eq!(h.mgr.document_highlights(doc, Pos { line: 1, col: 24 }).await.unwrap().len(), 1);
+    assert_eq!(h.mgr.code_actions(doc, full_range, vec![]).await.unwrap().len(), 1);
+
+    // Project-wide usages fast-fail with Unavailable so the UI falls back to filtered syntax search immediately.
+    let err = h
+        .mgr
+        .references_streaming(doc, Pos { line: 1, col: 24 }, false, true, false, CancellationToken::new(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    // Scoped (Code Vision) usages return empty Indexing without hitting Roslyn.
+    let scoped = h
+        .mgr
+        .references_streaming(doc, Pos { line: 1, col: 24 }, false, false, false, CancellationToken::new(), None)
+        .await
+        .unwrap();
+    assert!(scoped.locations.is_empty());
+    assert_eq!(scoped.incomplete, Some(ide_lsp::types::ReferencesIncomplete::Indexing));
+    assert!(s.requested("textDocument/references").is_empty());
+    // The MCP tools wait for the projects instead.
+    let wait = |timeout| {
+        let cancel = CancellationToken::new();
+        let mgr = &h.mgr;
+        async move { mgr.wait_loaded(doc, "referencesProvider", false, timeout, &cancel).await.unwrap() }
+    };
+    assert_eq!(wait(Duration::from_millis(50)).await, [ROSLYN]);
+
+    // Failsafe: if progress ends even without `projectInitializationComplete`, Roslyn is not permanently locked out.
+    peer.notify("$/progress", json!({ "token": "load", "value": { "kind": "end" } })).unwrap();
+    h.wait_status(ROSLYN, ServerStatus::Ready).await;
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().is_some());
+    assert!(wait(Duration::from_secs(5)).await.is_empty());
+
+    // Phase 2: `projectInitializationComplete` refreshes diagnostics/hints/lenses/tokens and prevents later
+    // `$/progress` spells from deferring background queries or fast-failing references again.
+    peer.notify("workspace/projectInitializationComplete", json!({})).unwrap();
+    eventually(|| s.requested("textDocument/diagnostic").len() > diag_before).await;
+    eventually(|| {
+        h.events
+            .lock()
+            .iter()
+            .any(|e| matches!(e, IdeEvent::LspRefresh { kind: ide_core::event::LspRefreshKind::SemanticTokens, .. }))
+    })
+    .await;
+
+    peer.notify("$/progress", json!({ "token": "later", "value": { "kind": "begin", "title": "Analyzing" } })).unwrap();
+    h.wait_status(ROSLYN, ServerStatus::Busy).await;
+    assert!(h.mgr.semantic_tokens_range(doc, full_range, CancellationToken::new()).await.unwrap().is_some());
+    let found = h
+        .mgr
+        .references_streaming(doc, Pos { line: 1, col: 24 }, false, true, false, CancellationToken::new(), None)
+        .await
+        .unwrap();
+    assert_eq!(found.locations.len(), 1);
+    assert_eq!(s.requested("textDocument/references").len(), 1);
+
+    h.mgr.shutdown_all().await;
 }

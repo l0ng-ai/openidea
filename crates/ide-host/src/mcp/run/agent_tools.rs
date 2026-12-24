@@ -197,7 +197,7 @@ pub fn run_command() -> Tool {
         "run_command",
         &format!(
             "Runs a shell command line in a new or reused tab of OpenIDEA's Run tool window, with the shell of \
-Settings › Tools › Terminal. The user is asked first (unless the IDE runs tools without \
+Settings › Tools › Terminal. Needs the project open in a window. The user is asked first (unless the IDE runs tools without \
 confirmation). Waits up to `timeout` milliseconds (default {RUN_TIMEOUT_MS}) for the command to finish, or until its \
 output matches `pattern`; a command still running then keeps running, and `wait_for_run`, `read_run_output`, \
 `get_run_status`, `send_run_input` and `stop_run` follow it up by name. A server, watcher or app never finishes: to \
