@@ -1,14 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Channel } from "@tauri-apps/api/core";
 import { onFileOperation } from "@/platform/fileOps";
 import { commands, onIdeEvent } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
 import { invokeLocal } from "@/platform/tauriCore";
 import { useTasks } from "@/workbench/tasks";
-import { beginLocalImport, tauriFs } from "./fs";
+import { beginCopy, beginDelete, beginLocalImport, tauriFs } from "./fs";
 
 vi.mock("@/platform/tauriCore", async (original) => ({
   ...(await original<typeof import("@/platform/tauriCore")>()),
   invokeLocal: vi.fn(async () => undefined),
+  Channel: class {
+    onmessage = () => undefined;
+  },
 }));
 
 beforeEach(() => {
@@ -75,10 +79,10 @@ describe("client file routing", () => {
 
   it("uses project copy for a local destination", async () => {
     useRemote.setState({ session: null });
-    const copy = vi.spyOn(commands, "fsCopy").mockResolvedValue({ status: "ok", data: null });
+    const copy = vi.spyOn(commands, "refactorCopyFiles").mockResolvedValue({ status: "ok", data: [null] });
     const upload = vi.spyOn(commands, "remoteImportLocal");
     await tauriFs.importLocal("/client/a", "/project/a");
-    expect(copy).toHaveBeenCalledWith("/client/a", "/project/a");
+    expect(copy.mock.calls[0]![0]).toEqual([{ from: "/client/a", to: "/project/a" }]);
     expect(upload).not.toHaveBeenCalled();
   });
 });
@@ -97,7 +101,7 @@ describe("copies within the project", () => {
     const off = onFileOperation(operation);
     expect(await tauriFs.copyAll(copies)).toEqual([null, denied]);
     off();
-    expect(copyFiles).toHaveBeenCalledExactlyOnceWith(copies);
+    expect(copyFiles).toHaveBeenCalledExactlyOnceWith(copies, expect.any(Number), expect.any(Channel));
     expect(operation.mock.calls).toEqual([[{ kind: "created", paths: ["/p/b/a"] }]]);
   });
 
@@ -155,5 +159,82 @@ describe("Undo of a delete", () => {
     expect(seen).toEqual(created);
     // A "created" operation would offer the file to version control again.
     expect(operation).not.toHaveBeenCalled();
+  });
+});
+
+describe("copy and delete tasks", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useRemote.setState({ session: null });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("shows a slow import's progress over all paths and cancels the running request", async () => {
+    const done = { status: "ok" as const, data: [null] };
+    let finish!: () => void;
+    const copy = vi
+      .spyOn(commands, "refactorCopyFiles")
+      .mockImplementation(() => new Promise((resolve) => (finish = () => resolve(done))));
+    const cancelRequest = vi.spyOn(commands, "cancelRequest").mockResolvedValue(null as never);
+    const task = beginCopy(2);
+    const first = tauriFs.importLocal("/client/a", "/p/a", task);
+    copy.mock.calls[0]![2].onmessage!({ done: 1, total: 2, path: "a/x.txt" });
+    expect(useTasks.getState().tasks).toEqual([]);
+    vi.advanceTimersByTime(500);
+    expect(useTasks.getState().tasks[0]).toMatchObject({ message: "a/x.txt", fraction: 0.25, done: false });
+    finish();
+    await first;
+    const second = tauriFs.importLocal("/client/b", "/p/b", task);
+    expect(useTasks.getState().tasks[0]).toMatchObject({ message: "b", fraction: 0.5 });
+    useTasks.getState().tasks[0]!.cancel!();
+    expect(cancelRequest).toHaveBeenCalledWith(copy.mock.calls[1]![1]);
+    finish();
+    await second;
+    expect(task.cancelled).toBe(true);
+    await expect(tauriFs.importLocal("/client/c", "/p/c", task)).rejects.toMatchObject({ kind: "cancelled" });
+    expect(copy).toHaveBeenCalledTimes(2);
+    task.finish();
+    expect(useTasks.getState().tasks[0]?.done).toBe(true);
+  });
+
+  it("counts the paths of one request together", async () => {
+    const copy = vi
+      .spyOn(commands, "refactorCopyFiles")
+      .mockResolvedValue({ status: "ok", data: [null, { kind: "cancelled", message: "Cancelled" }] });
+    const task = beginCopy(2);
+    const copies = [
+      { from: "/p/a", to: "/p/x/a" },
+      { from: "/p/b", to: "/p/x/b" },
+    ];
+    const failed = await tauriFs.copyAll(copies, task);
+    vi.advanceTimersByTime(500);
+    copy.mock.calls[0]![2].onmessage!({ done: 3, total: 4, path: "b/y.txt" });
+    expect(useTasks.getState().tasks[0]).toMatchObject({ message: "b/y.txt", fraction: 0.75 });
+    expect(failed[1]?.kind).toBe("cancelled");
+    task.finish();
+  });
+
+  it("never shows a quick copy, and copies without progress on an older host", async () => {
+    useRemote.setState({
+      session: { target: { kind: "ssh", config: "s" }, root: "/p", host: "host", os: "linux", commands: ["fs_copy"] },
+    });
+    const copy = vi.spyOn(commands, "fsCopy").mockResolvedValue({ status: "ok", data: null });
+    const task = beginCopy(1);
+    expect(await tauriFs.copyAll([{ from: "/p/a", to: "/p/b" }], task)).toEqual([null]);
+    task.finish();
+    vi.advanceTimersByTime(1000);
+    expect(copy).toHaveBeenCalledWith("/p/a", "/p/b");
+    expect(useTasks.getState().tasks).toEqual([]);
+  });
+
+  it("offers Cancel for a delete only while other items wait", () => {
+    for (const total of [1, 3]) {
+      const task = beginDelete(total);
+      task.start("/p/a");
+      vi.advanceTimersByTime(500);
+      const shown = useTasks.getState().tasks.at(-1)!;
+      expect([!!shown.cancel, !!shown.uncancellable]).toEqual([total > 1, total === 1]);
+      task.finish();
+    }
   });
 });
