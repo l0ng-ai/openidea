@@ -260,7 +260,12 @@ describe("foldsFromRanges", () => {
     });
     const ranges = [{ start_line: 0, end_line: 4, kind: "imports" as const }];
     const [f] = foldsFromRanges(s, ranges);
-    expect(f).toEqual({ from: "import ".length, to: s.doc.line(5).to, kind: "imports" });
+    expect(f).toEqual({
+      from: "import ".length,
+      to: s.doc.line(5).to,
+      kind: "imports",
+      endLine: 5,
+    });
     const state = s.update({ effects: setBackendFolds.of(ranges) }).state;
     expect(foldable(state, state.doc.line(1).from, state.doc.line(1).to)).toEqual({ from: f!.from, to: f!.to });
     const view = new EditorView({ state, parent: document.createElement("div") });
@@ -375,18 +380,18 @@ describe("foldsFromRanges", () => {
       ].join("\n"),
     });
     expect(foldsFromRanges(s, [{ start_line: 0, end_line: 10, kind: "imports" }])).toEqual([
-      { from: s.doc.line(1).to, to: s.doc.line(11).to, kind: "imports" },
+      { from: s.doc.line(1).to, to: s.doc.line(11).to, kind: "imports", endLine: 11 },
     ]);
   });
 
   it("keeps a bare closing delimiter of an import block visible", () => {
     const go = EditorState.create({ doc: 'package main\n\nimport (\n  "fmt"\n  "os"\n)\n' });
     expect(foldsFromRanges(go, [{ start_line: 2, end_line: 5, kind: "imports" }])).toEqual([
-      { from: go.doc.line(3).to, to: go.doc.line(6).from, kind: "imports" },
+      { from: go.doc.line(3).to, to: go.doc.line(6).from, kind: "imports", endLine: 6 },
     ]);
     const rust = EditorState.create({ doc: "use a::{\n  b,\n  c,\n};\n" });
     expect(foldsFromRanges(rust, [{ start_line: 0, end_line: 3, kind: "imports" }])).toEqual([
-      { from: rust.doc.line(1).to, to: rust.doc.line(4).from, kind: "imports" },
+      { from: rust.doc.line(1).to, to: rust.doc.line(4).from, kind: "imports", endLine: 4 },
     ]);
   });
 
@@ -409,6 +414,19 @@ describe("foldsFromRanges", () => {
   it("keeps a brace line that follows a statement or comment", () => {
     const s = EditorState.create({ doc: "x();\n{\n    y();\n}\n// c\n{\n}\n" });
     expect(foldsFromRanges(s, [fold(1, 3), fold(5, 6)]).map((f) => s.doc.lineAt(f.from).number)).toEqual([2, 6]);
+  });
+
+  it("maps each closing line through edits and newlines", () => {
+    const s = EditorState.create({
+      doc: "a {\n  b\n}\nc {\n  d\n}\n",
+      extensions: [foldingExtension(false)],
+    });
+    const ranges = [fold(0, 2), fold(3, 5)];
+    let state = s.update({ effects: setBackendFolds.of(ranges) }).state;
+    state = state.update({ changes: { from: 0, insert: "x" } }).state;
+    expect(state.field(backendFolds).map((f) => f.endLine)).toEqual([3, 6]);
+    state = state.update({ changes: { from: 0, insert: "// x\n" } }).state;
+    expect(state.field(backendFolds).map((f) => f.endLine)).toEqual([4, 7]);
   });
 });
 
