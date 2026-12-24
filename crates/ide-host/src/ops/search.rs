@@ -113,11 +113,7 @@ pub(crate) fn search_project(
     let mut total = SearchSummary::default();
     for dir in std::iter::once(root).filter(|_| include_root).chain(&content_roots) {
         let mut remaining = query.clone();
-        // A root inside the project (one its walk skips) goes by its path there.
-        let prefix = (dir != root).then(|| match dir.strip_prefix(root) {
-            Ok(rel) if !workspace => rel.to_string_lossy().replace('\\', "/"),
-            _ => dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        });
+        let prefix = (dir != root).then(|| content_root_prefix(root, dir, workspace));
         if let Some(prefix) = &prefix {
             remaining.include = rebase_masks(&query.include, prefix);
             remaining.exclude = rebase_masks(&query.exclude, prefix);
@@ -156,6 +152,23 @@ pub(crate) fn search_project(
         }
     }
     Ok(total)
+}
+
+/// What the files of the content root `dir` are shown below in a search of the project at
+/// `root`: its folder name, or its path for one inside the project (one its walk skips), unless
+/// the project is a `workspace` that only groups others.
+fn content_root_prefix(root: &Path, dir: &Path, workspace: bool) -> String {
+    match dir.strip_prefix(root) {
+        Ok(rel) if !workspace => rel.to_string_lossy().replace('\\', "/"),
+        _ => dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+    }
+}
+
+/// [`content_root_prefix`] of the project at `dir` attached to the one at `root`.
+pub(crate) fn shown_as(root: &Path, dir: &Path) -> String {
+    let workspace =
+        ide_workspace::workspace::Workspace::load(root).ok().flatten().is_some_and(|w| w.is_container(root));
+    content_root_prefix(root, dir, workspace)
 }
 
 /// Project-relative `masks` (each a comma-separated list) for a search from the content root
