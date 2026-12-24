@@ -30,9 +30,14 @@ export function csharpTargets(text: string): RunTarget[] {
       scopes.push({ name: match[3], depth: ++depth, line, kind: "class" });
       test = false;
     } else if (match[4] !== undefined) {
+      if (/[\w)?]/.test(code[match.index - 1] ?? "")) continue; // an index, `all[lastFact]`
+      let names = match[4].replace(/^[ \t]*#.*$/gm, ""); // `#if` between the attributes
+      for (let all = ""; all !== names;) [all, names] = [names, names.replace(/\([^()]*\)/g, "")];
+      names = names.replace(/<[^<>]*>|\([\s\S]*/g, ""); // type arguments, and arguments cut at the `]` of `typeof(int[])`
+      // xUnit is extended by deriving from `Fact` and `Theory`: `[SkippableFact]`, `[WpfTheory]`, a project's own `[DockerFact]`.
       test ||=
-        /(?:^|[.,\s])(?:Fact|Theory|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod|UnityTest)(?:Attribute)?\b/.test(
-          match[4],
+        /(?:^|[.,\s])(?:(?:[A-Z]\w*)?(?:Fact|Theory)|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod|UnityTest)(?:Attribute)?\s*(?:,|$)/.test(
+          names,
         );
     } else if (match[5]) {
       if (test && scopes.some((s) => s.kind === "class")) {
@@ -54,8 +59,10 @@ export function csharpTargets(text: string): RunTarget[] {
         out.push({ line, kind: "test", name: match[5], path: [className, match[5]] });
       }
       test = false;
-    } else if (value === "{") depth++;
-    else if (value === "}") {
+    } else if (value === "{") {
+      depth++;
+      test = false; // the attribute was a property's
+    } else if (value === "}") {
       depth--;
       while (scopes.length && scopes.at(-1)!.depth > depth) scopes.pop();
       test = false;

@@ -123,6 +123,56 @@ class After {
       [9, ["Generic", "Three"]],
     ]);
   });
+  it("finds tests under xUnit attributes of other packages and of the project", () => {
+    const text = `class Windows {
+  [SkippableFact(typeof(NotSupportedException))]
+  public void Skips() {}
+  [Xunit.StaFactAttribute]
+  public void Sta() {}
+  [WpfTheory, InlineData(1)]
+  public async Task Wpf(int n) {}
+  [Trait("a", "b")][RequiresDockerFact]
+  public void Docker() {}
+  [Factory]
+  public void Factory() {}
+  [Artifact, FactSource, TheoryData(1)]
+  public void Other() {}
+}`;
+    expect(csharpTargets(text).map((t) => [t.line, t.path])).toEqual([
+      [0, ["Windows"]],
+      [2, ["Windows", "Skips"]],
+      [4, ["Windows", "Sta"]],
+      [6, ["Windows", "Wpf"]],
+      [8, ["Windows", "Docker"]],
+    ]);
+  });
+  it.each([
+    ["an argument", "[HttpGet, ProducesResponseType(typeof(Models.CatFact), 200)]", ""],
+    ["a generic argument", "[ProducesResponseType<Models.CatFact>(200)]", ""],
+    ["a nested generic argument", "[Produces(typeof(Dictionary<string, CatFact>))]", ""],
+    ["an argument after an array", "[Produces(typeof(int[]), typeof(Models.CatFact))]", ""],
+    ["an argument before an array", "[Produces(typeof(Models.CatFact), typeof(int[]))]", ""],
+    ["an index", "", "cache[Region.All, Kind.LastFact].ForEach((x) => Use(x));"],
+    ["a second index", "", "cache[0][lastFact].ForEach((x) => Use(x));"],
+    ["a collection", "", "Assert.All([catFact, dogFact], f => { if (f.Ok) { Use(f); } });"],
+    ["a list pattern", "", "switch (all) { case [var lastFact]: if (a) { } break; }"],
+  ])("takes no test from a name ending in Fact in %s", (_, attribute, body) => {
+    const text = `class Facts {
+  ${attribute}
+  public void Get() { ${body} }
+}`;
+    expect(csharpTargets(text)).toEqual([]);
+  });
+  it("takes no statement in a property under such an attribute for a test", () => {
+    expect(csharpTargets("class A { [DomainFact] public int X { get { if (a) { } return 1; } } }")).toEqual([]);
+  });
+  it.each([
+    ["a directive before its arguments", '[Fact\n#if CI\n(Skip = "x")\n#endif\n]'],
+    ["a directive after it", '[Fact\n#if CI\n, Trait("a", "b")\n#endif\n]'],
+    ["operators in the arguments around it", "[InlineData(1 << (2)), Theory, InlineData(8 >> 1)]"],
+  ])("finds a test whose attribute has %s", (_, attribute) => {
+    expect(csharpTargets(`class A {\n${attribute}\npublic void Get(int a) {}\n}`).at(-1)?.path).toEqual(["A", "Get"]);
+  });
   it("selects the owning project when same-named tests exist in sibling projects", () => {
     const targets = csharpTargets(source);
     const configs = [config("one/One.csproj"), config("two/Two.csproj")];
