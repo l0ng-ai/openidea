@@ -548,7 +548,7 @@ fn keep_vm_argfiles_on_command_line(mut config: LaunchConfig) -> LaunchConfig {
 }
 
 /// The project's source and test roots, as the IDE detects them (no Maven / Gradle import needed).
-fn java_source_roots(project: &crate::project::Project) -> Vec<PathBuf> {
+pub(super) fn java_source_roots(project: &crate::project::Project) -> Vec<PathBuf> {
     use ide_workspace::roots::RootKind;
     project
         .roots()

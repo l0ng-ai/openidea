@@ -3,22 +3,33 @@ use crate::Host;
 use ide_command::command;
 
 use super::blocking;
-use ide_core::{IdeError, IdeResult, IpcPath};
-use ide_coverage::{CoveragePrepared, CoverageReportSpec, CoverageSuite};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
+use ide_coverage::{CoveragePrepared, CoverageReportSpec, CoverageSuite, JacocoJars};
 use ide_run::RunConfig;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Output directories kept per kind (older runs' data is deleted).
 pub const KEEP_RUNS: usize = 10;
 
+const JACOCO_VERSION: &str = "0.8.16";
+/// Artifact, file name after the version, SHA-256.
+const JACOCO_AGENT: (&str, &str, &str) =
+    ("org.jacoco.agent", "runtime", "37ae2f374ad77e85c59c6e5b46565226c3ac3cb460ac19de0bcb844ac2f43e33");
+const JACOCO_CLI: (&str, &str, &str) =
+    ("org.jacoco.cli", "nodeps", "1f2a806225623fbd9f53d1ee0e42a6975323de0adebe01c12fc464ed147d756a");
+
 /// How to run `config` with coverage: the command to launch and where its report will be,
-/// or which tool is missing.
+/// or which tool is missing. A Java application comes with its classpath resolved.
 #[command(trust = trusted)]
 pub async fn coverage_prepare(host: &Host, window: &str, config: RunConfig) -> IdeResult<CoveragePrepared> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     let mut config = config;
-    let local_only = if ide_coverage::is_php_test(&config) {
+    let java = ide_coverage::is_java_application(&config);
+    let local_only = if java {
+        Some("Coverage of Java applications requires a local run target.")
+    } else if ide_coverage::is_php_test(&config) {
         Some("PHP test coverage requires a local run target.")
     } else if ide_coverage::is_go_program(&config) {
         Some("Coverage of Go programs requires a local run target.")
@@ -34,12 +45,66 @@ pub async fn coverage_prepare(host: &Host, window: &str, config: RunConfig) -> I
         // Keep the report on this machine even if the default target changes before launch.
         config.extras.target = Some(String::new());
     }
-    let (root, cache) = (project.root.clone(), project.cache_dir.join("coverage"));
+    // An application may outlive many test runs, whose output must not push its own out.
+    let cache = project.cache_dir.join(if java { "coverage-app" } else { "coverage" });
+    let root = project.root.clone();
+    let (data_dir, registries_only) = (host.local_data_dir.clone(), host.configured_registries_only());
     blocking(move || {
         let out = ide_run::wrap::new_output_dir(&cache, KEEP_RUNS)?;
-        Ok(ide_coverage::prepare(&root, &config, &out))
+        if !java {
+            return Ok(ide_coverage::prepare(&root, &config, &out));
+        }
+        let jars = JacocoJars {
+            agent: jacoco_jar(&data_dir, JACOCO_AGENT, registries_only)?,
+            cli: jacoco_jar(&data_dir, JACOCO_CLI, registries_only)?,
+        };
+        let module = config.extras.module.as_deref().map(|m| ide_core::project_roots::resolve(&root, Path::new(m)));
+        let mut sources = super::debug::java_source_roots(&project);
+        // Another module may have a file of the same package and name.
+        sources.sort_by_key(|dir| !module.as_ref().is_some_and(|module| dir.starts_with(module)));
+        Ok(ide_coverage::prepare_java(&root, &config, &out, &jars, sources))
     })
     .await
+}
+
+/// A JaCoCo jar, downloaded once from Maven Central; with only the configured package
+/// registries allowed (Settings › Tools › Download Mirrors), only one downloaded before.
+fn jacoco_jar(
+    data_dir: &Path,
+    (artifact, classifier, sha256): (&str, &str, &str),
+    registries_only: bool,
+) -> IdeResult<PathBuf> {
+    let name = format!("{artifact}-{JACOCO_VERSION}-{classifier}.jar");
+    let dest = data_dir.join("jacoco").join(&name);
+    // One download at a time: a second launch waits for the first one's.
+    static DOWNLOAD: Mutex<()> = Mutex::new(());
+    let _download = DOWNLOAD.lock().unwrap_or_else(|e| e.into_inner());
+    if dest.is_file() {
+        return Ok(dest);
+    }
+    if registries_only {
+        return Err(IdeError::unavailable(format!(
+            "Coverage of Java applications needs {name}, and Settings › Tools › Download Mirrors allows only the \
+             configured package registries, so it is not downloaded from Maven Central. Put it in {}.",
+            data_dir.join("jacoco").display()
+        )));
+    }
+    std::fs::create_dir_all(data_dir.join("jacoco"))?;
+    let url = format!("https://repo1.maven.org/maven2/org/jacoco/{artifact}/{JACOCO_VERSION}/{name}");
+    let partial = dest.with_extension("jar.part");
+    let fetched = ide_tools::Http::new(&ide_core::tool_path::search_path())
+        .map(ide_tools::Http::https_only)
+        .and_then(|http| http.download(&url, &partial, None, &CancellationToken::new(), &|_| {}))
+        .and_then(|()| {
+            if ide_tools::sources::sha256_file(&partial)? != sha256 {
+                let _ = std::fs::remove_file(&partial);
+                return Err(IdeError::invalid("its checksum does not match"));
+            }
+            Ok(std::fs::rename(&partial, &dest)?)
+        });
+    fetched
+        .map(|()| dest)
+        .map_err(|e| IdeError::unavailable(format!("Cannot download {name} from Maven Central ({}).", e.message)))
 }
 
 /// Reads the report a coverage run left behind.
