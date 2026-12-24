@@ -33,6 +33,13 @@ import { auxiliaryWindow, windowLabel } from "@/platform/auxWindow";
 import { flashTaskbarForRequest } from "./taskbarFlash";
 import { routeToWindow, taskWindowDraft, taskWindowFocused, updateTaskWindowDraft } from "./taskWindowRouting";
 import { clearAgentTaskFontZoom, resetAllAgentFontZoom } from "./fontZoom";
+import {
+  clearAgentDiffComments,
+  commitEditingAgentDiffComments,
+  formatAgentDiffComments,
+  resetAgentDiffComments,
+  taskDiffComments,
+} from "./diffReviewComments";
 import { clearDismissedAssets } from "./sessionAssetsModel";
 import { useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import { basename, useProject } from "@/platform/project";
@@ -1200,6 +1207,7 @@ export function disconnect() {
   closedTaskMru.length = 0;
   clearChangeRefreshes();
   resetAllAgentFontZoom();
+  resetAgentDiffComments();
   resetSwarms();
   useAgents.setState({
     limits: new Map(),
@@ -1294,6 +1302,7 @@ function onEvent(e: AgentEvent) {
     case "removed": {
       if (s.quietTasks.has(e.id)) retiredQuietTasks.add(e.id);
       clearTaskMaps(e.id);
+      clearAgentDiffComments(e.id);
       const tasks = new Map(s.tasks);
       tasks.delete(e.id);
       const composers = new Map(s.composers);
@@ -3129,6 +3138,49 @@ export function appendToComposer(
   // The caret goes to the end of the message, ready to type, as after Add to Chat in other agents.
   focusComposer(key);
   return files.length;
+}
+
+/**
+ * Formats all queued diff review comments for `taskId` using Send to Agent `@file:lines`
+ * references, appends them to that task's composer draft (never another task's), clears the
+ * sent comments, and opens/focuses the task's composer (#8979). Returns how many comments were sent.
+ */
+export function sendAgentDiffComments(taskId: string): number {
+  const s = useAgents.getState();
+  const task = s.tasks.get(taskId);
+  if (!task || task.status === "archived") return 0;
+  commitEditingAgentDiffComments(taskId);
+  const comments = taskDiffComments(taskId);
+  if (!comments.length) return 0;
+  const project = useProject.getState().project;
+  const root = task.cwd || project?.root || "";
+  const roots = {
+    root,
+    projectRoot: task.projectRoot ?? project?.root ?? root,
+    members: project?.workspace?.projects,
+  };
+  const grouped = s.groupedChanges.get(taskId);
+  const flat = s.changes.get(taskId);
+  const fileOrder = [
+    ...(flat?.map((c) => c.path) ?? []),
+    ...(grouped?.uncommitted.map((c) => c.path) ?? []),
+    ...(grouped?.commits.flatMap((c) => c.files.map((f) => f.path)) ?? []),
+  ];
+  const formatted = formatAgentDiffComments(comments, roots, fileOrder);
+  if (!formatted.text) return 0;
+  const current = composerDraft(taskId);
+  const prefix = current.text.trimEnd();
+  const text = `${prefix ? `${prefix}\n\n` : ""}${formatted.text}\n`;
+  const added = formatted.files.filter(
+    (f, i) =>
+      !current.files.some((c) => c.path === f.path && c.rel === f.rel) &&
+      formatted.files.findIndex((o) => o.path === f.path && o.rel === f.rel) === i,
+  );
+  updateComposer(taskId, { text, files: [...current.files, ...added] });
+  clearAgentDiffComments(taskId, { keepDrafts: true });
+  openTask(taskId);
+  focusComposer(taskId);
+  return formatted.count;
 }
 
 /** Stops the task's turn, or with `subagent` only that subagent's work. */
