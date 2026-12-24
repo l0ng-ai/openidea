@@ -35,6 +35,19 @@ function isArithmeticCommand(line: string, pos: number): boolean {
   return false;
 }
 
+/** The start of an array element with its subscript still open, but no `$( … ` open in it. */
+const OPEN_SUBSCRIPT =
+  /(?:^|[\s;&|(])[A-Za-z_]\w*\[(?:[^[\]'"`$]|\$\((?!\()[^()]*\)|\$(?!\((?!\())|'[^']*'|"[^"]*"|\[[^[\]]*\])*$/;
+
+/** Whether `pos` is in the subscript of an array element a command assigns to: `flags[1<<2]=x`. */
+function isInSubscript(line: string, pos: number): boolean {
+  const before = line.slice(0, pos);
+  const element = OPEN_SUBSCRIPT.exec(before);
+  if (!element || !/\]\+?=/.test(line.slice(pos))) return false;
+  const start = element.index + element[0].search(/\w/);
+  return COMMAND_START.test(before.slice(0, start)) && !IN_CONDITION.test(before.slice(0, start));
+}
+
 /** Keep shell expansions out of the enclosing string's token. */
 export function shellInterpolation<S>(base: StreamParser<S>): StreamParser<State<S>> {
   const fresh = (unit: number) => base.startState!(unit);
@@ -131,6 +144,10 @@ export function shellInterpolation<S>(base: StreamParser<S>): StreamParser<State
       const style = base.token(stream, copy(frame.base));
       stream.pos = position;
       if (style === "comment" && !frame.parameter && frame.close !== "))") return base.token(stream, frame.base);
+      if (stream.match(/^<<(?!<)/, false) && isInSubscript(stream.string, stream.pos)) {
+        stream.match("<<");
+        return "operator";
+      }
       // `<<` is a shift inside arithmetic (`${x:1<<2}` too), and `<<<` is a here-string.
       const operator =
         frame.close !== "))" &&
