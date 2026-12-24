@@ -27,16 +27,19 @@ vi.mock("@/features/vcs/CombinedDiff", async () => {
   return {
     CombinedDiffView: ({
       files,
+      toolbarEnd,
       handle,
       tabKey,
     }: {
       files?: { content: React.ReactNode };
+      toolbarEnd?: React.ReactNode;
       handle?: React.Ref<{ reveal(key: string): void }>;
       tabKey: string;
     }) => {
       React.useImperativeHandle(handle, () => ({ reveal: mocks.reveal }));
       return (
         <div data-testid="combined-diff-mock" data-tab-key={tabKey}>
+          {toolbarEnd}
           {files?.content}
         </div>
       );
@@ -89,9 +92,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 import { setChangesOptions } from "./changesOptions";
 import { focusedDiffSource } from "@/features/vcs/diffSource";
+import { addAgentDiffComment, resetAgentDiffComments, taskDiffComments } from "./diffReviewComments";
 import { CHANGES_KIND, changesKey } from "./model";
 import { ChangesTab, ComparisonChangesView } from "./session/ChangesTab";
-import { useAgents } from "./store";
+import { composerDraft, useAgents } from "./store";
 
 const makeTask = (overrides: Partial<AgentTask> = {}): AgentTask => ({
   id: "task-1",
@@ -158,6 +162,7 @@ beforeEach(() => {
   mocks.changes = [makeChange("src/service.ts", "modified"), makeChange("src/legacy.ts", "deleted")];
   mocks.changesByTask.clear();
   mocks.grouped = { uncommitted: [], commits: [] };
+  resetAgentDiffComments();
   mocks.recorded = [];
   useAgents.setState({
     loaded: true,
@@ -448,5 +453,63 @@ describe("ChangesTab file tree context menu and copy/jump shortcuts (#10708)", (
     expect(source).not.toBeNull();
     const diffData = await source!.diff?.();
     expect(diffData?.path).toBe("/repo/src/service.ts");
+  });
+
+  it("shows comment count badges on tree rows and sends or discards queued comments from the toolbar (#8979)", async () => {
+    renderTab();
+    expect(screen.queryByRole("button", { name: /Send .* comment/ })).toBeNull();
+
+    act(() => {
+      addAgentDiffComment({
+        taskId: "task-1",
+        path: "/repo/src/service.ts",
+        side: "right",
+        start: 3,
+        end: 5,
+        body: "Handle empty response",
+        onBase: false,
+        commit: null,
+      });
+      addAgentDiffComment({
+        taskId: "task-1",
+        path: "/repo/src/legacy.ts",
+        side: "right",
+        start: 0,
+        end: 0,
+        body: "Confirm no callers remain",
+        onBase: true,
+        commit: null,
+      });
+    });
+
+    const sendBtn = await screen.findByRole("button", { name: "Send 2 comments" });
+    const tree = screen.getByRole("tree", { name: "Changed files" });
+    expect(within(tree).getAllByTitle("1 comment")).toHaveLength(2);
+
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(taskDiffComments("task-1")).toHaveLength(0));
+    expect(screen.queryByRole("button", { name: /Send .* comment/ })).toBeNull();
+    const draft = composerDraft("task-1");
+    expect(draft.text).toContain("@src/service.ts:4-6 Handle empty response");
+    expect(draft.text).toContain("@src/legacy.ts:1 (before) Confirm no callers remain");
+    expect(draft.files.map((f) => f.rel)).toEqual(["src/service.ts", "src/legacy.ts"]);
+
+    // Queue one more comment and test Discard Comments confirmation.
+    act(() => {
+      addAgentDiffComment({
+        taskId: "task-1",
+        path: "/repo/src/service.ts",
+        side: "right",
+        start: 1,
+        end: 1,
+        body: "Temporary note",
+        onBase: false,
+        commit: null,
+      });
+    });
+    const discardBtn = await screen.findByRole("button", { name: "Discard Comments" });
+    fireEvent.click(discardBtn);
+    await waitFor(() => expect(taskDiffComments("task-1")).toHaveLength(0));
+    expect(mocks.confirmed).toContain("Discard Comments");
   });
 });

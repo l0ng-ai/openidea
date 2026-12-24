@@ -103,8 +103,11 @@ Content-Type: application/json
 | `{{$random.alphanumeric(length)}}`      | `length` 个随机字母、数字或下划线                                         |
 | `{{$random.hexadecimal(length)}}`       | `length` 个随机十六进制数字（`0`–`9`、`a`–`f`）                           |
 | `{{$random.email}}`                     | `example.com`（保留给示例使用的域名）下的随机邮箱地址                     |
+| `{{$env.NAME}}`                         | 操作系统的环境变量 `NAME`                                                 |
 
 `length` 的取值范围是 1 到 65536。
+
+`{{$env.NAME}}` 也能读到登录 shell 设置的变量；远程项目读取的是远程主机上的变量。变量未设置时按未解析处理，请求不会发出。在脚本里写 `$env.NAME`，不加花括号；未设置的变量是 `undefined`。
 
 ### 环境
 
@@ -460,4 +463,4 @@ client.global.set("token", response.body.token);
 - 项目之外的脚本路径、绝对路径，以及脚本路径中的 `{{$projectRoot}}`。
 - 除了通过变量，脚本不能直接改请求的 URL、请求头或请求体。
 - 脚本中的网络和文件访问。
-- 在请求前脚本里把动态变量当作 JavaScript 变量。`$uuid`、`$env` 和 `$random.*` 会报 `is not supported`（`$uuid` 会提示改用 `{{$uuid}}`）。`$isoTimestamp` 和其他名字是 ReferenceError。
+- 在请求前脚本里把动态变量当作 JavaScript 变量。`$uuid` 和 `$random.*` 会报 `is not supported`（`$uuid` 会提示改用 `{{$uuid}}`）。`$isoTimestamp` 和其他名字是 ReferenceError。

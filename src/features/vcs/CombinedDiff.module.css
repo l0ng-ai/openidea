@@ -10,6 +10,7 @@
 .toolbar {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-0-5);
   padding: var(--space-1) 10px;

@@ -19,7 +19,16 @@ import { HomeEditor } from "./HomeEditor";
 import { activate } from "./index";
 import { SESSION_KIND, sessionKey } from "./model";
 import { SessionEditor } from "./SessionEditor";
-import { HOME, connect, refreshModelsForProvider, savedDraft, updateComposer, updateDraft, useAgents } from "./store";
+import {
+  HOME,
+  connect,
+  refreshModelsForProvider,
+  savedDraft,
+  startTask,
+  updateComposer,
+  updateDraft,
+  useAgents,
+} from "./store";
 
 const backend = vi.hoisted(() => ({
   activeInput: null as EditorInput | null,
@@ -162,6 +171,39 @@ afterEach(async () => {
   vi.useRealTimers();
   await vi.dynamicImportSettled();
   clearMocks();
+});
+
+it("applies visibility from the settings window to saved drafts without losing discovery or sending to a hidden agent", async () => {
+  updateDraft({
+    provider: "first",
+    config: { model: "big" },
+    thoughtLevels: { big: { effort: "high" } },
+    compareTargets: [
+      { id: "one", provider: "first", config: {} },
+      { id: "two", provider: "second", config: {} },
+    ],
+    compareJudge: { provider: "first", config: {} },
+  });
+  const key = "openidea.agents.hiddenProviders.v1";
+  const hide = (...ids: string[]) => {
+    localStorage.setItem(key, JSON.stringify(ids));
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+  };
+  try {
+    hide("first");
+    expect(useAgents.getState().draft).toMatchObject({ provider: "second", config: {}, thoughtLevels: {} });
+    await connect();
+    expect(useAgents.getState().draft).toMatchObject({ provider: "second", compareTargets: [], compareJudge: null });
+    expect(useAgents.getState().providers).toEqual(backend.providers);
+    hide("first", "second");
+    expect(useAgents.getState().draft.provider).toBe("");
+    await startTask();
+    expect(backend.create).not.toHaveBeenCalled();
+    hide("second");
+    expect(useAgents.getState().draft.provider).toBe("first");
+  } finally {
+    hide();
+  }
 });
 
 it("shares only the catalog's model option with a new project", async () => {
