@@ -141,7 +141,7 @@ describe("Generate Javadoc", () => {
     await waitFor(() => expect(runs).toHaveLength(1));
     expect(screen.queryByRole("dialog")).toBeNull();
     // Built without an error check, with the `provided` dependencies.
-    const [module, test, , policy, , provided] = ipc.javaResolveLaunch.mock.calls[0]!;
+    const [module, test, policy, , provided] = ipc.javaResolveLaunch.mock.calls[0]!;
     expect([module, test, policy, provided]).toEqual(["core", false, "makeAndContinueOnErrors", true]);
     expect(ipc.javaJavadoc.mock.calls[0]![0]).toEqual({
       module: "core",

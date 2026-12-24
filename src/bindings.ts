@@ -1586,10 +1586,10 @@ export const commands = {
 	 *  A module with Kotlin / Groovy / Scala sources is built by its build system, whose class directories come first.
 	 *  The build streams its console, messages and progress on `on_event` while it runs; a launch
 	 *  whose build another launch's build joins receives that build's events.
-	 *  A Maven module is built by the IDE's Java build, except for a `debug` launch the language
-	 *  server serves: java-debug's HotSwap reloads the classes the language server compiles.
+	 *  Run and Debug build a module the same way, so HotSwap reloads classes of the compiler whose
+	 *  classes the program runs.
 	 */
-	javaResolveLaunch: (module: string, test: boolean, debug: boolean, policy: BuildPolicy, request: RequestId, includeProvided: boolean, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, debug, policy, request, includeProvided, onEvent })),
+	javaResolveLaunch: (module: string, test: boolean, policy: BuildPolicy, request: RequestId, includeProvided: boolean, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, policy, request, includeProvided, onEvent })),
 	/**
 	 *  Downloads the latest `vendor` JDK of Java `version` into `location` (default:
 	 *  [`jdk_download_location`]), streaming progress through `on_event`; cancellable
@@ -15409,9 +15409,9 @@ export type JavaLaunchInfo = {
 	classPaths: string[],
 	modulePaths: string[],
 	/**
-	 *  Class directories the IDE's Java build wrote for this launch (empty when it built
-	 *  nothing and none were recorded). java-analyzer's `redefineClasses` reloads the changed
-	 *  `.class` files under them, since unlike java-debug it has no build deltas to follow.
+	 *  Class directories the IDE's Java build or the build tool wrote for this launch (empty when
+	 *  jdtls compiled it, or nothing was built and none were recorded). HotSwap reloads the changed
+	 *  `.class` files under them.
 	 */
 	outputDirs: string[],
 	/**
