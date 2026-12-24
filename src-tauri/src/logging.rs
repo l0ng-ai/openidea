@@ -83,6 +83,7 @@ impl LocalDailyAppender {
     fn new(dir: &Path) -> std::io::Result<Self> {
         let date = Zoned::now().date();
         let file = std::fs::OpenOptions::new().create(true).append(true).open(filename_for(dir, date))?;
+        prune_old_logs(dir, MAX_LOG_FILES);
         Ok(Self { dir: dir.to_path_buf(), current: Mutex::new((date, file)) })
     }
 }
@@ -91,8 +92,10 @@ impl std::io::Write for LocalDailyAppender {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         let date = Zoned::now().date();
-        if current.0 != date {
-            let file = std::fs::OpenOptions::new().create(true).append(true).open(filename_for(&self.dir, date))?;
+        // When the new day's file can't be opened, keep writing to the old one.
+        if current.0 != date
+            && let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(filename_for(&self.dir, date))
+        {
             *current = (date, file);
             prune_old_logs(&self.dir, MAX_LOG_FILES);
         }
@@ -265,6 +268,18 @@ mod tests {
         assert_eq!(kept[MAX_LOG_FILES - 1].0, "2026-01-09".parse().unwrap());
         assert!(dir.join("openidea.panic.log").exists(), "panic records must be kept");
         assert!(dir.join("other.txt").exists(), "unrelated files must be kept");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn opening_the_log_prunes_old_files() {
+        let dir = std::env::temp_dir().join(format!("openidea-start-prune-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for day in 1..=9 {
+            std::fs::write(dir.join(format!("openidea.2026-01-{day:02}.log")), "x").unwrap();
+        }
+        let _appender = LocalDailyAppender::new(&dir).unwrap();
+        assert_eq!(dated_logs(&dir).len(), MAX_LOG_FILES);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
