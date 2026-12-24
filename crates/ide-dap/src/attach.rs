@@ -385,7 +385,8 @@ mod windows_processes {
         Ok(out)
     }
 
-    // Keep this separate from ide-workspace's exe_path until we can check a Windows build locally.
+    // Same reader as ide-workspace's memory::exe_path. We keep a separate copy because
+    // ide-dap depends on ide-workspace only on Unix.
     fn image_path(process: &OwnedHandle) -> Option<String> {
         let mut buf = vec![0u16; 32 * 1024];
         let mut len = buf.len() as u32;

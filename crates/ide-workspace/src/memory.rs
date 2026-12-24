@@ -1253,7 +1253,8 @@ mod imp {
         }
     }
 
-    // Keep this separate from ide-dap's image_path until we can check a Windows build locally.
+    // Same reader as ide-dap's attach::windows_processes::image_path, which keeps its own copy
+    // because ide-dap depends on this crate only on Unix.
     pub fn exe_path(pid: u32) -> Option<super::PathBuf> {
         use std::os::windows::ffi::OsStringExt;
         // SAFETY: the returned handle is closed below.
