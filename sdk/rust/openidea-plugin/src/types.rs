@@ -461,6 +461,8 @@ pub enum EventKind {
     /// `{path, line, col, settled}` with 0-based UTF-16 positions; `settled`
     /// marks the final position once the caret rests).
     CaretMoved,
+    /// The focused editor entered a different syntax context or language (requires `events`).
+    EditorContextChanged,
     /// Needs `events.input`.
     ActionPerformed,
     VcsChanged,
@@ -511,6 +513,7 @@ impl EventKind {
             Self::FilesChanged => "files-changed",
             Self::EditorFocused => "editor-focused",
             Self::CaretMoved => "caret-moved",
+            Self::EditorContextChanged => "editor-context-changed",
             Self::ActionPerformed => "action-performed",
             Self::VcsChanged => "vcs-changed",
             Self::ProblemsChanged => "problems-changed",

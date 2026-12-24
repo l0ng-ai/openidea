@@ -10,6 +10,7 @@ import {
   embeddedEditorExtensions,
   externalHistory,
   transientChange,
+  transientEditorText,
   useEditorRegistry,
   onEditorEvent,
 } from "@/editor/api";
@@ -509,6 +510,7 @@ describe("Vim engine", () => {
     // A composition over a selection replaces it, then restores it.
     view.dispatch({ selection: { anchor: 0, head: 3 } });
     composition("compositionstart", "");
+    expect(view.state.facet(transientEditorText).some((isTransient) => isTransient(view))).toBe(true);
     // Preedit, then the committed character (as CodeMirror reports them).
     view.dispatch({ changes: { from: 0, to: 3, insert: "ni" }, userEvent: "input.type.compose.start" });
     view.dispatch({ changes: { from: 0, to: 2, insert: "你" }, userEvent: "input.type.compose" });
@@ -519,6 +521,7 @@ describe("Vim engine", () => {
     expect(view.state.doc.toString()).toBe("one two\nthree");
     expect(view.state.selection.main.from).toBe(0);
     expect(view.state.selection.main.to).toBe(3);
+    expect(view.state.facet(transientEditorText).some((isTransient) => isTransient(view))).toBe(false);
     // Preedit, commit and the cleanup itself never reach the document model.
     expect(transient).toEqual([true, true, true]);
     view.destroy();

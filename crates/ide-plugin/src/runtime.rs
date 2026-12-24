@@ -1531,6 +1531,11 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "input-method-changed".into(),
             data: serde_json::to_string(&state).expect("input method state serializes"),
         }),
+        WorkbenchEvent::EditorContextChanged(Some(snapshot)) => wit_events::Event::Other(wit_types::Extension {
+            kind: "editor-context-changed".into(),
+            data: serde_json::to_string(&snapshot).expect("editor context serializes"),
+        }),
+        WorkbenchEvent::EditorContextChanged(None) => unreachable!("focus invalidations are not guest events"),
         WorkbenchEvent::CaretMoved(caret) => wit_events::Event::Other(wit_types::Extension {
             kind: "caret-moved".into(),
             data: serde_json::json!({
@@ -3050,7 +3055,12 @@ impl Runtime {
 
     /// Delivers a batch of events (from the window in `invocation`).
     pub fn handle_events(&mut self, events: Vec<WorkbenchEvent>, invocation: Invocation) -> Result<(), CallError> {
-        let events: Vec<wit_events::Event> = events.into_iter().take(MAX_BATCH).map(event_to_wit).collect();
+        let events: Vec<wit_events::Event> = events
+            .into_iter()
+            .filter(|e| !matches!(e, WorkbenchEvent::EditorContextChanged(None)))
+            .take(MAX_BATCH)
+            .map(event_to_wit)
+            .collect();
         self.deliver_events(&events, invocation)
     }
 

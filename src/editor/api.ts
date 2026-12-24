@@ -68,6 +68,8 @@ export { offsetsToRange, offsetToPos, posToOffset, rangeToOffsets, textEditsToCh
 /** Documents above this size (UTF-16 units) skip per-line decorations. */
 export const HEAVY_LIMIT = 8_000_000;
 
+export { observeFocusedEditorContext, type FocusedEditorContext } from "./focusedContext";
+
 export { sqlEditorLanguage } from "./sqlEditorLanguage";
 
 export interface EditorDocContext {
@@ -408,6 +410,9 @@ export const mirroredChange = Annotation.define<boolean>();
  * composition ends).
  */
 export const transientChange = Annotation.define<boolean>();
+
+/** Whether this view currently contains preedit text deliberately excluded from its DocModel. */
+export const transientEditorText = Facet.define<(view: EditorView) => boolean>();
 
 /**
  * Provided by editor/core per editor: resolves once the editor's local edits
