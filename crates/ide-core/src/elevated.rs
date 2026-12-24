@@ -707,9 +707,8 @@ fn launch_helper(exe: &Path, port: u16, secret_path: &Path) -> IdeResult<Option<
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let child = command
-            .spawn()
-            .map_err(|e| IdeError::unavailable(format!("could not start pkexec for elevation: {e}")))?;
+        let child =
+            command.spawn().map_err(|e| IdeError::unavailable(format!("could not start pkexec for elevation: {e}")))?;
         Ok(Some(child))
     }
 }
