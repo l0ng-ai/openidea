@@ -189,6 +189,9 @@ pub struct DebugCapabilities {
     /// The execution point can be moved ([`DebugManager::set_next_statement`]).
     #[serde(default)]
     pub goto_targets: bool,
+    /// The session shows a core dump: its program can't be resumed, stepped or changed.
+    #[serde(default)]
+    pub core_dump: bool,
 }
 
 /// Result of [`DebugManager::redefine_classes`].
@@ -285,7 +288,8 @@ pub struct StackFrame {
     #[specta(optional)]
     pub source_url: Option<String>,
     /// Why the frame has no source to show: `symbols` (none loaded for its module) or
-    /// `source` (its symbols name a file that isn't on disk and can't be downloaded).
+    /// `source` (its symbols name a file that isn't on disk and can't be downloaded), or `file`
+    /// (a core dump's program was built from a file that isn't on disk).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub missing_source: Option<String>,
@@ -860,6 +864,21 @@ pub(crate) fn capabilities_from(caps: &Value) -> DebugCapabilities {
         instruction_stepping: has("supportsSteppingGranularity"),
         clipboard_context: has("supportsClipboardContext"),
         goto_targets: false,
+        core_dump: false,
+    }
+}
+
+/// What only a running program has: Delve announces it before it knows it opens a core dump.
+fn remove_live_capabilities(caps: &mut Value) {
+    let Some(caps) = caps.as_object_mut() else { return };
+    for key in [
+        "supportsFunctionBreakpoints",
+        "supportsDataBreakpoints",
+        "supportsSetVariable",
+        "supportsSetExpression",
+        "exceptionBreakpointFilters",
+    ] {
+        caps.remove(key);
     }
 }
 
@@ -873,6 +892,7 @@ pub(crate) fn session_capabilities(session: &Session) -> DebugCapabilities {
     caps.live_evaluate = session.adapter == js_debug::ADAPTER;
     caps.stream_trace = stream_trace::available(session);
     caps.goto_targets = can_set_next_statement(session);
+    caps.core_dump = session.core_dump;
     caps
 }
 
@@ -880,6 +900,27 @@ pub(crate) fn session_capabilities(session: &Session) -> DebugCapabilities {
 /// one has no code there, and the program then runs on with the wrong stack frame.
 fn can_set_next_statement(session: &Session) -> bool {
     session.supports("supportsGotoTargetsRequest") && session.adapter != "codelldb"
+}
+
+/// Marks the frames whose source isn't on disk (the crashed program was often built elsewhere) and
+/// those of Go's runtime that Delve doesn't mark as `subtle`: it does so for the package `runtime`
+/// only, not for `internal/runtime/maps`, where a concurrent map write ends.
+fn annotate_core_dump_frames(frames: &mut [StackFrame]) {
+    let source = |f: &StackFrame| f.path.as_ref().map(|p| p.to_string_lossy().replace('\\', "/"));
+    let runtime = frames.iter().find(|f| f.name.starts_with("runtime.")).and_then(source);
+    let go_src = runtime.as_deref().and_then(|p| p.rsplit_once('/')?.0.strip_suffix("runtime"));
+    for frame in frames {
+        let Some(text) = source(frame) else { continue };
+        let in_runtime = go_src
+            .and_then(|src| text.strip_prefix(src))
+            .is_some_and(|p| p.starts_with("runtime/") || p.starts_with("internal/runtime/"));
+        if in_runtime && frame.presentation_hint.is_none() {
+            frame.presentation_hint = Some("subtle".into());
+        }
+        if !frame.path.as_ref().is_some_and(|p| p.is_file()) {
+            frame.missing_source = Some("file".into());
+        }
+    }
 }
 
 /// States of a file's line breakpoints that no session has been sent.
@@ -1073,10 +1114,12 @@ impl DebugManager {
     }
 
     /// `owner`'s sessions that take breakpoint requests.
+    /// Sessions of `owner` that take breakpoint changes.
     fn configured_sessions(&self, owner: &str) -> Vec<Arc<Session>> {
         self.live_sessions()
             .into_iter()
             .filter(|s| s.owner.key == owner && s.configured.load(Ordering::Acquire) && !s.conn.is_closed())
+            .filter(|s| !s.core_dump)
             .collect()
     }
 
@@ -1476,6 +1519,7 @@ impl DebugManager {
         session.exception_classes = exception_classes;
         session.notebook_cells = notebook_cells;
         session.run = take_run_link(&mut arguments);
+        session.core_dump = session.adapter == "delve" && arguments.get("mode").is_some_and(|mode| mode == "core");
         let session = Arc::new(session);
         if let Some(launch_type) = arguments.get("type").and_then(Value::as_str) {
             let _ = session.launch_type.set(launch_type.to_owned());
@@ -1623,7 +1667,11 @@ impl DebugManager {
                 INIT_TIMEOUT,
             )
             .await?;
-        *s.caps.lock() = if caps.is_object() { caps } else { json!({}) };
+        let mut caps = if caps.is_object() { caps } else { json!({}) };
+        if s.core_dump {
+            remove_live_capabilities(&mut caps);
+        }
+        *s.caps.lock() = caps;
 
         if s.adapter == adapter::JAVA_ANALYZER && s.request == "launch" {
             session::shorten_java_analyzer_classpath(s, &mut arguments)?;
@@ -1738,8 +1786,9 @@ impl DebugManager {
             .filter(|(path, _)| s.takes(path))
             .partition(|(_, b)| b.iter().any(|b| b.enabled));
         let sent = join_all(files.iter().map(|(path, bps)| s.send_breakpoints(path, bps, None))).await;
-        // Breakpoint states follow the owner's first session.
-        let first = self.live_sessions().into_iter().find(|f| f.owner.key == s.owner.key).map(|f| f.id) == Some(s.id);
+        // Breakpoint states follow the owner's first session that has breakpoints.
+        let first = self.live_sessions().into_iter().find(|f| f.owner.key == s.owner.key && !f.core_dump).map(|f| f.id)
+            == Some(s.id);
         let idle = idle.into_iter().map(|(path, bps)| (path, Ok(unsent(&bps))));
         for (path, result) in files.into_iter().map(|(path, _)| path).zip(sent).chain(idle) {
             match result {
@@ -1862,7 +1911,8 @@ impl DebugManager {
                 // with `simctl launch --wait-for-debugger`) ends it too: detached, the app can be
                 // left stopped with the SIGTERM the run's Stop sent while it was traced, and the
                 // simulator then holds its launch (and the next one) forever.
-                let ends_debuggee = s.request == "launch" || (terminate && s.run.is_some() && is_native(&s.adapter));
+                let ends_debuggee =
+                    (s.request == "launch" && !s.core_dump) || (terminate && s.run.is_some() && is_native(&s.adapter));
                 let _ = s
                     .conn
                     .request_timeout(
@@ -1916,7 +1966,8 @@ impl DebugManager {
         }
         s.conn.close();
         self.session_closed(s);
-        if s.adapter == "delve" && s.spec.server_host.is_none() {
+        // An opened core dump built nothing: a `__debug_bin` there may be the program it belongs to.
+        if s.adapter == "delve" && s.spec.server_host.is_none() && !s.core_dump {
             let cwd = s.spec.cwd.clone();
             tokio::task::spawn_blocking(move || remove_delve_binaries(&cwd));
         }
@@ -2193,6 +2244,14 @@ impl DebugManager {
             let s = session.clone();
             frames = tokio::task::spawn_blocking(move || {
                 dotnet_symbols::annotate(&s, &raw, &mut frames);
+                frames
+            })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        }
+        if session.core_dump {
+            frames = tokio::task::spawn_blocking(move || {
+                annotate_core_dump_frames(&mut frames);
                 frames
             })
             .await

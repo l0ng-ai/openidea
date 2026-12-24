@@ -274,6 +274,8 @@ describe("Cypress gutter targets", () => {
     const suite = targetConfig(cart!, "web/cypress/e2e/cart.cy.ts", [web], spec)!;
     expect(suite.args).toEqual(["cypress", "run", "--spec", "cypress/e2e/cart.cy.ts"]);
     expect(suite.env.CYPRESS_grep).toBe("cart");
+    const nul = String.raw`it("rejects \0", () => {});`;
+    expect(targetConfig(detectRunTargets(nul, "a.cy.ts")[0]!, "a.cy.ts", [npx], nul)).toBeNull();
   });
 
   it("run component specs as component tests, end-to-end specs end to end", () => {

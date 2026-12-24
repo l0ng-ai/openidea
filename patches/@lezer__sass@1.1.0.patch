@@ -1,0 +1,136 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index aae213a0dcb170bf091132776063a7c1d7eba5e9..dbefb796d0dcf7cedf268fa9dc57074b2575db1a 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -25,6 +25,7 @@ const indent = 168,
+   Comment = 7,
+   IndentedMixin = 8,
+   IndentedInclude = 9,
++  ParenthesizedContent = 42,
+   Dialect_indented = 0;
+ 
+ /* Hand-written tokenizers for CSS tokens that can't be
+@@ -32,7 +33,7 @@ const indent = 168,
+ 
+ const space = [9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197,
+                8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288];
+-const colon = 58, parenL = 40, underscore = 95, bracketL = 91, dash = 45, period = 46,
++const colon = 58, parenL = 40, parenR = 41, underscore = 95, bracketL = 91, dash = 45, period = 46,
+       hash = 35, percent = 37, braceL = 123, braceR = 125, slash = 47, asterisk = 42,
+       newlineChar = 10, equals = 61, plus = 43, and = 38;
+ 
+@@ -74,8 +75,37 @@ const spaces = new lr.ExternalTokenizer((input, stack) => {
+   }
+ }, {contextual: true});
+ 
++// The length of the unquoted address after `url(`, in which `//` and `/*` are no
++// comments, or -1: Sass reads anything else there as the arguments of a function.
++function unquotedURLLength(input) {
++  let before = -1;
++  while (space.includes(input.peek(before))) before--;
++  if (input.peek(before) != parenL) return -1
++  for (let off = 0;; off++) {
++    let next = input.peek(off);
++    if (next == parenR) return off
++    if (next < 0 || next == parenL || next == 34 || next == 36 || next == 39) return -1
++    if (next == 92) {
++      off++;
++    } else if (next == hash && input.peek(off + 1) == braceL) {
++      while (next != braceR && next != newlineChar && next >= 0) next = input.peek(++off);
++      if (next != braceR) return -1
++    } else if (space.includes(next)) {
++      while (space.includes(next)) next = input.peek(++off);
++      return next == parenR ? off : -1
++    }
++  }
++}
++
+ const comments = new lr.ExternalTokenizer((input, stack) => {
+   if (!startOfComment(input)) return
++  if (stack.canShift(ParenthesizedContent)) {
++    let length = unquotedURLLength(input);
++    if (length > -1) {
++      input.acceptToken(ParenthesizedContent, length);
++      return
++    }
++  }
+   input.advance();
+   if (stack.dialectEnabled(Dialect_indented)) {
+     let indentedComment = -1;
+@@ -129,7 +159,7 @@ const comments = new lr.ExternalTokenizer((input, stack) => {
+     }
+     input.acceptToken(Comment);
+   }
+-});
++}, {contextual: true});
+ 
+ const indentedMixins = new lr.ExternalTokenizer((input, stack) => {
+   if ((input.next == plus || input.next == equals) && stack.dialectEnabled(Dialect_indented))
+diff --git a/dist/index.js b/dist/index.js
+index 6feb43c3f44c055358fa0059ac5286370934c7b5..ce0de1b9e804330af562aae5b27ca2a48232fcf3 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -21,6 +21,7 @@ const indent = 168,
+   Comment = 7,
+   IndentedMixin = 8,
+   IndentedInclude = 9,
++  ParenthesizedContent = 42,
+   Dialect_indented = 0;
+ 
+ /* Hand-written tokenizers for CSS tokens that can't be
+@@ -28,7 +29,7 @@ const indent = 168,
+ 
+ const space = [9, 10, 11, 12, 13, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197,
+                8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288];
+-const colon = 58, parenL = 40, underscore = 95, bracketL = 91, dash = 45, period = 46,
++const colon = 58, parenL = 40, parenR = 41, underscore = 95, bracketL = 91, dash = 45, period = 46,
+       hash = 35, percent = 37, braceL = 123, braceR = 125, slash = 47, asterisk = 42,
+       newlineChar = 10, equals = 61, plus = 43, and = 38;
+ 
+@@ -70,8 +71,37 @@ const spaces = new ExternalTokenizer((input, stack) => {
+   }
+ }, {contextual: true});
+ 
++// The length of the unquoted address after `url(`, in which `//` and `/*` are no
++// comments, or -1: Sass reads anything else there as the arguments of a function.
++function unquotedURLLength(input) {
++  let before = -1;
++  while (space.includes(input.peek(before))) before--;
++  if (input.peek(before) != parenL) return -1
++  for (let off = 0;; off++) {
++    let next = input.peek(off);
++    if (next == parenR) return off
++    if (next < 0 || next == parenL || next == 34 || next == 36 || next == 39) return -1
++    if (next == 92) {
++      off++;
++    } else if (next == hash && input.peek(off + 1) == braceL) {
++      while (next != braceR && next != newlineChar && next >= 0) next = input.peek(++off);
++      if (next != braceR) return -1
++    } else if (space.includes(next)) {
++      while (space.includes(next)) next = input.peek(++off);
++      return next == parenR ? off : -1
++    }
++  }
++}
++
+ const comments = new ExternalTokenizer((input, stack) => {
+   if (!startOfComment(input)) return
++  if (stack.canShift(ParenthesizedContent)) {
++    let length = unquotedURLLength(input);
++    if (length > -1) {
++      input.acceptToken(ParenthesizedContent, length);
++      return
++    }
++  }
+   input.advance();
+   if (stack.dialectEnabled(Dialect_indented)) {
+     let indentedComment = -1;
+@@ -125,7 +155,7 @@ const comments = new ExternalTokenizer((input, stack) => {
+     }
+     input.acceptToken(Comment);
+   }
+-});
++}, {contextual: true});
+ 
+ const indentedMixins = new ExternalTokenizer((input, stack) => {
+   if ((input.next == plus || input.next == equals) && stack.dialectEnabled(Dialect_indented))

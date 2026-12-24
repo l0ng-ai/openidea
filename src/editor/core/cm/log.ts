@@ -19,9 +19,12 @@ const FRAME = /^\s+(?:at\s|\.\.\. \d+ (?:more|common frames omitted))/;
 const SOURCE_LOC = /^[\w./-]+\.(?:go|rs|py|java|kt|ts|tsx|js|c|cc|cpp|h|hpp|rb|cs|php):\d+\b/;
 const KV_KEY = /^[a-zA-Z_][\w.-]*=/;
 const QUOTED_STR = /^"(?:[^"\\]|\\.)*"/;
+/** A quoted key and, for a level field, where its value starts: `"level":"error"`, `"log.level": "warn"`. */
+const JSON_KEY = /^"(?:[^"\\]|\\.)*"(?=\s*:)/;
+const JSON_LEVEL = new RegExp(`^"(?:[^"\\\\]*[^\\w"\\\\])?(?:level|lvl|severity)"\\s*:\\s*(?="(?:${LEVELS})")`, "i");
 const BOOL_LITERAL = /^(?:true|false|null)\b/;
 
-/** `levelAt`: where a known logger put this line's level, -1 without one. */
+/** `levelAt`: where a known logger or a JSON level field put this line's level, -1 without one. */
 type State = { keyLevel: boolean; levelAt: number };
 
 /** Level word → the highlight tag whose colour carries its severity in every scheme. */
@@ -52,6 +55,13 @@ function levelToken(word: string): string {
   }
 }
 
+/** Whether a string starting at `pos` can be a JSON key: it opens its line or follows `{` or `,`. */
+function atJsonKey(text: string, pos: number): boolean {
+  let i = pos - 1;
+  while (i >= 0 && /\s/.test(text[i]!)) i--;
+  return i < 0 || text[i] === "{" || text[i] === ",";
+}
+
 const parser: StreamParser<State> = {
   name: "log",
   tokenTable: { logWarning },
@@ -65,13 +75,18 @@ const parser: StreamParser<State> = {
     if (stream.sol()) state.levelAt = headerLevel(stream.string)?.at ?? -1;
     if (stream.eatSpace()) return null;
     if (stream.pos === state.levelAt) {
-      stream.match(/^[A-Za-z]+/);
-      return levelToken(stream.current());
+      stream.match(/^"?[A-Za-z]+"?/);
+      return levelToken(stream.current().replaceAll('"', ""));
     }
     if (state.keyLevel) {
       state.keyLevel = false;
       const m = stream.match(LEVEL_VALUE) as RegExpMatchArray | null;
       if (m) return levelToken(m[0]);
+    }
+    if (stream.peek() === '"' && atJsonKey(stream.string, stream.pos)) {
+      const level = stream.match(JSON_LEVEL, false) as RegExpMatchArray | null;
+      if (level) state.levelAt = stream.pos + level[0].length;
+      if (stream.match(JSON_KEY)) return "propertyName";
     }
     if (stream.match(QUOTED_STR)) return "attributeValue";
     if (stream.match(LEVEL_KEY)) {

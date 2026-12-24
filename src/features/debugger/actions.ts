@@ -568,7 +568,8 @@ const MCP_START_WAIT_MS = 120_000;
 
 export function registerDebugActions(): () => void {
   // A stream trace runs the program from the paused thread, so nothing may move it until the trace ends.
-  const paused = "debugSessionPaused && !debugStreamTracing";
+  // A core dump has no program to move.
+  const paused = "debugSessionPaused && !debugStreamTracing && !debugCoreDump";
   const step = (id: string, title: string, kind: "over" | "into" | "out", icon: string): Action => ({
     id,
     title,
@@ -1350,6 +1351,16 @@ export function registerDebugActions(): () => void {
       icon: "attach-to-process",
       description: "Attach the debugger to a running Java, Node.js, Python, Go or native process",
       run: () => void openAttachPopup(),
+    },
+    {
+      id: "debug.openCoreDump",
+      title: "Open Core Dump…",
+      category: "Debug",
+      icon: "debug",
+      description: "Examine the goroutines, frames and variables of a crashed Go program",
+      keywords: ["core", "crash", "post-mortem", "delve", "go"],
+      when: "projectOpen",
+      run: () => useOverlays.setState({ coreDump: true }),
     },
     {
       id: "debug.attachUnity",

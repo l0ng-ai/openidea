@@ -59,6 +59,7 @@ import {
   softWrapActive,
   type LocalAppearanceOverride,
 } from "./prefs";
+import { jsxCodeComments } from "./comments";
 import { bracketSyntax, commentTokens } from "./languages";
 import { multiCaretMouse } from "./multiCaret";
 import { columnModeExtension } from "./columnMode";
@@ -477,6 +478,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     tabKeymap,
     keymap.of([{ key: "Backspace", run: deletePairBackward }, ...editorBaseKeymap, indentWithTab]),
     compartments.language.of(o.language ?? []),
+    jsxCodeComments,
     compartments.comments.of(commentTokens(o.info, o.ctx.language, o.ctx.path)),
     compartments.indent.of(indentExtension(o.indent ?? effectiveIndent(o.settings, o.info), o.formatIndent)),
     compartments.readOnly.of(readOnlyExtension(o.ctx.readOnly)),

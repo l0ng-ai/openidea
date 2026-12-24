@@ -17,13 +17,14 @@
  * already different (malformed markup) nothing follows: the tags stay as they are.
  */
 import { StateEffect, StateField, EditorState, type Extension, type Transaction } from "@codemirror/state";
-import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { isExternalChange } from "@/editor/api";
 
 /** A JSX tag's whole name — `div`, `Foo`, `Foo.Bar`, `svg:rect` — as a direct child of its tag. */
 const JSX_NAMES = new Set(["JSXIdentifier", "JSXBuiltin", "JSXMemberExpression", "JSXNamespacedName"]);
-const JSX_TAGS = new Set(["JSXOpenTag", "JSXCloseTag"]);
+// An opening tag cut off by the end of the tree also parses as a self-closing one.
+const JSX_TAGS = new Set(["JSXOpenTag", "JSXCloseTag", "JSXSelfClosingTag"]);
 
 /** The JSX tag name `n` lies in, or null outside one. */
 function jsxNameOf(n: SyntaxNode | null): SyntaxNode | null {
@@ -100,6 +101,17 @@ function clippedParseLimit(docLength: number, pos: number): number {
   return Math.min(docLength, (Math.floor(pos / PARSE_BLOCK) + 2) * PARSE_BLOCK);
 }
 
+/** Characters parsed past an edit: a tree cut right at the caret misreads the tag being edited. */
+const TAG_LOOKAHEAD = 1024;
+
+/**
+ * The tree through `pos`, however long the parse takes. `syntaxTree` stays at what
+ * the state was created with, even after its parser has been taken further.
+ */
+function treeThrough(state: EditorState, pos: number): Tree {
+  return ensureSyntaxTree(state, Math.min(state.doc.length, pos), Infinity) ?? syntaxTree(state);
+}
+
 /** Opening-tag spans already proven unclosed within `clippedParseLimit` on a previous keystroke. */
 const markUnclosedOpenTag = StateEffect.define<{ from: number; to: number }>({
   map: (span, change) => ({ from: change.mapPos(span.from, 1), to: change.mapPos(span.to, -1) }),
@@ -164,34 +176,28 @@ function findCounterpart(
   // even if `LanguageState.apply` left an overlay tree unfinished.
   if (state.field(unclosedOpenTags).some((s) => edit.from > s.from && edit.to < s.to)) return null;
   let name = tagNameAround(tree, edit.from, edit.to);
-  // If `LanguageState.apply` / `init` interrupted `parseMixed` before mounting the overlay at
-  // `edit.to`, finish parsing just through `edit.to` before concluding we're outside a tag.
-  if (!name && !syntaxTreeAvailable(state, edit.to) && looksLikeTagNameEdit(state, edit.from)) {
-    const synced = ensureSyntaxTree(state, edit.to, Infinity);
-    if (synced) {
-      tree = synced;
-      name = tagNameAround(tree, edit.from, edit.to);
-    }
+  // `LanguageState.apply` / `init` may have run out of time before the edit, or before mounting
+  // the overlay there: finish parsing just past it before concluding we're outside a tag.
+  if (!name && looksLikeTagNameEdit(state, edit.from)) {
+    tree = treeThrough(state, edit.to + TAG_LOOKAHEAD);
+    name = tagNameAround(tree, edit.from, edit.to);
   }
   if (!name) return null;
   let other = counterpartName(name);
   const tag = name.parent;
   const element = tag?.parent;
-  if (!other && isOpeningTag(tag) && isComplete(tag) && element) {
+  if (!other && tag && element && (isOpeningTag(tag) || !isComplete(tag))) {
     const parseLimit = clippedParseLimit(state.doc.length, edit.to);
     const mountRoot = treeRootOf(element);
-    if (element.to >= mountRoot.to && mountRoot.to < parseLimit && mountCanExtend(mountRoot, tree.length)) {
-      const extended = syntaxTreeAvailable(state, parseLimit)
-        ? ensureSyntaxTree(state, parseLimit, 0)
-        : ensureSyntaxTree(state, parseLimit, Infinity);
-      if (extended) {
-        tree = extended;
-        name = tagNameAround(tree, edit.from, edit.to);
-        if (!name) return null;
-        other = counterpartName(name);
-        if (!other && name.parent) {
-          unclosedOut?.push({ from: name.parent.from, to: name.parent.to });
-        }
+    // Near the end of the tree, a tag may miss its `>` only because the parse stopped there.
+    const cutOff = mountRoot.to - tag.to <= TAG_LOOKAHEAD || isComplete(tag);
+    if (cutOff && element.to >= mountRoot.to && mountRoot.to < parseLimit && mountCanExtend(mountRoot, tree.length)) {
+      tree = treeThrough(state, parseLimit);
+      name = tagNameAround(tree, edit.from, edit.to);
+      if (!name) return null;
+      other = counterpartName(name);
+      if (!other && isOpeningTag(name.parent) && isComplete(name.parent)) {
+        unclosedOut?.push({ from: name.parent.from, to: name.parent.to });
       }
     }
   }
@@ -392,11 +398,11 @@ export const linkedTags: Extension = [
     if (!tr.docChanged || state.readOnly || isExternalChange(tr) || tr.isUserEvent("undo") || tr.isUserEvent("redo"))
       return tr;
     let tree = syntaxTree(state);
-    const fragmentParseLimit = Math.min(state.doc.length, tree.length + 128 * 1024);
     const edits: { from: number; to: number; insert: string }[] = [];
     tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) =>
       edits.push({ from: fromA, to: toA, insert: inserted.toString() }),
     );
+    const parsedTo = tree.length;
     const mirrored: { from: number; to: number; insert: string }[] = [];
     const newlyUnclosed: Array<{ from: number; to: number }> = [];
     const targets = new Set<number>();
@@ -408,14 +414,22 @@ export const linkedTags: Extension = [
           fragmentPair(state, tree, edit.from, roots);
         // A clipped JSX ancestor can be missing its close. Bound extra parsing by
         // document distance so machine speed doesn't decide which tags get edited.
-        if (!pair && tree.length < fragmentParseLimit && state.sliceDoc(edit.from, edit.from + 1) === ">") {
+        if (
+          !pair &&
+          isJsxName(edit.insert) &&
+          /<\/?>$/.test(state.sliceDoc(Math.max(0, edit.from - 2), edit.from + 1))
+        ) {
+          tree = treeThrough(state, edit.from + TAG_LOOKAHEAD);
+          roots.clear();
+          pair = fragmentPair(state, tree, edit.from, roots);
           const tag = tree.resolveInner(edit.from, -1).parent;
           if (
+            !pair &&
             tag &&
             ((tag.name === "JSXFragmentTag" && edit.from === tag.from + 1) ||
-              (tag.name === "JSXCloseTag" && edit.from === tag.from + 2)) &&
-            isJsxName(edit.insert)
+              (tag.name === "JSXCloseTag" && edit.from === tag.from + 2))
           ) {
+            const fragmentParseLimit = Math.min(state.doc.length, Math.max(parsedTo, edit.from) + 128 * 1024);
             for (let step = 4096; tree.length < fragmentParseLimit; step *= 2) {
               const upto = Math.min(fragmentParseLimit, tree.length + step);
               const extended = ensureSyntaxTree(state, upto, Infinity);
