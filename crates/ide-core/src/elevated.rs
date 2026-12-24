@@ -634,10 +634,10 @@ fn helper_main(port: u16, token: &str) -> i32 {
                 Ok(Some((FRAME_STDIN, data))) => {
                     if data.is_empty() {
                         stdin.take();
-                    } else if let Some(pipe) = stdin.as_mut() {
-                        if pipe.write_all(&data).is_err() {
-                            stdin.take();
-                        }
+                    } else if let Some(pipe) = stdin.as_mut()
+                        && pipe.write_all(&data).is_err()
+                    {
+                        stdin.take();
                     }
                 }
                 Ok(Some((FRAME_CONTROL, data))) if data == b"kill" => signal_child_tree(pid, true),

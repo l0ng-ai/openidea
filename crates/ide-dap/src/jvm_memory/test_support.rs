@@ -118,6 +118,7 @@ pub(crate) fn bare_session_of(name: &str, request: &str) -> BareSession {
         spec,
         None,
         None,
+        None,
     );
     BareSession { session: Arc::new(session), events, _adapter: adapter }
 }

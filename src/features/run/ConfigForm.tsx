@@ -812,9 +812,7 @@ export function ConfigForm({
               <Field label="">
                 <Checkbox
                   checked={!!config.elevated}
-                  onChange={(on) =>
-                    update(on ? { elevated: true, emulateTerminal: false } : { elevated: false })
-                  }
+                  onChange={(on) => update(on ? { elevated: true, emulateTerminal: false } : { elevated: false })}
                   label="Run with elevated privileges"
                 />
               </Field>
