@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { MAX_COLUMN_WIDTH, calcColumnWidths, fitWidth, getPreferredBounds, visibleRowCount } from "./usagesPopupSize";
+import {
+  MAX_COLUMN_WIDTH,
+  STREAMING_DEFAULT_ROWS,
+  STREAMING_DEFAULT_ROWS_WITH_PREVIEW,
+  STREAMING_DEFAULT_WIDTH,
+  STREAMING_MAX_FILE_WIDTH,
+  calcColumnWidths,
+  calcStreamingFileColumnWidth,
+  calcStreamingTargetSize,
+  fitWidth,
+  getPreferredBounds,
+  visibleRowCount,
+} from "./usagesPopupSize";
 
 describe("Show Usages size math", () => {
   it("caps the visible rows the way IDEA's getPreferredBounds does", () => {
@@ -58,5 +70,57 @@ describe("Show Usages size math", () => {
       height: 92,
       rows: 2,
     });
+  });
+
+  it("computes stable streaming target dimensions and respects saved sizes", () => {
+    const saved = calcStreamingTargetSize({
+      viewportWidth: 1600,
+      minWidth: 360,
+      minHeight: 160,
+      headerWidth: 280,
+      rowHeight: 24,
+      fixedHeight: 40,
+      rowPadding: 4,
+      preview: false,
+      savedSize: { w: 520, h: 280 },
+    });
+    expect(saved).toEqual({ w: 520, h: 280, fromDefault: false });
+
+    const defaultNoPreview = calcStreamingTargetSize({
+      viewportWidth: 1600,
+      minWidth: 360,
+      minHeight: 160,
+      headerWidth: 280,
+      rowHeight: 24,
+      fixedHeight: 40,
+      rowPadding: 4,
+      preview: false,
+      savedSize: null,
+    });
+    expect(defaultNoPreview).toEqual({
+      w: STREAMING_DEFAULT_WIDTH,
+      h: STREAMING_DEFAULT_ROWS * 24 + 40 + 4,
+      fromDefault: true,
+    });
+
+    const defaultWithPreview = calcStreamingTargetSize({
+      viewportWidth: 1000,
+      minWidth: 360,
+      minHeight: 160,
+      headerWidth: 280,
+      rowHeight: 24,
+      fixedHeight: 160,
+      rowPadding: 4,
+      preview: true,
+      savedSize: null,
+    });
+    expect(defaultWithPreview).toEqual({
+      w: 650,
+      h: STREAMING_DEFAULT_ROWS_WITH_PREVIEW * 24 + 160 + 4,
+      fromDefault: true,
+    });
+
+    expect(calcStreamingFileColumnWidth(600)).toBe(168);
+    expect(calcStreamingFileColumnWidth(1600)).toBe(STREAMING_MAX_FILE_WIDTH);
   });
 });

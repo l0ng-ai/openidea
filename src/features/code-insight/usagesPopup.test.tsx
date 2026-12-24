@@ -76,7 +76,7 @@ function open() {
 const { useUsageAccessOptions, useUsageFileSets } = await import("./UsageAccessFilter");
 const { useProject } = await import("@/platform/project");
 const { useProjectRoots } = await import("@/platform/projectRoots");
-afterEach(() =>
+afterEach(() => {
   act(() => {
     useUsageFileSets.setState({}, true);
     useProject.setState({ project: null });
@@ -85,9 +85,9 @@ afterEach(() =>
     dismissUsagesPopup();
     useUsageAccessOptions.setState({ read: true, write: true, imports: true });
     localStorage.removeItem("openidea.usages.accessFilter.v1");
-    localStorage.removeItem("openidea.usages.popupSize.v1");
-  }),
-);
+  });
+  localStorage.removeItem("openidea.usages.popupSize.v1");
+});
 
 describe("Show Usages popup", () => {
   it("filters by typing; Esc clears the filter, then closes", () => {
@@ -222,6 +222,157 @@ describe("Show Usages popup", () => {
     } finally {
       localStorage.removeItem("openidea.usages.popupSize.v1");
     }
+  });
+
+  it("keeps popup and column dimensions stable while streaming from empty to completion", () => {
+    render(<UsagesPopup />);
+    act(() =>
+      useUsagesPopup.setState({
+        open: true,
+        anchor: { x: 0, y: 0 },
+        symbol: "LocalPlayer",
+        loading: true,
+        groups: [],
+        note: null,
+      }),
+    );
+    const popup = screen.getByRole("dialog", { name: "Usages" });
+    const content = popup.querySelector<HTMLElement>("[data-testid='usages-popup']")!;
+    const initialW = popup.style.getPropertyValue("--usages-width");
+    const initialH = popup.style.getPropertyValue("--usages-popup-height");
+    const initialFileW = content.style.getPropertyValue("--usages-file-width");
+    const initialLineW = content.style.getPropertyValue("--usages-line-width");
+    expect(parseFloat(initialW)).toBeGreaterThanOrEqual(360);
+    expect(content.style.getPropertyValue("--usages-code-width")).toBe("");
+
+    // First small batch arrives.
+    act(() =>
+      useUsagesPopup.setState({
+        groups: [{ path: "/p/A.cs", usages: [usage("/p/A.cs", 10, "foo(LocalPlayer)")] }],
+        loading: true,
+      }),
+    );
+    expect(popup.style.getPropertyValue("--usages-width")).toBe(initialW);
+    expect(popup.style.getPropertyValue("--usages-popup-height")).toBe(initialH);
+    expect(content.style.getPropertyValue("--usages-file-width")).toBe(initialFileW);
+    expect(content.style.getPropertyValue("--usages-line-width")).toBe(initialLineW);
+    expect(content.style.getPropertyValue("--usages-code-width")).toBe("");
+
+    // Large batch with long filenames and long code lines arrives, then loading finishes.
+    const many = Array.from({ length: 40 }, (_, i) => ({
+      path: `/p/VeryLongGeneratedSystemFileNameNumber${i}.cs`,
+      usages: [
+        usage(
+          `/p/VeryLongGeneratedSystemFileNameNumber${i}.cs`,
+          i + 1,
+          `var filter${i} = World.Filter.With<Player>().With<LocalPlayer>().With<AccessLevelChanged>().Build();`,
+        ),
+      ],
+    }));
+    act(() => useUsagesPopup.setState({ groups: many, loading: true }));
+    expect(popup.style.getPropertyValue("--usages-width")).toBe(initialW);
+    expect(popup.style.getPropertyValue("--usages-popup-height")).toBe(initialH);
+    expect(content.style.getPropertyValue("--usages-file-width")).toBe(initialFileW);
+    expect(content.style.getPropertyValue("--usages-line-width")).toBe(initialLineW);
+    expect(content.style.getPropertyValue("--usages-code-width")).toBe("");
+
+    act(() => useUsagesPopup.setState({ loading: false }));
+    expect(popup.style.getPropertyValue("--usages-width")).toBe(initialW);
+    expect(popup.style.getPropertyValue("--usages-popup-height")).toBe(initialH);
+    expect(content.style.getPropertyValue("--usages-file-width")).toBe(initialFileW);
+    expect(content.style.getPropertyValue("--usages-code-width")).toBe("");
+
+    // Closing without manually resizing does not overwrite localStorage with the streaming default.
+    act(() => dismissUsagesPopup());
+    expect(localStorage.getItem("openidea.usages.popupSize.v1")).toBeNull();
+  });
+
+  it("respects a smaller saved size during streaming and stabilizes scope-switch streaming", () => {
+    localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 500, h: 240 }));
+    const { unmount } = render(<UsagesPopup />);
+    act(() =>
+      useUsagesPopup.setState({
+        open: true,
+        anchor: { x: 0, y: 0 },
+        symbol: "LocalPlayer",
+        loading: true,
+        groups: [],
+        note: null,
+      }),
+    );
+    const popup = screen.getByRole("dialog", { name: "Usages" });
+    expect(popup.style.getPropertyValue("--usages-width")).toBe("500px");
+    expect(popup.style.getPropertyValue("--usages-popup-height")).toBe("240px");
+    unmount();
+    act(() => dismissUsagesPopup());
+    localStorage.removeItem("openidea.usages.popupSize.v1");
+
+    // Non-streaming popup that later starts a streaming scope switch locks to its current size.
+    render(<UsagesPopup />);
+    act(() =>
+      useUsagesPopup.setState({
+        open: true,
+        anchor: { x: 0, y: 0 },
+        symbol: "foo",
+        loading: false,
+        groups,
+        note: null,
+      }),
+    );
+    const reopenedPopup = screen.getByRole("dialog", { name: "Usages" });
+    const sizeBeforeScopeSwitch = {
+      w: reopenedPopup.style.getPropertyValue("--usages-width"),
+      h: reopenedPopup.style.getPropertyValue("--usages-popup-height"),
+    };
+    act(() =>
+      useUsagesPopup.setState({
+        loading: true,
+        groups: Array.from({ length: 30 }, (_, i) => ({
+          path: `/p/ScopeExpandedFileName${i}.cs`,
+          usages: [usage(`/p/ScopeExpandedFileName${i}.cs`, i + 1, "veryLongScopeExpandedUsageCall(foo, bar, baz);")],
+        })),
+      }),
+    );
+    expect(reopenedPopup.style.getPropertyValue("--usages-width")).toBe(sizeBeforeScopeSwitch.w);
+    expect(reopenedPopup.style.getPropertyValue("--usages-popup-height")).toBe(sizeBeforeScopeSwitch.h);
+  });
+
+  it("keeps column widths intact when manually resizing during a streaming session", () => {
+    render(<UsagesPopup />);
+    act(() =>
+      useUsagesPopup.setState({
+        open: true,
+        anchor: { x: 0, y: 0 },
+        symbol: "LocalPlayer",
+        loading: true,
+        groups: [{ path: "/p/A.cs", usages: [usage("/p/A.cs", 1, "LocalPlayer")] }],
+        note: null,
+      }),
+    );
+    const popup = screen.getByRole("dialog", { name: "Usages" });
+    const content = popup.querySelector<HTMLElement>("[data-testid='usages-popup']")!;
+    const fileWBefore = content.style.getPropertyValue("--usages-file-width");
+    const lineWBefore = content.style.getPropertyValue("--usages-line-width");
+
+    // Start a manual resize drag via the resize handle, then receive more streaming results.
+    const handle = screen.getByRole("separator", { name: "Resize" });
+    fireEvent.pointerDown(handle, { clientX: 600, clientY: 300, pointerId: 1 });
+    act(() =>
+      useUsagesPopup.setState({
+        groups: [
+          { path: "/p/A.cs", usages: [usage("/p/A.cs", 1, "LocalPlayer")] },
+          {
+            path: "/p/MuchLongerFileNameAfterResizeStart.cs",
+            usages: [usage("/p/MuchLongerFileNameAfterResizeStart.cs", 12345, "LocalPlayer")],
+          },
+        ],
+        loading: true,
+      }),
+    );
+    expect(content.style.getPropertyValue("--usages-file-width")).toBe(fileWBefore);
+    expect(content.style.getPropertyValue("--usages-line-width")).toBe(lineWBefore);
+    expect(content.style.getPropertyValue("--usages-code-width")).toBe("");
+    fireEvent.pointerUp(handle, { pointerId: 1 });
   });
 
   it("restores focus to the previous element after toggling preview and closing", () => {

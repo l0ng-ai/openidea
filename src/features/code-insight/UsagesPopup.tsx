@@ -41,7 +41,12 @@ import { UsagePreview } from "./UsagesView";
 import {
   MAX_COLUMN_WIDTH,
   SCREEN_PADDING,
+  STREAMING_DEFAULT_WIDTH,
+  STREAMING_MIN_LINE_WIDTH,
+  STREAMING_VIEWPORT_WIDTH_RATIO,
   calcColumnWidths,
+  calcStreamingFileColumnWidth,
+  calcStreamingTargetSize,
   fitWidth,
   getPreferredBounds,
   visibleRowCount,
@@ -170,6 +175,15 @@ function UsagesPopupInner() {
   );
   const [previousFocus] = useState(() => document.activeElement as HTMLElement | null);
   const [savedSize, setSavedSize] = useState(loadUsagesPopupSize);
+  const streamingLocked = useRef(loading);
+  const prevLoading = useRef(loading);
+  const lockedStreamingSize = useRef<{
+    w: number;
+    h: number;
+    preview: boolean;
+    previewHeightReady: boolean;
+    fromDefault: boolean;
+  } | null>(null);
   const smartSizing = useRef(!loading || all.length > 0);
   const popupElement = useRef<HTMLElement | null>(null);
   const lastSize = useRef<{ w: number; h: number } | null>(null);
@@ -201,6 +215,7 @@ function UsagesPopupInner() {
   );
   useLayoutEffect(
     () => () => {
+      if (lockedStreamingSize.current?.fromDefault && !manuallyResized.current) return;
       const bounds = popupElement.current?.getBoundingClientRect();
       const finalSize = bounds?.width && bounds.height ? { w: bounds.width, h: bounds.height } : lastSize.current;
       if (finalSize) saveUsagesPopupSize(finalSize);
@@ -212,8 +227,129 @@ function UsagesPopupInner() {
     const host = content.current;
     const sizer = fileSizer.current;
     if (!host || !sizer) return;
-    const context = document.createElement("canvas").getContext("2d");
+    if (loading && !prevLoading.current) {
+      streamingLocked.current = true;
+      if (!lockedStreamingSize.current && lastSize.current) {
+        lockedStreamingSize.current = {
+          w: lastSize.current.w,
+          h: lastSize.current.h,
+          preview,
+          previewHeightReady: !preview || previewLineHeight > 0,
+          fromDefault: false,
+        };
+      }
+    }
+    prevLoading.current = loading;
+    let context: CanvasRenderingContext2D | null = null;
+    const measureHeaderWidth = (border: number) => {
+      const caption = header.current?.firstElementChild;
+      const headerStyle = header.current && getComputedStyle(header.current);
+      const actionsStyle = actions.current && getComputedStyle(actions.current);
+      const titleWidth = Array.from(caption?.children ?? []).reduce((sum, el) => sum + el.scrollWidth, 4);
+      const controls = Array.from(actions.current?.children ?? []);
+      const toolbarWidth =
+        controls.reduce((sum, el) => sum + Math.max(el.scrollWidth, el.getBoundingClientRect().width), 0) +
+        Math.max(0, controls.length - 1) * (parseFloat(actionsStyle?.columnGap ?? "0") || 0);
+      return (
+        titleWidth +
+        toolbarWidth +
+        border +
+        (parseFloat(headerStyle?.paddingLeft ?? "0") || 0) +
+        (parseFloat(headerStyle?.paddingRight ?? "0") || 0) +
+        (parseFloat(headerStyle?.columnGap ?? "0") || 0)
+      );
+    };
+    const measureChrome = (popupStyle: CSSStyleDeclaration, previewElement: HTMLElement | null) => {
+      const bodyStyle = body.current && getComputedStyle(body.current);
+      const padding =
+        (parseFloat(bodyStyle?.paddingTop ?? "0") || 0) + (parseFloat(bodyStyle?.paddingBottom ?? "0") || 0);
+      const chrome =
+        host.getBoundingClientRect().height -
+        (body.current?.getBoundingClientRect().height ?? 0) -
+        (previewElement?.getBoundingClientRect().height ?? 0) +
+        padding +
+        (parseFloat(popupStyle.borderTopWidth) || 0) +
+        (parseFloat(popupStyle.borderBottomWidth) || 0);
+      return { padding, fixedHeight: chrome - padding };
+    };
     const measure = () => {
+      const popup = host.parentElement!;
+      popupElement.current = popup;
+      const previewElement = host.querySelector<HTMLElement>("[data-usages-preview]");
+      const previewHeight = preview ? 5 * (previewLineHeight || rowHeight) : 0;
+      if (manuallyResized.current) {
+        setSize((previous) =>
+          previous && previous.preview !== previewHeight ? { ...previous, preview: previewHeight } : previous,
+        );
+        return;
+      }
+      const popupStyle = getComputedStyle(popup);
+      const border = parseFloat(popupStyle.borderLeftWidth) + parseFloat(popupStyle.borderRightWidth) || 0;
+      const available = Math.max(1, window.innerHeight - 2 * SCREEN_PADDING);
+      if (streamingLocked.current) {
+        const existing = lockedStreamingSize.current;
+        const needsLock =
+          !existing ||
+          existing.preview !== preview ||
+          (existing.fromDefault && preview && !existing.previewHeightReady && previewLineHeight > 0);
+        if (needsLock) {
+          let headerWidth = 0;
+          let padding = 0;
+          let fixedHeight = 0;
+          if (!savedSize) {
+            headerWidth = measureHeaderWidth(border);
+            const prelimW = fitWidth(
+              Math.max(
+                MIN_WIDTH,
+                Math.min(STREAMING_DEFAULT_WIDTH, Math.round(window.innerWidth * STREAMING_VIEWPORT_WIDTH_RATIO)),
+                Math.ceil(headerWidth),
+              ),
+              window.innerWidth,
+            );
+            // Reflow the existing header before measuring wrapped chrome height.
+            popup.style.setProperty("--usages-width", `${Math.max(1, Math.ceil(prelimW))}px`);
+            ({ padding, fixedHeight } = measureChrome(popupStyle, previewElement));
+          }
+          const target = calcStreamingTargetSize({
+            viewportWidth: window.innerWidth,
+            minWidth: MIN_WIDTH,
+            minHeight: MIN_HEIGHT,
+            headerWidth,
+            rowHeight,
+            fixedHeight: fixedHeight + previewHeight,
+            rowPadding: padding,
+            preview,
+            savedSize,
+          });
+          lockedStreamingSize.current = {
+            ...target,
+            preview,
+            previewHeightReady: !preview || previewLineHeight > 0,
+          };
+        } else if (preview && previewLineHeight > 0 && !existing.previewHeightReady) {
+          existing.previewHeightReady = true;
+        }
+        const locked = lockedStreamingSize.current!;
+        const clampedW = fitWidth(locked.w, window.innerWidth);
+        const clampedH = Math.min(available, locked.h);
+        popup.style.setProperty("--usages-width", `${Math.max(1, Math.ceil(clampedW))}px`);
+        const stableFileWidth = calcStreamingFileColumnWidth(clampedW);
+        const measuredLineWidth = Math.min(
+          MAX_COLUMN_WIDTH,
+          Math.ceil(lineSizer.current?.getBoundingClientRect().width ?? 0),
+        );
+        const stableLineWidth = Math.max(columnWidths.current[1]!, measuredLineWidth, STREAMING_MIN_LINE_WIDTH);
+        columnWidths.current[1] = stableLineWidth;
+        host.style.setProperty("--usages-file-width", `${stableFileWidth}px`);
+        host.style.setProperty("--usages-line-width", `${stableLineWidth}px`);
+        host.style.removeProperty("--usages-code-width");
+        const next = { w: Math.max(1, Math.ceil(clampedW)), h: clampedH, preview: previewHeight };
+        lastSize.current = next;
+        setSize((previous) =>
+          previous?.w === next.w && previous.h === next.h && previous.preview === next.preview ? previous : next,
+        );
+        return;
+      }
       const fileWidth = Math.max(
         columnWidths.current[0]!,
         Math.min(MAX_COLUMN_WIDTH, Math.ceil(sizer.getBoundingClientRect().width)),
@@ -226,15 +362,9 @@ function UsagesPopupInner() {
       columnWidths.current[1] = lineWidth;
       host.style.setProperty("--usages-file-width", `${fileWidth}px`);
       host.style.setProperty("--usages-line-width", `${lineWidth}px`);
-      const previewElement = host.querySelector<HTMLElement>("[data-usages-preview]");
-      const previewHeight = preview ? 5 * (previewLineHeight || rowHeight) : 0;
-      if (manuallyResized.current) {
-        setSize((previous) =>
-          previous && previous.preview !== previewHeight ? { ...previous, preview: previewHeight } : previous,
-        );
-        return;
-      }
-      if (!context || !codeSizer.current) return;
+      if (!codeSizer.current) return;
+      context ??= document.createElement("canvas").getContext("2d");
+      if (!context) return;
       const font = getComputedStyle(codeSizer.current);
       context.font = `${font.fontWeight} ${font.fontSize} ${font.fontFamily}`;
       let codeWidth = 0;
@@ -243,25 +373,7 @@ function UsagesPopupInner() {
       for (const usage of items) {
         codeWidth = Math.max(codeWidth, context.measureText(usage.text.trim()).width);
       }
-      const caption = header.current?.firstElementChild;
-      const headerStyle = header.current && getComputedStyle(header.current);
-      const actionsStyle = actions.current && getComputedStyle(actions.current);
-      const titleWidth = Array.from(caption?.children ?? []).reduce((sum, el) => sum + el.scrollWidth, 4);
-      const controls = Array.from(actions.current?.children ?? []);
-      const toolbarWidth =
-        controls.reduce((sum, el) => sum + Math.max(el.scrollWidth, el.getBoundingClientRect().width), 0) +
-        Math.max(0, controls.length - 1) * (parseFloat(actionsStyle?.columnGap ?? "0") || 0);
-      const popup = host.parentElement!;
-      popupElement.current = popup;
-      const popupStyle = getComputedStyle(popup);
-      const border = parseFloat(popupStyle.borderLeftWidth) + parseFloat(popupStyle.borderRightWidth) || 0;
-      const headerWidth =
-        titleWidth +
-        toolbarWidth +
-        border +
-        (parseFloat(headerStyle?.paddingLeft ?? "0") || 0) +
-        (parseFloat(headerStyle?.paddingRight ?? "0") || 0) +
-        (parseFloat(headerStyle?.columnGap ?? "0") || 0);
+      const headerWidth = measureHeaderWidth(border);
       const row = host.querySelector<HTMLElement>('[data-testid="usage-row"]');
       const option = row?.parentElement;
       const rowStyle = row && getComputedStyle(row);
@@ -292,19 +404,7 @@ function UsagesPopupInner() {
           : fitWidth(preferredWidth.current, window.innerWidth);
       // Reflow the existing header before calculating the height of its wrapped controls.
       popup.style.setProperty("--usages-width", `${Math.max(1, Math.ceil(w))}px`);
-      const bodyStyle = body.current && getComputedStyle(body.current);
-      const chrome =
-        host.getBoundingClientRect().height -
-        (body.current?.getBoundingClientRect().height ?? 0) -
-        (previewElement?.getBoundingClientRect().height ?? 0) +
-        (parseFloat(bodyStyle?.paddingTop ?? "0") || 0) +
-        (parseFloat(bodyStyle?.paddingBottom ?? "0") || 0) +
-        (parseFloat(popupStyle.borderTopWidth) || 0) +
-        (parseFloat(popupStyle.borderBottomWidth) || 0);
-      const available = Math.max(1, window.innerHeight - 2 * SCREEN_PADDING);
-      const padding =
-        (parseFloat(bodyStyle?.paddingTop ?? "0") || 0) + (parseFloat(bodyStyle?.paddingBottom ?? "0") || 0);
-      const fixedHeight = chrome - padding;
+      const { padding, fixedHeight } = measureChrome(popupStyle, previewElement);
       const bounds = getPreferredBounds({
         visibleRows: rowCount,
         modelRows: items.length,
@@ -339,9 +439,6 @@ function UsagesPopupInner() {
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", measure);
       document.fonts?.removeEventListener("loadingdone", measure);
-      host.style.removeProperty("--usages-file-width");
-      host.style.removeProperty("--usages-line-width");
-      host.style.removeProperty("--usages-code-width");
     };
   }, [
     all,
@@ -521,6 +618,8 @@ function UsagesPopupInner() {
                 setSavedSize(null);
                 setSize(null);
                 manuallyResized.current = false;
+                streamingLocked.current = loading;
+                lockedStreamingSize.current = null;
                 preferredWidth.current = 0;
                 columnWidths.current = [0, 0, 0];
                 smartSizing.current = true;
