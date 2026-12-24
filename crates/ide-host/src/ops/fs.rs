@@ -315,7 +315,7 @@ pub async fn fs_refresh(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeRe
     .await
 }
 
-fn notify_vcs_of_created_file(project: &Project, path: &Path) {
+pub(super) fn notify_vcs_of_created_file(project: &Project, path: &Path) {
     let paths = &[path.to_path_buf()];
     let result = project.with_backend_of(path, |backend| match super::svn::as_svn(backend) {
         // New SVN paths go through the same frontend confirmation as Git's.
