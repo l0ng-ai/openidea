@@ -4,6 +4,22 @@ package openidea:plugin@1.26.0;
 interface events {
     use types.{error, extension};
 
+    /// Current native source of this invocation's focused IDE window. This is
+    /// an on-demand sample, independent of input-method-changed subscriptions.
+    record input-method-snapshot {
+        /// Opaque native identifier (for example a Windows HKL or macOS TIS id).
+        source-id: string,
+        /// A language tag for the source when the platform supplies one.
+        language: option<string>,
+        /// An explicit OS-reported IME open status, not inferred from language.
+        ime-open: option<bool>,
+    }
+
+    /// Requires events.input. None when there is no invoking window, that
+    /// window is not foreground, the platform provides no native reader, or the
+    /// plugin runs on a remote host (it does not see the desktop's keyboard).
+    current-input-method: func() -> result<option<input-method-snapshot>, error>;
+
     record action-performed {
         /// Action id (`editor.duplicate-line`).
         action: string,

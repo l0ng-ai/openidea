@@ -621,6 +621,13 @@ actions and Windows shortcuts, and once with the current state when a plugin
 subscribes. Other platforms never fire it, and a plugin does not need to be
 focusing a document to receive it.
 
+For a fresh read without waiting for an event, call `host::current_input_method()` (API 1.26,
+`events.input`) from a command or an `editor-focused` handler. A foreground desktop
+window on macOS or Windows may return an opaque native source ID, an optional language tag, and an optional
+IME-open flag. Do not interpret a macOS input-source ID as a Windows HKL or treat an
+unknown flag as closed. The language is a property of the source, not of the text being typed. No window at startup, a background window, or a host without
+a reader (such as a remote project's server) returns `None`; missing consent is an error. Reading does not change the input source.
+
 `host::set_inline_labels` (`decorations.set-labels`, `project.read`) draws short labels at
 positions over the text without moving it, for jump labels such as EasyMotion's. See
 _Decorations_.
