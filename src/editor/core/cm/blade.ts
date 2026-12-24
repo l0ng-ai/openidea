@@ -9,20 +9,37 @@
 import { LanguageSupport, StreamLanguage, StringStream, type StreamParser } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 
-/** Blade's directives; other `@words` (an e-mail address, Alpine's `@click`) are HTML. */
+/**
+ * The directives of Laravel's Blade compiler, in lower case: it finds them by PHP method name, so `@endIf` and
+ * `@endif` are the same. Other `@words` (an e-mail address, Alpine's `@click`) are HTML.
+ */
 const DIRECTIVES = new Set(
   (
-    "append auth aware break can canany cannot case checked choice class component componentFirst continue csrf dd " +
-    "default disabled dump each else elseauth elsecan elsecanany elsecannot elseenv elseguest elseif empty endauth " +
-    "endcan endcanany endcannot endcomponent endcomponentClass endempty endenv enderror endfor endforeach endforelse " +
-    "endfragment endguest endif endisset endonce endPushOnce endPrependOnce endphp endprepend endproduction endpush " +
-    "endpushIf endsection endsession endslot endswitch endunless endverbatim endwhile env error extends extendsFirst " +
-    "for foreach forelse fragment guest hasSection if include includeFirst includeIf includeUnless includeWhen inject " +
-    "isset js json lang livewire livewireScripts livewireStyles method once overwrite parent php prepend prependOnce " +
-    "production props push pushIf pushOnce readonly required section sectionMissing selected session show slot stack " +
-    "stop style switch unless use verbatim vite viteReactRefresh while yield"
+    "append auth aware bool break can canany cannot case checked choice class component componentfirst continue csrf " +
+    "dd default disabled dump each else elseauth elsecan elsecanany elsecannot elseguest elseif elsepush " +
+    "elsepushif empty endauth endcan endcanany endcannot endcomponent endcomponentclass endcomponentfirst endcontext " +
+    "endempty endenv enderror endfor endforeach endforelse endfragment endguest endif endisset endlang endonce " +
+    "endprepend endprependonce endproduction endpush endpushif endpushonce endsection endsession endslot endswitch " +
+    "endunless endwhile env error extends extendsfirst fonts for foreach forelse fragment guest hassection hasstack " +
+    "if include includefirst includeif includeisolated includeunless includewhen inject isset js json lang method " +
+    "once overwrite parent php prepend prependonce production props push pushif pushonce readonly required section " +
+    "sectionmissing selected session show slot stack stop style switch unless unset use vite vitereactrefresh while " +
+    "yield"
   ).split(" "),
 );
+/** Directives matched by their exact name: raw blocks and those Livewire registers. */
+const EXACT_DIRECTIVES = new Set([
+  "endphp",
+  "endverbatim",
+  "livewire",
+  "livewireScripts",
+  "livewireStyles",
+  "verbatim",
+]);
+
+/** `@context` counts only with arguments: on its own it is the JSON-LD key. */
+const isDirective = (name: string, args: boolean) =>
+  EXACT_DIRECTIVES.has(name) || DIRECTIVES.has(name.toLowerCase()) || (args && name.toLowerCase() === "context");
 
 const PHP_KEYWORDS = new Set(
   (
@@ -138,10 +155,10 @@ export function bladeParser<H>(html: StreamParser<H>): StreamParser<State<H>> {
     }
     const directive = /^@(@?)(\w+)/.exec(rest);
     const wordBefore = stream.pos > 0 && /\w/.test(line[stream.pos - 1]!);
-    if (directive && !wordBefore && !directive[1] && DIRECTIVES.has(directive[2]!)) {
+    const args = !!directive && /^[ \t]*\(/.test(rest.slice(directive[0].length));
+    if (directive && !wordBefore && !directive[1] && isDirective(directive[2]!, args)) {
       const name = directive[2]!;
       stream.pos += directive[0].length;
-      const args = /^[ \t]*\(/.test(line.slice(stream.pos));
       if (name === "php" && !args) state.mode = "block";
       else if (name === "verbatim") state.mode = "verbatim";
       else if (args) {

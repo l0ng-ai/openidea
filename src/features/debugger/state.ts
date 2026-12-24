@@ -636,6 +636,7 @@ export function publishContext() {
     Object.values(useDebug.getState().sessions).some((x) => isTracing(x.id)),
   );
   setContext("debugCanTraceStream", canTraceStream(s));
+  setContext("debugCoreDump", !!s && sessionSupports("coreDump", s));
 }
 
 // --- console -----------------------------------------------------------------
@@ -1402,6 +1403,12 @@ export function topFrame(frames: StackFrame[]): StackFrame | null {
   return frames.find((f) => f.path && f.presentationHint !== "label") ?? frames[0] ?? null;
 }
 
+/** The frame the session's stop selects. A core dump ends in the runtime's frames: the program's own led there. */
+function stopFrame(s: Pick<DebugSession, "frames" | "stopReason">): StackFrame | null {
+  const crashed = s.stopReason === "core dump" && s.frames.find((f) => f.path && f.presentationHint !== "subtle");
+  return crashed || topFrame(s.frames);
+}
+
 /** Sessions whose next stop ends an instruction step: it selects the frame that holds the program counter. */
 const instructionSteps = new Set<DebugSessionId>();
 
@@ -1472,7 +1479,7 @@ export function selectFrame(id: DebugSessionId, frameId: number, reveal = true) 
   const frame = s?.frames.find((f) => f.id === frameId);
   if (reveal && useDebug.getState().active === id && frame)
     // Stepping keeps the code still while the execution line is on screen; another frame is centred.
-    void openFrameSource(id, frame, false, frame === topFrame(s?.frames ?? []) ? "visible" : "center");
+    void openFrameSource(id, frame, false, frame === stopFrame(s!) ? "visible" : "center");
   void loadLocals(id, frameId);
 }
 
@@ -1538,7 +1545,7 @@ async function loadFrames(id: DebugSessionId, threadId: number, reveal: boolean,
   const s = useDebug.getState().sessions[id];
   if (!s || s.status !== "paused" || s.selectedThread !== threadId || s.frames !== before?.frames) return;
   patch(id, { frames, framesError });
-  const top = exact ? (frames[0] ?? null) : topFrame(frames);
+  const top = exact ? (frames[0] ?? null) : stopFrame({ ...s, frames });
   if (newStop && top?.path && (s.stopReason === "breakpoint" || s.stopReason === "function breakpoint")) {
     void logSuspendingHit(id, top);
     consumeTemporary(top.path, top.line);
@@ -1647,8 +1654,8 @@ export async function showExecutionPoint(id: DebugSessionId) {
     await loadFrames(id, s.stoppedThread, false);
   }
   const cur = useDebug.getState().sessions[id];
-  const top = cur?.frames.find((f) => f.path && f.presentationHint !== "label");
-  if (!cur || !top) return;
+  const top = cur && stopFrame(cur);
+  if (!top?.path) return;
   selectFrame(id, top.id, false);
   await revealFrame(top, true, "visible");
 }
@@ -1667,7 +1674,7 @@ export function updateExecutionPoint() {
       useExecutionPoint.setState({ sessionId: null, path: null, values: {}, variables: {} });
     return;
   }
-  const top = s.frames.find((f) => f.path && f.presentationHint !== "label")?.id === frame.id;
+  const top = stopFrame(s)?.id === frame.id;
   const cur = useExecutionPoint.getState();
   if (cur.sessionId === s.id && cur.path === frame.path && cur.line === frame.line && cur.top === top) return;
   useExecutionPoint.setState({ sessionId: s.id, path: frame.path, line: frame.line, top, values: {}, variables: {} });

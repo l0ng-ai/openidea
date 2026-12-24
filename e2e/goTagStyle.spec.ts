@@ -36,7 +36,7 @@ test("Alt+Enter changes the naming style of a Go struct's tags from the keyboard
   await expect(editor).toContainText('json:"UserId"');
   await expect(editor).toContainText('json:"FirstName,omitempty"');
   await expect(editor).toBeFocused();
-  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("Meta+z");
   await expect(editor).toContainText('json:"user_id"');
   await expect(editor).toContainText('json:"first_name,omitempty"');
 });

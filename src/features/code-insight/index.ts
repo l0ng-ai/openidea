@@ -39,6 +39,7 @@ import { resetHierarchy, showHierarchy } from "./hierarchy";
 import { installServerEvents, linterCovers } from "./servers";
 import { ServerStatus } from "./ServerStatus";
 import { reportProblems } from "./problemsReport";
+import { showTargetFiles } from "./targetFiles";
 import { installWorkspaceEditUndo } from "./workspaceUndo";
 
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
@@ -211,6 +212,14 @@ export function activate(): () => void {
         description:
           "Shows `{ symbol, locations }` (found elsewhere, e.g. by Safe Delete) in the Find Usages tool window.",
         run: ({ arg }) => showUsageResults(arg),
+      },
+      {
+        id: "navigate.chooseTargetFile",
+        title: "Choose Target File",
+        category: "Navigate",
+        hidden: true,
+        description: "Shows a chooser of the targets given as its argument (e.g. the classes a console link can mean).",
+        run: ({ arg }) => showTargetFiles(arg as Parameters<typeof showTargetFiles>[0]),
       },
       {
         id: "navigate.callHierarchy",
