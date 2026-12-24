@@ -260,6 +260,16 @@ const OWN_MODES = [
       },
     }),
   ),
+  ...(["OCaml", "F#"] as const).map((name) =>
+    LanguageDescription.of({
+      name,
+      load: async () => {
+        const { mlLiterals } = await import("./mlLiterals");
+        const { fSharp, oCaml } = await import("@codemirror/legacy-modes/mode/mllike");
+        return new LanguageSupport(StreamLanguage.define(mlLiterals(name === "F#" ? fSharp : oCaml, name)));
+      },
+    }),
+  ),
   // CSS, GraphQL, SQL and HTML in tagged template literals (`styled.div`, `gql`, `sql`, `html`).
   ...(
     [

@@ -26,7 +26,7 @@ import {
   tabOutOfScope,
 } from "./smartKeys";
 import { prefsExtension } from "./prefs";
-import { languageDescriptionFor, loadLanguageInfos, loadSupport } from "./languages";
+import { findLanguageDescription, languageDescriptionFor, loadLanguageInfos, loadSupport } from "./languages";
 import { stickySelectionField, toggleStickySelection } from "./stickySelection";
 import { hungryBackspace } from "./lineDeletion";
 import { baseExtensions, type SetupOptions } from "./setup";
@@ -269,6 +269,15 @@ describe("Enter in a string literal", () => {
     // After a line continuation the next line's leading whitespace is dropped: indenting is fine.
     expect(enter('    let s = "ab\\|";', "rust", rs)).toBeNull();
     expect(enter("    s := `ab|cd`", "go", StreamLanguage.define(go))).toBe("    s := `ab\n|cd`");
+  });
+
+  it("breaks F# interpolated and verbatim strings without copying the indentation", async () => {
+    const fs = (await loadSupport(findLanguageDescription("F#", "/p/a.fs")!))!;
+    for (const open of ['"', '$"', '@"', '$@"', '@$"']) {
+      expect(enter(`    let a = ${open}b|c"`, "fsharp", fs)).toBe(`    let a = ${open}b\n|c"`);
+    }
+    expect(enter('    let a = $"b\\|c"', "fsharp", fs)).toBeNull();
+    expect(enter('    let a = $"""b|c"""', "fsharp", fs)).toBeNull();
   });
 
   it("breaks a Rust string right before an escape, but not inside it", async () => {
