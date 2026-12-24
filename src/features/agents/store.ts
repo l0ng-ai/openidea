@@ -38,6 +38,7 @@ import { useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { defaultTaskProject } from "./project";
+import { isWorktreeSession } from "./worktreePath";
 import { call, commands, isErrorKind, isTauri, nextRequestId } from "@/platform/ipc";
 import { editorContext } from "./composerContext";
 import {
@@ -1594,7 +1595,8 @@ async function refreshRecordedChanges(task: string, stillWanted: () => boolean):
 async function refreshTaskChanges(task: string, stillWanted: () => boolean): Promise<void> {
   // Local tasks have no commits of their own to group: the flat list is their only view.
   const taskMeta = useAgents.getState().tasks.get(task);
-  const grouped = useChangesOptions.getState().groupByCommit && taskMeta?.isolation === "worktree";
+  const projectRoot = useProject.getState().project?.root ?? null;
+  const grouped = useChangesOptions.getState().groupByCommit && !!taskMeta && isWorktreeSession(taskMeta, projectRoot);
   if (grouped) {
     try {
       const [review, flat] = await Promise.all([

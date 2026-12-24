@@ -6343,6 +6343,386 @@ async fn lists_the_worktree_sessions_of_repositories_below_the_project() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn imported_claude_worktree_session_shows_worktree_branch_and_git_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let root = base.join("repo");
+    let wt = root.join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(root.join("tests/test_web_x.py"), "def test_a():\n    assert True\n").unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "initial"]);
+    git(&root, &["worktree", "add", "-q", "-b", "worktree-agent-ae25bd8706bde6c50", wt.to_str().unwrap()]);
+    // Commit one change in the worktree, then leave an uncommitted edit and an untracked file.
+    std::fs::write(wt.join("tests/committed.py"), "x = 1\n").unwrap();
+    git(&wt, &["add", "tests/committed.py"]);
+    git(&wt, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "worktree commit"]);
+    std::fs::write(wt.join("tests/test_web_x.py"), "def test_a():\n    assert 1 == 1\n").unwrap();
+    std::fs::write(wt.join("tests/new_case.py"), "def test_b():\n    pass\n").unwrap();
+
+    let mgr = manager(&root, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    let repos = ide_vcs::Repos::discover(&root, &|_| false).unwrap();
+    mgr.set_repos_hook(Arc::new(move |_| Some(repos.clone())));
+    plant_claude_session_in(&mgr, &root, &wt, NATIVE_SOURCE);
+
+    let task = mgr.import_session("claude", NATIVE_SOURCE).unwrap();
+    assert_eq!(task.isolation, Isolation::Local, "external worktree stays unmanaged so delete never removes it");
+    assert_eq!(task.branch.as_deref(), Some("worktree-agent-ae25bd8706bde6c50"));
+    assert_eq!(task.base.as_deref(), Some("main"));
+    assert!(task.base_commit.is_some());
+
+    let changes = mgr.changes(&task.id).await.unwrap();
+    let rels: BTreeSet<_> = changes.iter().map(|c| c.rel_path.as_str()).collect();
+    assert!(rels.contains("tests/committed.py"), "expected worktree commit in changes: {rels:?}");
+    assert!(rels.contains("tests/test_web_x.py"), "expected uncommitted edit in changes: {rels:?}");
+    assert!(rels.contains("tests/new_case.py"), "expected untracked file in changes: {rels:?}");
+
+    let grouped = mgr.grouped_changes(&task.id).await.unwrap();
+    let uncommitted: BTreeSet<_> = grouped.uncommitted.iter().map(|c| c.rel_path.as_str()).collect();
+    assert!(uncommitted.contains("tests/test_web_x.py"), "expected uncommitted edit: {uncommitted:?}");
+    assert!(uncommitted.contains("tests/new_case.py"), "expected untracked file: {uncommitted:?}");
+    assert_eq!(grouped.commits.len(), 1);
+    assert_eq!(grouped.commits[0].summary, "worktree commit");
+
+    let base_text =
+        mgr.base_text(&task.id, wt.join("tests/test_web_x.py"), AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(base_text.as_deref(), Some("def test_a():\n    assert True\n"));
+
+    // Switching branches inside the imported worktree updates task.branch without touching main.
+    mgr.checkout_branch(&task.id, "worktree-next", true).await.unwrap();
+    let updated = mgr.task(&task.id).unwrap().state.lock().task.clone();
+    assert_eq!(updated.branch.as_deref(), Some("worktree-next"));
+
+    // Deleting the imported task must never delete the external Claude worktree even if remove_worktree is true.
+    mgr.delete(&task.id, true, false).await.unwrap();
+    assert!(wt.is_dir(), "external worktree must remain on disk after deleting imported task");
+
+    // Forking a worktree session also preserves the worktree branch/base and shows its git status.
+    let forked = mgr.fork_session("claude", NATIVE_SOURCE, &wt).unwrap();
+    assert_eq!(forked.isolation, Isolation::Local);
+    assert_eq!(forked.branch.as_deref(), Some("worktree-next"));
+    assert_eq!(forked.base.as_deref(), Some("main"));
+    let forked_changes = mgr.changes(&forked.id).await.unwrap();
+    assert!(forked_changes.iter().any(|c| c.rel_path == "tests/test_web_x.py"));
+
+    // A plain subfolder inside the main checkout is NOT treated as an external linked worktree.
+    assert!(worktree::inspect_linked_worktree(&root, &root.join("tests")).is_none());
+}
+
+#[test]
+fn local_task_reads_nested_claude_worktree_changes_and_base_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
+    let wt = root.join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    let other_wt = root.join(".claude/worktrees/agent-other");
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(root.join("tests/test_web_x.py"), "old\n").unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "initial"]);
+    git(&root, &["worktree", "add", "-q", "-b", "worktree-agent-ae25bd8706bde6c50", wt.to_str().unwrap()]);
+    git(&root, &["worktree", "add", "-q", "-b", "worktree-agent-other", other_wt.to_str().unwrap()]);
+    std::fs::write(wt.join("tests/test_web_x.py"), "new\n").unwrap();
+    std::fs::write(wt.join("tests/added.py"), "added\n").unwrap();
+    // An unrelated session's dirty worktree must not leak into this task's changes.
+    std::fs::write(other_wt.join("tests/test_web_x.py"), "other\n").unwrap();
+
+    // File-scoped touch inside a pre-existing worktree attributes and rolls back ONLY the touched file,
+    // preserving unrelated untracked user files (`tests/added.py`) inside that worktree.
+    let file_touched = BTreeSet::from([".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py".to_owned()]);
+    let base = worktree::TaskBase::Local { cwd: root.clone(), start: None };
+    let file_changes = base.changes(&BTreeMap::new(), Some(&file_touched)).unwrap();
+    let file_rels: BTreeSet<_> = file_changes.iter().map(|c| c.rel_path.as_str()).collect();
+    assert_eq!(file_rels, BTreeSet::from([".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py"]));
+    assert!(
+        file_changes.iter().all(|c| c.repo.as_ref().map(|p| p.0.as_path()) == Some(wt.as_path())),
+        "changes inside nested Claude worktree should point repo to the worktree root: {file_changes:?}"
+    );
+    let file_plan = worktree::plan_restore(&base, &BTreeMap::new(), None, Some(&file_touched)).unwrap();
+    worktree::put_back(file_plan, &BTreeMap::new(), None).unwrap();
+    assert_eq!(std::fs::read_to_string(wt.join("tests/test_web_x.py")).unwrap(), "old\n");
+    assert!(wt.join("tests/added.py").exists(), "file-scoped rollback must preserve untouched worktree files");
+
+    // Re-modify and record the bare worktree root (as `EnterWorktree` does): whole-worktree ownership
+    // shows and rolls back all changes in the entered worktree while isolating sibling worktrees.
+    std::fs::write(wt.join("tests/test_web_x.py"), "new\n").unwrap();
+    let entered_touched = BTreeSet::from([".claude/worktrees/agent-ae25bd8706bde6c50".to_owned()]);
+    let changes = base.changes(&BTreeMap::new(), Some(&entered_touched)).unwrap();
+    let rels: BTreeSet<_> = changes.iter().map(|c| c.rel_path.as_str()).collect();
+    assert!(rels.contains(".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py"), "{changes:?}");
+    assert!(rels.contains(".claude/worktrees/agent-ae25bd8706bde6c50/tests/added.py"), "{changes:?}");
+    assert!(!rels.iter().any(|r| r.contains("agent-other")), "must not leak unrelated worktrees: {rels:?}");
+    let base_text = worktree::file_at(&root, &wt.join("tests/test_web_x.py"), "HEAD").unwrap();
+    assert_eq!(base_text.as_deref(), Some("old\n"));
+
+    let plan = worktree::plan_restore(&base, &BTreeMap::new(), None, Some(&entered_touched)).unwrap();
+    worktree::put_back(plan, &BTreeMap::new(), None).unwrap();
+    assert_eq!(std::fs::read_to_string(wt.join("tests/test_web_x.py")).unwrap(), "old\n");
+    assert!(!wt.join("tests/added.py").exists());
+    assert_eq!(std::fs::read_to_string(other_wt.join("tests/test_web_x.py")).unwrap(), "other\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn persisted_legacy_claude_worktree_task_restores_branch_and_git_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let root = base.join("repo");
+    let wt = root.join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(root.join("tests/test_web_x.py"), "v1\n").unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "initial"]);
+    git(&root, &["worktree", "add", "-q", "-b", "worktree-agent-ae25bd8706bde6c50", wt.to_str().unwrap()]);
+    std::fs::write(wt.join("tests/test_web_x.py"), "v2\n").unwrap();
+
+    // First import and then rewrite the stored task file to mimic a legacy pre-PR persisted task
+    // (isolation: Local, branch: None, base: None, base_commit: None, touched: Some(empty)).
+    let mgr1 = manager(&root, Arc::new(FakeAgent::default()));
+    let repos = ide_vcs::Repos::discover(&root, &|_| false).unwrap();
+    mgr1.set_repos_hook(Arc::new(move |_| Some(repos.clone())));
+    plant_claude_session_in(&mgr1, &root, &wt, NATIVE_SOURCE);
+    let imported = mgr1.import_session("claude", NATIVE_SOURCE).unwrap();
+    let store_file = mgr1.shared.paths.store_dir.join(format!("{}.json", imported.id));
+    {
+        let handle = mgr1.task(&imported.id).unwrap();
+        {
+            let mut s = handle.state.lock();
+            s.task.branch = None;
+            s.task.base = None;
+            s.task.base_commit = None;
+            s.touched = Some(Arc::new(BTreeSet::new()));
+            s.history.conversation.main.entries.push(AgentEntry::Tool {
+                id: "t-edit".into(),
+                kind: "edit".into(),
+                title: "Edit .claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py".into(),
+                status: AgentToolStatus::Completed,
+                locations: vec![IpcPath(PathBuf::from(
+                    ".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py",
+                ))],
+                diffs: vec![AgentToolDiff {
+                    path: IpcPath(PathBuf::from(".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py")),
+                    added: 1,
+                    removed: 1,
+                    preview: None,
+                    after_tool_id: None,
+                }],
+                output: None,
+                images: Vec::new(),
+                command: None,
+                raw_command: None,
+                description: None,
+                started_ms: None,
+                ended_ms: None,
+                compaction: None,
+                attribution: None,
+            });
+        }
+        handle.persist();
+    }
+    assert!(store_file.is_file());
+    drop(ShutDown(&mgr1));
+
+    // Reopen over the same store: `restore_saved` runs zero Git I/O and keeps history unloaded on disk
+    // (safe in Restricted Mode / git-disabled startup); the first gated `changes()` read backfills
+    // branch/base/base_commit and clears empty touched, without forcing history deserialization.
+    let mgr2 = manager(&root, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr2);
+    assert!(
+        !mgr2.task(&imported.id).unwrap().state.lock().history.is_loaded(),
+        "restoring a saved task must keep its history on disk"
+    );
+    let changes = mgr2.changes(&imported.id).await.unwrap();
+    assert!(changes.iter().any(|c| c.rel_path == "tests/test_web_x.py"), "{changes:?}");
+    assert!(
+        !mgr2.task(&imported.id).unwrap().state.lock().history.is_loaded(),
+        "changes() must not force-load an unloaded StoredHistory"
+    );
+    let restored = mgr2.task(&imported.id).unwrap().state.lock().task.clone();
+    assert_eq!(restored.branch.as_deref(), Some("worktree-agent-ae25bd8706bde6c50"));
+    assert_eq!(restored.base.as_deref(), Some("main"));
+    assert!(restored.base_commit.is_some());
+    let recorded = mgr2.recorded_changes(&imported.id).await.unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].rel_path, "tests/test_web_x.py");
+    assert_eq!(recorded[0].path.0, wt.join("tests/test_web_x.py"));
+
+    // Untrusted external worktrees must not be probed by import_session or upgraded by changes().
+    let untrusted_session = "22222222-2222-4222-8222-222222222222";
+    let mgr3 = manager(&root, Arc::new(FakeAgent::default()));
+    let _down3 = ShutDown(&mgr3);
+    mgr3.set_repo_trust_hook(Arc::new(|_| false));
+    let repos3 = ide_vcs::Repos::discover(&root, &|_| false).unwrap();
+    mgr3.set_repos_hook(Arc::new(move |_| Some(repos3.clone())));
+    plant_claude_session_in(&mgr3, &root, &wt, untrusted_session);
+    let untrusted = mgr3.import_session("claude", untrusted_session).unwrap();
+    assert_eq!(untrusted.branch, None, "untrusted repo must skip git worktree inspection");
+    assert!(
+        mgr3.changes(&untrusted.id).await.unwrap().is_empty(),
+        "untrusted external worktree must not be upgraded to TaskBase::Worktree"
+    );
+    assert_eq!(mgr3.task(&untrusted.id).unwrap().state.lock().task.branch, None);
+
+    // Non-worktree `cwd` (nested repo or cross-project import) resolves `.claude/worktrees/...` under `cwd`.
+    assert_eq!(
+        worktree::resolve_tool_path(
+            Some(Path::new("/workspace")),
+            Path::new("/workspace/api"),
+            Path::new(".claude/worktrees/agent-1/tests/foo.py")
+        ),
+        PathBuf::from("/workspace/api/.claude/worktrees/agent-1/tests/foo.py")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_root_and_monorepo_subdir_nested_claude_worktree_changes_and_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let real_root = base.join("real_repo");
+    let link_root = base.join("link_repo");
+    std::fs::create_dir_all(real_root.join("packages/app")).unwrap();
+    std::fs::create_dir_all(real_root.join("tests")).unwrap();
+    std::fs::write(real_root.join("README.md"), "main-old\n").unwrap();
+    std::fs::write(real_root.join("tests/test_web_x.py"), "wt-old\n").unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&real_root, &["init", "-q", "-b", "main"]);
+    git(&real_root, &["add", "."]);
+    git(&real_root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "initial"]);
+    let real_wt = real_root.join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    git(&real_root, &["worktree", "add", "-q", "-b", "worktree-agent-ae25bd8706bde6c50", real_wt.to_str().unwrap()]);
+    std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
+
+    // Case 1: Symlinked project root modifying both main checkout and nested Claude worktree.
+    std::fs::write(real_root.join("README.md"), "main-new\n").unwrap();
+    std::fs::write(real_wt.join("tests/test_web_x.py"), "wt-new\n").unwrap();
+    let touched = BTreeSet::from([
+        "README.md".to_owned(),
+        ".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py".to_owned(),
+    ]);
+    let sym_base = worktree::TaskBase::Local { cwd: link_root.clone(), start: None };
+    let sym_changes = sym_base.changes(&BTreeMap::new(), Some(&touched)).unwrap();
+    assert_eq!(sym_changes.len(), 2, "{sym_changes:?}");
+    let plan = worktree::plan_restore(&sym_base, &BTreeMap::new(), None, Some(&touched)).unwrap();
+    worktree::put_back(plan, &BTreeMap::new(), None).unwrap();
+    assert_eq!(std::fs::read_to_string(real_root.join("README.md")).unwrap(), "main-old\n");
+    assert_eq!(std::fs::read_to_string(real_wt.join("tests/test_web_x.py")).unwrap(), "wt-old\n");
+
+    // Case 2: Monorepo subproject `cwd = real_root/packages/app` with worktree at `real_root/.claude/worktrees/...`.
+    std::fs::write(real_root.join("README.md"), "main-sub-new\n").unwrap();
+    std::fs::write(real_wt.join("tests/test_web_x.py"), "wt-sub-new\n").unwrap();
+    let sub_cwd = real_root.join("packages/app");
+    let sub_base = worktree::TaskBase::Local { cwd: sub_cwd.clone(), start: None };
+    let sub_changes = sub_base.changes(&BTreeMap::new(), Some(&touched)).unwrap();
+    assert_eq!(sub_changes.len(), 2, "{sub_changes:?}");
+    assert_eq!(
+        worktree::file_at(&sub_cwd, &real_wt.join("tests/test_web_x.py"), "HEAD").unwrap().as_deref(),
+        Some("wt-old\n")
+    );
+    let sub_plan = worktree::plan_restore(&sub_base, &BTreeMap::new(), None, Some(&touched)).unwrap();
+    worktree::put_back(sub_plan, &BTreeMap::new(), None).unwrap();
+    assert_eq!(std::fs::read_to_string(real_root.join("README.md")).unwrap(), "main-old\n");
+    assert_eq!(std::fs::read_to_string(real_wt.join("tests/test_web_x.py")).unwrap(), "wt-old\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn record_turn_changes_keeps_unreported_main_checkout_edits_alongside_enter_worktree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
+    let wt = root.join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(root.join("README.md"), "before\n").unwrap();
+    std::fs::write(root.join("tests/test_web_x.py"), "wt-before\n").unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "initial"]);
+    git(&root, &["worktree", "add", "-q", "-b", "worktree-agent-ae25bd8706bde6c50", wt.to_str().unwrap()]);
+
+    let mgr = manager(&root, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    let created = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: AgentPrompt { text: "hi".into(), ..Default::default() },
+            isolation: Isolation::Local,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let handle = mgr.task(&created.id).unwrap();
+    let turn_start = worktree::start_turn(&root, &handle.turn_dir()).unwrap();
+    {
+        let mut s = handle.state.lock();
+        s.history.turns.push(Some(Arc::new(turn_start)));
+        s.history.conversation.main.entries.push(AgentEntry::User {
+            text: "edit both".into(),
+            images: Vec::new(),
+            attachments: Vec::new(),
+            sent_ms: None,
+            done_ms: None,
+            steered: false,
+            recovery: None,
+            retry_attempt: None,
+            turn_diffs: Vec::new(),
+            turn_summary: None,
+            turn_tokens: None,
+        });
+        s.history.conversation.main.entries.push(AgentEntry::Tool {
+            id: "t-enter".into(),
+            kind: "other".into(),
+            title: "Enter worktree".into(),
+            status: AgentToolStatus::Completed,
+            locations: vec![IpcPath(wt.clone())],
+            diffs: Vec::new(),
+            output: None,
+            images: Vec::new(),
+            command: None,
+            raw_command: None,
+            description: None,
+            started_ms: None,
+            ended_ms: None,
+            compaction: None,
+            attribution: None,
+        });
+    }
+    // Unreported main-checkout edit (e.g. via Bash) + edit inside the entered Claude worktree.
+    std::fs::write(root.join("README.md"), "after\n").unwrap();
+    std::fs::write(wt.join("tests/test_web_x.py"), "wt-after\n").unwrap();
+
+    handle.record_turn_changes(mgr.shared.shutdown_epoch()).await;
+
+    let changes = mgr.changes(&created.id).await.unwrap();
+    let rels: BTreeSet<_> = changes.iter().map(|c| c.rel_path.as_str()).collect();
+    assert!(rels.contains("README.md"), "must keep unreported main-checkout edit: {rels:?}");
+    assert!(
+        rels.contains(".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py"),
+        "must include entered Claude worktree edit: {rels:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn repository_sessions_outside_git_are_the_projects() {
     let tmp = tempfile::tempdir().unwrap();
     let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));

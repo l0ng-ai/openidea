@@ -277,6 +277,287 @@ pub(crate) fn head_of(path: &Path) -> IdeResult<(String, String)> {
     Ok((info.head.unwrap_or_else(|| commit.clone()), commit))
 }
 
+/// Metadata for an external linked Git worktree (such as one created by Claude Code under
+/// `.claude/worktrees/<name>` or by `git worktree add`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinkedWorktree {
+    pub root: PathBuf,
+    pub branch: Option<String>,
+    pub base: Option<String>,
+    pub base_commit: Option<String>,
+}
+
+/// Inspects `cwd` as a linked Git worktree distinct from `project_root`'s own checkout.
+/// Returns `None` when `cwd` is missing, is not in Git, is the main checkout (not a linked
+/// worktree), or resolves to the same checkout root as `project_root`.
+///
+/// Uses restricted [`Repo::discover`] (`execution_allowed = false`) so read-only Git probes
+/// never run repository hooks or `core.fsmonitor`.
+pub(crate) fn inspect_linked_worktree(project_root: &Path, cwd: &Path) -> Option<LinkedWorktree> {
+    if !cwd.is_dir() {
+        return None;
+    }
+    let wt_repo = Repo::discover(cwd).ok().flatten()?;
+    let [wt_git_dir, wt_common] = wt_repo.metadata_dirs().ok()?;
+    let canon_wt_git_dir = ide_core::canonicalize(&wt_git_dir).ok()?;
+    let canon_wt_common = ide_core::canonicalize(&wt_common).ok()?;
+    if canon_wt_git_dir == canon_wt_common {
+        return None;
+    }
+    let canon_wt_root = ide_core::canonicalize(wt_repo.root()).ok()?;
+    let proj_repo = Repo::discover(project_root).ok().flatten();
+    if let Some(ref proj) = proj_repo
+        && ide_core::canonicalize(proj.root()).ok().as_ref() == Some(&canon_wt_root)
+    {
+        return None;
+    }
+    let wt_info = wt_repo.branch_info().ok()?;
+    let branch = wt_info.head.clone().or_else(|| wt_info.head_commit.clone());
+
+    let main_repo = proj_repo
+        .filter(|proj| {
+            proj.metadata_dirs().ok().and_then(|[_, common]| ide_core::canonicalize(&common).ok()).as_ref()
+                == Some(&canon_wt_common)
+        })
+        .or_else(|| {
+            wt_repo.worktrees().ok()?.into_iter().find_map(|entry| {
+                let candidate = Repo::discover(&entry.path).ok().flatten()?;
+                let [g, c] = candidate.metadata_dirs().ok()?;
+                (ide_core::canonicalize(&g).ok() == ide_core::canonicalize(&c).ok()
+                    && ide_core::canonicalize(&c).ok().as_ref() == Some(&canon_wt_common))
+                .then_some(candidate)
+            })
+        });
+
+    let (base, base_commit) = if let Some(main_info) = main_repo.and_then(|r| r.branch_info().ok()) {
+        let base = main_info.head.clone().or_else(|| main_info.head_commit.clone());
+        let base_commit = match (main_info.head_commit.as_deref(), wt_info.head_commit.as_deref()) {
+            (Some(main_head), Some(wt_head)) => {
+                wt_repo.merge_base(main_head, wt_head).ok().flatten().or_else(|| Some(wt_head.to_owned()))
+            }
+            (_, wt_head) => wt_head.map(str::to_owned),
+        };
+        (base, base_commit)
+    } else {
+        (None, wt_info.head_commit)
+    };
+
+    Some(LinkedWorktree { root: canon_wt_root, branch, base, base_commit })
+}
+
+/// If a slash-normalized relative path `rel` points to or inside a Claude Code worktree
+/// (`[.claude/worktrees/<name>]` or `<prefix>/.claude/worktrees/<name>[/...]`), returns its
+/// relative worktree root (e.g. `.claude/worktrees/agent-abc` or `api/.claude/worktrees/agent-abc`).
+pub(crate) fn claude_worktree_rel_root(rel: &str) -> Option<&str> {
+    let bytes = rel.as_bytes();
+    let needle = ".claude/worktrees/";
+    let mut search_from = 0;
+    while let Some(pos) = rel[search_from..].find(needle) {
+        let start = search_from + pos;
+        if start == 0 || bytes[start - 1] == b'/' {
+            let prefix = &rel[..start];
+            if prefix.split('/').any(|seg| seg == "..") {
+                return None;
+            }
+            let after = start + needle.len();
+            let rest = &rel[after..];
+            let name_len = rest.find('/').unwrap_or(rest.len());
+            let name = &rest[..name_len];
+            if !name.is_empty() && name != "." && name != ".." {
+                return Some(&rel[..after + name_len]);
+            }
+            return None;
+        }
+        search_from = start + 1;
+    }
+    None
+}
+
+/// Extracts `(worktree_name, inner_rel_path)` when a slash-normalized relative path starts with
+/// `.claude/worktrees/<name>(/<inner>)?`.
+fn leading_claude_worktree_rel(rel: &str) -> Option<(&str, &str)> {
+    let rest = rel.strip_prefix(".claude/worktrees/")?;
+    let (name, inner) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], rest[idx + 1..].trim_start_matches('/')),
+        None => (rest, ""),
+    };
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    Some((name, inner))
+}
+
+/// Returns `<name>` if `dir` itself is a `.claude/worktrees/<name>` directory.
+fn trailing_claude_worktree_name(dir: &Path) -> Option<String> {
+    let norm = dir.to_string_lossy().replace('\\', "/");
+    let trimmed = norm.trim_end_matches('/');
+    let rel_root = claude_worktree_rel_root(trimmed)?;
+    if rel_root.len() != trimmed.len() {
+        return None;
+    }
+    let name = trimmed.rsplit('/').next()?;
+    (!name.is_empty() && name != "." && name != "..").then(|| name.to_owned())
+}
+
+fn same_worktree_name(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        a.eq_ignore_ascii_case(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+/// Resolves a tool-reported path against `cwd` (and optional `project_root`) without doubling a
+/// project-relative `.claude/worktrees/<name>/...` prefix when `cwd` is itself a Claude worktree.
+/// Non-worktree `cwd`s (such as nested repos or cross-project imports) always resolve against `cwd`.
+pub(crate) fn resolve_tool_path(project_root: Option<&Path>, cwd: &Path, raw: &Path) -> PathBuf {
+    let raw_str = raw.to_string_lossy();
+    let is_abs = raw.is_absolute()
+        || raw_str.starts_with('/')
+        || raw_str.starts_with("\\\\")
+        || (raw_str.len() >= 3
+            && raw_str.as_bytes()[0].is_ascii_alphabetic()
+            && raw_str.as_bytes()[1] == b':'
+            && matches!(raw_str.as_bytes()[2], b'/' | b'\\'));
+    if is_abs {
+        return normalize_lexical(raw);
+    }
+    let norm = raw_str.replace('\\', "/");
+    let clean = norm.strip_prefix("./").unwrap_or(&norm);
+    if let Some((wt_name, inner)) = leading_claude_worktree_rel(clean)
+        && let Some(cwd_name) = trailing_claude_worktree_name(cwd)
+    {
+        if same_worktree_name(&cwd_name, wt_name) {
+            return if inner.is_empty() { cwd.to_path_buf() } else { normalize_lexical(&cwd.join(inner)) };
+        }
+        // `cwd` is `<owner>/.claude/worktrees/<cwd_name>`: a sibling `.claude/worktrees/<wt_name>`
+        // resolves under `<owner>` rather than nesting inside `cwd`.
+        if let Some(owner) = cwd.parent().and_then(Path::parent).and_then(Path::parent)
+            && !owner.as_os_str().is_empty()
+        {
+            return normalize_lexical(&owner.join(clean));
+        }
+        if let Some(root) = project_root {
+            let base_root =
+                trailing_claude_worktree_name(root).and_then(|_| root.parent()?.parent()?.parent()).unwrap_or(root);
+            if base_root != cwd {
+                return normalize_lexical(&base_root.join(clean));
+            }
+        }
+    }
+    normalize_lexical(&cwd.join(raw))
+}
+
+/// Linked Git worktrees nested under `base` (in `.claude/worktrees/<name>`) referenced by `touched`.
+/// Returns `(lexical_root_under_base, canonical_root)` pairs after verifying each candidate
+/// resolves strictly inside `base` and is a real linked worktree.
+fn nested_claude_worktree_roots(base: &Path, touched: Option<&BTreeSet<String>>) -> Vec<(PathBuf, PathBuf)> {
+    let Some(touched) = touched else { return Vec::new() };
+    let rel_roots: BTreeSet<&str> = touched.iter().filter_map(|p| claude_worktree_rel_root(p)).collect();
+    if rel_roots.is_empty() {
+        return Vec::new();
+    }
+    let Ok(canon_base) = ide_core::canonicalize(base) else { return Vec::new() };
+    let mut roots = Vec::new();
+    let mut seen = BTreeSet::new();
+    for rel_root in rel_roots {
+        let candidate = base.join(rel_root);
+        if !candidate.is_dir() {
+            continue;
+        }
+        let Ok(canon_wt) = ide_core::canonicalize(&candidate) else { continue };
+        if !canon_wt.starts_with(&canon_base) || canon_wt == canon_base {
+            continue;
+        }
+        let Ok(Some(wt_repo)) = discover(&canon_wt) else { continue };
+        let Ok([git_dir, common_dir]) = wt_repo.metadata_dirs() else { continue };
+        let (Ok(canon_git), Ok(canon_common), Ok(canon_repo_root)) = (
+            ide_core::canonicalize(&git_dir),
+            ide_core::canonicalize(&common_dir),
+            ide_core::canonicalize(wt_repo.root()),
+        ) else {
+            continue;
+        };
+        if canon_git != canon_common && canon_repo_root == canon_wt && seen.insert(canon_wt.clone()) {
+            roots.push((candidate, canon_wt));
+        }
+    }
+    roots
+}
+
+/// Reads each nested linked worktree's own changes (against its merge-base with the parent repo,
+/// or its own `HEAD` / status when unborn), tagging `repo` with the worktree root and `rel_path`
+/// relative to `base` while preserving `base`'s path spelling for rollback consistency.
+fn nested_claude_worktree_changes(base: &Path, wt_roots: &[(PathBuf, PathBuf)]) -> IdeResult<Vec<AgentChange>> {
+    let canon_base = ide_core::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let mut out = Vec::new();
+    for (lexical_wt, canon_wt) in wt_roots {
+        let Some(wt_repo) = discover(canon_wt)? else { continue };
+        let base_rev = inspect_linked_worktree(base, canon_wt)
+            .and_then(|info| info.base_commit)
+            .or_else(|| wt_repo.head().ok().and_then(|(_, h)| h));
+        let listed = match base_rev.as_deref() {
+            Some(rev) => changes(canon_wt, rev)?,
+            None => {
+                wt_repo.status()?.into_iter().filter(|s| s.path.is_file()).map(|s| added(s.path, s.rel_path)).collect()
+            }
+        };
+        for mut c in listed {
+            if c.path.0.is_dir() {
+                continue;
+            }
+            let old_path = c.old_path.take().and_then(|old| {
+                let old_abs = lexical_wt.join(&old);
+                rel_in(base, &old_abs).or_else(|_| rel_in(&canon_base, &old_abs)).ok()
+            });
+            if let Ok(inner) = c.path.0.strip_prefix(canon_wt) {
+                c.path = IpcPath(lexical_wt.join(inner));
+            }
+            let Ok(rel) = rel_in(base, &c.path.0).or_else(|_| rel_in(&canon_base, &c.path.0)) else {
+                continue;
+            };
+            if out.iter().any(|o: &AgentChange| o.path == c.path) {
+                continue;
+            }
+            c.rel_path = rel;
+            c.old_path = old_path;
+            c.repo = Some(IpcPath(lexical_wt.clone()));
+            out.push(c);
+        }
+    }
+    out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(out)
+}
+
+/// Returns the nested linked Git worktree root under `cwd`'s enclosing repository root (or `cwd`)
+/// that owns `path`, if `path` lies inside a nested linked worktree (such as `.claude/worktrees/<name>/...`).
+pub(crate) fn nested_linked_worktree_for_path(cwd: &Path, path: &Path) -> Option<PathBuf> {
+    let base = baseline_root(cwd);
+    let (anchor, rel) = match rel_in(&base, path) {
+        Ok(rel) => (base.as_path(), rel),
+        Err(_) => (cwd, rel_in(cwd, path).ok()?),
+    };
+    let rel_root = claude_worktree_rel_root(&rel)?;
+    let canon_anchor = ide_core::canonicalize(anchor).ok()?;
+    let candidate = anchor.join(rel_root);
+    if !candidate.is_dir() {
+        return None;
+    }
+    let canon_wt = ide_core::canonicalize(&candidate).ok()?;
+    if !canon_wt.starts_with(&canon_anchor) || canon_wt == canon_anchor {
+        return None;
+    }
+    let wt_repo = discover(&canon_wt).ok().flatten()?;
+    let [git_dir, common_dir] = wt_repo.metadata_dirs().ok()?;
+    let canon_git = ide_core::canonicalize(&git_dir).ok()?;
+    let canon_common = ide_core::canonicalize(&common_dir).ok()?;
+    let canon_repo_root = ide_core::canonicalize(wt_repo.root()).ok()?;
+    (canon_git != canon_common && canon_repo_root == canon_wt).then_some(canon_wt)
+}
+
 /// `HEAD`'s commit in `cwd`, `None` outside a repository or before its first commit.
 pub(crate) fn head_commit(cwd: &Path) -> IdeResult<Option<String>> {
     if spans_repos(cwd) {
@@ -912,12 +1193,30 @@ impl TaskBase {
             Self::Worktree { cwd, base } => return Ok(without_untouched(changes(cwd, base)?, before)),
             Self::Local { cwd, start } => {
                 if let Some((base, repos)) = nested_repos(cwd)? {
-                    return Ok(without_untouched(nested_changes(&base, &repos, touched)?, before));
+                    let mut out = without_untouched(nested_changes(&base, &repos, touched)?, before);
+                    let wt_roots = nested_claude_worktree_roots(&base, touched);
+                    if !wt_roots.is_empty() {
+                        out.retain(|c| {
+                            let p = ide_core::canonicalize(&c.path.0).unwrap_or_else(|_| c.path.0.clone());
+                            !wt_roots.iter().any(|(lex, canon)| c.path.0.starts_with(lex) || p.starts_with(canon))
+                        });
+                        out.extend(without_untouched(nested_claude_worktree_changes(&base, &wt_roots)?, before));
+                        out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+                    }
+                    return Ok(out);
                 }
                 (cwd, start.as_deref())
             }
         };
-        let Some(repo) = discover(cwd)? else { return Ok(Vec::new()) };
+        let repo = discover(cwd)?;
+        let base_root = repo.as_ref().map_or(cwd.as_path(), |r| r.root());
+        let wt_roots = nested_claude_worktree_roots(base_root, touched);
+        let wt_changes = if wt_roots.is_empty() {
+            Vec::new()
+        } else {
+            without_untouched(nested_claude_worktree_changes(base_root, &wt_roots)?, before)
+        };
+        let Some(repo) = repo else { return Ok(wt_changes) };
         // What is uncommitted, as the Commit tool window lists it: commits made since the task
         // started drop out.
         let head = repo.branch_info()?.head_commit;
@@ -934,38 +1233,60 @@ impl TaskBase {
                 all
             }
         };
-        let listed = without_untouched(listed, before);
-        let Some(start) = start.filter(|s| head.as_deref() != Some(*s)) else { return Ok(listed) };
-        // HEAD moved (a reset, a checkout, a pull): a file that is as it was when the task
-        // started is the user's doing, not the task's. Git compares tracked files, with its
-        // line-ending and other filters: the bytes on disk and in the commit differ under
-        // `core.autocrlf`.
-        let since_start: std::collections::HashSet<String> = repo
-            .diff_with_worktree(start)?
-            .into_iter()
-            .flat_map(|f| [Some(f.path), f.old_path].into_iter().flatten())
-            .collect();
-        let untracked: std::collections::HashSet<String> = repo
-            .status()?
-            .into_iter()
-            .filter(|s| s.unstaged == Some(ChangeKind::Untracked))
-            .map(|s| s.rel_path)
-            .collect();
-        Ok(listed
-            .into_iter()
-            .filter(|c| {
-                if before.contains_key(&c.rel_path) {
-                    return true;
+        let mut listed = without_untouched(listed, before);
+        if !wt_roots.is_empty() {
+            listed.retain(|c| {
+                let p = ide_core::canonicalize(&c.path.0).unwrap_or_else(|_| c.path.0.clone());
+                !wt_roots.iter().any(|(lex, canon)| c.path.0.starts_with(lex) || p.starts_with(canon))
+            });
+        }
+        let mut out = if let Some(start) = start.filter(|s| head.as_deref() != Some(*s)) {
+            // HEAD moved (a reset, a checkout, a pull): a file that is as it was when the task
+            // started is the user's doing, not the task's. Git compares tracked files, with its
+            // line-ending and other filters: the bytes on disk and in the commit differ under
+            // `core.autocrlf`.
+            let since_start: std::collections::HashSet<String> = repo
+                .diff_with_worktree(start)?
+                .into_iter()
+                .flat_map(|f| [Some(f.path), f.old_path].into_iter().flatten())
+                .collect();
+            let untracked: std::collections::HashSet<String> = repo
+                .status()?
+                .into_iter()
+                .filter(|s| s.unstaged == Some(ChangeKind::Untracked))
+                .map(|s| s.rel_path)
+                .collect();
+            listed
+                .into_iter()
+                .filter(|c| {
+                    if before.contains_key(&c.rel_path) {
+                        return true;
+                    }
+                    let Ok(Some(at_start)) = repo.file_bytes_at(&c.path.0, Some(start)) else { return true };
+                    if !untracked.contains(&c.rel_path) {
+                        return since_start.contains(&c.rel_path);
+                    }
+                    // Untracked since (a mixed reset): git doesn't diff it, so compare the bytes,
+                    // CRLF on disk matching LF committed.
+                    !std::fs::read(&c.path.0).is_ok_and(|now| now == at_start || crlf_to_lf(&now) == at_start)
+                })
+                .collect()
+        } else {
+            listed
+        };
+        if !wt_changes.is_empty() {
+            // Tag main-repo files too when mixed with nested worktree files so the Changes tab
+            // groups them cleanly by repository root.
+            let main_root = repo.root().to_path_buf();
+            for c in &mut out {
+                if c.repo.is_none() {
+                    c.repo = Some(IpcPath(main_root.clone()));
                 }
-                let Ok(Some(at_start)) = repo.file_bytes_at(&c.path.0, Some(start)) else { return true };
-                if !untracked.contains(&c.rel_path) {
-                    return since_start.contains(&c.rel_path);
-                }
-                // Untracked since (a mixed reset): git doesn't diff it, so compare the bytes,
-                // CRLF on disk matching LF committed.
-                !std::fs::read(&c.path.0).is_ok_and(|now| now == at_start || crlf_to_lf(&now) == at_start)
-            })
-            .collect())
+            }
+            out.extend(wt_changes);
+            out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        }
+        Ok(out)
     }
 
     /// The task's uncommitted changes and, for a worktree task, the commits made since it
@@ -1627,9 +1948,20 @@ pub(crate) fn changed_between(start: &BTreeMap<String, Stamp>, end: &BTreeMap<St
 /// changed (`None`: every change counts).
 pub(crate) fn made_by_task(changes: Vec<AgentChange>, touched: Option<&BTreeSet<String>>) -> Vec<AgentChange> {
     let Some(touched) = touched else { return changes };
+    // Whole-worktree attribution applies only when the task explicitly entered that worktree
+    // (`EnterWorktree` records the bare `.claude/worktrees/<name>` root). Editing a single file
+    // inside a pre-existing worktree attributes only the files in `touched`.
+    let owned_claude_wts: BTreeSet<&str> =
+        touched.iter().filter_map(|p| claude_worktree_rel_root(p).filter(|&root| root == p.as_str())).collect();
     changes
         .into_iter()
-        .filter(|c| touched.contains(&c.rel_path) || c.old_path.as_ref().is_some_and(|old| touched.contains(old)))
+        .filter(|c| {
+            touched.contains(&c.rel_path)
+                || c.old_path.as_ref().is_some_and(|old| touched.contains(old))
+                || (!owned_claude_wts.is_empty()
+                    && c.repo.is_some()
+                    && claude_worktree_rel_root(&c.rel_path).is_some_and(|wt| owned_claude_wts.contains(wt)))
+        })
         .collect()
 }
 
@@ -2013,6 +2345,7 @@ fn copy_checkpoint(path: &Path, copy: &Path, dir: &Path, len: u64) -> io::Result
 fn restore_content(
     cwd: &Path,
     rev: Option<&str>,
+    from_head: bool,
     change: &AgentChange,
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
@@ -2030,9 +2363,22 @@ fn restore_content(
         }
         None => match rev {
             Some(rev) => {
-                let at = change.repo.as_ref().map_or(cwd, |r| r.0.as_path());
+                let nested_wt = nested_linked_worktree_for_path(cwd, &change.path.0);
+                let at = nested_wt.as_deref().or_else(|| change.repo.as_ref().map(|r| r.0.as_path())).unwrap_or(cwd);
                 let repo = Repo::discover(at)?.ok_or_else(|| IdeError::invalid("not in a git repository"))?;
-                at_rev(&repo, &change.path.0, rev)
+                let effective_rev = if let Some(ref wt) = nested_wt {
+                    if from_head {
+                        repo.head().ok().and_then(|(_, h)| h)
+                    } else {
+                        let base_anchor = baseline_root(cwd);
+                        inspect_linked_worktree(&base_anchor, wt)
+                            .and_then(|info| info.base_commit)
+                            .or_else(|| repo.head().ok().and_then(|(_, h)| h))
+                    }
+                } else {
+                    None
+                };
+                at_rev(&repo, &change.path.0, effective_rev.as_deref().unwrap_or(rev))
             }
             None => Ok(None),
         },
@@ -2052,16 +2398,34 @@ fn native_rel(nested_base: &mut NestedBase, cwd: &Path, change: &AgentChange) ->
         return Ok(PathBuf::from(&change.rel_path));
     }
     let base = nested_base.get_or_insert_with(|| nested_repos(cwd).ok().flatten().map(|(base, _)| base));
-    base.as_deref()
-        .and_then(|base| change.path.0.strip_prefix(base).ok())
-        .map(Path::to_path_buf)
-        .ok_or_else(|| IdeError::invalid(format!("{} is not below {}", change.rel_path, cwd.display())))
+    if let Some(base) = base.as_deref()
+        && let Ok(rel) = change.path.0.strip_prefix(base)
+    {
+        return Ok(rel.to_path_buf());
+    }
+    // Single-repo tasks with nested linked worktrees (e.g. `.claude/worktrees/<name>`, including
+    // tasks rooted in a repo subdirectory) tag `change.repo` without `nested_repos(cwd)` returning
+    // `Some`; derive the native path from the enclosing repo root (or `cwd`).
+    let enclosing = baseline_root(cwd);
+    if let Ok(rel) = change.path.0.strip_prefix(&enclosing) {
+        return Ok(rel.to_path_buf());
+    }
+    if let Ok(rel) = change.path.0.strip_prefix(cwd) {
+        return Ok(rel.to_path_buf());
+    }
+    if let Ok(canon) = ide_core::canonicalize(&enclosing)
+        && let Ok(rel) = change.path.0.strip_prefix(&canon)
+    {
+        return Ok(rel.to_path_buf());
+    }
+    Err(IdeError::invalid(format!("{} is not below {}", change.rel_path, cwd.display())))
 }
 
 /// Resolve the entire selection, including rename sources, before changing any files.
 pub(crate) fn plan_selected<'a>(
     cwd: &Path,
     rev: Option<&str>,
+    from_head: bool,
     changes: impl IntoIterator<Item = &'a AgentChange>,
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
@@ -2073,12 +2437,36 @@ pub(crate) fn plan_selected<'a>(
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let mut nested_base = None;
-    for change in changes {
-        for change in std::iter::once(change).chain(sources.get(&change.rel_path)) {
+    let mut extra_sources: BTreeMap<String, AgentChange> = BTreeMap::new();
+    let change_list: Vec<&AgentChange> = changes.into_iter().collect();
+    for change in &change_list {
+        if let Some(old_rel) = change.old_path.as_ref().filter(|old| *old != &change.rel_path)
+            && let Some(wt_root) = change.repo.as_ref()
+            && nested_linked_worktree_for_path(cwd, &change.path.0).is_some()
+            && let Some(wt_rel_root) = claude_worktree_rel_root(old_rel)
+            && let Some(inner_old) = old_rel.strip_prefix(wt_rel_root).and_then(|s| s.strip_prefix('/'))
+        {
+            extra_sources.insert(
+                change.rel_path.clone(),
+                AgentChange {
+                    path: IpcPath(wt_root.0.join(inner_old)),
+                    rel_path: old_rel.clone(),
+                    kind: ChangeKind::Deleted,
+                    added: 0,
+                    removed: 0,
+                    old_path: None,
+                    repo: Some(wt_root.clone()),
+                },
+            );
+        }
+    }
+    for change in change_list {
+        let rename_source = sources.get(&change.rel_path).or_else(|| extra_sources.get(&change.rel_path));
+        for change in std::iter::once(change).chain(rename_source) {
             if !seen.insert(change.rel_path.clone()) {
                 continue;
             }
-            let content = restore_content(cwd, rev, change, before, saved)?;
+            let content = restore_content(cwd, rev, from_head, change, before, saved)?;
             let native = native_rel(&mut nested_base, cwd, change)?;
             let (rel, path) = (change.rel_path.clone(), change.path.0.clone());
             out.push(PutBack { rel, native, path, content, missing: false });
@@ -2096,8 +2484,8 @@ pub(crate) fn plan_restore(
     saved: Option<&Path>,
     touched: Option<&BTreeSet<String>>,
 ) -> IdeResult<Vec<PutBack>> {
-    let changes = made_by_task(at.changes(before, None)?, touched);
-    plan_selected(at.cwd(), at.rev()?.as_deref(), &changes, before, saved)
+    let changes = made_by_task(at.changes(before, touched)?, touched);
+    plan_selected(at.cwd(), at.rev()?.as_deref(), false, &changes, before, saved)
 }
 
 /// Fails, before anything is put back, when `planned` writes into a linked folder it doesn't
@@ -3345,8 +3733,15 @@ pub(crate) fn rel_in(root: &Path, path: &Path) -> IdeResult<String> {
 }
 
 pub(crate) fn file_at(cwd: &Path, path: &Path, rev: &str) -> IdeResult<Option<String>> {
-    // With nested repositories, the file's own one.
-    let at = if spans_repos(cwd) { path.parent().unwrap_or(cwd) } else { cwd };
+    // With nested repositories or nested linked Claude worktrees, use the file's own repository.
+    let nested_wt = nested_linked_worktree_for_path(cwd, path);
+    let at = if let Some(ref wt) = nested_wt {
+        wt.as_path()
+    } else if spans_repos(cwd) {
+        path.parent().unwrap_or(cwd)
+    } else {
+        cwd
+    };
     let Some(repo) = discover(at)? else { return Ok(None) };
     let encoding = match ide_vfs::load_text(path) {
         Ok(loaded) => encoding_rs::Encoding::for_label(loaded.encoding.as_bytes()).unwrap_or(encoding_rs::UTF_8),
@@ -3438,7 +3833,7 @@ mod tests {
         before: &BTreeMap<String, Stamp>,
         saved: Option<&Path>,
     ) -> IdeResult<()> {
-        let plan = plan_selected(cwd, rev, [change], before, saved)?;
+        let plan = plan_selected(cwd, rev, false, [change], before, saved)?;
         put_back(plan, before, saved)?;
         Ok(())
     }
@@ -4992,7 +5387,7 @@ mod tests {
                 Rollback::Task => {
                     let rev = at.rev()?;
                     let changes = at.changes(&before, None)?;
-                    let plan = plan_selected(&f.repo, rev.as_deref(), &changes, &before, Some(&f.saved))?;
+                    let plan = plan_selected(&f.repo, rev.as_deref(), false, &changes, &before, Some(&f.saved))?;
                     put_back(plan, &before, Some(&f.saved))?;
                 }
                 Rollback::Planned => {

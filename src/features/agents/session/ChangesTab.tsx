@@ -48,6 +48,7 @@ import {
   unacceptChanges,
   useAgents,
 } from "../store";
+import { claudeWorktreeLabel, isWorktreeSession, sameFolder } from "../worktreePath";
 
 /**
  * Current branch of the project's repository for a local-checkout task (`status` is
@@ -86,8 +87,9 @@ const KIND_COLOR: Partial<Record<AgentChange["kind"], string>> = {
 /** What a task's changes look like as the options show them: the files, commits, and recorded edits. */
 export function useTaskChanges(id: string) {
   // Grouping needs commits of the task's own: local checkouts keep the flat list.
-  const isolation = useAgents((s) => s.tasks.get(id)?.isolation);
-  const grouped = useChangesOptions((s) => s.groupByCommit) && isolation === "worktree";
+  const task = useAgents((s) => s.tasks.get(id));
+  const projectRoot = useProject((s) => s.project?.root ?? null);
+  const grouped = useChangesOptions((s) => s.groupByCommit) && !!task && isWorktreeSession(task, projectRoot);
   const sinceStart = useAgents((s) => s.changes.get(id));
   const review = useAgents((s) => s.groupedChanges.get(id));
   const recorded = useAgents((s) => s.recordedChanges.get(id));
@@ -109,7 +111,8 @@ export function useChangesRefresh(id: string) {
   const connected = useAgents((s) => s.loaded);
   const task = useAgents((s) => s.tasks.get(id));
   const projectRoot = useProject((s) => s.project?.root ?? null);
-  const refreshRoot = task?.isolation === "worktree" ? (task.projectRoot ?? projectRoot) : (task?.cwd ?? null);
+  const refreshRoot =
+    task && isWorktreeSession(task, projectRoot) ? (task.projectRoot ?? projectRoot) : (task?.cwd ?? null);
   useEffect(() => {
     if (connected) void refreshChanges(id);
   }, [id, connected]);
@@ -147,7 +150,7 @@ type ChangeRow =
   | { key: string; type: "file"; change: AgentChange; commit?: AgentCommit }
   | { key: string; type: "recorded"; recorded: AgentRecordedChange };
 
-/** `files` under a row per repository, when the task changed files in several. */
+/** `files` under a row per repository, when the task changed files in several or in a nested Claude worktree. */
 function byRepository(files: ChangeRow[], prefix: string): ChangeRow[] {
   const roots = new Map<string, ChangeRow[]>();
   for (const f of files) {
@@ -155,7 +158,8 @@ function byRepository(files: ChangeRow[], prefix: string): ChangeRow[] {
     if (!root) return files;
     roots.set(root, [...(roots.get(root) ?? []), f]);
   }
-  if (roots.size < 2) return files;
+  const singleClaudeWorktree = roots.size === 1 && claudeWorktreeLabel([...roots.keys()][0]!) !== null;
+  if (roots.size < 2 && !singleClaudeWorktree) return files;
   return [...roots].map(([root, children]) => ({
     key: `${prefix}repo:${root}`,
     type: "repo" as const,
@@ -338,8 +342,9 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   );
   const rollbackExpired = scope === "turn" ? !!expired?.turns && turnCount <= expired.turns : !!expired?.baseline;
   const project = useProject((s) => s.project);
+  const isWorktree = isWorktreeSession(task, project?.root);
   const head = useLocalHead(
-    task.isolation === "local" ? task.status : null,
+    !isWorktree ? task.status : null,
     project?.workspace ? (task.projectRoot ?? project.root) : null,
   );
   const changes = scope === "turn" ? (lastTurn ?? null) : taskChanges;
@@ -425,7 +430,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                 )
               : grouped
                 ? tx("They go back to the last commit; changes made after it are lost.")
-                : task.isolation === "worktree"
+                : isWorktree
                   ? tx("They go back to how they were when the task started, in the task's worktree.")
                   : tx(
                       "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
@@ -502,10 +507,10 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     }
   };
   // Running, the task is published again with every token count: its diffs only need these fields.
-  const { id: taskId, base, isolation, branch, cwd } = task;
+  const { id: taskId, base, isolation, branch, cwd, projectRoot } = task;
   const diffTask = useMemo(
-    () => ({ id: taskId, base, isolation, branch, cwd }),
-    [taskId, base, isolation, branch, cwd],
+    () => ({ id: taskId, base, isolation, branch, cwd, projectRoot }),
+    [taskId, base, isolation, branch, cwd, projectRoot],
   );
   const items = useDiffItems(diffTask, rows, grouped, scope);
   const diff = useRef<CombinedDiffHandle>(null);
@@ -536,7 +541,10 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
           0,
           list.findIndex((f) => f.path === fileRow.change.path),
         );
-        await ensureTaskRepo(diffTask);
+        await ensureTaskRepo(
+          diffTask,
+          list.map((f) => f.repo),
+        );
         return withChain(
           list.map((f) => uncommittedDiffData(diffTask, f)),
           idx,
@@ -611,7 +619,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                   : n.type === "commit"
                     ? n.commit.summary
                     : n.type === "repo"
-                      ? basename(n.root)
+                      ? (claudeWorktreeLabel(n.root) ?? basename(n.root))
                       : n.label
             }
             getChildren={(n) => (n.type === "file" || n.type === "recorded" ? undefined : n.children)}
@@ -799,7 +807,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                 return (
                   <span className={styles.changeGroup} title={n.root}>
                     <Icon name="folder" size={14} />
-                    <span className={styles.changeGroupName}>{basename(n.root)}</span>
+                    <span className={styles.changeGroupName}>{claudeWorktreeLabel(n.root) ?? basename(n.root)}</span>
                     <span
                       className={styles.muted}
                     >{`${files.length} ${tx(files.length === 1 ? "file" : "files")}`}</span>
@@ -918,7 +926,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     run: () => void refreshChanges(task.id),
   };
   const grouping: MenuItem[] =
-    task.isolation === "worktree" && scope === "task"
+    isWorktree && scope === "task"
       ? [
           { kind: "header", label: "Group By" },
           {
@@ -1030,7 +1038,9 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
 }
 
 /** What a task's diffs are built from. */
-type DiffTask = Pick<AgentTask, "id" | "base" | "isolation" | "branch" | "cwd">;
+type DiffTask = Pick<AgentTask, "id" | "base" | "isolation" | "branch" | "cwd"> & {
+  projectRoot?: AgentTask["projectRoot"];
+};
 
 /** Key of the first file row at or under `row`: what the diff scrolls to for it. */
 function firstFile(row: ChangeRow): string | null {
@@ -1072,7 +1082,10 @@ function useDiffItems(
       return row.commit ? [row.commit.shortId, dir].filter(Boolean).join(" · ") : dir;
     };
     const build = async (): Promise<CombinedDiffItem[]> => {
-      if (grouped) await ensureTaskRepo(task);
+      if (grouped) {
+        const repos = files.flatMap((row) => (row.type === "file" && row.change.repo ? [row.change.repo] : []));
+        await ensureTaskRepo(task, repos);
+      }
       return Promise.all(
         files.map(async (row) => {
           if (row.type === "recorded") {
@@ -1115,6 +1128,10 @@ function useDiffItems(
 /** The folder of a changed file, as the tree names it. */
 function changeDir(task: Pick<AgentTask, "cwd">, change: AgentChange): string {
   if (!change.repo) return relativeDir(task.cwd, change.path);
+  if (claudeWorktreeLabel(change.repo)) {
+    const insideRepo = relativeDir(change.repo, change.path);
+    if (insideRepo !== change.path) return insideRepo;
+  }
   return change.relPath.includes("/") ? dirname(change.relPath) : "";
 }
 
@@ -1126,7 +1143,8 @@ async function changeDiffData(
   kind?: AgentChange["kind"],
 ): Promise<DiffData> {
   const baseLabel = scope === "turn" ? tx("Before Last Turn") : (task.base ?? "Base");
-  const right = task.isolation === "worktree" ? branchLabel(task.branch) : "Working tree";
+  const windowRoot = useProject.getState().project?.root ?? null;
+  const right = isWorktreeSession(task, windowRoot) && task.branch ? branchLabel(task.branch) : "Working tree";
   // A file the task added or deleted has one side only, shown alone.
   const added = kind === "added" || kind === "untracked";
   let left: DiffData["left"];
@@ -1183,11 +1201,12 @@ export async function openChangeDiff(task: DiffTask, path: string, scope: Change
 
 /** Confirms and rolls back a single changed file for `task` back to task start. */
 export async function rollbackTaskFile(
-  task: Pick<AgentTask, "id" | "isolation">,
+  task: Pick<AgentTask, "id" | "isolation" | "cwd" | "branch"> & { projectRoot?: AgentTask["projectRoot"] },
   relPaths: string | readonly string[],
 ): Promise<boolean> {
   const paths = typeof relPaths === "string" ? [relPaths] : [...relPaths];
   if (!paths.length) return false;
+  const isWorktree = isWorktreeSession(task, useProject.getState().project?.root ?? null);
   const ok = await confirm({
     title: "Rollback Changes",
     message: (
@@ -1198,7 +1217,7 @@ export async function rollbackTaskFile(
             : tx`Roll back the changes to ${paths.length} files?`}
         </p>
         <p>
-          {task.isolation === "worktree"
+          {isWorktree
             ? tx("They go back to how they were when the task started, in the task's worktree.")
             : tx(
                 "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
@@ -1288,16 +1307,26 @@ function uncommittedDiffData(task: DiffTask, change: AgentChange): DiffData {
       ? { type: "text", text: "", label: "(deleted)", absent: true }
       : {
           type: "worktree",
-          label: task.isolation === "worktree" ? branchLabel(task.branch) : "Working tree",
+          label:
+            isWorktreeSession(task, useProject.getState().project?.root ?? null) && task.branch
+              ? branchLabel(task.branch)
+              : "Working tree",
         };
   return { path: change.path, left, right };
 }
 
-/** Registration needed before a diff reads revisions inside the task's own worktree. */
-async function ensureTaskRepo(task: DiffTask) {
+/** Registration needed before a diff reads revisions inside the task's own or nested worktree. */
+async function ensureTaskRepo(task: DiffTask, extraRepos?: readonly (string | null | undefined)[]) {
   // A worktree is its own repository, outside the project's: `vcs_file_at` reads it only once
   // it is registered as an external log for this window.
-  if (task.isolation === "worktree") await call(commands.vcsOpenExternalLog(task.cwd)).catch(() => undefined);
+  const windowRoot = useProject.getState().project?.root ?? null;
+  const targets = new Set<string>();
+  if (isWorktreeSession(task, windowRoot)) targets.add(task.cwd);
+  const baseRoot = task.projectRoot ?? windowRoot ?? task.cwd;
+  for (const repo of extraRepos ?? []) {
+    if (repo && !sameFolder(repo, baseRoot)) targets.add(repo);
+  }
+  await Promise.all([...targets].map((repo) => call(commands.vcsOpenExternalLog(repo)).catch(() => undefined)));
 }
 
 /** Diff of a file of one of the task's commits: `parent ↔ commit`. */
