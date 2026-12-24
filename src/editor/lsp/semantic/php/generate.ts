@@ -210,13 +210,8 @@ function insertBlocks(view: EditorView, cls: PhpClass, blocks: readonly Block[],
   const next = rest.trimStart();
   const close = cls.body.getChild("}");
   const to = next ? from + rest.length - next.length : from;
-  const after = next
-    ? to === close?.from
-      ? `\n${classIndent}`
-      : `\n\n${indent}`
-    : !last && members.length
-      ? "\n"
-      : "";
+  let after = !last && members.length ? "\n" : "";
+  if (next) after = to === close?.from ? `\n${classIndent}` : `\n\n${indent}`;
   view.dispatch({
     changes: { from, to, insert: `${last ? "\n\n" : "\n"}${text}${after}` },
     userEvent: "input.complete",
