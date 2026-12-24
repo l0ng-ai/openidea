@@ -45,7 +45,9 @@ const CODE_INSIGHT_GUIDANCE: &str = " For code navigation, refactoring, and diag
 OpenIDEA's language-server tools over text search or plain-text replacement: use `search_symbol`, \
 `get_symbol_info`, `find_references`, `find_implementations`, `get_call_hierarchy`, and \
 `get_type_hierarchy` to inspect code semantically; `rename_refactoring`, `reformat_file`, and \
-`optimize_imports` for type-safe edits; and `check_files` for fast incremental diagnostics after edits.";
+`optimize_imports` for type-safe edits; and `check_files` for fast incremental diagnostics after edits. \
+Language-server tools wait up to `timeout` for the server to load the project: when one times out, find the usages \
+with `search_text` and edit by hand, and after 3 timeouts in a row stop using them in this session.";
 
 /// Which project serves the connection's folder: `{"root": "<path>"}`, or `{"root": null}`
 /// for none. The stdio bridge asks it to pick the IDE process for its folder.
