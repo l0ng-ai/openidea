@@ -655,7 +655,8 @@ export class NotebookSession {
     });
     return this.refreshing;
   }
-  execute(cells?: string[]): Promise<void> {
+  /** Runs `cells`: ids, or the code cells it picks once queued edits are committed; every code cell by default. */
+  execute(cells: string[] | ((cells: NotebookCell[]) => NotebookCell[]) = (all) => all): Promise<void> {
     if (this.state.running || this.state.frozen || this.disposed)
       return Promise.reject(new Error("Notebook is busy or closing."));
     this.publish({ running: true });
@@ -666,7 +667,11 @@ export class NotebookSession {
       await this.flush();
       if (this.state.frozen || this.executionCancelled || generation !== this.generation) return;
       const snapshot = this.state.snapshot!;
-      const ids = cells ?? snapshot.cells.filter((cell) => cell.cellType === "code").map((cell) => cell.id);
+      const ids = Array.isArray(cells)
+        ? cells
+        : cells(snapshot.cells)
+            .filter((cell) => cell.cellType === "code")
+            .map((cell) => cell.id);
       if (!ids.length) return;
       const request = nextRequestId();
       this.request = request;

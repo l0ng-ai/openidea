@@ -2,12 +2,14 @@
 
 use super::form::{BOUNDARY, Field};
 use super::{options, words};
+use crate::parse::is_body_text;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 /// The request a `curl …` command sends, as `.http` text; `None` when `cmd` is not a cURL
 /// command, names no URL, or sends something a request file can't express (standard input, several
-/// files joined into one body).
+/// files joined into one body, body lines with a meaning of their own in the file, credentials for
+/// another scheme than Basic).
 pub fn from_curl(cmd: &str) -> Option<String> {
     let words = words::split(cmd)?;
     let (command, args) = words.split_first()?;
@@ -41,6 +43,9 @@ struct Request {
     query: Vec<String>,
     form: Vec<Field>,
     upload: Option<String>,
+    range: Option<String>,
+    /// `--digest` and the like: `-u` is not sent as `Authorization: Basic`.
+    other_auth: bool,
     json: bool,
     get: bool,
     head: bool,
@@ -79,6 +84,8 @@ impl Request {
             "form-string" => self.form.push(Field::literal(value)?),
             "upload-file" if matches!(value, "" | "-" | ".") => return None,
             "upload-file" => self.upload = Some(value.to_owned()),
+            "range" => self.range = Some(value.to_owned()),
+            "digest" | "ntlm" | "negotiate" | "anyauth" | "aws-sigv4" => self.other_auth = true,
             "user" => self.derive("Authorization", basic(value)),
             "oauth2-bearer" => self.derive("Authorization", format!("Bearer {value}")),
             // Without a `=` it names a file to read cookies from.
@@ -121,6 +128,13 @@ impl Request {
 
     fn into_http(mut self) -> Option<String> {
         let mut url = self.url.take()?;
+        if self.other_auth && !self.sets("Authorization") {
+            let derived = self.headers.iter().any(|h| h.name == "Authorization");
+            // The HTTP Client sends `user:password@` as Basic too.
+            if derived || has_credentials(&url) {
+                return None;
+            }
+        }
         if !self.globoff {
             for bracket in ['[', ']', '{', '}'] {
                 url = url.replace(&format!("\\{bracket}"), &bracket.to_string());
@@ -133,6 +147,14 @@ impl Request {
             _ if has_body => "POST",
             _ => "GET",
         };
+        // With a body cURL sends `Content-Range` instead, which needs the size of the body.
+        if let Some(mut range) = self.range.take().filter(|_| !has_body && self.upload.is_none()) {
+            // `-r 100` is from byte 100 on.
+            if range.starts_with(|c: char| c.is_ascii_digit()) && !range.contains('-') {
+                range.push('-');
+            }
+            self.derive("Range", format!("bytes={range}"));
+        }
         let method = self.method.take().unwrap_or_else(|| default_method.to_owned());
         if let Some(path) = &self.upload {
             url = upload_url(url, path);
@@ -181,6 +203,9 @@ impl Request {
             self.derive("Content-Type", format!("multipart/form-data; boundary={BOUNDARY}"));
             let mut text = String::new();
             for field in &self.form {
+                if !field.text().is_none_or(is_body_text) {
+                    return None;
+                }
                 field.write(&mut text);
             }
             text.push_str(&format!("--{BOUNDARY}--"));
@@ -209,7 +234,8 @@ impl Request {
                 Data::File(_) => return None,
             }
         }
-        Some(Some(parts.join("&")))
+        let text = parts.join("&");
+        is_body_text(&text).then_some(Some(text))
     }
 }
 
@@ -255,6 +281,12 @@ fn basic(user: &str) -> String {
     } else {
         format!("Basic {}", STANDARD.encode(format!("{name}:{password}")))
     }
+}
+
+/// Whether `url` has `user:password@` before the host.
+fn has_credentials(url: &str) -> bool {
+    let after_scheme = url.split_once("://").map_or(url, |(_, after)| after);
+    after_scheme.split(['/', '?', '#']).next().is_some_and(|authority| authority.contains('@'))
 }
 
 /// An upload to a folder goes to the file of the same name in it.

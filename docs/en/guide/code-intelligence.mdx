@@ -138,7 +138,7 @@ Inline hints for parameter names, inferred types and other details (such as chai
 
 These list what the language server can generate at the caret (constructors, getters and setters, missing members and so on), so the choices depend on the language. Quick fixes and intentions are covered in [Inspections](/en/guide/inspections), refactorings in [Refactoring](/en/guide/refactoring).
 
-In a Markdown file, **Generate…** offers **Table of Contents**: a list of links to the file's headings between two `<!-- TOC -->` comments, inserted at the caret. When the file already has one, **Update Table of Contents** rewrites it from the current headings.
+In a Markdown file, **Generate…** offers **Table of Contents**: a list of links to the file's headings between two `<!-- TOC -->` comments, inserted at the caret. When the file already has one, **Update Table of Contents** rewrites it from the current headings. To keep a heading out of it, choose **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Omit heading from table of contents** on the heading, which adds `<!-- omit from toc -->` above it, and update the table. The comment also works at the end of the heading itself, and `<!-- omit in toc -->` means the same.
 
 ## Semantic highlighting
 
@@ -154,6 +154,8 @@ As in IntelliJ IDEA, a `// language=<id>` or `/* language=<id> */` comment (`# l
 // language=SQL
 static final String FIND = "SELECT id, total FROM orders WHERE customer_id = ?";
 ```
+
+With the caret in a string, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Inject language…** writes the comment for the language you pick: on the line above, or right before a string that comes later in a call or an object. **Uninject language** removes the comment. Both work in Java, JavaScript, TypeScript, Python, Go, Rust, C, C++, PHP and YAML. They are not offered in Kotlin, or where an annotation or a template tag already names the language.
 
 ## When something doesn't work
 

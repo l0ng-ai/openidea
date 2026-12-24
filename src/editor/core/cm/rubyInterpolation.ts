@@ -20,9 +20,9 @@ interface Literal {
   heredoc?: { tag: string; indented: boolean };
 }
 
-const CLOSERS: Record<string, string> = { "(": ")", "[": "]", "{": "}", "<": ">" };
+export const CLOSERS: Record<string, string> = { "(": ")", "[": "]", "{": "}", "<": ">" };
 /** Words an operand follows, so `/`, `%` and `?` after them open a literal. */
-const OPERAND_KEYWORDS = new Set(
+export const OPERAND_KEYWORDS = new Set(
   "and begin case do else elsif ensure if in not or rescue return then unless until when while yield".split(" "),
 );
 const HEREDOC = /<<([~-]?)(?:(["'`])(.+?)\2|([\p{L}_][\p{L}\p{N}_]*))/uy;

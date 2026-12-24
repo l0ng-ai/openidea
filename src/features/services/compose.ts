@@ -338,7 +338,7 @@ function dockerfileEscape(lines: string[]): string {
 }
 
 /** Instructions with their continuation lines joined, at the line they start on; heredoc text is left out. */
-function dockerfileInstructions(text: string): { line: number; text: string }[] {
+export function dockerfileInstructions(text: string): { line: number; text: string }[] {
   const lines = text.split(/\r?\n/);
   const continued = dockerfileEscape(lines) === "`" ? /(^|[^`])`[ \t]*$/ : /(^|[^\\])\\[ \t]*$/;
   const out: { line: number; text: string }[] = [];

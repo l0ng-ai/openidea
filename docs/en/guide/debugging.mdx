@@ -165,6 +165,12 @@ To debug a process started elsewhere (another machine, a container), add one of 
 
 Each form has **Host** and **Port** fields and shows the command to start the remote side with. **Local root** and **Remote root** map source paths when the remote code lives in a different folder.
 
+## Open a core dump
+
+**Run › Open Core Dump…** shows a crashed Go program in the debugger, with Delve. Choose the **Executable** and the **Core dump** its crash left. The Debug tool window opens on the goroutine that crashed, at the first frame outside the Go runtime; you can look at the other goroutines and frames, their variables, and evaluate expressions. The program doesn't run: resuming, stepping, breakpoints and changing values don't apply.
+
+A Go program leaves a core dump on Linux when core files are allowed (`ulimit -c unlimited`) and it is started with `GOTRACEBACK=crash`. The dump can be opened on macOS and Windows too. Build with `-gcflags='all=-N -l'` to see every variable. Sources are looked up at the paths the program was built from, so a program built in another folder (a container, a CI job) shows its frames and variables without their source.
+
 ## Language-specific features
 
 - **Java HotSwap**: **Run › Debugging Actions › Reload Changed Classes** compiles your changes and reloads the changed classes into the running Java debug session. Active frames keep running the old code until they return. When JDT LS finishes a build after a save, the IDE offers the reload. Modules it doesn't serve, which debug with java-analyzer, also offer the reload after a Java file is saved; their module is built with the IDE's Java build only when you accept.
