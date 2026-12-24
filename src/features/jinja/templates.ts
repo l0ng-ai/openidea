@@ -11,8 +11,6 @@ export {
   resolveTemplate,
   templateCompletion,
   templateCompletionExtension,
-  templateFiles,
-  templateName,
   templateNameAt,
   templateNavigation,
 } from "@/editor/templateResolution";
