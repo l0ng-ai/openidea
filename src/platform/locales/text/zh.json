@@ -4945,6 +4945,8 @@
   "Fix Ruff safe lint issues": "修复 Ruff 安全的 lint 问题",
   "Fix Stylelint Problems": "修复 Stylelint 问题",
   "Fix it": "修复",
+  "Convert to reference link": "转换为引用式链接",
+  "Convert to inline link": "转换为行内链接",
   "Copy code fence content to the clipboard": "将代码围栏内容复制到剪贴板",
   "Fix list item numbering": "修复列表项编号",
   "Fix safe lint issues on save": "保存时修复安全的 lint 问题",

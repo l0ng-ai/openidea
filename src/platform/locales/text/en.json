@@ -2789,6 +2789,8 @@
   "Fix Ruff safe lint issues": "Fix Ruff safe lint issues",
   "Fix Stylelint Problems": "Fix Stylelint Problems",
   "Fix it": "Fix it",
+  "Convert to reference link": "Convert to reference link",
+  "Convert to inline link": "Convert to inline link",
   "Copy code fence content to the clipboard": "Copy code fence content to the clipboard",
   "Fix list item numbering": "Fix list item numbering",
   "Fix safe lint issues on save": "Fix safe lint issues on save",
