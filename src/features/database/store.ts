@@ -1628,7 +1628,6 @@ interface AllLoad {
 }
 /** Progressive All loads by result tab id (query results and console result tabs). */
 const allResultLoads = new Map<number, AllLoad>();
-/** Console execution requests whose Stop was pressed between progressive chunks. */
 
 function quietProgress() {
   return {
