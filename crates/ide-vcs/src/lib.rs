@@ -1965,6 +1965,9 @@ impl Repo {
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
     ) -> IdeResult<()> {
         let _scope = self.execution_scope();
+        for file in patch::parse_patch(patch) {
+            write::require_unfiltered(self, &file.path)?;
+        }
         write::stage_patch(self, patch, &|path| encoding(path).map(Into::into))
     }
     /// Stages a formatter's edits against the index text it started from.
