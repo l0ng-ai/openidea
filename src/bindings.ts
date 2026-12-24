@@ -1479,6 +1479,11 @@ export const commands = {
 	 */
 	httpRunSteps: (request: RequestId, path: string | null, text: string, index: number) => typedError<RunStep[], IdeError>(__TAURI_INVOKE("http_run_steps", { request, path, text, index })),
 	/**
+	 *  Saves the raw response body of history entry `id` to `target` (chosen via the save dialog).
+	 *  Returns the number of bytes written.
+	 */
+	httpSaveResponse: (id: string, target: IpcPath) => typedError<number | null, IdeError>(__TAURI_INVOKE("http_save_response", { id, target })),
+	/**
 	 *  Where `{{name}}` is defined in the environment files that apply to request file `path`
 	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
 	 *  run in that environment reads.
@@ -14314,6 +14319,13 @@ export type HttpResponse_Deserialize = {
 	/**  Size in bytes as received (after decompression). */
 	size: number | null,
 	truncated: boolean,
+	/**  File written by a `>>` / `>>!` response redirect directive, if any. */
+	savedTo?: IpcPath | null,
+	/**
+	 *  True when full raw response bytes are stored alongside this history entry (`<id>.bin`) so
+	 *  the viewer can save binary or truncated responses without re-sending the request.
+	 */
+	rawBodySaved?: boolean,
 	/**
 	 *  True when the user stopped a streaming response after headers arrived; `body` holds what
 	 *  had been received before stopping.
@@ -14341,6 +14353,13 @@ export type HttpResponse_Serialize = {
 	/**  Size in bytes as received (after decompression). */
 	size: number | null,
 	truncated: boolean,
+	/**  File written by a `>>` / `>>!` response redirect directive, if any. */
+	savedTo?: IpcPath | null,
+	/**
+	 *  True when full raw response bytes are stored alongside this history entry (`<id>.bin`) so
+	 *  the viewer can save binary or truncated responses without re-sending the request.
+	 */
+	rawBodySaved?: boolean,
 	/**
 	 *  True when the user stopped a streaming response after headers arrived; `body` holds what
 	 *  had been received before stopping.

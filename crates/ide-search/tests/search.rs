@@ -938,6 +938,37 @@ fn search_context_reads_non_utf8_files() {
 }
 
 #[test]
+fn a_byte_order_mark_does_not_shift_the_search_context() {
+    use ide_search::SearchContext as C;
+    let text = "foo(\"foo\")//foo\nfoo\n";
+    let marked = format!("\u{feff}{text}");
+    let p = project(&[
+        ("be.rs", &utf16(text, false)),
+        ("le.rs", &utf16(text, true)),
+        ("plain.rs", text.as_bytes()),
+        ("utf8.rs", marked.as_bytes()),
+    ]);
+    let (call, string, comment, last) = ((0, (0, 3)), (0, (5, 8)), (0, (12, 15)), (1, (0, 3)));
+    for (context, expected) in [
+        (C::InComments, vec![comment]),
+        (C::InStringLiterals, vec![string]),
+        (C::ExceptComments, vec![call, string, last]),
+        (C::ExceptStringLiterals, vec![call, comment, last]),
+        (C::ExceptCommentsAndStringLiterals, vec![call, last]),
+    ] {
+        let rows = run_context(p.path(), context);
+        for file in ["utf8.rs", "plain.rs", "be.rs", "le.rs"] {
+            let found: Vec<_> = rows
+                .iter()
+                .filter(|(path, ..)| path == file)
+                .flat_map(|(_, line, ranges)| ranges.iter().map(|r| (*line, *r)))
+                .collect();
+            assert_eq!(found, expected, "{file} {context:?}");
+        }
+    }
+}
+
+#[test]
 fn a_directory_scope_lifts_only_its_containing_project_marks() {
     let p = project(&[
         ("gen/sub/keep.rs", b"hit"),
