@@ -257,9 +257,11 @@ impl LspManager {
         let Some(run) = server.running().filter(|_| !server.is_loading()) else {
             return Ok(None);
         };
-        let provider = if usages { "referencesProvider" } else { "definitionProvider" };
         let doc_caps = run.caps.read().for_document(snap.language.as_str(), &snap.path).map(Arc::new);
-        if !doc_caps.as_deref().map_or_else(|| run.caps.read().has(provider), |caps| caps.has(provider)) {
+        let has =
+            |provider| doc_caps.as_deref().map_or_else(|| run.caps.read().has(provider), |caps| caps.has(provider));
+        let finds_usages = has("referencesProvider");
+        if !(if usages { finds_usages } else { has("definitionProvider") }) {
             return Ok(None);
         }
         let target = Target { server: server.clone(), run, doc_caps };
@@ -268,32 +270,47 @@ impl LspManager {
             return Ok(None);
         }
         let enc = target.run.caps.read().encoding;
-        let params = json!({
-            "textDocument": { "uri": crate::uri::path_to_uri(&snap.path) },
-            "position": snap.text.ide_to_lsp(enc, pos),
-            "context": { "includeDeclaration": include_declaration },
-        });
+        let params = |include_declaration: bool| {
+            json!({
+                "textDocument": { "uri": crate::uri::path_to_uri(&snap.path) },
+                "position": snap.text.ide_to_lsp(enc, pos),
+                "context": { "includeDeclaration": include_declaration },
+            })
+        };
         let conv = self.conv(enc);
-        let found = if usages {
+        let references = async |include_declaration: bool| {
             self.call::<_, Option<Vec<lsp_types::Location>>>(
                 &target,
                 "textDocument/references",
-                params,
+                params(include_declaration),
                 Some(cancel),
                 JAVA_ANALYZER_TIMEOUT,
             )
             .await
             .map(|r| r.unwrap_or_default().iter().filter_map(|l| conv.location(l)).collect::<Vec<_>>())
+        };
+        let found = if usages {
+            references(include_declaration).await
         } else {
-            self.call::<_, Option<lsp_types::GotoDefinitionResponse>>(
-                &target,
-                "textDocument/definition",
-                params,
-                Some(cancel),
-                JAVA_ANALYZER_TIMEOUT,
-            )
-            .await
-            .map(|r| r.map(|r| crate::convert::goto_response(&conv, r)).unwrap_or_default())
+            let found = self
+                .call::<_, Option<lsp_types::GotoDefinitionResponse>>(
+                    &target,
+                    "textDocument/definition",
+                    params(false),
+                    Some(cancel),
+                    JAVA_ANALYZER_TIMEOUT,
+                )
+                .await
+                .map(|r| r.map(|r| crate::convert::goto_response(&conv, r)).unwrap_or_default());
+            match found {
+                // Its definition of a key is a `@ConfigurationProperties` member only. The code that
+                // reads the key by name (`@Value`, `getProperty`) is among its references.
+                Ok(none) if none.is_empty() && finds_usages => references(false).await.map(|mut read| {
+                    read.retain(|l| language(&l.path).is_none());
+                    read
+                }),
+                found => found,
+            }
         };
         drop(held);
         let locations = match found {

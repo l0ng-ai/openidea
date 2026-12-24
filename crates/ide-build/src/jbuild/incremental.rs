@@ -13,6 +13,45 @@
 use super::*;
 use std::collections::BTreeSet;
 
+/// A file as a compilation left it: its stamp, and a fingerprint of its content.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub(super) struct Written {
+    stamp: FileStamp,
+    content: u64,
+}
+
+impl Written {
+    pub fn new(path: &Path) -> Option<Self> {
+        Self::of(path, &std::fs::read(path).ok()?)
+    }
+
+    pub fn of(path: &Path, content: &[u8]) -> Option<Self> {
+        Some(Written { stamp: file_stamp(path)?, content: fingerprint_of(content) })
+    }
+
+    /// Whether `path` still has the content written. Another build may have written the same
+    /// again: the new stamp is kept then, and `restamped` set.
+    pub fn is_current(&mut self, path: &Path, restamped: &mut bool) -> bool {
+        match file_stamp(path) {
+            None => false,
+            Some(stamp) if stamp == self.stamp => true,
+            Some(_) => match Self::new(path) {
+                Some(now) if now.content == self.content => {
+                    *self = now;
+                    *restamped = true;
+                    true
+                }
+                _ => false,
+            },
+        }
+    }
+}
+
+fn fingerprint_of(content: &[u8]) -> u64 {
+    let hash = blake3::hash(content);
+    u64::from_le_bytes(hash.as_bytes()[..8].try_into().expect("32 bytes"))
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub(super) struct ClassRecord {
     /// The source javac compiled it from; `None` for classes an annotation processor wrote
@@ -28,6 +67,9 @@ pub(super) struct ClassRecord {
     /// Field name → fingerprint of the constant.
     #[serde(default)]
     pub constants: BTreeMap<String, u64>,
+    /// `file` as javac wrote it. `None` in records of older versions.
+    #[serde(default)]
+    pub written: Option<Written>,
 }
 
 impl ClassRecord {
@@ -45,6 +87,7 @@ impl ClassRecord {
             refs: class.refs.into_iter().collect(),
             api: class.api,
             constants: class.constants,
+            written: None,
         };
         (class.name, record)
     }
@@ -135,11 +178,13 @@ pub(super) fn split_class_path(options: &[String]) -> Option<(Vec<String>, Strin
 pub(super) struct SetState {
     pub stamp: SetStamp,
     /// The sources as of the last compilation.
+    #[serde(deserialize_with = "sorted_map")]
     pub sources: BTreeMap<PathBuf, FileStamp>,
     /// Changes whenever the set's classes do.
     pub generation: u64,
     /// The generation of each reactor output it was compiled against.
     pub upstream: BTreeMap<PathBuf, u64>,
+    #[serde(deserialize_with = "sorted_map")]
     pub classes: BTreeMap<String, ClassRecord>,
     /// Sources a failed compilation left uncompiled.
     pub dirty: BTreeSet<PathBuf>,
@@ -153,6 +198,9 @@ pub(super) struct SetState {
     #[serde(default)]
     pub generated_origins: BTreeMap<PathBuf, PathBuf>,
     pub unowned: Vec<PathBuf>,
+    /// The files of `unowned` as the processors wrote them.
+    #[serde(default)]
+    pub unowned_written: BTreeMap<PathBuf, Written>,
     /// Package → fingerprint of its classes in the libraries, for every package javac listed on
     /// the class path while compiling `classes`. `None` when that isn't all it depends on there.
     #[serde(default)]
@@ -191,6 +239,33 @@ impl SetState {
         }
         self.generation = generation;
     }
+}
+
+/// Reads a map whose entries are in order, as one is written, without looking each key's place
+/// up: comparing paths is slow, and every build reads these maps.
+fn sorted_map<'de, D, K, V>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    K: Deserialize<'de> + Ord,
+    V: Deserialize<'de>,
+{
+    struct Entries<K, V>(std::marker::PhantomData<(K, V)>);
+    impl<'de, K: Deserialize<'de> + Ord, V: Deserialize<'de>> serde::de::Visitor<'de> for Entries<K, V> {
+        type Value = BTreeMap<K, V>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a map")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut entries = Vec::new();
+            while let Some(entry) = map.next_entry()? {
+                entries.push(entry);
+            }
+            Ok(entries.into_iter().collect())
+        }
+    }
+    deserializer.deserialize_map(Entries(std::marker::PhantomData))
 }
 
 pub(super) fn load_state(path: &Path) -> Option<SetState> {

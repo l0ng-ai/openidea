@@ -18,6 +18,7 @@ import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { cursorCharRight, history, redo, standardKeymap, undo } from "@codemirror/commands";
 import { nextOccurrence, occurrenceSearch } from "@/editor/core/cm/editing";
 import { hasLinkedSnippetField } from "@/editor/core/cm/linkedSnippet";
+import { linkedTags } from "@/editor/core/cm/linkedTags";
 import { completedSyntaxState } from "@/test/syntax";
 import { languages } from "@codemirror/language-data";
 import {
@@ -60,6 +61,11 @@ import {
   updatePostfixSettings,
 } from "../postfix/store";
 
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: (await import("@/test/channel")).TestChannel,
+}));
+
 const MODES: Record<string, string> = {
   typescript: "TypeScript",
   rust: "Rust",
@@ -72,6 +78,9 @@ const MODES: Record<string, string> = {
   php: "PHP",
   ruby: "Ruby",
   html: "HTML",
+  xml: "XML",
+  typescriptreact: "TSX",
+  kotlin: "Kotlin",
 };
 
 let view: EditorView | null = null;
@@ -377,6 +386,53 @@ describe("Tab expansion", () => {
     req.onPick(req.items[1]!, "");
     await tick();
     expect(v.state.doc.toString()).toBe("class A { void f() { boolean b = !(x > y)");
+  });
+});
+
+describe("postfix templates that compare the expression", () => {
+  const BEFORE: Record<string, string> = {
+    java: "class A { void f() {\n",
+    go: "package a\nfunc f() {\n",
+    kotlin: "fun f() {\n",
+    csharp: "class A { void F() {\n",
+  };
+  /** The first line of the template expanded on the widest expression. */
+  const head = async (language: string, code: string) => {
+    const before = BEFORE[language] ?? "";
+    const v = await editor(language, before + code);
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    const req = useChooser.getState().request;
+    if (req) req.onPick(req.items.at(-1)!, "");
+    await tick();
+    return v.state.doc.toString().slice(before.length).split("\n")[0];
+  };
+
+  it.each([
+    ["typescript", "a ?? b.null", "if ((a ?? b) == null) {"],
+    ["typescript", "a || b.nn", "if ((a || b) != null) {"],
+    ["typescript", "a && b.notnull", "if ((a && b) != null) {"],
+    ["typescript", "a || b.fori", "for (let i = 0; i < (a || b); i++) {"],
+    ["typescript", "a || b.cast", "((a || b) as )"],
+    ["typescript", "a?.b.null", "if (a?.b == null) {"],
+    ["typescript", "xs.length - n.fori", "for (let i = 0; i < xs.length - n; i++) {"],
+    ["java", "c ? a : b.null", "if ((c ? a : b) == null) {"],
+    ["java", "c ? a : b.notnull", "if ((c ? a : b) != null) {"],
+    ["java", "c ? a : b.fori", "for (int i = 0; i < (c ? a : b); i++) {"],
+    ["java", "new Box<String>().nn", "if (new Box<String>() != null) {"],
+    ["python", "a or b.ifn", "if (a or b) is None:"],
+    ["python", "a if c else b.ifnn", "if (a if c else b) is not None:"],
+    ["python", "a or b.null", "if (a or b) is None:"],
+    ["python", "a or b.nn", "if (a or b) is not None:"],
+    ["python", "a + b.nn", "if a + b is not None:"],
+    ["go", "a || b.nil", "if (a || b) == nil {"],
+    ["go", "a + b.fori", "for i := 0; i < a + b; i++ {"],
+    ["kotlin", "a && b.null", "if ((a && b) == null) {"],
+    ["kotlin", "a || b.fori", "for (i in 0 until (a || b)) {"],
+    ["kotlin", "a && b.cast", "((a && b) as )"],
+    ["csharp", "a && b.null", "if ((a && b) == null)"],
+    ["csharp", "await F().null", "if (await F() == null)"],
+  ])("%s: %s", async (language, code, expected) => {
+    expect(await head(language, code)).toBe(expected);
   });
 });
 
@@ -1213,6 +1269,54 @@ describe("surround with emmet", () => {
     expect(labels("html", "  ", true).map(([, label]) => label)).not.toContain("Emmet");
     expect(labels("css", "a {}", true)).toEqual([]);
     expect(labels("java", "f();", false).map(([, label]) => label)).not.toContain("Emmet");
+  });
+});
+
+describe("surround with a tag", () => {
+  async function chooser(language: string, doc: string, selection: string, templatesOnly = false) {
+    const v = await editor(language, doc, 0, [linkedTags, history()]);
+    const from = doc.indexOf(selection);
+    v.dispatch({ selection: EditorSelection.range(from, from + selection.length) });
+    surroundWith(v, null, templatesOnly);
+    const { items, onPick } = useChooser.getState().request!;
+    return { v, tag: items.find((i) => i.label === "T"), onPick };
+  }
+
+  it.each([
+    ["html", "<p>see here now</p>", "here", '<p>see <a title="b c">here</a> now</p>'],
+    ["xml", "<r><i/></r>", "<i/>", '<r><a title="b c"><i/></a></r>'],
+    [
+      "typescriptreact",
+      "const a = <p>see here now</p>;",
+      "see here now",
+      'const a = <p><a title="b c">see here now</a></p>;',
+    ],
+    ["typescriptreact", "const a = <p>see <b/> now</p>;", "<b/>", 'const a = <p>see <a title="b c"><b/></a> now</p>;'],
+    ["typescriptreact", "f(<p/>);", "<p/>", 'f(<a title="b c"><p/></a>);'],
+  ])("types the name and attributes in %s: %s", async (language, doc, selection, expected) => {
+    const { v, tag, onPick } = await chooser(language, doc, selection);
+    onPick(tag!, "");
+    await tick();
+    for (const c of 'a title="b c"') v.dispatch({ ...v.state.replaceSelection(c), userEvent: "input.type" });
+    expect(v.state.doc.toString()).toBe(expected);
+    expect(tab(v)).toBe(true);
+    expect(v.state.sliceDoc(0, v.state.selection.main.head).endsWith("</a>")).toBe(true);
+  });
+
+  it.each([
+    ["<p>x</p>", true, true],
+    ["<p>x</p>", false, true],
+    ["f(b)", true, false],
+    ["f(b)", false, false],
+  ])("is offered in JSX without Emmet: %s, templates only %s → %s", async (selection, templatesOnly, offered) => {
+    updateEmmetSettings({ enabled: false });
+    try {
+      const doc = "const a = n < 1 ? <p>x</p> : f(b);";
+      const { tag } = await chooser("typescriptreact", doc, selection, templatesOnly);
+      expect(!!tag).toBe(offered);
+    } finally {
+      updateEmmetSettings({ enabled: true });
+    }
   });
 });
 

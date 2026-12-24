@@ -41,15 +41,6 @@ macOS-da Homebrew ilə də quraşdıra bilərsiniz:
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-## Sponsorlar
-
-<table>
-  <tr>
-    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="150"></a></td>
-    <td>Bu layihəyə sponsorluq etdiyi üçün <strong>HuaLongAI</strong>-a təşəkkür edirik!<br>HuaLongAI Codex, DeepSeek və Claude modelləri üçün stabil və səmərəli API ötürmə xidmətidir: rəsmi mənbələrə 100% birbaşa çıxış, keyfiyyəti azaldılmamış modellər və orta hesabla 99,2%-dən yuxarı SLA. Token səviyyəsində, sətir-sətir yoxlanıla bilən şəffaf hesablaşma, həmçinin korporativ müqavilə və hesab-fakturalar təqdim edir. <a href="https://openidea.hualong-ai.com/">OpenIDEA vasitəsilə qeydiyyatdan keçin və 2 ABŞ dolları həcmində pulsuz kredit qazanın.</a></td>
-  </tr>
-</table>
-
 ## Performans müqayisəsi
 
 [freqtrade](https://github.com/freqtrade/freqtrade) layihəsinin (Python, ~770 fayl)

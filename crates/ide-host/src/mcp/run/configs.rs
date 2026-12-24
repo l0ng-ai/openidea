@@ -670,7 +670,6 @@ pub(crate) async fn resolve_jvm_application(
         call.window(),
         std::path::PathBuf::from(&module),
         test == Some(true),
-        false,
         policy,
         config.kind == "spring-boot" && test == Some(false),
         &cancel,

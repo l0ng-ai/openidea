@@ -127,7 +127,7 @@ IDE 在项目中启动的所有进程都会以 `DEVELOPER_DIR` 得到它：sourc
 
 ### SwiftPM 包
 
-`Package.swift` 中的每个可执行产品都有一个 **swift run \<product\>** 运行配置。它的启动前任务执行 `swift build --product <product>`，然后 **运行** 在包所在文件夹中启动 `swift run --skip-build <product>`。`Tests/` 下的测试有装订区图标，点击执行 `swift test --filter`。
+`Package.swift` 中的每个可执行产品都有一个 **swift run \<product\>** 运行配置。它的启动前任务执行 `swift build --product <product>`，然后 **运行** 在包所在文件夹中启动 `swift run --skip-build <product>`。`Tests/` 下的测试有装订区图标，点击执行 `swift test --filter`。`XCTAssertEqual` 或 `#expect(a == b)` 失败时，测试树中的 **显示差异** 会并排打开两个值，分别标为 **左侧** 和 **右侧**；Xcode 测试仅支持 `XCTAssertEqual`。
 
 ### Xcode scheme
 

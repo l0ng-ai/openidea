@@ -197,9 +197,9 @@ pub fn gradle_external_roots(
     gradle::external_roots(root, dirs.iter().map(String::as_str))
 }
 
-/// Directories outside `root`, outermost only, of Maven POMs linked from there and, in a
-/// trusted project, of the modules its reactor lists there (`<module>../service-a</module>`):
-/// extra content roots, as IDEA imports such modules with content roots of their own.
+/// Directories outside `root`, outermost only, of Maven POMs linked from there and of the modules
+/// its reactor lists there (`<module>../service-a</module>`): extra content roots, as IDEA imports
+/// such modules with content roots of their own. None in a project that isn't trusted.
 /// Linked POMs are read as explicit paths; the reactor's POMs are parsed, but not their
 /// parents, and nothing walks directories. `cache_dir` holds the profiles chosen at the last sync.
 pub fn maven_external_roots(
@@ -208,10 +208,12 @@ pub fn maven_external_roots(
     settings: &ide_core::settings::MavenSettings,
     trusted: bool,
 ) -> Vec<PathBuf> {
+    if !trusted {
+        return Vec::new();
+    }
     let mut dirs = maven::external_pom_dirs(root, &settings.linked_projects);
-    if trusted
-        && (settings.auto_discover
-            || maven::normalize_linked_poms(root, &settings.linked_projects).iter().any(|p| p == "pom.xml"))
+    if settings.auto_discover
+        || maven::normalize_linked_poms(root, &settings.linked_projects).iter().any(|p| p == "pom.xml")
     {
         let activation = maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), None);
         dirs.extend(maven::reactor_external_dirs(root, &activation, &settings.unlinked_projects));

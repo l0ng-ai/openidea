@@ -454,6 +454,10 @@ describe("settings pages", () => {
         postfixTemplatesFor("typescript", new Set<string>(), [tsCopy]).find((t) => t.id === tsCopy.id)?.wrapCompound,
       ).toBe(true);
 
+      fireEvent.click(screen.getByText(".null"));
+      fireEvent.click(screen.getByRole("button", { name: "Duplicate Template" }));
+      expect(usePostfixSettings.getState().custom.at(-1)!.wrapCompound).toBe("loose");
+
       fireEvent.click(screen.getByRole("tab", { name: "Go" }));
       fireEvent.click(screen.getByText(".rr"));
       fireEvent.click(screen.getByRole("button", { name: "Duplicate Template" }));

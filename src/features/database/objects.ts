@@ -74,6 +74,8 @@ export interface DbObjectRef {
   name: string;
   /** Column name (kind `column`). */
   column?: string;
+  /** The constraint holding the column's default, which SQL Server drops with the column. */
+  defaultConstraint?: string;
   /** Table of an index or trigger (MySQL drops an index `ON` its table, PostgreSQL a trigger). */
   table?: string;
   /** Argument types of a PostgreSQL routine (tells overloads apart). */
@@ -165,6 +167,8 @@ export function dropSql(driver: DbDriver, o: DbObjectRef, opts: DropOptions): st
   const cascade = opts.cascade && driver === "postgres" ? " cascade" : "";
   switch (o.kind) {
     case "column":
+      if (driver === "sqlServer" && o.defaultConstraint)
+        return `alter table ${qualifiedName(driver, o.schema, o.name)} drop constraint ${ident(driver, o.defaultConstraint)}, column ${ident(driver, o.column ?? "")};`;
       return `alter table ${qualifiedName(driver, o.schema, o.name)} drop column ${ifExists && driver === "postgres" ? ifExists : ""}${ident(driver, o.column ?? "")}${cascade};`;
     case "index":
       if (driver === "mysql")
@@ -846,7 +850,7 @@ export interface PropertySupport {
 }
 
 export function propertySupport(driver: DbDriver): PropertySupport {
-  // Only PostgreSQL's and MySQL's are read (`sql::table_properties`).
+  // SQL Server's only editable property is its data compression, which isn't one of these.
   const pg = driver === "postgres";
   const mysql = driver === "mysql";
   return { accessMethod: mysql, owner: pg, tablespace: pg || mysql, storageOptions: pg || mysql, persistence: pg };
@@ -859,7 +863,9 @@ export interface TableProperties {
   tablespace: string;
   /** MySQL's row format; empty on the other engines. */
   rowFormat: string;
-  /** `name=value, …`, without the row format. */
+  /** SQL Server's data compression, `mixed…` when the partitions differ; empty on the other engines. */
+  compression: string;
+  /** `name=value, …`, without the row format and SQL Server's data compression. */
   storageOptions: string;
   persistence: DbPersistence | null;
 }
@@ -878,8 +884,9 @@ export function tablePropertiesOf(d: DbTableDetails | undefined): TablePropertie
     owner: d?.owner ?? "",
     tablespace: d?.tablespace ?? "",
     rowFormat: d?.storageOptions?.find(([k]) => k === "row_format")?.[1] ?? "",
+    compression: d?.storageOptions?.find(([k]) => k === "data_compression")?.[1] ?? "",
     storageOptions: (d?.storageOptions ?? [])
-      .filter(([k]) => k !== "row_format")
+      .filter(([k]) => k !== "row_format" && k !== "data_compression")
       .map(([k, v]) => `${k}=${v}`)
       .join(", "),
     persistence: d?.persistence ?? null,
@@ -910,6 +917,12 @@ const MYSQL_ROW_FORMATS: Record<string, string[]> = {
 /** The row formats MySQL's `engine` takes, with `current` among them. */
 export function mysqlRowFormats(engine: string, current: string): string[] {
   return [...new Set([current, "default", ...(MYSQL_ROW_FORMATS[engine.toLowerCase()] ?? [])])].filter(Boolean);
+}
+
+/** The data compressions a SQL Server table stored as `original` takes; a columnstore has its own. */
+export function sqlServerCompressions(original: string): string[] {
+  const all = original.includes("columnstore") ? ["columnstore", "columnstore_archive"] : ["none", "row", "page"];
+  return original.startsWith("mixed") ? [original, ...all] : all;
 }
 
 /** What clears a MySQL table option: it has no `reset`, and most numeric options refuse `default`. */
@@ -963,6 +976,14 @@ function propertySql(
   const s = propertySupport(driver);
   const q = qualifiedName(driver, schema, table);
   if (driver === "mysql") return { storage: mysqlPropertySql(q, { original: o, value: v }), owner: () => [] };
+  if (driver === "sqlServer") {
+    const changed = v.compression && v.compression !== o.compression;
+    // Without a partition number the rebuild covers every partition.
+    return {
+      storage: changed ? [`alter table ${q} rebuild with (data_compression = ${v.compression});`] : [],
+      owner: () => [],
+    };
+  }
   const storage: string[] = [];
   if (s.persistence && v.persistence !== o.persistence && o.persistence !== "temporary") {
     if (v.persistence === "unlogged") storage.push(`alter table ${q} set unlogged;`);
@@ -991,12 +1012,32 @@ function propertySql(
 }
 
 /**
+ * SQL Server's statements for a changed column, named `name` by now. `alter column` takes the type and
+ * nullability together. The default is a constraint, and has to go for as long as the type changes.
+ */
+function alterSqlServerColumn(q: string, name: string, c: ColumnDraft, o: DbColumnInfo): string[] {
+  const type = c.dataType.trim() || o.dataType;
+  const value = c.default.trim();
+  const typeChanged = type !== o.dataType;
+  const defaultChanged = value !== (o.default ?? "").trim();
+  const col = ident("sqlServer", name);
+  const named = o.defaultConstraint ? ident("sqlServer", o.defaultConstraint) : "";
+  const out: string[] = [];
+  if (named && (typeChanged || defaultChanged)) out.push(`alter table ${q} drop constraint ${named};`);
+  if (typeChanged || c.notNull !== !o.nullable)
+    out.push(`alter table ${q} alter column ${col} ${type} ${c.notNull ? "not null" : "null"};`);
+  if (value && (defaultChanged || (named && typeChanged)))
+    out.push(`alter table ${q} add ${named ? `constraint ${named} ` : ""}default ${value} for ${col};`);
+  return out;
+}
+
+/**
  * The statements turning the table `table` into `name` with `columns`
  * (Modify Table): renames, added / dropped columns, and — PostgreSQL / MySQL /
- * Oracle / Snowflake — type, nullability, default and comment changes, and the table's comment;
- * SQL Server takes a type change (which carries the column's nullability) and a column's first default;
+ * SQL Server / Oracle / Snowflake — type, nullability, default and comment changes, and the table's comment;
  * with `keys`, the primary key, unique keys, indexes, checks and foreign keys (see `keySupport`); with `properties`,
- * the engine, owner, tablespace, storage options and persistence (see `propertySupport`).
+ * the engine, owner, tablespace, storage options and persistence (see `propertySupport`), and
+ * SQL Server's data compression.
  */
 export function alterTableSql(
   driver: DbDriver,
@@ -1030,6 +1071,7 @@ export function alterTableSql(
       continue;
     }
     if (c.dropped) {
+      if (o.defaultConstraint) out.push(`alter table ${q()} drop constraint ${ident(driver, o.defaultConstraint)};`);
       out.push(`alter table ${q()} drop column ${ident(driver, o.name)};`);
       continue;
     }
@@ -1065,17 +1107,7 @@ export function alterTableSql(
     }
     if (driver === "sqlServer") {
       if (renamed) out.push(spRename(`${q()}.${ident(driver, o.name)}`, c.name, "COLUMN"));
-      const col = ident(driver, renamed ? c.name : o.name);
-      const type = c.dataType.trim();
-      // T-SQL's ALTER COLUMN restates the type, and makes the column nullable when NULL / NOT NULL
-      // is left out, so both go in one statement. A nullability change alone has no type to
-      // restate: `INFORMATION_SCHEMA.COLUMNS` reports `varchar` for a `varchar(20)` column.
-      if (type && type !== o.dataType)
-        out.push(`alter table ${q()} alter column ${col} ${type} ${c.notNull ? "not null" : "null"};`);
-      // A default is a constraint of its own here, named by the server when the statement doesn't;
-      // introspection doesn't read that name back, so only a column's first default can be written.
-      if (c.default.trim() && !(o.default ?? "").trim())
-        out.push(`alter table ${q()} add default ${c.default.trim()} for ${col};`);
+      out.push(...alterSqlServerColumn(q(), renamed ? c.name : o.name, c, o));
       continue;
     }
     if (renamed) out.push(`alter table ${q()} rename column ${ident(driver, o.name)} to ${ident(driver, c.name)};`);

@@ -17,6 +17,7 @@ mod disassembly;
 mod dotnet_symbols;
 mod exception_classes;
 mod frame_source;
+mod hot_swap;
 mod java_evaluate;
 pub mod jdwp;
 mod js_cdp;
@@ -1641,6 +1642,15 @@ impl DebugManager {
             arguments["projectRoot"] = json!(mirror.root());
             *s.kotlin_mirror.lock() = Some(mirror);
         }
+        if s.adapter == "java-debug"
+            && let Some(dirs) = arguments.as_object_mut().and_then(|a| a.remove("outputDirs"))
+        {
+            let paths = |v: &Value| -> Vec<PathBuf> {
+                v.as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect()
+            };
+            let class_paths = [paths(&arguments["classPaths"]), paths(&arguments["modulePaths"])].concat();
+            hot_swap::record_launch(s, class_paths, paths(&dirs)).await;
+        }
         let is_kotlin_lsp = s.adapter == kotlin_lsp::ADAPTER;
         let caps = s
             .conn
@@ -2918,6 +2928,20 @@ impl DebugManager {
         Ok(())
     }
 
+    /// Gives a java-debug session the backend that reloads classes jdtls did not compile.
+    pub fn set_class_redefiner(
+        &self,
+        s: DebugSessionId,
+        redefiner: Arc<dyn ide_jvm_inspect::ClassRedefiner>,
+    ) -> IdeResult<()> {
+        let session = self.session(s)?;
+        if session.ended.is_cancelled() {
+            return Err(no_session(s));
+        }
+        hot_swap::set_redefiner(&session, redefiner);
+        Ok(())
+    }
+
     /// Traces the stream chain `plan` (the JSON of `ide_streams::RealRunPlan`) while the program
     /// runs it, from `thread_id` stopped where the chain starts. Leaves the thread stopped right
     /// after the chain's terminal operation. `cancel` stops keeping records; the program runs on.
@@ -2940,9 +2964,10 @@ impl DebugManager {
     }
 
     /// HotSwap: reloads the classes compiled since the session started (or since the
-    /// last reload) into the debuggee. java-debug follows its own build deltas; java-analyzer
-    /// tracks the class files under the given output directories (its own recorded ones when
-    /// none are given) by their modification time and size.
+    /// last reload) into the debuggee. java-debug reloads what changed in the output directories of
+    /// the session's launch (or those given), and follows its own build deltas when there are none;
+    /// java-analyzer tracks the class files under the given output directories (its own recorded
+    /// ones when none are given) by their modification time and size.
     pub async fn redefine_classes(
         &self,
         s: DebugSessionId,
@@ -2968,6 +2993,10 @@ impl DebugManager {
             };
             let body = session.conn.request_timeout("redefineClasses", args, HOT_SWAP_TIMEOUT).await?;
             return Ok(java_analyzer_hot_swap_result(&body));
+        }
+        let paths = |list: Option<Vec<String>>| list.unwrap_or_default().into_iter().map(PathBuf::from).collect();
+        if let Some(result) = hot_swap::redefine(&session, paths(output_dirs), paths(class_files)).await? {
+            return Ok(result);
         }
         let body = session.conn.request_timeout("redefineClasses", json!({}), HOT_SWAP_TIMEOUT).await?;
         Ok(hot_swap_result(&body))

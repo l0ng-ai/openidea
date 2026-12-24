@@ -958,13 +958,14 @@ describe("keymap", () => {
       return event;
     };
 
-    function setup(menuBinding: string, globalBindings: string[]) {
+    function setup(menuBinding: string, globalBindings: string[], when?: string) {
       const global = vi.fn();
       const run = vi.fn();
+      const dismiss = vi.fn();
       const scope = { focused: true };
       useKeymap.setState({ overrides: { "t.menu": [menuBinding], "t.global": globalBindings } });
       release.push(
-        registerAction({ id: "t.global", title: "Global", run: global }),
+        registerAction({ id: "t.global", title: "Global", when, run: global }),
         registerMenuShortcuts({
           ownsEvent: () => scope.focused,
           reservesKey: (e) => e.key === "Escape",
@@ -972,14 +973,15 @@ describe("keymap", () => {
             if (exact.includes("t.menu")) return run;
             if (prefixes.includes("t.menu")) return "prefix";
           },
+          dismiss,
         }),
         installKeyboardDispatcher(),
       );
-      return { global, run, scope };
+      return { global, run, dismiss, scope };
     }
 
-    it("completes a menu chord ahead of competing globals and swallows a wrong continuation", () => {
-      const { global, run } = setup("Ctrl+K C", ["Ctrl+K", "Ctrl+K Ctrl+C", "Ctrl+X", "Ctrl+Y Ctrl+X"]);
+    it("completes a menu chord ahead of competing globals and dismisses for a completed global chord", () => {
+      const { global, run, dismiss } = setup("Ctrl+K C", ["Ctrl+K", "Ctrl+K Ctrl+C", "Ctrl+X", "Ctrl+Y Ctrl+X"]);
       ctrl("k");
       ctrl("c");
       expect(run).toHaveBeenCalledOnce();
@@ -987,8 +989,36 @@ describe("keymap", () => {
       expect(ctrl("x").defaultPrevented).toBe(true);
       expect(global).not.toHaveBeenCalled();
       ctrl("y");
+      expect(dismiss).not.toHaveBeenCalled();
       ctrl("x");
       expect(global).toHaveBeenCalledOnce();
+      expect(dismiss).toHaveBeenCalledOnce();
+    });
+
+    it("keeps the menu when the action registry declines a global match", () => {
+      // Keyboard dispatch supplies this context for popups, while action execution rechecks its own context.
+      setContext("popupOpen", true);
+      try {
+        const { global, dismiss } = setup("Ctrl+F8", ["Ctrl+F9"], "suspendEditorKeys");
+        expect(ctrl("F9").defaultPrevented).toBe(true);
+        expect(global).not.toHaveBeenCalled();
+        expect(dismiss).not.toHaveBeenCalled();
+      } finally {
+        clearContext("popupOpen");
+      }
+    });
+
+    it("dismisses after a global double Shift shortcut", () => {
+      const { global, dismiss } = setup("Ctrl+F8", ["Shift Shift"]);
+      const tap = () => {
+        ctrl("Shift", { ctrlKey: false, shiftKey: true });
+        window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift" }));
+      };
+      tap();
+      expect(dismiss).not.toHaveBeenCalled();
+      tap();
+      expect(global).toHaveBeenCalledOnce();
+      expect(dismiss).toHaveBeenCalledOnce();
     });
 
     it("cancels a menu chord on Escape, scope loss and timeout", () => {
