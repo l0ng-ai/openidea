@@ -69,8 +69,7 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     refold();
   };
   const cells = session.cells();
-  const outlineNodes = tabId ? notebookOutlineNodes(cells) : [];
-  const outlineKey = JSON.stringify(outlineNodes.map((node) => [node.id, node.label]));
+  const outlineKey = tabId ? JSON.stringify(cells.map((cell, index) => [cell.id, cellOutlineLabel(cell, index)])) : "";
   const active = cells.find((cell) => cell.id === selected) ?? cells.find((cell) => cell.cellType === "code");
   const invoke = useCallback(
     (work: Promise<unknown>) => {
@@ -114,10 +113,10 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     if (!tabId || publishedOutline.current === outlineKey) return;
     publishedOutline.current = outlineKey;
     setEditorOutline(tabId, {
-      nodes: outlineNodes,
+      nodes: notebookOutlineNodes(session.cells()),
       navigate: (id, focus = true) => session.reveal(id, undefined, "start", { target: "cell", view, focus }),
     });
-  }, [tabId, outlineKey, outlineNodes, session, view]);
+  }, [tabId, outlineKey, session, view]);
   useEffect(() => {
     if (!tabId) return;
     return () => {
