@@ -82,12 +82,13 @@ export function expandHomePath(raw: string, home?: string | null): string | null
   return base === "/" ? `/${rest}` : `${base}/${rest}`;
 }
 
-/** Explicit Markdown links can also name files with spaces or non-ASCII names. */
+/** Explicit Markdown links can also name files with spaces, non-ASCII names, or local `file://` URLs. */
 export function fileHref(href: string, cwd: string, home?: string | null): PathLink | null {
   if (!href || href.startsWith("#")) return null;
+  const raw = href.replace(/^file:\/\/(?:localhost)?(?=\/)/i, "");
   let decoded: string;
   try {
-    decoded = decodeURIComponent(href);
+    decoded = decodeURIComponent(raw);
   } catch {
     return null;
   }
