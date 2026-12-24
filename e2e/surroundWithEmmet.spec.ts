@@ -44,6 +44,6 @@ test("Surround with Live Template › Emmet turns the selected lines into a list
   expect(await text()).toBe(
     'const menu = (\n  <nav>\n    <ul>\n      <li className="item">Home</li>\n      <li className="item">About</li>\n    </ul>\n  </nav>\n);\n',
   );
-  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("Meta+z");
   expect(await text()).toBe(doc);
 });

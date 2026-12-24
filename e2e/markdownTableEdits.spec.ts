@@ -33,7 +33,7 @@ test("Alt+Enter edits the columns and rows of a Markdown table", async ({ workbe
   await expect(lines).toHaveText(["|     | b   |", "| --- | --- |", "|     | 2   |", "|     | 4   |", ""]);
   await run("Remove row");
   await expect(lines).toHaveText(["|     | b   |", "| --- | --- |", "|     | 4   |", ""]);
-  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("Meta+z");
   await expect(lines).toHaveText(["|     | b   |", "| --- | --- |", "|     | 2   |", "|     | 4   |", ""]);
   await run("Move column right");
   await expect(lines).toHaveText(["| b   |     |", "| --- | --- |", "| 2   |     |", "| 4   |     |", ""]);
