@@ -156,6 +156,6 @@ test("Alt+Enter converts a CSS color between hex, rgb() and hsl()", async ({ wor
     await expect(editor).toContainText(text);
     await expect(editor).toBeFocused();
   }
-  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("Meta+z");
   await expect(editor).toContainText("a { color: rgba(102, 51, 153, 0.5); }");
 });

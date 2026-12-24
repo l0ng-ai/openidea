@@ -2497,8 +2497,10 @@ pub async fn vcs_git_version(host: &Host, window: &str, path: String) -> IdeResu
 
 /// The auto-detected git executable (shown as the field's placeholder).
 #[command(trust = always)]
-pub fn vcs_detected_git() -> Option<String> {
-    ide_vcs::detected_git_executable().map(|p| p.to_string_lossy().into_owned())
+pub async fn vcs_detected_git() -> Option<String> {
+    crate::ops::blocking_value(|| ide_vcs::detected_git_executable().map(|p| p.to_string_lossy().into_owned()))
+        .await
+        .unwrap_or_default()
 }
 
 /// `git config --get <key>` in the project repository; `None` when unset.

@@ -202,6 +202,128 @@ def test_parse():
     expect(out).toContain("class TestTaskList:");
   });
 
+  it("leaves a star import alone and imports the name below it", () => {
+    const text = `from m import *\n\n\ndef test_x():\n    pass\n`;
+    const out = apply(text, pytestStubEdit(text, "m", pick("parse"))!);
+    expect(out.startsWith("from m import *\nfrom m import parse\n\n\ndef test_x():")).toBe(true);
+  });
+
+  it("does not add names to the statement after a `;`", () => {
+    const text = `from m import other; LIMIT = 1\n\n\ndef test_x():\n    pass\n`;
+    const out = apply(text, pytestStubEdit(text, "m", pick("parse"))!);
+    expect(out.startsWith("from m import other; LIMIT = 1\nfrom m import parse\n")).toBe(true);
+  });
+
+  it("reads every import of a line joined by `;`", () => {
+    const text = `from os import sep; from m import parse\n`;
+    expect(apply(text, pytestStubEdit(text, "m", pick("parse"))!)).toBe(
+      `${text}\n\ndef test_parse():\n    assert False\n`,
+    );
+  });
+
+  it("does not take a docstring line for an import", () => {
+    const text = `"""Tests.\n\nfrom m import other\nimport this module first\n"""\n\n\ndef test_x():\n    pass\n`;
+    const out = apply(text, pytestStubEdit(text, "m", pick("parse"))!);
+    expect(
+      out.startsWith(`${text.slice(0, text.indexOf("\n\n\ndef"))}\n\nfrom m import parse\n\n\ndef test_x():`),
+    ).toBe(true);
+  });
+
+  it("puts the first import below a docstring in parentheses or with an escaped quote", () => {
+    for (const doc of [`("""Tests."""\n "More.")`, `"""Say \\"""hi\\"""\nthere."""`, `'It\\'s a test'`]) {
+      const text = `${doc}\n\nx = 1\n`;
+      const out = apply(text, pytestStubEdit(text, "m", pick("parse"))!);
+      expect(out.startsWith(`${doc}\n\nfrom m import parse\n`)).toBe(true);
+    }
+  });
+
+  it("puts the first import above a statement that only starts with a string", () => {
+    const text = `"a b".split()\n`;
+    expect(apply(text, pytestStubEdit(text, "m", pick("parse"))!).startsWith(`from m import parse\n\n\n"a b"`)).toBe(
+      true,
+    );
+  });
+
+  it("adds a method below a multi-line string that reaches the first column", () => {
+    const text = `from m import TaskList
+
+
+class TestTaskList:
+    def test_add(self):
+        text = """
+# title
+def test_pending():
+class TestOther:
+"""
+        assert TaskList().add(text)
+
+
+def test_x():
+    pass
+`;
+    const out = apply(text, pytestStubEdit(text, "m", pick("TaskList.pending"))!);
+    expect(out).toBe(text.replace("add(text)\n", "add(text)\n\n    def test_pending(self):\n        assert False\n"));
+  });
+
+  it("adds a method to a class whose bases or last call close in the first column", () => {
+    const text = `from m import TaskList
+
+
+class TestTaskList(
+    Base,
+):
+    def test_add(self):
+        check(
+    "a",
+)
+`;
+    const out = apply(text, pytestStubEdit(text, "m", pick("TaskList.pending"))!);
+    expect(out).toBe(`${text}\n    def test_pending(self):\n        assert False\n`);
+  });
+
+  it("does not take a test named in a string for an existing one", () => {
+    const text = `from m import parse\n\nSOURCE = """\ndef test_parse():\n    pass\n"""\n`;
+    expect(apply(text, pytestStubEdit(text, "m", pick("parse"))!)).toBe(
+      `${text}\n\ndef test_parse():\n    assert False\n`,
+    );
+  });
+
+  it("still sees the tests below a bracket that isn't closed", () => {
+    const text = `from m import TaskList\n\nx = foo(\n\nclass TestTaskList:\n    y = [\n    def test_add(self):\n        pass\n`;
+    expect(pytestStubEdit(text, "m", pick("TaskList.add"))).toBeNull();
+  });
+
+  it("ends a class at the code below it when a bracket above isn't closed", () => {
+    // An f-string that reuses its quotes (Python 3.12) looks like one: the `#` starts no comment.
+    for (const call of ["foo(", `foo(f"{"#".join(x)}")`]) {
+      const cls = `from m import TaskList\n\n\nclass TestTaskList:\n    def test_add(self):\n        ${call}\n`;
+      const text = `${cls}\nx = 1\ny = 2\n`;
+      expect(apply(text, pytestStubEdit(text, "m", pick("TaskList.pending"))!)).toBe(
+        `${cls}\n    def test_pending(self):\n        assert False\n\nx = 1\ny = 2\n`,
+      );
+    }
+  });
+
+  it("reads the names of an import whose bracket isn't closed, and adds nothing inside it", () => {
+    const text = `from m import (\n    parse,\n\ndef test_x():\n    pass\n`;
+    expect(apply(text, pytestStubEdit(text, "m", pick("parse"))!)).toBe(
+      `${text}\n\ndef test_parse():\n    assert False\n`,
+    );
+    const more = apply(text, pytestStubEdit(text, "m", pick("TaskList.add"))!);
+    expect(more.startsWith("from m import (\n    parse,\nfrom m import TaskList\n\ndef test_x")).toBe(true);
+  });
+
+  it("still sees the tests below a triple quote that isn't closed", () => {
+    const text = `from m import parse\n\nx = """abc\n\ndef test_parse():\n    pass\n`;
+    expect(pytestStubEdit(text, "m", pick("parse"))).toBeNull();
+  });
+
+  it("reads a long leading string at once", () => {
+    const text = `"${"a".repeat(5000)}".split()\n`;
+    const out = apply(text, pytestStubEdit(text, "m", pick("parse"))!);
+    expect(out.startsWith(`from m import parse\n\n\n"aaa`)).toBe(true);
+  });
+
   it("is null when every chosen test exists", () => {
     const text = `from m import parse\n\n\ndef test_parse():\n    pass\n`;
     expect(pytestStubEdit(text, "m", pick("parse"))).toBeNull();

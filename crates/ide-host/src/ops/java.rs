@@ -10,10 +10,10 @@ use super::build::{load, with_profiles, workspace};
 use cache::LaunchEvents;
 use ide_build::BuildModel;
 use ide_build::compile::{self, BuildEvent};
-use ide_build::jbuild::{Built, JavaBuild, JavaBuildService, LaunchOutputs, Target};
+use ide_build::jbuild::{Built, JavaBuild, JavaBuildService, LaunchOutputs, SourceSet, Target, java_sources};
 use ide_core::error::ErrorKind;
 use ide_core::settings::Settings;
-use ide_core::{CancellationToken, IdeError, IdeResult, RequestId};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath, RequestId};
 use ide_lsp::jdtls::{JavaBuildStatus, JavaLaunchInfo};
 use ide_run::BuildPolicy;
 use std::path::{Path, PathBuf};
@@ -1218,6 +1218,248 @@ fn jshell_launch(
     Ok(Some(JshellLaunch { program: program.to_string_lossy().into_owned(), class_path }))
 }
 
+/// What [`java_javadoc`] documents and where to.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct JavadocRequest {
+    /// The module, as `java_resolve_launch` took it, and what it resolved.
+    pub module: PathBuf,
+    pub test: bool,
+    pub java: PathBuf,
+    pub class_paths: Vec<String>,
+    pub module_paths: Vec<String>,
+    /// The module's source folders, and the folders inside them to leave out, unless its build tells.
+    pub source_roots: Vec<PathBuf>,
+    pub excluded: Vec<PathBuf>,
+    /// Absolute, relative to the project, or in the home folder (`~/…`).
+    pub output: PathBuf,
+    /// More `javadoc` options.
+    pub args: Vec<String>,
+}
+
+/// How to run `javadoc`: see [`java_javadoc`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct JavadocLaunch {
+    pub program: String,
+    pub args: Vec<String>,
+    /// Java files to document; nothing is prepared when there are none.
+    pub sources: u32,
+    /// The start page of the documentation.
+    pub index: IpcPath,
+}
+
+/// The `javadoc` of the JDK whose launcher is `java` with an `@argfile` naming the module's sources
+/// and classpath, or `None` when that Java has no `javadoc` (a JRE). Gradle may run to tell them;
+/// cancellable with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn java_javadoc(
+    host: &Host,
+    window: &str,
+    options: JavadocRequest,
+    request: RequestId,
+) -> IdeResult<Option<JavadocLaunch>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
+    let result = host
+        .blocking(move || {
+            let resolve = |path: &PathBuf| ide_core::project_roots::resolve(&project.root, path);
+            let module = resolve(&options.module);
+            let Some(program) = javadoc_program(&options.java) else { return Ok(None) };
+            let scope = workspace::scope_for(&project, &module)?;
+            let model = load_launch_model(&scope);
+            let service = ServiceBuild {
+                service: &service,
+                data_dir: &data_dir,
+                root: &scope.root,
+                cache: &scope.cache,
+                settings: &scope.settings,
+                model: &model,
+            };
+            // The record is current only while the IDE's Java build is what builds the module.
+            let recorded = (served_by_service(&scope.root, &model, &scope.settings, &module)
+                && !compile::launch_has_non_java_sources(&scope.root, &model, &module, options.test))
+            .then(|| service.with(&module, |build| build.recorded_source_sets(&module, options.test)).flatten())
+            .flatten();
+            let sets = match recorded {
+                Some(sets) => sets,
+                None => {
+                    let scopes = if options.test { &[false, true][..] } else { &[false] };
+                    let set = |&test| {
+                        compile::gradle_source_set(&scope.root, &model, &module, test, &scope.cache, &cancel)
+                    };
+                    match scopes.iter().map(set).collect() {
+                        Ok(sets) => sets,
+                        Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
+                        Err(e) => {
+                            tracing::info!(module = %module.display(), "Javadoc takes the marked folders: {}", e.message);
+                            Vec::new()
+                        }
+                    }
+                }
+            };
+            let mut sources = JavadocSources::of(&sets, &cancel)?;
+            if sources.files.is_empty() {
+                let mut roots: Vec<PathBuf> = options.source_roots.iter().map(resolve).collect();
+                if roots.is_empty() {
+                    roots.push(module.join("src"));
+                }
+                sources.find(roots, &options.excluded.iter().map(resolve).collect::<Vec<_>>(), &cancel)?;
+            }
+            if sources.encoding.is_none() {
+                sources.encoding = sources.files.first().map(|file| source_encoding(&project.documents, file));
+            }
+            let options =
+                JavadocRequest { output: super::coverage::output_dir(&project.root, &options.output)?, ..options };
+            let mut launch = javadoc_launch(&program, options, sources, &ide_run::java_cmdline::default_temp_dir()?)?;
+            if launch.sources > 0 {
+                let output = launch.index.parent().unwrap_or(&launch.index);
+                launch.index = super::coverage::browsable(&project.root, output)?.join("index.html").into();
+            }
+            Ok(Some(launch))
+        })
+        .await;
+    host.end_request(request);
+    result
+}
+
+fn javadoc_program(java: &Path) -> Option<PathBuf> {
+    let program = java.with_file_name(format!("javadoc{}", std::env::consts::EXE_SUFFIX));
+    (java.is_absolute() && program.is_file()).then_some(program)
+}
+
+/// The Java files of a module and what its compiler needs to read them.
+#[derive(Default)]
+struct JavadocSources {
+    files: Vec<PathBuf>,
+    roots: Vec<PathBuf>,
+    /// The compile classpath. A launch leaves out what only the compiler needs, such as Gradle's
+    /// `compileOnly`; the sources import it, and `javadoc` writes nothing when an import can't be resolved.
+    class_paths: Vec<String>,
+    encoding: Option<String>,
+}
+
+impl JavadocSources {
+    fn of(sets: &[SourceSet], cancel: &CancellationToken) -> IdeResult<Self> {
+        let mut out = Self::default();
+        for set in sets {
+            out.files.extend(java_sources(set, cancel)?);
+            out.roots.extend(set.source_roots.iter().filter(|r| r.is_dir()).cloned());
+            append_unique_class_paths(
+                &mut out.class_paths,
+                set.classpath.iter().map(|p| p.to_string_lossy().into_owned()),
+            );
+            out.encoding = out.encoding.or_else(|| set.compiler.as_ref()?.encoding.clone());
+        }
+        // Gradle's test source set repeats the main folders.
+        for paths in [&mut out.files, &mut out.roots] {
+            paths.sort();
+            paths.dedup();
+        }
+        Ok(out)
+    }
+
+    /// Takes the files under `roots`, except those of the `excluded` folders nested in them.
+    fn find(&mut self, roots: Vec<PathBuf>, excluded: &[PathBuf], cancel: &CancellationToken) -> IdeResult<()> {
+        let found = Self::of(&[SourceSet { source_roots: roots, ..Default::default() }], cancel)?;
+        let depth = |file: &Path, dirs: &[PathBuf]| {
+            dirs.iter().filter(|d| file.starts_with(d)).map(|d| d.components().count()).max()
+        };
+        self.files = found.files.into_iter().filter(|f| depth(f, excluded) <= depth(f, &found.roots)).collect();
+        self.roots = found.roots;
+        Ok(())
+    }
+}
+
+fn javadoc_launch(
+    program: &Path,
+    options: JavadocRequest,
+    sources: JavadocSources,
+    temp_dir: &Path,
+) -> std::io::Result<JavadocLaunch> {
+    let JavadocRequest { mut class_paths, mut module_paths, mut args, output, .. } = options;
+    // Test classes are no part of the module and need libraries it doesn't read.
+    if options.test {
+        append_unique_class_paths(&mut class_paths, std::mem::take(&mut module_paths));
+    }
+    let modular = !module_paths.is_empty();
+    // A module finds what it requires on the module path alone.
+    let compile_paths: Vec<String> = sources.class_paths.into_iter().filter(|p| !class_paths.contains(p)).collect();
+    append_unique_class_paths(if modular { &mut module_paths } else { &mut class_paths }, compile_paths);
+    // The options of the argfile replace the same ones before it.
+    append_unique_class_paths(&mut class_paths, take_paths(&mut args, &["-classpath", "-cp", "--class-path"]));
+    append_unique_class_paths(&mut module_paths, take_paths(&mut args, &["--module-path", "-p"]));
+    // `javadoc` would find the `module-info.java` there, and read no classpath for the module.
+    let source_roots = sources.roots.iter().filter(|r| modular || !r.join("module-info.java").is_file());
+    let mut source_paths: Vec<String> = source_roots.map(|p| p.to_string_lossy().into_owned()).collect();
+    append_unique_class_paths(&mut source_paths, take_paths(&mut args, &["-sourcepath", "--source-path"]));
+
+    let mut files = sources.files;
+    if !modular {
+        files.retain(|file| !file.ends_with("module-info.java"));
+    }
+    let mut launch = JavadocLaunch {
+        program: program.to_string_lossy().into_owned(),
+        args,
+        sources: files.len() as u32,
+        index: output.join("index.html").into(),
+    };
+    if files.is_empty() {
+        return Ok(launch);
+    }
+
+    // JDK 8 doesn't create it.
+    std::fs::create_dir_all(&output)?;
+    let mut args = vec!["-d".to_owned(), output.to_string_lossy().into_owned()];
+    // The built-in web server serves pages as UTF-8; `javadoc` writes them in the sources' encoding.
+    let encoding = sources.encoding.as_deref().unwrap_or("UTF-8");
+    for (option, value) in [("-encoding", encoding), ("-docencoding", "UTF-8"), ("-charset", "UTF-8")] {
+        if !launch.args.iter().any(|a| a == option) {
+            args.extend([option.to_owned(), value.to_owned()]);
+        }
+    }
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    for (option, paths) in
+        [("-classpath", &class_paths), ("--module-path", &module_paths), ("-sourcepath", &source_paths)]
+    {
+        if !paths.is_empty() {
+            args.extend([option.to_owned(), paths.join(separator)]);
+        }
+    }
+    args.extend(files.iter().map(|p| p.to_string_lossy().into_owned()));
+    let text = ide_run::java_cmdline::argfile_text(&args);
+    // Before JDK 18 the argfile is read in the platform's charset.
+    if !text.is_ascii() {
+        launch.args.insert(0, "-J-Dfile.encoding=UTF-8".to_owned());
+    }
+    let file = ide_run::java_cmdline::write_argfile(&text, temp_dir)?;
+    launch.args.push(format!("@{}", file.display()));
+    Ok(launch)
+}
+
+/// Removes the path option called one of `names` from `args`: its entries.
+fn take_paths(args: &mut Vec<String>, names: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let joined = args[i].split_once('=').filter(|(name, _)| name.starts_with("--") && names.contains(name));
+        let value = if let Some((_, value)) = joined {
+            let value = value.to_owned();
+            args.remove(i);
+            value
+        } else if names.contains(&args[i].as_str()) && i + 1 < args.len() {
+            args.drain(i..i + 2).nth(1).unwrap_or_default()
+        } else {
+            i += 1;
+            continue;
+        };
+        out.extend(std::env::split_paths(&value).map(|p| p.to_string_lossy().into_owned()));
+    }
+    out
+}
+
 /// The JVM of OpenIDEA's JUnit runner for the module at `module`, given its resolved test classpath:
 /// the classpath with the runner and `junit-platform-launcher` of the engine's version (unless the
 /// classpath has one, or has JUnit 4 alone; from the engine's repository, else downloaded once from
@@ -1406,6 +1648,155 @@ mod tests {
         let long = vec!["a.jar"; 40_000 / at("a.jar").len()];
         let jar = launch(&java, &long, true).unwrap().class_path;
         assert!(jar.ends_with(".jar") && Path::new(&jar).is_file(), "{jar}");
+    }
+
+    /// A module with sources in `<dir>/src`, and the request to document it into `<dir>/docs/api`.
+    fn javadoc_module(dir: &Path) -> (JavadocRequest, JavadocSources) {
+        for file in ["src/module-info.java", "src/a/A.java", "src/a/a.txt", "src/gen/G.java", "src/gen/in/I.java"] {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let mut sources = JavadocSources { encoding: Some("GBK".into()), ..Default::default() };
+        let roots = vec![dir.join("src"), dir.join("src/gen/in")];
+        sources.find(roots, &[dir.join("src/gen")], &CancellationToken::new()).unwrap();
+        let options =
+            JavadocRequest { output: dir.join("docs/api"), args: vec!["-protected".into()], ..Default::default() };
+        (options, sources)
+    }
+
+    /// [`javadoc_launch`] and the arguments it put into the argfile.
+    fn prepare_javadoc(options: JavadocRequest, sources: JavadocSources, dir: &Path) -> (JavadocLaunch, Vec<String>) {
+        let launch = javadoc_launch(Path::new("javadoc"), options, sources, &dir.join("tmp")).unwrap();
+        let file = launch.args.last().unwrap().strip_prefix('@').unwrap();
+        let text = std::fs::read_to_string(file).unwrap();
+        let args = text.lines().map(|l| l.trim_matches('"').replace("\\\\", "\\")).collect();
+        (launch, args)
+    }
+
+    /// The value of `option` among `args`.
+    fn value_of<'a>(args: &'a [String], option: &str) -> Option<&'a str> {
+        Some(&args[args.iter().position(|a| a == option)? + 1])
+    }
+
+    fn joined(paths: &[&str]) -> String {
+        paths.join(if cfg!(windows) { ";" } else { ":" })
+    }
+
+    #[test]
+    fn javadoc_documents_the_modules_sources_with_its_compile_classpath() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = ide_core::canonicalize(dir.path()).unwrap();
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let (options, mut sources) = javadoc_module(&dir);
+        sources.class_paths = vec!["run.jar".into(), "compile-only.jar".into()];
+        let options = JavadocRequest { class_paths: vec!["classes".into(), "run.jar".into()], ..options };
+        let (launch, args) = prepare_javadoc(options, sources, &dir);
+        assert_eq!((launch.sources, launch.args.len()), (2, 2));
+        assert_eq!(launch.args[0], "-protected");
+        assert_eq!(launch.index, dir.join("docs/api").join("index.html"));
+        assert!(dir.join("docs/api").is_dir());
+        let class_path = joined(&["classes", "run.jar", "compile-only.jar"]);
+        let expected = [
+            ["-d", &at("docs/api")],
+            ["-encoding", "GBK"],
+            ["-docencoding", "UTF-8"],
+            ["-charset", "UTF-8"],
+            ["-classpath", &class_path],
+            // Without `module-info.java` and its folder: the module has no module path.
+            ["-sourcepath", &at("src/gen/in")],
+            [&at("src/a/A.java"), &at("src/gen/in/I.java")],
+        ];
+        assert_eq!(args, expected.concat());
+    }
+
+    #[test]
+    fn javadoc_keeps_the_options_the_user_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (options, sources) = javadoc_module(dir.path());
+        let typed = ["-encoding", "UTF-8", "-cp", "mine.jar", "--module-path=mods", "-quiet", "-classpath"];
+        let options =
+            JavadocRequest { class_paths: vec!["classes".into()], args: typed.map(String::from).to_vec(), ..options };
+        let (launch, args) = prepare_javadoc(options, sources, dir.path());
+        assert_eq!(launch.args[..4], ["-encoding", "UTF-8", "-quiet", "-classpath"]);
+        assert_eq!(value_of(&args, "-encoding"), None);
+        assert_eq!(value_of(&args, "-classpath"), Some(&*joined(&["classes", "mine.jar"])));
+        assert_eq!(value_of(&args, "--module-path"), Some("mods"));
+    }
+
+    #[test]
+    fn javadoc_reads_a_java_module_unless_its_tests_are_documented() {
+        let dir = tempfile::tempdir().unwrap();
+        let module_info = |args: &[String]| args.iter().any(|a| a.ends_with("module-info.java"));
+        let request = || {
+            let (options, mut sources) = javadoc_module(dir.path());
+            sources.class_paths = vec!["classes".into(), "static.jar".into(), "junit.jar".into()];
+            let (class_paths, module_paths) = (vec!["junit.jar".into()], vec!["classes".into()]);
+            (JavadocRequest { class_paths, module_paths, ..options }, sources)
+        };
+        let (options, sources) = request();
+        let (_, args) = prepare_javadoc(options, sources, dir.path());
+        assert!(module_info(&args));
+        assert_eq!(value_of(&args, "-classpath"), Some("junit.jar"));
+        assert_eq!(value_of(&args, "--module-path"), Some(&*joined(&["classes", "static.jar"])));
+        let roots = ["src", "src/gen/in"].map(|r| dir.path().join(r).to_string_lossy().into_owned());
+        assert_eq!(value_of(&args, "-sourcepath"), Some(&*joined(&[&roots[0], &roots[1]])));
+
+        let (options, sources) = request();
+        let (_, args) = prepare_javadoc(JavadocRequest { test: true, ..options }, sources, dir.path());
+        assert!(!module_info(&args));
+        assert_eq!(value_of(&args, "-classpath"), Some(&*joined(&["junit.jar", "classes", "static.jar"])));
+        assert_eq!(value_of(&args, "--module-path"), None);
+        assert_eq!(value_of(&args, "-sourcepath"), Some(&*roots[1]));
+    }
+
+    #[test]
+    fn javadoc_takes_the_source_sets_of_the_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = ide_core::canonicalize(dir.path()).unwrap();
+        javadoc_module(&dir);
+        let set = |classpath: &str, encoding: Option<&str>| SourceSet {
+            source_roots: vec![dir.join("src"), dir.join("gone")],
+            classpath: vec![classpath.into()],
+            compiler: Some(ide_build::jbuild::CompilerConfig {
+                encoding: encoding.map(Into::into),
+                excludes: vec!["gen/**".into(), "module-info.java".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sets = [set("main.jar", None), set("test.jar", Some("ISO-8859-1"))];
+        let sources = JavadocSources::of(&sets, &CancellationToken::new()).unwrap();
+        assert_eq!(sources.files, [dir.join("src/a/A.java")]);
+        assert_eq!(sources.roots, [dir.join("src")]);
+        assert_eq!(sources.class_paths, ["main.jar", "test.jar"]);
+        assert_eq!(sources.encoding.as_deref(), Some("ISO-8859-1"));
+    }
+
+    #[test]
+    fn javadoc_needs_a_jdk_and_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("jdk/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join(format!("javadoc{}", std::env::consts::EXE_SUFFIX));
+        assert_eq!(javadoc_program(&bin.join("java")), None, "a JRE has no javadoc");
+        std::fs::write(&program, "").unwrap();
+        assert_eq!(javadoc_program(&bin.join("java")), Some(program));
+        assert_eq!(javadoc_program(Path::new("java")), None, "no JDK was found");
+
+        let options = JavadocRequest { output: dir.path().join("docs"), ..Default::default() };
+        let launch = javadoc_launch(Path::new("javadoc"), options, JavadocSources::default(), dir.path()).unwrap();
+        assert_eq!(launch.sources, 0);
+        assert!(!dir.path().join("docs").exists());
+    }
+
+    #[test]
+    fn javadoc_reads_an_argfile_with_other_than_ascii_paths_as_utf_8() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().join("é");
+        let (options, sources) = javadoc_module(&dir);
+        let (launch, _) = prepare_javadoc(options, sources, &dir);
+        assert_eq!(launch.args[..2], ["-J-Dfile.encoding=UTF-8", "-protected"]);
     }
 
     #[test]
@@ -2275,4 +2666,4 @@ fn java_string_literal(s: &str) -> String {
     out
 }
 
-ide_command::domain!(java: java_build_workspace, java_debug_adapter, java_debug_server, java_jshell, java_junit_runner, java_library_constants, java_project_name, java_resolve_launch);
+ide_command::domain!(java: java_build_workspace, java_debug_adapter, java_debug_server, java_javadoc, java_jshell, java_junit_runner, java_library_constants, java_project_name, java_resolve_launch);

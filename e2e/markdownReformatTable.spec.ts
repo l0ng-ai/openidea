@@ -25,6 +25,6 @@ test("Alt+Enter reformats the Markdown table at the caret", async ({ workbench: 
     "",
   ]);
   await expect(editor).toBeFocused();
-  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("Meta+z");
   await expect(editor.locator(".cm-line")).toHaveText(["|Name|Count|", "|-|-:|", "|apples|3|", ""]);
 });

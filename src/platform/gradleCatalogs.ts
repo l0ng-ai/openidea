@@ -89,11 +89,13 @@ export function catalogDeclarations({ code, literals }: Settings) {
       add(literals[Number(outer[1])], catalogs);
       continue;
     }
-    const child = /(?:\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*"(\d+)"\s*\)|\b(\w+))\s*\{/g;
+    // `create("tools") {`, Kotlin's `val tools by creating {`, Groovy's `tools {`.
+    const child =
+      /(?:\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*"(\d+)"\s*\)|\bval\s+(\w+)\s*(?::\s*[\w.]+(?:<[\w.]+>)?\s*)?\bby\s+(?:creating|registering|getting|existing)|\b(\w+))\s*\{/g;
     for (let m = child.exec(catalogs); m; m = child.exec(catalogs)) {
       const body = block(catalogs, child.lastIndex - 1);
       child.lastIndex += body.length;
-      add(m[2] ?? literals[Number(m[1])], body);
+      add(m[2] ?? m[3] ?? literals[Number(m[1])], body);
     }
   }
   const rename = /\bdefaultLibrariesExtensionName\s*(?:=|\.set\s*\()\s*"(\d+)"/.exec(code);
@@ -141,7 +143,22 @@ function mapsSubproject({ code, literals }: Settings, root: string, script: stri
   return false;
 }
 
-export async function enclosingBuild(script: string, root: string): Promise<{ dir: string; settings: Settings }> {
+export interface GradleBuild {
+  dir: string;
+  settings: Settings;
+}
+
+/** Whether the build in `dir` is part of `outer`: its `buildSrc`, or one its settings include by a literal path. */
+export function includesBuild(outer: GradleBuild, dir: string): boolean {
+  if (join(outer.dir, "buildSrc") === dir) return true;
+  const { code, literals } = outer.settings;
+  return [...code.matchAll(/\bincludeBuild\b((?:(?!\bincludeBuild\b)[^"{};])*)"(\d+)"(?!\s*\+)/g)].some((m) => {
+    const path = literalPath(m[1]!, literals[Number(m[2])]!);
+    return path !== null && join(outer.dir, path) === dir;
+  });
+}
+
+export async function enclosingBuild(script: string, root: string): Promise<GradleBuild> {
   let dir = dirname(script);
   for (;;) {
     // oxlint-disable-next-line no-await-in-loop -- search nearest settings first

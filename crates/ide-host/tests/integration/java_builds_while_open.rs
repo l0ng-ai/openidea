@@ -125,6 +125,36 @@ async fn a_single_build_coming_or_going_keeps_each_file_on_one_java_analyzer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_of_an_unlinked_build_leaves_the_java_analyzer_the_others_share() {
+    for (build, key, unlinked, linked) in [
+        (BUILDS[0], "languages.java.maven.unlinkedProjects", r#"["a/pom.xml"]"#, "[]"),
+        (BUILDS[1], "languages.java.gradle.linkedProjects", r#"["b", "c"]"#, r#"["a", "b", "c"]"#),
+    ] {
+        let (_temp, root, host, analyzer) = open_with(build, &["a", "b", "c"]).await;
+        for dir in ["b", "c"] {
+            open_file(&host, &root.join(dir).join("Main.java")).await;
+        }
+        assert_eq!(starts(&analyzer), std::slice::from_ref(&root));
+        let set = async |value: &str| {
+            let (host, value) = (host.clone(), value.to_owned());
+            ops::project::settings_set(&host, "main", SettingsScope::Project, key.into(), value).await.unwrap();
+        };
+        set(unlinked).await;
+        eventually("an own server", || starts(&analyzer) == [root.clone(), root.join("a")]).await;
+        settle().await;
+        assert_eq!(attached(&host), [1, 1, 1], "{key}");
+        assert_eq!(servers(&host), 2, "{key}");
+
+        set(linked).await;
+        eventually("the own server to stop", || servers(&host) == 1).await;
+        settle().await;
+        assert_eq!(attached(&host), [1, 1, 1], "{key}");
+        assert_eq!(starts(&analyzer), [root.clone(), root.join("a")], "the shared one kept running");
+        host.close_project("main");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ignored_build_leaves_the_shared_java_analyzer_when_removed() {
     let build = BUILDS[0];
     let (_temp, root, host, analyzer) = open_with(build, &["a"]).await;

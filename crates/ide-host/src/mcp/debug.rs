@@ -12,7 +12,8 @@
 
 use super::page::{OFFSET, Page};
 use super::run::configs::{
-    ExecutionTarget, apply_overrides, config_from_code_location, confirmation_detail, execution_target, load_configs,
+    ExecutionTarget, apply_overrides, config_from_code_location, confirmation_detail, execution_target, launch_dir,
+    load_configs, own_configs,
 };
 use super::tool::{Call, Output, Param, ParamType, Tool};
 use crate::ops;
@@ -218,14 +219,15 @@ for a background project without one). Program output goes to the Debug console,
                 execution_target(call.opt_str("configurationName")?, call.opt_str("filePath")?, call.opt_i64("line")?)?;
             let envs = call.args.get("envs").filter(|v| !v.is_null()).map(|_| call.str_map("envs")).transpose()?;
             let configs = load_configs(&call).await?;
+            let own = own_configs(&call, &configs);
             let mut config = match &target {
-                ExecutionTarget::ByName(name) => configs
+                ExecutionTarget::ByName(name) => own
                     .iter()
                     .find(|c| c.name == *name)
                     .cloned()
                     .ok_or_else(|| IdeError::not_found(format!("run configuration `{name}` not found")))?,
                 ExecutionTarget::ByContext(file, line) => {
-                    config_from_code_location(&call, configs.clone(), file, *line).await?
+                    config_from_code_location(&call, own.clone(), file, *line).await?
                 }
             };
             let stored_env = config.env.clone();
@@ -243,7 +245,7 @@ for a background project without one). Program output goes to the Debug console,
                     config.name
                 )));
             }
-            let cwd = config.cwd.as_deref().map(|p| call.root().join(p)).unwrap_or_else(|| call.root().to_path_buf());
+            let cwd = launch_dir(&call, &mut config);
             let detail = confirmation_detail(&config, &call.display(&cwd), &stored_env, &overrides, &configs);
             call.confirm(&config.name, Some(detail)).await?;
             let config_value = serde_json::to_value(&config).map_err(|e| IdeError::invalid(e.to_string()))?;

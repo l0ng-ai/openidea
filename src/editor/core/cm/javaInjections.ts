@@ -35,7 +35,7 @@ import { SQLDialect, StandardSQL } from "@codemirror/lang-sql";
 import {
   commentFragment,
   commentInjection,
-  languageIdCompletion,
+  commentLanguageData,
   LANGUAGE_IDS,
   type CommentHost,
   type LanguageResolver,
@@ -377,6 +377,12 @@ const JAVA_COMMENTS: CommentHost = {
     contentRanges(literal, input, out);
     return out;
   },
+  embedded: (literal, input) => {
+    for (let node = literal.parent; node && node.name !== "Annotation"; node = node.parent)
+      if (annotationValue(node, input)?.literals.some((l) => l.from === literal.from))
+        return !isScript(literalBounds(literal, input).from, input);
+    return false;
+  },
   own: (id) => (OWN_IDS[id] ? embeddedParsers()[OWN_IDS[id]] : null),
 };
 
@@ -394,6 +400,6 @@ export function javaWithInjections(resolve: LanguageResolver = () => null): Lang
   return new LanguageSupport(language, [
     base.support,
     javaWordChars,
-    language.data.of({ openideaCompletion: languageIdCompletion([...LANGUAGE_IDS, "JPAQL", "HQL", "SpEL"]) }),
+    language.data.of(commentLanguageData(JAVA_COMMENTS, [...LANGUAGE_IDS, "JPAQL", "HQL", "SpEL"])),
   ]);
 }

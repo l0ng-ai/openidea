@@ -10,7 +10,20 @@ const MODIFIER_RE =
   /\.(?:(?:only|skip|todo|concurrent|failing|fails|sequential|fixme|fail|serial|parallel)|(each|for)|(?:skipIf|runIf|todoIf|if)(?=\s*\())\b/y;
 /** Whitespace and comments. */
 const TRIVIA_RE = /(?:\s+|\/\/.*|\/\*[^]*?\*\/)*/y;
-const TITLE_RE = /(['"`])((?:\\.|(?!\1).)*)\1/y;
+const TITLE_RE = /(['"`])((?:\\(?:\r\n|[^])|(?!\1)[^\\\r\n])*)\1/y;
+const ESCAPE_RE = /\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2})|(\r\n|[^]))/g;
+const CHARACTER_ESCAPES: Record<string, string> = {
+  "0": "\0",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+  // An escaped line break continues the literal.
+  "\n": "",
+  "\r\n": "",
+};
 const QUOTED_RE = /"[^"\\\n]*(?:\\[^][^"\\\n]*)*"|'[^'\\\n]*(?:\\[^][^'\\\n]*)*'/y;
 const REGEX_RE = /\/(?![*/])(?:[^\\/[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\//y;
 const CLOSER: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
@@ -87,6 +100,17 @@ function afterTypeArguments(text: string, open: number): number {
   return -1;
 }
 
+/** The value of a string literal, from the text between its quotes. */
+function literalValue(raw: string): string {
+  const value = raw.replace(ESCAPE_RE, (all, braced?: string, unicode?: string, hex?: string, char?: string) => {
+    if (char !== undefined) return CHARACTER_ESCAPES[char] ?? char;
+    const point = parseInt((braced ?? unicode ?? hex)!, 16);
+    return point <= 0x10ffff ? String.fromCodePoint(point) : all;
+  });
+  // Half of a surrogate pair can't be sent to the backend; runners print it as U+FFFD too.
+  return value.replace(/\p{Cs}/gu, "\ufffd");
+}
+
 interface Title {
   /** Offset of the parenthesis opening the call's arguments. */
   open: number;
@@ -125,7 +149,7 @@ function titleOf(text: string, at: number): Title | null {
   let end = offset;
   // `"a long " + "title"`
   while (title) {
-    name += title[2]!.replace(/\\(.)/g, "$1");
+    name += literalValue(title[2]!);
     end = title.index + title[0].length;
     const plus = skipTrivia(text, end);
     title = text[plus] === "+" ? matchAt(TITLE_RE, text, skipTrivia(text, plus + 1)) : null;

@@ -29,6 +29,16 @@ pub fn tools() -> Vec<Tool> {
     ]
 }
 
+/// The data sources of the project the call names. The window connects those of its own project
+/// and the global ones only: an attached project's own need it open in a window of its own.
+fn sources(call: &Call) -> IdeResult<Vec<DataSource>> {
+    let mut sources = call.project().db.sources()?;
+    if call.is_attached() {
+        sources.retain(|source| source.global);
+    }
+    Ok(sources)
+}
+
 /// The connection a tool may use. The id must be exactly one data source's id: `DbManager`
 /// resolves `<id>:<database>` by prefix and takes the first matching entry, so a colon or a
 /// duplicate id could reach an entry other than the one checked here (a plugin-owned source and
@@ -39,7 +49,7 @@ fn connection(call: &Call, id: &str) -> IdeResult<DataSource> {
             "connectionId must be one id from list_database_connections, without a `:database` part",
         ));
     }
-    let mut matches = call.project().db.sources()?.into_iter().filter(|source| source.id == id);
+    let mut matches = sources(call)?.into_iter().filter(|source| source.id == id);
     let Some(source) = matches.next() else {
         return Err(IdeError::not_found(format!("no data source {id}")));
     };
@@ -237,11 +247,8 @@ configured only by a URL is not read here, so its URL does not appear. Global da
 stored app-wide, are listed in every project and carry `\"global\": true`.
 Never returns passwords, secrets, URLs, hosts or user names.",
         |call| async move {
-            call.project.require_trust()?;
-            let connections: Vec<_> = call
-                .project()
-                .db
-                .sources()?
+            call.require_trust()?;
+            let connections: Vec<_> = sources(&call)?
                 .into_iter()
                 .filter(|source| source.plugin_owner.is_none())
                 .map(|source| {
@@ -270,7 +277,7 @@ databases (PostgreSQL, SQL Server, Snowflake, DuckDB) `databases`: the ones in t
 introspection scope. Pass one of them as `database` here and to the other database tools to work in it.
 Needs a trusted project; in Restricted Mode the call is refused.",
         |call| async move {
-            call.project.require_trust()?;
+            call.require_trust()?;
             let connection_id = call.str("connectionId")?;
             let source = connection(&call, &connection_id)?;
             let (target, database) = target(&call, &connection_id, &source).await?;
@@ -303,7 +310,7 @@ Pass `kind` to filter (case-insensitive): `table`, `view`, `materializedView`, `
 `sequence`, `routine` (functions and procedures), or another object kind the database reports. An unknown kind
 returns an empty list. Needs a trusted project; in Restricted Mode the call is refused.",
         |call| async move {
-            call.project.require_trust()?;
+            call.require_trust()?;
             let connection_id = call.str("connectionId")?;
             let schema = call.str("schema")?;
             let kind = call.opt_str("kind")?;
@@ -400,7 +407,7 @@ storage options and partitioning when the database reports them.
 Describing routines, packages and sequences is not supported yet. Needs a trusted project; in
 Restricted Mode the call is refused.",
         |call| async move {
-            call.project.require_trust()?;
+            call.require_trust()?;
             let connection_id = call.str("connectionId")?;
             let schema = call.str("schema")?;
             let object_name = call.str("objectName")?;

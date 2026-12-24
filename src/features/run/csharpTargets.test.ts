@@ -123,6 +123,105 @@ class After {
       [9, ["Generic", "Three"]],
     ]);
   });
+  it.each([
+    ["a verbatim interpolated string ending in a backslash", 'var s = @$"C:\\{Dir}\\";'],
+    ["an interpolated verbatim string ending in a backslash", 'var s = $@"C:\\{Dir}\\";'],
+    ["a verbatim string that starts and ends with quotes", 'var s = @"""a { b""";'],
+    ["a raw string ending in a backslash", 'var s = """C:\\""";'],
+    ["a raw string with a quote and a brace", 'var s = """5" {""";'],
+    ["a raw string that ends with a quote", 'var s = """"{ """a" """";'],
+    ["a raw string of several lines", 'var s = """\n      5" { it\'s\n      """;'],
+    ["a raw string with quotes in an interpolation", 'var s = $"""\n  "a" {(b ? $@" ""{c}""" : "")}\n  """;'],
+    [
+      "a raw string in an interpolation",
+      'Equal($"{{{Parse("""a""")}}}", """b"""); Equal($"{Trim("""a""")}", @"""a""", $"");',
+    ],
+    ["a region named with an apostrophe", "\n#region Bob's {\n#endregion\n"],
+    ["quotes and braces in character literals", "var s = new string('\"', 1) + '\\'' + '{';"],
+  ])("finds the test after %s", (_, body) => {
+    const text = `class Paths {
+  [Fact] public void First() { ${body} }
+  [Fact] public void Second() { Log("it's }"); }
+}
+class After {
+  [Fact] public void Third() {}
+}`;
+    const added = body.split("\n").length - 1;
+    expect(csharpTargets(text).map((t) => [t.line, t.path])).toEqual([
+      [0, ["Paths"]],
+      [1, ["Paths", "First"]],
+      [2 + added, ["Paths", "Second"]],
+      [4 + added, ["After"]],
+      [5 + added, ["After", "Third"]],
+    ]);
+  });
+  it("finds no tests in the text of a string", () => {
+    const text = `class Generator {
+  const string Raw = """
+    class A { [Fact] public void InRaw() {} }
+    """;
+  const string Verbatim = @$"C:\\"; const string Code = "class B { [Fact] public void InString() {} }";
+  [Fact] public void Real() {}
+}`;
+    expect(csharpTargets(text).map((t) => t.path)).toEqual([["Generator"], ["Generator", "Real"]]);
+  });
+  it.each([
+    ["in the attribute", "[Theory, InlineData(typeof(byte[]), typeof(int[][]))]", ""],
+    ["in an attribute before the test one", "[InlineData(typeof(byte[]), typeof(int)), Theory]", ""],
+    ["in another attribute", "[Theory]\n  [InlineData(typeof(byte[]), typeof(int))]", ""],
+    ["in a collection of objects", "[Fact]", 'Item[] all = [new() { Items = ["a"] }, new() { Items = [] }];'],
+    ["in a collection with a lambda", "[Fact]", "Action[] all = [() => { Add(ids[0]); }, () => { }];"],
+    ["in an index", "[Fact]", "all[ids[0], new Key { Id = 1 }] = all[^1];"],
+  ])("finds the tests after nested brackets %s", (_, attributes, body) => {
+    const text = `class Nested {
+  ${attributes}
+  public void First() { ${body} }
+  [Fact] public void Second() {}
+  public void Helper(byte[] all) {}
+}
+class After {
+  [Fact] public void Third() {}
+}`;
+    const added = attributes.split("\n").length - 1;
+    expect(csharpTargets(text).map((t) => [t.line, t.path])).toEqual([
+      [0, ["Nested"]],
+      [2 + added, ["Nested", "First"]],
+      [3 + added, ["Nested", "Second"]],
+      [6 + added, ["After"]],
+      [7 + added, ["After", "Third"]],
+    ]);
+  });
+  it.each([
+    ["in an index", "[Fact]", "var a = all[0;"],
+    [
+      "in two bodies",
+      "[Fact]",
+      'var a = $"{(b ? "[" : "")}x"; } [Fact] public void Other() { var c = $"{(b ? "]" : "")}x";',
+    ],
+    ["in an attribute", "[Theory]\n  [InlineData(typeof(byte[))]", ""],
+    ["after an attribute", "[Theory\n  [InlineData(1)]", ""],
+    ["and an unpaired brace", "[Theory, InlineData(new object[] { 1, 2 )]", 'var v = all[$"{Key("{", 1)}"];'],
+  ])("finds the tests with an unpaired bracket %s", (_, attributes, body) => {
+    const text = `class Typing {
+  ${attributes}
+  public void First(int a) { ${body} }
+  [Fact] public void Second() {}
+}`;
+    const names = csharpTargets(text).map((t) => t.name);
+    expect(names).toEqual(["Typing", "First", ...(body.includes("Other") ? ["Other"] : []), "Second"]);
+  });
+  it("takes only a method under a test attribute for a test", () => {
+    const text = `class Kinds {
+  [SetUp, Use(typeof(int[]), Categories.Test)]
+  public void Init() {}
+  [Test]
+  public void Values([Values(new object[] { new[] { 1 }, new[] { 2 } })] object v) { if (v != null) { Use(v); } }
+  public int Pick() { return all[ids[0], Kind.Test] switch { Some(var x) => x, _ => 0 }; }
+  [Test]
+  public void Query() { var v = all[ids[0], Kind.Test].Select((x) => x); }
+}`;
+    expect(csharpTargets(text).map((t) => t.name)).toEqual(["Kinds", "Values", "Query"]);
+  });
   it("finds tests under xUnit attributes of other packages and of the project", () => {
     const text = `class Windows {
   [SkippableFact(typeof(NotSupportedException))]

@@ -81,6 +81,18 @@ The **Find in Files** popup searches as you type and previews the selected match
 
 For replacing, type the replacement in the second field. **Preserve Case** keeps the case pattern of each match. **Replace** replaces the selected match; **Replace All** replaces every match and asks first when they span more than one file. Excluded results are skipped.
 
+With **Regex** on, here and in the editor's find bar, the replacement can use:
+
+| Replacement                      | Inserts                                      |
+| -------------------------------- | -------------------------------------------- |
+| `$1`, `${1}`, `$name`, `${name}` | The text of a group; `$0` is the whole match |
+| `\n`, `\t`, `\r`                 | A line break, a tab, a carriage return       |
+| `\u`, `\l`                       | The next character in upper or lower case    |
+| `\U`, `\L`                       | Everything up to `\E` in upper or lower case |
+| `$$`, `\$`, `\\`                 | A dollar sign or a backslash                 |
+
+For example, searching `_(\w)` and replacing with `\u$1` turns `first_name` into `firstName`. **Preserve Case** doesn't apply to a replacement that changes the case itself.
+
 The search uses ripgrep's engine. It skips folders that `.gitignore` excludes, `.git` and binary files, and it searches the unsaved text of open editors rather than the version on disk.
 
 ## Bookmarks

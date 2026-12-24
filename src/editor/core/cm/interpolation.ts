@@ -8,7 +8,8 @@ type Literal = {
   escape: boolean;
   verbatim: boolean;
   multiline: boolean;
-  braces: number;
+  /** How many `{` (C#) or `$` (Kotlin) open an expression: as many as `$` stand before the quote. */
+  marks: number;
 };
 type Frame<S> = {
   code: S;
@@ -59,23 +60,26 @@ export function interpolationParser<S>(base: StreamParser<S>, dialect: Interpola
           literal.interpolate &&
           (dialect === "C#"
             ? literal.quote.length >= 3
-              ? stream.match("{".repeat(literal.braces), false)
+              ? stream.match("{".repeat(literal.marks), false)
               : stream.match(/^\{(?!\{)/, false)
-            : stream.match(/^\$(?:\{|[\p{L}_])/u, false));
+            : stream.string.startsWith("$".repeat(literal.marks), stream.pos) &&
+              /^[\p{L}_{]/u.test(stream.string.slice(stream.pos + literal.marks)));
         if (marker()) {
-          stream.pos += dialect === "C#" ? literal.braces : 1;
+          stream.pos += literal.marks;
           const expression = dialect === "C#" || !!stream.eat("{");
           state.frames.push({
             code: start(state.indentUnit),
             depth: 0,
             name: !expression,
-            close: "}".repeat(literal.braces),
+            close: dialect === "C#" ? "}".repeat(literal.marks) : "}",
           });
           return "templateDelimiter";
         }
         while (!stream.eol()) {
           if (literal.verbatim && stream.match('""')) continue;
           if (stream.match(literal.quote)) {
+            // The last three quotes close a raw string, any before them are its text: `"""say "hi""""`.
+            if (literal.quote.length === 3 && dialect !== "C#" && dialect !== "Dart") stream.eatWhile('"');
             frame.literal = undefined;
             break;
           }
@@ -85,7 +89,7 @@ export function interpolationParser<S>(base: StreamParser<S>, dialect: Interpola
           if (stream.next() === "\\" && literal.escape) stream.next();
         }
         if (stream.eol() && !literal.multiline) frame.literal = undefined;
-        return dialect === "Kotlin" && literal.quote.length > 1 ? "stringRaw" : "string";
+        return literal.quote.length > 1 ? "stringRaw" : "string";
       }
       // Probe with a copy so quotes/braces inside comments or characters stay opaque.
       const from = stream.pos;
@@ -98,7 +102,7 @@ export function interpolationParser<S>(base: StreamParser<S>, dialect: Interpola
       let quote = '"';
       let interpolate = true;
       let verbatim = false;
-      let braces = 1;
+      let marks = 1;
       if (dialect === "C#") {
         // Raw `"""` strings too, interpolated or not: the clike mode does not know them.
         const raw = text.match(/^(\$*)("{3,})/);
@@ -106,7 +110,7 @@ export function interpolationParser<S>(base: StreamParser<S>, dialect: Interpola
         interpolate = !!opening?.includes("$");
         if (raw) {
           quote = raw[2]!;
-          braces = raw[1]!.length;
+          marks = raw[1]!.length;
         }
         verbatim = !!opening?.includes("@");
       } else if (style === "string" && (text[0] === '"' || (dialect === "Dart" && text[0] === "'"))) {
@@ -114,6 +118,7 @@ export function interpolationParser<S>(base: StreamParser<S>, dialect: Interpola
         opening = quote;
         const prefix = stream.string.slice(0, from).match(/[\p{L}_][\p{L}\p{N}_]*$/u)?.[0];
         interpolate = dialect === "Scala" ? !!prefix : !(dialect === "Dart" && prefix === "r");
+        if (dialect === "Kotlin") marks = Math.max(1, /\$*$/.exec(stream.string.slice(0, from))![0].length);
       }
       if (opening && style !== "comment" && style !== "string.special") {
         stream.pos = from + opening.length;
@@ -124,7 +129,7 @@ export function interpolationParser<S>(base: StreamParser<S>, dialect: Interpola
         base.token(empty, frame.code);
         frame.literal = {
           quote,
-          braces,
+          marks,
           interpolate,
           verbatim,
           escape:
@@ -133,7 +138,7 @@ export function interpolationParser<S>(base: StreamParser<S>, dialect: Interpola
             !(dialect === "Scala" && stream.string.slice(0, from).endsWith("raw")),
           multiline: quote.length >= 3 || verbatim,
         };
-        return dialect === "Kotlin" && quote.length > 1 ? "stringRaw" : "string";
+        return quote.length > 1 ? "stringRaw" : "string";
       }
       if (state.frames.length > 1 && style !== "comment" && !style?.startsWith("string") && end === from + 1) {
         if (frame.depth === 0 && stream.match(frame.close ?? "}")) {
