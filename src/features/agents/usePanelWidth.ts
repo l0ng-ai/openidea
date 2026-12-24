@@ -1,13 +1,25 @@
 import { useLayoutEffect, type RefObject } from "react";
 
+/** The Normal column in px, or 0 when unknown. A theme may set it in any CSS unit; those are measured. */
+function normalColumnWidth(el: HTMLElement): number {
+  const value = getComputedStyle(el).getPropertyValue("--agent-conversation-width").trim();
+  const px = /^([\d.]+)px$/.exec(value);
+  if (px || !value) return Number(px?.[1] ?? 0);
+  const probe = el.ownerDocument.createElement("div");
+  probe.style.cssText = "position:absolute;visibility:hidden;width:var(--agent-conversation-width)";
+  el.append(probe);
+  const { width } = probe.getBoundingClientRect();
+  probe.remove();
+  return width;
+}
+
 /**
  * Marks a panel no wider than the Normal column, where every chat width looks the same. The column
  * is themeable, so it is read from the computed style.
  */
 function syncWithinNormalWidth(el: HTMLElement, width: number) {
   if (width <= 0) return;
-  const column = /^([\d.]+)px$/.exec(getComputedStyle(el).getPropertyValue("--agent-conversation-width").trim());
-  el.toggleAttribute("data-within-normal-width", !!column && width <= Number(column[1]));
+  el.toggleAttribute("data-within-normal-width", width <= normalColumnWidth(el));
 }
 
 /** Keeps `data-within-normal-width` on `ref` while `active`, and reports its width to `onWidth` (a stable function). */

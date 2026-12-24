@@ -864,6 +864,15 @@ test("each chat keeps the width chosen in its header, and new chats take the las
   await expect.poll(() => columnWidth(page)).toBeGreaterThan(1350);
   await showChat(page, "new");
   await expect.poll(() => columnWidth(page)).toBe(1300);
+});
+
+test("each chat keeps its width after a restart", async ({ page }) => {
+  // Starts the app twice.
+  test.slow();
+  await page.setViewportSize({ width: 2400, height: 900 });
+  await openChats(page);
+  await widthButton(page, "Full Width").click();
+  await expect(widthButton(page, "Full Width")).toHaveAttribute("aria-pressed", "true");
 
   // Another start of the app: only what was saved is left.
   await openChats(page);

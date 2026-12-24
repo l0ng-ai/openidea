@@ -201,3 +201,22 @@ test("Wide is never narrower than a theme's normal column", async ({ page }) => 
   await page.evaluate(() => document.documentElement.style.setProperty("--agent-conversation-width", "1500px"));
   await expect.poll(async () => (await measure(page)).rowWidth).toBe(1500);
 });
+
+test("hides the chat width buttons when a theme's normal column, in any unit, is wider than the panel", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await openConversation(page);
+  const wide = page.getByTestId("session-header").getByRole("button", { name: "Wide", exact: true });
+  const setColumn = (width: string) =>
+    page.evaluate((width) => {
+      const root = document.documentElement;
+      root.style.setProperty("--agent-conversation-width", width);
+      root.setAttribute("data-plugin-theme", width);
+    }, width);
+  await expect(wide).toBeVisible();
+  await setColumn("200em");
+  await expect(wide).toBeHidden();
+  await setColumn("60em");
+  await expect(wide).toBeVisible();
+});
