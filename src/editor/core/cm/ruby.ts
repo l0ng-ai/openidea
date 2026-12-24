@@ -54,7 +54,7 @@ function heredocAt(stream: StringStream, locals: ReadonlySet<string>): (Heredoc 
   const tag = match[3] ?? match[4]!;
   if (at === "argument" && match[1] !== "~") {
     // `list <<ITEM` appends to a variable.
-    if (locals.has(/(?<![.:\p{L}\p{N}_])[\p{L}\p{N}_]+$/u.exec(before.trimEnd())?.[0] ?? "")) return null;
+    if (locals.has(/(?:^|[^.:\p{L}\p{N}_])([\p{L}\p{N}_]+)$/u.exec(before.trimEnd())?.[1] ?? "")) return null;
     // `list <<item` and `list <<"item"` append; tags are upper-case by convention.
     if (!match[1] && !/^[A-Z][A-Z\d_]*$/.test(tag)) return null;
   }
