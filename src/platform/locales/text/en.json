@@ -2773,6 +2773,7 @@
   "Fix Ruff safe lint issues": "Fix Ruff safe lint issues",
   "Fix Stylelint Problems": "Fix Stylelint Problems",
   "Fix it": "Fix it",
+  "Copy code fence content to the clipboard": "Copy code fence content to the clipboard",
   "Fix list item numbering": "Fix list item numbering",
   "Fix safe lint issues on save": "Fix safe lint issues on save",
   "Fix the compile errors to enter Play mode": "Fix the compile errors to enter Play mode",
