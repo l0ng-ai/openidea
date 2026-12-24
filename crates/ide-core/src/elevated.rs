@@ -24,6 +24,7 @@ const FRAME_STDIN: u8 = 0;
 const FRAME_STDOUT: u8 = 1;
 const FRAME_STDERR: u8 = 2;
 const FRAME_CONTROL: u8 = 3;
+const FRAME_TCP: u8 = 4;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,6 +49,10 @@ pub struct LaunchRequest {
     /// Redirect stdin from this file instead of accepting input over the relay.
     #[serde(default)]
     pub stdin_file: Option<String>,
+    /// The elevated adapter listens on this loopback port; the helper connects to it as the
+    /// same elevated user and relays the TCP stream over [`FRAME_TCP`].
+    #[serde(default)]
+    pub tcp_target: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -308,6 +313,34 @@ impl Drop for ElevatedStdinInner {
     }
 }
 
+/// The handle a writer uses to send a relayed TCP stream to the elevated process.
+pub struct ElevatedTcpWriter {
+    writer: Arc<Mutex<TcpStream>>,
+}
+
+impl Write for ElevatedTcpWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        write_frame(&mut *w, FRAME_TCP, buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for ElevatedTcpWriter {
+    fn drop(&mut self) {
+        if let Ok(mut w) = self.writer.lock() {
+            let _ = write_frame(&mut *w, FRAME_TCP, &[]);
+        }
+    }
+}
+
 /// Reads one relayed output stream from the elevated process.
 pub struct ChannelReader {
     rx: Arc<Mutex<ChannelState>>,
@@ -360,6 +393,7 @@ pub struct ElevatedProcess {
     writer: Arc<Mutex<TcpStream>>,
     stdout: Arc<Mutex<Option<std::sync::mpsc::Receiver<Vec<u8>>>>>,
     stderr: Arc<Mutex<Option<std::sync::mpsc::Receiver<Vec<u8>>>>>,
+    tcp: Arc<Mutex<Option<std::sync::mpsc::Receiver<Vec<u8>>>>>,
     exit: Arc<(Mutex<Option<i32>>, Condvar)>,
 }
 
@@ -407,6 +441,22 @@ impl ElevatedProcess {
                 eof: false,
             })),
         }))
+    }
+
+    /// The relayed TCP stream of a TCP debug adapter, if this helper opened one.
+    pub fn tcp_reader(&self) -> Option<Box<dyn Read + Send>> {
+        let rx = self.tcp.lock().ok()?.take()?;
+        Some(Box::new(ChannelReader {
+            rx: Arc::new(Mutex::new(ChannelState {
+                rx: Some(Arc::new(Mutex::new(rx))),
+                pending: VecDeque::new(),
+                eof: false,
+            })),
+        }))
+    }
+
+    pub fn tcp_writer(&self) -> ElevatedTcpWriter {
+        ElevatedTcpWriter { writer: self.writer.clone() }
     }
 
     /// Asks the elevated helper to end the target's whole process tree.
@@ -537,6 +587,7 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
     let writer = Arc::new(Mutex::new(write_stream));
     let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<u8>>();
     let (err_tx, err_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (tcp_tx, tcp_rx) = std::sync::mpsc::channel::<Vec<u8>>();
     let exit: Arc<(Mutex<Option<i32>>, Condvar)> = Arc::new((Mutex::new(None), Condvar::new()));
 
     let exit_thread = exit.clone();
@@ -544,6 +595,7 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
         .name("openidea-elevated-reader".into())
         .spawn(move || {
             let mut reader = stream;
+            let mut tcp_tx = Some(tcp_tx);
             loop {
                 match read_frame(&mut reader) {
                     Ok(Some((kind, data))) => match kind {
@@ -554,6 +606,15 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
                         }
                         FRAME_STDERR => {
                             let _ = err_tx.send(data);
+                        }
+                        FRAME_TCP => {
+                            if data.is_empty() {
+                                tcp_tx.take();
+                            } else if let Some(tx) = &tcp_tx
+                                && tx.send(data).is_err()
+                            {
+                                tcp_tx.take();
+                            }
                         }
                         FRAME_CONTROL => {
                             let text = String::from_utf8_lossy(&data);
@@ -588,6 +649,7 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
         writer,
         stdout: Arc::new(Mutex::new(Some(out_rx))),
         stderr: Arc::new(Mutex::new(Some(err_rx))),
+        tcp: Arc::new(Mutex::new(Some(tcp_rx))),
         exit,
     })
 }
@@ -814,6 +876,46 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
         }
     };
     let pid = child.id();
+    let mut tcp_stream = None;
+    if let Some(target_port) = request.tcp_target {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            match TcpStream::connect(("127.0.0.1", target_port)) {
+                Ok(stream) => {
+                    let _ = stream.set_nodelay(true);
+                    tcp_stream = Some(stream);
+                    break;
+                }
+                Err(e) => {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        let _ = send_response(
+                            &mut stream,
+                            &HelperResponse {
+                                pid: None,
+                                error: Some(format!("debug adapter exited before accepting connections ({status})")),
+                            },
+                        );
+                        return 1;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        let _ = send_response(
+                            &mut stream,
+                            &HelperResponse {
+                                pid: None,
+                                error: Some(format!(
+                                    "could not connect to debug adapter at 127.0.0.1:{target_port}: {e}"
+                                )),
+                            },
+                        );
+                        kill_child_tree(pid);
+                        let _ = child.wait();
+                        return 1;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
     if send_response(&mut stream, &HelperResponse { pid: Some(pid), error: None }).is_err() {
         kill_child_tree(pid);
         let _ = child.wait();
@@ -842,6 +944,45 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
         let _ = done_tx.send(());
     }
     drop(done_tx);
+    let tcp_writer = tcp_stream.map(|stream| Arc::new(Mutex::new(Some(stream))));
+    let mut tcp_read = None;
+    if let Some(writer) = &tcp_writer
+        && let Ok(guard) = writer.lock()
+    {
+        tcp_read = guard.as_ref().and_then(|stream| stream.try_clone().ok());
+    }
+    if let Some(mut tcp_read) = tcp_read {
+        let frames = write_stream.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                match tcp_read.read(&mut buf) {
+                    Ok(0) => {
+                        if let Ok(mut w) = frames.lock() {
+                            let _ = write_frame(&mut *w, FRAME_TCP, &[]);
+                        }
+                        break;
+                    }
+                    Ok(n) => {
+                        let sent = match frames.lock() {
+                            Ok(mut w) => write_frame(&mut *w, FRAME_TCP, &buf[..n]).is_ok(),
+                            Err(_) => false,
+                        };
+                        if !sent {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        if let Ok(mut w) = frames.lock() {
+                            let _ = write_frame(&mut *w, FRAME_TCP, &[]);
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+    }
     let child_done = Arc::new(AtomicBool::new(false));
     let child_done_reader = child_done.clone();
     let mut read_stream = stream;
@@ -857,6 +998,23 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
                         && pipe.write_all(&data).is_err()
                     {
                         stdin.take();
+                    }
+                }
+                Ok(Some((FRAME_TCP, data))) => {
+                    if let Some(writer) = &tcp_writer
+                        && let Ok(mut guard) = writer.lock()
+                    {
+                        if data.is_empty() {
+                            guard.take();
+                        } else {
+                            let failed = match guard.as_mut() {
+                                Some(pipe) => pipe.write_all(&data).is_err(),
+                                None => false,
+                            };
+                            if failed {
+                                guard.take();
+                            }
+                        }
                     }
                 }
                 Ok(Some((FRAME_CONTROL, data))) if data == b"kill" => signal_child_tree(pid, true),
@@ -1099,6 +1257,7 @@ mod tests {
                 clear_env: false,
                 raw_args: true,
                 stdin_file: None,
+                tcp_target: None,
             }
         }
         #[cfg(not(windows))]
@@ -1111,6 +1270,7 @@ mod tests {
                 clear_env: false,
                 raw_args: false,
                 stdin_file: None,
+                tcp_target: None,
             }
         }
     }
@@ -1126,6 +1286,7 @@ mod tests {
                 clear_env: false,
                 raw_args: true,
                 stdin_file: None,
+                tcp_target: None,
             }
         }
         #[cfg(not(windows))]
@@ -1138,6 +1299,7 @@ mod tests {
                 clear_env: false,
                 raw_args: false,
                 stdin_file: None,
+                tcp_target: None,
             }
         }
     }
@@ -1153,6 +1315,7 @@ mod tests {
                 clear_env: false,
                 raw_args: true,
                 stdin_file: None,
+                tcp_target: None,
             }
         }
         #[cfg(not(windows))]
@@ -1165,6 +1328,7 @@ mod tests {
                 clear_env: false,
                 raw_args: false,
                 stdin_file: None,
+                tcp_target: None,
             }
         }
     }
@@ -1227,6 +1391,51 @@ mod tests {
         assert!(text.contains("hello"), "{text:?}");
         assert_eq!(code, 0);
         assert_eq!(helper.join().unwrap(), 0);
+    }
+
+    #[test]
+    fn relays_tcp_stream_through_helper() {
+        let target = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let echo = std::thread::spawn(move || {
+            let (mut stream, _) = target.accept().unwrap();
+            let mut buf = [0u8; 4];
+            stream.read_exact(&mut buf).unwrap();
+            stream.write_all(&buf).unwrap();
+            stream.flush().unwrap();
+        });
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let helper = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut request = long_running_request();
+            request.tcp_target = Some(target_port);
+            helper_execute(stream, request)
+        });
+        let mut parent = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        parent.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let response = read_response(&mut parent);
+        assert!(response.error.is_none(), "{:?}", response.error);
+        write_frame(&mut parent, FRAME_TCP, b"ping").unwrap();
+        loop {
+            match read_frame(&mut parent).unwrap() {
+                Some((FRAME_TCP, data)) => {
+                    assert_eq!(data, b"ping");
+                    break;
+                }
+                Some((FRAME_CONTROL, _)) => panic!("helper exited before the TCP relay replied"),
+                Some(_) => {}
+                None => panic!("helper closed before the TCP relay replied"),
+            }
+        }
+        drop(parent);
+        echo.join().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(helper.join().unwrap());
+        });
+        let code = rx.recv_timeout(Duration::from_secs(10)).expect("helper did not exit");
+        assert_eq!(code, 0);
     }
 
     #[test]
