@@ -1209,7 +1209,7 @@ pub fn package_ddl(driver: DbDriver, schema: &str, name: &str, body: bool) -> Op
     match driver {
         DbDriver::Oracle => Some(format!(
             "SELECT DBMS_METADATA.GET_DDL('{}', {}, {}) FROM DUAL",
-            if body { "PACKAGE_BODY" } else { "PACKAGE" },
+            if body { "PACKAGE_BODY" } else { "PACKAGE_SPEC" },
             quote_literal(driver, name),
             quote_literal(driver, schema)
         )),
@@ -1886,7 +1886,7 @@ mod tests {
         assert!(
             package_ddl(DbDriver::Oracle, "hr", "pkg", false)
                 .unwrap()
-                .contains("DBMS_METADATA.GET_DDL('PACKAGE', 'pkg', 'hr')")
+                .contains("DBMS_METADATA.GET_DDL('PACKAGE_SPEC', 'pkg', 'hr')")
         );
         assert!(
             package_ddl(DbDriver::Oracle, "hr", "pkg", true)
