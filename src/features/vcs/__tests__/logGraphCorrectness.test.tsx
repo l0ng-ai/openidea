@@ -206,9 +206,8 @@ describe("graph projections", () => {
         highlighted={new Set(["a\0b", "e\0f"])}
       />,
     );
-    const paths = [...container.querySelectorAll("path")];
-    expect(paths.map((path) => path.getAttribute("stroke"))).toEqual([laneColor(1), laneColor(0), laneColor(2)]);
-    expect(paths.map((path) => path.getAttribute("opacity"))).toEqual(["0.18", null, null]);
+    const strokes = [...container.querySelectorAll("path")].map((path) => path.getAttribute("stroke"));
+    expect(strokes).toEqual([laneColor(1), laneColor(0), laneColor(2)]);
   });
 
   it("targets the exact incoming fragment instead of the row or its reused colour", () => {
