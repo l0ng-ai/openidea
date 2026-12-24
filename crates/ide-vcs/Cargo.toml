@@ -9,6 +9,7 @@ license.workspace = true
 encoding_rs.workspace = true
 dunce.workspace = true
 ide-core.workspace = true
+ide-vfs.workspace = true
 ignore.workspace = true
 notify.workspace = true
 serde.workspace = true
