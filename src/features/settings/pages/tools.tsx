@@ -11,7 +11,7 @@ import clsx from "clsx";
 import { quotePath } from "@/platform/commandLine";
 import { choosePath } from "@/platform/choosePath";
 import { commands, isTauri } from "@/platform/ipc";
-import { useRemote } from "@/platform/remote";
+import { hostOs, useRemote } from "@/platform/remote";
 import {
   DEFAULT_EXTERNAL_TOOL,
   EXTERNAL_TOOL_MACROS,
@@ -159,6 +159,7 @@ function ShellPathRow() {
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const id = useId();
+  const windows = hostOs() === "windows";
   useEffect(() => {
     if (!isTauri()) return;
     void commands.termDefaultShell().then(setDetected, () => undefined);
@@ -166,7 +167,7 @@ function ShellPathRow() {
   }, []);
   const browse = async () => {
     const path = await choosePath({ directory: false, title: "Shell Path" });
-    if (path) set(quotePath(path));
+    if (path) set(quotePath(path, windows));
   };
   return (
     <Row
@@ -212,8 +213,8 @@ function ShellPathRow() {
           id: p,
           verbatim: true,
           label: p,
-          checked: quotePath(p) === value,
-          run: () => set(quotePath(p)),
+          checked: quotePath(p, windows) === value,
+          run: () => set(quotePath(p, windows)),
         }))}
       />
     </Row>

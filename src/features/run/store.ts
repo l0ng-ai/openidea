@@ -70,11 +70,11 @@ import { XcodeReports, xcresultEvents } from "./testing/xcode";
 import { moveToReportedClasses } from "./testing/jvm";
 import { RubyTestOutput } from "./testing/ruby";
 import { TeamcityOutput } from "./testing/teamcity";
-import type { TestStdout } from "./testing/types";
+import type { TestLocation, TestStdout } from "./testing/types";
 import { flutterMachineOutput, isFlutterMachineRun } from "./flutterMachine";
 import { recordTestStates } from "./testing/states";
 import { packageScript, watchLaunch } from "./testing/watch";
-import { failedTestPaths, leafTestPaths, rerunFailedConfigs, testsConfigs } from "./testing/rerun";
+import { escapeRegExp, failedTestPaths, leafTestPaths, rerunFailedConfigs, testsConfigs } from "./testing/rerun";
 import { testsBySubproject } from "./testing/gradleSubprojects";
 import { followsVariant, withChosenVariant } from "./androidVariantRun";
 import {
@@ -1974,13 +1974,19 @@ export function testReportEvents(reports: readonly TestCaseReport[]): TestEvent[
     if (r.status !== "failed") continue;
     const text = [r.message, r.output].filter(Boolean).join("\n");
     for (const line of text.split("\n")) events.push({ type: "output", path, line, failure: true });
-    const outer = r.className.split("$")[0]!;
-    const frame = new RegExp(
-      `at (?:\\S*/)?(${outer.replace(/[.$]/g, "\\$&")}(?:\\$[\\w$]+)?)\\.[^()\\n]+\\(([\\w$-]+\\.(?:java|kt|groovy|scala)):(\\d+)\\)`,
-    ).exec(r.output ?? "");
-    if (frame) events.push({ type: "location", path, location: jvmFrameTarget(frame[1], frame[2]!, Number(frame[3])) });
+    const location = jvmFailureSite(r.className, r.output ?? "");
+    if (location) events.push({ type: "location", path, location });
   }
   return events;
+}
+
+/** The first line of the test class in a failure's stack trace. */
+export function jvmFailureSite(className: string, trace: string): TestLocation | null {
+  const outer = className.split("$")[0]!;
+  const frame = new RegExp(
+    `at (?:\\S*/)?(${escapeRegExp(outer)}(?:\\$[\\w$]+)?)\\.[^()\\n]+\\(([\\w$-]+\\.(?:java|kt|groovy|scala)):(\\d+)\\)`,
+  ).exec(trace);
+  return frame && jvmFrameTarget(frame[1], frame[2]!, Number(frame[3]));
 }
 
 function notifyExit(sessionId: string, code: number | null) {

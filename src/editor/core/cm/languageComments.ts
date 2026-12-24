@@ -25,6 +25,10 @@ export interface CommentHost {
   content(literal: SyntaxNode, input: Input): { from: number; to: number }[];
   /** Custom lookup for the comment preceding `node` (defaults to `node.prevSibling`). */
   commentBefore?(node: SyntaxNode): SyntaxNode | null;
+  /** Where a comment is written for `commentBefore` to find it, or null (defaults to `commentStart`). */
+  commentStart?(node: SyntaxNode): number | null;
+  /** Whether the code around `literal` names its language already (a tag, an annotation), even while it is empty. */
+  embedded?(literal: SyntaxNode, input: Input): boolean;
   /** Optional filter for target nodes (e.g. only concatenation `BinaryExpression`). */
   canTarget?(node: SyntaxNode, input: Input): boolean;
   /** Optional filter for join nodes (e.g. only `.` in PHP or `+` in C++). */
@@ -133,12 +137,12 @@ function joinedLiterals(node: SyntaxNode, host: CommentHost, input: Input, out: 
   return out;
 }
 
-/** The `language=` comment right before a node: its id and the literals of the fragment that follows. */
+/** The `language=` comment right before a node, its id and the literals of the fragment that follows. */
 export function commentFragment(
   ref: SyntaxNodeRef,
   input: Input,
   host: CommentHost,
-): { id: string; literals: SyntaxNode[] } | null {
+): { comment: SyntaxNode; id: string; literals: SyntaxNode[] } | null {
   // Called for every node on each parse: rule out the rest before materializing the node.
   if (!host.targets.has(ref.name)) return null;
   const node = ref.node;
@@ -147,11 +151,31 @@ export function commentFragment(
   if (!comment || !COMMENTS.has(comment.name)) return null;
   const id = commentLanguageId(comment, input);
   if (!id) return null;
-  let literal = firstLiteral(node, host);
-  if (!literal) return null;
-  while (literal.parent && literal.parent.from >= node.from && isJoin(literal.parent, host, input))
-    literal = literal.parent;
-  return { id, literals: joinedLiterals(literal, host, input) };
+  const literals = fragmentLiterals(node, input, host);
+  return literals && { comment, id, literals };
+}
+
+/** The literals a `language=` comment right before `node` names. */
+export function fragmentLiterals(node: SyntaxNode, input: Input, host: CommentHost): SyntaxNode[] | null {
+  const literal = firstLiteral(node, host);
+  return literal && literalsJoinedTo(literal, node.from, input, host);
+}
+
+/** The literals of the fragment `literal` is in, joined from `from` on. */
+export function literalsJoinedTo(literal: SyntaxNode, from: number, input: Input, host: CommentHost): SyntaxNode[] {
+  let root = literal;
+  while (root.parent && root.parent.from >= from && isJoin(root.parent, host, input)) root = root.parent;
+  return joinedLiterals(root, host, input);
+}
+
+/**
+ * The start of `node`, unless the parser puts a comment there outside the node's parent, or in the
+ * code before it that it could not read.
+ */
+export function commentStart(node: SyntaxNode): number | null {
+  const { parent } = node;
+  for (let before = node.prevSibling; before; before = before.lastChild) if (before.type.isError) return null;
+  return parent && !parent.type.isTop && parent.from === node.from ? null : node.from;
 }
 
 /** The nested parse for a node right after a `language=` comment, mounted on that node. */
@@ -167,6 +191,11 @@ export function commentInjection(host: CommentHost, resolve: LanguageResolver) {
     const mode = commentMode(id, resolve);
     return mode ? { parser: modeParser(mode), overlay } : null;
   };
+}
+
+/** A host's language data: what `language=` completes, and what Inject language works with. */
+export function commentLanguageData(host: CommentHost, ids: readonly string[] = LANGUAGE_IDS) {
+  return { openideaCompletion: languageIdCompletion(ids), languageComments: { host, ids } };
 }
 
 /** Completes the language id after `language=` in a comment. */
