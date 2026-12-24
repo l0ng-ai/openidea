@@ -262,9 +262,10 @@ export async function pushPrompt(conn: string, image: string) {
   if (target) await pushImage(conn, image, target);
 }
 
-export async function pullPrompt(conn: string) {
-  const ref = await promptText("Pull Image", "Image to pull:", "e.g. postgres:16 or ghcr.io/org/app:latest");
-  if (ref) await pullImage(conn, ref);
+export async function pullPrompt(conn: string, image = "", platform: string | null = null) {
+  const label = platform ? tx`Image to pull for ${platform}:` : "Image to pull:";
+  const ref = await promptText("Pull Image", label, "e.g. postgres:16 or ghcr.io/org/app:latest", image);
+  if (ref) await pullImage(conn, ref, platform);
 }
 
 const PRUNE: Array<[PruneTarget, string, string]> = [

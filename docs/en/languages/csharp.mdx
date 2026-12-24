@@ -89,6 +89,8 @@ The **Project** tool window lists the .NET solutions and projects it finds, with
 
 Right-click a solution (`.sln`, `.slnx`) or a project (`.csproj`, `.fsproj`, `.vbproj`) to **Build .NET Project**, **Restore .NET Project** or **Clean .NET Project**. The same actions are in **Find Action…** (`⌘⇧A` / `Ctrl+Shift+A`) and act on the file selected in the Project view, else the project of the active editor's file, else the first solution. They run in the **Build** tool window, with progress in the status bar, errors in the tree and a notification when they finish; **Stop Build** stops them. **Reload .NET Workspace** scans the folder again, and **Cancel .NET Operation** stops a running workspace scan or NuGet operation.
 
+**Add New Project…** in the context menu of a solution or a solution folder creates a project from an installed `dotnet new` template and adds it there. The form is the one of **File › New Project › .NET** without the solution options; **Location** starts at the solution's folder. **Add Existing Project…** on a solution adds project files you already have. In a solution with central package management (`Directory.Packages.props`), move the package versions a template writes into the new project to that file, or its restore fails with NU1008.
+
 Project evaluation uses MSBuild, so the target frameworks, output paths and packages come from what MSBuild computes, including imported properties. Builds use the `Debug` configuration.
 
 ## Assemblies

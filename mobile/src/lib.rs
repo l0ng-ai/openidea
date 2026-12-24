@@ -21,6 +21,8 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+#[cfg(any(target_os = "ios", test))]
+mod dns;
 mod ssh;
 mod unpair;
 
@@ -29,6 +31,16 @@ use PeerList::{Computers, Servers};
 const IDE_EVENT: &str = "phone://event";
 /// Sent to the webview when the connection to the desktop drops.
 const DISCONNECTED_EVENT: &str = "phone://disconnected";
+/// Matches iroh's 30s relay path idle timeout and exceeds relay dial/recovery timeouts
+/// (10s connect, 15s ping/send) so relayed handshakes do not abort early, while still
+/// bounding silent offline links well below the 45s outer connection deadline.
+const PHONE_IDLE_TIMEOUT_MS: u32 = 30_000;
+
+fn phone_transport_config() -> iroh::endpoint::QuicTransportConfig {
+    iroh::endpoint::QuicTransportConfig::builder()
+        .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(PHONE_IDLE_TIMEOUT_MS).into()))
+        .build()
+}
 
 /// A command's failure, shaped like the desktop's `IdeError`.
 #[derive(Debug, Serialize)]
@@ -172,6 +184,11 @@ impl Connection {
     }
 }
 
+struct CachedEndpoint {
+    endpoint: iroh::Endpoint,
+    generation: u64,
+}
+
 struct Phone {
     key_file: PathBuf,
     /// Before several desktops: the one paired desktop.
@@ -181,7 +198,10 @@ struct Phone {
     /// Relay URLs pairing tries, as a JSON array of strings (`relays.json`); for a
     /// self-hosted relay, to cut latency or when the built-in one is unreachable.
     relays_file: PathBuf,
-    endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
+    endpoint: tokio::sync::Mutex<Option<CachedEndpoint>>,
+    next_endpoint: AtomicU64,
+    #[cfg(test)]
+    test_endpoints: Mutex<std::collections::VecDeque<iroh::Endpoint>>,
     connections: Mutex<HashMap<String, Arc<Connection>>>,
     /// One connection attempt at a time.
     connecting: tokio::sync::Mutex<()>,
@@ -231,7 +251,10 @@ impl Phone {
             desktops_file: data.join("desktops.json"),
             hosts_file: data.join("hosts.json"),
             relays_file: data.join("relays.json"),
-            endpoint: tokio::sync::OnceCell::new(),
+            endpoint: tokio::sync::Mutex::new(None),
+            next_endpoint: AtomicU64::new(1),
+            #[cfg(test)]
+            test_endpoints: Mutex::default(),
             connections: Mutex::default(),
             connecting: tokio::sync::Mutex::new(()),
             cancel_connect: tokio::sync::broadcast::channel(16).0,
@@ -264,29 +287,106 @@ impl Phone {
             return Ok(saved.device_name);
         }
         // Reuse the phone's random public identity without starting a network connection.
-        let id = match self.endpoint.get() {
-            Some(endpoint) => endpoint.id(),
+        let id = match self.endpoint.try_lock().ok().and_then(|slot| slot.as_ref().map(|c| c.endpoint.id())) {
+            Some(id) => id,
             None => self.identity_key()?.public(),
         };
         Ok(suggested_name(id.as_bytes()))
     }
 
-    async fn endpoint(&self) -> Reply<&iroh::Endpoint> {
-        self.endpoint
-            .get_or_try_init(|| async {
-                let key = self.identity_key()?;
-                // Some webviews never report going offline. Bound a silent link without
-                // imposing a deadline on long-running commands over a healthy connection.
-                let transport = iroh::endpoint::QuicTransportConfig::builder()
-                    .max_idle_timeout(Some(iroh::endpoint::VarInt::from_u32(10_000).into()))
-                    .build();
-                ide_pair::endpoint_builder(key, &self.relays())
-                    .transport_config(transport)
-                    .bind()
-                    .await
-                    .map_err(|e| failure("unavailable", e))
-            })
-            .await
+    async fn bind_endpoint(&self) -> Reply<iroh::Endpoint> {
+        #[cfg(test)]
+        if let Some(endpoint) = self.test_endpoints.lock().pop_front() {
+            return Ok(endpoint);
+        }
+        let key = self.identity_key()?;
+        // Some webviews never report going offline. Bound a silent link without
+        // imposing a deadline on long-running commands over a healthy connection.
+        let builder = ide_pair::endpoint_builder(key, &self.relays()).transport_config(phone_transport_config());
+        #[cfg(target_os = "ios")]
+        let builder = match dns::ios_resolver() {
+            Some(resolver) => builder.dns_resolver(resolver),
+            None => builder,
+        };
+        builder.bind().await.map_err(|e| failure("unavailable", e))
+    }
+
+    async fn endpoint_with_state(&self) -> Reply<(iroh::Endpoint, u64, bool)> {
+        let mut slot = self.endpoint.lock().await;
+        if let Some(cached) = slot.as_ref()
+            && !cached.endpoint.is_closed()
+        {
+            return Ok((cached.endpoint.clone(), cached.generation, true));
+        }
+        let endpoint = self.bind_endpoint().await?;
+        let generation = self.next_endpoint.fetch_add(1, Ordering::Relaxed);
+        *slot = Some(CachedEndpoint { endpoint: endpoint.clone(), generation });
+        Ok((endpoint, generation, false))
+    }
+
+    async fn endpoint(&self) -> Reply<iroh::Endpoint> {
+        Ok(self.endpoint_with_state().await?.0)
+    }
+
+    fn has_live_iroh_connection(&self) -> bool {
+        self.connections.lock().values().any(|c| matches!(c.link, Link::Iroh(_)) && !c.peer.is_closed())
+    }
+
+    /// Recovers from OS suspend or network switches. Active iroh sessions stay open and
+    /// receive `Endpoint::network_change()`; an idle cached endpoint with no live iroh
+    /// sessions or foreground dial is retired so the next connect binds fresh sockets
+    /// (on iOS, suspended sockets can be reclaimed on the same Wi-Fi where `netwatch`
+    /// sees unchanged interfaces and skips rebinding).
+    async fn refresh_network(&self) {
+        let idle = self.connecting.try_lock().ok();
+        let mut slot = self.endpoint.lock().await;
+        let Some(cached) = slot.as_ref() else { return };
+        if idle.is_some() && !self.has_live_iroh_connection() {
+            let stale = slot.take().expect("checked").endpoint;
+            drop(slot);
+            drop(idle);
+            tokio::spawn(async move {
+                stale.close().await;
+            });
+            return;
+        }
+        let endpoint = cached.endpoint.clone();
+        drop(slot);
+        drop(idle);
+        endpoint.network_change().await;
+    }
+
+    /// Replaces `generation` with a freshly bound endpoint when no other live iroh
+    /// connection shares it.
+    async fn replace_endpoint_if_idle(&self, generation: u64) -> Reply<Option<iroh::Endpoint>> {
+        if self.has_live_iroh_connection() {
+            return Ok(None);
+        }
+        let stale = {
+            let mut slot = self.endpoint.lock().await;
+            match slot.as_ref() {
+                Some(cached) if cached.generation == generation => slot.take().map(|c| c.endpoint),
+                _ => return Ok(None),
+            }
+        };
+        if let Some(stale) = stale {
+            tokio::spawn(async move {
+                stale.close().await;
+            });
+        }
+        Ok(Some(self.endpoint().await?))
+    }
+
+    #[cfg(test)]
+    fn has_endpoint(&self) -> bool {
+        self.endpoint.try_lock().ok().is_some_and(|slot| slot.is_some())
+    }
+
+    #[cfg(test)]
+    async fn set_endpoint(&self, endpoint: iroh::Endpoint) -> u64 {
+        let generation = self.next_endpoint.fetch_add(1, Ordering::Relaxed);
+        *self.endpoint.lock().await = Some(CachedEndpoint { endpoint, generation });
+        generation
     }
 
     /// Include pending removals on every read-modify-write, but never return them to the picker.
@@ -567,6 +667,28 @@ async fn dial(
     }
 }
 
+/// Dials `saved` on the cached iroh endpoint, rebinding once when a previously cached
+/// idle endpoint fails (for example after iOS reclaims suspended sockets).
+async fn dial_iroh(
+    phone: &Phone,
+    saved: &iroh::EndpointAddr,
+    refresh: bool,
+    attempt: &mut Cancel,
+) -> Reply<(iroh::Endpoint, iroh::endpoint::Connection, iroh::EndpointAddr)> {
+    let (endpoint, generation, reused) = phone.endpoint_with_state().await?;
+    match dial(&endpoint, saved, refresh).await {
+        Ok((link, addr)) => Ok((endpoint, link, addr)),
+        Err(err) if reused && !attempt.fired() => {
+            let Some(fresh) = phone.replace_endpoint_if_idle(generation).await? else {
+                return Err(err);
+            };
+            let (link, addr) = dial(&fresh, saved, refresh).await?;
+            Ok((fresh, link, addr))
+        }
+        Err(err) => Err(err),
+    }
+}
+
 enum Destination<'a> {
     Iroh(&'a PairedDesktop, Option<&'a str>, PeerList),
     Ssh(&'a ssh::Profile, bool),
@@ -635,8 +757,7 @@ async fn establish(
     let (peer, link, scope, mut name, server, paired) = match destination {
         Destination::Iroh(saved, code, list) => {
             let host = list == Servers;
-            let endpoint = phone.endpoint().await?;
-            let (link, addr) = dial(endpoint, &saved.addr, code.is_none()).await?;
+            let (endpoint, link, addr) = dial_iroh(phone, &saved.addr, code.is_none(), &mut attempt).await?;
             let device_name = if saved.device_name.is_empty() { device_type() } else { &saved.device_name };
             let (link, welcome, send, recv) = ide_pair::hello(link, device_name, code).await.map_err(|e| match e {
                 ide_pair::PairError::Refused(m) => failure("permissionDenied", m),
@@ -853,6 +974,12 @@ fn phone_cancel_connect(phone: State<'_, Phone>) {
     let _ = phone.cancel_connect.send(None);
 }
 
+#[tauri::command]
+async fn phone_network_change(phone: State<'_, Phone>) -> Reply<()> {
+    phone.refresh_network().await;
+    Ok(())
+}
+
 /// Leave the transport immediately, even when the peer cannot acknowledge a close.
 /// Leaving one connection cancels only a pending attempt to the same destination.
 #[tauri::command]
@@ -995,6 +1122,7 @@ pub fn run() {
             phone_pair,
             phone_connect,
             phone_cancel_connect,
+            phone_network_change,
             phone_disconnect,
             phone_forget,
             phone_host_save,
@@ -1028,7 +1156,7 @@ mod tests {
         let (alias, kind) = suggestion.split_once(" · ").unwrap();
         assert_eq!(alias.split_whitespace().count(), 2);
         assert_eq!(kind, device_type());
-        assert!(first.endpoint.get().is_none());
+        assert!(!first.has_endpoint());
         first.remember_desktop(PairedDesktop { device_name: "My phone".into(), ..laptop.clone() }).unwrap();
         let restarted = Phone::new(dir.path());
         assert_eq!(restarted.pairing_name(&laptop.addr).unwrap(), "My phone");
@@ -1189,5 +1317,225 @@ mod tests {
         assert_eq!(refreshed.ip_addrs().copied().collect::<Vec<_>>(), vec![direct]);
         assert_eq!(refreshed.relay_urls().collect::<Vec<_>>(), vec![&new]);
         endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn handshake_survives_slow_relay_startup_past_ten_seconds() {
+        let server = ide_pair::bind_local(true).await;
+        let server_addr = *server.addr().ip_addrs().next().expect("server loopback addr");
+        let proxy = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy.local_addr().unwrap();
+        let relay_delay = Duration::from_secs(11);
+        let forwarder = tokio::spawn(async move {
+            let mut client_addr = None;
+            let mut held_initial = None;
+            let mut buf = [0u8; 4096];
+            let release = tokio::time::sleep(relay_delay);
+            tokio::pin!(release);
+            // Hold client Initials until `relay_delay` elapses, simulating a slow relay dial.
+            loop {
+                tokio::select! {
+                    _ = &mut release => break,
+                    res = proxy.recv_from(&mut buf) => {
+                        let Ok((n, from)) = res else { return };
+                        if from != server_addr {
+                            client_addr = Some(from);
+                            held_initial = Some(buf[..n].to_vec());
+                        }
+                    }
+                }
+            }
+            if let Some(pkt) = held_initial {
+                let _ = proxy.send_to(&pkt, server_addr).await;
+            }
+            while let Ok((n, from)) = proxy.recv_from(&mut buf).await {
+                if from == server_addr {
+                    if let Some(client) = client_addr {
+                        let _ = proxy.send_to(&buf[..n], client).await;
+                    }
+                } else {
+                    client_addr = Some(from);
+                    let _ = proxy.send_to(&buf[..n], server_addr).await;
+                }
+            }
+        });
+
+        let client = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .transport_config(phone_transport_config())
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let via_proxy = iroh::EndpointAddr::new(server.id()).with_ip_addr(proxy_addr);
+        let accept = tokio::spawn(async move { server.accept().await.unwrap().await.unwrap() });
+        let conn =
+            client.connect(via_proxy, ide_pair::ALPN).await.expect("handshake should survive an 11s relay stall");
+        let server_conn = accept.await.unwrap();
+        conn.close(0u32.into(), b"done");
+        server_conn.close(0u32.into(), b"done");
+        forwarder.abort();
+        client.close().await;
+    }
+
+    #[derive(Debug)]
+    struct RejectConnect;
+
+    impl iroh::endpoint::EndpointHooks for RejectConnect {
+        async fn before_connect<'a>(
+            &'a self,
+            _remote_addr: &'a iroh::EndpointAddr,
+            _alpn: &'a [u8],
+        ) -> iroh::endpoint::BeforeConnectOutcome {
+            iroh::endpoint::BeforeConnectOutcome::Reject
+        }
+    }
+
+    async fn bind_failing_local() -> iroh::Endpoint {
+        iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .hooks(RejectConnect)
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn refresh_network_retires_idle_endpoint_and_preserves_active_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = Phone::new(dir.path());
+        phone.refresh_network().await;
+        assert!(!phone.has_endpoint());
+
+        let idle = ide_pair::bind_local(false).await;
+        phone.set_endpoint(idle.clone()).await;
+        phone.refresh_network().await;
+        assert!(!phone.has_endpoint());
+        tokio::time::timeout(Duration::from_secs(2), idle.closed()).await.unwrap();
+
+        let server = ide_pair::bind_local(true).await;
+        let active = ide_pair::bind_local(false).await;
+        phone.set_endpoint(active.clone()).await;
+        let (link, server_link) = tokio::join!(active.connect(server.addr(), ide_pair::ALPN), async {
+            server.accept().await.unwrap().await.unwrap()
+        });
+        let link = link.unwrap();
+        let (send, recv) = link.open_bi().await.unwrap();
+        let peer = Peer::connect(recv, send, Arc::new(ide_jsonrpc::NoopHandler));
+        phone.connections.lock().insert(
+            server.id().to_string(),
+            Arc::new(Connection {
+                link: Link::Iroh(link),
+                peer,
+                scope: String::new(),
+                session: PhoneSession {
+                    connection: 1,
+                    transport: Transport::Iroh,
+                    id: server.id().to_string(),
+                    desktop: "Laptop".into(),
+                    host: false,
+                    commands: vec![],
+                    os: String::new(),
+                    home: String::new(),
+                },
+                channels: Channels::default(),
+                next_channel: AtomicU64::new(1),
+            }),
+        );
+
+        phone.refresh_network().await;
+        assert!(phone.has_endpoint());
+        assert!(!active.is_closed());
+
+        phone.disconnect(None);
+        server_link.close(0u32.into(), b"done");
+        active.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test]
+    async fn dial_iroh_rebinds_and_recovers_after_stale_cached_endpoint_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = Phone::new(dir.path());
+        let server = ide_pair::bind_local(true).await;
+        let stale = bind_failing_local().await;
+        let fresh = ide_pair::bind_local(false).await;
+        let fresh_id = fresh.id();
+        phone.set_endpoint(stale.clone()).await;
+        phone.test_endpoints.lock().push_back(fresh);
+
+        let accepting = server.clone();
+        let accept = tokio::spawn(async move { accepting.accept().await.unwrap().await.unwrap() });
+        let mut cancel = Cancel::new(&phone, server.id().to_string());
+        let (used, link, _) = dial_iroh(&phone, &server.addr(), false, &mut cancel)
+            .await
+            .expect("dial_iroh should rebind a stale idle endpoint and succeed");
+        let server_link = accept.await.unwrap();
+        assert_eq!(used.id(), fresh_id);
+        assert_eq!(server_link.remote_id(), fresh_id);
+        tokio::time::timeout(Duration::from_secs(2), stale.closed()).await.unwrap();
+
+        link.close(0u32.into(), b"done");
+        server_link.close(0u32.into(), b"done");
+        used.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test]
+    async fn dial_iroh_keeps_shared_endpoint_when_another_iroh_session_is_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = Phone::new(dir.path());
+        let live_server = ide_pair::bind_local(true).await;
+        let live_client = ide_pair::bind_local(false).await;
+        let (live_link, live_server_link) =
+            tokio::join!(live_client.connect(live_server.addr(), ide_pair::ALPN), async {
+                live_server.accept().await.unwrap().await.unwrap()
+            });
+        let live_link = live_link.unwrap();
+        let (send, recv) = live_link.open_bi().await.unwrap();
+        let peer = Peer::connect(recv, send, Arc::new(ide_jsonrpc::NoopHandler));
+        phone.connections.lock().insert(
+            live_server.id().to_string(),
+            Arc::new(Connection {
+                link: Link::Iroh(live_link),
+                peer,
+                scope: String::new(),
+                session: PhoneSession {
+                    connection: 1,
+                    transport: Transport::Iroh,
+                    id: live_server.id().to_string(),
+                    desktop: "Live".into(),
+                    host: false,
+                    commands: vec![],
+                    os: String::new(),
+                    home: String::new(),
+                },
+                channels: Channels::default(),
+                next_channel: AtomicU64::new(1),
+            }),
+        );
+
+        let shared = bind_failing_local().await;
+        let shared_id = shared.id();
+        let unused_fresh = ide_pair::bind_local(false).await;
+        phone.set_endpoint(shared.clone()).await;
+        phone.test_endpoints.lock().push_back(unused_fresh.clone());
+
+        let target = ide_pair::EndpointAddr::new(iroh::SecretKey::generate().public());
+        let mut cancel = Cancel::new(&phone, target.id.to_string());
+        let result = dial_iroh(&phone, &target, false, &mut cancel).await;
+        assert!(result.is_err());
+        assert!(!shared.is_closed());
+        assert_eq!(phone.endpoint().await.unwrap().id(), shared_id);
+
+        phone.disconnect(None);
+        live_server_link.close(0u32.into(), b"done");
+        live_client.close().await;
+        live_server.close().await;
+        shared.close().await;
+        unused_fresh.close().await;
     }
 }

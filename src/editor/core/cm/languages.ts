@@ -28,8 +28,10 @@ import { languages as languageData } from "@codemirror/language-data";
 import type { DocBackend, LanguageInfo } from "../backend";
 import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
+import { customFileTypes, isCustomFileType, withCustomFileTypes } from "@/platform/customFileTypes";
 import { wildcardMatch } from "@/platform/fileTypes";
 import { CSS_TAGS } from "./cssTags";
+import { customFileTypeMode } from "./customFileType";
 import { jsChainIndent } from "./jsChains";
 import { JS_TAGS } from "./jsTags";
 import { literalBounds } from "./javaLiterals";
@@ -50,7 +52,7 @@ export function loadLanguageInfos(backend: DocBackend): Promise<Map<string, Lang
   infosBackend = backend;
   return (infosPromise ??= backend
     .languages()
-    .then((list) => (infos = new Map(list.map((l) => [l.id, l]))))
+    .then((list) => (infos = new Map(withCustomFileTypes(list, customFileTypes()).map((l) => [l.id, l]))))
     .catch((e) => {
       console.warn("languages() failed", e);
       infosPromise = null;
@@ -81,8 +83,8 @@ export function bracketSyntax(): BracketSyntax {
 }
 
 /**
- * The language list changed (a plugin added or removed languages): fetch it
- * again. Open documents follow through their `docLanguage` events.
+ * The language list changed (a plugin added or removed languages, a custom file type was edited):
+ * fetch it again. Open documents follow through their `docLanguage` events.
  */
 export function refreshLanguageInfos(): Promise<unknown> {
   infosPromise = null;
@@ -183,6 +185,10 @@ const OWN_MODES = [
     extensions: ["cmake", "cmake.in"],
     filename: /^(?:CMakeLists\.txt|.*\.cmake(?:\.in)?)$/,
     load: async () => new LanguageSupport((await import("./cmake")).cmakeLanguage),
+  }),
+  LanguageDescription.of({
+    name: "Dockerfile",
+    load: () => import("./dockerfile").then((m) => new LanguageSupport(m.dockerfileLanguage)),
   }),
   LanguageDescription.of({
     name: "AsciiDoc",
@@ -315,6 +321,7 @@ const OWN_MODES = [
     load: () => import("./freemarker").then((m) => m.freemarker()),
   }),
   LanguageDescription.of({ name: "JSP", load: () => import("./jsp").then((m) => m.jsp()) }),
+  LanguageDescription.of({ name: "GSP", load: () => import("./gsp").then((m) => m.gsp()) }),
   LanguageDescription.of({
     name: "Razor",
     alias: ["razor", "cshtml", "aspnetcorerazor"],
@@ -475,6 +482,8 @@ const BUILTIN_MODES: readonly LanguageDescription[] = [...languageData, batchLan
 
 export function findLanguageDescription(uiMode: string | null, path: string): LanguageDescription | null {
   if (uiMode) {
+    const custom = customFileTypeMode(uiMode);
+    if (custom) return custom;
     const contributed = _languageMode(uiMode) ?? OWN_MODES.find((l) => l.name === uiMode);
     if (contributed) return contributed;
     const exact = BUILTIN_MODES.find((l) => l.name === uiMode);
@@ -1002,7 +1011,8 @@ function indentationCode(text: string, lineComment: string | undefined): string 
  */
 export function fallbackIndent(language?: string): Extension {
   return indentService.of((cx, pos) => {
-    if (cx.state.facet(languageFacet) && !BRACE_INDENT_OVER_MODE.has(language ?? "")) return undefined;
+    const overMode = !!language && (BRACE_INDENT_OVER_MODE.has(language) || isCustomFileType(language));
+    if (cx.state.facet(languageFacet) && !overMode) return undefined;
     const lineComment = cx.state.languageDataAt<{ line?: string }>("commentTokens", pos)[0]?.line;
     const stripComment = (text: string) => indentationCode(text, lineComment);
 

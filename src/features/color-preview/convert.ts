@@ -5,7 +5,7 @@ import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
-import { CONVERSIONS, convertColor, findColors, type ColorMatch } from "./colors";
+import { CONVERSIONS, convertColor, cssColor, findColors, type ColorMatch } from "./colors";
 import { isColorName, MAX_LINE, rgbaOf } from "./gutter";
 
 const LABELS = {
@@ -57,7 +57,7 @@ export function convertColorIntentions(view: EditorView, language: string): Cont
   if (!color || color.format === "function") return [];
   if (color.format === "name" && !isFixedColorName(line.text, color)) return [];
   if (!isValue(state, line.from + color.from, line.text.slice(0, color.from))) return [];
-  const rgba = rgbaOf(color.text);
+  const rgba = rgbaOf(cssColor(color));
   if (!rgba) return [];
   return CONVERSIONS.filter((to) => to !== color.format).map((to) => ({
     id: `convertColor.${to}`,

@@ -22,6 +22,7 @@ const cases = [
   ["Rust", "fn f() -> i32 { 1 }"],
   ["Go", "package main\nfunc f() int { return 1 }"],
   ["JSP", "<% if (ready) { %><p><%= value %></p><% } %>"],
+  ["GSP", "<% if (ready) { %><p>${value ?: 'none'}</p><% } %>%{ def after = 3 }%"],
   ["Angular Template", "@if (ready) {\n  <p>{{ value }}</p>\n}"],
   ["Django Template", "{% if ready %}\n  <p>{{ value|lower }}</p>\n{% endif %}"],
   ["Jinja", "{% if ready %}\n  <p>{{ value|lower }}</p>\n{% endif %}"],

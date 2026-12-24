@@ -1,4 +1,4 @@
-/** The contexts of GitHub Actions expressions: their fixed properties and where each can be used. */
+/** The contexts and functions of GitHub Actions expressions, and where each can be used. */
 
 const names = (text: string) => text.split(" ");
 
@@ -65,4 +65,38 @@ const ACTION = available([
 export function contextsAt(path: readonly string[], action: boolean): readonly string[] {
   const key = path.join("/");
   return (action ? ACTION : WORKFLOW).find((row) => row.path.test(key))?.contexts ?? [];
+}
+
+/** The keys whose whole value is an expression. */
+export const CONDITION = /^jobs\/[^/]+\/(?:steps\/\d+\/)?if$|^runs\/steps\/\d+\/if$/;
+const HASH_FILES =
+  /^jobs\/[^/]+\/steps\/\d+\/(?:continue-on-error|env|if|name|run|timeout-minutes|with|working-directory)(?:\/|$)/;
+const ACTION_HASH_FILES = /^inputs\/[^/]+\/default$|^runs\/steps\/\d+\//;
+
+export interface ExpressionFunction {
+  name: string;
+  parameters: string;
+}
+
+const FUNCTIONS: readonly ExpressionFunction[] = [
+  { name: "case", parameters: "predicate, value, …, default" },
+  { name: "contains", parameters: "search, item" },
+  { name: "endsWith", parameters: "searchString, searchValue" },
+  { name: "format", parameters: "string, replaceValue0, …" },
+  { name: "fromJSON", parameters: "value" },
+  { name: "join", parameters: "array, optionalSeparator" },
+  { name: "startsWith", parameters: "searchString, searchValue" },
+  { name: "toJSON", parameters: "value" },
+];
+const HASH: ExpressionFunction = { name: "hashFiles", parameters: "path, …" };
+const STATUS = names("always cancelled failure success").map((name): ExpressionFunction => ({ name, parameters: "" }));
+
+/** The functions an expression in the value at `path` can call, where `contextsAt` allows an expression. */
+export function functionsAt(path: readonly string[], action: boolean): readonly ExpressionFunction[] {
+  const key = path.join("/");
+  return [
+    ...FUNCTIONS,
+    ...((action ? ACTION_HASH_FILES : HASH_FILES).test(key) ? [HASH] : []),
+    ...(CONDITION.test(key) ? STATUS : []),
+  ];
 }
