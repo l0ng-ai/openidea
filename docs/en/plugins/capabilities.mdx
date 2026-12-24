@@ -117,7 +117,8 @@ immediately. Otherwise it waits for the same process to be the package
 manager's only direct child on two consecutive ticks. This can pick up a
 detached update notifier on npm 6 (end of life), or Yarn itself when Yarn 1
 hands off to Yarn 2 or later through `yarnPath`. Both are in the run's
-process tree. Events contain no process IDs.
+process tree. For `bun run`, the host measures the bun process itself,
+even when the script starts another program. Events contain no process IDs.
 
 **Debug.** The adapter must report a local process ID. Children of a local
 launch qualify too, unless an ancestor is remote. For a child that specifies

@@ -1329,7 +1329,7 @@ impl Cx<'_> {
             None => self.project_dir.to_path_buf(),
         };
         let manager = match self.path(c.value("package-manager"))? {
-            Some(pm) if ["npm", "pnpm", "yarn", "bun"].contains(&command_name(&pm)) => command_name(&pm).to_owned(),
+            Some(pm) if crate::PACKAGE_MANAGERS.contains(&command_name(&pm)) => command_name(&pm).to_owned(),
             _ => ide_core::project_roots::package_manager(&dir).to_owned(),
         };
         let command = self.text(c.value("command"))?.unwrap_or_else(|| "run".into());
