@@ -614,7 +614,6 @@ lsp_move_info                                trusted_file       project_host bin
 lsp_move_to_file_targets                     trusted_file       project_host bindings async
 lsp_open_typescript_file                     trusted_file       project_host bindings async
 lsp_prepare_rename                           trusted_file       project_host bindings async
-lsp_prepare_type_hierarchy                   trusted_file       project_host bindings async
 lsp_references                               trusted_file       project_host bindings async
 lsp_rename                                   trusted_file       project_host bindings async
 lsp_resend_diagnostics                       always             project_host bindings sync
@@ -627,6 +626,7 @@ lsp_resolve_library_source                   trusted            project_host bin
 lsp_restart                                  outside_project    project_host bindings async
 lsp_restart_named                            trusted            project_host bindings async
 lsp_restore_revision                         trusted            project_host bindings sync
+lsp_rooted_type_hierarchy                    trusted_file       project_host bindings async
 lsp_semantic_tokens                          trusted_file       project_host bindings async
 lsp_semantic_tokens_range                    trusted_file       project_host bindings async
 lsp_servers                                  always             project_host bindings sync
