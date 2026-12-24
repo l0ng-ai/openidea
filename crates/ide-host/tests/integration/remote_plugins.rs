@@ -49,14 +49,18 @@ impl Handler for Client {
         if let Some(desktop) = &self.desktop {
             use ide_host::plugins::remote_host::{AUTH_REQUEST, SECRET_WRITE};
             if method == AUTH_REQUEST {
-                return Ok(
-                    serde_json::to_value(desktop.remote_auth("main", serde_json::from_value(params).unwrap())).unwrap()
-                );
+                return Ok(serde_json::to_value(desktop.remote_auth(
+                    None,
+                    "main",
+                    serde_json::from_value(params).unwrap(),
+                ))
+                .unwrap());
             }
             if method == SECRET_WRITE {
-                return Ok(
-                    serde_json::to_value(desktop.remote_secret_write(serde_json::from_value(params).unwrap())).unwrap()
-                );
+                return Ok(serde_json::to_value(
+                    desktop.remote_secret_write(None, serde_json::from_value(params).unwrap()),
+                )
+                .unwrap());
             }
         }
         Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, method.to_owned()))
@@ -612,9 +616,9 @@ async fn api14_remote_calls_keep_browser_listeners_and_secrets_on_the_desktop() 
     })
     .await;
     invoke(&peer, "plugin_run_command", run("secret", Some("remote-token"))).await.unwrap();
-    assert_eq!(desktop.declared_secret("api14", "token").as_deref(), Some("remote-token"));
+    assert_eq!(desktop.declared_secret(None, "api14", "token").as_deref(), Some("remote-token"));
     invoke(&peer, "plugin_run_command", run("delete-secret", None)).await.unwrap();
-    assert_eq!(desktop.declared_secret("api14", "token"), None);
+    assert_eq!(desktop.declared_secret(None, "api14", "token"), None);
     invoke(&peer, "plugin_run_command", run("window-status", Some("remote"))).await.unwrap();
     let status = invoke(&peer, "plugin_status_items", json!({})).await.unwrap();
     assert!(status.as_array().unwrap().iter().any(|s| s["window"] == true && s["item"]["text"] == "remote"));
@@ -1381,7 +1385,7 @@ async fn remote_sync_recovers_pending_uninstall_without_desktop_secret_access() 
     assert_eq!(sync_once(), PackageSyncReport::default());
     let removed = remote.sync(vec![], Default::default());
     assert_eq!(removed.removed, [id], "{removed:?}");
-    assert_eq!(desktop.declared_secret(id, "api-key").as_deref(), Some("keep"));
+    assert_eq!(desktop.declared_secret(None, id, "api-key").as_deref(), Some("keep"));
     remote.host().shutdown();
 }
 
