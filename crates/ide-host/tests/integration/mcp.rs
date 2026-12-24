@@ -403,6 +403,96 @@ async fn restricted_projects_have_only_read_tools_and_remote_projects_explain_th
     assert!(!registry.projects().contains(&PathBuf::from("/remote/project")));
 }
 
+/// Folders outside the project that its own settings name are read once it is trusted, not before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restricted_project_does_not_reach_the_folders_its_settings_name() {
+    let h = Harness::new();
+    let base = dunce::canonicalize(h.tmp.path()).unwrap();
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    for (file, text) in [
+        ("marker.rs", "pub fn outside_marker_symbol() {}\n"),
+        (".env", "outside_marker_symbol\n"),
+        ("pom.xml", "<project/>"),
+        ("settings.gradle", ""),
+        ("build.sbt", ""),
+    ] {
+        std::fs::write(outside.join(file), text).unwrap();
+    }
+    let folder = |file: &str| outside.join(file).to_string_lossy().replace('\\', "/");
+    for (i, settings) in [
+        format!("[projectStructure]\ncontentRoots = ['{}']\n", folder("")),
+        format!("[projectStructure]\ndependencies = ['{}']\n", folder("")),
+        format!("[languages.java.maven]\nlinkedProjects = ['{}']\n", folder("pom.xml")),
+        "[languages.java.gradle]\nlinkedProjects = ['../outside']\n".to_owned(),
+        format!("[languages.sbt]\nlinkedProjects = ['{}']\n", folder("").trim_end_matches('/')),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (window, root) = (format!("w{i}"), base.join(format!("named{i}")));
+        std::fs::create_dir_all(root.join(".openidea")).unwrap();
+        std::fs::write(root.join("inside.rs"), "pub fn inside_marker_symbol() {}\n").unwrap();
+        std::fs::write(root.join(".openidea/settings.toml"), &settings).unwrap();
+        let project = h.host.open_project(&window, &root).unwrap();
+        assert!(!project.is_trusted());
+        assert!(project.content_roots().is_empty(), "{settings}");
+        let search = |tool: &'static str| {
+            let (host, root) = (h.host.clone(), root.clone());
+            async move {
+                let args = json!({"q": "marker_symbol", "includeExcluded": tool == "search_text"});
+                tokio::task::spawn_blocking(move || {
+                    Registry::new(host).call(&root, tool, &args.to_string(), CancellationToken::new())
+                })
+                .await
+                .unwrap()
+                .map_err(|_| ())
+                .unwrap()
+            }
+        };
+        let found = search("search_text").await;
+        assert!(found.contains("inside.rs") && !found.contains("outside"), "{settings}: {found}");
+
+        h.host.set_project_trust(&root, true, false).await.unwrap();
+        assert_eq!(project.content_roots(), std::slice::from_ref(&outside), "{settings}");
+        let found = search("search_text").await;
+        assert!(found.contains("inside.rs") && found.contains("outside/marker.rs"), "{settings}: {found}");
+    }
+}
+
+/// An attached project shows in the window, but its files are not the restricted project's to search.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restricted_project_searches_only_its_own_folder() {
+    let h = Harness::new();
+    let base = dunce::canonicalize(h.tmp.path()).unwrap();
+    let (root, attached) = (base.join("primary"), base.join("beside"));
+    for dir in [&root, &attached] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "pub fn beside_marker() {}\n").unwrap();
+    }
+    ide_workspace::workspace::Workspace::attach(&root, "primary", vec![root.clone(), attached.clone()]).unwrap();
+    let project = h.host.open_project("primary", &root).unwrap();
+    assert_eq!(project.content_roots(), [attached]);
+    for tool in ["search_text", "search_symbol"] {
+        let mut found = String::new();
+        for _ in 0..200 {
+            let (host, root) = (h.host.clone(), root.clone());
+            found = tokio::task::spawn_blocking(move || {
+                Registry::new(host).call(&root, tool, r#"{"q":"beside_marker"}"#, CancellationToken::new())
+            })
+            .await
+            .unwrap()
+            .map_err(|_| ())
+            .unwrap();
+            if found.contains("a.rs") && !project.index.status().indexing {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(found.contains("\"a.rs\"") && !found.contains("beside/a.rs"), "{tool}: {found}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn project_path_argument_routes_to_another_open_project() {
     let h = Harness::new();
