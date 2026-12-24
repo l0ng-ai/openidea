@@ -69,8 +69,8 @@ import {
 import { usePostfixSettings } from "./postfix/store";
 import { showChooser, type ChooserItem } from "./popup/store";
 import { promptAbbreviation } from "./emmet/AbbreviationDialog";
-import { expandEmmetAtCaret, surroundSyntax } from "./emmet/editor";
-import { hasEmmet, loadEmmet, wrapWithAbbreviation, type EmmetSyntax } from "./emmet/model";
+import { expandEmmetAtCaret, isJsxRange, surroundSyntax } from "./emmet/editor";
+import { hasEmmet, JSX_LANGUAGES, loadEmmet, wrapWithAbbreviation, type EmmetSyntax } from "./emmet/model";
 import { useEmmetSettings, type EmmetExpandKey } from "./emmet/store";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import {
@@ -578,7 +578,6 @@ export function surroundWith(
 ) {
   const state = view.state;
   const { language } = state.facet(templateDoc);
-  const templates = applicableTemplates(liveTemplates(), language).filter((t) => usesSelection(t.body));
   let { from, to } = state.selection.main;
   const selected = from !== to;
   if (!selected && target && target.from <= from && from <= target.to) {
@@ -602,6 +601,8 @@ export function surroundWith(
   }
   const selection = state.sliceDoc(from, to);
   const inline = selected && first.number === last.number && !!selection.trim();
+  const contexts = JSX_LANGUAGES.has(language) && isJsxRange(state, from, to) ? ["jsx"] : [];
+  const templates = applicableTemplates(liveTemplates(), language, { contexts }).filter((t) => usesSelection(t.body));
   const surrounders = templatesOnly ? [] : surroundersFor(language, { lines, inline, indented: !!indent });
   const emmet =
     useEmmetSettings.getState().enabled && selection.trim() ? surroundSyntax(state, language, from, to) : null;

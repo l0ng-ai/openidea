@@ -18,6 +18,7 @@ import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { cursorCharRight, history, redo, standardKeymap, undo } from "@codemirror/commands";
 import { nextOccurrence, occurrenceSearch } from "@/editor/core/cm/editing";
 import { hasLinkedSnippetField } from "@/editor/core/cm/linkedSnippet";
+import { linkedTags } from "@/editor/core/cm/linkedTags";
 import { completedSyntaxState } from "@/test/syntax";
 import { languages } from "@codemirror/language-data";
 import {
@@ -77,6 +78,8 @@ const MODES: Record<string, string> = {
   php: "PHP",
   ruby: "Ruby",
   html: "HTML",
+  xml: "XML",
+  typescriptreact: "TSX",
 };
 
 let view: EditorView | null = null;
@@ -1218,6 +1221,54 @@ describe("surround with emmet", () => {
     expect(labels("html", "  ", true).map(([, label]) => label)).not.toContain("Emmet");
     expect(labels("css", "a {}", true)).toEqual([]);
     expect(labels("java", "f();", false).map(([, label]) => label)).not.toContain("Emmet");
+  });
+});
+
+describe("surround with a tag", () => {
+  async function chooser(language: string, doc: string, selection: string, templatesOnly = false) {
+    const v = await editor(language, doc, 0, [linkedTags, history()]);
+    const from = doc.indexOf(selection);
+    v.dispatch({ selection: EditorSelection.range(from, from + selection.length) });
+    surroundWith(v, null, templatesOnly);
+    const { items, onPick } = useChooser.getState().request!;
+    return { v, tag: items.find((i) => i.label === "T"), onPick };
+  }
+
+  it.each([
+    ["html", "<p>see here now</p>", "here", '<p>see <a title="b c">here</a> now</p>'],
+    ["xml", "<r><i/></r>", "<i/>", '<r><a title="b c"><i/></a></r>'],
+    [
+      "typescriptreact",
+      "const a = <p>see here now</p>;",
+      "see here now",
+      'const a = <p><a title="b c">see here now</a></p>;',
+    ],
+    ["typescriptreact", "const a = <p>see <b/> now</p>;", "<b/>", 'const a = <p>see <a title="b c"><b/></a> now</p>;'],
+    ["typescriptreact", "f(<p/>);", "<p/>", 'f(<a title="b c"><p/></a>);'],
+  ])("types the name and attributes in %s: %s", async (language, doc, selection, expected) => {
+    const { v, tag, onPick } = await chooser(language, doc, selection);
+    onPick(tag!, "");
+    await tick();
+    for (const c of 'a title="b c"') v.dispatch({ ...v.state.replaceSelection(c), userEvent: "input.type" });
+    expect(v.state.doc.toString()).toBe(expected);
+    expect(tab(v)).toBe(true);
+    expect(v.state.sliceDoc(0, v.state.selection.main.head).endsWith("</a>")).toBe(true);
+  });
+
+  it.each([
+    ["<p>x</p>", true, true],
+    ["<p>x</p>", false, true],
+    ["f(b)", true, false],
+    ["f(b)", false, false],
+  ])("is offered in JSX without Emmet: %s, templates only %s → %s", async (selection, templatesOnly, offered) => {
+    updateEmmetSettings({ enabled: false });
+    try {
+      const doc = "const a = n < 1 ? <p>x</p> : f(b);";
+      const { tag } = await chooser("typescriptreact", doc, selection, templatesOnly);
+      expect(!!tag).toBe(offered);
+    } finally {
+      updateEmmetSettings({ enabled: true });
+    }
   });
 });
 
