@@ -42,6 +42,8 @@ export interface BackendFold {
   /** Offset where the fold starts (end of the header line). */
   from: number;
   to: number;
+  /** 1-based number of the closing line, carried through edits so lookups skip line offsets. */
+  endLine: number;
   /** 0-based header line at the time the folds were computed (for sticky scroll). */
   kind: FoldRange["kind"];
   /** A custom region (`//region` … `//endregion`): folds from its start marker, which the placeholder names. */
@@ -123,13 +125,13 @@ export function foldsFromRanges(state: EditorState, ranges: readonly FoldRange[]
     const end = state.doc.line(r.end_line + 1);
     if (regionMarkerAt(state, first)?.start) {
       const from = first.from + /^\s*/.exec(first.text)![0].length;
-      if (end.to > from) out.push({ from, to: end.to, kind: r.kind, custom: true });
+      if (end.to > from) out.push({ from, to: end.to, kind: r.kind, custom: true, endLine: end.number });
       continue;
     }
     if (r.kind === "comment") {
       const doc = commentPlaceholderFold(state, first, end);
       if (doc) {
-        out.push({ from: doc.from, to: doc.to, kind: r.kind });
+        out.push({ from: doc.from, to: doc.to, kind: r.kind, endLine: end.number });
         continue;
       }
     }
@@ -141,11 +143,11 @@ export function foldsFromRanges(state: EditorState, ranges: readonly FoldRange[]
     // run ending in `} from '…'` hides that whole statement; a bare `)` / `};` still shows.
     const delimiter = r.kind === "imports" ? /^[}\])]+[;,]?$/.test(trimmed.trimEnd()) : /^[}\])]/.test(trimmed);
     if (r.kind === "compact" && r.end_line === r.start_line + 1) {
-      out.push({ from, to: end.to, kind: r.kind });
+      out.push({ from, to: end.to, kind: r.kind, endLine: end.number });
       continue;
     }
     const to = delimiter ? end.from + (end.text.length - trimmed.length) : end.to;
-    if (to > from) out.push({ from, to, kind: r.kind });
+    if (to > from) out.push({ from, to, kind: r.kind, endLine: end.number });
   }
   return out.sort((a, b) => a.from - b.from || b.to - a.to);
 }
@@ -169,17 +171,33 @@ export function compactFoldFits(state: EditorState, range: BackendFold, margin: 
   return countColumn(`${body.header.text} ${body.source}${tail}`, state.tabSize) <= margin;
 }
 
+/** The folds' indexes by closing line, once per result: headers may be offscreen. */
+const endsByBackend = new WeakMap<BackendFold[], Map<number, number[]>>();
 export const backendFolds = StateField.define<BackendFold[]>({
   create: () => [],
   update(folds, tr) {
     for (const e of tr.effects) if (e.is(setBackendFolds)) return foldsFromRanges(tr.state, e.value);
     if (!tr.docChanged || !folds.length) return folds;
     const out: BackendFold[] = [];
+    const linesChanged = tr.startState.doc.lines !== tr.state.doc.lines;
+    let changedFrom = Infinity;
+    tr.changes.iterChangedRanges((fromA) => {
+      if (fromA < changedFrom) changedFrom = fromA;
+    });
     for (const f of folds) {
+      if (f.to < changedFrom) {
+        out.push(f);
+        continue;
+      }
       const from = tr.changes.mapPos(f.from, -1);
       const to = tr.changes.mapPos(f.to, 1);
-      if (to > from) out.push({ ...f, from, to });
+      if (to > from) {
+        const endLine = linesChanged ? tr.state.doc.lineAt(to).number : f.endLine;
+        out.push(from === f.from && to === f.to && endLine === f.endLine ? f : { ...f, from, to, endLine });
+      }
     }
+    const ends = endsByBackend.get(folds);
+    if (ends && !linesChanged && out.length === folds.length) endsByBackend.set(out, ends);
     return out;
   },
 });
@@ -714,18 +732,15 @@ class FoldArrow extends GutterMarker {
   }
 }
 
-/** Index asynchronous backend ranges by closing line once per result, including offscreen headers. */
-const endsByBackend = new WeakMap<BackendFold[], Map<number, number[]>>();
 function backendEnds(state: EditorState): Map<number, number[]> {
   const folds = state.field(backendFolds);
   let ends = endsByBackend.get(folds);
   if (!ends) {
     ends = new Map();
-    for (const fold of folds) {
-      const end = state.doc.lineAt(fold.to).from;
-      const headers = ends.get(end);
-      if (headers) headers.push(fold.from);
-      else ends.set(end, [fold.from]);
+    for (const [i, fold] of folds.entries()) {
+      const closing = ends.get(fold.endLine);
+      if (closing) closing.push(i);
+      else ends.set(fold.endLine, [i]);
     }
     endsByBackend.set(folds, ends);
   }
@@ -852,6 +867,7 @@ function foldingGutter(visibility: FoldingOutlineVisibility): Extension {
         const marks: Range<GutterMarker>[] = [];
         const bottoms = new Map<number, Fold>();
         const folded = foldedRanges(state);
+        const folds = state.field(backendFolds);
         const ends = backendEnds(state);
         this.drawn.clear();
         for (const block of view.viewportLineBlocks) {
@@ -866,7 +882,8 @@ function foldingGutter(visibility: FoldingOutlineVisibility): Extension {
           visible.add(block.from);
           headers.add(block.from);
           for (const header of this.serviceHeaders.get(block.from) ?? []) headers.add(header);
-          for (const from of ends.get(block.from) ?? []) headers.add(state.doc.lineAt(from).from);
+          for (const fold of ends.get(state.doc.lineAt(block.from).number) ?? [])
+            headers.add(state.doc.lineAt(folds[fold]!.from).from);
         }
         // A syntax fold ending in a visible range may start above it. Walk its ancestor
         // stack, including embedded languages, instead of scanning back to the file start.
