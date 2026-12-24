@@ -276,6 +276,91 @@ describe("Enter in a string literal", () => {
     expect(enter('let s = |"ab";', "rust", StreamLanguage.define(rust))).toBeNull();
   });
 
+  describe("C#", () => {
+    const cs = StreamLanguage.define(interpolationParser(csharp, "C#"));
+    const press = (text: string) => enter(text, "csharp", cs);
+
+    it("splits an interpolated string into two interpolated strings", () => {
+      expect(press('    var s = $"ab|cd";')).toBe('    var s = $"ab" +\n            $"|cd";');
+      expect(press('    var s = $"ab{x}|cd";')).toBe('    var s = $"ab{x}" +\n            $"|cd";');
+      expect(press('    var s = $"ab|{x:N2}";')).toBe('    var s = $"ab" +\n            $"|{x:N2}";');
+      expect(press('var s = $"{F("k")} a|b";')).toBe('var s = $"{F("k")} a" +\n        $"|b";');
+      expect(press('F($"a", $"b|c");')).toBe('F($"a", $"b" +\n        $"|c");');
+    });
+
+    it("puts the parts in parentheses before a member access", () => {
+      expect(press('var n = $"ab{x}|cd".Length;')).toBe('var n = ($"ab{x}" +\n        $"|cd").Length;');
+      expect(press('var n = $"a|b" /* c */ .Length;')).toBe('var n = ($"a" +\n        $"|b") /* c */ .Length;');
+      expect(press('var n = $"a|b" switch { _ => 1 };')).toBe('var n = ($"a" +\n        $"|b") switch { _ => 1 };');
+    });
+
+    it("puts the parts in parentheses after a cast", () => {
+      expect(press('var k = (Key)$"a{x}|b";')).toBe('var k = (Key)($"a{x}" +\n        $"|b");');
+    });
+
+    it("does not read a comment after the string as code", () => {
+      expect(press('F($"a|b" // done! see A.B\n);')).toBe('F($"a" +\n        $"|b" // done! see A.B\n);');
+      expect(press('F($"a|b" /* c */ + d /* e */ .G);')).toBe('F($"a" +\n        $"|b" /* c */ + d /* e */ .G);');
+      const divider = "/".repeat(80);
+      expect(press(`F($"a|b" ${divider}\n);`)).toBe(`F($"a" +\n        $"|b" ${divider}\n);`);
+    });
+
+    it("reads a hole that spans lines, and ends an unfinished one with its line", () => {
+      expect(press('var s = $"{F(\n  x)} a|b";')).toBe('var s = $"{F(\n  x)} a" +\n          $"|b";');
+      expect(press('var s = $"{x";\nvar t = $"a|b";')).toBe('var s = $"{x";\nvar t = $"a" +\n        $"|b";');
+    });
+
+    it("reads holes with braces, strings and character literals of their own", () => {
+      expect(press('var s = $"{x switch { 1 => "a", _ => "b" }} c|d";')).toBe(
+        'var s = $"{x switch { 1 => "a", _ => "b" }} c" +\n        $"|d";',
+      );
+      expect(press('var s = $"{t.Trim(\'"\')} a|b";')).toBe('var s = $"{t.Trim(\'"\')} a" +\n        $"|b";');
+      expect(press("var s = $\"{d:h'h'} a|b\";")).toBe('var s = $"{d:h\'h\'} a" +\n        $"|b";');
+    });
+
+    it("splits the inner string when the caret is in a hole's own string", () => {
+      expect(press('var s = $"ab{F($"c|d")}";')).toBe('var s = $"ab{F($"c" +\n        $"|d")}";');
+    });
+
+    it("does not take a $ before the closing quote for a new string", () => {
+      expect(press('Log($"{price}$",| "b");')).toBeNull();
+      expect(press('var s = $"""{x}$"a|b" """;')).toBeNull();
+      expect(press('var s = $"""\n$"a|b"\n""";')).toBeNull();
+    });
+
+    it("does not split a hole, an escape or a doubled brace", () => {
+      expect(press('var s = $"ab{x|y}cd";')).toBeNull();
+      expect(press('var s = $"ab\\|ncd";')).toBeNull();
+      expect(press('var s = $"ab\\u00|e9";')).toBeNull();
+      expect(press('var s = $"a\\U0001|F600b";')).toBeNull();
+      expect(press('var s = $"ab{|{cd";')).toBeNull();
+      expect(press('var s = $"ab}|}cd";')).toBeNull();
+    });
+
+    it("leaves raw strings, comments and positions outside the literal alone", () => {
+      expect(press('var s = $"""ab|cd""";')).toBeNull();
+      expect(press('// $"ab|cd"')).toBeNull();
+      expect(press('var s = $|"ab";')).toBeNull();
+      expect(press('var s = $"ab"|;')).toBeNull();
+      expect(press('var s = @|"ab";')).toBeNull();
+      expect(press('var s = $@|"ab";')).toBeNull();
+    });
+
+    it("breaks a verbatim string without copying the line's indentation into the value", () => {
+      expect(press('    var s = @"ab|cd";')).toBe('    var s = @"ab\n|cd";');
+      expect(press('    var s = $@"ab|cd{x}";')).toBe('    var s = $@"ab\n|cd{x}";');
+      expect(press('    var s = $@"ab{x}c|d";')).toBe('    var s = $@"ab{x}c\n|d";');
+      expect(press('var s = @"a\n    b|c";')).toBe('var s = @"a\n    b\n|c";');
+      expect(press('    var s = @"a"|"b";')).toBeNull();
+      expect(press('    var s = @$"ab|cd";')).toBe('    var s = @$"ab\n|cd";');
+      expect(press('    var s = @"C:\\|cd";')).toBe('    var s = @"C:\\\n|cd";');
+    });
+
+    it("still splits a plain string", () => {
+      expect(press('var s = "ab|cd";')).toBe('var s = "ab" +\n        "|cd";');
+    });
+  });
+
   it("splits after an escaped backslash", () => {
     expect(enter('String t = "a\\\\|b";', "java", java())).toBe('String t = "a\\\\" +\n        "|b";');
   });

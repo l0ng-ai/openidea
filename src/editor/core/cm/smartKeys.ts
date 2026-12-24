@@ -28,6 +28,7 @@ import { deleteBracketPair } from "@codemirror/autocomplete";
 import { cursorLineBoundaryForward, indentMore } from "@codemirror/commands";
 import { editorPrefs } from "@/platform/editorSettings";
 import { visibleColumn } from "./visibleColumn";
+import { csharpStringAt } from "./csharpStrings";
 import { lineLiteralAt, literalAt } from "./literals";
 import { SEMICOLON_LANGS, codeEnd, lineCommentToken } from "./editing";
 import { languageInfo } from "./languages";
@@ -725,6 +726,8 @@ export function enterInStringLiteral(language: string): Command {
     const sel = state.selection.main;
     if (!sel.empty || state.selection.ranges.length > 1) return false;
     const pos = sel.head;
+    const handled = language === "csharp" ? enterInCSharpString(view, pos) : null;
+    if (handled !== null) return handled;
     const lit = stringLiteralAt(state, pos);
     if (!lit) return false;
     const text = state.sliceDoc(lit.from, lit.to);
@@ -749,6 +752,42 @@ export function enterInStringLiteral(language: string): Command {
     });
     return true;
   };
+}
+
+/** What follows a C# string and binds tighter than `+`, after any comments: member access, indexing, `!`, `switch`. */
+const CSHARP_TIGHT_SUFFIX = /^(?:\s|\/\/.*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*(?:\?\.|\.(?!\.)|\??\[|!(?!=)|switch\b)/;
+
+/**
+ * Enter inside a C# `$"…"` splits it into two interpolated strings joined with `+`, and inside a
+ * verbatim string inserts the line break alone. `null` for the other strings and for code.
+ */
+function enterInCSharpString(view: EditorView, pos: number): boolean | null {
+  const { state } = view;
+  const lit = csharpStringAt(state.doc.toString(), pos);
+  if (!lit) return null;
+  if (lit.open.includes("@")) {
+    if (!lit.between) return false;
+    view.dispatch(state.replaceSelection(state.lineBreak), { scrollIntoView: true, userEvent: "input" });
+    return true;
+  }
+  if (lit.open !== '$"') return null;
+  if (!lit.between || lit.to === null) return false;
+  const unit = indentString(state, getIndentUnit(state));
+  const base = /^\s*/.exec(state.doc.lineAt(pos).text)![0];
+  const cast = /\)\s*$/.test(state.sliceDoc(Math.max(0, lit.from - 100), lit.from));
+  const parens = cast || CSHARP_TIGHT_SUFFIX.test(state.sliceDoc(lit.to, lit.to + 1000));
+  const changes = state.changes([
+    { from: lit.from, insert: parens ? "(" : "" },
+    { from: pos, insert: `" +${state.lineBreak}${base}${unit}${unit}$"` },
+    { from: lit.to, insert: parens ? ")" : "" },
+  ]);
+  view.dispatch({
+    changes,
+    selection: { anchor: changes.mapPos(pos, 1) },
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  return true;
 }
 
 /**
