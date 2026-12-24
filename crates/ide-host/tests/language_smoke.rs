@@ -462,7 +462,16 @@ impl Smoke {
         let (doc, pos, before) = self.type_line(line).await;
         let trigger = line.text.ends_with('.').then(|| ".".to_string());
         self.retry("completion", self.warm_up, || async {
-            let found = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(3), doc, pos, trigger.clone()).await;
+            let found = ops::lsp::lsp_completion(
+                &self.host,
+                WINDOW,
+                RequestId(3),
+                doc,
+                pos,
+                trigger.clone(),
+                ops::Channel::new(|_| {}),
+            )
+            .await;
             match &found {
                 Ok(list)
                     if list.items.iter().any(|i| i.label == offers || i.filter_text.as_deref() == Some(offers)) =>
@@ -661,7 +670,9 @@ impl Smoke {
         let (doc, pos, before) = self.type_line(a.typed).await;
         assert!(!before.contains(a.result), "{a:?}: the file already contains the result");
         self.retry("auto-import completion", self.warm_up, || async {
-            let list = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(6), doc, pos, None).await;
+            let list =
+                ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(6), doc, pos, None, ops::Channel::new(|_| {}))
+                    .await;
             let items = match &list {
                 Ok(l) => l.items.iter().filter(|i| i.label == a.label).cloned().collect::<Vec<_>>(),
                 Err(e) => return Err(format!("{e}")),
@@ -701,7 +712,9 @@ impl Smoke {
     async fn not_offered(&self, typed: Typed, label: &str, control: &str) {
         let (doc, pos, before) = self.type_line(typed).await;
         self.retry("completion without the item", self.warm_up, || async {
-            let list = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(7), doc, pos, None).await;
+            let list =
+                ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(7), doc, pos, None, ops::Channel::new(|_| {}))
+                    .await;
             let labels: Vec<String> = match list {
                 Ok(l) => l.items.into_iter().map(|i| i.label).collect(),
                 Err(e) => vec![e.to_string()],

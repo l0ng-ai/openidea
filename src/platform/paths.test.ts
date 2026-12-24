@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ipcPath, onOtherShare, opensOtherShare, pathToFileUri } from "./paths";
+import { insideAnyOf, ipcPath, isSameOrInside, onOtherShare, opensOtherShare, pathToFileUri } from "./paths";
 
 const raw = String.raw;
 const APPDATA = raw`C:\Users\me\AppData\Roaming\ai.l0ng.openidea`;
@@ -92,5 +92,16 @@ describe("opensOtherShare", () => {
     expect(opensOtherShare("C:/repo/docs/a.png", "docs/a.png", "C:/repo")).toBe(false);
     expect(opensOtherShare("/abs/a.png", "/abs/a.png", "C:/repo")).toBe(false);
     expect(opensOtherShare("//nas/work/docs/a.png", "docs/a.png", "//nas/work")).toBe(false);
+  });
+});
+
+describe("insideAnyOf", () => {
+  it("answers like isSameOrInside for each of the folders", () => {
+    const folders = ["/p/users", "/p/docs/", "C:/a"];
+    const inside = insideAnyOf(folders);
+    const paths = ["/p/users", "/p/users/a/b.go", "/p/users2/a.go", "/p/user", "/p", "/p/docs/x", "C:/a/b", "C:/ab"];
+    expect(paths.filter(inside)).toEqual(["/p/users", "/p/users/a/b.go", "/p/docs/x", "C:/a/b"]);
+    expect(paths.filter(inside)).toEqual(paths.filter((p) => folders.some((f) => isSameOrInside(p, f))));
+    expect(insideAnyOf([])("/p")).toBe(false);
   });
 });

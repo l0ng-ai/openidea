@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { languages } from "@codemirror/language-data";
 import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -17,6 +17,11 @@ import {
   typeFit,
   typeParts,
 } from "./smartCompletion";
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: (await import("@/test/channel")).TestChannel,
+}));
 
 const item = (label: string, kind: CompletionItem["kind"], doc?: string): CompletionItem =>
   ({

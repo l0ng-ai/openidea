@@ -139,6 +139,10 @@ export function rubyParser<S>(stock: StreamParser<S>): StreamParser<State> {
       // The stock mode would take the `=<<` of `x =<<EOS` or the `*<<` of `*<<~EOS` as one operator.
       const operator = stream.match(/^(?:[|&]*=|[+*-])+(?=<<)/, false) as RegExpMatchArray | null;
       if (operator) return take(stream, state, operator[0].length, "operator");
+      // Read by the stock mode as a character, `x ? "a"`, and as a symbol, `{"a":"b"}`.
+      const key = /["']/.test(stream.string[stream.pos - 1] ?? "");
+      if (stream.match(/^\?(?=\s|$)/, false) || (key && stream.match(/^:(?=["'])/, false)))
+        return take(stream, state, 1, "operator");
       if (stream.match("<<", false)) {
         const heredoc = heredocAt(stream, state.locals);
         // Not left to the stock mode, which takes any `<<~name` or `<<-name` that ends a line for a heredoc.

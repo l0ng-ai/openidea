@@ -46,6 +46,17 @@ describe("quoting", () => {
 });
 
 describe("pathLink", () => {
+  it("reads Windows paths: with a drive, and with backslashes in a Windows folder", () => {
+    const ssl = { path: "C:/Python/Lib/ssl.py", line: 464 };
+    expect(pathLink(String.raw`C:\Python\Lib\ssl.py:465-472`, "D:/repo")).toEqual(ssl);
+    expect(pathLink("C:/Python/Lib/ssl.py:465", "D:/repo")).toEqual(ssl);
+    expect(pathLink(String.raw`.venv\Lib\site-packages\urllib3\util.py`, "D:/repo")).toEqual({
+      path: "D:/repo/.venv/Lib/site-packages/urllib3/util.py",
+    });
+    expect(pathLink(String.raw`src\a.ts`, "/repo")).toBeNull();
+    expect(pathLink("C:/", "D:/repo")).toBeNull();
+  });
+
   const cwd = "/repo";
   it("resolves relative paths with a line and column", () => {
     expect(pathLink("src/lib.rs", cwd)).toEqual({ path: "/repo/src/lib.rs" });
@@ -199,6 +210,9 @@ describe("fileHref", () => {
     ["/E:/work/spec.md", "E:/work/spec.md", undefined, undefined],
     ["/E:/work/my%20notes.md#L7", "E:/work/my notes.md", 6, undefined],
     ["%2FE:%5Cwork%5Cnotes.md:3:5", "E:/work/notes.md", 2, 4],
+    ["file:///E:/work/notes.md", "E:/work/notes.md", undefined, undefined],
+    ["file:///E:/work/my%20notes.md#L7", "E:/work/my notes.md", 6, undefined],
+    ["file://localhost/E:/work/notes.md:3:5", "E:/work/notes.md", 2, 4],
   ])("opens an absolute Windows path: %s", (href, path, line, col) => {
     expect(fileHref(href, cwd)).toEqual({
       path,
@@ -206,9 +220,26 @@ describe("fileHref", () => {
       ...(col === undefined ? {} : { col }),
     });
   });
-  it.each(["E:notes.md", "javascript:alert(1)", "file:///E:/work/notes.md", "https%3A%2F%2Fexample.com/a.md"])(
-    "does not treat a scheme or drive-relative path as an absolute file: %s",
-    (href) => expect(fileHref(href, cwd)).toBeNull(),
+  it.each([
+    ["file:///Users/alice/src/App.java#L10-L20", "/Users/alice/src/App.java", 9, undefined],
+    ["file:///Users/alice/my%20file.java:3:5", "/Users/alice/my file.java", 2, 4],
+    ["file://localhost/Users/alice/src/App.java", "/Users/alice/src/App.java", undefined, undefined],
+  ])("opens a local file:// URL: %s", (href, path, line, col) => {
+    expect(fileHref(href, cwd)).toEqual({
+      path,
+      ...(line === undefined ? {} : { line }),
+      ...(col === undefined ? {} : { col }),
+    });
+  });
+  it.each([
+    "E:notes.md",
+    "javascript:alert(1)",
+    "file://evil/share/notes.md",
+    "file:relative.md",
+    "file%3A%2F%2F%2Fabs/notes.md",
+    "https%3A%2F%2Fexample.com/a.md",
+  ])("does not treat a scheme or drive-relative path as an absolute file: %s", (href) =>
+    expect(fileHref(href, cwd)).toBeNull(),
   );
   it("resolves a link against the task folder", () => {
     expect(fileHref("docs/my%20notes.md:3", cwd)).toEqual({ path: "C:/repo/docs/my notes.md", line: 2 });
@@ -231,6 +262,10 @@ describe("fileHref", () => {
       "%5C%5Cevil%5Cshare%5Cx.md",
       "//E:/work/spec.md",
       "/%2FE:/work/spec.md",
+      "file://evil/share/x.md",
+      "file:////evil/share/x.md",
+      "file:///%2Fevil/share/x.md",
+      "file:///%5Cevil/share/x.md",
     ]) {
       expect(fileHref(href, cwd), href).toBeNull();
     }

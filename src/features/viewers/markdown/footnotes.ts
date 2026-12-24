@@ -1,4 +1,4 @@
-import type { Lexer, Marked, MarkedExtension, Token, Tokens } from "marked";
+import { Lexer, type Marked, type MarkedExtension, type Token, type Tokens } from "marked";
 
 interface Footnote extends Tokens.Generic {
   number: number;
@@ -14,6 +14,29 @@ interface Reference extends Tokens.Generic {
 const DEFINITION = /^ {0,3}\[\^([^\]\s]+)\]:[ \t]*(.*)(?:\n|$)/;
 const CONTINUATION = /^(?:[ \t]*\n)*(?: {4}|\t)(.*)(?:\n|$)/;
 const REFERENCE = /^\[\^([^\]\s]+)\]/;
+/** A line that underlines a heading or the header of a table. */
+const UNDERLINE = String.raw` {0,3}[-=:|][-=:| \t]*(?:\n|$)`;
+/** The start of a line that is blank or is, or may be, more than the text of a paragraph. */
+const BLOCK_START = [
+  String.raw`[ \t]*(?:\n|$)`,
+  String.raw` {4}| {0,3}\t`,
+  UNDERLINE,
+  String.raw` {0,3}(?:#{1,6}|[-+*]|\d{1,9}[.)])(?:\s|$)`,
+  String.raw` {0,3}(?:[>|]|\`{3}|~{3}|\$\$|\\\[|\[\^[^\]\s]+\]:)`,
+  // HTML, but not `<https://…>`.
+  String.raw` {0,3}<(?![A-Za-z][\w+.-]*:)`,
+  String.raw` {0,3}([*_])[ \t]*(?:\1[ \t]*){2,}(?:\n|$)`,
+].join("|");
+/** Lines that continue the paragraph above them without an indent. */
+const LAZY_LINES = new RegExp(String.raw`^(?:(?!${BLOCK_START}).*(?:\n|$)(?!${UNDERLINE}))+`);
+
+/** Whether `tokens` end in a paragraph that the next line can continue. */
+function endsInParagraph(tokens: readonly Token[]): boolean {
+  const last = tokens.at(-1);
+  if (last?.type === "list") return endsInParagraph((last as Tokens.List).items.at(-1)!.tokens);
+  if (last?.type === "blockquote") return endsInParagraph((last as Tokens.Blockquote).tokens);
+  return last?.type === "paragraph" || last?.type === "text";
+}
 
 export function footnoteExtension(anchorPrefix: string, blockStarts = true): MarkedExtension {
   const documents = new WeakMap<Lexer, { notes: Map<string, Footnote>; count: number }>();
@@ -33,9 +56,23 @@ export function footnoteExtension(anchorPrefix: string, blockStarts = true): Mar
           if (!first) return;
           let end = first[0].length;
           let text = first[2]! + "\n";
-          for (let next = CONTINUATION.exec(src.slice(end)); next; next = CONTINUATION.exec(src.slice(end))) {
-            end += next[0].length;
-            text += next[0].replace(/^(?<blank>(?:[ \t]*\n)*)(?: {4}|\t)/, "$<blank>");
+          /** Where the last unindented lines start in `text`: a paragraph, whatever is before it. */
+          let paragraph = 0;
+          for (;;) {
+            const rest = src.slice(end);
+            const indented = CONTINUATION.exec(rest)?.[0];
+            if (indented) {
+              end += indented.length;
+              text += indented.replace(/^(?<blank>(?:[ \t]*\n)*)(?: {4}|\t)/, "$<blank>");
+              continue;
+            }
+            const lazy = LAZY_LINES.exec(rest)?.[0];
+            // A lexer and tokenizer of their own: the document's would keep the inline content of what is thrown away.
+            const lexer = lazy && new Lexer({ ...this.lexer.options, tokenizer: null });
+            if (!lexer || !endsInParagraph(lexer.blockTokens(text.slice(paragraph)))) break;
+            end += lazy.length;
+            paragraph = text.length;
+            text += lazy;
           }
           const raw = src.slice(0, end);
           let doc = documents.get(this.lexer);

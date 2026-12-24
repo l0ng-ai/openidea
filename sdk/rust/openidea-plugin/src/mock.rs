@@ -140,6 +140,7 @@ enum StartedFetch {
 
 #[derive(Default)]
 struct State {
+    input_method: Option<InputMethodSnapshot>,
     capabilities: Vec<String>,
     root: Option<String>,
     other_projects: Vec<String>,
@@ -251,6 +252,7 @@ struct State {
     requests: Vec<HttpRequest>,
     websockets: BTreeMap<u64, WebSocketState>,
     next_websocket: u64,
+    program_states: BTreeMap<String, ProgramState>,
     processes: BTreeMap<String, ProcessHandler>,
     runs: Vec<ProcessRun>,
     /// The programs `start`ed, by handle id.
@@ -258,6 +260,7 @@ struct State {
     next_child: u64,
     refreshed: Vec<String>,
     line_marker_refreshes: Vec<(String, Option<String>)>,
+    tab_title_refreshes: Vec<(String, Option<String>)>,
     rendered_doc_refreshes: Vec<(String, Option<String>)>,
     project_view_refreshes: Vec<(String, Option<String>)>,
     project_view_selections: Vec<(String, String, bool)>,
@@ -935,6 +938,11 @@ impl MockHost {
         self.state.borrow().line_marker_refreshes.clone()
     }
 
+    /// Refresh requests recorded for editor tab titles.
+    pub fn tab_title_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().tab_title_refreshes.clone()
+    }
+
     /// Project roots and optional paths passed to [`crate::Project::refresh_rendered_docs`], in order.
     pub fn rendered_doc_refreshes(&self) -> Vec<(String, Option<String>)> {
         self.state.borrow().rendered_doc_refreshes.clone()
@@ -1335,6 +1343,11 @@ impl MockHost {
         self.state.borrow_mut().locale = Some(tag.into());
     }
 
+    /// Input source returned by the mock desktop; `None` by default.
+    pub fn set_input_method(&self, snapshot: Option<InputMethodSnapshot>) {
+        self.state.borrow_mut().input_method = snapshot;
+    }
+
     /// The appearance [`crate::host::appearance`] reports ([`Appearance::Light`] by default).
     pub fn set_appearance(&self, appearance: Appearance) {
         self.state.borrow_mut().appearance = appearance;
@@ -1374,6 +1387,19 @@ impl MockHost {
     /// Requests the plugin made, as sent (secrets filled in).
     pub fn requests(&self) -> Vec<HttpRequest> {
         self.state.borrow().requests.clone()
+    }
+
+    /// Sets a process grant for tests. A granted program defaults to Ready.
+    /// Register it with [`Self::on_process`] to simulate installation, then
+    /// queue the user's decision with [`Self::answer_next_prompt`].
+    pub fn set_program_state(&self, program: &str, state: ProgramState) {
+        let mut s = self.state.borrow_mut();
+        let cap = format!("process:{program}");
+        s.capabilities.retain(|c| c != &cap);
+        if state != ProgramState::NotGranted {
+            s.capabilities.push(cap);
+        }
+        s.program_states.insert(program.into(), state);
     }
 
     /// What running `process:<program>` does: `(args, stdin) → output`.
@@ -2369,6 +2395,11 @@ pub mod current {
         Ok(())
     }
 
+    pub fn project_refresh_tab_titles(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.tab_title_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
+    }
+
     pub fn project_refresh_rendered_docs(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
         with(|s| s.rendered_doc_refreshes.push((p.root.clone(), path.map(str::to_owned))));
         Ok(())
@@ -3126,6 +3157,13 @@ pub mod current {
                 s.debounce_ms.insert(kind.to_owned(), ms);
             }
             Ok(())
+        })
+    }
+
+    pub fn current_input_method() -> Result<Option<InputMethodSnapshot>, Error> {
+        with(|s| {
+            require(s, "events.input")?;
+            Ok(s.input_method.clone())
         })
     }
 
@@ -4765,6 +4803,44 @@ pub mod current {
         Ok(())
     }
 
+    fn approval(s: &State, program: &str) -> ProgramState {
+        if require(s, &format!("process:{program}")).is_err() {
+            return ProgramState::NotGranted;
+        }
+        s.program_states.get(program).copied().unwrap_or(ProgramState::Ready)
+    }
+
+    pub fn program_state(program: &str, _cwd: Option<&ProjectRes>) -> Result<ProgramState, Error> {
+        Ok(with(|s| approval(s, program)))
+    }
+
+    pub fn approve_program(program: &str) -> Result<ProgramState, Error> {
+        with(|s| {
+            require(s, &format!("process:{program}"))?;
+            if approval(s, program) != ProgramState::NotApproved {
+                return Err(Error::Invalid(format!("process:{program} already has an approved executable")));
+            }
+            if !s.processes.contains_key(program) {
+                return Err(Error::NotFound(program.into()));
+            }
+            if s.answers.pop_front().flatten().is_none() {
+                return Err(Error::Cancelled);
+            }
+            s.program_states.insert(program.into(), ProgramState::Ready);
+            Ok(ProgramState::Ready)
+        })
+    }
+
+    fn require_program(s: &State, program: &str) -> Result<(), Error> {
+        match approval(s, program) {
+            ProgramState::Ready => Ok(()),
+            ProgramState::NotGranted | ProgramState::Changed => Err(Error::Denied(format!("process:{program}"))),
+            ProgramState::NotApproved => {
+                Err(Error::Failed(format!("process:{program}: use Reset executable in Settings › Plugins")))
+            }
+        }
+    }
+
     pub fn run_process(
         program: &str,
         args: &[String],
@@ -4772,7 +4848,7 @@ pub mod current {
         stdin: Option<&str>,
     ) -> Result<ProcessOutput, Error> {
         with(|s| {
-            require(s, &format!("process:{program}"))?;
+            require_program(s, program)?;
             s.runs.push(ProcessRun {
                 program: program.into(),
                 args: args.to_vec(),
@@ -4828,7 +4904,7 @@ pub mod current {
         stdin: Option<&str>,
     ) -> Result<ProcessOutput, Error> {
         with(|s| {
-            require(s, &format!("process:{}", cmd.program))?;
+            require_program(s, &cmd.program)?;
             command_env(cmd)?;
             s.runs.push(ProcessRun {
                 program: cmd.program.clone(),
@@ -4868,7 +4944,7 @@ pub mod current {
     /// Starts a [`Command`] and returns its handle (at most 8, as the host allows).
     pub fn start(cmd: &crate::host::Command, cwd: Option<&ProjectRes>) -> Result<ChildRes, Error> {
         with(|s| {
-            require(s, &format!("process:{}", cmd.program))?;
+            require_program(s, &cmd.program)?;
             command_env(cmd)?;
             if s.children.len() >= MAX_CHILDREN {
                 return Err(Error::Invalid(format!(
@@ -5403,6 +5479,29 @@ mod tests {
         assert_eq!(host::subscribe(EventKind::ActionPerformed), Err(Error::Denied("events.input".into())));
         assert_eq!(mock.invocation().project().unwrap().vcs_remotes(), Err(Error::Denied("vcs.read".into())));
         assert_eq!(host::copy_to_clipboard("x"), Err(Error::Denied("clipboard".into())));
+    }
+
+    #[test]
+    fn only_a_missing_pin_can_be_approved() {
+        let mock = MockHost::install().with_capabilities(&[]);
+        let cmd = host::Command::new("lint");
+        assert_eq!(host::program_state("lint", None), Ok(ProgramState::NotGranted));
+        assert!(matches!(host::approve_program("lint"), Err(Error::Denied(_))));
+        mock.set_program_state("lint", ProgramState::NotApproved);
+        assert!(matches!(host::approve_program("lint"), Err(Error::NotFound(_))));
+        mock.on_process("lint", |_, _| Ok(ProcessOutput::default()));
+        assert_eq!(host::program_state("lint", None), Ok(ProgramState::NotApproved));
+        assert!(matches!(host::start(&cmd, None), Err(Error::Failed(_))));
+        mock.answer_next_prompt(None);
+        assert_eq!(host::approve_program("lint"), Err(Error::Cancelled));
+        mock.answer_next_prompt(Some(&[]));
+        assert_eq!(host::approve_program("lint"), Ok(ProgramState::Ready));
+        assert_eq!(host::program_state("lint", None), Ok(ProgramState::Ready));
+        host::start(&cmd, None).unwrap();
+        mock.set_program_state("lint", ProgramState::Changed);
+        assert_eq!(host::program_state("lint", None), Ok(ProgramState::Changed));
+        assert!(matches!(host::approve_program("lint"), Err(Error::Invalid(_))));
+        assert!(matches!(host::run_command(&cmd, None, None), Err(Error::Denied(_))));
     }
 
     #[test]

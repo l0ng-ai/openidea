@@ -44,6 +44,7 @@ import {
   createDatabaseSql,
   createSchemaSql,
   commentsSupported,
+  dataCompressions,
   createTableCommentSql,
   createTableKeySql,
   createTableSql,
@@ -103,6 +104,7 @@ import {
   useDatabase,
   withConnection,
   type DialogState,
+  type DropObjectsResult,
   type SqlFailure,
   type SqlRun,
 } from "./store";
@@ -267,7 +269,10 @@ function DropDialog({ id, objects }: { id: string; objects: DbObjectRef[] }) {
   const [ifExists, setIfExists] = useState(false);
   const [cascade, setCascade] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<{ dropped: string[]; failed: { name: string; error: string } } | null>(null);
+  const [failure, setFailure] = useState<{
+    dropped: string[];
+    failed: NonNullable<DropObjectsResult["failed"]>;
+  } | null>(null);
   const running = useRef(false);
   const pending = objects.slice(completed);
   const count = pending.length;
@@ -287,7 +292,10 @@ function DropDialog({ id, objects }: { id: string; objects: DbObjectRef[] }) {
     const dialog = useDatabase.getState().dialog;
     try {
       const result = await dropObjects(id, plan);
-      if (useDatabase.getState().dialog !== dialog) return;
+      if (useDatabase.getState().dialog !== dialog) {
+        if (result.failed?.title) notifySqlFailure({ title: result.failed.title, error: result.failed.error });
+        return;
+      }
       if (result.dropped.length === plan.length) {
         closeDialog();
         return;
@@ -336,12 +344,6 @@ function DropDialog({ id, objects }: { id: string; objects: DbObjectRef[] }) {
             </>
           )}
         </div>
-        {failure && isBatch && (
-          <div className={styles.sqlFailure} role="alert">
-            {failure.dropped.length > 0 && <div>{tx`Dropped: ${names}`}</div>}
-            <div>{tx`Failed on ${name}: ${error}`}</div>
-          </div>
-        )}
         <Checkbox
           checked={ifExists}
           onChange={setIfExists}
@@ -357,6 +359,13 @@ function DropDialog({ id, objects }: { id: string; objects: DbObjectRef[] }) {
           disabled={busy || driver !== "postgres"}
         />
         <SqlPreview key={sql} sql={sql} />
+        {failure && isBatch && (
+          <div className={styles.sqlFailure} role="alert">
+            {failure.dropped.length > 0 && <div>{tx`Dropped: ${names}`}</div>}
+            <div>{tx`Failed on ${name}: ${error}`}</div>
+          </div>
+        )}
+        {failure && !isBatch && <SqlFailureText failure={{ title: failure.failed.title ?? name, error }} />}
       </div>
     </Dialog>
   );
@@ -510,6 +519,7 @@ function DropDatabaseDialog({ id, databases }: { id: string; databases: string[]
   const [force, setForce] = useState(false);
   const [version, setVersion] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<SqlFailure | null>(null);
   useEffect(() => {
     if (driver !== "postgres") return;
     let live = true;
@@ -529,12 +539,17 @@ function DropDatabaseDialog({ id, databases }: { id: string; databases: string[]
     if (running.current) return;
     running.current = true;
     setBusy(true);
+    setFailed(null);
     const dialog = useDatabase.getState().dialog;
     try {
-      const dropped = await dropDatabases(id, plan);
-      if (useDatabase.getState().dialog !== dialog) return;
+      const { dropped, failure } = await dropDatabases(id, plan);
+      if (useDatabase.getState().dialog !== dialog) {
+        if (failure) notifySqlFailure(failure);
+        return;
+      }
       if (dropped === plan.length) closeDialog();
       else setCompleted(completed + dropped);
+      if (failure) setFailed(failure);
     } finally {
       running.current = false;
       setBusy(false);
@@ -571,6 +586,7 @@ function DropDatabaseDialog({ id, databases }: { id: string; databases: string[]
           label="Close the sessions of other clients"
         />
         <SqlPreview key={sql} sql={sql} />
+        {failed && <SqlFailureText failure={failed} />}
       </div>
     </Dialog>
   );
@@ -1726,7 +1742,7 @@ const PERSISTENCE: Record<DbPersistence, string> = {
 /**
  * The Modify Table dialog's Properties tab: the owner, tablespace, storage options and
  * persistence the engine reports, and its access method or MySQL engine (editable per
- * `propertySupport`); its partition key read-only.
+ * `propertySupport`); SQL Server's and Oracle's data compression; its partition key read-only.
  */
 function PropertiesPanel({
   driver,
@@ -1785,14 +1801,23 @@ function PropertiesPanel({
       {reported(details?.tablespace) && (
         <>
           <label className={styles.formLabel} htmlFor="db-table-tablespace">
-            <T>Tablespace</T>
+            {driver === "sqlServer" ? <T>Filegroup</T> : <T>Tablespace</T>}
           </label>
-          <Input
-            id="db-table-tablespace"
-            value={value.tablespace}
-            disabled={!support.tablespace}
-            onChange={(e) => onChange({ tablespace: e.target.value })}
-          />
+          {details?.tablespaces ? (
+            <Select
+              id="db-table-tablespace"
+              value={value.tablespace}
+              options={[...new Set([...details.tablespaces, value.tablespace])].map((t) => ({ value: t, label: t }))}
+              onChange={(tablespace) => onChange({ tablespace })}
+            />
+          ) : (
+            <Input
+              id="db-table-tablespace"
+              value={value.tablespace}
+              disabled={!support.tablespace}
+              onChange={(e) => onChange({ tablespace: e.target.value })}
+            />
+          )}
         </>
       )}
       {reported(details?.persistence) && (
@@ -1822,7 +1847,23 @@ function PropertiesPanel({
           />
         </>
       )}
-      {reported(details?.storageOptions) && (
+      {!!value.compression && (
+        <>
+          <label className={styles.formLabel} htmlFor="db-table-compression">
+            <T>Data compression</T>
+          </label>
+          <Select
+            id="db-table-compression"
+            value={value.compression}
+            options={dataCompressions(driver, tablePropertiesOf(details).compression).map((c) => ({
+              value: c,
+              label: c,
+            }))}
+            onChange={(compression) => onChange({ compression })}
+          />
+        </>
+      )}
+      {support.storageOptions && reported(details?.storageOptions) && (
         <>
           <label className={styles.formLabel} htmlFor="db-table-options">
             <T>Storage options</T>
@@ -1831,7 +1872,11 @@ function PropertiesPanel({
             id="db-table-options"
             mono
             placeholder={
-              driver === "mysql" ? "key_block_size=8, stats_persistent=1" : "fillfactor=70, autovacuum_enabled=false"
+              driver === "mysql"
+                ? "key_block_size=8, stats_persistent=1"
+                : driver === "oracle"
+                  ? "pctfree=10, initrans=2"
+                  : "fillfactor=70, autovacuum_enabled=false"
             }
             value={value.storageOptions}
             disabled={!support.storageOptions}

@@ -70,6 +70,8 @@ import {
 } from "./automationsModel";
 import { openWorkspaceObservability, openSessionUsage, type TurnUsageTarget } from "./observabilityModel";
 import { trackEditorCopies } from "./references";
+import { activateAgentDiffReview } from "./AgentDiffReview";
+import { registerSelectionButton } from "./selectionButton";
 import { sendToAgent } from "./terminalAgent";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
@@ -102,7 +104,7 @@ import {
   releaseClosedTaskCache,
   setAutoResumeOnce,
   trackNetworkOnline,
-  trackPromptHistory,
+  trackAgentPreferences,
   trackRemovedElsewhere,
   useAgents,
   sessionLocation,
@@ -200,7 +202,7 @@ export function activate(): () => void {
     trackAutomationPromptDirty(),
     trackUnsentImages(),
     trackTabIcons(),
-    trackPromptHistory(),
+    trackAgentPreferences(),
     trackRemovedElsewhere(),
     trackNetworkOnline(),
     onPhoneReconnect({
@@ -213,6 +215,7 @@ export function activate(): () => void {
       setAutoResumeOnce,
     }),
     activateSettingsPages(),
+    activateAgentDiffReview(),
     trackEditorCopies(),
     trackComparisonAvailability(),
     registerActions(copyAgentReferenceActions),
@@ -486,10 +489,12 @@ export function activate(): () => void {
       component: NewTaskTitleItem,
     }),
     registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
+    registerSelectionButton(),
     registerMenuGroup({
       id: "agents.send",
       menus: ["editor", "editorTab", "projectView"],
       order: 80,
+      top: true,
       items: (menu, { paths, dirs }) =>
         paths.length && !paths.some(isVirtualUri) && agentsHere()
           ? [

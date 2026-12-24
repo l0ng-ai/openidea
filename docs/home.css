@@ -304,12 +304,30 @@ html:not(.dark) .oi-home {
   background: var(--oi-card);
 }
 
+.oi-sponsor-logo {
+  display: block;
+  width: 64px;
+  height: 64px;
+}
+
 .oi-sponsor-row img {
   display: block;
   width: 64px;
   height: 64px;
   margin: 0;
   border-radius: 10px;
+}
+
+.oi-sponsor-row .oi-sponsor-logo-light {
+  display: none;
+}
+
+html:not(.dark) .oi-home .oi-sponsor-row .oi-sponsor-logo-light {
+  display: block;
+}
+
+html:not(.dark) .oi-home .oi-sponsor-row .oi-sponsor-logo-dark {
+  display: none;
 }
 
 .oi-sponsor-row h3 {

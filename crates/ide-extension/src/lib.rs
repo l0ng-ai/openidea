@@ -19,6 +19,7 @@ mod index;
 pub mod ledger;
 mod manifest;
 pub mod package;
+mod plugin_api;
 mod plugin_point;
 mod point;
 mod registry;
@@ -73,6 +74,7 @@ pub use manifest::{
     MAX_SCREENSHOTS, Manifest, Screenshot, check_relative, engine_compatible, validate_item_id, validate_plugin_id,
     validate_point_id,
 };
+pub use plugin_api::ExportDecl;
 pub use plugin_point::{FieldType, PointDecl};
 pub use point::{Commit, Disposable, ExtensionPoint, MAX_PACKAGE_FILE, Package, Placement, Prepared, decode};
 pub use registry::{

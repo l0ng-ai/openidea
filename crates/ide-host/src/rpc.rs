@@ -38,7 +38,6 @@ use std::sync::{Arc, OnceLock};
 /// of another version would highlight the wrong characters of non-ASCII names.
 pub const PROTOCOL_VERSION: u32 = 5;
 // The phone's SSH client does not link ide-host; it checks this version in the bridge banner.
-#[cfg(unix)]
 const _: () = assert!(PROTOCOL_VERSION == ide_pair::ssh::RPC_VERSION);
 pub const SESSION_REPLACED: &str = "session_replaced";
 /// What `openidea-server --attach` reports when another build's backend keeps the project
@@ -459,7 +458,6 @@ async fn serve_client<R, W, P>(
 
 /// One client of a persistent daemon. Returns its connection and its generation in `clients`;
 /// the daemon cleans up after it when the connection closes.
-#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn connect_persistent<R, W>(
     host: Arc<Host>,

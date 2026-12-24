@@ -97,6 +97,22 @@ describe("SeController", () => {
       ]);
     });
 
+    it("lists the files of library folders, and once those that are the project's too", async () => {
+      const tasks = { ...fm("site-packages/celery/tasks.py"), path: "/py/site-packages/celery/tasks.py" };
+      const { c, last } = setup({
+        findFiles: async () => [fm(".venv/lib/tasks.py")],
+        findLibraryFiles: async () => [fm(".venv/lib/tasks.py"), tasks],
+      });
+      c.run({ query: "tasks", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      const items = last().sections.get("files")?.items ?? [];
+      expect(items.map((i) => i.key).sort()).toEqual([
+        "f:/p/.venv/lib/tasks.py",
+        "f:/py/site-packages/celery/tasks.py",
+      ]);
+      expect(items.some((i) => i.kind === "file" && i.archive)).toBe(false);
+    });
+
     it("matches the query as typed in the archives before dropping its wildcards", async () => {
       const { c, last } = setup({
         findFiles: async (q) => (q === "foo.txt" ? [fm("foo.txt")] : []),
