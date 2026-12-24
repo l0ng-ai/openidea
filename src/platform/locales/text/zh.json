@@ -1,4 +1,8 @@
 {
+  "The file changed meanwhile": "文件在此期间已更改",
+  "Invert Boolean": "反转布尔值",
+  "Other files could not be searched for '{name}'. Only the current file is updated.": "无法在其他文件中搜索“{name}”。只会更新当前文件。",
+  "'{name}' also occurs in {count} other files. Only the current file is updated, so check those uses yourself.": "“{name}”还出现在 {count} 个其他文件中。只会更新当前文件，请自行检查那些用法。",
   "Command to run in '{container}':": "要在“{container}”中运行的命令：",
   "Commit: {name}": "提交：{name}",
   "Align Changes In Side-by-Side Diff": "在并排差异中对齐更改",

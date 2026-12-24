@@ -1,4 +1,9 @@
 {
+  "Refactor": "Refactor",
+  "The file changed meanwhile": "The file changed meanwhile",
+  "Invert Boolean": "Invert Boolean",
+  "Other files could not be searched for '{name}'. Only the current file is updated.": "Other files could not be searched for '{name}'. Only the current file is updated.",
+  "'{name}' also occurs in {count} other files. Only the current file is updated, so check those uses yourself.": "'{name}' also occurs in {count} other files. Only the current file is updated, so check those uses yourself.",
   "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}": "Choose pom.xml or pom-*.xml files. These files were not added: {join}{more}",
   "Command to run in '{container}':": "Command to run in '{container}':",
   "Exec…": "Exec…",

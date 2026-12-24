@@ -7,11 +7,16 @@ import { languages } from "@codemirror/language-data";
 import type { EditorDocContext } from "@/editor/api";
 import { completedSyntaxState } from "@/test/syntax";
 import { lspDoc } from "@/editor/lsp/lsp";
+import { useProject } from "@/platform/project";
 import { REFACTORINGS } from "./catalog";
 import { canInvertBoolean, invertBoolean, invertBooleanPlan } from "./invertBoolean";
 
 const { showHint } = vi.hoisted(() => ({ showHint: vi.fn() }));
 vi.mock("@/editor/lsp/hint", () => ({ showHint }));
+
+const { streamSearch, confirm } = vi.hoisted(() => ({ streamSearch: vi.fn(), confirm: vi.fn() }));
+vi.mock("@/platform/textSearch", () => ({ streamSearch }));
+vi.mock("@/workbench/messages", () => ({ confirm }));
 
 const python = (await languages.find((mode) => mode.name === "Python")!.load()).language;
 const ctx: EditorDocContext = { doc: 3, path: "/p/m.py", language: "python", uiMode: "Python", readOnly: false };
@@ -20,6 +25,9 @@ const views: EditorView[] = [];
 afterEach(() => {
   for (const view of views.splice(0)) view.destroy();
   showHint.mockReset();
+  streamSearch.mockReset();
+  confirm.mockReset();
+  useProject.setState({ project: null });
 });
 
 function makeState(
@@ -517,6 +525,46 @@ describe("Invert Boolean command", () => {
     expect(v.state.doc.toString()).toBe("flag = False\nif not flag:\n    pass\n");
     expect(undo(v)).toBe(true);
     expect(v.state.doc.toString()).toBe("flag = True\nif flag:\n    pass\n");
+  });
+
+  it("asks before inverting a name that other files mention", async () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    const found = (paths: string[]) =>
+      streamSearch.mockImplementation(async (_id, _query, onFile: (f: { path: string }) => void) => {
+        for (const path of paths) onFile({ path });
+        return {};
+      });
+    const source = "def |ready() -> bool:\n    return True\n";
+    const inverted = "def ready() -> bool:\n    return False\n";
+
+    found(["/p/m.py", "/p/other.py"]);
+    confirm.mockResolvedValue(false);
+    const kept = mount(source);
+    await invertBoolean(kept);
+    expect(streamSearch.mock.calls[0]![1]).toMatchObject({ pattern: "ready", wholeWord: true });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(kept.state.doc.toString()).toBe(source.replace("|", ""));
+
+    confirm.mockResolvedValue(true);
+    const agreed = mount(source);
+    await invertBoolean(agreed);
+    expect(agreed.state.doc.toString()).toBe(inverted);
+
+    // Only this file names it.
+    confirm.mockClear();
+    found(["/p/m.py"]);
+    const alone = mount(source);
+    await invertBoolean(alone);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(alone.state.doc.toString()).toBe(inverted);
+  });
+
+  it("does not search the project for a local variable", async () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    const v = mount("def f():\n    |flag = True\n    return 1 if flag else 2\n");
+    await invertBoolean(v);
+    expect(streamSearch).not.toHaveBeenCalled();
+    expect(v.state.doc.toString()).toBe("def f():\n    flag = False\n    return 1 if not flag else 2\n");
   });
 
   it("explains why no target is available at the caret or selection", async () => {

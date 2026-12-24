@@ -17,6 +17,10 @@ import { docOf } from "@/editor/lsp/lsp";
 import { showHint } from "@/editor/lsp/hint";
 import { negatePythonCondition } from "@/editor/lsp/semantic/python/invertIf";
 import { tx } from "@/platform/i18n";
+import { nextRequestId, type SearchQuery } from "@/platform/ipc";
+import { samePath, useProject } from "@/platform/project";
+import { streamSearch } from "@/platform/textSearch";
+import { confirm } from "@/workbench/messages";
 import { cannotPerform, refactoring } from "./catalog";
 import { languageName } from "./query";
 
@@ -36,6 +40,8 @@ export interface InvertBooleanEdit {
 export interface InvertBooleanPlan {
   target: InvertBooleanTarget;
   edits: InvertBooleanEdit[];
+  /** The name other modules reach the target by; absent when only this file can use it. */
+  sharedName?: string;
 }
 
 interface Range {
@@ -250,8 +256,9 @@ const COMPREHENSION_NAMES = new Set([
 ]);
 const BINARY_OPERATOR_NAMES = new Set(["ArithOp", "BitOp", "CompareOp", "and", "or", "is", "not", "in"]);
 
+/** Identifies `node`; the name tells a file's only function or class from the module it fills. */
 function key(node: SyntaxNode): string {
-  return `${node.from}:${node.to}`;
+  return `${node.name}:${node.from}:${node.to}`;
 }
 
 function directChildren(node: SyntaxNode): SyntaxNode[] {
@@ -488,6 +495,7 @@ function finalizePlan(
   state: EditorState,
   target: InvertBooleanTarget,
   edits: InvertBooleanEdit[],
+  sharedName?: string,
 ): InvertBooleanPlan | null {
   if (!edits.length) return null;
   const sorted = [...edits].sort((a, b) => a.from - b.from || a.to - b.to);
@@ -503,7 +511,13 @@ function finalizePlan(
       }
     }
   }
-  return { target, edits: sorted };
+  return { target, edits: sorted, ...(sharedName ? { sharedName } : {}) };
+}
+
+/** The name other modules call `fn` by: its class for a constructor, none for a function local to another. */
+function sharedFunctionName(analysis: Analysis, fn: FunctionInfo): string | undefined {
+  if (!fn.classNode) return ownerScopeOf(fn.node)?.name === "Script" ? fn.name : undefined;
+  return fn.name === "__init__" ? (classInfoForNode(analysis, fn.classNode)?.name ?? fn.name) : fn.name;
 }
 
 function refuse(ctx: PlanContext, reason: InvertBooleanRefusal): null {
@@ -2732,7 +2746,8 @@ function planVariableTarget(analysis: Analysis, binding: Binding): InvertBoolean
     if (!occurrenceEdits) return null;
     edits.push(...occurrenceEdits);
   }
-  return finalizePlan(state, { kind: "variable", name: binding.name }, edits);
+  const shared = binding.scopeNode.name === "Script" || binding.scopeNode.name === "ClassDefinition";
+  return finalizePlan(state, { kind: "variable", name: binding.name }, edits, shared ? binding.name : undefined);
 }
 
 function implicitReceiverCount(analysis: Analysis, call: SyntaxNode, fn: FunctionInfo): number {
@@ -2844,7 +2859,7 @@ function planParameterTarget(
     if (!occurrenceEdits) return null;
     edits.push(...occurrenceEdits);
   }
-  return finalizePlan(state, { kind: "parameter", name: binding.name }, edits);
+  return finalizePlan(state, { kind: "parameter", name: binding.name }, edits, sharedFunctionName(analysis, fn));
 }
 
 function planAttributeTarget(analysis: Analysis, spec: AttributeSpec, planCtx: PlanContext): InvertBooleanPlan | null {
@@ -2919,7 +2934,7 @@ function planAttributeTarget(analysis: Analysis, spec: AttributeSpec, planCtx: P
     if (!occurrenceEdits) return null;
     edits.push(...occurrenceEdits);
   }
-  return finalizePlan(state, { kind: "attribute", name: spec.name }, edits);
+  return finalizePlan(state, { kind: "attribute", name: spec.name }, edits, spec.name);
 }
 
 function propertyAccessOccurrences(analysis: Analysis, fn: FunctionInfo): SyntaxNode[] | null {
@@ -3044,7 +3059,12 @@ function planFunctionTarget(analysis: Analysis, fn: FunctionInfo, planCtx: PlanC
     if (!occurrenceEdits) return null;
     edits.push(...occurrenceEdits);
   }
-  return finalizePlan(state, { kind: fn.classNode ? "method" : "function", name: fn.name }, edits);
+  return finalizePlan(
+    state,
+    { kind: fn.classNode ? "method" : "function", name: fn.name },
+    edits,
+    sharedFunctionName(analysis, fn),
+  );
 }
 
 function planTarget(analysis: Analysis, spec: TargetSpec, planCtx: PlanContext): InvertBooleanPlan | null {
@@ -3320,6 +3340,43 @@ export function canInvertBoolean(view: EditorView): boolean {
   return invertBooleanPlan(view.state) !== null;
 }
 
+/** How many other Python files of the project mention `name`; null when they could not be searched. */
+async function otherFilesNaming(name: string, path: string): Promise<number | null> {
+  const files = new Set<string>();
+  const query: SearchQuery = {
+    pattern: name,
+    isRegex: false,
+    caseSensitive: true,
+    wholeWord: true,
+    include: ["*.py", "*.pyi", "*.ipynb"],
+    exclude: [],
+    scope: { kind: "project" },
+    maxMatches: 10_000,
+    skipLargeFiles: true,
+  };
+  const summary = await streamSearch(nextRequestId(), query, (file) => {
+    const other = String(file.path);
+    if (!samePath(other, path)) files.add(other);
+  }).catch(() => null);
+  return summary || files.size ? files.size : null;
+}
+
+/** Asks before inverting a name other files may use, since only this file is rewritten. */
+async function confirmOtherFiles(name: string, path: string): Promise<boolean> {
+  if (!useProject.getState().project) return true;
+  const count = await otherFilesNaming(name, path);
+  if (count === 0) return true;
+  return confirm({
+    title: tx("Invert Boolean"),
+    message:
+      count === null
+        ? tx`Other files could not be searched for '${name}'. Only the current file is updated.`
+        : tx`'${name}' also occurs in ${count} other files. Only the current file is updated, so check those uses yourself.`,
+    ok: tx("Refactor"),
+    icon: "warning",
+  });
+}
+
 /** Refactor → Invert Boolean…: transforms the boolean target at the caret or selection. */
 export async function invertBoolean(view: EditorView): Promise<void> {
   const ctx = docOf(view);
@@ -3339,6 +3396,12 @@ export async function invertBoolean(view: EditorView): Promise<void> {
     const selection = !view.state.selection.main.empty;
     const reason = outcome.refusal ? refusalText(outcome.refusal) : tx(refactoring("invertBoolean").reason(selection));
     showHint(view, cannotPerform(reason));
+    return;
+  }
+  const { doc } = view.state;
+  if (plan.sharedName && !(await confirmOtherFiles(plan.sharedName, ctx.path))) return;
+  if (doc !== view.state.doc) {
+    showHint(view, cannotPerform("The file changed meanwhile"));
     return;
   }
   view.dispatch({
