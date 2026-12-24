@@ -11,6 +11,11 @@ import { lspDoc } from "../lsp";
 import { posToOffset } from "../positions";
 import { ensureLanguageSemantics, languageSemantics } from "./languages";
 
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: (await import("@/test/channel")).TestChannel,
+}));
+
 vi.mock("@/platform/ipc", async (original) => {
   const ipc = await original<typeof import("@/platform/ipc")>();
   return { ...ipc, isTauri: () => true };

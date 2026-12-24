@@ -58,7 +58,10 @@ async fn completion_resolve_preserves_data_and_resolves_with_capabilities() {
     set_editor_providers(Some(&denied));
     let _clear = Clear;
 
-    let list = ops::lsp::lsp_completion(&host, "main", RequestId(1), doc.id, Pos::new(0, 6), None).await.unwrap();
+    let list =
+        ops::lsp::lsp_completion(&host, "main", RequestId(1), doc.id, Pos::new(0, 6), None, ops::Channel::new(|_| {}))
+            .await
+            .unwrap();
     let item = list.items.into_iter().find(|i| i.label == "selectByKey").expect("plugin completion item");
     assert!(item.data.is_some(), "expected opaque resolve token");
     assert!(item.detail.is_none());
@@ -84,7 +87,10 @@ async fn completion_resolve_preserves_data_and_resolves_with_capabilities() {
     granted.install_from_dir(&fixture(), &Consent::all()).unwrap();
     set_editor_providers(Some(&granted));
 
-    let list = ops::lsp::lsp_completion(&host, "main", RequestId(2), doc.id, Pos::new(0, 6), None).await.unwrap();
+    let list =
+        ops::lsp::lsp_completion(&host, "main", RequestId(2), doc.id, Pos::new(0, 6), None, ops::Channel::new(|_| {}))
+            .await
+            .unwrap();
     let item = list.items.into_iter().find(|i| i.label == "selectByKey").expect("plugin completion item");
     let resolved = ops::lsp::lsp_resolve_completion(&host, "main", doc.id, item).await.unwrap();
     assert_eq!(resolved.detail.as_deref(), Some("Resolved:token:selectByKey"));
