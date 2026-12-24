@@ -885,9 +885,7 @@ pub fn parse_cli_stats_sample(line: &str, timestamp_ms: u64) -> Option<DockerCon
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite() && *v >= 0.0)
-        .unwrap_or_else(|| {
-            if mem_limit_bytes > 0 { (mem_used_bytes as f64 / mem_limit_bytes as f64) * 100.0 } else { 0.0 }
-        });
+        .unwrap_or(if mem_limit_bytes > 0 { (mem_used_bytes as f64 / mem_limit_bytes as f64) * 100.0 } else { 0.0 });
     let (net_rx_bytes, net_tx_bytes) = parse_pair_bytes(&raw.net_io);
     let (disk_read_bytes, disk_write_bytes) = parse_pair_bytes(&raw.block_io);
     let pids = raw.pids.trim().parse::<u64>().unwrap_or(0);
