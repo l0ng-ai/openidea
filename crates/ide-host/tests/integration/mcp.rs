@@ -5569,3 +5569,30 @@ async fn automation_tools_are_gated_by_session_context_in_tools_list() {
     assert!(external_tools.iter().any(|t| t.name == "control_automation"));
     assert!(!registry.tools_without_project().iter().any(|t| t.name == "schedule_next_run"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_run_points_come_from_the_window() {
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::write(h.root.join("App.java"), "class App {\n  public static void main(String[] a) {}\n}\n").unwrap();
+    // Without a window there is no parser for Java.
+    let none = h.json("get_run_configurations", json!({"filePath": "App.java"})).await;
+    assert_eq!(none["runPoints"], json!([]));
+    h.host.mcp_requests.set_ready("main", true);
+    let answer = json!([{"line": 2, "elementText": "main", "config": {
+        "id": "app", "name": "App", "kind": "application", "command": "java",
+        "args": ["-cp", "${classpath}", "App"], "cwd": null, "env": {}, "detected": true, "isTest": false,
+        "debugAdapter": "java-debug",
+    }}]);
+    let call = h.json("get_run_configurations", json!({"filePath": "App.java"}));
+    let window = async {
+        let (id, request) = h.request_in("main").await;
+        h.host.mcp_requests.answer_with("main", id, true, None, Some(answer.to_string())).unwrap();
+        request
+    };
+    let (found, request) = tokio::join!(call, window);
+    assert_eq!(found["runPoints"], json!([{"line": 2, "description": "Run 'App'", "elementText": "main"}]));
+    let McpUiRequest::RunPoints { text, line, .. } = request else { panic!("not a run points request") };
+    assert!(text.contains("class App"));
+    assert_eq!(line, None);
+}
