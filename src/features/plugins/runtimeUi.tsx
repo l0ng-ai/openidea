@@ -76,7 +76,7 @@ import { ask, confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
 import { pluginsBackend } from "./backend";
-import { askNetPermission } from "./netAsk";
+import { askPluginPermission } from "./permissionPrompt";
 import { confirmRemoteClipboardRead, confirmRemoteCopy, confirmRemoteOpen } from "./remoteAsk";
 import { usePluginT } from "./pluginText";
 import { setPluginOutput } from "./views/outputStore";
@@ -732,7 +732,12 @@ function trackWorkbenchEvents(): () => void {
 const openPrompts = new Map<string, AbortController>();
 
 /** The user's answer in the shape `plugin_answer_prompt` takes: `null` when dismissed. */
-async function askUser(promptId: string, prompt: Prompt, signal: AbortSignal): Promise<string[] | null> {
+async function askUser(
+  pluginId: string,
+  promptId: string,
+  prompt: Prompt,
+  signal: AbortSignal,
+): Promise<string[] | null> {
   switch (prompt.kind) {
     case "pickFile":
     case "pickDirectory": {
@@ -832,18 +837,15 @@ async function askUser(promptId: string, prompt: Prompt, signal: AbortSignal): P
       return result.button === "ok" ? [] : null;
     }
     case "netPermission":
-      // The host's own question: answered before this (`answerPrompt`).
-      return null;
+    case "programPermission":
+      return askPluginPermission(pluginId, prompt, signal);
   }
 }
 
 async function answerPrompt(promptId: string, prompt: Prompt, pluginId: string) {
   const controller = new AbortController();
   openPrompts.set(promptId, controller);
-  const answer =
-    prompt.kind === "netPermission"
-      ? await askNetPermission(pluginId, prompt.host, prompt.sessionOnly, controller.signal)
-      : await askUser(promptId, prompt, controller.signal);
+  const answer = await askUser(pluginId, promptId, prompt, controller.signal);
   openPrompts.delete(promptId);
   if (controller.signal.aborted) return;
   const backend = pluginsBackend();

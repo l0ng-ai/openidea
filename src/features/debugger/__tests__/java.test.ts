@@ -108,7 +108,7 @@ describe("Java debugging (java-debug through jdtls)", () => {
     expect(isJavaDebuggable({ ...app, kind: "maven" })).toBe(false);
     const l = await javaLaunchConfig(app, "/p");
     expect(invoked).toEqual([
-      ["javaResolveLaunch", ["api", false, true, "automatic", expect.any(Number), false, expect.anything()]],
+      ["javaResolveLaunch", ["api", false, "automatic", expect.any(Number), false, expect.anything()]],
       ["javaDebugAdapter", ["api"]],
       ["javaDebugServer", ["api"]],
       ["javaProjectName", ["/p", "a.Main"]],
@@ -271,7 +271,7 @@ it.each(["sibling", "/outside/modules"])("debugs from %s with the main class mod
     const launch = await javaLaunchConfig({ ...app, module, cwd }, "/p");
     expect(invoked).toContainEqual([
       "javaResolveLaunch",
-      ["api", false, true, "automatic", expect.any(Number), false, expect.anything()],
+      ["api", false, "automatic", expect.any(Number), false, expect.anything()],
     ]);
     expect(invoked).toContainEqual(["javaDebugServer", ["api"]]);
     expect(launch.cwd).toBe(cwd.startsWith("/") ? cwd : `/p/${cwd}`);

@@ -98,16 +98,36 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
     std::fs::write(&toml_path, "k = 1\n").unwrap();
     let toml_doc = ops::doc::doc_open(&host, "main", toml_path).await.unwrap();
     assert_eq!(
-        ops::lsp::lsp_completion(&host, "main", RequestId(89), toml_doc.id, Pos::default(), None)
-            .await
-            .unwrap_err()
-            .kind,
+        ops::lsp::lsp_completion(
+            &host,
+            "main",
+            RequestId(89),
+            toml_doc.id,
+            Pos::default(),
+            None,
+            ops::Channel::new(|_| {})
+        )
+        .await
+        .unwrap_err()
+        .kind,
         ide_core::error::ErrorKind::Unavailable
     );
     let sql_path = root.join("q.sql");
     std::fs::write(&sql_path, "SELECT 1;").unwrap();
     let sql_doc = ops::doc::doc_open(&host, "main", sql_path).await.unwrap();
-    assert!(ops::lsp::lsp_completion(&host, "main", RequestId(90), sql_doc.id, Pos::default(), None).await.is_ok());
+    assert!(
+        ops::lsp::lsp_completion(
+            &host,
+            "main",
+            RequestId(90),
+            sql_doc.id,
+            Pos::default(),
+            None,
+            ops::Channel::new(|_| {})
+        )
+        .await
+        .is_ok()
+    );
     assert_eq!(
         ops::lsp::lsp_signature_help(&host, "main", doc.id, Pos::default()).await.unwrap().unwrap().signatures[0]
             .parameters,
@@ -337,9 +357,12 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     let path = root.join("injection.txt");
     std::fs::write(&path, "😀[[sql]] tail").unwrap();
     let doc = step("open", ops::doc::doc_open(host, "main", path.clone())).await.unwrap();
-    let items = step("completion", ops::lsp::lsp_completion(host, "main", RequestId(91), doc.id, Pos::new(0, 5), None))
-        .await
-        .unwrap();
+    let items = step(
+        "completion",
+        ops::lsp::lsp_completion(host, "main", RequestId(91), doc.id, Pos::new(0, 5), None, ops::Channel::new(|_| {})),
+    )
+    .await
+    .unwrap();
     let item = items.items.into_iter().find(|i| i.label == "embedded-server").unwrap();
     assert_eq!(
         step("completion resolve", ops::lsp::lsp_resolve_completion(host, "main", doc.id, item))
@@ -357,7 +380,7 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     let before = fake.requests.lock().iter().filter(|(m, _)| m == "textDocument/completion").count();
     step(
         "completion outside the injection",
-        ops::lsp::lsp_completion(host, "main", RequestId(92), doc.id, Pos::new(0, 2), None),
+        ops::lsp::lsp_completion(host, "main", RequestId(92), doc.id, Pos::new(0, 2), None, ops::Channel::new(|_| {})),
     )
     .await
     .unwrap();
@@ -402,7 +425,7 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     .unwrap();
     step(
         "completion after the edit",
-        ops::lsp::lsp_completion(host, "main", RequestId(94), doc.id, Pos::new(0, 5), None),
+        ops::lsp::lsp_completion(host, "main", RequestId(94), doc.id, Pos::new(0, 5), None, ops::Channel::new(|_| {})),
     )
     .await
     .unwrap();

@@ -221,6 +221,15 @@ changes shape, every command answers `unsupported`; nothing throws into java-deb
 Checked with JDT LS 1.63.0.202610191322 (`org.eclipse.jdt.debug` 3.27.0) and java-debug plugin
 0.53.2 (vscode-java-debug 0.60.0).
 
+## Class reload
+
+`openidea.jvm.redefine` takes `target` first, then `{files}`, the paths of `.class` files, and works on
+a running or a suspended VM. java-debug's own `redefineClasses` reloads only what JDT builds; this
+hands it classes another compiler wrote (javac in the IDE's build, Maven), so frames are dropped and
+breakpoints set again as after a JDT build. `ok` is `{classes, error?}`: the loaded classes among
+those given, and java-debug's message when the VM refused them or frames still run old code. Besides
+the codes above, `error` can be `noSession` or `failed` (a file that can't be read or isn't a class).
+
 ## Rebuild
 
 Build dependency: [JDT LS 1.63.0 build 202610191322](https://download.eclipse.org/jdtls/milestones/1.63.0/jdt-language-server-1.63.0-202610191322.tar.gz),
@@ -239,7 +248,7 @@ Java 21. The recorder is compiled by the `javac` on `PATH` with `--release 8`, s
 run Java 8. Build twice and compare: two builds of the checked-in jar gave
 
 ```
-5278f1d38325551c5d4ab50b5140551f91c3bf5b9db536aeb276713578e0fd49  openidea-jvm-inspect.jar
+509a13e1bf6ec93d4a499d0afd6b12186d7b31fee079762aed5999566e3078aa  openidea-jvm-inspect.jar
 ```
 
 Change `Bundle-Version` whenever the jar changes: OSGi caches bundles by version.
@@ -281,3 +290,6 @@ and a hot swap of the throwing class. It takes `--bundle` too:
 PATH=/path/to/jdk25/bin:$PATH \
 python3 -I tests/exceptions.py /path/to/jdtls /path/to/com.microsoft.java.debug.plugin-0.53.2.jar
 ```
+
+`tests/redefine.py` reloads classes `javac` compiled into a running and a suspended program, checks
+the breakpoint in the new code and a refused structural change. It takes the same arguments.

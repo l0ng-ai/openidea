@@ -39,6 +39,7 @@ import {
 import { getChunks, mergeViewSiblings, type Chunk } from "@codemirror/merge";
 import { search, searchKeymap } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
+import { backendHighlights } from "@/editor/core/cm/backendHighlights";
 import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
@@ -67,8 +68,6 @@ import {
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
-import { call, commands } from "@/platform/ipc";
-import { setSyntaxHighlights, syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
 import { getDiffInsights, hasInnerFragments } from "./diffOptions";
 
 /** IDEA's change types (TextDiffType): both sides have text, only the new side, only the old side. */
@@ -777,56 +776,6 @@ export const firstLineOf = (text: string): string => text.slice(0, text.search(/
 /** A language without a CodeMirror mode, coloured by the backend (`backendHighlights`). */
 const BACKEND = Symbol("backend highlights");
 const extLangCache = new Map<string, LanguageSupport | null | typeof BACKEND>();
-
-/** Texts past this stay uncoloured rather than being sent to the backend after every edit. */
-const MAX_BACKEND_HIGHLIGHT_CHARS = 2_000_000;
-const backendHighlighting = new Map<string, Extension>();
-
-/**
- * The colours an editor of `path` gets from the backend when its language has no CodeMirror
- * mode (a plugin's syntax provider, a grammar-only language): asked for the pane's own text
- * (`text_highlights`), and again a moment after it changes.
- */
-function backendHighlights(path: string): Extension {
-  let extension = backendHighlighting.get(path);
-  if (extension) return extension;
-  extension = [
-    syntaxHighlightField,
-    ViewPlugin.define((view) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let ticket = 0;
-      let shown = false;
-      const request = () => {
-        const mine = ++ticket;
-        const doc = view.state.doc;
-        if (doc.length > MAX_BACKEND_HIGHLIGHT_CHARS) return;
-        void call(commands.textHighlights(path, doc.toString())).then(
-          (highlights) => {
-            if (mine !== ticket || (!shown && !highlights.data.length)) return;
-            shown = true;
-            view.dispatch({ effects: setSyntaxHighlights.of(highlights) });
-          },
-          () => {},
-        );
-      };
-      request();
-      return {
-        update(u: ViewUpdate) {
-          if (!u.docChanged) return;
-          clearTimeout(timer);
-          timer = setTimeout(request, 300);
-        },
-        destroy() {
-          clearTimeout(timer);
-          ticket++;
-        },
-      };
-    }),
-  ];
-  if (backendHighlighting.size > 100) backendHighlighting.clear();
-  backendHighlighting.set(path, extension);
-  return extension;
-}
 
 function cacheExt(path: string, firstLine?: string | null): string | null {
   if (firstLine?.startsWith("#!")) return null;

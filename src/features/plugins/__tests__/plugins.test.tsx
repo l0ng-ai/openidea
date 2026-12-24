@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { Consent, InstallPreview, MarketPlugin, PluginInfo, ProjectInfo } from "@/bindings";
+import * as remote from "@/platform/remote";
 import { _setActiveEditor } from "@/editor/api";
 import { executeAction, executeActionFrom, getAction, registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
@@ -1111,6 +1112,39 @@ describe("plugin prompts", () => {
     });
     await user.click(await screen.findByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("2", null));
+  });
+
+  it("confirms the exact host executable and never approves on dismissal", async () => {
+    const user = userEvent.setup();
+    const answerPrompt = vi.fn().mockResolvedValue(undefined);
+    setPluginsBackend({ ...createMemoryPluginsBackend(), answerPrompt });
+    usePlugins.setState({ plugins: [plugin({ id: "p", name: "Lint" })] });
+    render(<MessagesHost />);
+    const request = (promptId: string) =>
+      act(() => {
+        handlePluginEvent({
+          type: "promptRequested",
+          pluginId: "p",
+          promptId,
+          prompt: { kind: "programPermission", path: "/opt/bin/checkstyle" },
+        });
+      });
+
+    request("8");
+    expect(screen.getByText("Approve plugin executable")).toBeDefined();
+    expect(screen.getByText(/Allow Lint to run \/opt\/bin\/checkstyle\?/)).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("8", null));
+
+    const isRemote = vi.spyOn(remote, "isRemoteWindow").mockReturnValue(true);
+    try {
+      request("9");
+      expect(screen.getByText(/on the remote host/)).toBeDefined();
+      await user.click(await screen.findByRole("button", { name: "Allow" }));
+      await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("9", ["allow"]));
+    } finally {
+      isRemote.mockRestore();
+    }
   });
 
   it("asks about a net:ask host with allow once, always allow and deny", async () => {

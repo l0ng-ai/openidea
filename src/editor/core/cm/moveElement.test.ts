@@ -110,9 +110,60 @@ describe("Move Element Left / Right", () => {
     });
 
     it("ignores quotes, commas and brackets in comments", async () => {
-      expect(await left("Python", "f(a, # don't, (stop\n  b, |c)")).toBe("f(a, |c, # don't, (stop\n  b)");
+      expect(await left("Python", "f(a, # don't, (stop\n  b, |c)")).toBe("f(a, # don't, (stop\n  |c, b)");
       expect(await left("Kotlin", "f(a, /* don't, stop */ b, |c)")).toBe("f(a, |c, /* don't, stop */ b)");
       expect(await left("Kotlin", "// f(a, |b)")).toBe("// f(|b, a)");
+    });
+
+    it.each([
+      ["JavaScript", "[\n  a,\n  |b // second\n]", "[\n  |b,\n  a // second\n]"],
+      ["Kotlin", "f(\n  a,\n  |b // second\n)", "f(\n  |b,\n  a // second\n)"],
+      ["Python", "[\n  a,  # first\n  |b  # second\n]", "[\n  |b,  # first\n  a  # second\n]"],
+      ["Rust", "f(\n  a // first\n  , |b)", "f(\n  |b // first\n  , a)"],
+      ["Java", "f(\n  a,\n  |b /* second */ // last\n)", "f(\n  |b /* second */,\n  a // last\n)"],
+      ["Go", "f(\n  a,\n  |b,\n  // c,\n)", "f(\n  |b,\n  a,\n  // c,\n)"],
+      ["Go", "f(\n  a, // see (*T).Close\n  |b,\n)", "f(\n  |b, // see (*T).Close\n  a,\n)"],
+      ["Lua", "f(\n  a, -- one\n  |b -- two\n)", "f(\n  |b, -- one\n  a -- two\n)"],
+      ["PHP", "<?php f(\n  a, # one\n  |b # two\n);", "<?php f(\n  |b, # one\n  a # two\n);"],
+      ["TypeScript", "f( // all\n  a, // first\n  |b, // second\n)", "f( // all\n  |b, // first\n  a, // second\n)"],
+    ])("leaves a comment at the end of a line in place in %s", async (language, before, after) => {
+      expect(await left(language, before)).toBe(after);
+    });
+
+    it.each(["JavaScript", "Kotlin", "C#"])("does not take a comment for an element in %s", async (language) => {
+      const extensions = await LanguageDescription.matchLanguageName(languages, language)!.load();
+      const text = "f(\n  a,\n  |b,\n  // c,\n)";
+      expect(run(text, moveElementRight, extensions)).toBe(text);
+    });
+
+    it.each(["JavaScript", "Kotlin", "C#"])("moves the comments that belong to an element in %s", async (language) => {
+      expect(await left(language, "f(a /* x */, /* y */ |b /* z */)")).toBe("f(/* y */ |b /* z */, a /* x */)");
+      expect(await left(language, "f(\n  // one\n  a, // 1\n  // two\n  |b // 2\n)")).toBe(
+        "f(\n  // two\n  |b, // 1\n  // one\n  a // 2\n)",
+      );
+      expect(await left(language, "f(a, /* y,\n  z */ |b)")).toBe("f(/* y,\n  z */ |b, a)");
+    });
+
+    it.each([
+      ["Lua", "--[[ y\n z ]]"],
+      ["Julia", "#= y\n z =#"],
+      ["PowerShell", "<# y\n z #>"],
+      ["Rust", "/* x /* n */ y\n z */"],
+      ["Kotlin", "/* y\n // c,\n */"],
+      ["Java", "/* y\n // c,\n */"],
+    ])("moves a block comment of several lines whole in %s", async (language, comment) => {
+      expect(await left(language, `f(a, ${comment} |b)`)).toBe(`f(${comment} |b, a)`);
+      expect(await left(language, `f(\n  a,\n  |b ${comment}\n)`)).toBe(`f(\n  |b ${comment},\n  a\n)`);
+    });
+
+    it.each(["JavaScript", "Kotlin", "C#"])("ignores an unpaired bracket in a comment in %s", async (language) => {
+      expect(await left(language, "f(a, // (one\n  b, |c)")).toBe("f(a, // (one\n  |c, b)");
+      expect(await left(language, "f(a, |b, // 1)\n  c)")).toBe("f(|b, a, // 1)\n  c)");
+      expect(await left(language, "f(a, b, // (on|e, two\n  c)")).toBe("f(b|, a, // (one, two\n  c)");
+    });
+
+    it("keeps a trailing Rust lifetime in the element", async () => {
+      expect(await left("Rust", "fn f() -> Foo<(u8, &|'a\n)> {}")).toBe("fn f() -> Foo<(&|'a, u8\n)> {}");
     });
 
     it.each([

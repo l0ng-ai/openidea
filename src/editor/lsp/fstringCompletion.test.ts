@@ -11,6 +11,11 @@ import { completionExtension, explicitCompletion } from "./completion";
 import { buildFStringVirtualRequest, pythonFStringOccurrence } from "./fstringCompletion";
 import { lspDoc } from "./lsp";
 
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: (await import("@/test/channel")).TestChannel,
+}));
+
 function item(over: Partial<CompletionItem> = {}): CompletionItem {
   return {
     label: "name",

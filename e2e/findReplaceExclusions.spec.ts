@@ -63,7 +63,16 @@ test("Find keeps the last match excluded after a multiline replacement", async (
   await expect(find.getByText("1 match in 1 file · 1 excluded", { exact: true })).toBeVisible();
   const calls = await ipcCalls(page, "replace_in_files");
   expect(calls).toEqual([
-    expect.objectContaining({ replacement: "new\ntext", targets: [{ path, only: [{ line: 0, col: 0 }] }] }),
+    expect.objectContaining({
+      replacement: "new\ntext",
+      targets: [
+        {
+          path,
+          only: [{ line: 0, col: 0 }],
+          found: [{ line: 0, text: "needle first", ranges: [[0, 6]], textOffset: 0 }],
+        },
+      ],
+    }),
   ]);
   await expect(find.getByRole("button", { name: "Replace All", exact: true })).toBeDisabled();
 });

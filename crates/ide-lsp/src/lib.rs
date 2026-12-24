@@ -77,6 +77,7 @@ pub use inspect::{CheckedServer, DocumentCheck, FileInspection, InspectHost, Ins
 pub use java_build_coordinator::JavaBuildCoordinator;
 pub use jdtls::exception_breakpoints::JdtExceptionBreakpoints;
 pub use jdtls::jvm_inspect::JdtJvmInspector;
+pub use jdtls::redefine::JdtClassRedefiner;
 pub use jdtls::stream_trace::JdtStreamTracer;
 pub use kotlin_lsp::{ANDROID_SOURCE_SET, KotlinDebugServer, KotlinDebugUnavailable};
 pub use launch::{LaunchError, Launcher, ProcessLauncher};
@@ -6014,28 +6015,15 @@ impl LspManager {
         Ok(CallHierarchy { root, items: out, incomplete })
     }
 
-    /// The type at `pos` as the server's type hierarchy names it (with its `detail`, the
-    /// package for Java); `None` when there is no type there.
-    pub async fn prepare_type_hierarchy(&self, doc: DocId, pos: Pos) -> IdeResult<Option<HierarchyItem>> {
-        let (snap, targets) = self.doc_targets(doc, "type hierarchy", |c| c.has("typeHierarchyProvider")).await?;
-        let t = &targets[0];
-        let items: Option<Vec<serde_json::Value>> =
-            self.call(t, "textDocument/prepareTypeHierarchy", snap.pos_params(t, pos), None, DEFAULT_TIMEOUT).await?;
-        let conv = self.conv(t.enc());
-        Ok(items
-            .unwrap_or_default()
-            .iter()
-            .filter_map(convert::type_item_from_json)
-            .find_map(|i| convert::type_item(&conv, &i)))
-    }
-
+    /// `rooted`: also resolves the type it is for, which can take another request.
     pub async fn type_hierarchy(
         &self,
         doc: DocId,
         pos: Pos,
         direction: HierarchyDirection,
+        rooted: bool,
         cancel: CancellationToken,
-    ) -> IdeResult<Vec<HierarchyItem>> {
+    ) -> IdeResult<TypeHierarchy> {
         let (snap, targets) = self.doc_targets(doc, "type hierarchy", |c| c.has("typeHierarchyProvider")).await?;
         let t = &targets[0];
         let cancel = Some(&cancel);
@@ -6044,6 +6032,27 @@ impl LspManager {
         let items: Option<Vec<serde_json::Value>> =
             self.call(t, "textDocument/prepareTypeHierarchy", snap.pos_params(t, pos), cancel, DEFAULT_TIMEOUT).await?;
         let items = items.filter(|i| !i.is_empty()).ok_or_else(no_hierarchy_target)?;
+        // Several candidates share the list: none of them is the type it is for.
+        let mut root = match items.as_slice() {
+            [item] if rooted => {
+                convert::type_item_from_json(item).and_then(|i| convert::type_item(&self.conv(t.enc()), &i))
+            }
+            _ => None,
+        };
+        if let Some(root) = &mut root {
+            // On a constructor or method, jdtls names the type but gives the member's place.
+            if items[0]["data"]["method"].is_string() {
+                let params = json!({ "textDocument": { "uri": items[0]["uri"] } });
+                let symbols: Option<lsp::DocumentSymbolResponse> =
+                    self.call(t, "textDocument/documentSymbol", params, cancel, DEFAULT_TIMEOUT).await.ok().flatten();
+                let outline = symbols.map(|r| convert::document_symbols(&self.conv(t.enc()), &root.path, r));
+                if let Some(ty) = declaring(&outline.unwrap_or_default(), root.selection_range.start) {
+                    root.range = ty.range;
+                    root.selection_range = ty.selection_range;
+                }
+            }
+            self.use_open_jdt_source(&snap, &mut root.path, &mut root.uri);
+        }
         let method = match direction {
             HierarchyDirection::Incoming => "typeHierarchy/supertypes",
             HierarchyDirection::Outgoing => "typeHierarchy/subtypes",
@@ -6061,8 +6070,8 @@ impl LspManager {
                     .filter_map(|i| convert::type_item(&conv, &i)),
             );
         }
-        self.note_virtual(&t.server, out.iter().map(|i| i.uri.as_deref()));
-        Ok(out)
+        self.note_virtual(&t.server, out.iter().chain(&root).map(|i| i.uri.as_deref()));
+        Ok(TypeHierarchy { root, items: out })
     }
 
     // ---- virtual documents ----
@@ -7219,6 +7228,17 @@ fn sample_files(dir: &Path, limit: usize) -> Vec<PathBuf> {
 /// unused imports while the file has errors).
 fn source_actions_only(only: &[String]) -> bool {
     !only.is_empty() && only.iter().all(|k| k == "source" || k.starts_with("source."))
+}
+
+/// The symbol declaring the member named at `member`.
+fn declaring(outline: &[OutlineItem], member: Pos) -> Option<&OutlineItem> {
+    outline.iter().find_map(|i| {
+        if i.children.iter().any(|c| c.selection_range.start == member) {
+            Some(i)
+        } else {
+            declaring(&i.children, member)
+        }
+    })
 }
 
 /// Preparing a call / type hierarchy found no symbol at the position: the UI
