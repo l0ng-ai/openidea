@@ -395,6 +395,10 @@ mod imp {
         wit::editor::refresh_line_markers(p, path).map_err(error)
     }
 
+    pub fn project_refresh_tab_titles(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        wit::editor::refresh_tab_titles(p, path).map_err(error)
+    }
+
     pub fn project_refresh_rendered_docs(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
         wit::editor::refresh_rendered_docs(p, path).map_err(error)
     }
@@ -2338,6 +2342,12 @@ impl Project {
     /// declared language in this trusted project (API 1.25). Works from timers too.
     pub fn refresh_rendered_docs(&self, path: Option<&str>) -> Result<(), Error> {
         imp::project_refresh_rendered_docs(&self.inner, path)
+    }
+
+    /// Invalidate cached editor tab titles for one project-relative file, or all
+    /// matching open files in this project (API 1.26).
+    pub fn refresh_tab_titles(&self, path: Option<&str>) -> Result<(), Error> {
+        imp::project_refresh_tab_titles(&self.inner, path)
     }
 
     /// Applies versioned edits to an explicitly named open document. Returns

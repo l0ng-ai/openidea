@@ -3833,6 +3833,24 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
+    fn refresh_tab_titles(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError> {
+        if !self.shared.providers.declares_tab_titles(self.id()) {
+            return Err(HostError::Invalid("the plugin declares no editorTabTitles provider".into()));
+        }
+        if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        self.shared.sink.emit(
+            None,
+            PluginEvent::TabTitlesChanged {
+                plugin_id: self.id().into(),
+                root: root.into(),
+                path: path.map(Into::into),
+            },
+        );
+        Ok(())
+    }
+
     fn refresh_rendered_docs(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError> {
         let languages = self.shared.providers.languages_for(super::ProviderKind::RenderedDoc, Some(self.id()));
         if languages.is_empty() {

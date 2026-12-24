@@ -2648,6 +2648,31 @@ explicit opt-in of your own before sending documentation to a service.
 The host bounds the background call and drops results for closed or stale hovers.
 See the `hover-append` fixture for a plugin combining both exports.
 
+#### Editor tab titles (API 1.26)
+
+A plugin can provide plain-text titles and optional tooltips for matching project file tabs,
+without changing file identity, breadcrumbs, or the Project view. Declare file name globs
+(no directories) and the `project.read` capability:
+
+```toml
+[capabilities]
+optional = ["project.read"]
+
+[[contributes.editorTabTitles]]
+patterns = ["module.yaml", "*.catalog"]
+```
+
+Implement `openidea_plugin::editor_tab_title::EditorTabTitleProvider` and use
+`register_plugin!(MyPlugin, editor_tab_title)`. Its `present_tab(project, path)`
+receives absolute paths; return `Some(EditorTabPresentation { title, tooltip })`
+or `None` for the normal title. Both fields are optional. The first matching enabled
+provider returning either field wins, in declaration order. Specialized IDE tab labels
+and library-source tooltips retain precedence. The host paints the original tab while
+waiting for a provider and caches its answer (including no answer) across split panes.
+Call `Project::refresh_tab_titles(Some("relative/path"))` or pass `None` to ask again
+for all matching open tabs in that project. The plugin is responsible for calling refresh
+when its underlying data changes. See the `editor-tab-title` fixture.
+
 #### Rendered documentation
 
 Use the opt-in `rendered-doc` provider (API 1.25) to show alternate HTML in place of
