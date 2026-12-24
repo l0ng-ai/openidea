@@ -9234,5 +9234,8 @@
   "Receiving binary response": "Receiving binary response",
   "Copy string literal content to clipboard": "Copy string literal content to clipboard",
   "file mask applied to results only": "file mask applied to results only",
+  "1-{last} loaded": "1-{last} loaded",
+  "Cancel Loading": "Cancel Loading",
+  "Loading all rows": "Loading all rows",
   "Convert triple-quoted string to single-quoted string": "Convert triple-quoted string to single-quoted string"
 }

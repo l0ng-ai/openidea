@@ -417,6 +417,9 @@ pub struct FsBatch {
     pub created: Vec<PathBuf>,
     pub modified: Vec<PathBuf>,
     pub removed: Vec<PathBuf>,
+    /// The paths above that nothing reported (sorted): what a renamed or moved folder brought or
+    /// took along. The folder itself is only in the lists above.
+    pub with_folder: Vec<PathBuf>,
     /// VCS metadata (`.git/HEAD`, `index`, `refs/**`): reported separately so
     /// generic `fsChanged` consumers do not treat the backend's own index
     /// refresh as a worktree edit and schedule another `vcs_status` (which
