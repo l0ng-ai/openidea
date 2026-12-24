@@ -6895,6 +6895,7 @@
   "Method may be static": "方法可以是静态的",
   "Method name": "方法名",
   "Method name is not a valid identifier": "方法名不是有效的标识符",
+  "Methods by Defining Type": "按定义类型分组方法",
   "Methods": "方法",
   "Methods pulled up to an interface are declared abstract there.": "上拉到接口的方法将在接口中声明为抽象方法。",
   "Metrics unavailable": "指标不可用",
