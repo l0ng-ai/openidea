@@ -61,6 +61,7 @@ import { closeJavadocTag, enterInBlockComment, enterInDocComment, enterInDocstri
 import { renderDocComments } from "./renderedDocs";
 import {
   cursorLineEnd,
+  replaceQuotes,
   rustLifetimeQuote,
   skipClosingBracket,
   enterInStringLiteral,
@@ -1190,6 +1191,9 @@ export function prefsExtension(o: PrefsOptions): Extension {
     out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
   if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
+  // Ahead of the handlers that wrap or replace the selection.
+  if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
+    out.push(Prec.highest(replaceQuotes({ quote: k.pairQuotes, text: k.surroundSelection })));
   if (!k.surroundSelection) out.push(Prec.highest(noSurround));
   else if (!o.readOnly) out.push(surroundWithAngles);
   // Before the closing quote handler, which would step over the pair's second quote.

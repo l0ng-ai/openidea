@@ -9,8 +9,10 @@ import {
   countColumn,
   StateField,
   EditorState,
+  type ChangeSpec,
   type Extension,
   type Line,
+  type SelectionRange,
   type Transaction,
 } from "@codemirror/state";
 import { EditorView, keymap, type Command } from "@codemirror/view";
@@ -289,6 +291,113 @@ export function tripleQuotePairs(pairs: readonly string[]): Extension {
     view.dispatch({
       changes: { from, insert: text + text + text + text },
       selection: EditorSelection.cursor(from + 1),
+      scrollIntoView: true,
+      userEvent: "input.type",
+    });
+    return true;
+  });
+}
+
+// --- changing quotes -------------------------------------------------------------------------
+
+interface QuotedText {
+  /** Offset of the opening quote. */
+  open: number;
+  /** Offset after the closing quote. */
+  end: number;
+  /** A backslash escapes a quote inside. */
+  escapes: boolean;
+}
+
+/** Nodes a string literal may hold and still be plain text, i.e. no interpolation. */
+const PLAIN_STRING_PART = /Escape|Content|Quote|^["'`]$/;
+
+/** The innermost quoted text whose opening or closing quote is the character at `pos`. */
+function quotedTextAt(state: EditorState, pos: number): QuotedText | null {
+  const quote = state.sliceDoc(pos, pos + 1);
+  const tree = ensureSyntaxTree(state, pos + 1, 50) ?? syntaxTree(state);
+  if (tree.length === 0) {
+    const literal = literalAt(state, pos);
+    if (literal?.kind !== "string" || literal.to - literal.from < 2) return null;
+    const { from: open, to: end } = literal;
+    if (pos !== open && pos !== end - 1) return null;
+    return state.sliceDoc(open, open + 1) === quote && state.sliceDoc(end - 1, end) === quote
+      ? { open, end, escapes: true }
+      : null;
+  }
+  for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent) {
+    // Python's `f"…"` and the like: the prefix belongs to the node.
+    const prefix = /String/i.test(n.name) ? /^[a-z]{0,3}(?=["'`])/i.exec(state.sliceDoc(n.from, n.from + 4))?.[0] : "";
+    const open = n.from + (prefix?.length ?? 0);
+    if (n.to - open < 2 || (pos !== open && pos !== n.to - 1)) continue;
+    if (state.sliceDoc(open, open + 1) !== quote || state.sliceDoc(n.to - 1, n.to) !== quote) continue;
+    let escapes = !/Attribute/.test(n.name) && !/r/i.test(prefix ?? "");
+    for (let c = n.firstChild; c && escapes; c = c.nextSibling) escapes = PLAIN_STRING_PART.test(c.name);
+    return { open, end: n.to, escapes };
+  }
+  return null;
+}
+
+/** Changes that turn the quotes of `text` into `typed`, or `null` when that would break the text. */
+function requote(state: EditorState, { open, end, escapes }: QuotedText, typed: string): ChangeSpec[] | null {
+  const quote = state.sliceDoc(open, open + 1);
+  const body = state.sliceDoc(open + 1, end - 1);
+  const inside: ChangeSpec[] = [];
+  for (let i = 0; i < body.length; i++) {
+    const escaped = body[i] === "\\";
+    if (escaped) i++;
+    const at = open + 1 + i;
+    // Several literals, a triple quote or a doubled quote: not one pair around plain text.
+    if (body[i] === quote && !escaped) return null;
+    if (body[i] !== quote && body[i] !== typed) continue;
+    if (typed === quote) continue;
+    if (!escapes) return null;
+    if (body[i] === quote) inside.push({ from: at - 1, to: at });
+    else if (!escaped) inside.push({ from: at, insert: "\\" });
+  }
+  if (typed === quote) return [];
+  return [{ from: open, to: open + 1, insert: typed }, ...inside, { from: end - 1, to: end, insert: typed }];
+}
+
+/**
+ * Typing another quote over a selected quote changes both quotes of that string (`quote`), and
+ * over a whole quoted text changes the quotes around it (`text`), as IDEA does. Quotes inside a
+ * string literal are escaped or unescaped to match. Anything else is left to `closeBrackets()`.
+ */
+export function replaceQuotes(on: { quote: boolean; text: boolean }): Extension {
+  return EditorView.inputHandler.of((view, from, to, typed) => {
+    const { state } = view;
+    const { main, ranges, mainIndex } = state.selection;
+    if (!/^["'`]$/.test(typed) || state.readOnly || view.composing || from !== main.from || to !== main.to)
+      return false;
+    const replace = (r: SelectionRange): ChangeSpec[] | null => {
+      const first = state.sliceDoc(r.from, r.from + 1);
+      if (r.empty || !/["'`]/.test(first)) return null;
+      const quoted = quotedTextAt(state, r.from);
+      if (r.to - r.from === 1) return on.quote && quoted && first !== typed ? requote(state, quoted, typed) : null;
+      if (!on.text || state.sliceDoc(r.to - 1, r.to) !== first) return null;
+      const whole = quoted?.open === r.from && quoted.end === r.to;
+      return requote(state, whole ? quoted : { open: r.from, end: r.to, escapes: false }, typed);
+    };
+    // Both quotes of one string may be selected: apply its changes once.
+    const changes = new Map<string, ChangeSpec>();
+    for (const r of ranges) {
+      const own = replace(r);
+      if (!own) return false;
+      for (const c of own) changes.set(JSON.stringify(c), c);
+    }
+    const set = state.changes([...changes.values()]);
+    view.dispatch({
+      changes: set,
+      selection: EditorSelection.create(
+        ranges.map((r) => {
+          if (r.to - r.from === 1) return EditorSelection.cursor(set.mapPos(r.to, -1));
+          const start = set.mapPos(r.from + 1, -1);
+          const stop = set.mapPos(r.to, -1) - 1;
+          return r.anchor <= r.head ? EditorSelection.range(start, stop) : EditorSelection.range(stop, start);
+        }),
+        mainIndex,
+      ),
       scrollIntoView: true,
       userEvent: "input.type",
     });

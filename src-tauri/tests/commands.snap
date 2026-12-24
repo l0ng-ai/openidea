@@ -465,6 +465,7 @@ fs_language                                  always             project_host bin
 fs_open_with_system                          always             desktop      bindings async
 fs_probe                                     always             project_host bindings async
 fs_read_dir                                  always             project_host bindings async
+fs_read_file_lines                           always             project_host bindings async
 fs_read_image                                always             project_host bindings async
 fs_read_range                                always             project_host bindings async
 fs_read_svg_icon                             always             project_host bindings async
@@ -684,7 +685,10 @@ nav_pytest_fixture_rename                    always             project_host bin
 nav_pytest_fixture_target                    always             project_host bindings async
 nav_pytest_fixture_usages                    always             project_host bindings async
 nav_pytest_fixtures                          always             project_host bindings async
+nav_python_file_classes                      always             project_host bindings async
+nav_python_library_classes                   always             project_host bindings async
 nav_python_library_imports                   always             project_host bindings async
+nav_python_library_module                    always             project_host bindings async
 nav_python_module                            always             project_host bindings async
 nav_python_stubs                             always             project_host bindings async
 nav_resolve_module                           always             project_host bindings async

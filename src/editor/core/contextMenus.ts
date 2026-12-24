@@ -277,7 +277,7 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
     run();
   };
   return [
-    { label: "Close", shortcut: shortcutLabel("editor.closeTab"), run: () => void host.closeTab(paneId, tab.id) },
+    { label: "Close", shortcutAction: "editor.closeTab", run: () => void host.closeTab(paneId, tab.id) },
     { label: "Close Other Tabs", disabled: tabs.length < 2, run: () => void host.closeOthers(paneId, tab.id) },
     { label: "Close All Tabs", run: () => void host.closeAll(paneId) },
     { label: "Close Unmodified Tabs", run: () => void host.closeUnmodified(paneId) },
