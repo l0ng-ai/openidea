@@ -39,6 +39,10 @@ pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 /// The requested folder isn't in a project the IDE serves (or has no tools there).
 pub(crate) const NOT_OPEN: i64 = -32001;
+/// What a project served in the background lacks, included in `initialize.instructions`.
+const WINDOW_GUIDANCE: &str = " Tools that run commands, debug, or use editors or the Problems view need the project \
+open in a window: if it isn't, ask the user to open it in OpenIDEA. Language-server tools need no window, but a \
+trusted project.";
 /// Concise guidance included in `initialize.instructions` steering agents toward IDE-exclusive
 /// LSP, refactoring, and diagnostic tools rather than plain-text search/replace fallbacks.
 const CODE_INSIGHT_GUIDANCE: &str = " For code navigation, refactoring, and diagnostics, prefer \
@@ -248,7 +252,8 @@ impl ProjectSession<'_> {
             "OpenIDEA",
             format!(
                 "Built-in OpenIDEA tools for {about}: they see the files as the IDE has them and, \
-                 for a project open in a window, its editors.{workspace_guidance}{CODE_INSIGHT_GUIDANCE}{without_project}"
+                 for a project open in a window, its editors.{workspace_guidance}{CODE_INSIGHT_GUIDANCE}\
+                 {WINDOW_GUIDANCE}{without_project}"
             ),
         )
     }
@@ -294,12 +299,20 @@ impl ProjectSession<'_> {
         roots.sort();
         roots.dedup();
         if let Some(requested) = requested.filter(|p| !p.trim().is_empty()) {
-            return self.serving_root(&roots, Path::new(requested)).ok_or_else(|| {
+            let path = Path::new(requested);
+            return self.serving_root(&roots, path).ok_or_else(|| {
+                let why = if !path.is_absolute() {
+                    "Pass an absolute path.".to_owned()
+                } else if !path.exists() {
+                    "There is no such folder on this computer: check the path.".to_owned()
+                } else {
+                    self.registry.refusal(path)
+                };
                 RpcError::new(
                     NOT_OPEN,
                     format!(
                         "this folder isn't open in OpenIDEA and isn't served in the background \
-                         (Settings › Agents › IDE MCP Server): {requested}. Open projects: {}",
+                         (Settings › Agents › IDE MCP Server): {requested}. {why} Open projects: {}",
                         roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
                     ),
                 )

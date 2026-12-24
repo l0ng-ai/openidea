@@ -3309,12 +3309,15 @@ async fn tools_fed_by_a_window_say_that_a_background_project_has_none() {
     for (tool, args, hint) in [
         ("get_all_open_file_paths", json!({}), ""),
         ("get_current_file", json!({}), ""),
-        ("get_file_problems", json!({"filePath":"src/stock.txt"}), " Use check_files for diagnostics."),
-        ("get_project_problems", json!({}), " Use check_files for diagnostics."),
+        ("get_file_problems", json!({"filePath":"src/stock.txt"}), " Or use check_files for diagnostics."),
+        ("get_project_problems", json!({}), " Or use check_files for diagnostics."),
     ] {
         let error = h.call_at(&inventory, tool, args).await.unwrap_err();
         let root = inventory.display();
-        let expected = format!("{tool} needs the project open in a window: {root} is served in the background.{hint}");
+        let expected = format!(
+            "{tool} needs the project open in a window: {root} is served in the background. \
+             Ask the user to open it in OpenIDEA.{hint}"
+        );
         assert_eq!(error, expected);
     }
     // `check_files` answers there, and the project in the window keeps its answers.
@@ -3349,7 +3352,10 @@ async fn tools_that_need_a_window_refuse_in_a_background_project_before_asking()
             let error = h.call_at(&inventory, tool, args).await.unwrap_err();
             assert_eq!(
                 error,
-                format!("{tool} needs the project open in a window: {root} is served in the background.")
+                format!(
+                    "{tool} needs the project open in a window: {root} is served in the background. \
+                     Ask the user to open it in OpenIDEA."
+                )
             );
         }
     }
