@@ -33,8 +33,8 @@ pub use syntax::{
 };
 pub use syntax::{
     MethodBody, PhpAlignment, PropertyKey, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind,
-    PytestImport, PytestModule, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression, bundler_aliases,
-    resolve_fixture, visible_fixtures,
+    PytestImport, PytestModule, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression,
+    bundler_additional_data, bundler_aliases, resolve_fixture, visible_fixtures,
 };
 
 /// Parsed form of `languages/<id>.toml`. Backend-only; the UI gets [`LanguageInfo`].
