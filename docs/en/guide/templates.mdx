@@ -33,6 +33,8 @@ Unknown or ambiguous contexts are skipped, not treated as global. Macro expressi
 
 Select code and press `⌥⌘T` / `Ctrl+Alt+T`. The list starts with the language's wrappers (`if`, `while`, `try` and so on), followed by live templates that use `$SELECTION$`. **Surround with Live Template…** shows only the latter. In markup, both also offer [Emmet](#emmet).
 
+In HTML, XML and JSX, **T** wraps the selection in a tag. Type the tag's name, which the closing tag repeats, and its attributes, then press `⇥` / `Tab` to go past the closing tag.
+
 ## Postfix completion
 
 Postfix templates rewrite the expression before a dot. Type an expression, a dot and the template key, then press `⇥` / `Tab`:
@@ -42,13 +44,15 @@ user.name.nn      →  if (user.name != null) { … }
 items.for         →  for (var item : items) { … }
 ```
 
-Postfix templates are available for JavaScript / TypeScript, Rust, Python, Go, Java, Kotlin, C#, C and C++. Common keys are `if`, `else`, `not`, `var`, `return`, `for`, `fori`, `nn` (not null), `null`, `par` (wrap in parentheses) and `try`; each language adds its own, such as `match`, `ok` and `some` in Rust, `sout` in Java and Kotlin, `opt`, `reqnonnull`, `twr` (try-with-resources) and `soutv` in Java, `when` in Kotlin, `await` in JavaScript / TypeScript and Python.
+Postfix templates are available for JavaScript / TypeScript, Rust, Python, Go, Java, Kotlin, C#, C, C++ and PHP. Common keys are `if`, `else`, `not`, `var`, `return`, `for`, `fori`, `nn` (not null), `null`, `par` (wrap in parentheses) and `try`; each language adds its own, such as `match`, `ok` and `some` in Rust, `sout` in Java and Kotlin, `opt`, `reqnonnull`, `twr` (try-with-resources) and `soutv` in Java, `when` in Kotlin, `await` in JavaScript / TypeScript and Python.
 
 In Go, `err.rr` (or `.reterr`) checks the error and returns it from the enclosing function, with zero values for its other results: `if err != nil { return 0, err }`. On a call it declares `err` first. `os.Open(name).varCheckError` also declares a variable for the call's value.
 
 C# uses Rider's keys: `foreach` iterates over a collection, `for` and `forr` loop over its indexes (type over `Length` if the collection has `Count`), and there are also `notnull`, `await`, `throw`, `switch`, `lock`, `using`, `while`, `yield`, `typeof`, `new`, `cast`, `parse`, `tryparse`, `arg` and `to` (assign to a variable).
 
 C and C++ add `while`, `do` and `switch`. In C, `cast` puts a type before the expression, and `var` asks for the variable's type. C++ uses Rider's keys: `foreach` is a range-based `for`, `items.beg` gives `items.begin(), items.end()` (`cbeg` for `cbegin` and `cend`), and there are also `static_cast`, `dynamic_cast`, `const_cast`, `reinterpret_cast`, `forward`, `co_await`, `co_yield` and `co_return`. After a type, use `new`, `make_unique` and `make_shared`: `Point.make_unique` gives `std::make_unique<Point>()`.
+
+In PHP, `foreach` and `forek` (with the key) loop over a collection, `nn` and `null` compare with `!== null` and `=== null`, and there are also `isset`, `empty`, `count`, `echo`, `var_dump`, `while`, `switch`, `match` and `throw`. `$user->getName().var` gives `$name = $user->getName();`.
 
 Enable or disable postfix completion, individual templates, `Tab` expansion and whether postfix templates appear in the completion list in **Settings › Editor › General › Postfix Completion**. After a dot, **Insert Live Template…** (`⌘J` / `Ctrl+J`) also lists the postfix templates applicable to the expression before it.
 

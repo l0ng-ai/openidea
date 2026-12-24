@@ -148,6 +148,10 @@ With the caret on `and` or `or`, `⌥⏎` / `Alt+Enter` offers **Replace 'and' w
 
 With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to swap its sides: **Flip '<' to '>'** turns `a < b` into `b > a`, and **Flip '=='** turns `None == x` into `x == None`. It works for `==`, `!=`, `<`, `>`, `<=` and `>=`, but not for a chain such as `a < b < c`, or when one side uses a name the other assigns with `:=`. The sides are also evaluated in the new order, which matters if both call functions with side effects.
 
+### Negate comparison
+
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers to write it with the opposite operator: **Negate '<' to '>='** turns `a < b` into `not a >= b`, and `not a >= b` back into `a < b`. It works for the same operators as flipping, but not for a chain such as `a < b < c`. The result can differ for sets and NaN, where neither `a < b` nor `a >= b` may be true, and for NumPy arrays and pandas Series, which `not` does not accept.
+
 ### Split and join if statements
 
 With the caret on an `and` or `or` in the condition of an `if` or `elif`, `⌥⏎` / `Alt+Enter` offers **Split into 2 'if' statements**. `if a and b:` becomes `if a:` with `if b:` nested in it, and `if a or b:` becomes `if a:` and `elif b:`, each with a copy of the body. An `and` is not split when an `elif` or `else` follows, or when the condition also has an `or` outside parentheses.
@@ -157,6 +161,18 @@ When an `if` holds nothing but another `if`, and neither has an `elif` or `else`
 ### Convert a lambda to a function
 
 With the caret in a `lambda`, `⌥⏎` / `Alt+Enter` offers **Convert lambda to function**. `f = lambda x: x + 1` becomes `def f(x):` with `return x + 1`. A lambda anywhere else, such as `sorted(users, key=lambda u: u.age)`, moves to a `def` above the statement, and its new name is selected in both places so that you can type another. The action is not offered when the function would not work there, for example when the lambda uses the variable of a comprehension around it or has a default value such as `q[0]` or `[]`, or when the statement does not start its line.
+
+### Yield from
+
+With the caret in a simple `for` loop, `⌥⏎` / `Alt+Enter` offers **Transform explicit iterations with 'yield' into 'yield from' expressions**: a loop over `items` whose body is just `yield x` becomes `yield from items`. The action is offered only when the loop has a single target, no `else` part, and a body that is exactly one plain `yield x` of the same name. It is not offered when the loop contains comments, has a tuple target, or yields an attribute, call or parenthesized value.
+
+### Copy string literal
+
+With the caret inside a string literal, `⌥⏎` / `Alt+Enter` offers **Copy string literal content to clipboard**. It copies the string's value: escape sequences such as `\n`, `\t`, `\xHH`, `\uXXXX` and octal escapes are decoded, while raw strings keep their backslashes. Triple-quoted, bytes and implicitly concatenated literals are supported, and concatenated parts are copied as one joined string. In an f-string, each `{...}` replacement field becomes `?` and doubled braces become single braces. The action works in read-only files and does not change the document.
+
+### Triple-quoted strings
+
+With the caret inside a triple-quoted string that is not a docstring, `⌥⏎` / `Alt+Enter` offers **Convert triple-quoted string to single-quoted string**. A single-line `"""abc"""` becomes `"abc"`. A multi-line string splits into adjacent quoted strings with `\n` escapes inside parentheses: `"""a\nb"""` becomes `("a\n"\n"b")`. Raw strings split into chunks that alternate the quote character and join the lines with non-raw `'\n'` separators; a raw line ending with an odd number of backslashes is left alone. Implicit concatenations convert all their parts. Docstrings and template strings are not converted, and neither are raw f-strings with replacement fields.
 
 ## Run and test
 
@@ -223,7 +239,7 @@ See [Debugging](/en/guide/debugging) for breakpoints, stepping and the debugger 
 
 ## Framework support
 
-Django has the `manage.py runserver` and `manage.py test` configurations, the **Django tests** configuration type (target, settings module, options), running single `TestCase` tests from the gutter, and Django mode in the debugger. In a query such as `Product.objects.filter(`, the keywords complete with the model's fields, relations (`brand__name`) and lookups, read from each app's `models.py` or `models` package. Other frameworks run as ordinary scripts or console scripts, except Flask and FastAPI below.
+Django has the `manage.py runserver` and `manage.py test` configurations, the **Django tests** configuration type (target, settings module, options), running single `TestCase` tests from the gutter, and Django mode in the debugger. In a query such as `Product.objects.filter(`, the keywords complete with the model's fields, relations (`brand__name`) and lookups, read from each app's `models.py` or `models` package. When `settings` is imported from `django.conf` (through `from django.conf import settings`, `from django import conf`, or `import django.conf`, aliases included), typing `settings.` completes the module-level constants assigned in the project's `settings.py` files and `settings` packages, and **Go to Declaration** on `settings.NAME` opens the assignment (several declarations show a chooser). Other frameworks run as ordinary scripts or console scripts, except Flask and FastAPI below.
 
 ### Flask and FastAPI
 

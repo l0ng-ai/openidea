@@ -1,6 +1,7 @@
 mod clickhouse;
 mod jdbc;
 mod mysql;
+mod oracle;
 mod pg_console_sessions;
 mod pg_console_transactions;
 mod postgres;

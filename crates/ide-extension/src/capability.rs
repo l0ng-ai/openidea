@@ -221,11 +221,19 @@ impl Capability {
             | (Self::NetHttp(pattern), Self::NetHttp(host))
             | (Self::UrlHandle(pattern), Self::UrlHandle(host)) => host_matches(pattern, host),
             (Self::FsRead(base), Self::FsRead(path)) | (Self::FsWrite(base), Self::FsWrite(path)) => {
-                std::path::Path::new(path).starts_with(std::path::Path::new(base))
+                !has_parent_segment(base)
+                    && !has_parent_segment(path)
+                    && std::path::Path::new(path).starts_with(std::path::Path::new(base))
             }
             _ => self == wanted,
         }
     }
+}
+
+/// Whether a segment of `path` is `..`, with either separator. Path scopes are compared as
+/// written, so one that climbs would name a folder other than the one it appears to be under.
+fn has_parent_segment(path: &str) -> bool {
+    path.split(['/', '\\']).any(|segment| segment.trim_end_matches(' ') == "..")
 }
 
 /// Whether `path` is absolute on Unix or on Windows (`C:\…`, `C:/…`, `\\server\share`),
@@ -464,6 +472,9 @@ impl FromStr for Capability {
                     if !is_absolute_on_any_platform(arg) && !arg.starts_with('~') {
                         return Err(format!("{s:?}: use an absolute path (or ~/…)"));
                     }
+                    if has_parent_segment(arg) {
+                        return Err(format!("{s:?}: write the folder's path without `..`"));
+                    }
                     Ok(if kind == "fs.read" { Self::FsRead(arg.to_owned()) } else { Self::FsWrite(arg.to_owned()) })
                 }
                 "url.handle" => {
@@ -647,6 +658,21 @@ mod tests {
         assert!(!any_slack.covers(&"url.handle:slack.com".parse().unwrap()));
         assert!(Capability::FsRead("/etc".into()).covers(&Capability::FsRead("/etc/hosts".into())));
         assert!(!Capability::FsRead("/etc".into()).covers(&Capability::FsRead("/etcx".into())));
+    }
+
+    #[test]
+    fn path_scopes_cannot_climb_out_of_a_folder() {
+        for path in ["/srv/app/../../etc", "~/data/../.ssh", "~/data/..", r"C:\data\..\Users", "/srv/.. /etc"] {
+            for kind in ["fs.read", "fs.write"] {
+                assert!(format!("{kind}:{path}").parse::<Capability>().is_err(), "{kind}:{path}");
+            }
+        }
+        assert!("fs.read:/srv/..app/a..b".parse::<Capability>().is_ok());
+        // A scope that did not come from the parser is not covered either.
+        let data = Capability::FsWrite("~/data".into());
+        assert!(data.covers(&Capability::FsWrite("~/data/sub".into())));
+        assert!(!data.covers(&Capability::FsWrite("~/data/../.ssh".into())));
+        assert!(!Capability::FsWrite("~/data/..".into()).covers(&Capability::FsWrite("~/data/../x".into())));
     }
 
     #[test]

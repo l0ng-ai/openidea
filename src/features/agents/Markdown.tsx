@@ -102,9 +102,10 @@ function purify(): ReturnType<typeof DOMPurify> {
   p.addHook("uponSanitizeAttribute", (node, data) => {
     if (data.attrName === "alt" || data.attrName === "title") return;
     if (data.attrName === "href" && node.tagName === "A") {
-      // A drive letter looks like a URL scheme to DOMPurify. Keep only validated local paths.
+      // A drive letter or local `file://` URL looks like an unsafe scheme to DOMPurify.
+      // Keep only validated local paths.
       const link = fileHref(data.attrValue, "");
-      if (link && /^[a-z]:\//i.test(link.path)) data.forceKeepAttr = true;
+      if (link && (/^[a-z]:\//i.test(link.path) || /^file:\/\//i.test(data.attrValue))) data.forceKeepAttr = true;
       return;
     }
     if (namesHost(data.attrValue)) data.keepAttr = false;

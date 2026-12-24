@@ -217,6 +217,7 @@ mod tests {
     fn custom_yaml_mappings_add_to_yaml_schemas() {
         let mut cfg = server("yaml", YAML_SERVER);
         let (root, base) = root();
+        let base = uri_pattern(&base);
         configure(&mut cfg, &root, &[mapping("https://example.com/s.json", &["deploy\\*.yaml"])]);
         let schemas = cfg.settings.as_ref().unwrap()["yaml"]["schemas"].as_object().unwrap().clone();
         assert_eq!(schemas["https://example.com/s.json"], json!([format!("{base}/deploy/*.yaml")]));

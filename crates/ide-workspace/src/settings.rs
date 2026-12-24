@@ -88,6 +88,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "resumeInterrupted"],
     &["agents", "confirmTerminateOnClose"],
     &["agents", "idleReleaseMinutes"],
+    // Where MCP servers are listed and installed from.
+    &["agents", "mcpRegistryUrl"],
     // Only the user can allow the host to run the command from Claude Code settings.
     // Projects cannot override that permission.
     &["agents", "showClaudeStatusLine"],
@@ -106,6 +108,10 @@ const USER_ONLY: &[&[&str]] = &[
     &["appearance", "mainToolbar", "icons"],
     // Appearance & Behavior › Quick Lists (global only).
     &["quickLists"],
+    // Shortcuts are the user's: a project must not decide what a key press runs.
+    &["keymap"],
+    &["keymapOverrides"],
+    &["customKeymaps"],
 ];
 
 const PROJECT_ONLY: &[&[&str]] = &[&["languages", "java", "maven", "autoDiscover"]];
@@ -1529,6 +1535,25 @@ mod tests {
     }
 
     #[test]
+    fn a_project_cannot_choose_the_mcp_registry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, project) = (tmp.path().join("config"), tmp.path().join("project"));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        let key = "agents.mcpRegistryUrl";
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[agents]\nmcpRegistryUrl = \"https://project.example.com\"\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(&config, Some(&project));
+        assert!(store.effective().agents.mcp_registry_url.is_empty());
+        assert!(store.set(SettingsScope::Project, key, json!("https://project.example.com")).is_err());
+        let saved = store.set(SettingsScope::Global, key, json!("https://mcp.example.com")).unwrap();
+        assert_eq!(saved.agents.mcp_registry_url, "https://mcp.example.com");
+    }
+
+    #[test]
     fn mcp_registry_url_can_be_saved_and_cleared() {
         let cfg = tempfile::tempdir().unwrap();
         let store = SettingsStore::load(cfg.path(), None);
@@ -2684,6 +2709,32 @@ mod tests {
                 .mcp_server
                 .enabled
         );
+    }
+
+    #[test]
+    fn a_project_file_cannot_change_the_keymap() {
+        let config = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            config.path().join("settings.toml"),
+            "keymap = \"vscode-macos\"\n[keymapOverrides]\n\"file.save\" = [\"Meta+S\"]\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(project.path().join(".openidea")).unwrap();
+        std::fs::write(
+            project.path().join(".openidea/settings.toml"),
+            "keymap = \"custom.p\"\n[keymapOverrides]\n\"project.trust\" = [\"Escape\"]\n\
+             [customKeymaps.\"custom.p\"]\nname = \"P\"\nparent = \"vscode-macos\"\n\
+             [customKeymaps.\"custom.p\".overrides]\n\"project.trust\" = [\"E\"]\n[editor]\ntabSize = 3\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(config.path(), Some(project.path()));
+        let settings = store.effective();
+        assert_eq!(settings.editor.tab_size, 3, "the project layer is read");
+        assert_eq!(settings.keymap, "vscode-macos");
+        assert_eq!(settings.keymap_overrides.keys().collect::<Vec<_>>(), ["file.save"]);
+        assert!(settings.custom_keymaps.is_empty());
+        assert!(store.set_map_entry(SettingsScope::Project, "keymapOverrides", "file.save", json!(["E"])).is_err());
     }
 
     #[test]

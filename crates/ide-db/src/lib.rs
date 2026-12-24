@@ -217,6 +217,10 @@ pub struct ColumnInfo {
     #[serde(default)]
     #[specta(optional)]
     pub comment: Option<String>,
+    /// The constraint that holds the default, which SQL Server drops by name. `None` on the other engines.
+    #[serde(default)]
+    #[specta(optional)]
+    pub default_constraint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -273,10 +277,15 @@ pub struct TableDetails {
     #[specta(optional)]
     pub owner: Option<String>,
     /// The table's tablespace. When it names none: the database's default one (PostgreSQL), or
-    /// empty (MySQL).
+    /// empty (MySQL). On SQL Server the filegroup. `None` for a partitioned table on
+    /// SQL Server and Oracle.
     #[serde(default)]
     #[specta(optional)]
     pub tablespace: Option<String>,
+    /// The tablespaces to choose from (Oracle).
+    #[serde(default)]
+    #[specta(optional)]
+    pub tablespaces: Option<Vec<String>>,
     /// The table access method (PostgreSQL's `heap`, …) or storage engine (MySQL's `InnoDB`, …);
     /// `None` for PostgreSQL's partitioned tables, and on the engines without one.
     #[serde(default)]
@@ -287,12 +296,14 @@ pub struct TableDetails {
     #[specta(optional)]
     pub engines: Option<Vec<String>>,
     /// The storage parameters set on the table, as `(name, value)`: PostgreSQL's reloptions,
-    /// its TOAST table's prefixed `toast.`; MySQL's row format and create options. `None` on the
-    /// engines without any.
+    /// its TOAST table's prefixed `toast.`; MySQL's row format and create options; SQL Server's
+    /// `data_compression`, `mixed` or `mixed columnstore` when the partitions differ; Oracle's
+    /// `pctfree`, `initrans` and `data_compression`. `None` on the engines without any.
     #[serde(default)]
     #[specta(optional)]
     pub storage_options: Option<Vec<(String, String)>>,
-    /// The partition key (`RANGE (created)`); `None` when the table isn't partitioned.
+    /// The partition key (`RANGE (created)`), or SQL Server's partition scheme and column
+    /// (`by_year (created)`); `None` when the table isn't partitioned.
     #[serde(default)]
     #[specta(optional)]
     pub partitioning: Option<String>,
@@ -556,6 +567,40 @@ fn read_mysql_properties(details: &mut TableDetails, row: Vec<Option<String>>, d
         let (tablespace, partitioning) = sql::mysql_ddl_properties(ddl);
         details.tablespace = names_tablespace.then(|| tablespace.unwrap_or_default());
         details.partitioning = partitioning;
+    }
+}
+
+/// Oracle's [`sql::table_properties`] row into `details`.
+fn read_oracle_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
+    let mut it = row.into_iter().map(|v| v.filter(|v| !v.is_empty()));
+    let mut next = || it.next().flatten();
+    details.tablespace = next();
+    details.partitioning = next();
+    if next().as_deref() == Some("Y") {
+        details.persistence = Some(DbPersistence::Temporary);
+    }
+    let options = [("pctfree", next()), ("initrans", next()), ("data_compression", next())];
+    details.comment = next();
+    // Only a table with a tablespace of its own can be moved: not a partitioned or temporary one.
+    if details.tablespace.is_some() {
+        details.storage_options =
+            Some(options.into_iter().filter_map(|(name, value)| Some((name.to_owned(), value?))).collect());
+    }
+}
+
+/// SQL Server's [`sql::table_properties`] row into `details`.
+fn read_sqlserver_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
+    let mut it = row.into_iter();
+    let mut next = || it.next().flatten();
+    details.tablespace = next();
+    details.partitioning = next();
+    if let (Some(lowest), Some(highest)) = (next(), next()) {
+        let compression = match (lowest == highest, lowest.starts_with("COLUMNSTORE")) {
+            (true, _) => lowest.to_ascii_lowercase(),
+            (false, true) => "mixed columnstore".to_owned(),
+            (false, false) => "mixed".to_owned(),
+        };
+        details.storage_options = Some(vec![("data_compression".to_owned(), compression)]);
     }
 }
 
@@ -1634,7 +1679,8 @@ impl DbManager {
                 let default = it.next().flatten();
                 let primary_key = flag(&it.next().flatten());
                 let comment = it.next().flatten().filter(|c| !c.is_empty());
-                Some(ColumnInfo { name, data_type, nullable, default, primary_key, comment })
+                let default_constraint = it.next().flatten();
+                Some(ColumnInfo { name, data_type, nullable, default, primary_key, comment, default_constraint })
             })
             .collect();
         if driver == DbDriver::Jdbc {
@@ -1774,7 +1820,20 @@ impl DbManager {
         match property_rows {
             Ok(rows) => {
                 if let Some(row) = rows.into_iter().next() {
-                    if driver == DbDriver::Mysql {
+                    if driver == DbDriver::Oracle {
+                        read_oracle_properties(&mut details, row);
+                        if details.tablespace.is_some() {
+                            match pool.rows(sql::ORACLE_TABLESPACES, MAX_META_ROWS).await {
+                                Ok(rows) => {
+                                    details.tablespaces =
+                                        Some(rows.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect());
+                                }
+                                Err(e) => tracing::warn!("tablespaces: {}", e.message),
+                            }
+                        }
+                    } else if driver == DbDriver::SqlServer {
+                        read_sqlserver_properties(&mut details, row);
+                    } else if driver == DbDriver::Mysql {
                         let ddl = ddl_rows.unwrap_or_else(|e| {
                             tracing::warn!("table definition: {}", e.message);
                             Vec::new()

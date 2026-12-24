@@ -27,6 +27,8 @@ export interface ListPopupItem {
   icon?: string;
   /** Inspection fix, independent of the icon chosen for its severity. */
   quickFix?: boolean;
+  /** Whether this fix repairs an error (red bulb); unset: judged by the caret line. */
+  errorFix?: boolean;
   /** Symbol badge kind (`ui/icons` `SymbolBadge`) shown instead of an icon. */
   symbol?: string;
   emphasis?: boolean;
