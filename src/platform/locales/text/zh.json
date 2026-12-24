@@ -15909,5 +15909,18 @@
   "Choose Base Block for {name}": "选择 {name} 的基础块",
   "Go to block override of {name}": "转到 {name} 的块重写",
   "Choose Block Override for {name}": "选择 {name} 的块重写",
+  "Enter a target directory": "请输入目标目录",
+  "Enter an absolute target directory": "请输入绝对路径的目标目录",
+  "Enter a test class name": "请输入测试类名",
+  "Enter a test file name": "请输入测试文件名",
+  "Methods to test": "要测试的方法",
+  "Select the methods to test": "请选择要测试的方法",
+  "Test class name": "测试类名",
+  "Test class name is not a valid identifier": "测试类名不是有效的标识符",
+  "Test file name": "测试文件名",
+  "The test file name must end with .py": "测试文件名必须以 .py 结尾",
+  "The test file name must not contain a path": "测试文件名不能包含路径",
+  "A class named {name} already exists and is not a unittest.TestCase": "名为 {name} 的类已存在，且不是 unittest.TestCase",
+  "pytest": "pytest",
   "file mask applied to results only": "文件掩码仅应用于结果"
 }
