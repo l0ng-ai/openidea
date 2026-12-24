@@ -4,6 +4,8 @@ import { frontMatter, headingAnchor, markdownTokens } from "./render";
 
 /** The comment IDEA puts on the line before and after a table of contents. */
 const MARKER = "<!-- TOC -->";
+/** The comment that leaves out the heading below it, or the one it is in; "in" is an older spelling of it. */
+const OMIT = /^[ \t]*<!--[ \t]*omit[ \t]+(?:from|in)[ \t]+toc[ \t]*-->$/i;
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])(?:\s|$)/;
 
 const bracketsBalance = (text: string) => {
@@ -74,9 +76,44 @@ function tableBetween(doc: Text, start: number, end: number): Table | null {
   return { from, to: doc.line(end + 1).from, start, end };
 }
 
+/** Whether HTML ends with that comment on a line of its own. */
+export const leavesOut = (html: string) => OMIT.test(html.trimEnd().split("\n").at(-1)!);
+
+interface Block {
+  token: Token;
+  /** 0-based lines. */
+  first: number;
+  last: number;
+  /** The first line of the HTML with the comment that leaves this heading out. */
+  omittedAt: number | null;
+}
+
+/** The top-level blocks of `text`. Formatters put a blank line between a comment and the heading below it. */
+function* blocksOf(text: string): Generator<Block> {
+  let comment: number | null = null;
+  for (const { token, line: first } of markdownTokens(text)) {
+    const last = first + token.raw.trimEnd().split("\n").length - 1;
+    let omittedAt: number | null = null;
+    if (token.type === "heading") {
+      const inside = (token as Tokens.Heading).tokens.some((t) => t.type === "html" && leavesOut(t.raw));
+      omittedAt = comment ?? (inside ? first : null);
+    }
+    yield { token, first, last, omittedAt };
+    if (token.type !== "space") comment = token.type === "html" && leavesOut(token.raw) ? first : null;
+  }
+}
+
+/** The 0-based first line of the heading at `caret`; null when there is none, or it is left out already. */
+export function headingToOmit(doc: Text, caret: number): number | null {
+  const line = doc.lineAt(caret).number - 1;
+  for (const { token, first, last, omittedAt } of blocksOf(doc.toString()))
+    if (line <= last) return token.type === "heading" && first <= line && omittedAt === null ? first : null;
+  return null;
+}
+
 /**
  * The edit that brings the tables of contents of `doc` up to date, or inserts one at `caret` when it
- * has none. Null when no heading can be linked to.
+ * has none. Null when it has no heading to list.
  */
 export function tableOfContentsChange(doc: Text, caret: number): ChangeSpec[] | null {
   const text = doc.toString();
@@ -92,15 +129,19 @@ export function tableOfContentsChange(doc: Text, caret: number): ChangeSpec[] | 
   const markers: number[] = [];
   /** Last lines of the HTML blocks, which go on until a blank line. */
   const htmlEnds = new Set<number>();
-  for (const { token, line } of markdownTokens(text)) {
-    const last = line + token.raw.trimEnd().split("\n").length - 1;
+  let omitted = false;
+  for (const { token, first: line, last, omittedAt } of blocksOf(text)) {
     if (token.type !== "space" && line <= caretLine && caretLine <= last) block = { first: line, last };
     if (token.type === "html") htmlEnds.add(last);
     if (token.type === "heading") {
       const { depth, tokens } = token as Tokens.Heading;
       const anchor = headingAnchor(slugs, token);
       const label = linkText(tokens).replace(/\s+/g, " ").trim();
-      if (anchor && label) headings.push({ line, depth, link: `[${label}](#${anchor})` });
+      if (omittedAt !== null) {
+        omitted = true;
+        // The table must not come between the comment and its heading.
+        if (omittedAt <= caretLine && caretLine <= last) block = { first: omittedAt, last };
+      } else if (anchor && label) headings.push({ line, depth, link: `[${label}](#${anchor})` });
     } else if (token.type !== "code") {
       token.raw.split("\n").forEach((l, i) => {
         if (l.trimEnd() === MARKER) markers.push(line + i);
@@ -124,12 +165,14 @@ export function tableOfContentsChange(doc: Text, caret: number): ChangeSpec[] | 
       return `${"  ".repeat(parents.push(depth) - 1)}* ${link}\n`;
     })
     .join("");
-  if (!items) return null;
-
-  if (tables.length)
-    return tables
+  // A title without a list would not be known as a table again.
+  const untitled = ({ from, start }: Table) => from === lineAt(start + 1).from;
+  const stale = items ? tables : omitted ? tables.filter(untitled) : [];
+  if (stale.length)
+    return stale
       .filter(({ from, to }) => doc.sliceString(from, to) !== items)
       .map(({ from, to }) => ({ from, to, insert: items }));
+  if (!items) return null;
   const toc = `${MARKER}\n${items}${MARKER}`;
   if (markers.length) {
     const { from, to } = lineAt(markers[0]!);
