@@ -396,6 +396,7 @@ mod windows_processes {
         image_path(&process)
     }
 
+    // Keep this separate from ide-workspace's exe_path until we can check a Windows build locally.
     fn image_path(process: &OwnedHandle) -> Option<String> {
         let mut buf = vec![0u16; 32 * 1024];
         let mut len = buf.len() as u32;
