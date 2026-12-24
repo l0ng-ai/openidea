@@ -5,12 +5,13 @@ import { commitRepo } from "./multiRoot";
  */
 import type { BranchInfo, Commit, RebaseEntry } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
+import { projectSession } from "@/platform/projectSession";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { ask, showError } from "@/workbench/messages";
 import { chooseTargetChangelist, moveToChangelist } from "./changelistsUi";
 import { setChangelistDraft, useCommit } from "./commitStore";
 import { stripSlash } from "./model";
-import { openCommit } from "./commitUi";
+import { isModalCommit, openCommit } from "./commitUi";
 import { rememberSetting } from "./confirmations";
 import { confirmDialog, openDialog } from "./dialogs";
 import { loadLogDetails } from "./logDetails";
@@ -533,9 +534,12 @@ export async function squashCommits(commits: Commit[]) {
  * Fixup… / Squash Into…: prepares a `fixup!` / `squash!` commit of the local changes
  * for `target` in the commit interface; the next interactive rebase autosquashes it.
  */
-export function prepareFixup(target: Commit, kind: "fixup" | "squash") {
-  useCommit.setState({ message: `${kind}! ${target.summary}`, fixupTarget: target });
-  openCommit();
+export async function prepareFixup(target: Commit, kind: "fixup" | "squash") {
+  const session = projectSession();
+  const opened = openCommit();
+  // Opening the dialog shows its changelist's own message: this one replaces it.
+  if (isModalCommit()) await opened;
+  if (session === projectSession()) useCommit.setState({ message: `${kind}! ${target.summary}`, fixupTarget: target });
 }
 
 /** Commit and Rebase (after Fixup… / Squash Into…): autosquashes the new commit into `target`. */

@@ -29,6 +29,8 @@ OpenIDEA 每天检查一次它安装的服务器和调试器是否有新版本�
 
 在普通 Python 字符串字面量中，在 `{` 后输入名称或请求补全时，会像 f-string 一样补全作用域内的名称。接受补全后会在一步撤销中把字面量转换为 f-string：添加 `f` 前缀（原始字符串为 `fr` / `fR`），并补上缺失的 `}`；字节字面量（`b"..."`）和调用 `.format()` 的字符串保持原样。
 
+在 Python 补全列表打开时再次按 **基本补全**，还会加入项目索引中顶层的类、函数和变量，并在名称旁显示所属模块。当文件尚未在模块级别绑定该名称时，接受后会添加 `from <module> import <name>`。在 `.` 之后、`import` 语句中以及字符串和注释中不会加入项目中的符号。
+
 输入 `(` 和 `,` 后会自动显示形参信息，`⇥` / `⇧⇥` 在参数之间切换。默认只列出参数；在 **设置 › 编辑器 › 常规 › 代码补全 › 形参信息** 中打开 **显示完整方法签名**，还会显示函数或方法名及返回类型。
 
 **循环补全单词** 不依赖语言服务器，用当前文件和其他已打开编辑器里的单词补全光标处的词，连续按会依次切换候选。
@@ -69,12 +71,13 @@ OpenIDEA 每天检查一次它安装的服务器和调试器是否有新版本�
 - **导航 › 相关符号…** 跳到按约定与当前文件相关的文件：C、C++、Objective-C 的头文件和源文件，以及 Rails 中控制器动作与其视图、视图与其动作、控制器与其辅助模块和模型、模型与其控制器和迁移，以及 JavaScript / TypeScript 组件与同一文件夹中同名的文件（Angular 组件的模板、样式和 spec，或其 `templateUrl` / `styleUrls`；`Button.tsx` 与 `Button.module.css`、`Button.test.tsx`、`Button.stories.tsx`）。有多个目标时显示选择列表。
 - 在 JavaScript 和 TypeScript 中，对语言服务器找不到声明的字符串（如 `['key1']` 中的 `'key1'`）执行 **转到声明**，会跳转到项目的 JavaScript、TypeScript、Vue 和 Svelte 代码中同名的属性和方法：`{ key1: 1 }`、`{ 'key1': 1 }`、类或接口的成员。这种匹配只看名称，跳转后会有提示说明；有多个匹配时显示选择列表。按住 `⌘` / `Ctrl` 时，这类字符串不会显示下划线。
 - 在 Rails 中，**转到声明** 还能从回调里的方法符号（`before_action :load_user`）以及 `if:` / `unless:` 条件里的方法符号（`validates :name, if: :admin?`）跳到对应的 `def`，从 `config/routes.rb` 里的控制器动作（`to: "users#index"`、`resources :users`）跳到控制器。
+- 在 PHP 中，对 PHPDoc 注释里的 `{@inheritDoc}` 执行 **转到声明**，会跳转到被继承注释的方法：父类或接口中的方法。
 - 在 GitHub 工作流和 `action.yml` 文件中，对 `uses:` 的值执行 **转到声明**，会打开仓库中的 action 或可复用工作流（`./.github/actions/setup`），或该版本在 GitHub 上的页面（`actions/checkout@v4`）。
 - 在 GitHub 工作流中，`needs:` 里的作业名称可以补全，对其执行 **转到声明** 会跳转到该作业。没有对应作业的名称，以及互相循环等待的作业，会报告为错误（**设置 › 编辑器 › 检查 › GitHub Actions**）。
 - 在 Terraform 中，对以 `${path.module}` 开头的路径（`templatefile("${path.module}/user.tftpl", …)`、`file(…)`、`source_dir = …`）执行 **转到声明**，会打开该文件或选中该文件夹；在 `${path.module}/` 之后，代码补全会列出模块中的文件。
 - 在 `.gitlab-ci.yml` 及以其命名的文件（`build.gitlab-ci.yml`）中，`needs:`、`dependencies:`、`extends:`、`environment:on_stop` 和 `!reference` 里的作业名称，以及 `stage:` 里的阶段名称可以补全，对其执行 **转到声明** 会跳转到该作业，或 `stages:` 中的阶段。不会列出被包含文件中的作业和阶段。
 
-- 在 GitHub 工作流和 `action.yml` 文件的表达式（`${{ }}` 和 `if:`）中，可以补全该位置允许使用的上下文及其属性：`github.*` 和 `runner.*`，以及取自文件本身的 `env.*`、`inputs.*`、`matrix.*`、`secrets.*`、`needs.*` 中的作业及其输出，还有 `steps.*` 中之前的步骤及其脚本写入 `$GITHUB_OUTPUT` 的输出。`contains()`、`fromJSON()` 等函数也可以补全：`hashFiles()` 仅在 GitHub 允许的位置提供，`success()`、`failure()`、`always()` 和 `cancelled()` 仅在 `if:` 中提供。
+- 在 GitHub 工作流和 `action.yml` 文件的表达式（`${{ }}` 和 `if:`）中，可以补全该位置允许使用的上下文及其属性：`github.*` 和 `runner.*`，以及取自文件本身的 `env.*`、`inputs.*`、`matrix.*`、`secrets.*`、`needs.*` 中的作业及其输出，还有 `steps.*` 中之前的步骤及其脚本写入 `$GITHUB_OUTPUT` 的输出。如果 `uses:` 指向本仓库（`./.github/actions/setup`），则提供其 `action.yml` 或可复用工作流声明的输出。`contains()`、`fromJSON()` 等函数也可以补全：`hashFiles()` 仅在 GitHub 允许的位置提供，`success()`、`failure()`、`always()` 和 `cancelled()` 仅在 `if:` 中提供。对步骤、作业、输出、输入、密钥、服务以及 `env.*` 或 `matrix.*` 中的名称执行 **转到声明**，会跳转到文件中声明它的位置；如果输出或变量由脚本写入，则跳转到脚本中的那一行。
 
 按名称跳转到文件、类和符号，见 [搜索与导航](/zh/guide/search)。
 
@@ -138,7 +141,7 @@ OpenIDEA 每天检查一次它安装的服务器和调试器是否有新版本�
 
 这些命令列出语言服务器在光标处能生成的内容（构造函数、getter 和 setter、缺失的成员等），可选项因语言而异。快速修复和意图操作见 [代码检查](/zh/guide/inspections)，重构见 [重构](/zh/guide/refactoring)。
 
-在 Markdown 文件中，**生成…** 提供 **目录**：在光标处插入指向文件各标题的链接列表，前后各有一行 `<!-- TOC -->` 注释。文件中已有目录时，**更新目录** 会按当前标题重写它。要让某个标题不出现在目录中，请在该标题上选择 **显示上下文操作**（`⌥↵` / `Alt+Enter`）› **从目录中排除标题**，它会在标题上方添加 `<!-- omit from toc -->`，然后更新目录。该注释也可以写在标题行末尾，`<!-- omit in toc -->` 的作用相同。
+在 Markdown 文件中，**生成…** 提供 **目录**：在光标处插入指向文件各标题的链接列表，前后各有一行 `<!-- TOC -->` 注释。文件中已有目录时，**更新目录** 会按当前标题重写它。条目与标题不一致的目录会以警告标出（**过时的目录** 检查），在其上按 `⌥↵` / `Alt+Enter` › **更新目录** 效果相同。要让某个标题不出现在目录中，请在该标题上选择 **显示上下文操作**（`⌥↵` / `Alt+Enter`）› **从目录中排除标题**，它会在标题上方添加 `<!-- omit from toc -->`，然后更新目录。该注释也可以写在标题行末尾，`<!-- omit in toc -->` 的作用相同。
 
 ## 语义高亮
 

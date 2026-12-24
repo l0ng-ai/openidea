@@ -31,7 +31,7 @@ for (const theme of ["light", "dark"] as const) {
         window.__ipc.handlers.http_requests = () => blocks;
         window.__ipc.handlers.http_environment_sources = () => [];
         window.__ipc.handlers.http_history = () => [];
-        window.__ipc.handlers.http_execute = ({ path }) => ({
+        window.__ipc.handlers.http_execute_stream = ({ path }) => ({
           entry: {
             id: "dl-1",
             timeMs: Date.now(),

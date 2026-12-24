@@ -20,7 +20,7 @@ mod import_run;
 #[cfg(target_os = "macos")]
 mod pac;
 #[cfg(target_os = "macos")]
-pub use pac::system_pac_route;
+pub use pac::system_route;
 pub mod parse;
 mod script;
 pub mod tunnel;
@@ -28,7 +28,7 @@ pub mod tunnel;
 pub use body::RequestBody;
 pub use cookies::{CookieJar, HttpCookie};
 pub use env::{EnvSearch, Environments, HttpEnvironmentSource};
-pub use exec::{HttpResponse, PreparedRedirect, PreparedRequest, RequestTags};
+pub use exec::{HttpResponse, HttpStreamEvent, PreparedRedirect, PreparedRequest, RequestTags};
 pub use history::{History, HistoryEntry, HttpExchange};
 pub use import_run::{RunStep, resolve_run, resolve_run_cancellable};
 pub use parse::HttpRequestBlock;
@@ -165,7 +165,7 @@ pub async fn execute_prepared(
     jar: Option<Arc<CookieJar>>,
     cancel: &CancellationToken,
 ) -> IdeResult<(HttpExchange, GlobalsDelta)> {
-    execute_prepared_with_history(prepared, file, globals, jar, None, cancel).await
+    execute_prepared_inner(prepared, file, globals, jar, None, cancel, None).await
 }
 
 /// Like [`execute_prepared`], also persisting raw binary or truncated responses under
@@ -175,8 +175,39 @@ pub async fn execute_prepared_with_history(
     file: Option<&Path>,
     globals: &HashMap<String, String>,
     jar: Option<Arc<CookieJar>>,
+    history_dir: &Path,
+    cancel: &CancellationToken,
+) -> IdeResult<(HttpExchange, GlobalsDelta)> {
+    execute_prepared_inner(prepared, file, globals, jar, Some(history_dir), cancel, None).await
+}
+
+/// Like [`execute_prepared_with_history`], streaming response headers and body chunks through
+/// `on_event` as they arrive. Stopping after headers have arrived keeps the partial response in
+/// the returned exchange without running response-handler scripts; a `>>` file or raw history
+/// body is only kept when the response arrived in full.
+pub async fn execute_prepared_stream<F>(
+    prepared: PreparedRun,
+    file: Option<&Path>,
+    globals: &HashMap<String, String>,
+    jar: Option<Arc<CookieJar>>,
     history_dir: Option<&Path>,
     cancel: &CancellationToken,
+    on_event: F,
+) -> IdeResult<(HttpExchange, GlobalsDelta)>
+where
+    F: Fn(HttpStreamEvent) + Send + Sync,
+{
+    execute_prepared_inner(prepared, file, globals, jar, history_dir, cancel, Some(&on_event)).await
+}
+
+async fn execute_prepared_inner(
+    prepared: PreparedRun,
+    file: Option<&Path>,
+    globals: &HashMap<String, String>,
+    jar: Option<Arc<CookieJar>>,
+    history_dir: Option<&Path>,
+    cancel: &CancellationToken,
+    on_event: Option<&(dyn Fn(HttpStreamEvent) + Send + Sync)>,
 ) -> IdeResult<(HttpExchange, GlobalsDelta)> {
     // A request that cannot be built is a preparation error: it stops a `run`, leaves no history
     // entry and applies nothing its pre-request script set.
@@ -186,7 +217,7 @@ pub async fn execute_prepared_with_history(
         Some(jar) => tokio::task::spawn_blocking(move || jar.for_request()).await.map_err(blocking)?,
         None => RequestCookies::default(),
     };
-    let mut exchange = send_with_sink(
+    let mut exchange = send_inner(
         prepared.request,
         file,
         &mut cookies,
@@ -195,6 +226,7 @@ pub async fn execute_prepared_with_history(
         prepared.response_redirect.as_ref(),
         history_dir,
         cancel,
+        on_event,
     )
     .await?;
     if let Some(jar) = jar.filter(|_| !prepared.no_cookie_jar) {
@@ -205,13 +237,16 @@ pub async fn execute_prepared_with_history(
     }
     let mut after = globals.clone();
     prepared.pre_globals.apply(&mut after);
-    exchange.script = script::run_handlers(
-        &prepared.handlers,
-        exchange.response.as_ref(),
-        &exchange.request.url,
-        &mut after,
-        prepared.base_dir.as_deref(),
-    );
+    if !exchange.response.as_ref().is_some_and(|r| r.stopped) {
+        let handler_response = exchange.response.as_ref().filter(|_| exchange.entry.error.is_none());
+        exchange.script = script::run_handlers(
+            &prepared.handlers,
+            handler_response,
+            &exchange.request.url,
+            &mut after,
+            prepared.base_dir.as_deref(),
+        );
+    }
     exchange.pre_script = prepared.pre_result;
     Ok((exchange, GlobalsDelta::between(globals, &after)))
 }
@@ -225,11 +260,11 @@ pub async fn send(
     tags: &RequestTags,
     cancel: &CancellationToken,
 ) -> IdeResult<HttpExchange> {
-    send_with_sink(request, file, cookies, verify_certificate, tags, None, None, cancel).await
+    send_inner(request, file, cookies, verify_certificate, tags, None, None, cancel, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_with_sink(
+async fn send_inner(
     mut request: PreparedRequest,
     file: Option<&Path>,
     cookies: &mut RequestCookies,
@@ -238,6 +273,7 @@ async fn send_with_sink(
     redirect: Option<&PreparedRedirect>,
     history_dir: Option<&Path>,
     cancel: &CancellationToken,
+    on_event: Option<&(dyn Fn(HttpStreamEvent) + Send + Sync)>,
 ) -> IdeResult<HttpExchange> {
     let time_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -246,7 +282,13 @@ async fn send_with_sink(
     let id = uuid::Uuid::new_v4().simple().to_string();
     let sent_headers = exec::sent_headers(&request, cookies);
     let sink = exec::ResponseSink { redirect, history_raw: history_dir.map(|dir| (dir, id.as_str())) };
-    let result = exec::execute_with_sink(&request, cookies, verify_certificate, tags, cancel, sink).await;
+    let stream = on_event.map(|emit| {
+        let mut sent_request = request.clone();
+        sent_request.headers = sent_headers.clone();
+        (sent_request, emit)
+    });
+    let stream = stream.as_ref().map(|(sent, emit)| (sent, *emit));
+    let result = exec::execute_with_sink(&request, cookies, verify_certificate, tags, cancel, sink, stream).await;
     request.headers = sent_headers;
     if let Err(e) = &result
         && e.kind == ide_core::error::ErrorKind::Cancelled
@@ -254,7 +296,7 @@ async fn send_with_sink(
         return Err(e.clone());
     }
     let (response, error) = match result {
-        Ok(r) => (Some(r), None),
+        Ok(outcome) => (Some(outcome.response), outcome.error),
         Err(e) => (None, Some(e.message)),
     };
     Ok(HttpExchange {

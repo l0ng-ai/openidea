@@ -10,9 +10,10 @@ import { useEditorRegistry } from "@/editor/api";
 import { useFileTabSize } from "@/editor/core/fileTabSize";
 import { previewColors } from "@/editor/lineTokens";
 import { executeAction } from "@/platform/actions";
+import { useTx } from "@/platform/i18n";
 import { formatBinding, hasPrimaryModifier, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, useProject } from "@/platform/project";
-import { diagnosticInspection, producerOf, type InspectionRef } from "@/platform/inspections";
+import { diagnosticInspection, isTypoStyled, producerOf, type InspectionRef } from "@/platform/inspections";
 import { problemControls } from "@/platform/inspectionControls";
 import { editorService, maybeEditorService, useOccurrenceNavigator } from "@/workbench/contributions";
 import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
@@ -166,17 +167,25 @@ export function diagInspection(map: ProblemsMap, path: string, d: Diagnostic): I
 const inspectionMenu = (inspection: InspectionRef | null): MenuItem[] =>
   inspection ? [{ kind: "separator" }, ...problemControls(inspection)] : [];
 
-const plural = (n: number, word: string) => (n ? `${n} ${word}${n === 1 ? "" : "s"}` : "");
-
-/** "2 errors, 1 warning" for a file's or an inspection's problems. */
-function severityCounts(items: readonly Diagnostic[]): string {
-  const c = countSeverities(items);
-  return [plural(c.error, "error"), plural(c.warning, "warning"), plural(c.info + c.hint, "info")]
+/** "2 errors, 1 warning, 3 typos" for a file's or an inspection's problems. */
+function severityCounts(items: readonly Diagnostic[], tx: ReturnType<typeof useTx>): string {
+  const c = countSeverities(items.filter((d) => !isTypoStyled(d)));
+  const infos = c.info + c.hint;
+  const typos = items.filter(isTypoStyled).length;
+  return [
+    c.error && (c.error === 1 ? tx`${c.error} error` : tx`${c.error} errors`),
+    c.warning && (c.warning === 1 ? tx`${c.warning} warning` : tx`${c.warning} warnings`),
+    infos && (infos === 1 ? tx`${infos} info` : tx`${infos} infos`),
+    typos && (typos === 1 ? tx`${typos} typo` : tx`${typos} typos`),
+  ]
     .filter(Boolean)
     .join(", ");
 }
 
 const SEVERITY_ICON: Record<Severity, string> = { error: "error", warning: "warning", info: "info", hint: "info" };
+
+/** Typos have the info severity but their own icon and count, as in the editor's inspection widget. */
+const problemIcon = (d: Diagnostic) => (isTypoStyled(d) ? "typo" : SEVERITY_ICON[d.severity]);
 
 interface CachedFileNode {
   path: string;
@@ -378,6 +387,7 @@ export function ProblemsTabs() {
 const DEFAULT_PREVIEW_LAYOUT = { problems: 50, preview: 50 };
 
 export function ProblemsView() {
+  const tx = useTx();
   const map = useProblems((s) => s.map);
   const { tab, show } = useProblemsView();
   const options = useProblemsOptions();
@@ -444,7 +454,7 @@ export function ProblemsView() {
 
   const renderNode = (n: Node, state: TreeRowState) => {
     if (n.kind === "group") {
-      const counts = severityCounts(n.items);
+      const counts = severityCounts(n.items, tx);
       return (
         <span className={styles.row}>
           <span className={clsx(styles.fileName, state.selected && styles.selectedText)} title={n.inspection.name}>
@@ -459,7 +469,7 @@ export function ProblemsView() {
     if (n.kind === "file") {
       const name = basename(n.path);
       const directory = relativeDir(root, n.path);
-      const counts = severityCounts(n.items);
+      const counts = severityCounts(n.items, tx);
       return (
         <span className={styles.row}>
           <Icon name={fileIconName(name, n.path)} size={16} className={styles.fileIcon} />
@@ -486,7 +496,7 @@ export function ProblemsView() {
     const source = d.source && (d.code ? `${d.source}(${d.code})` : d.source);
     return (
       <span className={styles.row} title={d.message}>
-        <Icon name={SEVERITY_ICON[d.severity]} size={14} className={styles[`sev-${d.severity}`]} />
+        <Icon name={problemIcon(d)} size={14} className={styles[`sev-${d.severity}`]} />
         <span className={clsx(styles.message, d.deprecated && styles.deprecated)}>{d.message.split("\n")[0]}</span>
         <span className={styles.position}>:{d.range.start.line + 1}</span>
         {source && (

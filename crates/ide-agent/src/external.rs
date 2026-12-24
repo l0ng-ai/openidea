@@ -71,7 +71,8 @@ pub(crate) fn repository_folders(project_root: &Path, repos: &[Arc<Repo>]) -> Id
     for repo in repos {
         match repo.worktrees() {
             Ok(worktrees) => folders.extend(worktrees.into_iter().map(|w| SessionFolder {
-                path: w.path.0.clone(),
+                // Git names it with `/` on Windows too; agents compare the text with a session's folder.
+                path: w.path.0.components().collect(),
                 worktree: Some(SessionWorktree { path: w.path, branch: w.branch, missing: false }),
             })),
             Err(e) => {

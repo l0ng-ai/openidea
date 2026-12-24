@@ -25,6 +25,9 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+#[cfg(target_os = "macos")]
+mod gssapi;
+
 /// Generous: a relayed VPN path (e.g. Tailscale via DERP) can take ~1 s per round trip.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
 const DEFAULT_IDENTITIES: [&str; 3] = ["id_ed25519", "id_ecdsa", "id_rsa"];
@@ -399,15 +402,25 @@ impl Session {
     /// Starts `command` and returns its stdin / stdout as one byte stream (stderr is dropped).
     /// Commands are POSIX shell, run by `sh` whatever the login shell ([`crate::shell::posix_command`]).
     pub async fn exec_stream(&self, command: &str) -> Result<ChannelStream<Msg>, russh::Error> {
+        self.exec_stream_raw(&crate::shell::posix_command(command)).await
+    }
+
+    /// [`Self::exec_stream`] with `command` handed to the login shell as it is (a Windows host).
+    pub async fn exec_stream_raw(&self, command: &str) -> Result<ChannelStream<Msg>, russh::Error> {
         let channel = self.handle.channel_open_session().await?;
-        channel.exec(true, crate::shell::posix_command(command)).await?;
+        channel.exec(true, command).await?;
         Ok(channel.into_stream())
     }
 
     /// Runs `command` (POSIX shell, run by `sh` whatever the login shell) and collects its output.
     pub async fn exec(&self, command: &str, stdin: Option<&[u8]>) -> IdeResult<ExecOutput> {
+        self.exec_raw(&crate::shell::posix_command(command), stdin).await
+    }
+
+    /// [`Self::exec`] with `command` handed to the login shell as it is (a Windows host).
+    pub async fn exec_raw(&self, command: &str, stdin: Option<&[u8]>) -> IdeResult<ExecOutput> {
         let mut channel = self.handle.channel_open_session().await.map_err(|e| self.failed(e))?;
-        channel.exec(true, crate::shell::posix_command(command)).await.map_err(|e| self.failed(e))?;
+        channel.exec(true, command).await.map_err(|e| self.failed(e))?;
         if let Some(input) = stdin {
             channel.data(input).await.map_err(|e| self.failed(e))?;
         }
@@ -1197,10 +1210,16 @@ async fn authenticate(
             with_key(handle, user, key).await
         }
         SshAuth::OpenSsh => {
-            if let Ok(result) = handle.authenticate_none(user).await
-                && auth_progress(&result)
-            {
-                return Ok(result);
+            if let Ok(result) = handle.authenticate_none(user).await {
+                if auth_progress(&result) {
+                    return Ok(result);
+                }
+                #[cfg(target_os = "macos")]
+                if let client::AuthResult::Failure { remaining_methods, .. } = result
+                    && let Some(auth) = gssapi::authenticate(handle, hop, &remaining_methods).await?
+                {
+                    return Ok(auth);
+                }
             }
             let refused = match with_agent(handle, hop).await {
                 AgentAuth::Accepted(result) => return Ok(result),

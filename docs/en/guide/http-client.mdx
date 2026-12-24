@@ -103,8 +103,11 @@ Dynamic variables:
 | `{{$random.alphanumeric(length)}}`      | `length` random letters, digits and underscores                                                      |
 | `{{$random.hexadecimal(length)}}`       | `length` random hexadecimal digits, `0`–`9` and `a`–`f`                                              |
 | `{{$random.email}}`                     | A random email address at `example.com`, a domain reserved for examples                              |
+| `{{$env.NAME}}`                         | The environment variable `NAME` of your operating system                                             |
 
 `length` is from 1 to 65536.
+
+`{{$env.NAME}}` also sees the variables your login shell sets. In a remote project it reads the remote host's variables. An unset variable is unresolved, so the request is not sent. In scripts, write `$env.NAME` without braces; an unset variable is `undefined`.
 
 ### Environments
 
@@ -153,7 +156,7 @@ You can also click the run icon in the gutter next to a request line. The editor
 The **HTTP Client** tab in the Services tool window lists past exchanges on the left, newest first, with status, method, name and time. For the selected one it shows:
 
 - The status, HTTP version, total time (hover for the time to headers) and size.
-- **Response**: the body. JSON, XML and HTML are pretty-printed and coloured with the editor colour scheme (bodies over 200,000 characters stay plain); switch with **Show Raw** / **Show Formatted**. **Show Raw** is plain text. Binary bodies show their type, size and a **Save Response…** button (the response toolbar and context menu also offer **Save Response…** for any response, using the filename from `Content-Disposition` or the URL). Bodies over 16 MiB are cut off in the viewer; saving writes the full downloaded file (up to 256 MiB for responses without a redirect).
+- **Response**: the body. Streaming responses (such as Server-Sent Events `text/event-stream` and chunked transfers) display headers and text chunks live as they arrive; stopping a stream after headers arrive keeps the received portion in the viewer and history without running response handler scripts. Once complete, JSON, XML and HTML are pretty-printed and coloured with the editor colour scheme (bodies over 200,000 characters stay plain); switch with **Show Raw** / **Show Formatted**. **Show Raw** is plain text. Binary bodies show their type, size and a **Save Response…** button (the response toolbar and context menu also offer **Save Response…** for any response, using the filename from `Content-Disposition` or the URL). Bodies over 16 MiB are cut off in the viewer; saving writes the full downloaded file (up to 256 MiB for responses without a redirect; the files of the oldest responses are dropped beyond 1 GiB per project).
 - To save a response directly to a file in the project without the viewer size limit, add `>> ./path/file.ext` (creates a numbered copy like `file-1.ext` if the file already exists) or `>>! ./path/file.ext` (overwrites) below the request. Paths support `{{variables}}` and must stay inside the project.
 - For an HTML body, **Preview** shows the rendered page. Scripts don't run and nothing is loaded over the network, so only styles and images inside the page show. **Open in Browser** opens the response in your default browser, where its scripts run (the collapsible nodes of Laravel's `dd()`, for example). Styles and scripts the page refers to by a relative address don't load there.
 - **Headers**: the response headers.
@@ -458,4 +461,4 @@ Environment files are looked up from the destination's folder, so requests moved
 - Script paths outside the project, absolute paths, and `{{$projectRoot}}` in a script path.
 - Changing the request's URL, headers or body from the script, other than through variables.
 - Network and file access from a script.
-- Dynamic variables as JavaScript variables inside a pre-request script. `$uuid`, `$env` and `$random.*` fail with `is not supported` (`$uuid` suggests `{{$uuid}}`). `$isoTimestamp` and other names are a ReferenceError.
+- Dynamic variables as JavaScript variables inside a pre-request script. `$uuid` and `$random.*` fail with `is not supported` (`$uuid` suggests `{{$uuid}}`). `$isoTimestamp` and other names are a ReferenceError.

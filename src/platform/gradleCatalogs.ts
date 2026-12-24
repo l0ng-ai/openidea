@@ -59,6 +59,12 @@ function literalPath(head: string, literal: string): string | null {
   return file && !file.includes("$") ? file : null;
 }
 
+/** `create("tools") {`, `create("tools", {`, Groovy's `create "tools", {` and `create("tools").from(`. */
+const CATALOG_CALL = String.raw`(?:create|register|maybeCreate|named|getByName)\s*(?:\(\s*"(\d+)"\s*(?:\)\s*(?:\{|\.\s*from\s*\()|,\s*\{)|"(\d+)"\s*,\s*\{)`;
+/** Kotlin's `val tools by creating {`, up to the container the delegate may be called on. */
+const CATALOG_PROPERTY = String.raw`\bval\s+(\w+)\s*(?::\s*[\w.]+(?:<[\w.]+>)?\s*)?\bby\s+`;
+const CATALOG_DELEGATE = String.raw`(?:creating|registering|getting|existing)\s*\{`;
+
 /** Keep computed imports separate so only an explicit declaration can use the filename convention. */
 export function catalogDeclarations({ code, literals }: Settings) {
   const declared: DeclaredCatalog[] = [];
@@ -82,21 +88,36 @@ export function catalogDeclarations({ code, literals }: Settings) {
     computed.add(name);
   };
 
-  const container = /\bversionCatalogs\s*(?:\.\s*create\s*\(\s*"(\d+)"\s*\)\s*)?\{/g;
-  for (const outer of code.matchAll(container)) {
-    const catalogs = block(code, outer.index + outer[0].length - 1);
-    if (outer[1] !== undefined) {
-      add(literals[Number(outer[1])], catalogs);
+  /** Adds the catalog whose block, or `from(` argument, opens where `match` ends; returns where to read on. */
+  const addMatch = (text: string, match: RegExpExecArray): number => {
+    const end = match.index + match[0].length;
+    const [, property, literal, commandLiteral, groovyName] = match;
+    const name = property ?? groovyName ?? literals[Number(literal ?? commandLiteral)];
+    if (text[end - 1] === "(") {
+      add(name, "from(" + text.slice(end).match(/^[^{};]*/)![0]);
+      return end;
+    }
+    const body = block(text, end - 1);
+    add(name, body);
+    return end + body.length;
+  };
+
+  const direct = new RegExp(
+    String.raw`${CATALOG_PROPERTY}versionCatalogs\s*\.\s*${CATALOG_DELEGATE}|\bversionCatalogs\s*(?:\.\s*${CATALOG_CALL}|\{)`,
+    "g",
+  );
+  for (const outer of code.matchAll(direct)) {
+    if (!/^versionCatalogs\s*\{$/.test(outer[0])) {
+      addMatch(code, outer);
       continue;
     }
-    // `create("tools") {`, Kotlin's `val tools by creating {`, Groovy's `tools {`.
-    const child =
-      /(?:\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*"(\d+)"\s*\)|\bval\s+(\w+)\s*(?::\s*[\w.]+(?:<[\w.]+>)?\s*)?\bby\s+(?:creating|registering|getting|existing)|\b(\w+))\s*\{/g;
-    for (let m = child.exec(catalogs); m; m = child.exec(catalogs)) {
-      const body = block(catalogs, child.lastIndex - 1);
-      child.lastIndex += body.length;
-      add(m[2] ?? m[3] ?? literals[Number(m[1])], body);
-    }
+    const catalogs = block(code, outer.index + outer[0].length - 1);
+    // The last alternative is Groovy's `tools {`.
+    const child = new RegExp(
+      String.raw`${CATALOG_PROPERTY}(?:versionCatalogs\s*\.\s*)?${CATALOG_DELEGATE}|\b${CATALOG_CALL}|\b(\w+)\s*\{`,
+      "g",
+    );
+    for (let m = child.exec(catalogs); m; m = child.exec(catalogs)) child.lastIndex = addMatch(catalogs, m);
   }
   const rename = /\bdefaultLibrariesExtensionName\s*(?:=|\.set\s*\()\s*"(\d+)"/.exec(code);
   const defaultName = rename && literals[Number(rename[1])];

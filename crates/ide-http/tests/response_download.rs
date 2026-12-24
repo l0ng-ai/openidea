@@ -223,7 +223,7 @@ async fn binary_response_without_redirect_persists_raw_bytes_in_history() {
         Some(&http_file),
         &HashMap::new(),
         None,
-        Some(&history_dir),
+        &history_dir,
         &cancel,
     )
     .await
@@ -240,4 +240,81 @@ async fn binary_response_without_redirect_persists_raw_bytes_in_history() {
     let written = history.save_response(&exchange.entry.id, &out).unwrap();
     assert_eq!(written as usize, pdf.len());
     assert_eq!(std::fs::read(&out).unwrap(), pdf);
+}
+
+#[tokio::test]
+async fn streamed_binary_response_reports_progress_and_persists_raw_bytes() {
+    let bytes = b"\x00\x01\xfe\xffbinary".to_vec();
+    let addr = serve_bytes("application/octet-stream", "", bytes.clone()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let history_dir = tmp.path().join("history");
+    let text = format!("GET http://{addr}/file.bin\n");
+    let cancel = CancellationToken::new();
+    let prepared = ide_http::prepare_run(&RunInput::new(&text, 0, None, None, None), &HashMap::new(), &cancel).unwrap();
+    let received = std::sync::Arc::new(std::sync::Mutex::new(0.0));
+    let seen = received.clone();
+    let (exchange, _) = ide_http::execute_prepared_stream(
+        prepared,
+        None,
+        &HashMap::new(),
+        None,
+        Some(&history_dir),
+        &cancel,
+        move |event| {
+            if let ide_http::HttpStreamEvent::Chunk { size, truncated, .. } = event {
+                assert!(!truncated);
+                *seen.lock().unwrap() = size;
+            }
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(*received.lock().unwrap(), bytes.len() as f64);
+    assert!(exchange.response.as_ref().unwrap().raw_body_saved);
+    let raw = History::new(history_dir).raw_body_file(&exchange.entry.id).unwrap();
+    assert_eq!(std::fs::read(raw).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn stopping_a_streamed_redirect_keeps_the_text_but_no_partial_file() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nfirst";
+        socket.write_all(head).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let http_file = tmp.path().join("live.http");
+    let text = format!("GET http://{addr}/live\n\n>> out.txt\n");
+    let cancel = CancellationToken::new();
+    let input = RunInput::new(&text, 0, Some(&http_file), Some(tmp.path()), None);
+    let prepared = ide_http::prepare_run(&input, &HashMap::new(), &cancel).unwrap();
+    let stop = cancel.clone();
+    let (exchange, _) = ide_http::execute_prepared_stream(
+        prepared,
+        Some(&http_file),
+        &HashMap::new(),
+        None,
+        None,
+        &cancel,
+        move |event| {
+            if matches!(event, ide_http::HttpStreamEvent::Chunk { .. }) {
+                stop.cancel();
+            }
+        },
+    )
+    .await
+    .unwrap();
+
+    let response = exchange.response.unwrap();
+    assert!(response.stopped);
+    assert_eq!(response.body.as_deref(), Some("first"));
+    assert!(response.saved_to.is_none());
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }

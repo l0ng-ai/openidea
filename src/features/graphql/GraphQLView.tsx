@@ -104,7 +104,9 @@ function SchemasView() {
         return (
           <span className={styles.row}>
             <Icon name={p.configPath ? fileIconName(basename(p.configPath)) : "file-graphql"} size={16} />
-            <span className={styles.label}>{p.configPath ? basename(p.root) : tx("Default project-wide schema")}</span>
+            <span className={styles.label}>
+              {p.name ?? (p.configPath ? basename(p.root) : tx("Default project-wide schema"))}
+            </span>
             <span className={styles.muted}>{p.root}</span>
           </span>
         );
@@ -201,7 +203,7 @@ function SchemasView() {
   const labelOf = (n: SchemaNode): string => {
     switch (n.kind) {
       case "project":
-        return n.project.configPath ? basename(n.project.root) : tx("Default project-wide schema");
+        return n.project.name ?? (n.project.configPath ? basename(n.project.root) : tx("Default project-wide schema"));
       case "summary":
         return tx("Schema discovery summary");
       case "file":

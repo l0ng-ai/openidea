@@ -656,11 +656,15 @@ export function richTextCopyExtension(byDefault: boolean): Extension {
 
 // --- caret / scrolling / mouse ----------------------------------------------
 
+const SHARED_FONT_ZOOM_KEY = "openidea.editorFontZoom";
+const clampFontZoom = (zoom: number) => Math.max(-6, Math.min(36, zoom));
+
 /**
- * Font zoom new editors start from. ⌘/Ctrl+wheel keeps every open editor on the
- * same value (#2480), so editors opened afterwards match the others.
+ * Font zoom new editors start from, also after a restart. ⌘/Ctrl+wheel keeps every open editor
+ * on the same value (#2480), so editors opened afterwards match the others.
  */
-let sharedFontZoom = 0;
+let sharedFontZoom = clampFontZoom(Number(localStorage.getItem(SHARED_FONT_ZOOM_KEY)) || 0);
+let sharedFontZoomVersion = 0;
 const sharedFontZoomListeners = new Set<(zoom: number, reset: boolean) => void>();
 
 export function getSharedFontZoom(): number {
@@ -672,11 +676,27 @@ export function subscribeSharedFontZoom(listener: (zoom: number, reset: boolean)
   return () => void sharedFontZoomListeners.delete(listener);
 }
 
+function storeSharedFontZoom(zoom: number): void {
+  sharedFontZoom = zoom;
+  sharedFontZoomVersion++;
+  if (zoom) localStorage.setItem(SHARED_FONT_ZOOM_KEY, String(zoom));
+  else localStorage.removeItem(SHARED_FONT_ZOOM_KEY);
+}
+
+/** Changes whenever all editors are zoomed: a tab hidden meanwhile takes the zoom when it is shown (`showSharedFontZoom`). */
+export const fontZoomVersion = (): number => sharedFontZoomVersion;
+
+/** Gives `view`, hidden since `version`, the zoom all editors were set to meanwhile. */
+export function showSharedFontZoom(view: EditorView, version: number): void {
+  if (version === sharedFontZoomVersion || view.state.field(fontZoom, false) === undefined) return;
+  if (view.state.field(fontZoom) !== sharedFontZoom) view.dispatch({ effects: setFontZoom.of(sharedFontZoom) });
+}
+
 /** Updates the shared font zoom (for `wheelZoomScope === "all"`) across all open editors and listeners. */
 export function setSharedFontZoom(value: number): void {
-  const next = Math.max(-6, Math.min(36, value));
+  const next = clampFontZoom(value);
   const changed = next !== sharedFontZoom;
-  sharedFontZoom = next;
+  storeSharedFontZoom(next);
   for (const ed of useEditorRegistry.getState().editors) {
     if (ed.view.state.field(fontZoom, false) === undefined) continue;
     if (ed.view.state.field(fontZoom) !== next) ed.view.dispatch({ effects: setFontZoom.of(next) });
@@ -717,7 +737,7 @@ export const fontZoom = StateField.define<number>({
 export function stepFontZoom(view: EditorView, delta: number): void {
   const z = view.state.field(fontZoom, false);
   if (z === undefined) return;
-  const next = Math.max(-6, Math.min(36, z + delta));
+  const next = clampFontZoom(z + delta);
   if (next !== z) view.dispatch({ effects: setFontZoom.of(next) });
 }
 
@@ -728,7 +748,7 @@ export function stepFontZoom(view: EditorView, delta: number): void {
 export function stepAllEditorsFontZoom(origin: EditorView, delta: number): void {
   const current = origin.state.field(fontZoom, false);
   if (current === undefined) return;
-  const next = Math.max(-6, Math.min(36, current + delta));
+  const next = clampFontZoom(current + delta);
   if (next === current) return;
   setSharedFontZoom(next);
 }
@@ -750,7 +770,7 @@ export function resetEditorFontZoom(view: EditorView): void {
 
 /** Resets every open editor's font zoom, and the value new editors start from. */
 export function resetAllEditorsFontZoom(): void {
-  sharedFontZoom = 0;
+  storeSharedFontZoom(0);
   for (const ed of useEditorRegistry.getState().editors) resetEditorFontZoom(ed.view);
   for (const listener of sharedFontZoomListeners) listener(0, true);
 }
@@ -786,7 +806,7 @@ export function stepConfiguredEditorsFontZoom(
  */
 export function stepEveryEditorFontZoom(origin: EditorView | null, delta: number): void {
   const before = origin?.state.field(fontZoom, false);
-  const next = Math.max(-6, Math.min(36, (before ?? sharedFontZoom) + delta));
+  const next = clampFontZoom((before ?? sharedFontZoom) + delta);
   // A notebook cell is not in the registry.
   if (before !== undefined && before !== next) origin!.dispatch({ effects: setFontZoom.of(next) });
   setEveryEditorFontZoom(next);

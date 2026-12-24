@@ -330,6 +330,7 @@ Content-Type: application/json
             truncated: false,
             saved_to: None,
             raw_body_saved: false,
+            stopped: false,
             ttfb_ms: 1.0,
             total_ms: 1.0,
         };

@@ -21,12 +21,13 @@ import { dirname, useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { queueTask, upsertTask } from "@/workbench/tasks";
 
-/** basedpyright / Pyright, ty, Pyrefly (and its former name for it). */
+/** basedpyright / Pyright, ty, Pyrefly (without the package, without its source, and a former name). */
 const MISSING_IMPORT_CODES = new Set([
   "reportMissingImports",
   "reportMissingModuleSource",
   "unresolved-import",
   "missing-import",
+  "missing-source-for-stubs",
   "import-error",
 ]);
 

@@ -2,6 +2,7 @@
 import { initAndroidModules, useAndroidModules } from "@/platform/android";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
+import { isNativeSolution, solutionPaths } from "@/platform/dotnet";
 import { detectProjectTypes, hasDotnetMarker, isProjectMarker, type ProjectType } from "@/ui/projectType";
 import { useProjectTree } from "./store";
 
@@ -9,6 +10,22 @@ import { useProjectTree } from "./store";
 function refine(root: string, type: ProjectType | null): ProjectType | null {
   if (type !== "gradle") return type;
   return useAndroidModules.getState().modules.some((m) => isSameOrInside(m.dir, root)) ? "android" : type;
+}
+
+/** Whether solutions of native C++ projects (CMake's Visual Studio generator) are all that marks `root` as .NET. */
+async function onlyNativeSolutions(root: string, files: ReadonlySet<string>): Promise<boolean> {
+  const solutions = [...files].filter((name) => /\.slnx?$/i.test(name));
+  if (!solutions.length || hasDotnetMarker(new Set([...files].filter((name) => !solutions.includes(name)))))
+    return false;
+  const native = await Promise.all(
+    solutions.map((name) =>
+      call(commands.fsReadText(`${root}/${name}`)).then(
+        (text) => isNativeSolution(solutionPaths(text, /\.slnx$/i.test(name), root)),
+        () => false,
+      ),
+    ),
+  );
+  return native.every(Boolean);
 }
 
 async function detect(root: string) {
@@ -20,7 +37,9 @@ async function detect(root: string) {
     }),
   );
   const types = detectProjectTypes(files);
-  return { type: refine(root, types[0] ?? null), types, dotnet: hasDotnetMarker(files) };
+  const dotnet = hasDotnetMarker(files) && !(await onlyNativeSolutions(root, files));
+  const known = dotnet ? types : types.filter((type) => type !== "dotnet");
+  return { type: refine(root, known[0] ?? null), types: known, dotnet };
 }
 
 /**

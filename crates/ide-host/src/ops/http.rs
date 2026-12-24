@@ -1,9 +1,12 @@
 //! HTTP Client commands shared by the desktop shell's IPC commands and the remote server: a remote
 //! window sends its requests from the project host and keeps their history there.
 use crate::Host;
+use crate::ops::Channel;
 use ide_command::command;
 use ide_core::{IdeResult, IpcPath, Location, RequestId};
-use ide_http::{EnvSearch, HistoryEntry, HttpCookie, HttpEnvironmentSource, HttpExchange, HttpRequestBlock};
+use ide_http::{
+    EnvSearch, HistoryEntry, HttpCookie, HttpEnvironmentSource, HttpExchange, HttpRequestBlock, HttpStreamEvent,
+};
 use std::path::{Path, PathBuf};
 
 use super::blocking;
@@ -98,6 +101,44 @@ pub async fn http_execute(
     overrides: Vec<(String, String)>,
     #[default] env_dir: Option<IpcPath>,
 ) -> IdeResult<HttpExchange> {
+    execute_http(host, window, request, path, text, index, env, env_path, overrides, env_dir, None).await
+}
+
+/// Sends request `index` of `text`, streaming response headers and body chunks over `on_event`
+/// as they arrive, and records the exchange in the response history. Cancelling after headers
+/// arrive keeps the partial response in history.
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn http_execute_stream(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    path: Option<IpcPath>,
+    text: String,
+    index: u32,
+    env: Option<String>,
+    env_path: Option<IpcPath>,
+    overrides: Vec<(String, String)>,
+    #[default] env_dir: Option<IpcPath>,
+    on_event: Channel<HttpStreamEvent>,
+) -> IdeResult<HttpExchange> {
+    execute_http(host, window, request, path, text, index, env, env_path, overrides, env_dir, Some(on_event)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_http(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    path: Option<IpcPath>,
+    text: String,
+    index: u32,
+    env: Option<String>,
+    env_path: Option<IpcPath>,
+    overrides: Vec<(String, String)>,
+    env_dir: Option<IpcPath>,
+    on_event: Option<Channel<HttpStreamEvent>>,
+) -> IdeResult<HttpExchange> {
     let project = host.project(window)?;
     let cancel = host.begin_request(request);
     let root = project.root.clone();
@@ -134,15 +175,33 @@ pub async fn http_execute(
             )
         })
         .await?;
-        ide_http::execute_prepared_with_history(
-            prepared,
-            path.as_deref(),
-            &globals,
-            Some(cookies),
-            Some(&history_dir),
-            &cancel,
-        )
-        .await
+        match on_event {
+            Some(channel) => {
+                ide_http::execute_prepared_stream(
+                    prepared,
+                    path.as_deref(),
+                    &globals,
+                    Some(cookies),
+                    Some(&history_dir),
+                    &cancel,
+                    move |e| {
+                        let _ = channel.send(e);
+                    },
+                )
+                .await
+            }
+            None => {
+                ide_http::execute_prepared_with_history(
+                    prepared,
+                    path.as_deref(),
+                    &globals,
+                    Some(cookies),
+                    &history_dir,
+                    &cancel,
+                )
+                .await
+            }
+        }
     }
     .await;
     host.end_request(request);
@@ -640,6 +699,71 @@ mod tests {
         assert_eq!(written as usize, payload.len());
         assert_eq!(std::fs::read(&dest).unwrap(), payload);
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_execute_stream_emits_events_and_keeps_stopped_response_in_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n\
+                      b\r\ndata: hi\n\n\n\r\n",
+                )
+                .await;
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+
+        let text = format!("GET http://{addr}/stream\n");
+        let file = root.join("sse.http");
+        std::fs::write(&file, &text).unwrap();
+        let host = std::sync::Arc::new(Host::new(HostConfig::for_test(tmp.path())));
+        host.open_project("main", &root).unwrap();
+
+        let req_id = RequestId::next();
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<HttpStreamEvent>::new()));
+        let events_cb = events.clone();
+        let host_cancel = host.clone();
+        let channel = Channel::new(move |event: HttpStreamEvent| {
+            let stop = matches!(&event, HttpStreamEvent::Chunk { text: Some(t), .. } if t.contains("data: hi"));
+            events_cb.lock().push(event);
+            if stop {
+                host_cancel.cancel_request(req_id);
+            }
+        });
+
+        let exchange = http_execute_stream(
+            &host,
+            "main",
+            req_id,
+            Some(file.as_path().into()),
+            text,
+            0,
+            None,
+            None,
+            vec![],
+            None,
+            channel,
+        )
+        .await
+        .unwrap();
+
+        let response = exchange.response.as_ref().unwrap();
+        assert_eq!(response.status, 200);
+        assert!(response.stopped);
+        assert_eq!(response.body.as_deref(), Some("data: hi\n\n\n"));
+        let seen = events.lock();
+        assert!(matches!(seen.first(), Some(HttpStreamEvent::Head { status: 200, .. })));
+        assert!(
+            seen.iter().any(|e| matches!(e, HttpStreamEvent::Chunk { text: Some(t), .. } if t.contains("data: hi")))
+        );
+    }
 }
 
 /// Where `{{name}}` is defined in the environment files that apply to request file `path`
@@ -712,6 +836,7 @@ ide_command::domain!(
     http_environment_sources,
     http_environments,
     http_execute,
+    http_execute_stream,
     http_from_curl,
     http_history,
     http_history_clear,

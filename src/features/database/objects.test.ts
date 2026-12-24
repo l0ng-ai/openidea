@@ -22,6 +22,7 @@ import {
   hasTableProperties,
   mysqlRowFormats,
   propertySupport,
+  dataCompressions,
   tablePropertiesOf,
   type TableProperties,
   alterTableSql,
@@ -47,6 +48,7 @@ import {
   quoteIdent,
   type ColumnDraft,
 } from "./objects";
+import { objectOf, type DbNode } from "./nodes";
 
 const col = (name: string, dataType: string, extra: Partial<DbColumnInfo> = {}): DbColumnInfo => ({
   name,
@@ -244,8 +246,7 @@ describe("database object SQL", () => {
   });
 
   it("alters and renames SQL Server tables in T-SQL", () => {
-    // SQL Server's INFORMATION_SCHEMA reports a column's type without its size.
-    const orders = [col("id", "int", { primaryKey: true, nullable: false }), col("state", "varchar")];
+    const orders = [col("id", "int", { primaryKey: true, nullable: false }), col("state", "varchar(10)")];
     expect(renameSql("sqlServer", { kind: "table", schema: "shop", name: "orders" }, "sales")).toBe(
       "exec sp_rename N'shop.orders', N'sales';",
     );
@@ -279,17 +280,6 @@ describe("database object SQL", () => {
     t[1] = { ...t[1]!, dataType: "varchar(40)" };
     expect(alterTableSql("sqlServer", "shop", "orders", "orders", t)).toEqual([
       "alter table shop.orders alter column state varchar(40) null;",
-    ]);
-    // Not null alone has no type to restate: nothing is generated rather than a statement that
-    // would shorten the column to `varchar(1)`. Modify Table's OK stays disabled with no statement.
-    const n = orders.map(draftOf);
-    n[1] = { ...n[1]!, notNull: true };
-    expect(alterTableSql("sqlServer", "shop", "orders", "orders", n)).toEqual([]);
-    // A default is a named constraint of its own; one the column has cannot be dropped by name.
-    const f = orders.map(draftOf);
-    f[1] = { ...f[1]!, default: "'new'" };
-    expect(alterTableSql("sqlServer", "shop", "orders", "orders", f)).toEqual([
-      "alter table shop.orders add default 'new' for state;",
     ]);
   });
 });
@@ -840,6 +830,79 @@ describe("table and column comments", () => {
   });
 });
 
+describe("SQL Server columns in Modify Table", () => {
+  const orders = [
+    col("id", "int", { primaryKey: true, nullable: false }),
+    col("state", "varchar(10)", { default: "('new')", defaultConstraint: "DF__orders__state" }),
+    col("note", "nvarchar(max)"),
+  ];
+  const change = (i: number, edit: Partial<ColumnDraft>) =>
+    alterTableSql(
+      "sqlServer",
+      "dbo",
+      "orders",
+      "orders",
+      orders.map(draftOf).map((c, n) => (n === i ? { ...c, ...edit } : c)),
+    );
+
+  it("adds, renames and drops a column", () => {
+    const added = { ...draftOf(col("qty", "int", { nullable: false, default: "0" }), 9), original: null };
+    expect(alterTableSql("sqlServer", "dbo", "orders", "orders", [...orders.map(draftOf), added])).toEqual([
+      "alter table dbo.orders add qty int default 0 not null;",
+    ]);
+    expect(change(2, { name: "remark" })).toEqual(["exec sp_rename N'dbo.orders.note', N'remark', N'COLUMN';"]);
+    expect(change(2, { dropped: true })).toEqual(["alter table dbo.orders drop column note;"]);
+    // A default is a constraint the column can't be dropped with.
+    expect(change(1, { dropped: true })).toEqual([
+      "alter table dbo.orders drop constraint DF__orders__state;",
+      "alter table dbo.orders drop column state;",
+    ]);
+  });
+
+  it("changes a column's type and nullability in one statement, without its default", () => {
+    expect(change(2, { notNull: true })).toEqual(["alter table dbo.orders alter column note nvarchar(max) not null;"]);
+    expect(change(1, { notNull: true })).toEqual(["alter table dbo.orders alter column state varchar(10) not null;"]);
+    expect(change(1, { name: "the state", dataType: "varchar(40)" })).toEqual([
+      "exec sp_rename N'dbo.orders.state', N'the state', N'COLUMN';",
+      "alter table dbo.orders drop constraint DF__orders__state;",
+      "alter table dbo.orders alter column [the state] varchar(40) null;",
+      "alter table dbo.orders add constraint DF__orders__state default ('new') for [the state];",
+    ]);
+  });
+
+  it("sets, changes and drops a default", () => {
+    expect(change(2, { default: "'-'" })).toEqual(["alter table dbo.orders add default '-' for note;"]);
+    expect(change(1, { default: "'open'" })).toEqual([
+      "alter table dbo.orders drop constraint DF__orders__state;",
+      "alter table dbo.orders add constraint DF__orders__state default 'open' for state;",
+    ]);
+    expect(change(1, { default: "" })).toEqual(["alter table dbo.orders drop constraint DF__orders__state;"]);
+  });
+
+  it("drops a column from the tree together with its default", () => {
+    const node = (column: DbColumnInfo): DbNode => ({
+      kind: "column",
+      id: "ms",
+      schema: "dbo",
+      table: "orders",
+      key: "k",
+      column,
+      foreignKey: false,
+    });
+    const drop = (column: DbColumnInfo) =>
+      dropSql("sqlServer", objectOf(node(column))!, { ifExists: false, cascade: false });
+    expect(drop(orders[2]!)).toBe("alter table dbo.orders drop column note;");
+    // One statement: the default stays when the column can't be dropped.
+    expect(drop(orders[1]!)).toBe("alter table dbo.orders drop constraint DF__orders__state, column state;");
+  });
+
+  it("escapes odd names in sp_rename", () => {
+    expect(renameSql("sqlServer", { kind: "view", schema: "dbo", name: "o'd]d" }, "it's]")).toBe(
+      "exec sp_rename N'dbo.[o''d]]d]', N'it''s]';",
+    );
+  });
+});
+
 describe("oracle object SQL", () => {
   const emp = [col("ID", "NUMBER", { primaryKey: true, nullable: false }), col("NAME", "VARCHAR2(40)")];
   const d = emp.map(draftOf);
@@ -863,8 +926,14 @@ describe("oracle object SQL", () => {
       "drop user APP cascade;",
     );
     expect(renameSql("oracle", { kind: "view", schema: "HR", name: "V_EMP" }, "V_STAFF")).toBe(
-      "rename HR.V_EMP to V_STAFF;",
+      "rename V_EMP to V_STAFF;",
     );
+    const view = (schema: string) => ({ kind: "view", schema, name: "V_EMP" }) as const;
+    expect(canRename("oracle", view("HR"), "hr")).toBe(true);
+    expect(canRename("oracle", view("hr"), '"hr"')).toBe(true);
+    // Without its schema, the statement would rename the user's own V_EMP.
+    for (const user of ["scott", '"hr"', undefined]) expect(canRename("oracle", view("HR"), user)).toBe(false);
+    expect(canRename("oracle", { ...view("HR"), kind: "table" }, "scott")).toBe(true);
     expect(createTableSql("oracle", "HR", "T", d)).toContain("primary key (ID)");
   });
 
@@ -1071,6 +1140,7 @@ describe("table properties in Modify Table", () => {
       owner: "loader",
       tablespace: "pg_default",
       rowFormat: "",
+      compression: "",
       storageOptions: "fillfactor=70, toast.autovacuum_enabled=false",
       persistence: "unlogged",
     });
@@ -1202,26 +1272,111 @@ describe("table properties in Modify Table", () => {
     });
   });
 
-  it.each<DbDriver>(["sqlite", "oracle", "sqlServer", "snowflake", "clickhouse"])(
-    "changes no property on %s",
-    (driver) => {
-      expect(Object.values(propertySupport(driver)).some(Boolean)).toBe(false);
+  describe("SQL Server", () => {
+    const stored = (compression: string) =>
+      tablePropertiesOf(details({ tablespace: "PRIMARY", storageOptions: [["data_compression", compression]] }));
+    const change = (from: string, value: Partial<TableProperties>, name = "orders") =>
+      alterTableSql("sqlServer", "shop", "orders", name, users.map(draftOf), undefined, undefined, {
+        original: stored(from),
+        value: { ...stored(from), ...value },
+      });
+
+    it("rebuilds the table with another data compression, before a rename", () => {
+      expect(stored("none")).toMatchObject({ compression: "none", storageOptions: "" });
+      expect(change("none", {})).toEqual([]);
+      expect(change("none", { tablespace: "ARCHIVE" })).toEqual([]);
+      const [rebuild, rename, ...rest] = change("none", { compression: "page" }, "sales");
+      expect(rebuild).toBe("alter table shop.orders rebuild with (data_compression = page);");
+      expect(rename).toContain("sp_rename");
+      expect(rest).toEqual([]);
+    });
+
+    it("offers the compressions the table's storage takes", () => {
+      expect(dataCompressions("sqlServer", "page")).toEqual(["none", "row", "page"]);
+      expect(dataCompressions("sqlServer", "mixed")).toEqual(["mixed", "none", "row", "page"]);
+      expect(dataCompressions("sqlServer", "columnstore")).toEqual(["columnstore", "columnstore_archive"]);
+      expect(dataCompressions("sqlServer", "mixed columnstore")).toEqual([
+        "mixed columnstore",
+        "columnstore",
+        "columnstore_archive",
+      ]);
+      expect(change("mixed", {})).toEqual([]);
+    });
+  });
+
+  describe("Oracle", () => {
+    const stored = tablePropertiesOf(
+      details({
+        tablespace: "USERS",
+        storageOptions: [
+          ["pctfree", "20"],
+          ["initrans", "2"],
+          ["data_compression", "none"],
+        ],
+      }),
+    );
+    const change = (value: Partial<TableProperties>, name = "ORDERS") =>
+      alterTableSql("oracle", "SHOP", "ORDERS", name, users.map(draftOf), undefined, undefined, {
+        original: stored,
+        value: { ...stored, ...value },
+      });
+
+    it.each<[string, Partial<TableProperties>, string[]]>([
+      ["nothing", {}, []],
+      [
+        "an attribute without a move",
+        { storageOptions: "pctfree=5, INITRANS=2" },
+        ["alter table SHOP.ORDERS pctfree 5;"],
+      ],
+      ["a removed attribute", { storageOptions: "pctfree=20" }, ["alter table SHOP.ORDERS initrans 1;"]],
+      [
+        "to basic compression, keeping pctfree",
+        { compression: "basic" },
+        ["alter table SHOP.ORDERS move pctfree 20 row store compress basic update indexes;"],
+      ],
+      ["the tablespace", { tablespace: "FAST" }, ["alter table SHOP.ORDERS move tablespace FAST update indexes;"]],
+      [
+        "all of them in one move",
+        { tablespace: "fast one", storageOptions: "pctfree=5, initrans=2", compression: "advanced" },
+        [`alter table SHOP.ORDERS move tablespace "fast one" pctfree 5 row store compress advanced update indexes;`],
+      ],
+    ])("changes %s", (_, value, expected) => {
+      expect(change(value)).toEqual(expected);
+    });
+
+    it("moves the table before a rename, and takes its compression off", () => {
+      const packed = { ...stored, compression: "basic" };
       expect(
-        alter(
-          {
-            accessMethod: "z",
-            owner: "x",
-            tablespace: "y",
-            rowFormat: "w",
-            storageOptions: "",
-            persistence: "permanent",
-          },
-          "bulk",
-          driver,
-        ),
-      ).toEqual([]);
-    },
-  );
+        alterTableSql("oracle", "SHOP", "ORDERS", "SALES", users.map(draftOf), undefined, undefined, {
+          original: packed,
+          value: { ...packed, compression: "none" },
+        }),
+      ).toEqual([
+        "alter table SHOP.ORDERS move nocompress update indexes;",
+        "alter table SHOP.ORDERS rename to SALES;",
+      ]);
+      expect(dataCompressions("oracle", "basic")).toEqual(["none", "basic", "advanced"]);
+      expect(dataCompressions("oracle", "query low")).toContain("query low");
+    });
+  });
+
+  it.each<DbDriver>(["sqlite", "sqlServer", "snowflake", "clickhouse"])("changes no property on %s", (driver) => {
+    expect(Object.values(propertySupport(driver)).some(Boolean)).toBe(false);
+    expect(
+      alter(
+        {
+          accessMethod: "z",
+          owner: "x",
+          tablespace: "y",
+          rowFormat: "w",
+          storageOptions: "",
+          persistence: "permanent",
+        },
+        "bulk",
+        driver,
+      ),
+    ).toEqual([]);
+  });
 });
 
 describe("table grants", () => {

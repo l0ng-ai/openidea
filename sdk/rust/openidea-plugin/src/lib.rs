@@ -42,6 +42,7 @@
 pub mod commit;
 pub mod details;
 pub mod diagnostics;
+pub mod editor_tab_title;
 pub mod endpoints;
 pub mod file_actions;
 pub mod host;
@@ -129,6 +130,19 @@ pub mod hover_append_bindings {
         pub_export_macro: true,
         export_macro_name: "__export_hover_append_world",
         default_bindings_module: "openidea_plugin::hover_append_bindings",
+    });
+}
+
+/// The optional editor-tab-title export (API 1.26).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod editor_tab_title_bindings {
+    wit_bindgen::generate!({
+        world: "editor-tab-title-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_editor_tab_title_world",
+        default_bindings_module: "openidea_plugin::editor_tab_title_bindings",
     });
 }
 
@@ -524,6 +538,9 @@ macro_rules! __optional_exports {
     };
     (hover_append, $plugin:ty, $component:ident) => {
         $crate::__hover_append_exports!($plugin, $component);
+    };
+    (editor_tab_title, $plugin:ty, $component:ident) => {
+        $crate::__editor_tab_title_exports!($plugin, $component);
     };
     (rendered_doc, $plugin:ty, $component:ident) => {
         $crate::__rendered_doc_exports!($plugin, $component);
@@ -1013,6 +1030,19 @@ macro_rules! __hover_append_exports {
 
 #[doc(hidden)]
 #[macro_export]
+macro_rules! __editor_tab_title_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::editor_tab_title_bindings::exports::openidea::plugin::editor_tab_title_provider::Guest for $component {
+            fn present(project: String, path: String) -> Option<$crate::editor_tab_title_bindings::exports::openidea::plugin::editor_tab_title_provider::Presentation> {
+                $crate::__rt::editor_tab_title::<$plugin>(project, path)
+            }
+        }
+        $crate::editor_tab_title_bindings::__export_editor_tab_title_world!($component with_types_in $crate::editor_tab_title_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __rendered_doc_exports {
     ($plugin:ty, $component:ident) => {
         impl $crate::rendered_doc_bindings::exports::openidea::plugin::rendered_doc_provider::Guest for $component {
@@ -1494,6 +1524,15 @@ pub mod __rt {
     ) -> Option<String> {
         let doc = crate::hover_append::HoverDocumentation { language: doc.language, kind: doc.kind, value: doc.value };
         with::<T, _>(|p| p.append_hover(&doc))
+    }
+
+    pub fn editor_tab_title<T: Plugin + crate::editor_tab_title::EditorTabTitleProvider + Default>(
+        project: String,
+        path: String,
+    ) -> Option<crate::editor_tab_title_bindings::exports::openidea::plugin::editor_tab_title_provider::Presentation>
+    {
+        use crate::editor_tab_title_bindings::exports::openidea::plugin::editor_tab_title_provider::Presentation;
+        with::<T, _>(|p| p.present_tab(&project, &path)).map(|p| Presentation { title: p.title, tooltip: p.tooltip })
     }
 
     pub fn rendered_doc<T: Plugin + crate::rendered_doc::RenderedDocProvider + Default>(

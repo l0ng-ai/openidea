@@ -220,11 +220,14 @@ function revalidation(path: string) {
 // --- graphql-config: ▶ on each endpoint (Get GraphQL Schema from Endpoint) -------------------
 
 class EndpointMarker extends GutterMarker {
-  constructor(readonly endpoint: string) {
+  constructor(
+    readonly endpoint: string,
+    readonly project: string | null = null,
+  ) {
     super();
   }
   override eq(other: GutterMarker): boolean {
-    return other instanceof EndpointMarker && other.endpoint === this.endpoint;
+    return other instanceof EndpointMarker && other.endpoint === this.endpoint && other.project === this.project;
   }
   override toDOM(): Node {
     const el = document.createElement("div");
@@ -242,7 +245,7 @@ function endpointMarkers(name: string) {
     RangeSet.of(
       endpointLines(name, state.doc.toString())
         .filter((e) => e.line < state.doc.lines)
-        .map((e) => new EndpointMarker(e.endpoint).range(state.doc.line(e.line + 1).from)),
+        .map((e) => new EndpointMarker(e.endpoint, e.project).range(state.doc.line(e.line + 1).from)),
       true,
     );
   return StateField.define<RangeSet<GutterMarker>>({
@@ -262,13 +265,14 @@ function configExtension(path: string): Extension {
       domEventHandlers: {
         mousedown: (view, block, event) => {
           if ((event as MouseEvent).button !== 0) return false;
-          let endpoint: string | null = null;
+          let marker: EndpointMarker | null = null;
           view.state.field(field).between(block.from, block.from, (_from, _to, m) => {
-            endpoint = (m as EndpointMarker).endpoint;
+            marker = m as EndpointMarker;
           });
-          if (endpoint === null) return false;
+          if (marker === null) return false;
           event.preventDefault();
-          void introspectEndpoint(path, endpoint);
+          const { endpoint, project } = marker as EndpointMarker;
+          void introspectEndpoint(path, endpoint, project);
           return true;
         },
       },

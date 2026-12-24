@@ -61,7 +61,7 @@ import { inCommentOrString, templateFunctions } from "./editorContext";
 import {
   candidatesFor,
   findPostfixTarget,
-  isCompound,
+  needsParentheses,
   postfixTemplatesFor,
   type PostfixTarget,
   type PostfixTemplate,
@@ -69,8 +69,8 @@ import {
 import { usePostfixSettings } from "./postfix/store";
 import { showChooser, type ChooserItem } from "./popup/store";
 import { promptAbbreviation } from "./emmet/AbbreviationDialog";
-import { expandEmmetAtCaret, surroundSyntax } from "./emmet/editor";
-import { hasEmmet, loadEmmet, wrapWithAbbreviation, type EmmetSyntax } from "./emmet/model";
+import { expandEmmetAtCaret, isJsxRange, surroundSyntax } from "./emmet/editor";
+import { hasEmmet, JSX_LANGUAGES, loadEmmet, wrapWithAbbreviation, type EmmetSyntax } from "./emmet/model";
 import { useEmmetSettings, type EmmetExpandKey } from "./emmet/store";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import {
@@ -578,7 +578,6 @@ export function surroundWith(
 ) {
   const state = view.state;
   const { language } = state.facet(templateDoc);
-  const templates = applicableTemplates(liveTemplates(), language).filter((t) => usesSelection(t.body));
   let { from, to } = state.selection.main;
   const selected = from !== to;
   if (!selected && target && target.from <= from && from <= target.to) {
@@ -602,6 +601,8 @@ export function surroundWith(
   }
   const selection = state.sliceDoc(from, to);
   const inline = selected && first.number === last.number && !!selection.trim();
+  const contexts = JSX_LANGUAGES.has(language) && isJsxRange(state, from, to) ? ["jsx"] : [];
+  const templates = applicableTemplates(liveTemplates(), language, { contexts }).filter((t) => usesSelection(t.body));
   const surrounders = templatesOnly ? [] : surroundersFor(language, { lines, inline, indented: !!indent });
   const emmet =
     useEmmetSettings.getState().enabled && selection.trim() ? surroundSyntax(state, language, from, to) : null;
@@ -703,7 +704,7 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
     // The snippet indents every line after the first, but not to the level `$EXPR$` has in the body.
     const indent = /^[ \t]*/.exec(view.state.doc.lineAt(c.from).text)![0];
     const text = c.text.replaceAll(`\n${indent}`, `\n${/^([ \t]*).*\$EXPR\$/m.exec(t.body)?.[1] ?? ""}`);
-    const expr = t.wrapCompound && isCompound(c.text) ? `(${text})` : text;
+    const expr = needsParentheses(t, c.text, view.state.facet(templateDoc).language) ? `(${text})` : text;
     // The key may have grown since the target was computed (completion).
     const end = Math.max(target.end, view.state.selection.main.head);
     if (withAction) {
@@ -809,6 +810,8 @@ export const templateCompletionSource: CompletionSource = (ctx: CompletionContex
   const afterDot = word ? state.sliceDoc(word.from - 1, word.from) === "." : state.sliceDoc(pos - 1, pos) === ".";
   if (afterDot) {
     if (!usePostfixSettings.getState().showInCompletion) return null;
+    // PHP's dot joins strings: Enter after it is a new line, not the first template.
+    if (!word && !ctx.explicit && state.facet(templateDoc).language === "php") return null;
     const found = postfixAt(state, pos);
     if (!found || !found.templates.length) return null;
     const { target } = found;
