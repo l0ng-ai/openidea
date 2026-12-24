@@ -22,6 +22,7 @@ import { openExternalUrl } from "@/platform/openUrl";
 import { activeEditor } from "@/editor/api";
 import type { EditorView } from "@codemirror/view";
 import { maybeEditorService, notifications, showStatusInfo, toolWindowService } from "@/workbench/contributions";
+import { useNotifications } from "@/workbench/notificationStore";
 import { classFileBreakpointReason } from "@/platform/classFiles";
 import { lineHasCode } from "./breakpoints/codeLines";
 import { canPlaceBreakpoint, templateBreakpoints } from "./breakpoints/languages";
@@ -691,16 +692,31 @@ export function registerDebugActions(): () => void {
       run: async ({ arg }) => {
         const { config, onStarted } = arg as { config: unknown; onStarted?: (id: number) => void };
         const before = new Set(Object.keys(useDebug.getState().sessions));
+        const shown = new Set(useNotifications.getState().items.map((n) => n.id));
+        const runs = async () => (isTauri() ? await commands.runList().catch(() => []) : []).filter((r) => r.running);
+        const running = new Set((await runs()).map((r) => r.id));
         const name = config && typeof config === "object" && "name" in config ? String(config.name) : undefined;
+        // A launch being prepared (its build) has a placeholder tab with a negative id, not a session.
         const fresh = () =>
           Object.values(useDebug.getState().sessions).find(
-            (s) => !before.has(String(s.id)) && (name == null || s.name === name),
+            (s) => s.id > 0 && !before.has(String(s.id)) && (name == null || s.name === name),
           );
         // The Run feature's Debug action runs before-launch tasks and prepares the launch;
         // fall back to the debugger's own start when Run is not loaded.
         if (getAction("run.debugConfig")) await executeAction("run.debugConfig", config);
         else await startConfig(config);
-        // A build tool's JVM attaches once it is up, after the action returns.
+        // Debug tells the user why it did not start: the agent gets the same reason at once, unless
+        // a run it started is still up, whose JVM the debugger attaches to after the action returns.
+        if (!fresh()) {
+          const told = useNotifications
+            .getState()
+            .items.filter((n) => !shown.has(n.id) && n.group === "run" && n.level !== "info");
+          const reason = told.find((n) => n.level === "error") ?? told[0];
+          if (reason && !(await runs()).some((r) => !running.has(r.id)))
+            throw new Error(
+              [reason.title, typeof reason.body === "string" ? reason.body : ""].filter(Boolean).join(": "),
+            );
+        }
         const started =
           fresh() ??
           (await new Promise<ReturnType<typeof fresh>>((resolve) => {
