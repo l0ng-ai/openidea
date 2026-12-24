@@ -158,6 +158,10 @@ When an `if` holds nothing but another `if`, and neither has an `elif` or `else`
 
 With the caret in a `lambda`, `⌥⏎` / `Alt+Enter` offers **Convert lambda to function**. `f = lambda x: x + 1` becomes `def f(x):` with `return x + 1`. A lambda anywhere else, such as `sorted(users, key=lambda u: u.age)`, moves to a `def` above the statement, and its new name is selected in both places so that you can type another. The action is not offered when the function would not work there, for example when the lambda uses the variable of a comprehension around it or has a default value such as `q[0]` or `[]`, or when the statement does not start its line.
 
+### Negate comparison
+
+With the caret in a comparison, `⌥⏎` / `Alt+Enter` offers **Negate '<' to '>='**: `a < b` becomes `not a >= b`, and `f(a > b)` becomes `f(not a <= b)`. It works for `==`, `!=`, `<`, `>`, `<=` and `>=`, and for `<>` where it is parsed. When the comparison is inside a `not`, the `not` is removed and the operator inverted: `not (a == b)` becomes `a != b`, and `not a < b` becomes `a >= b`. The action is not offered for `is` or `in`, a chain such as `a < b < c`, an f-string debug field such as `f'{a == b=}'`, a read-only file or a non-empty selection.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
