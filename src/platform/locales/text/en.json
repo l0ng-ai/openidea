@@ -9146,5 +9146,6 @@
   "Go to base block {name}": "Go to base block {name}",
   "Choose Base Block for {name}": "Choose Base Block for {name}",
   "Go to block override of {name}": "Go to block override of {name}",
-  "Choose Block Override for {name}": "Choose Block Override for {name}"
+  "Choose Block Override for {name}": "Choose Block Override for {name}",
+  "file mask applied to results only": "file mask applied to results only"
 }

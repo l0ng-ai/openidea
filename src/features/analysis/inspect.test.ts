@@ -311,6 +311,30 @@ it("skips unreadable subdirectories and falls back when the directory root canno
   expect(await narrowScopeForMask({ kind: "directory", path: "/out/missing" }, "*.ts", "/p")).toBeNull();
 });
 
+it("reports only the mask-filtered problems when the scope cannot be narrowed on the backend", async () => {
+  inspections({});
+  useProject.setState({ project: { root: "/p" } as never });
+  try {
+    await runInspection({ kind: "directory", directory: "/out/tree" }, "default", null, "*.ts");
+    expect(mock.scopes).toEqual([{ kind: "directory", path: "/out/tree" }]);
+    expect(useInspection.getState().maskFallback).toBe(true);
+    started(3);
+    expect(useInspection.getState()).toMatchObject({ total: 0, done: 0 });
+    file("/out/tree/a.ts", "a.ts", [diagnostic]);
+    file("/out/tree/b.py", "b.py", [diagnostic]);
+    file("/out/tree/c.ts", "c.ts", [otherDiagnostic]);
+    expect(useInspection.getState()).toMatchObject({ total: 0, done: 2 });
+    // The backend summary covers the broad scope, so the view reports only the filtered problems.
+    done({ files: 7, skipped: 4, failed: 1, problems: 5 });
+    expect(useInspection.getState().maskFallback).toBe(true);
+    expect(useInspection.getState().summary).toMatchObject({ problems: 2, files: 7, skipped: 4, failed: 1 });
+    expect([...useInspection.getState().files.keys()]).toEqual(["/out/tree/a.ts", "/out/tree/c.ts"]);
+    expect(useInspection.getState()).toMatchObject({ total: 0, done: 2 });
+  } finally {
+    useProject.setState({ project: null });
+  }
+});
+
 it("scopes progress and summary to the files matching the mask", async () => {
   inspections({});
   await runInspection(

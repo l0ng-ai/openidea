@@ -15908,5 +15908,6 @@
   "Go to base block {name}": "转到基础块 {name}",
   "Choose Base Block for {name}": "选择 {name} 的基础块",
   "Go to block override of {name}": "转到 {name} 的块重写",
-  "Choose Block Override for {name}": "选择 {name} 的块重写"
+  "Choose Block Override for {name}": "选择 {name} 的块重写",
+  "file mask applied to results only": "文件掩码仅应用于结果"
 }
