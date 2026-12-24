@@ -2,9 +2,10 @@ import { menuGroupItems } from "@/workbench/contributions";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
+import { ResultLine, currentRange, type ResultRange } from "@/editor/resultPositions";
 import { executeAction } from "@/platform/actions";
 import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
-import { hasExportableMatches, setFindMarks, useFindMarks } from "./findExport";
+import { hasExportableMatches } from "./findExport";
 import {
   Button,
   EmptyState,
@@ -25,11 +26,12 @@ import {
 import { notifications, useOccurrenceNavigator } from "@/workbench/contributions";
 import { openLocation } from "../common/open";
 import { FindTreeBuilder, allExpandableKeys, nodeGroups, type Node } from "./findTree";
-import { CodePreview, MatchText, type PreviewHighlight } from "./parts";
+import { CodePreview, MatchText } from "./parts";
 import { confirmReplacement } from "./ReplaceAllConfirmation";
 import {
   NO_MARKS,
   countUsages,
+  excludedStarts,
   groupState,
   loadReplacePreview,
   pendingUsages,
@@ -39,17 +41,22 @@ import {
   skipTargets,
   startReplace,
   toggleExcluded,
+  usageKey,
   type AppliedReplace,
+  type ExcludedStarts,
   type ReplaceMarks,
   type ReplaceProgress,
   type ReplaceRun,
   type Usage,
 } from "./replaceFlow";
+import { highlightsOf, placeToOpen } from "./session";
 import {
   closeFindTab,
   pinFindTab,
   rerunFindTab,
+  setFindMarks,
   stopFindTab,
+  useFindMarks,
   useFindViewOptions,
   useFindWindow,
   type FindTab,
@@ -58,11 +65,11 @@ import styles from "./FindToolWindow.module.css";
 import { t, tx } from "@/platform/i18n";
 
 /** Preview target of a node: a match, or a file's first match. */
-function previewOf(node: Node | null): { path: string; line: number } | null {
+function previewOf(node: Node | null): { path: string; line: number; place: ResultRange } | null {
   if (!node || node.kind === "dir") return null;
-  if (node.kind === "match") return { path: node.path, line: node.line };
+  if (node.kind === "match") return node;
   const first = node.children[0];
-  return first?.kind === "match" ? { path: node.path, line: first.line } : null;
+  return first?.kind === "match" ? first : null;
 }
 
 const useCollapsed = create<{ byTab: Record<number, ReadonlySet<string>> }>(() => ({ byTab: {} }));
@@ -180,18 +187,14 @@ function FindTabView({ tab }: { tab: FindTab }) {
     const step = tree.current?.selectOccurrence(dir);
     const n = step?.node as Node | undefined;
     if (!step || n?.kind !== "match") return null;
-    void openLocation(n.path, { line: n.line, col: n.col, endLine: n.line, endCol: n.endCol }, { focus });
+    void openLocation(n.path, placeToOpen(n.place), { focus });
     return step;
   });
 
-  const preview = previewOf(leadNode);
-  const highlights = useMemo<PreviewHighlight[]>(() => {
-    const f = preview && findTree.filesByPath.get(preview.path);
-    return (f?.matches ?? []).map((m) => ({
-      line: m.line,
-      ranges: m.ranges.map(([a, b]) => [a + m.textOffset, b + m.textOffset] as [number, number]),
-    }));
-  }, [preview?.path, st.files]); // eslint-disable-line react-hooks/exhaustive-deps
+  // After the search ran again, what is in the selected row now.
+  const preview = previewOf(leadNode && (byKey.get(leadNode.key) ?? leadNode));
+  const highlightsNow = () => highlightsOf(preview ? findTree.filesByPath.get(preview.path) : undefined);
+  const highlights = useMemo(() => highlightsNow(), [preview?.path, st.files]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Of the results `usages` are in: a search can run again while the menu or the question is open.
   const resultsByPath = useMemo(() => new Map(st.files.map((f) => [f.path, f])), [st.files]);
@@ -199,12 +202,22 @@ function FindTabView({ tab }: { tab: FindTab }) {
   const replace = async (usages: Usage[], allInScope = false) => {
     if (tab.replacement === null || !usages.length || running) return;
     const applied: AppliedReplace[] = [];
+    let sent: ExcludedStarts | undefined;
+    let moved = false;
+    const targets = () => (allInScope ? skipTargets(marks, resultsOf) : replaceTargets(usages, resultsOf));
     const run = startReplace(
       {
         query: tab.query,
         replacement: tab.replacement,
         preserveCase: !!tab.preserveCase,
-        targets: allInScope ? skipTargets(marks) : replaceTargets(usages, resultsOf),
+        targets: targets(),
+        retarget: () => {
+          sent = excludedStarts(marks, resultsOf);
+          const now = targets();
+          const found = new Set(usages.map(usageKey));
+          moved = now.some(({ path, only }) => only?.some((pos) => !found.has(usageKey({ path, ...pos }))));
+          return now;
+        },
         allInScope,
       },
       { onProgress: setProgress, onApplied: (file) => applied.push(file) },
@@ -220,8 +233,8 @@ function FindTabView({ tab }: { tab: FindTab }) {
         title: replacedText(summary),
         key: "search.replace",
       });
-      // Another match can be at the position of a skipped one now: which to replace is chosen again.
-      if (summary.skipped) {
+      // Another match can be where a skipped or moved one was found: which to replace is chosen again.
+      if (summary.skipped || moved) {
         setSelection(new Set());
         setLeadNode(null);
       }
@@ -235,9 +248,12 @@ function FindTabView({ tab }: { tab: FindTab }) {
     } finally {
       if (completed || applied.length) {
         const current = useFindMarks.getState().byTab[tab.id] ?? NO_MARKS;
-        const next = remapExcluded(current, applied);
+        const next = remapExcluded(current, applied, sent);
         if (next !== current) setFindMarks(tab.id, next);
-        rerunFindTab(tab.id);
+        rerunFindTab(
+          tab.id,
+          applied.map((file) => file.path),
+        );
       }
       setRunning(null);
       setProgress(null);
@@ -260,7 +276,7 @@ function FindTabView({ tab }: { tab: FindTab }) {
         title: `Replace Preview`,
         left: { text: p.before, label: "Original" },
         right: { text: p.after, label: "After Replace" },
-        line: usages[0]?.line,
+        line: replaceTargets(usages.slice(0, 1), resultsOf)[0]?.only?.[0]?.line,
       });
     } catch (e) {
       notifications().notify({
@@ -343,29 +359,23 @@ function FindTabView({ tab }: { tab: FindTab }) {
                   setSelection(next);
                   setLeadNode(lead);
                   if (tab.editorResults && lead?.kind === "match")
-                    void openLocation(
-                      lead.path,
-                      { line: lead.line, col: lead.col, endLine: lead.line, endCol: lead.endCol },
-                      { focus: false },
-                    );
+                    void openLocation(lead.path, placeToOpen(lead.place), { focus: false });
                 }}
                 multiSelect
                 onActivate={(n) => {
-                  if (n.kind === "match")
-                    void openLocation(
-                      n.path,
-                      { line: n.line, col: n.col, endLine: n.line, endCol: n.endCol },
-                      { focus: true },
-                    );
-                  else if (n.kind === "file")
-                    void openLocation(n.path, previewOf(n) ? { line: previewOf(n)!.line } : null);
+                  if (n.kind === "match") void openLocation(n.path, placeToOpen(n.place), { focus: true });
+                  else if (n.kind === "file") {
+                    const first = previewOf(n);
+                    void openLocation(n.path, first && { line: currentRange(first.place).line });
+                  }
                 }}
                 onContextMenu={(_n, sel, e) => {
                   const groups = [...sel].flatMap((k) => (byKey.get(k) ? nodeGroups(byKey.get(k)!) : []));
+                  const at = _n?.kind === "match" ? currentRange(_n.place) : null;
                   const excludedAll = groups.length > 0 && groups.every((g) => groupState(g, marks) === "excluded");
                   showContextMenu(e, [
-                    ...(_n?.kind === "match"
-                      ? menuGroupItems("searchResults", { paths: [_n.path], line: _n.line, column: _n.col })
+                    ...(_n?.kind === "match" && at
+                      ? menuGroupItems("searchResults", { paths: [_n.path], line: at.line, column: at.col })
                       : []),
                     {
                       id: "exclude",
@@ -417,6 +427,7 @@ function FindTabView({ tab }: { tab: FindTab }) {
                   path={preview?.path ?? null}
                   line={preview?.line ?? 0}
                   highlights={highlights}
+                  locate={() => ({ line: preview ? currentRange(preview.place).line : 0, highlights: highlightsNow() })}
                   findScope={resultsRef}
                 />
               </SplitPanel>
@@ -496,7 +507,9 @@ function FindNodeContent({ node, state, tab }: { node: Node; state: TreeRowState
     case "match":
       return (
         <span className={styles.node}>
-          <span className={styles.lineNo}>{node.line + 1}</span>
+          <span className={styles.lineNo}>
+            <ResultLine path={node.path} result={node.place} />
+          </span>
           <span className={styles.code}>
             <MatchText
               text={node.text}
