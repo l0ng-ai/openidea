@@ -154,6 +154,12 @@ fn path_options(args: &[String]) -> (Option<usize>, Option<usize>) {
     (cp, mp)
 }
 
+/// The classpath and module path entries of `java` arguments, as [`classpath_entries`].
+pub fn launch_paths(args: &[String], cwd: &Path, windows: bool) -> Vec<PathBuf> {
+    let (cp, mp) = path_options(args);
+    [cp, mp].into_iter().flatten().flat_map(|at| classpath_entries(&args[at], cwd, windows)).collect()
+}
+
 /// Where the VM options of `java` arguments end: the index of the main class, `-jar` or
 /// `-m` / `--module` (the arguments' length when there is none).
 pub fn vm_options_end(args: &[String]) -> usize {
